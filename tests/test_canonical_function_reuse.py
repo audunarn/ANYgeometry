@@ -505,3 +505,18 @@ def test_pi_entry_charges_are_the_original_operations_difference():
     with pytest.raises(ep._BudgetExhausted):
         fresh.pi()                                      # 3f1db90 stored operations - before (includes the 7)
     assert fresh._pi is None
+
+
+def test_reuse_state_is_registered_planning_state_and_empty_at_rest():
+    """RS-1 module state must be dict roots the planning walker accepts, and no series record may outlive a call."""
+    from anygeometry import _planning_ledger as ledger
+    for name in ("_FUNCTION_CACHE", "_MEMO_PI_CACHE", "_FUNCTION_RECORDS"):
+        assert name in ledger._NUMERICAL_ROOTS
+        assert type(getattr(ep, name)) is dict
+    ep.Canonical(2).atan(ep.Box(Fraction(1, 3), Fraction(1, 3)))
+    assert ep._FUNCTION_RECORDS == {}
+    with pytest.raises(ep._BudgetExhausted):
+        eng = ep.Canonical(2)
+        eng.operations = ep._MAX_OPERATIONS
+        eng.atan(ep.Box(Fraction(1, 5), Fraction(1, 5)))
+    assert ep._FUNCTION_RECORDS == {}

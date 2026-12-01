@@ -600,27 +600,24 @@ def _function_key(engine):
 # (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original code.
 _FUNCTION_CACHE: dict = {}
 _FUNCTION_CACHE_LIMIT = 1 << 13
-_FUNCTION_RECORDS = threading.local()
+_FUNCTION_RECORDS: dict = {}          # thread id -> stack of open series records; empty at rest (a registered planning root)
 _NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
 _RECORDING = 0                        # number of series being recorded, all threads (a fast-path hint)
 
 
 def _records():
-    stack = getattr(_FUNCTION_RECORDS, "stack", None)
-    if stack is None:
-        stack = _FUNCTION_RECORDS.stack = []
-    return stack
+    return _FUNCTION_RECORDS.setdefault(threading.get_ident(), [])
 
 
 def _count_charge(engine) -> None:
-    for record in getattr(_FUNCTION_RECORDS, "stack", ()):
+    for record in _FUNCTION_RECORDS.get(threading.get_ident(), ()):
         if record[0] is engine:
             record[1] += 1
 
 
 def _pi_marks(engine):
     """The records of this thread on ``engine`` that have not seen its pi made, with their counts now."""
-    return [(record, record[1]) for record in getattr(_FUNCTION_RECORDS, "stack", ())
+    return [(record, record[1]) for record in _FUNCTION_RECORDS.get(threading.get_ident(), ())
             if record[0] is engine and record[2] is None]
 
 
@@ -687,7 +684,11 @@ def _begin_record(engine):
 
 def _end_record(record) -> None:
     global _RECORDING
-    _records().pop()
+    ident = threading.get_ident()
+    stack = _FUNCTION_RECORDS[ident]
+    stack.pop()
+    if not stack:
+        del _FUNCTION_RECORDS[ident]       # empty at rest
     with _PI_CACHE_LOCK:
         _RECORDING -= 1
 
