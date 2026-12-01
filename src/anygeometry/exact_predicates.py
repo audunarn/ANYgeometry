@@ -585,13 +585,16 @@ def _function_key(engine):
 # exhausted, undecided quadrant) are never stored. Keys and stored results hold only the int parts of the
 # enclosures; a hit returns fresh Box/Fraction objects, so no entry shares an object with a caller.
 #
-# Owner contract for the pi and function reuse (RS-1, 2026-12-01; decisions C1 + C2):
+# Owner contract for the pi and function reuse (RS-1, 2026-12-01; decisions C1 + C2 + C2b):
 # C1  A Canonical engine is used by one thread at a time. certified_compare builds a fresh engine per level
 #     and never shares it; different engines in different threads are fully supported. Concurrent use of
 #     one engine (including another thread writing its attributes) is not defended: the original
 #     ``operations += 1`` already loses updates there.
 # C2  Callers do not write or delete private state of Fraction or Box objects (``Fraction._numerator``,
 #     Box slots), in arguments, in returned enclosures or anywhere else. Such writes are not defended.
+# C2b An engine's ``__dict__`` is the plain dict Python made for it: callers do not install a dict subclass
+#     or replace it, and engine attributes hold plain Box and Fraction values (not subclasses). Caller-made
+#     instance dicts (and their callbacks inside the reuse gates) are not defended.
 # Within the contract, every value, exception, operation count (including the operation at which a budget
 # is exhausted) and the engine's ``_pi`` afterwards equal the uncached series; engines that decline reuse
 # (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original code.
