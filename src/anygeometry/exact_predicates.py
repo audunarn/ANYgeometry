@@ -686,8 +686,8 @@ def _end_record(record) -> None:
     stack = _FUNCTION_RECORDS.get(ident)
     if stack:
         stack.pop()
-        if not stack and _FUNCTION_RECORDS.get(ident) is stack:
-            del _FUNCTION_RECORDS[ident]       # empty at rest
+        if not stack:
+            _FUNCTION_RECORDS.pop(ident, None)      # empty at rest; a callback series that ran meanwhile removed it already
 
 
 def _reused(engine, name: str, x):
