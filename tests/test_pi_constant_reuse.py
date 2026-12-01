@@ -254,7 +254,19 @@ def test_planar_arc_node_memo_keeps_exact_reuse(level):
     expected = oracle.add(legacy_pi(oracle), oracle.box(Fraction(1, 3)))
     assert result == expected
     assert actual.operations == oracle.operations
-    assert actual._pi is cached  # the shared enclosure was reused, not recomputed
+    assert actual._pi == cached and actual._pi is not cached  # a memo engine keeps a pi object of its own
+    # The reuse path is active: plant a sentinel charge count in the shared entry and observe it replayed.
+    key = ep._pi_cache_key(ep.Canonical(level))
+    with ep._PI_CACHE_LOCK:
+        enclosure, charges = ep._PI_CACHE[key]
+        ep._PI_CACHE[key] = (enclosure, 7)
+    try:
+        probe = ep.Canonical(level)
+        probe._num_memo, probe._num_alive = {}, []
+        assert probe.pi() == cached and probe.operations == 7
+    finally:
+        with ep._PI_CACHE_LOCK:
+            ep._PI_CACHE[key] = (enclosure, charges)
 
 
 def test_planar_arc_memo_names_with_other_types_decline_reuse():

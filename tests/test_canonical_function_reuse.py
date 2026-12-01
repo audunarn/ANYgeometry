@@ -406,3 +406,67 @@ def test_entries_keep_no_argument_or_result_objects():
                 assert type(current) in (tuple, int, str, bool, type(None)), type(current)
                 if type(current) is tuple:
                     stack.extend(current)
+
+
+# ---- review round 4 (in contract, single thread)
+
+
+def _outcome(engine, call):
+    try:
+        return ('ok', call())
+    except Exception as error:
+        return (type(error), str(error))
+
+
+@pytest.mark.parametrize('start', [0, ep._MAX_OPERATIONS])
+def test_unset_box_argument_keeps_the_original_exception_order(start):
+    actual, oracle = ep.Canonical(0), Legacy(0)
+    for engine in (actual, oracle):
+        engine.operations = start
+    results = [_outcome(e, lambda e=e: e.sincos(ep.Box.__new__(ep.Box))) for e in (actual, oracle)]
+    assert results[0] == results[1]
+    assert _state(actual) == _state(oracle)
+
+
+def test_unset_pi_state_keeps_the_original_route():
+    actual, oracle = ep.Canonical(0), Legacy(0)
+    for engine in (actual, oracle):
+        engine._pi = ep.Box.__new__(ep.Box)
+    results = [_outcome(e, lambda e=e: e.atan(0)) for e in (actual, oracle)]
+    assert results[0] == results[1] and actual.operations == oracle.operations
+
+
+def test_caller_dict_keeps_the_original_pi_gate_call():
+    class CallerState(dict):
+        def keys(self):
+            raise RuntimeError('caller keys')
+    engine = ep.Canonical(0)
+    object.__setattr__(engine, '__dict__', CallerState(vars(engine)))
+    with pytest.raises(RuntimeError, match='caller keys'):
+        engine.sincos(0)                       # 3f1db90: sincos -> pi -> gate -> keys(), before any charge
+    assert dict.__getitem__(vars(engine), 'operations') == 0
+    assert dict.__getitem__(vars(engine), '_pi') is None
+
+
+def test_memo_engines_never_observe_the_shared_pi_object():
+    reference = ep.Canonical(0).pi()
+
+    def quantity(engine):
+        engine._num_memo, engine._num_alive = {}, []
+        return engine.box(int(engine.pi() is reference))
+    assert ep.certified_compare('memo identity', quantity, Fraction(1, 2)) is ep.Outcome.BELOW
+
+
+def test_huge_arguments_are_not_retained():
+    for offset in range(1, 4):
+        engine, oracle = ep.Canonical(0), Legacy(0)
+        value = (1 << 20000) + offset
+        assert engine.atan(value) == oracle.atan(value) and _state(engine) == _state(oracle)
+    for key, value in ep._FUNCTION_CACHE.items():
+        stack = [key, value]
+        while stack:
+            item = stack.pop()
+            if type(item) is tuple:
+                stack.extend(item)
+            elif type(item) is int:
+                assert item.bit_length() <= 1100
