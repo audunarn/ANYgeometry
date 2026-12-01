@@ -11,9 +11,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   function, argument interval and the engine's pi state, replaying the series' own charges (and making the engine's pi
   at the same point) so values, exceptions, operation counts, budget exhaustion and `_pi` equal the uncached series; a
   hit whose pi the engine would now get differently runs the series instead. Results unchanged (floating-tripod mesh
-  digest identical). Owner contract (2026-12-01, C1 + C2 + C2b): a `Canonical` engine is used by one thread at a time;
+  digest identical). Owner contract (2026-12-01, C1 + C2 + C2b + C4): a `Canonical` engine is used by one thread at a time;
   callers do not write or delete private state of `Fraction` or `Box` objects; an engine's `__dict__` is the plain dict
-  Python made for it (no dict subclass installed or replaced) and its attributes hold plain `Box`/`Fraction` values.
+  Python made for it (no dict subclass installed or replaced) and its attributes hold plain `Box`/`Fraction` values; no trace, profile or signal callback runs exact predicates on a thread while a
+  series is open on it (C4).
   Engines that decline reuse (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original
   code.
 
