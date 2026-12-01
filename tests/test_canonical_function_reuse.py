@@ -13,6 +13,7 @@ class Legacy(ep.Canonical):
 def _clear():
     with ep._PI_CACHE_LOCK:
         ep._PI_CACHE.clear()
+        getattr(ep, '_MEMO_PI_CACHE', {}).clear()
         getattr(ep, '_FUNCTION_CACHE', {}).clear()
 
 
@@ -320,28 +321,9 @@ def test_pi_made_by_another_thread_never_enters_a_function_entry():
     _with_fast_switching(body)
 
 
-def test_other_thread_work_never_enters_the_pi_entry_of_a_memo_engine():
-    import threading
-
-    def body():
-        for trial in range(8):
-            _clear()
-            shared, stop = ep.Canonical(ep.L_MAX), threading.Event()
-            shared._num_memo, shared._num_alive = {}, []
-
-            def noise():
-                while not stop.is_set():
-                    shared.add(1, 1)
-            worker = threading.Thread(target=noise)
-            worker.start()
-            try:
-                shared.pi()
-            finally:
-                stop.set(); worker.join()
-            fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
-            assert fresh.pi() == oracle.pi()
-            assert _state(fresh) == _state(oracle), trial
-    _with_fast_switching(body)
+# Concurrent use of ONE engine is outside the owner contract C1 (2026-12-01): the pi entry keeps the original
+# ``operations - before`` accounting, as on 3f1db90. The function-series tests above stay: a series counts
+# its own charges per thread and stores no entry when the engine's pi changed under it.
 
 
 def test_subclass_attribute_named_like_the_helper_takes_the_original_route():
@@ -470,3 +452,56 @@ def test_huge_arguments_are_not_retained():
                 stack.extend(item)
             elif type(item) is int:
                 assert item.bit_length() <= 1100
+
+
+# ---- review round 5: caller-made instance dicts with callbacks in the pi gate (the original pi cache)
+
+
+def _caller_dict_engine(on_keys):
+    class CallerState(dict):
+        def keys(self):
+            if dict.__getitem__(self, '_pi') is not None:
+                on_keys(self)
+            return super().keys()
+    engine = ep.Canonical(0)
+    object.__setattr__(engine, '__dict__', CallerState(vars(engine)))
+    return engine
+
+
+def test_function_hit_never_uses_a_series_recorded_with_another_pi():
+    def poison(state):
+        ep.Canonical(0).atan(2)                         # records atan(2) with the genuine pi
+        dict.__setitem__(state, '_pi', ep.Box(Fraction(3), Fraction(3)))
+    _caller_dict_engine(poison).pi()                    # the original pi cache now holds 3 (as on 3f1db90)
+    first = ep.Canonical(0)
+    result = first.atan(2)
+    ep._FUNCTION_CACHE.clear()
+    uncached = ep.Canonical(0)
+    assert result == uncached.atan(2)                   # the original series reads pi = 3 too
+    assert _state(first) == _state(uncached)
+
+
+def test_memo_engines_leave_the_original_pi_cache_cold():
+    memo = ep.Canonical(0)
+    memo._num_memo, memo._num_alive = {}, []
+    memo.pi()
+
+    def refuse(state):
+        raise RuntimeError('post-series check')
+    with pytest.raises(RuntimeError, match='post-series check'):
+        _caller_dict_engine(refuse).pi()                # 3f1db90: computes pi, then the gate callback raises
+
+
+def test_pi_entry_charges_are_the_original_operations_difference():
+    def add_seven(state):
+        if not getattr(add_seven, 'done', False):
+            add_seven.done = True
+            dict.__setitem__(state, 'operations', dict.__getitem__(state, 'operations') + 7)
+    first = _caller_dict_engine(add_seven)
+    first.pi()
+    total = dict.__getitem__(vars(first), 'operations')
+    fresh = ep.Canonical(0)
+    fresh.operations = ep._MAX_OPERATIONS - (total - 1)
+    with pytest.raises(ep._BudgetExhausted):
+        fresh.pi()                                      # 3f1db90 stored operations - before (includes the 7)
+    assert fresh._pi is None

@@ -388,8 +388,12 @@ class Canonical:
         if self._pi is None:
             marks = _pi_marks(self) if _RECORDING else None
             key = _pi_cache_key(self)
+            # planar_arcs memo engines (RS-1) reuse pi through a cache of their own, holding copies:
+            # every other engine sees exactly the shared cache and objects it saw before RS-1.
+            memo = key is not None and _memo_engine(self)
+            cache = _MEMO_PI_CACHE if memo else _PI_CACHE
             with _PI_CACHE_LOCK:
-                cached = _PI_CACHE.get(key) if key is not None else None
+                cached = cache.get(key) if key is not None else None
             if cached is not None:
                 enclosure, charges = cached
                 # Reuse arithmetic, never numerical execution authority. Charge
@@ -397,27 +401,19 @@ class Canonical:
                 # stop at exactly the same operation as the uncached series.
                 for _ in range(charges):
                     self._charge()
-                self._pi = _copied(enclosure) if _memo_engine(self) else enclosure
+                self._pi = _copied(enclosure) if memo else enclosure
                 if marks:
                     _note_pi_made(marks)
                 return self._pi
-            # Machin: pi = 16 atan(1/5) - 4 atan(1/239). A reusable engine's series counts its own
-            # charges on this thread (never read back from ``operations``, which another thread may
-            # also advance); a declining engine runs exactly the original series.
-            if key is None:
-                before = self.operations      # the original series' read, kept for declining engines
-            record = _begin_record(self) if key is not None else None
-            try:
-                self._pi = self.sub(self.mul(16, self._atan_series(self.box(Fraction(1, 5)))),
-                                    self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
-            finally:
-                if record is not None:
-                    _end_record(record)
+            before = self.operations
+            # Machin: pi = 16 atan(1/5) - 4 atan(1/239).
+            self._pi = self.sub(self.mul(16, self._atan_series(self.box(Fraction(1, 5)))),
+                                self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
             if key is not None and key == _pi_cache_key(self):
                 with _PI_CACHE_LOCK:
-                    if key not in _PI_CACHE and len(_PI_CACHE) >= 8:
-                        del _PI_CACHE[next(iter(_PI_CACHE))]
-                    _PI_CACHE[key] = (_copied(self._pi) if _memo_engine(self) else self._pi, record[1])
+                    if key not in cache and len(cache) >= 8:
+                        del cache[next(iter(cache))]
+                    cache[key] = (_copied(self._pi) if memo else self._pi, self.operations-before)
             if marks:
                 _note_pi_made(marks)
         return self._pi
@@ -506,6 +502,7 @@ _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
 _PI_CACHE_LOCK = RLock()
+_MEMO_PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}   # pi for planar_arcs memo engines only (RS-1)
 _PI_ENGINE_STATE = frozenset(('level', 'bits', 'grid', 'operations', '_pi'))
 _PI_MEMO_STATE = {'_num_memo': dict, '_num_alive': list}
 
@@ -700,11 +697,19 @@ def _reused(engine, name: str, x):
             or not (made_pi is None or (type(made_pi) is Box and _plain_argument(made_pi)))):
         return uncached(engine, x)
     x = engine.box(x)
-    entry_key = (key, name, _int_parts(x), None if made_pi is None else _int_parts(made_pi))
+    memo = _memo_engine(engine)
+    entry_key = (key, memo, name, _int_parts(x), None if made_pi is None else _int_parts(made_pi))
     with _PI_CACHE_LOCK:
         cached = _FUNCTION_CACHE.get(entry_key)
+        if cached is not None and cached[3] is not None:
+            # The series made the engine's pi: replay only if ``pi()`` will now hand this engine the same
+            # enclosure for the same charges (the pi cache it reads holds exactly what the series saw).
+            pi_entry = (_MEMO_PI_CACHE if memo else _PI_CACHE).get(key)
+            if (pi_entry is None or type(pi_entry[0]) is not Box or not _plain_argument(pi_entry[0])
+                    or (_int_parts(pi_entry[0]), pi_entry[1]) != cached[3]):
+                cached = None
     if cached is not None:
-        frozen, before, after = cached
+        frozen, before, after, _made = cached
         for _ in range(before):
             engine._charge()
         if after is not None:
@@ -717,18 +722,23 @@ def _reused(engine, name: str, x):
         result = uncached(engine, x)
     finally:
         _end_record(record)
-    # Store only when the engine's pi changed through this series alone (another thread may make it).
+    # Store only a plain result, under an unchanged gate, when the engine's pi either stayed as it was or
+    # was made by this series (then with the enclosure and charges it got, checked again on every hit).
     frozen = _frozen(result)
-    if (frozen is not None and key == _function_key(engine)
-            and (engine._pi is made_pi if record[2] is None else True)):
-        if record[2] is None:
-            charges = (record[1], None)
-        else:
-            charges = (record[2], record[1] - record[3])
-        with _PI_CACHE_LOCK:
-            if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
-                del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]
-            _FUNCTION_CACHE[entry_key] = (frozen,) + charges
+    if frozen is None or key != _function_key(engine):
+        return result
+    if record[2] is None:
+        if engine._pi is not made_pi:
+            return result
+        charges = (record[1], None, None)
+    else:
+        if type(engine._pi) is not Box or not _plain_argument(engine._pi):
+            return result
+        charges = (record[2], record[1] - record[3], (_int_parts(engine._pi), record[3] - record[2]))
+    with _PI_CACHE_LOCK:
+        if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
+            del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]
+        _FUNCTION_CACHE[entry_key] = (frozen,) + charges
     return result
 
 

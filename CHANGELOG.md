@@ -4,9 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- RS-1 exact canonical function reuse (`exact_predicates`): the pi enclosure is reused again for engines that carry
-  `planar_arcs` node memos (`_num_memo`/`_num_alive`; before, about 10,000 pi series per floating-tripod mesh were
-  recomputed), and `Canonical.sincos`/`Canonical.atan` share completed series between engines, keyed by precision,
+- RS-1 exact canonical function reuse (`exact_predicates`): engines that carry `planar_arcs` node memos
+  (`_num_memo`/`_num_alive`) now reuse pi through a cache of their own holding copies (before, they declined reuse
+  and about 10,000 pi series per floating-tripod mesh were recomputed; every other engine sees the original pi cache
+  unchanged), and `Canonical.sincos`/`Canonical.atan` share completed series between engines, keyed by precision,
   function, argument interval and the engine's pi state, replaying the series' own charges (and making the engine's pi
   at the same point) so values, exceptions, operation counts, budget exhaustion and `_pi` equal the uncached series.
   Results unchanged (floating-tripod mesh digest identical). Owner contract (2026-12-01, C1 + C2): a `Canonical` engine

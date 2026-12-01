@@ -23,9 +23,11 @@ def legacy_pi(engine):
 def clear_constants():
     with ep._PI_CACHE_LOCK:
         ep._PI_CACHE.clear()
+        ep._MEMO_PI_CACHE.clear()
     yield
     with ep._PI_CACHE_LOCK:
         ep._PI_CACHE.clear()
+        ep._MEMO_PI_CACHE.clear()
 
 
 def _cold_warm_body(level):
@@ -246,6 +248,9 @@ def test_planar_arc_node_memo_keeps_exact_reuse(level):
     # node asks for pi; that memo must not disable the reuse, and interval/charges stay the legacy ones.
     from anygeometry import planar_arcs as pa
     cached = ep.Canonical(level).pi()
+    warm = ep.Canonical(level)
+    warm._num_memo, warm._num_alive = {}, []
+    assert warm.pi() == cached                       # memo engines warm their own pi cache
     expression = pa._pi() + pa.Num(Fraction(1, 3))
     actual = ep.Canonical(level)
     result = expression.box(actual)
@@ -258,15 +263,15 @@ def test_planar_arc_node_memo_keeps_exact_reuse(level):
     # The reuse path is active: plant a sentinel charge count in the shared entry and observe it replayed.
     key = ep._pi_cache_key(ep.Canonical(level))
     with ep._PI_CACHE_LOCK:
-        enclosure, charges = ep._PI_CACHE[key]
-        ep._PI_CACHE[key] = (enclosure, 7)
+        enclosure, charges = ep._MEMO_PI_CACHE[key]
+        ep._MEMO_PI_CACHE[key] = (enclosure, 7)
     try:
         probe = ep.Canonical(level)
         probe._num_memo, probe._num_alive = {}, []
         assert probe.pi() == cached and probe.operations == 7
     finally:
         with ep._PI_CACHE_LOCK:
-            ep._PI_CACHE[key] = (enclosure, charges)
+            ep._MEMO_PI_CACHE[key] = (enclosure, charges)
 
 
 def test_planar_arc_memo_names_with_other_types_decline_reuse():
