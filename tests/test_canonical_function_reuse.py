@@ -359,8 +359,12 @@ def test_caller_made_instance_dict_runs_no_caller_code_in_the_gate():
             raise RuntimeError('iter called')
 
     class Loud(str):
+        armed = False
+
         def __eq__(self, other):
-            raise RuntimeError('eq called')
+            if Loud.armed:
+                raise RuntimeError('eq called')
+            return str.__eq__(self, other)
 
         __hash__ = str.__hash__
     engine, oracle = ep.Canonical(0), Legacy(0)
@@ -368,5 +372,9 @@ def test_caller_made_instance_dict_runs_no_caller_code_in_the_gate():
     assert engine.atan(0) == oracle.atan(0) and engine.operations == oracle.operations
     engine, oracle = ep.Canonical(0), Legacy(0)
     setattr(engine, Loud('_num_memo'), {})
-    assert engine.atan(Fraction(1, 7)) == oracle.atan(Fraction(1, 7))
-    assert engine.operations == oracle.operations
+    Loud.armed = True
+    try:
+        assert engine.atan(Fraction(1, 7)) == oracle.atan(Fraction(1, 7))
+        assert engine.operations == oracle.operations
+    finally:
+        Loud.armed = False
