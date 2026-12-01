@@ -520,3 +520,35 @@ def test_reuse_state_is_registered_planning_state_and_empty_at_rest():
         eng.operations = ep._MAX_OPERATIONS
         eng.atan(ep.Box(Fraction(1, 5), Fraction(1, 5)))
     assert ep._FUNCTION_RECORDS == {}
+
+
+def _scalar_globals():
+    return {k: v for k, v in vars(ep).items() if type(v) in (int, float, str, bool, type(None))}
+
+
+def test_open_series_changes_no_scalar_module_global(monkeypatch):
+    """The planning manifest binds scalar module globals: an open series (any thread) must not change one."""
+    before = _scalar_globals()
+    seen = []
+    native = ep._NATIVE_SERIES["atan"]
+
+    def probe(engine, x):
+        seen.append(_scalar_globals())
+        assert ep._FUNCTION_RECORDS            # the fast-path hint is the record dict itself
+        return native(engine, x)
+
+    monkeypatch.setitem(ep._NATIVE_SERIES, "atan", probe)
+    ep._FUNCTION_CACHE.clear()
+    ep.Canonical(2).atan(ep.Box(Fraction(1, 7), Fraction(1, 7)))
+    assert seen and seen[0] == before == _scalar_globals()
+    assert ep._FUNCTION_RECORDS == {}
+
+
+def test_reuse_state_names_have_no_other_binding():
+    """The walker registers roots by NAME only; the RS-1 names must be bound in exact_predicates alone."""
+    import pathlib, re
+    root = pathlib.Path(ep.__file__).parent
+    pattern = re.compile(r"^\s*(_FUNCTION_CACHE|_MEMO_PI_CACHE|_FUNCTION_RECORDS)(?=\s*(:[^=]*)?=)", re.M)
+    for path in root.glob("*.py"):
+        if path.name != "exact_predicates.py":
+            assert not pattern.search(path.read_text(encoding="utf8")), path.name

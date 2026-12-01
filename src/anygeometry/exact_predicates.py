@@ -277,7 +277,7 @@ class Canonical:
         self.operations += 1
         if self.operations > _MAX_OPERATIONS:
             raise _BudgetExhausted()
-        if _RECORDING:
+        if _FUNCTION_RECORDS:
             _count_charge(self)
 
     def _round(self, lo: Fraction, hi: Fraction) -> Box:
@@ -386,7 +386,7 @@ class Canonical:
 
     def pi(self) -> Box:
         if self._pi is None:
-            marks = _pi_marks(self) if _RECORDING else None
+            marks = _pi_marks(self) if _FUNCTION_RECORDS else None
             key = _pi_cache_key(self)
             # planar_arcs memo engines (RS-1) reuse pi through a cache of their own, holding copies:
             # every other engine sees exactly the shared cache and objects it saw before RS-1.
@@ -602,7 +602,6 @@ _FUNCTION_CACHE: dict = {}
 _FUNCTION_CACHE_LIMIT = 1 << 13
 _FUNCTION_RECORDS: dict = {}          # thread id -> stack of open series records; empty at rest (a registered planning root)
 _NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
-_RECORDING = 0                        # number of series being recorded, all threads (a fast-path hint)
 
 
 def _records():
@@ -674,23 +673,17 @@ def _thawed(frozen):
 
 
 def _begin_record(engine):
-    global _RECORDING
     record = [engine, 0, None, None]
-    with _PI_CACHE_LOCK:
-        _RECORDING += 1
     _records().append(record)
     return record
 
 
 def _end_record(record) -> None:
-    global _RECORDING
     ident = threading.get_ident()
     stack = _FUNCTION_RECORDS[ident]
     stack.pop()
     if not stack:
-        del _FUNCTION_RECORDS[ident]       # empty at rest
-    with _PI_CACHE_LOCK:
-        _RECORDING -= 1
+        _FUNCTION_RECORDS.pop(ident, None)       # empty at rest; tolerant of a re-entrant cleanup
 
 
 def _reused(engine, name: str, x):
