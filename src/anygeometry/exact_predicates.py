@@ -277,6 +277,8 @@ class Canonical:
         self.operations += 1
         if self.operations > _MAX_OPERATIONS:
             raise _BudgetExhausted()
+        if _RECORDING:
+            _count_charge(self)
 
     def _round(self, lo: Fraction, hi: Fraction) -> Box:
         g = self.grid
@@ -384,7 +386,7 @@ class Canonical:
 
     def pi(self) -> Box:
         if self._pi is None:
-            start = self.operations
+            marks = _pi_marks(self) if _RECORDING else None
             key = _pi_cache_key(self)
             with _PI_CACHE_LOCK:
                 cached = _PI_CACHE.get(key) if key is not None else None
@@ -396,7 +398,8 @@ class Canonical:
                 for _ in range(charges):
                     self._charge()
                 self._pi = enclosure
-                _note_pi_made(self, start)
+                if marks:
+                    _note_pi_made(marks)
                 return self._pi
             before = self.operations
             # Machin: pi = 16 atan(1/5) - 4 atan(1/239).
@@ -407,7 +410,8 @@ class Canonical:
                     if key not in _PI_CACHE and len(_PI_CACHE) >= 8:
                         del _PI_CACHE[next(iter(_PI_CACHE))]
                     _PI_CACHE[key] = (self._pi, self.operations-before)
-            _note_pi_made(self, start)
+            if marks:
+                _note_pi_made(marks)
         return self._pi
 
     def atan(self, x) -> Box:
@@ -538,38 +542,68 @@ def _pi_cache_key(engine):
 # Exact reuse of the canonical sin/cos and atan enclosures (RS-1). The same argument interval at the same
 # precision gives the same enclosure, so a completed series is shared between engines exactly as pi is.
 # An entry is keyed by the pi reuse key, the function, the argument interval and the engine's pi state at
-# entry (both series may make the engine's pi); it holds the result, the charges before the engine's pi was
-# made, and (when the call made it) the charges after it. A hit replays the charges through ``_charge`` and
-# makes the engine's pi through ``pi()`` at the same point, so the operation count, the operation at which
-# a budget is exhausted and the engine's ``_pi`` afterwards equal the uncached series. Failed series
-# (budget exhausted, undecided quadrant) are never stored.
+# entry (both series may make the engine's pi); it holds the result, the series' own charges before the
+# engine's pi was made, and (when the call made it) its own charges after it. A hit replays the charges
+# through ``_charge`` and makes the engine's pi through ``pi()`` at the same point, so the operation count,
+# the operation at which a budget is exhausted and the engine's ``_pi`` afterwards equal the uncached
+# series. Charges are counted per thread inside ``_charge`` while a series is recorded (never read back from
+# ``engine.operations``), so work by another thread on the same engine cannot enter an entry. Only plain
+# arguments (int, float, Fraction or Box of int-part Fractions) are admitted, and the admission runs before
+# any conversion, so no caller code runs before the original route is chosen. Failed series (budget
+# exhausted, undecided quadrant) are never stored.
 _FUNCTION_CACHE: dict = {}
-_FUNCTION_CACHE_LIMIT = 1 << 16
+_FUNCTION_CACHE_LIMIT = 1 << 14
 _FUNCTION_RECORDS = threading.local()
+_RECORDING = 0                        # number of series being recorded, all threads (a fast-path hint)
 
 
-def _note_pi_made(engine, start: int) -> None:
-    """Tell the series being recorded on this thread that ``engine`` made its pi from ``start``."""
+def _records():
     stack = getattr(_FUNCTION_RECORDS, "stack", None)
-    if stack:
-        for record in stack:
-            if record[0] is engine and record[1] is None:
-                record[1], record[2] = start, engine.operations
+    if stack is None:
+        stack = _FUNCTION_RECORDS.stack = []
+    return stack
 
 
-def _exact_box(value) -> bool:
-    return type(value) is Box and type(value.lo) is Fraction and type(value.hi) is Fraction
+def _count_charge(engine) -> None:
+    for record in getattr(_FUNCTION_RECORDS, "stack", ()):
+        if record[0] is engine:
+            record[1] += 1
+
+
+def _pi_marks(engine):
+    """The records of this thread on ``engine`` that have not seen its pi made, with their counts now."""
+    return [(record, record[1]) for record in getattr(_FUNCTION_RECORDS, "stack", ())
+            if record[0] is engine and record[2] is None]
+
+
+def _note_pi_made(marks) -> None:
+    for record, start in marks:
+        if record[2] is None:
+            record[2], record[3] = start, record[1]
+
+
+def _plain_fraction(value) -> bool:
+    return type(value) is Fraction and type(value.numerator) is int and type(value.denominator) is int
+
+
+def _plain_argument(value) -> bool:
+    kind = type(value)
+    if kind is int or kind is float:
+        return True
+    if kind is Fraction:
+        return _plain_fraction(value)
+    return kind is Box and _plain_fraction(value.lo) and _plain_fraction(value.hi)
 
 
 def _reused(engine, name: str, x):
-    uncached = getattr(engine, "_" + name + "_uncached")
+    global _RECORDING
+    uncached = getattr(type(engine), "_" + name + "_uncached")
     key = _pi_cache_key(engine)
-    if key is None:
-        return uncached(x)
+    made_pi = engine._pi if key is not None else None
+    if (key is None or not _plain_argument(x)
+            or not (made_pi is None or (type(made_pi) is Box and _plain_argument(made_pi)))):
+        return uncached(engine, x)
     x = engine.box(x)
-    made_pi = engine._pi
-    if not _exact_box(x) or not (made_pi is None or _exact_box(made_pi)):
-        return uncached(x)
     entry_key = (key, name, x.lo, x.hi, made_pi)
     with _PI_CACHE_LOCK:
         cached = _FUNCTION_CACHE.get(entry_key)
@@ -582,21 +616,22 @@ def _reused(engine, name: str, x):
             for _ in range(after):
                 engine._charge()
         return result
-    entry = engine.operations
-    record = [engine, None, None]
-    stack = getattr(_FUNCTION_RECORDS, "stack", None)
-    if stack is None:
-        stack = _FUNCTION_RECORDS.stack = []
+    record = [engine, 0, None, None]
+    stack = _records()
+    with _PI_CACHE_LOCK:
+        _RECORDING += 1
     stack.append(record)
     try:
-        result = uncached(x)
+        result = uncached(engine, x)
     finally:
         stack.pop()
-    if key == _pi_cache_key(engine) and type(engine.operations) is int:
-        if record[1] is None:
-            charges = (engine.operations - entry, None)
+        with _PI_CACHE_LOCK:
+            _RECORDING -= 1
+    if key == _pi_cache_key(engine):
+        if record[2] is None:
+            charges = (record[1], None)
         else:
-            charges = (record[1] - entry, engine.operations - record[2])
+            charges = (record[2], record[1] - record[3])
         with _PI_CACHE_LOCK:
             if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
                 del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]

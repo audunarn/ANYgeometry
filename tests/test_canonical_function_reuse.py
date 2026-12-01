@@ -156,3 +156,124 @@ def test_parallel_reuse_keeps_exact_results_and_accounting():
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(compute, items))
     assert results == [expected[item] for item in items]
+
+
+# ---- review round 1: nothing of the caller runs, and nothing foreign is recorded, before the original route
+
+
+def test_other_thread_work_on_the_same_engine_never_enters_an_entry():
+    import sys, threading
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for trial in range(6):
+            _clear()
+            shared, stop = ep.Canonical(ep.L_MAX), threading.Event()
+
+            def noise():
+                while not stop.is_set():
+                    shared._charge()
+            worker = threading.Thread(target=noise)
+            worker.start()
+            try:
+                shared.atan(Fraction(9, 10))
+            finally:
+                stop.set(); worker.join()
+            fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
+            assert fresh.atan(Fraction(9, 10)) == oracle.atan(Fraction(9, 10))
+            assert _state(fresh) == _state(oracle), trial
+    finally:
+        sys.setswitchinterval(previous)
+
+
+class _Sneaky(int):
+    def __new__(cls, value, engine):
+        made = super().__new__(cls, value)
+        made.engine = engine
+        return made
+
+    def __int__(self):
+        self.engine.pi = lambda e=self.engine: e.box(2)
+        return int.__int__(self)
+
+    def __index__(self):
+        return self.__int__()
+
+
+def test_argument_conversion_runs_on_the_original_route():
+    ep.Canonical(0).sincos(1)
+    engine, oracle = ep.Canonical(0), Legacy(0)
+    results = []
+    for target in (engine, oracle):
+        try:
+            results.append(target.sincos(_Sneaky(1, target)))
+        except Exception as error:                   # the same outcome either way, whatever it is
+            results.append((type(error), str(error)))
+    assert results[0] == results[1]
+    assert engine.operations == oracle.operations
+
+
+def test_instance_attribute_named_like_the_helper_takes_the_original_route():
+    for name, argument in (('atan', 0), ('sincos', Fraction(1, 3))):
+        engine = ep.Canonical(0)
+        setattr(engine, '_' + name + '_uncached', None)
+        oracle = Legacy(0)
+        assert getattr(engine, name)(argument) == getattr(oracle, name)(argument)
+        assert engine.operations == oracle.operations
+
+
+def test_fraction_with_unhashable_parts_takes_the_original_route():
+    class UnhashableInt(int):
+        __hash__ = None
+
+    class Third(float):
+        def as_integer_ratio(self):
+            return UnhashableInt(1), 3
+    value = Fraction(Third(1 / 3))
+    ep.Canonical(0).sincos(Fraction(1, 3))
+    engine, oracle = ep.Canonical(0), Legacy(0)
+    assert engine.sincos(value) == oracle.sincos(value)
+    assert _state(engine) == _state(oracle)
+
+
+def _base_pi(self):
+    """3f1db90's ``pi`` body, verbatim, as the accounting oracle for engines that decline reuse."""
+    if self._pi is None:
+        key = ep._pi_cache_key(self)
+        with ep._PI_CACHE_LOCK:
+            cached = ep._PI_CACHE.get(key) if key is not None else None
+        if cached is not None:
+            enclosure, charges = cached
+            for _ in range(charges):
+                self._charge()
+            self._pi = enclosure
+            return self._pi
+        before = self.operations
+        self._pi = self.sub(self.mul(16, self._atan_series(self.box(Fraction(1, 5)))),
+                            self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
+        if key is not None and key == ep._pi_cache_key(self):
+            with ep._PI_CACHE_LOCK:
+                if key not in ep._PI_CACHE and len(ep._PI_CACHE) >= 8:
+                    del ep._PI_CACHE[next(iter(ep._PI_CACHE))]
+                ep._PI_CACHE[key] = (self._pi, self.operations-before)
+    return self._pi
+
+
+def test_pi_reads_operations_as_the_original_on_a_declining_subclass():
+    class Counting(ep.Canonical):
+        @property
+        def operations(self):
+            self.reads += 1
+            return self.backing
+
+        @operations.setter
+        def operations(self, value):
+            self.backing = value
+
+        def __init__(self, level):
+            self.reads = 0
+            super().__init__(level)
+    actual, oracle = Counting(0), Counting(0)
+    actual.pi()
+    _base_pi(oracle)
+    assert (actual.reads, actual.backing, actual._pi) == (oracle.reads, oracle.backing, oracle._pi)
