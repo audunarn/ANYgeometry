@@ -38,15 +38,19 @@ def _call(engine, name, argument):
 
 @pytest.mark.parametrize('level', [0, 2, ep.L_MAX])
 @pytest.mark.parametrize('name, argument', CASES)
-def test_warm_reuse_matches_the_original_series(level, name, argument):
+def test_warm_reuse_matches_the_original_series(level, name, argument, monkeypatch):
     oracle = Legacy(level)
     expected = _call(oracle, name, argument)
     cold, warm = ep.Canonical(level), ep.Canonical(level)
     assert _call(cold, name, argument) == expected
     assert _state(cold) == _state(oracle)
+    series = []
+    original = ep._NATIVE_SERIES[name]
+    monkeypatch.setitem(ep._NATIVE_SERIES, name, lambda engine, x: series.append(x) or original(engine, x))
     result = _call(warm, name, argument)
     assert result == expected and _state(warm) == _state(oracle)
-    assert result is _call(ep.Canonical(level), name, argument)  # the reuse path is active
+    assert series == []                                           # the reuse path is active: no series ran
+    assert result is not _call(ep.Canonical(level), name, argument)  # each hit returns fresh objects
 
 
 @pytest.mark.parametrize('name, argument', CASES)
@@ -378,3 +382,27 @@ def test_caller_made_instance_dict_runs_no_caller_code_in_the_gate():
         assert engine.operations == oracle.operations
     finally:
         Loud.armed = False
+
+
+# ---- C2 hardening: entries hold int parts only; hits return fresh objects
+
+
+def test_mutating_a_returned_enclosure_does_not_reach_a_later_hit():
+    first = ep.Canonical(0).atan(Fraction(1, 7))
+    expected = Legacy(0).atan(Fraction(1, 7))
+    object.__setattr__(first, 'lo', Fraction(5))       # a caller rebinding a field of its own copy
+    assert ep.Canonical(0).atan(Fraction(1, 7)) == expected
+
+
+def test_entries_keep_no_argument_or_result_objects():
+    argument = Fraction(1, 3)
+    result = ep.Canonical(0).sincos(argument)
+    for key, value in ep._FUNCTION_CACHE.items():
+        for item in (key, value):
+            stack = [item]
+            while stack:
+                current = stack.pop()
+                assert current is not argument and current is not result
+                assert type(current) in (tuple, int, str, bool, type(None)), type(current)
+                if type(current) is tuple:
+                    stack.extend(current)

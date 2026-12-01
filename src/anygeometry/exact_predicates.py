@@ -560,7 +560,19 @@ def _pi_cache_key(engine):
 # ``engine.operations``), so work by another thread on the same engine cannot enter an entry. Only plain
 # arguments (int, float, Fraction or Box of int-part Fractions) are admitted, and the admission runs before
 # any conversion, so no caller code runs before the original route is chosen. Failed series (budget
-# exhausted, undecided quadrant) are never stored.
+# exhausted, undecided quadrant) are never stored. Keys and stored results hold only the int parts of the
+# enclosures; a hit returns fresh Box/Fraction objects, so no entry shares an object with a caller.
+#
+# Owner contract for the pi and function reuse (RS-1, 2026-12-01; decisions C1 + C2):
+# C1  A Canonical engine is used by one thread at a time. certified_compare builds a fresh engine per level
+#     and never shares it; different engines in different threads are fully supported. Concurrent use of
+#     one engine (including another thread writing its attributes) is not defended: the original
+#     ``operations += 1`` already loses updates there.
+# C2  Callers do not write or delete private state of Fraction or Box objects (``Fraction._numerator``,
+#     Box slots), in arguments, in returned enclosures or anywhere else. Such writes are not defended.
+# Within the contract, every value, exception, operation count (including the operation at which a budget
+# is exhausted) and the engine's ``_pi`` afterwards equal the uncached series; engines that decline reuse
+# (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original code.
 _FUNCTION_CACHE: dict = {}
 _FUNCTION_CACHE_LIMIT = 1 << 14
 _FUNCTION_RECORDS = threading.local()
@@ -606,6 +618,24 @@ def _plain_argument(value) -> bool:
     return kind is Box and _plain_fraction(value.lo) and _plain_fraction(value.hi)
 
 
+def _int_parts(box) -> tuple[int, int, int, int]:
+    return box.lo.numerator, box.lo.denominator, box.hi.numerator, box.hi.denominator
+
+
+def _frozen(result):
+    """The int parts of a series result (a Box or a tuple of Boxes), or None when not plain."""
+    boxes = (result,) if type(result) is Box else result if type(result) is tuple else None
+    if boxes is None or not all(type(box) is Box and _plain_argument(box) for box in boxes):
+        return None
+    return type(result) is Box, tuple(_int_parts(box) for box in boxes)
+
+
+def _thawed(frozen):
+    single, parts = frozen
+    boxes = tuple(Box(Fraction(a, b), Fraction(c, d)) for a, b, c, d in parts)
+    return boxes[0] if single else boxes
+
+
 def _begin_record(engine):
     global _RECORDING
     record = [engine, 0, None, None]
@@ -630,25 +660,27 @@ def _reused(engine, name: str, x):
             or not (made_pi is None or (type(made_pi) is Box and _plain_argument(made_pi)))):
         return uncached(engine, x)
     x = engine.box(x)
-    entry_key = (key, name, x.lo, x.hi, made_pi)
+    entry_key = (key, name, _int_parts(x), None if made_pi is None else _int_parts(made_pi))
     with _PI_CACHE_LOCK:
         cached = _FUNCTION_CACHE.get(entry_key)
     if cached is not None:
-        result, before, after = cached
+        frozen, before, after = cached
         for _ in range(before):
             engine._charge()
         if after is not None:
             engine.pi()
             for _ in range(after):
                 engine._charge()
-        return result
+        return _thawed(frozen)
     record = _begin_record(engine)
     try:
         result = uncached(engine, x)
     finally:
         _end_record(record)
     # Store only when the engine's pi changed through this series alone (another thread may make it).
-    if key == _pi_cache_key(engine) and (engine._pi is made_pi if record[2] is None else True):
+    frozen = _frozen(result)
+    if (frozen is not None and key == _pi_cache_key(engine)
+            and (engine._pi is made_pi if record[2] is None else True)):
         if record[2] is None:
             charges = (record[1], None)
         else:
@@ -656,7 +688,7 @@ def _reused(engine, name: str, x):
         with _PI_CACHE_LOCK:
             if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
                 del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]
-            _FUNCTION_CACHE[entry_key] = (result,) + charges
+            _FUNCTION_CACHE[entry_key] = (frozen,) + charges
     return result
 
 

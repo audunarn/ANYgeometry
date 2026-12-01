@@ -4,6 +4,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- RS-1 exact canonical function reuse (`exact_predicates`): the pi enclosure is reused again for engines that carry
+  `planar_arcs` node memos (`_num_memo`/`_num_alive`; before, about 10,000 pi series per floating-tripod mesh were
+  recomputed), and `Canonical.sincos`/`Canonical.atan` share completed series between engines, keyed by precision,
+  function, argument interval and the engine's pi state, replaying the series' own charges (and making the engine's pi
+  at the same point) so values, exceptions, operation counts, budget exhaustion and `_pi` equal the uncached series.
+  Results unchanged (floating-tripod mesh digest identical). Owner contract (2026-12-01, C1 + C2): a `Canonical` engine
+  is used by one thread at a time; callers do not write or delete private state of `Fraction` or `Box` objects. Engines
+  that decline reuse (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original code.
+
 - N3 face lift (N3a plane, N3b cylinder, N3c cone): new public `display_tessellation.face_display_mesh(model, face_id, tol)`
   returning a frozen `FaceDisplayMesh` (points, triangles, chart, ring_vertex_count, source, sense, face_tolerance,
   deviation_bound, trim_sag_bound, degenerate_count) or a typed `DisplayTrimRefused`: the N2 chart mesh of the face's N1
