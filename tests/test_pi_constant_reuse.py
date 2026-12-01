@@ -238,3 +238,30 @@ def test_parallel_reuse_keeps_exact_results_and_accounting():
         results = list(pool.map(compute, levels))
     assert results == [expected[level] for level in levels]
     assert len(ep._PI_CACHE) <= 8
+
+
+@pytest.mark.parametrize('level', [0, 2, ep.L_MAX])
+def test_planar_arc_node_memo_keeps_exact_reuse(level):
+    # planar_arcs.Num memoizes node enclosures on the engine (_num_memo/_num_alive) before an inner
+    # node asks for pi; that memo must not disable the reuse, and interval/charges stay the legacy ones.
+    from anygeometry import planar_arcs as pa
+    cached = ep.Canonical(level).pi()
+    expression = pa._pi() + pa.Num(Fraction(1, 3))
+    actual = ep.Canonical(level)
+    result = expression.box(actual)
+    assert set(vars(actual)) >= {'_num_memo', '_num_alive'}
+    oracle = ep.Canonical(level)
+    expected = oracle.add(legacy_pi(oracle), oracle.box(Fraction(1, 3)))
+    assert result == expected
+    assert actual.operations == oracle.operations
+    assert actual._pi is cached  # the shared enclosure was reused, not recomputed
+
+
+def test_planar_arc_memo_names_with_other_types_decline_reuse():
+    ep.Canonical(0).pi()
+    for name, value in (('_num_memo', []), ('_num_alive', {}), ('_num_other', {})):
+        engine = ep.Canonical(0)
+        setattr(engine, name, value)
+        assert ep._pi_cache_key(engine) is None
+        oracle = ep.Canonical(0)
+        assert engine.pi() == legacy_pi(oracle) and engine.operations == oracle.operations

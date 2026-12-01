@@ -484,6 +484,8 @@ _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
 _PI_CACHE_LOCK = RLock()
+_PI_ENGINE_STATE = frozenset(('level', 'bits', 'grid', 'operations', '_pi'))
+_PI_MEMO_STATE = {'_num_memo': dict, '_num_alive': list}
 
 
 def _pi_cache_key(engine):
@@ -505,8 +507,15 @@ def _pi_cache_key(engine):
                    for name, value in _NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = vars(engine)
-    if state.keys() != {'level', 'bits', 'grid', 'operations', '_pi'}:
-        return None
+    keys = state.keys()
+    if keys != _PI_ENGINE_STATE:
+        # planar_arcs.Num memoizes node enclosures on the engine (``_num_memo`` dict, ``_num_alive``
+        # list). Neither name exists on Canonical (its namespace is checked above), so plain builtin
+        # containers under exactly these names cannot redirect any arithmetic of the Machin series.
+        extra = keys - _PI_ENGINE_STATE
+        if (not _PI_ENGINE_STATE <= keys or not extra <= _PI_MEMO_STATE.keys()
+                or any(type(state[name]) is not _PI_MEMO_STATE[name] for name in extra)):
+            return None
     level, bits, grid, operations = (state[name] for name in
                                      ('level', 'bits', 'grid', 'operations'))
     if (any(type(value) is not int for value in (level, bits, grid, operations))
