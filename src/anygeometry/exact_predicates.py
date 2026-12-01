@@ -401,15 +401,23 @@ class Canonical:
                 if marks:
                     _note_pi_made(marks)
                 return self._pi
-            before = self.operations
-            # Machin: pi = 16 atan(1/5) - 4 atan(1/239).
-            self._pi = self.sub(self.mul(16, self._atan_series(self.box(Fraction(1, 5)))),
-                                self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
+            # Machin: pi = 16 atan(1/5) - 4 atan(1/239). A reusable engine's series counts its own
+            # charges on this thread (never read back from ``operations``, which another thread may
+            # also advance); a declining engine runs exactly the original series.
+            if key is None:
+                before = self.operations      # the original series' read, kept for declining engines
+            record = _begin_record(self) if key is not None else None
+            try:
+                self._pi = self.sub(self.mul(16, self._atan_series(self.box(Fraction(1, 5)))),
+                                    self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
+            finally:
+                if record is not None:
+                    _end_record(record)
             if key is not None and key == _pi_cache_key(self):
                 with _PI_CACHE_LOCK:
                     if key not in _PI_CACHE and len(_PI_CACHE) >= 8:
                         del _PI_CACHE[next(iter(_PI_CACHE))]
-                    _PI_CACHE[key] = (self._pi, self.operations-before)
+                    _PI_CACHE[key] = (self._pi, record[1])
             if marks:
                 _note_pi_made(marks)
         return self._pi
@@ -521,6 +529,8 @@ def _pi_cache_key(engine):
                    for name, value in _NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = vars(engine)
+    if type(state) is not dict or any(type(name) is not str for name in state):
+        return None                   # inspected without running any code of the caller
     keys = state.keys()
     if keys != _PI_ENGINE_STATE:
         # planar_arcs.Num memoizes node enclosures on the engine (``_num_memo`` dict, ``_num_alive``
@@ -554,6 +564,7 @@ def _pi_cache_key(engine):
 _FUNCTION_CACHE: dict = {}
 _FUNCTION_CACHE_LIMIT = 1 << 14
 _FUNCTION_RECORDS = threading.local()
+_NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
 _RECORDING = 0                        # number of series being recorded, all threads (a fast-path hint)
 
 
@@ -595,9 +606,24 @@ def _plain_argument(value) -> bool:
     return kind is Box and _plain_fraction(value.lo) and _plain_fraction(value.hi)
 
 
-def _reused(engine, name: str, x):
+def _begin_record(engine):
     global _RECORDING
-    uncached = getattr(type(engine), "_" + name + "_uncached")
+    record = [engine, 0, None, None]
+    with _PI_CACHE_LOCK:
+        _RECORDING += 1
+    _records().append(record)
+    return record
+
+
+def _end_record(record) -> None:
+    global _RECORDING
+    _records().pop()
+    with _PI_CACHE_LOCK:
+        _RECORDING -= 1
+
+
+def _reused(engine, name: str, x):
+    uncached = _NATIVE_SERIES[name]       # the original bodies; never looked up on the engine or its class
     key = _pi_cache_key(engine)
     made_pi = engine._pi if key is not None else None
     if (key is None or not _plain_argument(x)
@@ -616,18 +642,13 @@ def _reused(engine, name: str, x):
             for _ in range(after):
                 engine._charge()
         return result
-    record = [engine, 0, None, None]
-    stack = _records()
-    with _PI_CACHE_LOCK:
-        _RECORDING += 1
-    stack.append(record)
+    record = _begin_record(engine)
     try:
         result = uncached(engine, x)
     finally:
-        stack.pop()
-        with _PI_CACHE_LOCK:
-            _RECORDING -= 1
-    if key == _pi_cache_key(engine):
+        _end_record(record)
+    # Store only when the engine's pi changed through this series alone (another thread may make it).
+    if key == _pi_cache_key(engine) and (engine._pi is made_pi if record[2] is None else True):
         if record[2] is None:
             charges = (record[1], None)
         else:

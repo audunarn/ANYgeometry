@@ -277,3 +277,96 @@ def test_pi_reads_operations_as_the_original_on_a_declining_subclass():
     actual.pi()
     _base_pi(oracle)
     assert (actual.reads, actual.backing, actual._pi) == (oracle.reads, oracle.backing, oracle._pi)
+
+
+# ---- review round 2: concurrent use of one engine, and caller-made state containers
+
+
+def _with_fast_switching(body):
+    import sys
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        body()
+    finally:
+        sys.setswitchinterval(previous)
+
+
+def test_pi_made_by_another_thread_never_enters_a_function_entry():
+    import threading
+    argument = ep.Box(Fraction(-1), Fraction(2))
+
+    def body():
+        for trial in range(8):
+            _clear()
+            ep.Canonical(ep.L_MAX).pi()                       # warm pi only
+            shared, start = ep.Canonical(ep.L_MAX), threading.Barrier(2)
+
+            def other():
+                start.wait()
+                shared.pi()
+            worker = threading.Thread(target=other)
+            worker.start()
+            start.wait()
+            shared.atan(argument)
+            worker.join()
+            fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
+            assert fresh.atan(argument) == oracle.atan(argument)
+            assert _state(fresh) == _state(oracle), trial
+    _with_fast_switching(body)
+
+
+def test_other_thread_work_never_enters_the_pi_entry_of_a_memo_engine():
+    import threading
+
+    def body():
+        for trial in range(8):
+            _clear()
+            shared, stop = ep.Canonical(ep.L_MAX), threading.Event()
+            shared._num_memo, shared._num_alive = {}, []
+
+            def noise():
+                while not stop.is_set():
+                    shared.add(1, 1)
+            worker = threading.Thread(target=noise)
+            worker.start()
+            try:
+                shared.pi()
+            finally:
+                stop.set(); worker.join()
+            fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
+            assert fresh.pi() == oracle.pi()
+            assert _state(fresh) == _state(oracle), trial
+    _with_fast_switching(body)
+
+
+def test_subclass_attribute_named_like_the_helper_takes_the_original_route():
+    class Custom(ep.Canonical):
+        _atan_uncached = None
+        _sincos_uncached = None
+    for name, argument in (('atan', 0), ('sincos', Fraction(1, 3))):
+        engine, oracle = Custom(0), Legacy(0)
+        assert getattr(engine, name)(argument) == getattr(oracle, name)(argument)
+        assert engine.operations == oracle.operations
+
+
+def test_caller_made_instance_dict_runs_no_caller_code_in_the_gate():
+    class Guarded(dict):
+        def keys(self):
+            raise RuntimeError('keys called')
+
+        def __iter__(self):
+            raise RuntimeError('iter called')
+
+    class Loud(str):
+        def __eq__(self, other):
+            raise RuntimeError('eq called')
+
+        __hash__ = str.__hash__
+    engine, oracle = ep.Canonical(0), Legacy(0)
+    object.__setattr__(engine, '__dict__', Guarded(vars(engine)))
+    assert engine.atan(0) == oracle.atan(0) and engine.operations == oracle.operations
+    engine, oracle = ep.Canonical(0), Legacy(0)
+    setattr(engine, Loud('_num_memo'), {})
+    assert engine.atan(Fraction(1, 7)) == oracle.atan(Fraction(1, 7))
+    assert engine.operations == oracle.operations
