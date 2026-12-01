@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 import math
+import threading
 from threading import RLock
 from typing import Sequence
 
@@ -383,6 +384,7 @@ class Canonical:
 
     def pi(self) -> Box:
         if self._pi is None:
+            start = self.operations
             key = _pi_cache_key(self)
             with _PI_CACHE_LOCK:
                 cached = _PI_CACHE.get(key) if key is not None else None
@@ -394,6 +396,7 @@ class Canonical:
                 for _ in range(charges):
                     self._charge()
                 self._pi = enclosure
+                _note_pi_made(self, start)
                 return self._pi
             before = self.operations
             # Machin: pi = 16 atan(1/5) - 4 atan(1/239).
@@ -404,9 +407,13 @@ class Canonical:
                     if key not in _PI_CACHE and len(_PI_CACHE) >= 8:
                         del _PI_CACHE[next(iter(_PI_CACHE))]
                     _PI_CACHE[key] = (self._pi, self.operations-before)
+            _note_pi_made(self, start)
         return self._pi
 
     def atan(self, x) -> Box:
+        return _reused(self, "atan", x)
+
+    def _atan_uncached(self, x) -> Box:
         x = self.box(x)
         if x.hi < 0:
             return self.neg(self.atan(self.neg(x)))
@@ -439,6 +446,9 @@ class Canonical:
 
     def sincos(self, x) -> tuple[Box, Box]:
         """Enclosures of (sin x, cos x)."""
+        return _reused(self, "sincos", x)
+
+    def _sincos_uncached(self, x) -> tuple[Box, Box]:
         x = self.box(x)
         pi = self.pi()
         half = self.div(pi, 2)
@@ -523,6 +533,75 @@ def _pi_cache_key(engine):
             or bits != grid_bits(level) or grid != 1 << bits):
         return None
     return bits, grid
+
+
+# Exact reuse of the canonical sin/cos and atan enclosures (RS-1). The same argument interval at the same
+# precision gives the same enclosure, so a completed series is shared between engines exactly as pi is.
+# An entry is keyed by the pi reuse key, the function, the argument interval and the engine's pi state at
+# entry (both series may make the engine's pi); it holds the result, the charges before the engine's pi was
+# made, and (when the call made it) the charges after it. A hit replays the charges through ``_charge`` and
+# makes the engine's pi through ``pi()`` at the same point, so the operation count, the operation at which
+# a budget is exhausted and the engine's ``_pi`` afterwards equal the uncached series. Failed series
+# (budget exhausted, undecided quadrant) are never stored.
+_FUNCTION_CACHE: dict = {}
+_FUNCTION_CACHE_LIMIT = 1 << 16
+_FUNCTION_RECORDS = threading.local()
+
+
+def _note_pi_made(engine, start: int) -> None:
+    """Tell the series being recorded on this thread that ``engine`` made its pi from ``start``."""
+    stack = getattr(_FUNCTION_RECORDS, "stack", None)
+    if stack:
+        for record in stack:
+            if record[0] is engine and record[1] is None:
+                record[1], record[2] = start, engine.operations
+
+
+def _exact_box(value) -> bool:
+    return type(value) is Box and type(value.lo) is Fraction and type(value.hi) is Fraction
+
+
+def _reused(engine, name: str, x):
+    uncached = getattr(engine, "_" + name + "_uncached")
+    key = _pi_cache_key(engine)
+    if key is None:
+        return uncached(x)
+    x = engine.box(x)
+    made_pi = engine._pi
+    if not _exact_box(x) or not (made_pi is None or _exact_box(made_pi)):
+        return uncached(x)
+    entry_key = (key, name, x.lo, x.hi, made_pi)
+    with _PI_CACHE_LOCK:
+        cached = _FUNCTION_CACHE.get(entry_key)
+    if cached is not None:
+        result, before, after = cached
+        for _ in range(before):
+            engine._charge()
+        if after is not None:
+            engine.pi()
+            for _ in range(after):
+                engine._charge()
+        return result
+    entry = engine.operations
+    record = [engine, None, None]
+    stack = getattr(_FUNCTION_RECORDS, "stack", None)
+    if stack is None:
+        stack = _FUNCTION_RECORDS.stack = []
+    stack.append(record)
+    try:
+        result = uncached(x)
+    finally:
+        stack.pop()
+    if key == _pi_cache_key(engine) and type(engine.operations) is int:
+        if record[1] is None:
+            charges = (engine.operations - entry, None)
+        else:
+            charges = (record[1] - entry, engine.operations - record[2])
+        with _PI_CACHE_LOCK:
+            if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
+                del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]
+            _FUNCTION_CACHE[entry_key] = (result,) + charges
+    return result
 
 
 # ----------------------------------------------------------------------------------- T3 decision policy

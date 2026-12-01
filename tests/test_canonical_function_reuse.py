@@ -1,0 +1,158 @@
+"""Exact reuse of canonical sin/cos and atan enclosures keeps intervals, accounting and engine state."""
+from fractions import Fraction
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+import anygeometry.exact_predicates as ep
+
+
+class Legacy(ep.Canonical):
+    """A subclass is never admitted to reuse: it runs the original series (the oracle)."""
+
+
+def _clear():
+    with ep._PI_CACHE_LOCK:
+        ep._PI_CACHE.clear()
+        getattr(ep, '_FUNCTION_CACHE', {}).clear()
+
+
+@pytest.fixture(autouse=True)
+def clear_constants():
+    _clear()
+    yield
+    _clear()
+
+
+CASES = [('sincos', Fraction(1, 3)), ('sincos', Fraction(5, 2)), ('sincos', Fraction(-9, 4)),
+         ('sincos', 0.7853981633974483), ('atan', Fraction(1, 7)), ('atan', Fraction(3)),
+         ('atan', Fraction(-7, 2)), ('atan', -0.25)]
+
+
+def _state(engine):
+    return engine.operations, engine._pi
+
+
+def _call(engine, name, argument):
+    return getattr(engine, name)(argument)
+
+
+@pytest.mark.parametrize('level', [0, 2, ep.L_MAX])
+@pytest.mark.parametrize('name, argument', CASES)
+def test_warm_reuse_matches_the_original_series(level, name, argument):
+    oracle = Legacy(level)
+    expected = _call(oracle, name, argument)
+    cold, warm = ep.Canonical(level), ep.Canonical(level)
+    assert _call(cold, name, argument) == expected
+    assert _state(cold) == _state(oracle)
+    result = _call(warm, name, argument)
+    assert result == expected and _state(warm) == _state(oracle)
+    assert result is _call(ep.Canonical(level), name, argument)  # the reuse path is active
+
+
+@pytest.mark.parametrize('name, argument', CASES)
+def test_preset_pi_state_is_part_of_the_reuse(name, argument):
+    for first_with_pi in (False, True):
+        _clear()
+        order = (True, False) if first_with_pi else (False, True)
+        for with_pi in order:
+            oracle, engine = Legacy(1), ep.Canonical(1)
+            if with_pi:
+                oracle.pi(); engine.pi()
+            assert _call(engine, name, argument) == _call(oracle, name, argument)
+            assert _state(engine) == _state(oracle)
+        warm, oracle = ep.Canonical(1), Legacy(1)
+        assert _call(warm, name, argument) == _call(oracle, name, argument)
+        assert _state(warm) == _state(oracle)
+
+
+def _budget_points(name, argument):
+    """Remaining budgets around every phase of the call: before, inside and after its pi."""
+    probe = Legacy(0)
+    _call(probe, name, argument)
+    total = probe.operations
+    points = {0, 1, 2, max(0, total-1), total, total+1}
+    pi_probe = Legacy(0)
+    pi_probe.pi()
+    pi_charges = pi_probe.operations
+    for offset in range(0, total+1, max(1, total // 12)):
+        points.add(offset)
+    points.update(range(max(0, pi_charges-2), min(total, pi_charges+3)))
+    return sorted(points)
+
+
+@pytest.mark.parametrize('name, argument', CASES)
+def test_warm_reuse_exhausts_at_the_same_operation_with_the_same_state(name, argument):
+    _call(ep.Canonical(0), name, argument)               # warm the shared entry
+    for remaining in _budget_points(name, argument):
+        actual, oracle = ep.Canonical(0), Legacy(0)
+        for engine in (actual, oracle):
+            engine.operations = ep._MAX_OPERATIONS - remaining
+        outcomes = []
+        for engine in (actual, oracle):
+            try:
+                outcomes.append(_call(engine, name, argument))
+            except ep._BudgetExhausted:
+                outcomes.append('exhausted')
+        assert outcomes[0] == outcomes[1], remaining
+        assert _state(actual) == _state(oracle), remaining
+
+
+def test_undecided_quadrant_is_not_cached():
+    wide = ep.Box(Fraction(3, 4), Fraction(4, 5))              # straddles pi/4 (quadrant boundary)
+    for _ in range(2):
+        actual, oracle = ep.Canonical(0), Legacy(0)
+        for engine in (actual, oracle):
+            with pytest.raises(ep._BudgetExhausted):
+                engine.sincos(wide)
+        assert _state(actual) == _state(oracle)
+    assert not any(key[1] == 'sincos' and key[2] == wide.lo for key in ep._FUNCTION_CACHE)
+
+
+def test_instance_hook_subclass_and_class_replacement_decline(monkeypatch):
+    ep.Canonical(0).sincos(Fraction(1, 3))
+    hooked, oracle = ep.Canonical(0), Legacy(0)
+    for engine in (hooked, oracle):
+        engine._atan_series = lambda x, e=engine: e.box(0)
+    assert hooked.atan(Fraction(3)) == oracle.atan(Fraction(3))
+    assert _state(hooked) == _state(oracle)
+    monkeypatch.setattr(ep.Canonical, '_atan_series', lambda self, x: self.box(0))
+    actual, oracle = ep.Canonical(0), Legacy(0)
+    assert actual.atan(Fraction(1, 7)) == oracle.atan(Fraction(1, 7)) == ep.Box(Fraction(0), Fraction(0))
+    assert _state(actual) == _state(oracle)
+
+
+def test_changed_instance_precision_is_not_misidentified():
+    ep.Canonical(0).sincos(Fraction(1, 3))
+    actual, oracle = ep.Canonical(0), Legacy(0)
+    for engine in (actual, oracle):
+        engine.bits += 1
+        engine.grid *= 2
+    assert actual.sincos(Fraction(1, 3)) == oracle.sincos(Fraction(1, 3))
+    assert _state(actual) == _state(oracle)
+
+
+def test_planar_arc_memo_engine_reuses_with_legacy_accounting():
+    from anygeometry import planar_arcs as pa
+    ep.Canonical(2).sincos(Fraction(5, 2))
+    expression = pa.Num(f=lambda engine: engine.sincos(Fraction(5, 2))[0]) + pa.Num(Fraction(1, 3))
+    actual, oracle = ep.Canonical(2), Legacy(2)
+    result = expression.box(actual)
+    expected = oracle.add(oracle.sincos(Fraction(5, 2))[0], oracle.box(Fraction(1, 3)))
+    assert result == expected and _state(actual) == _state(oracle)
+
+
+def test_parallel_reuse_keeps_exact_results_and_accounting():
+    expected = {}
+    for level in range(ep.L_MAX+1):
+        for name, argument in CASES:
+            oracle = Legacy(level)
+            expected[level, name, argument] = (_call(oracle, name, argument), _state(oracle))
+
+    def compute(item):
+        level, name, argument = item
+        engine = ep.Canonical(level)
+        return _call(engine, name, argument), _state(engine)
+    items = list(expected)*3
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(compute, items))
+    assert results == [expected[item] for item in items]
