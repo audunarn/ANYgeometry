@@ -552,3 +552,36 @@ def test_reuse_state_names_have_no_other_binding():
     for path in root.glob("*.py"):
         if path.name != "exact_predicates.py":
             assert not pattern.search(path.read_text(encoding="utf8")), path.name
+
+
+@pytest.mark.parametrize("trigger", range(1, 330))
+def test_profile_callback_series_between_record_steps_is_harmless(trigger):
+    """A profile callback that runs another series on this thread at any call return inside a series."""
+    import sys
+    ep._FUNCTION_CACHE.clear()
+    expected = Legacy(2).atan(ep.Box(Fraction(1, 7), Fraction(1, 7)))
+    ep._FUNCTION_CACHE.clear()
+    state = {"n": 0, "busy": False, "on": False}
+
+    def hook(frame, event, arg):
+        if (event != "c_return" or state["busy"] or not state["on"]
+                or getattr(arg, "__name__", "") not in ("setdefault", "get", "append", "pop", "__delitem__")):
+            return
+        state["n"] += 1
+        if state["n"] == trigger:
+            state["busy"] = True
+            try:
+                ep.Canonical(2).atan(ep.Box(Fraction(1, 5), Fraction(1, 5)))
+            finally:
+                state["busy"] = False
+
+    engine = ep.Canonical(2)
+    sys.setprofile(hook)
+    state["on"] = True
+    try:
+        got = engine.atan(ep.Box(Fraction(1, 7), Fraction(1, 7)))
+    finally:
+        state["on"] = False
+        sys.setprofile(None)
+    assert (got.lo, got.hi) == (expected.lo, expected.hi)
+    assert ep._FUNCTION_RECORDS == {}

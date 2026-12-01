@@ -604,10 +604,6 @@ _FUNCTION_RECORDS: dict = {}          # thread id -> stack of open series record
 _NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
 
 
-def _records():
-    return _FUNCTION_RECORDS.setdefault(threading.get_ident(), [])
-
-
 def _count_charge(engine) -> None:
     for record in _FUNCTION_RECORDS.get(threading.get_ident(), ()):
         if record[0] is engine:
@@ -673,17 +669,25 @@ def _thawed(frozen):
 
 
 def _begin_record(engine):
+    # No gap between publishing a stack and putting the record on it: a profile callback that runs a series
+    # on this thread between two steps would otherwise see (or remove) a half-built entry.
     record = [engine, 0, None, None]
-    _records().append(record)
+    ident = threading.get_ident()
+    stack = _FUNCTION_RECORDS.get(ident)
+    if stack is None:
+        _FUNCTION_RECORDS[ident] = [record]
+    else:
+        stack.append(record)
     return record
 
 
 def _end_record(record) -> None:
     ident = threading.get_ident()
-    stack = _FUNCTION_RECORDS[ident]
-    stack.pop()
-    if not stack:
-        _FUNCTION_RECORDS.pop(ident, None)       # empty at rest; tolerant of a re-entrant cleanup
+    stack = _FUNCTION_RECORDS.get(ident)
+    if stack:
+        stack.pop()
+        if not stack and _FUNCTION_RECORDS.get(ident) is stack:
+            del _FUNCTION_RECORDS[ident]       # empty at rest
 
 
 def _reused(engine, name: str, x):
