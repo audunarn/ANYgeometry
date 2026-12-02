@@ -1547,8 +1547,9 @@ they are frozen in this slice.
 Platforms (2026-12-02): the aligned 400-vertex polygon was accepted on macos-15-intel in every CI run. Measured
 (temporary diagnostic run 46846341644): the fixture's vertices (libm `cos` / `sin`) differ by an ulp or so on every
 platform (133 of 520 points on macos-15-intel), and N1's samples of 10 of its 30 arcs differ there even from identical
-points; with those inputs every merged cut is bitwise equal in 3D, so C1 identifies them and the mesh is certified.
-The lift is the same function of its inputs everywhere: the runner's recorded inputs give its mesh bit for bit on
-Windows. N1 samples are therefore not bit-identical across platforms (each platform's samples carry their own
+points; with those inputs no two cut points coincide in the chart, so nothing is merged (C1's check does not run;
+Codex review) and the mesh is certified. With the Windows inputs the cuts do coincide, and C1 refuses (two cancelled
+chain edges' ends differ by rounding). The lift is the same function of its inputs everywhere: the runner's recorded
+inputs give its mesh points bit for bit on Windows (`trim_sag_bound` still evaluates libm functions). N1 samples are therefore not bit-identical across platforms (each platform's samples carry their own
 certificates); a test of a C1 outcome uses recorded inputs (`tests/data/display_lift_aligned_polygon_inputs.json`).
 

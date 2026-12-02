@@ -720,7 +720,11 @@ def recorded_aligned_polygon(runner):
     come from libm ``cos`` / ``sin`` and N1 evaluates the arcs with them, so both differ by an ulp
     or so between platforms (macos-15-intel: 133 points, 10 arcs from the same points); a C1
     outcome is a decision on exact bits, so a test of one needs fixed inputs.  Yields the model,
-    the face and the tolerance; the lift sees the recorded arc samples while the context is open."""
+    the face, the tolerance and a list that records every call of the lift's C1 check
+    (``_check_identified``); while the context is open N1 returns the recorded arc samples (the
+    public sampler goes through the same private one, so the lift and the oracles both see them).
+    The recorded arcs must be exactly the model's arc edges, each with the live samples' shape and
+    endpoints (the replayed model points), so a stale or partial data file fails here."""
     data = json.loads(ALIGNED_INPUTS.read_text(encoding="utf-8"))[runner]
     points = iter([tuple(float.fromhex(c) for c in p) for p in data["points"]])
     arcs = {int(k): np.array([[float.fromhex(c) for c in p] for p in v]) for k, v in data["arc_samples"].items()}
@@ -728,21 +732,28 @@ def recorded_aligned_polygon(runner):
     with patch.object(GeometryModel, "add_point", lambda self, x, y, z=0.0: add_point(self, *next(points))):
         g, face = big_polygon(aligned=True)
     assert next(points, None) is None
+    tol = dt.DisplayTolerance(corpus.INTERACTION_STEP)
+    hole_edges = [use.edge for hole in g.faces[face].holes for use in hole]
+    assert sorted(arcs) == sorted(e for e in hole_edges if type(g.edges[e].curve).__name__ == "Arc")
+    for edge_id, recorded_points in arcs.items():
+        live = np.asarray(dt.edge_display_samples(g, edge_id, tol).points)
+        assert live.shape == recorded_points.shape
+        assert np.array_equal(live[[0, -1]].view(np.uint64), recorded_points[[0, -1]].view(np.uint64))
     samples = dt._edge_display_samples_and_allowance
 
     def recorded(model, edge_id, tol):
         s, rounding, trim = samples(model, edge_id, tol)
-        if edge_id in arcs:
-            assert np.asarray(s.points).shape == arcs[edge_id].shape
-            s = replace(s, points=arcs[edge_id].copy())
-        return s, rounding, trim
-    public = dt.edge_display_samples
+        return (replace(s, points=arcs[edge_id].copy()) if edge_id in arcs else s), rounding, trim
+    from anygeometry import _display_lift
+    identified = []
+    check = _display_lift._check_identified
 
-    def recorded_public(model, edge_id, tol):
-        s = public(model, edge_id, tol)
-        return replace(s, points=arcs[edge_id].copy()) if edge_id in arcs else s
-    with patch.object(dt, "_edge_display_samples_and_allowance", recorded),             patch.object(dt, "edge_display_samples", recorded_public):
-        yield g, face, dt.DisplayTolerance(corpus.INTERACTION_STEP)
+    def spy(*args):
+        identified.append(args[0])
+        return check(*args)
+    with (patch.object(dt, "_edge_display_samples_and_allowance", recorded),
+          patch.object(_display_lift, "_check_identified", spy)):
+        yield g, face, tol, identified
 
 
 def test_aligned_400_vertex_polygon_with_20_holes_is_refused_by_the_exact_identification_rule():
@@ -750,24 +761,29 @@ def test_aligned_400_vertex_polygon_with_20_holes_is_refused_by_the_exact_identi
     whose 3D points differ by rounding; owner decision C1 (2026-11-27): identifications are exact,
     so it is refused ``TRIM_INVALID`` (bolt-hole columns keep the consumer's old route).  The
     jittered bench face stays accepted and certified."""
-    with recorded_aligned_polygon("windows-latest") as (g, face, tol):   # fixed inputs (C1 decides on bits)
+    with recorded_aligned_polygon("windows-latest") as (g, face, tol, identified):   # fixed inputs: C1 decides on bits
         assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, tol))
+    assert identified == [face]                       # its cuts coincide: the C1 check ran and refused
     g, face = big_polygon()
     _check_certified(g, face, tol, _mesh(g, face, tol), grid_triangles=8)
 
 
-def test_the_aligned_polygon_as_macos_intel_builds_it_is_exactly_identified_and_certified():
+def test_the_aligned_polygon_as_macos_intel_builds_it_has_no_coincident_cuts_and_is_certified():
     """CI 2026-11-30 (macos-15-intel, every run): the aligned polygon was accepted there.  Its inputs
     differ by rounding (libm ``cos`` / ``sin`` in the fixture and in N1's arc samples), and with
-    them every merged cut is bitwise equal in 3D, so C1 identifies them: accepted, and the
-    independent oracles certify the mesh.  The lift is the same function of its inputs on every
-    platform: these recorded inputs give this mesh, bit for bit, everywhere (its points' digest as
-    computed on that runner, run 46073489288's acceptance reproduced on Windows)."""
-    with recorded_aligned_polygon("macos-15-intel") as (g, face, tol):
+    them no two cut points coincide in the chart: nothing is merged, C1's check does not run (Codex
+    review), the mesh is accepted and the independent oracles certify it.  The lift's points and
+    triangles are the same function of its inputs on every platform: these recorded inputs give
+    the mesh computed on that runner, points bit for bit (digest) and the same triangles (digest;
+    ``trim_sag_bound`` still evaluates libm functions and is not pinned)."""
+    with recorded_aligned_polygon("macos-15-intel") as (g, face, tol, identified):
         mesh = _mesh(g, face, tol)
         _check_certified(g, face, tol, mesh, grid_triangles=8)
+    assert identified == []
     assert (len(mesh.points), len(mesh.triangles)) == (2604, 2638)
     assert hashlib.sha256(np.ascontiguousarray(mesh.points).tobytes()).hexdigest()[:16] == "ccd4a0552d022d66"
+    triangles = np.ascontiguousarray(np.asarray(mesh.triangles, dtype=np.int64))
+    assert hashlib.sha256(triangles.tobytes()).hexdigest()[:16] == "efd50cae392df6cb"
 
 
 def test_small_fuzz_planar_faces_with_round_holes():
