@@ -1,11 +1,14 @@
 """The exact function cache stays small in the real planner and worker children.
 
-``package_worker_ledger`` walks every reset store against a shared 80,000-identity bound, so a large
+``package_worker_ledger`` walks the reset stores that have no budget of their own against a shared
+80,000-identity bound, so a large
 ``exact_predicates._FUNCTION_CACHE`` declines parallel planning (about 3,000 cached ``sincos`` series still
 pass, 5,000 do not; about 21 identities per ``sincos`` and 15 per ``atan`` entry). This is an accepted limit
-(owner, 2026-12-02): the ledger is built only in the fresh planner and worker children, where the cache is
-nearly empty at that point and cannot fill afterwards, because the planning manifest adds ``__slotnames__``
-to ``Box``/``Canonical`` and the reuse gate then refuses. This test fails if either stops holding.
+(owner, 2026-12-02): the ledger is built only in the planner and worker children. There the planning manifest
+adds ``__slotnames__`` to ``Box``/``Canonical`` and the reuse gate then refuses, so nothing more is stored.
+This test checks that for the fixture model: the cache size when each child's ledger is built, before every
+reset (the only thing that removes entries below the size limit) and when the child ends, and the gate at the
+build and the end. It does not bound what a child stores before its ledger exists for other models.
 
 The children check their own sources, so the probes go into a private copy of the package and the whole
 preparation runs from that copy.
@@ -31,6 +34,11 @@ def _reuse_probe(folder, name):
     (folder / ('reuse-probe-' + name + '.json')).write_text(json.dumps(
         [len(ep._FUNCTION_CACHE), ep._function_key(ep.Canonical(2)) is not None]), encoding='utf-8')
 '''
+
+#: Run before every reset of the package ledger: append the size the reset is about to discard.
+_RESET_PROBE = ("with open(__file__ + '.reset-probe-' + str(__import__('os').getpid()), 'a') as probe:"
+                " probe.write(str(len(__import__('anygeometry.exact_predicates').exact_predicates._FUNCTION_CACHE))"
+                " + chr(10))")
 
 _DRIVER = r'''
 import os, sys
@@ -87,6 +95,12 @@ def test_function_cache_is_small_and_closed_in_planner_and_worker_children(tmp_p
     _insert_after(package / '_planning_child.py', "result['process_seconds'] = time.perf_counter()-started",
                   "if role.startswith('session-'):"
                   " __import__('anygeometry._planning_session')._planning_session._reuse_probe(folder,'end-'+role[8:])")
+    ledger = package / '_planning_ledger.py'
+    rows = ledger.read_text(encoding='utf-8').split('\n')
+    found = [index for index, row in enumerate(rows) if row.strip() == 'def reset_for_batch(self,*,owned_worker):']
+    assert len(found) == 1, found
+    rows.insert(found[0] + 1, '        ' + _RESET_PROBE)
+    ledger.write_text('\n'.join(rows), encoding='utf-8')
     driver = tmp_path / 'driver.py'
     driver.write_text(_DRIVER, encoding='utf-8')
     environment = dict(os.environ, PYTHONPATH=str(package.parent), PYTHONDONTWRITEBYTECODE='1',
@@ -101,8 +115,13 @@ def test_function_cache_is_small_and_closed_in_planner_and_worker_children(tmp_p
         seen.setdefault(path.stem[len('reuse-probe-'):], []).append(json.loads(path.read_text(encoding='utf-8')))
     print(seen)
     counts = {name: len(rows) for name, rows in seen.items()}
-    assert set(counts) == {'built-planner', 'end-planner', 'built-worker', 'end-worker'}, counts
-    assert counts['built-planner'] == counts['end-planner'] and counts['built-worker'] == counts['end-worker'], counts
+    # One session per stage (pair, face), each with its planner and two workers.
+    assert counts == {'built-planner': 2, 'end-planner': 2, 'built-worker': 4, 'end-worker': 4}, counts
+    resets = {path.name.rsplit('-', 1)[1]: [int(line) for line in path.read_text().split()]
+              for path in package.glob('_planning_ledger.py.reset-probe-*')}
+    print(resets)
+    assert len(resets) >= 4, resets  # every worker resets before its tasks
+    assert all(entries <= _SMALL for sizes in resets.values() for entries in sizes), resets
     for name, rows in seen.items():
         for entries, reuse_admitted in rows:
             assert entries <= _SMALL, (name, seen)
