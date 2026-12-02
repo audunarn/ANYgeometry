@@ -32,7 +32,8 @@ _PROBE = '''
 def _reuse_probe(folder, name):
     from anygeometry import exact_predicates as ep
     (folder / ('reuse-probe-' + name + '.json')).write_text(json.dumps(
-        [len(ep._FUNCTION_CACHE), ep._function_key(ep.Canonical(2)) is not None]), encoding='utf-8')
+        [len(ep._FUNCTION_CACHE), ep._function_key(ep.Canonical(2)) is not None,
+         __import__('os').getpid()]), encoding='utf-8')
 '''
 
 #: Run before every reset of the package ledger: append the size the reset is about to discard.
@@ -120,9 +121,10 @@ def test_function_cache_is_small_and_closed_in_planner_and_worker_children(tmp_p
     resets = {path.name.rsplit('-', 1)[1]: [int(line) for line in path.read_text().split()]
               for path in package.glob('_planning_ledger.py.reset-probe-*')}
     print(resets)
-    assert len(resets) >= 4, resets  # every worker resets before its tasks
+    workers = {pid for _entries, _admitted, pid in seen['built-worker']}
+    assert len(workers) == 4 and workers <= {int(pid) for pid in resets}, (workers, resets)  # each worker reset
     assert all(entries <= _SMALL for sizes in resets.values() for entries in sizes), resets
     for name, rows in seen.items():
-        for entries, reuse_admitted in rows:
+        for entries, reuse_admitted, _pid in rows:
             assert entries <= _SMALL, (name, seen)
             assert not reuse_admitted, (name, seen)
