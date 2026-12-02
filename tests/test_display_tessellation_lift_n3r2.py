@@ -62,9 +62,8 @@ def test_h1_rounding_level_identifications_are_refused_since_c1():
     near = [(1e-17, 0.), (.5, -.5), (.5, .5)]
     g, face = T._planar([outer, tip, near])
     assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, dt.DisplayTolerance(.5)))
-    g, face = T.big_polygon(aligned=True)
-    tol = dt.DisplayTolerance(corpus.INTERACTION_STEP)
-    assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, tol))
+    with T.recorded_aligned_polygon("windows-latest") as (g, face, tol):   # fixed inputs (C1 decides on bits)
+        assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, tol))
 
 
 # ----------------------------------------------------------------------------- H2

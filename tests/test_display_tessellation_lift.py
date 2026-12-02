@@ -7,8 +7,13 @@ helpers and the asserts before the lift), then checks the certified result of
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import math
+import pathlib
 from dataclasses import replace
+from unittest.mock import patch
 from decimal import Decimal, localcontext
 from fractions import Fraction as F
 
@@ -705,16 +710,64 @@ def big_polygon(aligned=False):
     return g, face
 
 
+ALIGNED_INPUTS = pathlib.Path(__file__).resolve().parent / "data" / "display_lift_aligned_polygon_inputs.json"
+
+
+@contextlib.contextmanager
+def recorded_aligned_polygon(runner):
+    """``big_polygon(aligned=True)`` with the inputs one CI runner produced (run 46846341644): its
+    520 model points and its N1 samples of the 30 hole arcs, bit for bit.  The fixture's vertices
+    come from libm ``cos`` / ``sin`` and N1 evaluates the arcs with them, so both differ by an ulp
+    or so between platforms (macos-15-intel: 133 points, 10 arcs from the same points); a C1
+    outcome is a decision on exact bits, so a test of one needs fixed inputs.  Yields the model,
+    the face and the tolerance; the lift sees the recorded arc samples while the context is open."""
+    data = json.loads(ALIGNED_INPUTS.read_text(encoding="utf-8"))[runner]
+    points = iter([tuple(float.fromhex(c) for c in p) for p in data["points"]])
+    arcs = {int(k): np.array([[float.fromhex(c) for c in p] for p in v]) for k, v in data["arc_samples"].items()}
+    add_point = GeometryModel.add_point
+    with patch.object(GeometryModel, "add_point", lambda self, x, y, z=0.0: add_point(self, *next(points))):
+        g, face = big_polygon(aligned=True)
+    assert next(points, None) is None
+    samples = dt._edge_display_samples_and_allowance
+
+    def recorded(model, edge_id, tol):
+        s, rounding, trim = samples(model, edge_id, tol)
+        if edge_id in arcs:
+            assert np.asarray(s.points).shape == arcs[edge_id].shape
+            s = replace(s, points=arcs[edge_id].copy())
+        return s, rounding, trim
+    public = dt.edge_display_samples
+
+    def recorded_public(model, edge_id, tol):
+        s = public(model, edge_id, tol)
+        return replace(s, points=arcs[edge_id].copy()) if edge_id in arcs else s
+    with patch.object(dt, "_edge_display_samples_and_allowance", recorded),             patch.object(dt, "edge_display_samples", recorded_public):
+        yield g, face, dt.DisplayTolerance(corpus.INTERACTION_STEP)
+
+
 def test_aligned_400_vertex_polygon_with_20_holes_is_refused_by_the_exact_identification_rule():
     """D1 accepted the grid-aligned 400-vertex / 20-hole polygon (N3a bench) by merging cut points
     whose 3D points differ by rounding; owner decision C1 (2026-11-27): identifications are exact,
     so it is refused ``TRIM_INVALID`` (bolt-hole columns keep the consumer's old route).  The
     jittered bench face stays accepted and certified."""
-    g, face = big_polygon(aligned=True)
-    tol = dt.DisplayTolerance(corpus.INTERACTION_STEP)
-    assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, tol))
+    with recorded_aligned_polygon("windows-latest") as (g, face, tol):   # fixed inputs (C1 decides on bits)
+        assert "bitwise" in _refused("TRIM_INVALID", lambda: _mesh(g, face, tol))
     g, face = big_polygon()
     _check_certified(g, face, tol, _mesh(g, face, tol), grid_triangles=8)
+
+
+def test_the_aligned_polygon_as_macos_intel_builds_it_is_exactly_identified_and_certified():
+    """CI 2026-11-30 (macos-15-intel, every run): the aligned polygon was accepted there.  Its inputs
+    differ by rounding (libm ``cos`` / ``sin`` in the fixture and in N1's arc samples), and with
+    them every merged cut is bitwise equal in 3D, so C1 identifies them: accepted, and the
+    independent oracles certify the mesh.  The lift is the same function of its inputs on every
+    platform: these recorded inputs give this mesh, bit for bit, everywhere (its points' digest as
+    computed on that runner, run 46073489288's acceptance reproduced on Windows)."""
+    with recorded_aligned_polygon("macos-15-intel") as (g, face, tol):
+        mesh = _mesh(g, face, tol)
+        _check_certified(g, face, tol, mesh, grid_triangles=8)
+    assert (len(mesh.points), len(mesh.triangles)) == (2604, 2638)
+    assert hashlib.sha256(np.ascontiguousarray(mesh.points).tobytes()).hexdigest()[:16] == "ccd4a0552d022d66"
 
 
 def test_small_fuzz_planar_faces_with_round_holes():

@@ -109,6 +109,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   incident-face preflight calls the model under N1's own model error state, and a failing model lookup there is
   `SUPPORT_UNSUPPORTED`. Hostile `GeometryModel` subclasses are outside the contract, like hostile supports.
   Round 10: a lazy lookup is materialised inside that call. No change for ordinary models and supports.
+- N3 tests on fixed inputs (2026-12-02): the two C1 tests of the aligned 400-vertex polygon failed on macos-15-intel
+  (accepted there). Not a lift defect: that runner's fixture vertices (libm `cos` / `sin`) and N1 arc samples differ by
+  rounding, its merged cuts are bitwise equal, and the mesh is certified; the lift reproduces it bit for bit on Windows
+  from the recorded inputs. The tests now use recorded inputs (refused: the Windows inputs; accepted and certified, mesh
+  pinned: the macos-15-intel inputs). No source or result change.
 - N3 full-suite fix (2026-11-27): every three-term dot in the lift is written out left to right (`_dot3`), so
   none goes through BLAS (Accelerate's dot is not repeatable across memory offsets on Intel macOS: main's 0.4.7
   quadrature gate flagged the cylinder `reach`); the round-2 L2 test reads its old module from a vendored copy
