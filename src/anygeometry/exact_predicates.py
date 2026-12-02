@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from enum import Enum
 from fractions import Fraction
 import math
+import threading
 from threading import RLock
 from typing import Sequence
 
@@ -276,6 +277,8 @@ class Canonical:
         self.operations += 1
         if self.operations > _MAX_OPERATIONS:
             raise _BudgetExhausted()
+        if _FUNCTION_RECORDS:
+            _count_charge(self)
 
     def _round(self, lo: Fraction, hi: Fraction) -> Box:
         g = self.grid
@@ -383,9 +386,14 @@ class Canonical:
 
     def pi(self) -> Box:
         if self._pi is None:
+            marks = _pi_marks(self) if _FUNCTION_RECORDS else None
             key = _pi_cache_key(self)
+            # planar_arcs memo engines (RS-1) reuse pi through a cache of their own, holding copies:
+            # every other engine sees exactly the shared cache and objects it saw before RS-1.
+            memo = key is not None and _memo_engine(self)
+            cache = _MEMO_PI_CACHE if memo else _PI_CACHE
             with _PI_CACHE_LOCK:
-                cached = _PI_CACHE.get(key) if key is not None else None
+                cached = cache.get(key) if key is not None else None
             if cached is not None:
                 enclosure, charges = cached
                 # Reuse arithmetic, never numerical execution authority. Charge
@@ -393,7 +401,9 @@ class Canonical:
                 # stop at exactly the same operation as the uncached series.
                 for _ in range(charges):
                     self._charge()
-                self._pi = enclosure
+                self._pi = _copied(enclosure) if memo else enclosure
+                if marks:
+                    _note_pi_made(marks)
                 return self._pi
             before = self.operations
             # Machin: pi = 16 atan(1/5) - 4 atan(1/239).
@@ -401,12 +411,17 @@ class Canonical:
                                 self.mul(4, self._atan_series(self.box(Fraction(1, 239)))))
             if key is not None and key == _pi_cache_key(self):
                 with _PI_CACHE_LOCK:
-                    if key not in _PI_CACHE and len(_PI_CACHE) >= 8:
-                        del _PI_CACHE[next(iter(_PI_CACHE))]
-                    _PI_CACHE[key] = (self._pi, self.operations-before)
+                    if key not in cache and len(cache) >= 8:
+                        del cache[next(iter(cache))]
+                    cache[key] = (_copied(self._pi) if memo else self._pi, self.operations-before)
+            if marks:
+                _note_pi_made(marks)
         return self._pi
 
     def atan(self, x) -> Box:
+        return _reused(self, "atan", x)
+
+    def _atan_uncached(self, x) -> Box:
         x = self.box(x)
         if x.hi < 0:
             return self.neg(self.atan(self.neg(x)))
@@ -439,6 +454,9 @@ class Canonical:
 
     def sincos(self, x) -> tuple[Box, Box]:
         """Enclosures of (sin x, cos x)."""
+        return _reused(self, "sincos", x)
+
+    def _sincos_uncached(self, x) -> tuple[Box, Box]:
         x = self.box(x)
         pi = self.pi()
         half = self.div(pi, 2)
@@ -484,6 +502,9 @@ _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
 _PI_CACHE_LOCK = RLock()
+_MEMO_PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}   # pi for planar_arcs memo engines only (RS-1)
+_PI_ENGINE_STATE = frozenset(('level', 'bits', 'grid', 'operations', '_pi'))
+_PI_MEMO_STATE = {'_num_memo': dict, '_num_alive': list}
 
 
 def _pi_cache_key(engine):
@@ -505,8 +526,18 @@ def _pi_cache_key(engine):
                    for name, value in _NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = vars(engine)
-    if state.keys() != {'level', 'bits', 'grid', 'operations', '_pi'}:
-        return None
+    if type(state) is not dict or any(type(name) is not str for name in state):
+        # Caller-made state: the original check, verbatim (it may run the caller's code, as before).
+        if state.keys() != {'level', 'bits', 'grid', 'operations', '_pi'}:
+            return None
+    elif (keys := state.keys()) != _PI_ENGINE_STATE:
+        # planar_arcs.Num memoizes node enclosures on the engine (``_num_memo`` dict, ``_num_alive``
+        # list). Neither name exists on Canonical (its namespace is checked above), so plain builtin
+        # containers under exactly these names cannot redirect any arithmetic of the Machin series.
+        extra = keys - _PI_ENGINE_STATE
+        if (not _PI_ENGINE_STATE <= keys or not extra <= _PI_MEMO_STATE.keys()
+                or any(type(state[name]) is not _PI_MEMO_STATE[name] for name in extra)):
+            return None
     level, bits, grid, operations = (state[name] for name in
                                      ('level', 'bits', 'grid', 'operations'))
     if (any(type(value) is not int for value in (level, bits, grid, operations))
@@ -514,6 +545,205 @@ def _pi_cache_key(engine):
             or bits != grid_bits(level) or grid != 1 << bits):
         return None
     return bits, grid
+
+
+def _memo_engine(engine) -> bool:
+    """An admitted engine carrying planar_arcs memos (a plain dict with more than the five names).
+
+    Such engines declined pi reuse before RS-1 and so always held a pi object of their own; they keep
+    doing so (the shared enclosure is copied in and out), so no caller can tell them apart by identity.
+    """
+    state = vars(engine)
+    return type(state) is dict and len(state) != len(_PI_ENGINE_STATE)
+
+
+def _copied(box: Box) -> Box:
+    return Box(Fraction(box.lo.numerator, box.lo.denominator), Fraction(box.hi.numerator, box.hi.denominator))
+
+
+def _function_key(engine):
+    """The reuse key of a series, decided without running any code of the caller (else None)."""
+    if type(engine) is not Canonical:
+        return None
+    state = vars(engine)
+    if type(state) is not dict or any(type(name) is not str for name in state):
+        return None
+    return _pi_cache_key(engine)
+
+
+# Exact reuse of the canonical sin/cos and atan enclosures (RS-1). The same argument interval at the same
+# precision gives the same enclosure, so a completed series is shared between engines exactly as pi is.
+# An entry is keyed by the pi reuse key, the function, the argument interval and the engine's pi state at
+# entry (both series may make the engine's pi); it holds the result, the series' own charges before the
+# engine's pi was made, and (when the call made it) its own charges after it. A hit replays the charges
+# through ``_charge`` and makes the engine's pi through ``pi()`` at the same point, so the operation count,
+# the operation at which a budget is exhausted and the engine's ``_pi`` afterwards equal the uncached
+# series. Charges are counted per thread inside ``_charge`` while a series is recorded (never read back from
+# ``engine.operations``), so work by another thread on the same engine cannot enter an entry. Only plain
+# arguments (int, float, Fraction or Box of int-part Fractions) are admitted, and the admission runs before
+# any conversion, so no caller code runs before the original route is chosen. Failed series (budget
+# exhausted, undecided quadrant) are never stored. Keys and stored results hold only the int parts of the
+# enclosures; a hit returns fresh Box/Fraction objects, so no entry shares an object with a caller.
+#
+# Owner contract for the pi and function reuse (RS-1, 2026-12-01; decisions C1 + C2 + C2b + C4):
+# C1  A Canonical engine is used by one thread at a time. certified_compare builds a fresh engine per level
+#     and never shares it; different engines in different threads are fully supported. Concurrent use of
+#     one engine (including another thread writing its attributes) is not defended: the original
+#     ``operations += 1`` already loses updates there.
+# C2  Callers do not write or delete private state of Fraction or Box objects (``Fraction._numerator``,
+#     Box slots), in arguments, in returned enclosures or anywhere else. Such writes are not defended.
+# C2b An engine's ``__dict__`` is the plain dict Python made for it: callers do not install a dict subclass
+#     or replace it, and engine attributes hold plain Box and Fraction values (not subclasses). Caller-made
+#     instance dicts (and their callbacks inside the reuse gates) are not defended.
+# C4  No trace, profile or signal callback runs exact predicates (a Canonical series) on a thread while a
+#     series is open on that thread (an extension of C1: one use at a time per thread). Re-entrant series
+#     from such callbacks between the record bookkeeping steps are not defended.
+# Within the contract, every value, exception, operation count (including the operation at which a budget
+# is exhausted) and the engine's ``_pi`` afterwards equal the uncached series; engines that decline reuse
+# (subclasses, instance hooks, changed namespaces, non-plain arguments) run the original code.
+_FUNCTION_CACHE: dict = {}
+_FUNCTION_CACHE_LIMIT = 1 << 13
+_FUNCTION_RECORDS: dict = {}          # thread id -> stack of open series records; empty at rest (a registered planning root)
+_NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
+
+
+def _count_charge(engine) -> None:
+    for record in _FUNCTION_RECORDS.get(threading.get_ident(), ()):
+        if record[0] is engine:
+            record[1] += 1
+
+
+def _pi_marks(engine):
+    """The records of this thread on ``engine`` that have not seen its pi made, with their counts now."""
+    return [(record, record[1]) for record in _FUNCTION_RECORDS.get(threading.get_ident(), ())
+            if record[0] is engine and record[2] is None]
+
+
+def _note_pi_made(marks) -> None:
+    for record, start in marks:
+        if record[2] is None:
+            record[2], record[3] = start, record[1]
+
+
+#: Largest bit length of an admitted int part: every double (numerators below 2**1024, denominators up
+#: to 2**1074) and every canonical enclosure; larger values run the original series and are not retained.
+_MAX_PART_BITS = 1100
+
+
+def _plain_int(value) -> bool:
+    return type(value) is int and value.bit_length() <= _MAX_PART_BITS
+
+
+def _plain_fraction(value) -> bool:
+    return type(value) is Fraction and _plain_int(value.numerator) and _plain_int(value.denominator)
+
+
+def _plain_argument(value) -> bool:
+    """Admissible without running caller code; anything else (incl. an unset Box slot) declines."""
+    kind = type(value)
+    if kind is float:
+        return True
+    if kind is int:
+        return _plain_int(value)
+    try:
+        if kind is Fraction:
+            return _plain_fraction(value)
+        return kind is Box and _plain_fraction(value.lo) and _plain_fraction(value.hi)
+    except AttributeError:
+        return False
+
+
+def _int_parts(box) -> tuple[int, int, int, int]:
+    return box.lo.numerator, box.lo.denominator, box.hi.numerator, box.hi.denominator
+
+
+def _frozen(result):
+    """The int parts of a series result (a Box or a tuple of Boxes), or None when not plain."""
+    boxes = (result,) if type(result) is Box else result if type(result) is tuple else None
+    if boxes is None or not all(type(box) is Box and _plain_argument(box) for box in boxes):
+        return None
+    return type(result) is Box, tuple(_int_parts(box) for box in boxes)
+
+
+def _thawed(frozen):
+    single, parts = frozen
+    boxes = tuple(Box(Fraction(a, b), Fraction(c, d)) for a, b, c, d in parts)
+    return boxes[0] if single else boxes
+
+
+def _begin_record(engine):
+    # No gap between publishing a stack and putting the record on it: a profile callback that runs a series
+    # on this thread between two steps would otherwise see (or remove) a half-built entry.
+    record = [engine, 0, None, None]
+    ident = threading.get_ident()
+    stack = _FUNCTION_RECORDS.get(ident)
+    if stack is None:
+        _FUNCTION_RECORDS[ident] = [record]
+    else:
+        stack.append(record)
+    return record
+
+
+def _end_record(record) -> None:
+    ident = threading.get_ident()
+    stack = _FUNCTION_RECORDS.get(ident)
+    if stack:
+        stack.pop()
+        if not stack:
+            _FUNCTION_RECORDS.pop(ident, None)      # empty at rest; a callback series that ran meanwhile removed it already
+
+
+def _reused(engine, name: str, x):
+    uncached = _NATIVE_SERIES[name]       # the original bodies; never looked up on the engine or its class
+    key = _function_key(engine)
+    made_pi = engine._pi if key is not None else None
+    if (key is None or not _plain_argument(x)
+            or not (made_pi is None or (type(made_pi) is Box and _plain_argument(made_pi)))):
+        return uncached(engine, x)
+    x = engine.box(x)
+    memo = _memo_engine(engine)
+    entry_key = (key, memo, name, _int_parts(x), None if made_pi is None else _int_parts(made_pi))
+    with _PI_CACHE_LOCK:
+        cached = _FUNCTION_CACHE.get(entry_key)
+        if cached is not None and cached[3] is not None:
+            # The series made the engine's pi: replay only if ``pi()`` will now hand this engine the same
+            # enclosure for the same charges (the pi cache it reads holds exactly what the series saw).
+            pi_entry = (_MEMO_PI_CACHE if memo else _PI_CACHE).get(key)
+            if (pi_entry is None or type(pi_entry[0]) is not Box or not _plain_argument(pi_entry[0])
+                    or (_int_parts(pi_entry[0]), pi_entry[1]) != cached[3]):
+                cached = None
+    if cached is not None:
+        frozen, before, after, _made = cached
+        for _ in range(before):
+            engine._charge()
+        if after is not None:
+            engine.pi()
+            for _ in range(after):
+                engine._charge()
+        return _thawed(frozen)
+    record = _begin_record(engine)
+    try:
+        result = uncached(engine, x)
+    finally:
+        _end_record(record)
+    # Store only a plain result, under an unchanged gate, when the engine's pi either stayed as it was or
+    # was made by this series (then with the enclosure and charges it got, checked again on every hit).
+    frozen = _frozen(result)
+    if frozen is None or key != _function_key(engine):
+        return result
+    if record[2] is None:
+        if engine._pi is not made_pi:
+            return result
+        charges = (record[1], None, None)
+    else:
+        if type(engine._pi) is not Box or not _plain_argument(engine._pi):
+            return result
+        charges = (record[2], record[1] - record[3], (_int_parts(engine._pi), record[3] - record[2]))
+    with _PI_CACHE_LOCK:
+        if entry_key not in _FUNCTION_CACHE and len(_FUNCTION_CACHE) >= _FUNCTION_CACHE_LIMIT:
+            del _FUNCTION_CACHE[next(iter(_FUNCTION_CACHE))]
+        _FUNCTION_CACHE[entry_key] = (frozen,) + charges
+    return result
 
 
 # ----------------------------------------------------------------------------------- T3 decision policy
