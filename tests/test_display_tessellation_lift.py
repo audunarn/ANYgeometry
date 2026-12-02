@@ -772,10 +772,11 @@ def test_the_aligned_polygon_as_macos_intel_builds_it_has_no_coincident_cuts_and
     """CI 2026-11-30 (macos-15-intel, every run): the aligned polygon was accepted there.  Its inputs
     differ by rounding (libm ``cos`` / ``sin`` in the fixture and in N1's arc samples), and with
     them no two cut points coincide in the chart: nothing is merged, C1's check does not run (Codex
-    review), the mesh is accepted and the independent oracles certify it.  The lift's points and
-    triangles are the same function of its inputs on every platform: these recorded inputs give
-    the mesh computed on that runner, points bit for bit (digest) and the same triangles (digest;
-    ``trim_sag_bound`` still evaluates libm functions and is not pinned)."""
+    review), the mesh is accepted and the independent oracles certify it.  Verified: these recorded
+    inputs give the runner's mesh points bit for bit on Windows (the points digest is the one
+    computed on that runner).  The triangle digest was computed on Windows; that it holds on every
+    platform is this test's expectation, checked by the CI matrix (``trim_sag_bound`` still
+    evaluates libm functions and is not pinned)."""
     with recorded_aligned_polygon("macos-15-intel") as (g, face, tol, identified):
         mesh = _mesh(g, face, tol)
         _check_certified(g, face, tol, mesh, grid_triangles=8)

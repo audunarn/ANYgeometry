@@ -5,10 +5,10 @@
   "windows"
  ],
  "rest_mean": {
-  "ubuntu": 0.083146,
-  "windows": 0.089092
+  "ubuntu": 0.055837,
+  "windows": 0.066738
  },
- "run": "45575217937+45699781939",
+ "run": "45575217937+45699781939+46423945097",
  "scheduling": {
   "additional_provenance": [
    {
@@ -112257,12 +112257,12 @@
  },
  "tests": {
   "tests/nurbs_surface_intersection/test_active_discovery.py::test_active_fixed64_public_generic_ab": {
-   "ubuntu": 11.201,
+   "ubuntu": 14.48,
    "windows": 15.271
   },
   "tests/nurbs_surface_intersection/test_array_enclosure_prototype.py::test_paired_backend_fixed64_public_generic_records_and_counts_identical": {
-   "ubuntu": 13.35,
-   "windows": 12.818
+   "ubuntu": 13.459,
+   "windows": 13.756
   },
   "tests/nurbs_surface_intersection/test_coincidence_detector.py::test_transversal_generic_pair_is_still_certified_without_a_reason": {
    "ubuntu": 1.699,
@@ -112294,7 +112294,7 @@
   },
   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_hook_falls_through_unchanged_for_sections_and_tangent": {
    "ubuntu": 3.837,
-   "windows": 3.631
+   "windows": 4.002
   },
   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_multi_hump_matches_atlas_with_a_fifth_of_the_boxes[2 real humps z=.1]": {
    "ubuntu": 13.504,
@@ -112306,7 +112306,7 @@
   },
   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_random_smooth_surfaces_decide_consistently_or_decline": {
    "ubuntu": 12.753,
-   "windows": 11.505
+   "windows": 11.517
   },
   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_single_bump_matches_atlas_with_fewer_boxes": {
    "ubuntu": 1.151,
@@ -112314,7 +112314,7 @@
   },
   "tests/nurbs_surface_intersection/test_rational_projection.py::test_rational_nested_public_batch_all_arcs_and_native_correspondence": {
    "ubuntu": 5.859,
-   "windows": 4.295
+   "windows": 5.893
   },
   "tests/test_adaptive_rational_sampling.py::test_boundary_bearing_cells_with_real_interior_only_owner_witness": {
    "ubuntu": 1.275,
@@ -112329,8 +112329,8 @@
    "windows": 47.543
   },
   "tests/test_arrangement_seam_rotation_retry.py::test_original_1082_subset_is_accepted_by_cap1_before_any_retry": {
-   "ubuntu": 22.715,
-   "windows": 23.75
+   "ubuntu": 24.533,
+   "windows": 24.91
   },
   "tests/test_arrangement_seam_rotation_retry.py::test_reframe_1082_subset_collinear_seam_bridge_is_accepted_after_rotation": {
    "ubuntu": 40.285,
@@ -112338,7 +112338,7 @@
   },
   "tests/test_arrangement_snap_fallback.py::test_review_r3_thin_ellipse_family_refuses": {
    "ubuntu": 1.316,
-   "windows": 0.887
+   "windows": 1.085
   },
   "tests/test_arrangement_snap_fallback.py::test_scale_sweep_has_no_false_accepts": {
    "ubuntu": 3.253,
@@ -112353,52 +112353,52 @@
    "windows": 0.995
   },
   "tests/test_authored_child_coverage.py::test_rounded_split_controls_do_not_gain_literal_child_coverage[True]": {
-   "ubuntu": 1.171,
+   "ubuntu": 1.936,
    "windows": 1.945
   },
   "tests/test_authored_constraint_scope.py::test_public_exports_and_portable_curved_wall_inventory": {
-   "ubuntu": 2.293,
+   "ubuntu": 2.422,
    "windows": 2.3
   },
   "tests/test_authored_curve_stations.py::test_all_internal_branches_independent_carrier_chart_and_cylinder": {
    "ubuntu": 8.447,
-   "windows": 6.332
+   "windows": 8.518
   },
   "tests/test_authored_curve_stations.py::test_cropped_and_reversed_original_ranges[ranges0]": {
    "ubuntu": 3.351,
-   "windows": 2.607
+   "windows": 3.422
   },
   "tests/test_authored_curve_stations.py::test_cropped_and_reversed_original_ranges[ranges1]": {
    "ubuntu": 3.266,
-   "windows": 2.482
+   "windows": 3.28
   },
   "tests/test_authored_curve_stations.py::test_forged_receipts_and_coordinate_errors": {
    "ubuntu": 1.756,
-   "windows": 1.54
+   "windows": 1.628
   },
   "tests/test_authored_curve_stations.py::test_last_callback_cannot_change_receipt_source_or_namespace[namespace]": {
    "ubuntu": 1.023,
-   "windows": 0.794
+   "windows": 0.978
   },
   "tests/test_authored_curve_stations.py::test_last_callback_cannot_change_receipt_source_or_namespace[receipt]": {
    "ubuntu": 1.226,
-   "windows": 0.992
+   "windows": 1.196
   },
   "tests/test_authored_curve_stations.py::test_last_callback_cannot_change_receipt_source_or_namespace[source]": {
    "ubuntu": 1.036,
-   "windows": 0.898
+   "windows": 1.001
   },
   "tests/test_authored_curve_stations.py::test_last_callback_exception_identity[True]": {
    "ubuntu": 1.123,
-   "windows": 0.979
+   "windows": 1.074
   },
   "tests/test_authored_curve_stations.py::test_narrow_pipe_actual_fold_modes_have_independent_chart_and_carrier_coordinates": {
    "ubuntu": 18.714,
-   "windows": 14.47
+   "windows": 18.418
   },
   "tests/test_authored_curve_stations.py::test_order_empty_and_input_detachment": {
    "ubuntu": 1.044,
-   "windows": 0.798
+   "windows": 0.922
   },
   "tests/test_authored_curve_stations_both_folds.py::test_public_two_fold_stations_have_independent_original_chart": {
    "ubuntu": 1.581,
@@ -112406,7 +112406,7 @@
   },
   "tests/test_authored_domain_coverage.py::test_coons_recognition_refuses_unproved_original_coefficients[curved_connector-straight connectors]": {
    "ubuntu": 1.058,
-   "windows": 0.636
+   "windows": 0.952
   },
   "tests/test_authored_domain_coverage.py::test_coons_recognition_refuses_unproved_original_coefficients[different_corners-four-edge implicit Coons]": {
    "ubuntu": 1.338,
@@ -112421,20 +112421,24 @@
    "windows": 1.476
   },
   "tests/test_authored_domain_coverage.py::test_coons_recognition_refuses_unproved_original_coefficients[nonparallel-exact coefficient translations]": {
-   "ubuntu": 0.818,
+   "ubuntu": 1.319,
    "windows": 1.433
   },
   "tests/test_authored_domain_coverage.py::test_generated_implicit_coons_has_exact_original_extrusion_identity": {
    "ubuntu": 1.476,
    "windows": 1.537
   },
+  "tests/test_authored_internal_stations.py::test_late_callback_edits_and_coordinate_receipt_mutation_refuse": {
+   "ubuntu": 0.555,
+   "windows": 1.062
+  },
   "tests/test_authored_material_stations.py::test_all_current_root2_endpoints_have_one_canonical_exact_uv": {
    "ubuntu": 6.612,
    "windows": 5.998
   },
   "tests/test_authored_partition_holes.py::test_complete_grid_partitions_allow_exact_hole_contact_without_mutation": {
-   "ubuntu": 1.096,
-   "windows": 1.273
+   "ubuntu": 1.325,
+   "windows": 1.287
   },
   "tests/test_authored_rational_partition.py::test_both_roots_all_eight_children_exact_rational_partition": {
    "ubuntu": 12.65,
@@ -112450,11 +112454,11 @@
   },
   "tests/test_authored_rational_partition.py::test_nondyadic_gap_or_overlap_that_float_rounds_away_refuses[1]": {
    "ubuntu": 0.873,
-   "windows": 1.38
+   "windows": 1.635
   },
   "tests/test_authored_rational_partition.py::test_rational_partition_cancellation_nonmutation": {
    "ubuntu": 3.708,
-   "windows": 1.818
+   "windows": 3.258
   },
   "tests/test_authored_surface_evaluation.py::test_cubic_original_power_formula_and_derivatives[False-False-True]": {
    "ubuntu": 1.056,
@@ -112549,8 +112553,8 @@
    "windows": 3.984
   },
   "tests/test_bounded_connect_declarations.py::test_bounded_connect_declares_authentic_joints_and_atomic_apply": {
-   "ubuntu": 9.396,
-   "windows": 11.298
+   "ubuntu": 11.073,
+   "windows": 12.032
   },
   "tests/test_bounded_connect_declarations.py::test_bounded_imprint_does_not_promote_structural_connections": {
    "ubuntu": 9.429,
@@ -112558,11 +112562,11 @@
   },
   "tests/test_bow_example.py::test_one_bow_face_audits_clean": {
    "ubuntu": 2.871,
-   "windows": 1.674
+   "windows": 2.545
   },
   "tests/test_bow_example.py::test_the_deck_bounded_by_both_patches_sections_validates": {
    "ubuntu": 6.988,
-   "windows": 7.312
+   "windows": 8.023
   },
   "tests/test_bow_example.py::test_the_full_bow_fails_to_close_only_on_the_duplicate_stem_and_keel_edges": {
    "ubuntu": 3.894,
@@ -112584,8 +112588,12 @@
    "ubuntu": 1.163,
    "windows": 1.714
   },
+  "tests/test_branch_events.py::test_subdivision_refuses_a_tangential_contact_instead_of_guessing": {
+   "ubuntu": 0.387,
+   "windows": 1.152
+  },
   "tests/test_branch_models.py::test_a_second_pipe_splits_an_earlier_joint_with_explicit_attachment_remapping": {
-   "ubuntu": 12.745,
+   "ubuntu": 19.022,
    "windows": 20.374
   },
   "tests/test_branch_models.py::test_a_second_pipe_through_an_already_cut_wall_works_on_the_stored_child_supports": {
@@ -112593,8 +112601,8 @@
    "windows": 17.545
   },
   "tests/test_branch_models.py::test_branch_curves_follow_an_affine_transform_of_the_model": {
-   "ubuntu": 3.967,
-   "windows": 6.068
+   "ubuntu": 5.93,
+   "windows": 6.856
   },
   "tests/test_branch_models.py::test_models_with_branch_edges_can_be_copied_and_inserted": {
    "ubuntu": 5.31,
@@ -112602,11 +112610,11 @@
   },
   "tests/test_branch_models.py::test_the_plan_is_deterministic": {
    "ubuntu": 2.183,
-   "windows": 2.788
+   "windows": 2.917
   },
   "tests/test_branch_models.py::test_the_public_query_classifies_a_wall_and_a_pipe_by_the_exact_engine_and_imprints_it": {
-   "ubuntu": 1.976,
-   "windows": 2.602
+   "ubuntu": 2.497,
+   "windows": 2.849
   },
   "tests/test_branch_models.py::test_two_cubic_walls_of_different_directions_are_refused_in_planning": {
    "ubuntu": 1.206,
@@ -112617,8 +112625,8 @@
    "windows": 4.06
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a cone]": {
-   "ubuntu": 7.559,
-   "windows": 8.07
+   "ubuntu": 8.029,
+   "windows": 8.878
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a cubic and a quadratic wall of different directions]": {
    "ubuntu": 2.125,
@@ -112630,15 +112638,15 @@
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a pipe across the cubic wall]": {
    "ubuntu": 4.464,
-   "windows": 3.98
+   "windows": 5.38
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a pipe along the extrusion (whole generators)]": {
    "ubuntu": 1.688,
    "windows": 2.699
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a pipe grazing the apex of an arch]": {
-   "ubuntu": 1.434,
-   "windows": 2.25
+   "ubuntu": 2.224,
+   "windows": 2.461
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a pipe leaving through the top of the wall]": {
    "ubuntu": 2.019,
@@ -112665,7 +112673,7 @@
    "windows": 1.704
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a tilted pipe]": {
-   "ubuntu": 3.206,
+   "ubuntu": 4.583,
    "windows": 4.998
   },
   "tests/test_branch_models.py::test_whole_models_keep_their_topology_material_and_supports_and_round_trip_exactly[a wide pipe]": {
@@ -112682,11 +112690,11 @@
   },
   "tests/test_branch_predicates.py::test_line_certificates": {
    "ubuntu": 1.06,
-   "windows": 1.289
+   "windows": 1.472
   },
   "tests/test_branch_predicates.py::test_rounding_never_merges_two_isolated_roots": {
    "ubuntu": 1.882,
-   "windows": 2.563
+   "windows": 2.726
   },
   "tests/test_branch_projection.py::test_public_projection_preserves_exact_trim_boundary_station[11-81-0.3454125133797817]": {
    "ubuntu": 1.731,
@@ -112698,18 +112706,18 @@
   },
   "tests/test_branch_wall_events.py::test_tangent_walls_and_pipe_form_one_shared_junction_in_either_insertion_order": {
    "ubuntu": 5.596,
-   "windows": 12.618
+   "windows": 14.268
   },
   "tests/test_chain_eval_derived_slack.py::test_bound_is_never_exceeded_against_exact_rational_evaluation": {
    "ubuntu": 1.068,
    "windows": 1.323
   },
   "tests/test_changed_region_and_indexed_queries.py::test_changed_region_qualifies_conservative_coons_interior_candidate": {
-   "ubuntu": 1.956,
+   "ubuntu": 1.968,
    "windows": 1.53
   },
   "tests/test_chart_point_memo.py::test_repeated_chart_points_are_not_recomputed": {
-   "ubuntu": 1.079,
+   "ubuntu": 1.086,
    "windows": 1.601
   },
   "tests/test_ci_isolated_tests.py::test_bootstrap_preserves_checkout_namespace_imports_at_real_collection": {
@@ -112718,7 +112726,7 @@
   },
   "tests/test_ci_isolated_tests.py::test_real_driver_selector_retains_unfiltered_inventory_and_exact_assignment[-k]": {
    "ubuntu": 0.672,
-   "windows": 1.085
+   "windows": 1.168
   },
   "tests/test_ci_isolated_tests.py::test_real_driver_selector_retains_unfiltered_inventory_and_exact_assignment[-m]": {
    "ubuntu": 0.79,
@@ -112726,15 +112734,15 @@
   },
   "tests/test_ci_isolated_tests.py::test_real_selected_cases_keep_shard_assignment_and_complete_actual_union": {
    "ubuntu": 1.17,
-   "windows": 1.685
+   "windows": 1.988
   },
   "tests/test_ci_positive_host_isolation.py::test_real_mini_driver_fresh_pids_union_and_failed_positive[None]": {
    "ubuntu": 1.4,
-   "windows": 1.991
+   "windows": 2.451
   },
   "tests/test_ci_positive_host_isolation.py::test_real_mini_driver_fresh_pids_union_and_failed_positive[refusal]": {
-   "ubuntu": 1.237,
-   "windows": 2.162
+   "ubuntu": 1.401,
+   "windows": 2.478
   },
   "tests/test_ci_positive_host_isolation.py::test_real_mini_driver_fresh_pids_union_and_failed_positive[skipped]": {
    "ubuntu": 1.439,
@@ -112746,7 +112754,7 @@
   },
   "tests/test_codex_boundaries_threads_20261112.py::test_cells_are_normalised_inside_the_face_task_directly_after_its_arrangement": {
    "ubuntu": 8.807,
-   "windows": 5.969
+   "windows": 7.008
   },
   "tests/test_codex_boundaries_threads_20261112.py::test_diagnostics_of_normalisation_are_published_in_the_serial_order": {
    "ubuntu": 17.276,
@@ -112766,7 +112774,7 @@
   },
   "tests/test_codex_boundaries_threads_20261112.py::test_unaudited_effective_boundary_curve_declines_before_the_pair_stage": {
    "ubuntu": 7.907,
-   "windows": 5.419
+   "windows": 6.045
   },
   "tests/test_codex_boundaries_threads_20261112.py::test_unaudited_generated_trace_declines_before_the_face_stage": {
    "ubuntu": 6.092,
@@ -112785,7 +112793,7 @@
    "windows": 17.229
   },
   "tests/test_codex_findings_serial_20261110.py::test_r4_randomized_conditioned_cylinder_differential[3]": {
-   "ubuntu": 11.224,
+   "ubuntu": 12.901,
    "windows": 14.002
   },
   "tests/test_codex_findings_serial_20261110.py::test_r4_randomized_conditioned_cylinder_differential[4]": {
@@ -112794,7 +112802,7 @@
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_admitted_cylinder_boxes_contain_every_evaluated_point[11]": {
    "ubuntu": 1.808,
-   "windows": 1.287
+   "windows": 2.15
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_admitted_cylinder_boxes_contain_every_evaluated_point[12]": {
    "ubuntu": 1.843,
@@ -112802,14 +112810,14 @@
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_admitted_cylinder_boxes_contain_every_evaluated_point[13]": {
    "ubuntu": 2.675,
-   "windows": 1.242
+   "windows": 1.265
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_admitted_cylinder_boxes_contain_every_evaluated_point[14]": {
    "ubuntu": 2.686,
    "windows": 2.895
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_filtered_equals_unfiltered_on_admitted_cylinder_curves[21]": {
-   "ubuntu": 3.341,
+   "ubuntu": 3.948,
    "windows": 4.268
   },
   "tests/test_codex_findings_serial_20261110.py::test_r5_filtered_equals_unfiltered_on_admitted_cylinder_curves[22]": {
@@ -112817,7 +112825,7 @@
    "windows": 2.409
   },
   "tests/test_codex_findings_serial_20261110.py::test_r6_stronger_containment_net[31]": {
-   "ubuntu": 3.288,
+   "ubuntu": 4.765,
    "windows": 5.066
   },
   "tests/test_codex_findings_serial_20261110.py::test_r6_stronger_containment_net[32]": {
@@ -112825,16 +112833,16 @@
    "windows": 5.39
   },
   "tests/test_codex_findings_serial_20261110.py::test_r6_stronger_containment_net[33]": {
-   "ubuntu": 4.669,
+   "ubuntu": 4.7,
    "windows": 4.813
   },
   "tests/test_codex_findings_serial_20261110.py::test_r7_randomized_huge_and_nonfinite_differential_all_kinds[41]": {
-   "ubuntu": 1.195,
+   "ubuntu": 1.674,
    "windows": 1.754
   },
   "tests/test_codex_findings_serial_20261110.py::test_r7_randomized_huge_and_nonfinite_differential_all_kinds[42]": {
    "ubuntu": 2.009,
-   "windows": 1.351
+   "windows": 2.071
   },
   "tests/test_codex_findings_serial_20261110.py::test_r7_randomized_huge_and_nonfinite_differential_all_kinds[43]": {
    "ubuntu": 1.871,
@@ -112842,7 +112850,7 @@
   },
   "tests/test_codex_findings_serial_20261110.py::test_r7_randomized_huge_and_nonfinite_differential_all_kinds[44]": {
    "ubuntu": 1.423,
-   "windows": 1.661
+   "windows": 2.208
   },
   "tests/test_codex_findings_serial_20261110.py::test_r8_degree_2048_bezier_path_same_as_original_on_the_bounds_route": {
    "ubuntu": 1.173,
@@ -112873,12 +112881,12 @@
    "windows": 6.824
   },
   "tests/test_codex_findings_threads_20261111.py::test_f1_normaliser_failure_of_an_earlier_face_wins_as_in_serial[8]": {
-   "ubuntu": 9.701,
-   "windows": 10.475
+   "ubuntu": 9.832,
+   "windows": 10.477
   },
   "tests/test_codex_findings_threads_20261111.py::test_f2_cancellation_callback_declines_the_thread_route[1000000000]": {
    "ubuntu": 8.471,
-   "windows": 5.602
+   "windows": 7.397
   },
   "tests/test_codex_findings_threads_20261111.py::test_f3_first_choice_bound_survives_an_eviction_collision": {
    "ubuntu": 1.004,
@@ -112886,7 +112894,7 @@
   },
   "tests/test_codex_findings_threads_20261111.py::test_f3_root_memo_bound_survives_an_eviction_collision": {
    "ubuntu": 1.002,
-   "windows": 1.004
+   "windows": 1.016
   },
   "tests/test_codex_round15_threads_20261112.py::test_switch_unset_reads_the_switch_and_nothing_else_of_the_route": {
    "ubuntu": 4.143,
@@ -112894,22 +112902,22 @@
   },
   "tests/test_codex_round3_threads_20261112.py::test_every_record_clock_field_in_the_package_is_named": {
    "ubuntu": 4.185,
-   "windows": 2.964
+   "windows": 3.545
   },
   "tests/test_codex_round3_threads_20261112.py::test_switch_unset_never_loads_the_thread_module_check": {
    "ubuntu": 12.28,
-   "windows": 15.106
+   "windows": 15.489
   },
   "tests/test_codex_round4_threads_20261112.py::test_every_record_key_and_every_field_of_the_clocked_record_is_judged": {
-   "ubuntu": 6.04,
-   "windows": 6.258
+   "ubuntu": 9.389,
+   "windows": 6.836
   },
   "tests/test_cone_intersections_engine.py::test_a_cone_entering_a_cylinder_sideways_and_coaxial_rings": {
    "ubuntu": 2.812,
    "windows": 1.765
   },
   "tests/test_cone_intersections_engine.py::test_a_cone_hitting_a_cylinder_ten_degrees_off_the_perpendicular": {
-   "ubuntu": 2.674,
+   "ubuntu": 3.16,
    "windows": 3.488
   },
   "tests/test_cone_intersections_engine.py::test_a_cone_tip_on_a_cylinder_wall[0.0]": {
@@ -112917,8 +112925,8 @@
    "windows": 3.13
   },
   "tests/test_cone_intersections_engine.py::test_a_cone_tip_on_a_cylinder_wall[10.0]": {
-   "ubuntu": 2.45,
-   "windows": 2.697
+   "ubuntu": 3.078,
+   "windows": 2.874
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_a_cone_splits_both_faces_and_conserves_material[0.0-1.5-0.0-expected0]": {
    "ubuntu": 2.224,
@@ -112926,18 +112934,18 @@
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_a_cone_splits_both_faces_and_conserves_material[10.0-1.5-0.0-expected1]": {
    "ubuntu": 1.971,
-   "windows": 1.268
+   "windows": 1.304
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_a_cone_splits_both_faces_and_conserves_material[70.0-1.5-0.0-expected2]": {
    "ubuntu": 2.277,
    "windows": 2.521
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_a_cone_splits_both_faces_and_conserves_material[80.0-2.0-0.0-expected3]": {
-   "ubuntu": 2.595,
+   "ubuntu": 2.78,
    "windows": 3.364
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_a_cone_splits_both_faces_and_conserves_material[90.0-1.5-0.4-expected4]": {
-   "ubuntu": 2.231,
+   "ubuntu": 2.911,
    "windows": 2.591
   },
   "tests/test_cone_intersections_engine.py::test_a_plate_cutting_some_facets_of_a_pointed_cone[0.0]": {
@@ -112949,19 +112957,19 @@
    "windows": 1.437
   },
   "tests/test_cone_intersections_engine.py::test_a_ring_cut_rebases_cone_children_into_exact_smaller_patches": {
-   "ubuntu": 0.961,
+   "ubuntu": 1.297,
    "windows": 1.863
   },
   "tests/test_cone_intersections_engine.py::test_cone_cylinder_variants_including_tangent_and_folding_contacts[0.0-0.0-segments0]": {
    "ubuntu": 2.87,
-   "windows": 3.13
+   "windows": 3.184
   },
   "tests/test_cone_intersections_engine.py::test_cone_cylinder_variants_including_tangent_and_folding_contacts[10.0-1.2-segments2]": {
    "ubuntu": 2.996,
    "windows": 3.26
   },
   "tests/test_cone_intersections_engine.py::test_cone_cylinder_variants_including_tangent_and_folding_contacts[10.0-1.5-segments3]": {
-   "ubuntu": 2.932,
+   "ubuntu": 4.178,
    "windows": 5.197
   },
   "tests/test_cone_intersections_engine.py::test_cone_cylinder_variants_including_tangent_and_folding_contacts[10.0-1.5001-segments4]": {
@@ -112981,7 +112989,7 @@
    "windows": 2.742
   },
   "tests/test_cone_intersections_engine.py::test_the_tip_of_a_cone_touching_a_plate_is_a_point_contact": {
-   "ubuntu": 0.679,
+   "ubuntu": 0.903,
    "windows": 1.161
   },
   "tests/test_cone_intersections_engine.py::test_two_cones_crossing_at_an_angle[30.0]": {
@@ -113010,7 +113018,7 @@
   },
   "tests/test_coplanar_edge_joined.py::test_budget_exhausted_by_the_final_poll_never_succeeds": {
    "ubuntu": 1.292,
-   "windows": 1.241
+   "windows": 1.267
   },
   "tests/test_coplanar_edge_joined.py::test_cancellation_after_the_last_face_poll_never_succeeds": {
    "ubuntu": 1.008,
@@ -113018,10 +113026,10 @@
   },
   "tests/test_coplanar_edge_joined.py::test_zone_rule_polls_cancellation_during_face_work": {
    "ubuntu": 1.878,
-   "windows": 1.444
+   "windows": 1.467
   },
   "tests/test_curved_intersection_matrix.py::test_curve_surface_matrix_is_deterministic_and_certified[arc-cone]": {
-   "ubuntu": 1.201,
+   "ubuntu": 1.409,
    "windows": 2.154
   },
   "tests/test_curved_intersection_matrix.py::test_curve_surface_matrix_is_deterministic_and_certified[arc-coons]": {
@@ -113029,8 +113037,8 @@
    "windows": 10.007
   },
   "tests/test_curved_intersection_matrix.py::test_curve_surface_matrix_is_deterministic_and_certified[arc-cylinder]": {
-   "ubuntu": 1.836,
-   "windows": 1.468
+   "ubuntu": 2.094,
+   "windows": 1.575
   },
   "tests/test_curved_intersection_matrix.py::test_curve_surface_matrix_is_deterministic_and_certified[arc-ruled]": {
    "ubuntu": 5.311,
@@ -113049,15 +113057,15 @@
    "windows": 4.5
   },
   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[0-1]": {
-   "ubuntu": 5.542,
-   "windows": 3.185
+   "ubuntu": 6.875,
+   "windows": 6.975
   },
   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[0-2]": {
    "ubuntu": 13.892,
    "windows": 15.132
   },
   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[0-3]": {
-   "ubuntu": 18.409,
+   "ubuntu": 25.266,
    "windows": 33.175
   },
   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[1-2]": {
@@ -113069,8 +113077,8 @@
    "windows": 29.352
   },
   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[2-3]": {
-   "ubuntu": 7.935,
-   "windows": 7.178
+   "ubuntu": 8.03,
+   "windows": 7.22
   },
   "tests/test_curved_intersection_matrix.py::test_multi_component_curved_imprint_rolls_back_on_late_failure": {
    "ubuntu": 1.947,
@@ -113085,7 +113093,7 @@
    "windows": 2.836
   },
   "tests/test_curved_intersection_matrix.py::test_plane_support_completes_fifteen_face_pair_families[second_surface3]": {
-   "ubuntu": 5.853,
+   "ubuntu": 6.006,
    "windows": 5.852
   },
   "tests/test_curved_intersection_matrix.py::test_two_component_plane_cylinder_imprint_is_atomic_and_idempotent": {
@@ -113093,7 +113101,7 @@
    "windows": 2.421
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_arc_trimmed_plane_face_uv_box_includes_the_arc_bulge": {
-   "ubuntu": 0.878,
+   "ubuntu": 1.269,
    "windows": 1.259
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_curved_edge_face_crossings_do_not_depend_on_plane_frame[part]": {
@@ -113102,7 +113110,7 @@
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_curved_edge_face_crossings_do_not_depend_on_plane_frame[partial]": {
    "ubuntu": 1.567,
-   "windows": 1.282
+   "windows": 1.537
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_curved_edge_face_crossings_do_not_depend_on_plane_frame[remote]": {
    "ubuntu": 1.267,
@@ -113113,11 +113121,11 @@
    "windows": 1.878
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_curved_face_face_traces_do_not_depend_on_plane_frame[partial]": {
-   "ubuntu": 2.191,
+   "ubuntu": 3.544,
    "windows": 4.151
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_curved_face_face_traces_do_not_depend_on_plane_frame[remote]": {
-   "ubuntu": 3.934,
+   "ubuntu": 4.068,
    "windows": 3.671
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_face_face_fallback_finds_crossing_outside_plane_frame[plane_first]": {
@@ -113129,12 +113137,12 @@
    "windows": 1.427
   },
   "tests/test_curved_queries_plane_frame_unclipped.py::test_face_face_fallback_on_unbounded_plane_does_not_depend_on_frame_scale": {
-   "ubuntu": 9.859,
+   "ubuntu": 18.417,
    "windows": 16.604
   },
   "tests/test_curvilinear_query_binding.py::test_poisoned_unselected_cylinder_native_basis_is_refused_after_warm_state[wrong]": {
    "ubuntu": 1.123,
-   "windows": 0.57
+   "windows": 0.666
   },
   "tests/test_curvilinear_receipt_reuse.py::test_changed_error_or_new_chord_receipt_runs_the_full_proof": {
    "ubuntu": 0.727,
@@ -113162,7 +113170,7 @@
   },
   "tests/test_cylinder_atlas_principal_cut.py::test_public_atlas_cut_covariance[rotate_translate]": {
    "ubuntu": 1.499,
-   "windows": 1.51
+   "windows": 1.733
   },
   "tests/test_cylinder_open_component.py::test_open_component_qualifies_two_sectors_and_tangent_incidence": {
    "ubuntu": 1.388,
@@ -113188,13 +113196,113 @@
    "ubuntu": 8.245,
    "windows": 8.401
   },
+  "tests/test_display_tessellation_corpus.py::test_corpus_case_builds_valid_faces_on_their_supports[generated_cylinder_400]": {
+   "ubuntu": 1.182,
+   "windows": 1.829
+  },
+  "tests/test_display_tessellation_edges.py::test_every_interval_turns_at_most_one_step[fine-generated_cylinder_400]": {
+   "ubuntu": 2.239,
+   "windows": 2.35
+  },
+  "tests/test_display_tessellation_edges.py::test_every_interval_turns_at_most_one_step[interaction-generated_cylinder_400]": {
+   "ubuntu": 2.225,
+   "windows": 2.395
+  },
+  "tests/test_display_tessellation_edges.py::test_r10_random_ordinary_supports_are_never_refused_for_their_frame": {
+   "ubuntu": 1.342,
+   "windows": 2.291
+  },
+  "tests/test_display_tessellation_edges.py::test_r6_no_sliver_intervals_over_the_corpus[fine]": {
+   "ubuntu": 1.582,
+   "windows": 2.864
+  },
+  "tests/test_display_tessellation_edges.py::test_r6_no_sliver_intervals_over_the_corpus[interaction]": {
+   "ubuntu": 2.809,
+   "windows": 1.95
+  },
+  "tests/test_display_tessellation_edges.py::test_r8_3_the_angle_share_cutoff_is_inclusive_and_pinned": {
+   "ubuntu": 5.188,
+   "windows": 4.25
+  },
+  "tests/test_display_tessellation_edges.py::test_samples_end_on_the_vertices_and_repeat_bit_for_bit[generated_cylinder_400]": {
+   "ubuntu": 2.188,
+   "windows": 1.548
+  },
+  "tests/test_display_tessellation_lift.py::test_aligned_400_vertex_polygon_with_20_holes_is_refused_by_the_exact_identification_rule": {
+   "ubuntu": 2.064,
+   "windows": 2.254
+  },
+  "tests/test_display_tessellation_lift.py::test_small_fuzz_planar_faces_with_round_holes": {
+   "ubuntu": 2.092,
+   "windows": 1.681
+  },
+  "tests/test_display_tessellation_lift_cone.py::test_cone_patches_with_a_window_are_accepted[origin1-axis1-radii1-1.3]": {
+   "ubuntu": 1.33,
+   "windows": 2.06
+  },
+  "tests/test_display_tessellation_lift_cone.py::test_cone_patches_with_a_window_are_accepted[origin3-axis3-radii3--1.5]": {
+   "ubuntu": 1.231,
+   "windows": 2.236
+  },
+  "tests/test_display_tessellation_lift_cone.py::test_q5_cone_face_tolerance_uses_the_larger_radius": {
+   "ubuntu": 10.996,
+   "windows": 16.583
+  },
+  "tests/test_display_tessellation_lift_cone.py::test_t12_q4_the_cone_bound_holds_where_the_radial_metric_does_not": {
+   "ubuntu": 1.765,
+   "windows": 3.614
+  },
+  "tests/test_display_tessellation_lift_cylinder.py::test_generated_cylinder_400_faces_are_all_accepted[fine]": {
+   "ubuntu": 1.229,
+   "windows": 2.062
+  },
+  "tests/test_display_tessellation_lift_cylinder.py::test_generated_cylinder_400_faces_are_all_accepted[interaction]": {
+   "ubuntu": 1.746,
+   "windows": 1.205
+  },
+  "tests/test_display_tessellation_lift_cylinder.py::test_t11_tripod_skins_are_all_accepted_and_certified[fine]": {
+   "ubuntu": 3.407,
+   "windows": 3.405
+  },
+  "tests/test_display_tessellation_lift_cylinder.py::test_t11_tripod_skins_are_all_accepted_and_certified[interaction]": {
+   "ubuntu": 1.232,
+   "windows": 1.906
+  },
+  "tests/test_display_tessellation_lift_n3r2.py::test_m3_axial_and_lateral_translations_are_refused_or_certified": {
+   "ubuntu": 2.519,
+   "windows": 2.713
+  },
+  "tests/test_display_tessellation_lift_n3r5.py::test_h1_an_accepted_cone_triangle_satisfies_q7_and_the_projection_jacobian": {
+   "ubuntu": 0.826,
+   "windows": 1.482
+  },
+  "tests/test_display_tessellation_lift_n3r5.py::test_p1_the_scalar_boundary_check_decides_as_the_array_one_on_a_plane": {
+   "ubuntu": 1.178,
+   "windows": 1.141
+  },
+  "tests/test_display_tessellation_lift_n3r5.py::test_p1_the_scalar_checks_decide_as_the_array_ones_on_a_cylinder": {
+   "ubuntu": 1.721,
+   "windows": 2.944
+  },
+  "tests/test_display_tessellation_lift_n3r6.py::test_m1_corpus_faces_decide_identically_on_both_paths": {
+   "ubuntu": 4.258,
+   "windows": 4.013
+  },
+  "tests/test_display_tessellation_slab.py::test_monotone_rings_take_the_fast_path_with_the_same_coverage[200]": {
+   "ubuntu": 1.014,
+   "windows": 0.719
+  },
+  "tests/test_display_tessellation_slab_contract.py::test_r2_1_ties_are_accepted_and_the_reversal_guard_never_fires": {
+   "ubuntu": 6.462,
+   "windows": 6.799
+  },
   "tests/test_edge_subcurve_alias_preimages.py::test_subsequent_cuts_split_carried_aliases": {
-   "ubuntu": 1.558,
-   "windows": 2.031
+   "ubuntu": 2.158,
+   "windows": 2.077
   },
   "tests/test_edge_subcurve_preimages_batch.py::test_cubic_exterior_splits_carry_the_actual_local_interval": {
    "ubuntu": 1.935,
-   "windows": 0.833
+   "windows": 0.859
   },
   "tests/test_elliptic_quadric_supports.py::test_a_pipe_through_an_oblique_tube_conserves_material_and_round_trips_through_the_document": {
    "ubuntu": 4.399,
@@ -113205,8 +113313,8 @@
    "windows": 1.291
   },
   "tests/test_elliptic_quadric_supports.py::test_pipes_in_other_positions_keep_the_topology_valid_and_the_material_conserved[pipe0]": {
-   "ubuntu": 3.823,
-   "windows": 5.636
+   "ubuntu": 6.227,
+   "windows": 6.116
   },
   "tests/test_elliptic_quadric_supports.py::test_pipes_in_other_positions_keep_the_topology_valid_and_the_material_conserved[pipe1]": {
    "ubuntu": 4.072,
@@ -113225,79 +113333,83 @@
    "windows": 18.416
   },
   "tests/test_exact_predicates.py::test_canonical_enclosures_contain_the_decimal_oracle[2]": {
-   "ubuntu": 1.281,
-   "windows": 0.955
+   "ubuntu": 1.348,
+   "windows": 1.452
   },
   "tests/test_existing_material_preparation.py::test_baseexception_after_real_epoch_consumption_restores_all_authority": {
    "ubuntu": 3.232,
-   "windows": 3.114
+   "windows": 3.515
   },
   "tests/test_existing_material_preparation.py::test_bounded_apply_refuses_a_malformed_caller_policy_in_place": {
    "ubuntu": 15.502,
-   "windows": 14.34
+   "windows": 17.28
   },
   "tests/test_existing_material_preparation.py::test_loaded_source_epoch_keeps_current_identity_preimages_and_genuine_source_cell_route": {
    "ubuntu": 20.007,
-   "windows": 18.721
+   "windows": 20.841
   },
   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[False-closed_cut]": {
    "ubuntu": 27.724,
-   "windows": 25.855
+   "windows": 31.159
   },
   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[False-flat_cut]": {
    "ubuntu": 2.442,
-   "windows": 2.509
+   "windows": 2.626
   },
   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[True-closed_cut]": {
    "ubuntu": 24.473,
-   "windows": 22.7
+   "windows": 27.164
   },
   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[True-flat_cut]": {
    "ubuntu": 1.951,
-   "windows": 1.891
+   "windows": 2.144
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[False-checksum]": {
    "ubuntu": 2.658,
-   "windows": 2.577
+   "windows": 3.195
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[False-edge_receipt]": {
    "ubuntu": 2.938,
-   "windows": 2.795
+   "windows": 3.247
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[False-epoch_consume]": {
    "ubuntu": 2.921,
-   "windows": 2.854
+   "windows": 3.237
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[False-face_receipt]": {
    "ubuntu": 2.816,
-   "windows": 2.722
+   "windows": 3.655
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[False-source_lineage]": {
    "ubuntu": 2.761,
-   "windows": 2.677
+   "windows": 3.127
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[True-checksum]": {
    "ubuntu": 4.038,
-   "windows": 3.902
+   "windows": 4.404
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[True-edge_receipt]": {
    "ubuntu": 4.321,
-   "windows": 4.191
+   "windows": 4.675
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[True-epoch_consume]": {
    "ubuntu": 4.284,
-   "windows": 4.183
+   "windows": 4.639
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[True-face_receipt]": {
    "ubuntu": 4.54,
-   "windows": 4.03
+   "windows": 4.528
   },
   "tests/test_existing_material_preparation.py::test_publication_failure_restores_entire_caller_and_prior_transient_authority[True-source_lineage]": {
    "ubuntu": 4.14,
-   "windows": 4.042
+   "windows": 4.496
+  },
+  "tests/test_existing_material_preparation.py::test_reuse_existing_issues_complete_proof_without_changes": {
+   "ubuntu": 0.635,
+   "windows": 1.001
   },
   "tests/test_extruded_intersections.py::test_a_horizontal_cut_rebases_each_half_onto_its_own_parameter_range": {
-   "ubuntu": 0.792,
+   "ubuntu": 0.972,
    "windows": 1.619
   },
   "tests/test_extruded_intersections.py::test_a_plate_cutting_an_extruded_polycurve_conserves_material_and_exactness[line, arc and spline x plate]": {
@@ -113325,8 +113437,8 @@
    "windows": 3.073
   },
   "tests/test_extruded_intersections.py::test_a_plate_cutting_an_extruded_polycurve_conserves_material_and_exactness[spline x tilted plate]": {
-   "ubuntu": 2.353,
-   "windows": 3.297
+   "ubuntu": 3.692,
+   "windows": 3.621
   },
   "tests/test_extruded_intersections.py::test_an_extruded_face_without_contact_leaves_the_document_at_schema_five": {
    "ubuntu": 2.171,
@@ -113346,7 +113458,7 @@
   },
   "tests/test_f550_mitre_double_contact.py::test_a_genuinely_larger_near_miss_of_the_same_kind_still_refuses": {
    "ubuntu": 10.735,
-   "windows": 11.382
+   "windows": 12.703
   },
   "tests/test_f550_mitre_double_contact.py::test_face1094_mitre_arrangement_is_accepted_once_the_double_contact_is_resolved": {
    "ubuntu": 2.223,
@@ -113357,7 +113469,7 @@
    "windows": 9.347
   },
   "tests/test_f550_mitre_double_contact.py::test_the_8_ulp_near_miss_is_inside_the_bound_and_accepted_as_a_contact": {
-   "ubuntu": 3.187,
+   "ubuntu": 3.272,
    "windows": 4.184
   },
   "tests/test_face_contact_residual_frame.py::test_parameterized_face_contact_off_its_support_is_refused": {
@@ -113369,7 +113481,7 @@
    "windows": 1.414
   },
   "tests/test_feature_topology_ownership.py::test_regenerating_unchanged_cylinder_with_stiffeners_retains_owners_and_groups": {
-   "ubuntu": 0.956,
+   "ubuntu": 1.148,
    "windows": 1.124
   },
   "tests/test_features_editing.py::test_changed_cylinder_roles_preserve_structural_identity_and_parent_parameters": {
@@ -113377,8 +113489,8 @@
    "windows": 2.556
   },
   "tests/test_hub_tangency.py::test_float_rotated_hub_with_a_seam_web_prepares": {
-   "ubuntu": 7.404,
-   "windows": 6.756
+   "ubuntu": 9.289,
+   "windows": 9.599
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[bottom-3.1-9.9]": {
    "ubuntu": 5.168,
@@ -113398,10 +113510,10 @@
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[bottom-6.0-15.0]": {
    "ubuntu": 6.979,
-   "windows": 6.615
+   "windows": 6.892
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[bottom-6.3-14.7]": {
-   "ubuntu": 6.652,
+   "ubuntu": 7.481,
    "windows": 9.546
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[bottom-6.5-15.5]": {
@@ -113418,22 +113530,22 @@
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-5.0-12.0]": {
    "ubuntu": 10.765,
-   "windows": 5.259
+   "windows": 6.882
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-6.0-14.000000000000002]": {
    "ubuntu": 5.619,
    "windows": 9.289
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-6.0-14.0]": {
-   "ubuntu": 5.367,
-   "windows": 8.036
+   "ubuntu": 8.715,
+   "windows": 9.113
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-6.0-15.0]": {
    "ubuntu": 6.942,
    "windows": 9.276
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-6.3-14.7]": {
-   "ubuntu": 6.603,
+   "ubuntu": 6.873,
    "windows": 9.396
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-6.5-15.5]": {
@@ -113441,20 +113553,20 @@
    "windows": 9.735
   },
   "tests/test_hub_tangency.py::test_hub_dimension_sweep_prepares[top-7.0-16.5]": {
-   "ubuntu": 9.104,
-   "windows": 6.499
+   "ubuntu": 11.349,
+   "windows": 11.032
   },
   "tests/test_hub_tangency.py::test_hub_point_with_a_seam_web_prepares[bottom]": {
-   "ubuntu": 7.15,
+   "ubuntu": 7.283,
    "windows": 9.264
   },
   "tests/test_hub_tangency.py::test_hub_point_with_a_seam_web_prepares[top]": {
    "ubuntu": 10.451,
-   "windows": 6.267
+   "windows": 8.123
   },
   "tests/test_hub_tangency.py::test_hub_skins_alone_prepare[6.0-14.0-float]": {
    "ubuntu": 5.513,
-   "windows": 7.728
+   "windows": 8.048
   },
   "tests/test_hub_tangency.py::test_hub_skins_alone_prepare[6.0-14.0-rational]": {
    "ubuntu": 5.557,
@@ -113465,91 +113577,91 @@
    "windows": 8.319
   },
   "tests/test_hub_tangency.py::test_hub_skins_alone_prepare[7.0-16.5-rational]": {
-   "ubuntu": 8.137,
+   "ubuntu": 8.678,
    "windows": 14.23
   },
   "tests/test_hub_tangency.py::test_node_chart_bounds_contain_scalar_and_batched_points_at_any_width": {
-   "ubuntu": 1.736,
+   "ubuntu": 1.816,
    "windows": 1.844
   },
   "tests/test_hydrostatics.py::test_a_curved_bottom_below_its_vertices_floats": {
-   "ubuntu": 19.997,
+   "ubuntu": 20.761,
    "windows": 26.691
   },
   "tests/test_hydrostatics.py::test_a_far_reference_keeps_the_offset_exact": {
-   "ubuntu": 0.848,
+   "ubuntu": 0.863,
    "windows": 1.538
   },
   "tests/test_hydrostatics.py::test_a_flat_section_root_is_converged[1.0]": {
-   "ubuntu": 1.729,
+   "ubuntu": 1.967,
    "windows": 2.39
   },
   "tests/test_hydrostatics.py::test_a_flat_section_root_is_converged[1e-12]": {
-   "ubuntu": 1.416,
+   "ubuntu": 1.576,
    "windows": 1.934
   },
   "tests/test_hydrostatics.py::test_a_narrow_wet_cap_at_a_face_boundary_is_found": {
-   "ubuntu": 6.725,
+   "ubuntu": 7.195,
    "windows": 9.031
   },
   "tests/test_hydrostatics.py::test_a_normal_whose_square_underflows_gives_the_same_waterplane": {
-   "ubuntu": 0.733,
+   "ubuntu": 0.765,
    "windows": 1.166
   },
   "tests/test_hydrostatics.py::test_a_nurbs_face_on_far_shifted_knots_is_refused": {
-   "ubuntu": 2.442,
+   "ubuntu": 2.713,
    "windows": 3.341
   },
   "tests/test_hydrostatics.py::test_a_wall_sided_box_has_the_wall_sided_gz": {
-   "ubuntu": 2.375,
+   "ubuntu": 2.43,
    "windows": 4.039
   },
   "tests/test_hydrostatics.py::test_a_waterline_loop_outside_the_trimmed_face_does_not_refuse": {
-   "ubuntu": 4.812,
+   "ubuntu": 5.313,
    "windows": 6.438
   },
   "tests/test_hydrostatics.py::test_a_waterline_turning_on_a_knot_crease_is_found": {
-   "ubuntu": 1.205,
+   "ubuntu": 1.293,
    "windows": 1.691
   },
   "tests/test_hydrostatics.py::test_a_wet_patch_inside_a_nurbs_face_is_not_missed": {
-   "ubuntu": 7.381,
+   "ubuntu": 7.831,
    "windows": 9.3
   },
   "tests/test_hydrostatics.py::test_an_ill_conditioned_waterline_root_is_exact": {
-   "ubuntu": 17.744,
+   "ubuntu": 20.28,
    "windows": 23.415
   },
   "tests/test_hydrostatics.py::test_an_oblique_plane_given_by_a_far_point_is_the_same_plane": {
-   "ubuntu": 0.742,
+   "ubuntu": 0.766,
    "windows": 1.314
   },
   "tests/test_hydrostatics.py::test_free_trim_gz_of_a_symmetric_box_equals_the_fixed_trim_gz": {
-   "ubuntu": 4.921,
+   "ubuntu": 4.998,
    "windows": 8.727
   },
   "tests/test_hydrostatics.py::test_free_trim_of_a_box_with_an_off_centre_gravity_matches_the_wall_sided_equation": {
-   "ubuntu": 4.226,
+   "ubuntu": 4.337,
    "windows": 7.473
   },
   "tests/test_hydrostatics.py::test_free_trim_survives_probes_into_a_dry_hull": {
-   "ubuntu": 12.226,
+   "ubuntu": 12.503,
    "windows": 19.268
   },
   "tests/test_hydrostatics.py::test_free_trim_where_newton_stalls_uses_the_bracketed_solve": {
-   "ubuntu": 31.3,
+   "ubuntu": 32.075,
    "windows": 49.428
   },
   "tests/test_hydrostatics.py::test_oblique_normals_at_the_ends_of_the_float_range_give_the_same_plane[1.7e+308]": {
-   "ubuntu": 0.825,
+   "ubuntu": 0.849,
    "windows": 1.294
   },
   "tests/test_hydrostatics.py::test_oblique_normals_at_the_ends_of_the_float_range_give_the_same_plane[1e-300]": {
-   "ubuntu": 0.707,
+   "ubuntu": 0.711,
    "windows": 1.093
   },
   "tests/test_hydrostatics.py::test_oblique_normals_at_the_ends_of_the_float_range_give_the_same_plane[5e-324]": {
-   "ubuntu": 0.817,
+   "ubuntu": 0.856,
    "windows": 1.281
   },
   "tests/test_hydrostatics.py::test_sweeps_take_the_plane_through_a_far_reference_exactly": {
@@ -113557,59 +113669,59 @@
    "windows": 1.182
   },
   "tests/test_hydrostatics.py::test_the_b1_hydrostatic_table_is_consistent": {
-   "ubuntu": 13.053,
+   "ubuntu": 13.691,
    "windows": 20.679
   },
   "tests/test_hydrostatics.py::test_the_full_b1_hull_audits_clean": {
-   "ubuntu": 23.596,
+   "ubuntu": 28.732,
    "windows": 31.801
   },
   "tests/test_hydrostatics.py::test_the_full_b1_hull_is_two_half_hulls_upright": {
-   "ubuntu": 23.159,
+   "ubuntu": 27.121,
    "windows": 31.942
   },
   "tests/test_hydrostatics.py::test_the_heeled_full_b1_hull_matches_the_independent_reference": {
-   "ubuntu": 10.94,
+   "ubuntu": 11.578,
    "windows": 15.523
   },
   "tests/test_hydrostatics.py::test_the_heeled_volume_grows_at_the_waterplane_area": {
-   "ubuntu": 20.127,
+   "ubuntu": 21.562,
    "windows": 27.551
   },
   "tests/test_hydrostatics.py::test_the_trimmed_b1_hull_matches_the_extended_reference[-0.2]": {
-   "ubuntu": 2.596,
+   "ubuntu": 2.793,
    "windows": 3.772
   },
   "tests/test_hydrostatics.py::test_the_trimmed_b1_hull_matches_the_extended_reference[0.15]": {
-   "ubuntu": 2.622,
+   "ubuntu": 2.79,
    "windows": 3.785
   },
   "tests/test_hydrostatics.py::test_the_upright_b1_hull_matches_the_independent_reference[1.0]": {
-   "ubuntu": 19.615,
+   "ubuntu": 23.67,
    "windows": 30.069
   },
   "tests/test_hydrostatics.py::test_the_upright_b1_hull_matches_the_independent_reference[1.75]": {
-   "ubuntu": 11.326,
+   "ubuntu": 13.512,
    "windows": 16.201
   },
   "tests/test_hydrostatics.py::test_the_upright_b1_hull_matches_the_independent_reference[2.5]": {
-   "ubuntu": 10.837,
+   "ubuntu": 12.668,
    "windows": 15.437
   },
   "tests/test_hydrostatics.py::test_the_volume_grows_with_the_draft_at_the_waterplane_area": {
-   "ubuntu": 9.222,
+   "ubuntu": 10.138,
    "windows": 13.736
   },
   "tests/test_hydrostatics.py::test_two_turns_squeezed_together_by_a_rational_chart_are_both_kept": {
-   "ubuntu": 1.189,
+   "ubuntu": 1.267,
    "windows": 1.61
   },
   "tests/test_hydrostatics.py::test_wet_caps_between_equal_samples_are_found[0.503-1e-06]": {
-   "ubuntu": 6.469,
+   "ubuntu": 7.026,
    "windows": 8.725
   },
   "tests/test_hydrostatics.py::test_wet_caps_between_equal_samples_are_found[0.50625-1e-05]": {
-   "ubuntu": 6.754,
+   "ubuntu": 7.193,
    "windows": 9.255
   },
   "tests/test_import_boundaries_cli.py::test_paired_asset_and_checksum_replacement_is_not_authority": {
@@ -113622,22 +113734,22 @@
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[core-attributes-config]": {
    "ubuntu": 0.201,
-   "windows": 1.464
+   "windows": 1.624
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[environment-external-diff]": {
-   "ubuntu": 0.156,
+   "ubuntu": 0.176,
    "windows": 2.292
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[git-attr-source]": {
-   "ubuntu": 0.187,
-   "windows": 1.643
+   "ubuntu": 0.193,
+   "windows": 1.801
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[global-attributes-config]": {
    "ubuntu": 0.158,
    "windows": 1.351
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[local-external-diff]": {
-   "ubuntu": 0.175,
+   "ubuntu": 0.275,
    "windows": 1.346
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[system-attributes-config]": {
@@ -113646,31 +113758,31 @@
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_neutralizes_external_git_configuration[textconv-diff-driver]": {
    "ubuntu": 0.185,
-   "windows": 1.341
+   "windows": 1.385
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[checksum]": {
-   "ubuntu": 0.185,
-   "windows": 1.445
+   "ubuntu": 0.214,
+   "windows": 1.777
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[evidence-hash]": {
    "ubuntu": 0.766,
-   "windows": 1.123
+   "windows": 1.21
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[extra-asset]": {
    "ubuntu": 0.189,
-   "windows": 1.428
+   "windows": 1.437
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[extra-child-path]": {
    "ubuntu": 0.185,
-   "windows": 1.321
+   "windows": 1.636
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[graft-file]": {
    "ubuntu": 0.154,
-   "windows": 1.133
+   "windows": 1.315
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[info-attributes]": {
    "ubuntu": 0.157,
-   "windows": 1.262
+   "windows": 1.346
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[missing-tag-ref]": {
    "ubuntu": 0.211,
@@ -113680,17 +113792,21 @@
    "ubuntu": 0.163,
    "windows": 1.194
   },
+  "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[noncanonical]": {
+   "ubuntu": 0.166,
+   "windows": 1.132
+  },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[paired-replacement]": {
    "ubuntu": 0.19,
    "windows": 1.407
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[replacement-ref]": {
    "ubuntu": 0.166,
-   "windows": 1.146
+   "windows": 1.359
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[review-hash]": {
-   "ubuntu": 0.139,
-   "windows": 1.156
+   "ubuntu": 0.155,
+   "windows": 1.215
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[tag]": {
    "ubuntu": 0.195,
@@ -113701,7 +113817,7 @@
    "windows": 1.542
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[wrong-byte-count]": {
-   "ubuntu": 0.172,
+   "ubuntu": 0.431,
    "windows": 1.405
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[wrong-metadata]": {
@@ -113709,12 +113825,16 @@
    "windows": 1.431
   },
   "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[wrong-source]": {
-   "ubuntu": 0.178,
+   "ubuntu": 0.216,
    "windows": 1.337
+  },
+  "tests/test_import_boundaries_cli.py::test_release_authority_rejects_mutation[wrong-terminal]": {
+   "ubuntu": 0.112,
+   "windows": 1.104
   },
   "tests/test_import_boundaries_cli.py::test_source_import_graph_has_no_forbidden_or_undeclared_dependency": {
    "ubuntu": 5.414,
-   "windows": 6.093
+   "windows": 6.211
   },
   "tests/test_interchange.py::test_polynomial_coons_is_exact_and_does_not_mutate[False-True]": {
    "ubuntu": 1.053,
@@ -113729,11 +113849,11 @@
    "windows": 6.391
   },
   "tests/test_intersection_performance_equivalence.py::test_polygon_predicates_match_the_exhaustive_scalar_scans": {
-   "ubuntu": 0.764,
+   "ubuntu": 0.957,
    "windows": 1.217
   },
   "tests/test_intersection_performance_equivalence.py::test_quadric_chart_roots_agree_with_the_fraction_pipeline": {
-   "ubuntu": 3.418,
+   "ubuntu": 3.459,
    "windows": 3.615
   },
   "tests/test_intersection_performance_equivalence.py::test_root_isolation_visits_the_same_intervals_and_polls_as_the_reference[options0]": {
@@ -113750,7 +113870,7 @@
   },
   "tests/test_intersections.py::test_transverse_plane_cylinder_query_returns_complete_closed_ring": {
    "ubuntu": 1.373,
-   "windows": 1.016
+   "windows": 1.468
   },
   "tests/test_intersections.py::test_transverse_plane_reuses_an_existing_generated_cylinder_ring": {
    "ubuntu": 0.845,
@@ -113777,23 +113897,23 @@
    "windows": 98.738
   },
   "tests/test_k6_fold_bound.py::test_the_bound_is_no_smaller_than_an_independent_derivation": {
-   "ubuntu": 0.736,
+   "ubuntu": 0.856,
    "windows": 1.073
   },
   "tests/test_k6_tripod_mitre_contact.py::test_main_pair_traces_refuse_with_an_unresolved_bridge[None]": {
    "ubuntu": 1.148,
-   "windows": 0.965
+   "windows": 1.3
   },
   "tests/test_k6_tripod_mitre_contact.py::test_main_pair_traces_refuse_with_an_unresolved_bridge[ring_split]": {
    "ubuntu": 2.713,
    "windows": 3.308
   },
   "tests/test_large_connected_contract.py::test_boundary_member_decomposition_preserves_point_attachment[4.5]": {
-   "ubuntu": 2.385,
-   "windows": 2.234
+   "ubuntu": 3.428,
+   "windows": 3.73
   },
   "tests/test_large_connected_contract.py::test_boundary_member_decomposition_preserves_point_attachment[5.0]": {
-   "ubuntu": 2.285,
+   "ubuntu": 3.099,
    "windows": 3.271
   },
   "tests/test_large_connected_contract.py::test_connected_source_owners_material_and_joint_oracles[concave_boundary_junctions-None]": {
@@ -113801,11 +113921,11 @@
    "windows": 2.247
   },
   "tests/test_large_connected_contract.py::test_connected_source_owners_material_and_joint_oracles[connected_hub-10]": {
-   "ubuntu": 1.557,
-   "windows": 1.416
+   "ubuntu": 1.948,
+   "windows": 1.842
   },
   "tests/test_large_connected_contract.py::test_connected_source_owners_material_and_joint_oracles[connected_mixed-10]": {
-   "ubuntu": 10.968,
+   "ubuntu": 11.534,
    "windows": 11.38
   },
   "tests/test_large_connected_contract.py::test_operand_order_produces_identical_document[connected_mixed]": {
@@ -113813,12 +113933,12 @@
    "windows": 9.989
   },
   "tests/test_large_connected_contract.py::test_operand_order_produces_identical_document[connected_strip]": {
-   "ubuntu": 0.769,
+   "ubuntu": 0.781,
    "windows": 1.009
   },
   "tests/test_large_connected_contract.py::test_translated_cubic_bay_retains_material_without_relaxed_tolerance[60]": {
    "ubuntu": 7.974,
-   "windows": 6.877
+   "windows": 9.477
   },
   "tests/test_large_connected_contract.py::test_translated_cubic_bay_retains_material_without_relaxed_tolerance[69]": {
    "ubuntu": 10.302,
@@ -113830,7 +113950,7 @@
   },
   "tests/test_line_ranges.py::test_complete_contact_ledger_classifies_only_proved_gaps[True]": {
    "ubuntu": 1.064,
-   "windows": 0.899
+   "windows": 1.122
   },
   "tests/test_line_ranges.py::test_contact_gap_witness_cancellation_and_exhausted_work_do_not_mutate_source": {
    "ubuntu": 1.086,
@@ -113853,7 +113973,7 @@
    "windows": 153.474
   },
   "tests/test_local_approximation_field.py::test_handle_queries_forgery_and_final_late_field_mutation": {
-   "ubuntu": 0.774,
+   "ubuntu": 1.208,
    "windows": 1.423
   },
   "tests/test_local_approximation_field.py::test_real_local_chord_cell_reuse_and_source_publication": {
@@ -113870,15 +113990,15 @@
   },
   "tests/test_local_curved_field.py::test_finite_curved_stars_cover_closed_loop_and_keep_same_curve_complement": {
    "ubuntu": 4.993,
-   "windows": 3.949
+   "windows": 4.266
   },
   "tests/test_local_curved_field.py::test_hole_branches_remain_nonlocal_competitors": {
-   "ubuntu": 20.795,
+   "ubuntu": 30.328,
    "windows": 20.903
   },
   "tests/test_local_curved_field.py::test_source_publication_preserves_local_interval_records": {
    "ubuntu": 4.562,
-   "windows": 4.887
+   "windows": 4.951
   },
   "tests/test_local_field_transport.py::test_closed_split_retains_hole_and_shared_trace_in_actual_child_domains": {
    "ubuntu": 29.839,
@@ -113889,7 +114009,7 @@
    "windows": 2.808
   },
   "tests/test_local_field_transport.py::test_qualified_sweep_split_uses_declared_authored_chart_map[False]": {
-   "ubuntu": 2.475,
+   "ubuntu": 2.622,
    "windows": 2.044
   },
   "tests/test_local_field_transport.py::test_qualified_sweep_split_uses_declared_authored_chart_map[True]": {
@@ -113897,16 +114017,16 @@
    "windows": 2.48
   },
   "tests/test_local_field_transport.py::test_real_owner_clone_or_closure_and_qualified_split[True-False]": {
-   "ubuntu": 1.894,
+   "ubuntu": 2.63,
    "windows": 1.968
   },
   "tests/test_local_field_transport.py::test_real_owner_clone_or_closure_and_qualified_split[True-True]": {
-   "ubuntu": 2.32,
+   "ubuntu": 2.696,
    "windows": 3.533
   },
   "tests/test_local_graph_clearance.py::test_saved_circle_pair_actual_local_field_uses_complete_graph_clearance": {
    "ubuntu": 51.512,
-   "windows": 51.697
+   "windows": 52.896
   },
   "tests/test_local_multispan_field.py::test_actual_public_multispan_flat_mesh_uses_owner_local_field": {
    "ubuntu": 53.593,
@@ -113917,8 +114037,8 @@
    "windows": 11.54
   },
   "tests/test_local_multispan_field.py::test_cross_knot_whole_footprint_uses_infimum_after_owner_transport[False]": {
-   "ubuntu": 10.45,
-   "windows": 12.864
+   "ubuntu": 13.089,
+   "windows": 13.573
   },
   "tests/test_local_multispan_field.py::test_cross_knot_whole_footprint_uses_infimum_after_owner_transport[True]": {
    "ubuntu": 8.423,
@@ -113926,26 +114046,26 @@
   },
   "tests/test_local_multispan_field.py::test_real_multispan_field_issued_with_complete_bound_span_certificate[warp0]": {
    "ubuntu": 14.958,
-   "windows": 7.565
+   "windows": 7.622
   },
   "tests/test_local_multispan_field.py::test_real_multispan_field_issued_with_complete_bound_span_certificate[warp1]": {
    "ubuntu": 7.317,
-   "windows": 6.895
+   "windows": 7.133
   },
   "tests/test_local_size_hints.py::test_initial_size_hints_are_spatial_and_error_scales_without_admission": {
-   "ubuntu": 1.343,
-   "windows": 0.739
+   "ubuntu": 1.588,
+   "windows": 1.456
   },
   "tests/test_local_spatial_allocations.py::test_certified_curved_field_has_distinct_limits_and_crossing_infimum": {
    "ubuntu": 1.029,
    "windows": 1.126
   },
   "tests/test_local_spatial_allocations.py::test_detached_numerical_view_composes_nonidentity_child_map": {
-   "ubuntu": 0.941,
+   "ubuntu": 0.958,
    "windows": 1.132
   },
   "tests/test_local_spatial_allocations.py::test_real_cell_receipt_binds_complete_fan_footprints_and_reuse": {
-   "ubuntu": 4.507,
+   "ubuntu": 6.021,
    "windows": 7.946
   },
   "tests/test_local_spatial_allocations.py::test_spatial_failure_budget_is_issued_for_exact_operands": {
@@ -113953,31 +114073,31 @@
    "windows": 3.576
   },
   "tests/test_local_sweep_plane_contact.py::test_actual_partition_callback_mutation_is_never_issued[continuation]": {
-   "ubuntu": 2.842,
+   "ubuntu": 3.156,
    "windows": 3.26
   },
   "tests/test_local_sweep_plane_contact.py::test_actual_partition_callback_mutation_is_never_issued[plane]": {
-   "ubuntu": 3.692,
+   "ubuntu": 4.089,
    "windows": 4.203
   },
   "tests/test_local_sweep_plane_contact.py::test_actual_partition_inventory_replacement_and_removal_refuse": {
-   "ubuntu": 2.504,
+   "ubuntu": 2.733,
    "windows": 2.805
   },
   "tests/test_local_sweep_plane_contact.py::test_actual_partition_unchanged_calculation_and_final_guard[plane]": {
-   "ubuntu": 1.332,
+   "ubuntu": 1.452,
    "windows": 1.511
   },
   "tests/test_local_sweep_plane_contact.py::test_actual_shared_sweep_seam_and_source_plane_window": {
-   "ubuntu": 0.966,
+   "ubuntu": 1.148,
    "windows": 1.044
   },
   "tests/test_local_sweep_plane_contact.py::test_controlled_window_ticks_do_not_requalify_global_state": {
-   "ubuntu": 1.295,
-   "windows": 1.373
+   "ubuntu": 1.508,
+   "windows": 1.411
   },
   "tests/test_loft_basic_profiles.py::test_circle_feature_seam_edit_preserves_stable_roles": {
-   "ubuntu": 0.839,
+   "ubuntu": 1.198,
    "windows": 1.653
   },
   "tests/test_material_cell_coverage.py::test_bezier_extrusion_whole_child_and_partial_polynomial_boundary_overlap[controls1]": {
@@ -113990,11 +114110,11 @@
   },
   "tests/test_material_domain_vertex_ray.py::test_known_limit_family_counts": {
    "ubuntu": 64.121,
-   "windows": 58.71
+   "windows": 70.523
   },
   "tests/test_material_domain_vertex_ray.py::test_off_band_end_root_keeps_its_crossing_location[arc-1.0]": {
    "ubuntu": 7.748,
-   "windows": 4.137
+   "windows": 5.365
   },
   "tests/test_material_domain_vertex_ray.py::test_off_band_end_root_keeps_its_crossing_location[arc-100.0]": {
    "ubuntu": 4.2,
@@ -114010,10 +114130,10 @@
   },
   "tests/test_material_domain_vertex_ray.py::test_off_band_end_root_keeps_its_crossing_location[lines-100.0]": {
    "ubuntu": 3.044,
-   "windows": 1.354
+   "windows": 2.001
   },
   "tests/test_material_domain_vertex_ray.py::test_off_band_end_root_keeps_its_crossing_location[lines-1000.0]": {
-   "ubuntu": 1.601,
+   "ubuntu": 1.887,
    "windows": 2.431
   },
   "tests/test_material_domain_vertex_ray.py::test_off_band_junctions_match_exact_winding_oracle[11]": {
@@ -114037,15 +114157,15 @@
    "windows": 11.802
   },
   "tests/test_material_domain_vertex_ray.py::test_scale_sweep_against_exact_oracle[scales2]": {
-   "ubuntu": 8.584,
+   "ubuntu": 10.057,
    "windows": 8.596
   },
   "tests/test_material_domain_vertex_ray.py::test_scale_sweep_against_exact_oracle[scales3]": {
-   "ubuntu": 8.935,
+   "ubuntu": 9.953,
    "windows": 12.696
   },
   "tests/test_material_domain_vertex_ray.py::test_scale_sweep_against_exact_oracle[scales4]": {
-   "ubuntu": 8.393,
+   "ubuntu": 9.814,
    "windows": 8.57
   },
   "tests/test_material_domain_vertex_ray.py::test_spike_away_from_the_tip_matches_the_oracle[arc-1.0]": {
@@ -114053,15 +114173,15 @@
    "windows": 4.341
   },
   "tests/test_material_domain_vertex_ray.py::test_spike_away_from_the_tip_matches_the_oracle[arc-300.0]": {
-   "ubuntu": 2.991,
+   "ubuntu": 4.05,
    "windows": 3.14
   },
   "tests/test_material_domain_vertex_ray.py::test_spike_away_from_the_tip_matches_the_oracle[arc-60.0]": {
    "ubuntu": 5.518,
-   "windows": 2.788
+   "windows": 3.002
   },
   "tests/test_material_domain_vertex_ray.py::test_spike_away_from_the_tip_matches_the_oracle[lines-1.0]": {
-   "ubuntu": 1.181,
+   "ubuntu": 1.292,
    "windows": 1.371
   },
   "tests/test_material_domain_vertex_ray.py::test_spike_away_from_the_tip_matches_the_oracle[lines-300.0]": {
@@ -114085,7 +114205,7 @@
    "windows": 8.518
   },
   "tests/test_material_regions.py::test_exact_region_conserves_area_and_retains_physical_internal_cut": {
-   "ubuntu": 3.429,
+   "ubuntu": 3.652,
    "windows": 5.837
   },
   "tests/test_material_regions.py::test_occurrence_and_orientation_reference_semantics_protect_seams[coedge]": {
@@ -114178,7 +114298,7 @@
   },
   "tests/test_nurbs_pair_public.py::test_cached_area_does_not_authenticate_forged_trimmed_chart_material_area": {
    "ubuntu": 24.471,
-   "windows": 25.093
+   "windows": 25.452
   },
   "tests/test_nurbs_pair_public.py::test_public_circle_profile": {
    "ubuntu": 10.691,
@@ -114202,7 +114322,7 @@
   },
   "tests/test_nurbs_plane_metamorphic.py::test_every_budget_refusal_is_the_typed_budget_class": {
    "ubuntu": 5.621,
-   "windows": 4.749
+   "windows": 6.541
   },
   "tests/test_nurbs_section_faces.py::test_a_bow_piece_bounded_by_four_sections_validates": {
    "ubuntu": 6.523,
@@ -114218,10 +114338,10 @@
   },
   "tests/test_nurbs_sweep_chart.py::test_cropped_rational_connector_transport_preserves_source_and_survives_reload": {
    "ubuntu": 1.368,
-   "windows": 1.326
+   "windows": 1.555
   },
   "tests/test_nurbs_sweep_chart.py::test_public_translation_cut_keeps_marker_and_reconstructs_exact_chart": {
-   "ubuntu": 1.644,
+   "ubuntu": 1.693,
    "windows": 1.328
   },
   "tests/test_nurbs_trace_source_transfer.py::test_changed_joint_attachment_does_not_retain_virtual_trace_authority": {
@@ -114258,7 +114378,7 @@
   },
   "tests/test_nurbs_trace_source_transfer.py::test_raw_reverse_incidence_cannot_hide_an_incident_child": {
    "ubuntu": 3.25,
-   "windows": 2.661
+   "windows": 2.7
   },
   "tests/test_nurbs_trace_source_transfer.py::test_trace_same_revision_vertex_mutation_refuses": {
    "ubuntu": 3.496,
@@ -114274,19 +114394,19 @@
   },
   "tests/test_panel_pressure_projection.py::test_corner_rule_at_a_bow_apex_with_two_bow_faces": {
    "ubuntu": 4.955,
-   "windows": 2.414
+   "windows": 3.861
   },
   "tests/test_panel_pressure_projection.py::test_legacy_mode_matches_frozen_original_on_random_polygons": {
    "ubuntu": 1.753,
-   "windows": 1.825
+   "windows": 2.25
   },
   "tests/test_panel_pressure_projection.py::test_noncoplanar_sheet_seam_duplicate_bridge_refused": {
-   "ubuntu": 0.607,
+   "ubuntu": 0.948,
    "windows": 1.082
   },
   "tests/test_panel_pressure_projection.py::test_replacement_itself_produces_an_ambiguity": {
    "ubuntu": 1.026,
-   "windows": 0.707
+   "windows": 1.159
   },
   "tests/test_parabolic_quadric_supports.py::test_a_pipe_through_a_spline_wall_conserves_material_and_round_trips_through_the_document": {
    "ubuntu": 4.016,
@@ -114306,7 +114426,7 @@
   },
   "tests/test_plan_adoption.py::test_2c_bounded_eligible_operands_refuse_and_its_plan_cannot_be_encoded": {
    "ubuntu": 5.765,
-   "windows": 5.863
+   "windows": 6.988
   },
   "tests/test_plan_adoption.py::test_2c_existing_material_eligible_operands_refuse_and_its_plan_cannot_be_encoded": {
    "ubuntu": 2.014,
@@ -114329,8 +114449,8 @@
    "windows": 10.485
   },
   "tests/test_planar_arc_containment.py::test_exact_route_agrees_with_the_float_route_on_generic_points[False-plane0]": {
-   "ubuntu": 21.241,
-   "windows": 21.051
+   "ubuntu": 29.184,
+   "windows": 23.053
   },
   "tests/test_planar_arc_containment.py::test_exact_route_agrees_with_the_float_route_on_generic_points[False-plane1]": {
    "ubuntu": 22.442,
@@ -114345,8 +114465,8 @@
    "windows": 21.333
   },
   "tests/test_planar_arc_containment.py::test_first_harmonic_angles_match_mains_roots": {
-   "ubuntu": 1.215,
-   "windows": 0.924
+   "ubuntu": 1.351,
+   "windows": 1.133
   },
   "tests/test_planar_arc_containment.py::test_ray_through_an_arc_vertex_is_decided_exactly[inf-plane1]": {
    "ubuntu": 0.916,
@@ -114362,7 +114482,7 @@
   },
   "tests/test_planar_containment_exact.py::test_exact_route_agrees_with_the_float_route_on_generic_points[2]": {
    "ubuntu": 3.773,
-   "windows": 1.824
+   "windows": 2.155
   },
   "tests/test_planar_containment_exact.py::test_exact_route_agrees_with_the_float_route_on_generic_points[3]": {
    "ubuntu": 3.67,
@@ -114373,7 +114493,7 @@
    "windows": 9.324
   },
   "tests/test_planar_stations.py::test_vertex_lookup_matches_an_exact_scan[1.0-1e-09]": {
-   "ubuntu": 0.817,
+   "ubuntu": 1.073,
    "windows": 1.066
   },
   "tests/test_planar_stations.py::test_vertex_lookup_matches_an_exact_scan[1.0-1e-17]": {
@@ -114381,8 +114501,8 @@
    "windows": 2.807
   },
   "tests/test_planar_stations.py::test_vertex_lookup_matches_an_exact_scan[1e+120-1e-09]": {
-   "ubuntu": 1.141,
-   "windows": 0.898
+   "ubuntu": 1.156,
+   "windows": 1.253
   },
   "tests/test_planar_stations.py::test_vertex_lookup_matches_an_exact_scan[1e-100-1e-09]": {
    "ubuntu": 2.384,
@@ -114398,11 +114518,11 @@
   },
   "tests/test_plane_nurbs_curves.py::test_bounds_distance_bounds_and_projection": {
    "ubuntu": 14.592,
-   "windows": 9.982
+   "windows": 12.973
   },
   "tests/test_plane_nurbs_curves.py::test_bounds_hold_with_many_arcs": {
    "ubuntu": 1.99,
-   "windows": 1.98
+   "windows": 2.042
   },
   "tests/test_plane_nurbs_curves.py::test_exact_enclosures_contain_the_evaluated_points": {
    "ubuntu": 1.706,
@@ -114425,7 +114545,7 @@
    "windows": 1.187
   },
   "tests/test_plane_nurbs_topology.py::test_random_wavy_patches_match_the_boundary_sign_count": {
-   "ubuntu": 1.892,
+   "ubuntu": 2.346,
    "windows": 2.827
   },
   "tests/test_plane_source_cells.py::test_planar_closed_section_disk_has_true_curved_cell_partition": {
@@ -114461,8 +114581,8 @@
    "windows": 1.554
   },
   "tests/test_plane_split.py::test_second_nonparallel_cut_reuses_original_shared_event_vertices": {
-   "ubuntu": 27.373,
-   "windows": 19.193
+   "ubuntu": 34.361,
+   "windows": 25.738
   },
   "tests/test_plane_split.py::test_two_open_sections_partition_one_rectangle[False-None]": {
    "ubuntu": 2.383,
@@ -114470,11 +114590,11 @@
   },
   "tests/test_plane_split.py::test_two_open_sections_partition_one_rectangle[False-weights1]": {
    "ubuntu": 2.924,
-   "windows": 2.269
+   "windows": 2.27
   },
   "tests/test_plane_split.py::test_two_open_sections_partition_one_rectangle[True-None]": {
-   "ubuntu": 2.154,
-   "windows": 2.357
+   "ubuntu": 2.315,
+   "windows": 2.541
   },
   "tests/test_plane_split.py::test_two_open_sections_partition_one_rectangle[True-weights1]": {
    "ubuntu": 3.31,
@@ -114509,8 +114629,8 @@
    "windows": 1.99
   },
   "tests/test_plane_split_budget_reason.py::test_sufficient_budget_still_plans": {
-   "ubuntu": 1.434,
-   "windows": 1.493
+   "ubuntu": 2.075,
+   "windows": 1.633
   },
   "tests/test_plane_split_budget_reason.py::test_the_callers_cap_is_never_exceeded_by_more_than_one_denied_take_per_search_step[1500]": {
    "ubuntu": 1.687,
@@ -114522,11 +114642,11 @@
   },
   "tests/test_plane_split_sheet_ownership.py::test_closed_loop_split_transfers_sheet_uses_with_identities_orientation_and_metadata[1]": {
    "ubuntu": 7.793,
-   "windows": 8.584
+   "windows": 8.598
   },
   "tests/test_plane_split_sheet_ownership.py::test_publication_failure_rolls_back_geometry_and_structural_tables[failure0]": {
    "ubuntu": 10.641,
-   "windows": 10.083
+   "windows": 15.014
   },
   "tests/test_plane_split_sheet_ownership.py::test_publication_failure_rolls_back_geometry_and_structural_tables[failure1]": {
    "ubuntu": 20.205,
@@ -114552,24 +114672,52 @@
    "ubuntu": 0.959,
    "windows": 1.685
   },
+  "tests/test_planning_batch.py::test_k_one_matches_legacy_results_and_resets": {
+   "ubuntu": 0.098,
+   "windows": 1.175
+  },
+  "tests/test_planning_census_bounded_caches_20261125.py::test_cache_past_its_limit_declines": {
+   "ubuntu": 0.66,
+   "windows": 1.362
+  },
+  "tests/test_planning_census_bounded_caches_20261125.py::test_exact_curves_ledger_rows_are_independent_of_cache_fill": {
+   "ubuntu": 2.42,
+   "windows": 2.219
+  },
+  "tests/test_planning_census_bounded_caches_20261125.py::test_m4_growth_after_capture_declines_at_validation": {
+   "ubuntu": 1.222,
+   "windows": 0.916
+  },
+  "tests/test_planning_census_bounded_caches_20261125.py::test_m4_growth_between_bound_check_and_walk_declines": {
+   "ubuntu": 1.398,
+   "windows": 2.567
+  },
   "tests/test_planning_census_headroom_20261124.py::test_a_planning_process_census_is_complete_with_a_quarter_of_the_bound_left": {
    "ubuntu": 3.581,
-   "windows": 3.534
+   "windows": 3.813
+  },
+  "tests/test_planning_census_reserved_budgets_20261125.py::test_a_foreign_module_of_a_registered_name_gets_no_reserved_budget": {
+   "ubuntu": 0.659,
+   "windows": 1.671
+  },
+  "tests/test_planning_census_reserved_budgets_20261125.py::test_r2_f4_an_impostor_binding_the_real_store_gets_no_reserve[impostor last]": {
+   "ubuntu": 0.48,
+   "windows": 1.03
   },
   "tests/test_planning_clone_adapter.py::test_clone_adapter_preserves_document_constructor_and_source[False-cylinder]": {
    "ubuntu": 1.524,
    "windows": 1.56
   },
   "tests/test_planning_clone_adapter.py::test_clone_adapter_preserves_document_constructor_and_source[False-plane]": {
-   "ubuntu": 1.038,
-   "windows": 1.115
+   "ubuntu": 2.14,
+   "windows": 1.641
   },
   "tests/test_planning_clone_adapter.py::test_clone_adapter_preserves_document_constructor_and_source[True-cylinder]": {
    "ubuntu": 1.374,
    "windows": 1.79
   },
   "tests/test_planning_clone_adapter.py::test_clone_adapter_preserves_document_constructor_and_source[True-plane]": {
-   "ubuntu": 0.871,
+   "ubuntu": 1.29,
    "windows": 1.485
   },
   "tests/test_planning_host_cache_census.py::test_unregistered_warm_store_is_not_exempt": {
@@ -114577,8 +114725,8 @@
    "windows": 1.564
   },
   "tests/test_planning_host_constructor.py::test_plane_normal_warm_freeze_is_cold_packet_and_preserves_host": {
-   "ubuntu": 1.015,
-   "windows": 1.134
+   "ubuntu": 1.628,
+   "windows": 1.152
   },
   "tests/test_planning_infrastructure_alias.py::test_actual_copied_globals_reset_retains_generic_refusal": {
    "ubuntu": 0.142,
@@ -114590,7 +114738,7 @@
   },
   "tests/test_planning_mapping_state.py::test_valid_model_views_and_cache_bindings_survive_snapshots[False]": {
    "ubuntu": 1.009,
-   "windows": 0.644
+   "windows": 0.818
   },
   "tests/test_planning_mapping_state.py::test_valid_model_views_and_cache_bindings_survive_snapshots[True]": {
    "ubuntu": 1.554,
@@ -114598,58 +114746,62 @@
   },
   "tests/test_planning_real_process.py::test_real_planner_corrupt_transport_declines_and_cleans": {
    "ubuntu": 0.001,
-   "windows": 1.19
+   "windows": 1.224
   },
   "tests/test_planning_review_i.py::test_own_trusted_annotation_dict_mutation_is_checked": {
    "ubuntu": 5.565,
    "windows": 6.564
   },
+  "tests/test_planning_stages.py::test_worker_decodes_once_and_retains_cold_source": {
+   "ubuntu": 1.161,
+   "windows": 0.878
+  },
   "tests/test_planning_threads.py::test_budgets_and_other_modes_stay_on_the_serial_route": {
-   "ubuntu": 3.132,
+   "ubuntu": 4.017,
    "windows": 4.431
   },
   "tests/test_planning_threads.py::test_repeated_threaded_runs_are_identical": {
-   "ubuntu": 34.09,
+   "ubuntu": 43.147,
    "windows": 48.595
   },
   "tests/test_planning_threads.py::test_switch_off_never_consults_the_thread_route[0]": {
-   "ubuntu": 3.066,
+   "ubuntu": 3.945,
    "windows": 4.421
   },
   "tests/test_planning_threads.py::test_switch_off_never_consults_the_thread_route[None]": {
-   "ubuntu": 3.088,
+   "ubuntu": 3.947,
    "windows": 4.387
   },
   "tests/test_planning_threads.py::test_switch_off_never_consults_the_thread_route[]": {
-   "ubuntu": 3.064,
+   "ubuntu": 3.94,
    "windows": 4.409
   },
   "tests/test_planning_threads.py::test_tasks_run_on_worker_threads": {
-   "ubuntu": 3.541,
+   "ubuntu": 4.495,
    "windows": 5.062
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[1-baseline]": {
-   "ubuntu": 13.688,
+   "ubuntu": 17.137,
    "windows": 18.802
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[1-ring_split]": {
-   "ubuntu": 4.774,
+   "ubuntu": 5.667,
    "windows": 6.421
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[4-baseline]": {
-   "ubuntu": 4.834,
+   "ubuntu": 6.356,
    "windows": 6.769
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[4-ring_split]": {
-   "ubuntu": 5.13,
+   "ubuntu": 6.175,
    "windows": 6.826
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[8-baseline]": {
-   "ubuntu": 4.927,
+   "ubuntu": 6.144,
    "windows": 7.062
   },
   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[8-ring_split]": {
-   "ubuntu": 4.922,
+   "ubuntu": 6.438,
    "windows": 6.867
   },
   "tests/test_polynomial_extrusion_support.py::test_public_binding_rejects_raw_same_revision_mutation_and_tamper": {
@@ -114686,7 +114838,7 @@
   },
   "tests/test_prepared_material_curvilinear.py::test_owner_sampling_exhaustion_and_cancellation_refuse_without_mutation": {
    "ubuntu": 1.212,
-   "windows": 1.331
+   "windows": 1.341
   },
   "tests/test_prepared_material_curvilinear.py::test_owner_sampling_refines_s_bend_with_midpoint_on_original_chord": {
    "ubuntu": 0.715,
@@ -114698,7 +114850,7 @@
   },
   "tests/test_prepared_material_curvilinear.py::test_section_runtime_final_callback_cannot_poison_arc_parameter": {
    "ubuntu": 22.715,
-   "windows": 14.24
+   "windows": 15.506
   },
   "tests/test_prepared_material_source_transfer.py::test_existing_transfer_binds_full_issued_native_state[before_binding-source]": {
    "ubuntu": 0.784,
@@ -114710,10 +114862,14 @@
   },
   "tests/test_prepared_material_source_transfer.py::test_forged_producer_partition_refuses_before_publication_and_keeps_lineage": {
    "ubuntu": 1.157,
-   "windows": 0.778
+   "windows": 0.934
+  },
+  "tests/test_prepared_material_source_transfer.py::test_plane_split_rejects_native_only_same_revision_source_or_candidate_edits[candidate]": {
+   "ubuntu": 1.235,
+   "windows": 0.746
   },
   "tests/test_prepared_material_source_transfer.py::test_plane_split_rejects_native_only_same_revision_source_or_candidate_edits[source]": {
-   "ubuntu": 0.772,
+   "ubuntu": 0.812,
    "windows": 1.557
   },
   "tests/test_prepared_material_source_transfer.py::test_public_clone_split_mixed_children_transfer_exact_source_edge_intervals": {
@@ -114734,7 +114890,7 @@
   },
   "tests/test_prepared_material_source_transfer.py::test_source_edge_transport_retains_weighted_cropped_and_reversed_native_domains[True]": {
    "ubuntu": 14.113,
-   "windows": 10.947
+   "windows": 13.779
   },
   "tests/test_prepared_member_sheet_network.py::test_connected_network_complete_exact_relations_and_material[10]": {
    "ubuntu": 3.362,
@@ -114742,10 +114898,10 @@
   },
   "tests/test_prepared_member_sheet_network.py::test_connected_network_complete_exact_relations_and_material[3]": {
    "ubuntu": 1.007,
-   "windows": 0.752
+   "windows": 0.76
   },
   "tests/test_prepared_member_sheet_network.py::test_connected_network_complete_exact_relations_and_material[5]": {
-   "ubuntu": 1.404,
+   "ubuntu": 1.441,
    "windows": 1.361
   },
   "tests/test_prepared_member_sheet_network.py::test_many_cuts_through_one_reversed_boundary_member": {
@@ -114754,7 +114910,7 @@
   },
   "tests/test_prepared_member_sheet_network.py::test_multi_use_chains_certify_ordered_mappings_and_spans[3]": {
    "ubuntu": 1.031,
-   "windows": 0.692
+   "windows": 0.735
   },
   "tests/test_prepared_member_sheet_network.py::test_multi_use_chains_certify_ordered_mappings_and_spans[4]": {
    "ubuntu": 1.086,
@@ -114766,7 +114922,7 @@
   },
   "tests/test_prepared_member_sheet_network.py::test_nondyadic_split_endpoint_point_uses_certified_retained_target[station1]": {
    "ubuntu": 1.293,
-   "windows": 0.702
+   "windows": 0.795
   },
   "tests/test_prepared_member_sheet_network.py::test_point_target_or_replacement_lineage_forgery_refuses[target]": {
    "ubuntu": 1.037,
@@ -114782,39 +114938,39 @@
   },
   "tests/test_prepared_mixed_sheet_network.py::test_callback_binding_mutation_refused": {
    "ubuntu": 1.032,
-   "windows": 0.902
+   "windows": 0.934
   },
   "tests/test_prepared_mixed_sheet_network.py::test_forged_inventory_and_records_refused": {
    "ubuntu": 3.182,
-   "windows": 2.465
+   "windows": 2.911
   },
   "tests/test_prepared_mixed_sheet_network.py::test_mixed_binding_is_deterministic": {
    "ubuntu": 14.653,
-   "windows": 11.651
+   "windows": 13.898
   },
   "tests/test_prepared_mixed_sheet_network.py::test_mixed_receipt_qualifies_current_document": {
    "ubuntu": 12.218,
-   "windows": 9.193
+   "windows": 10.952
   },
   "tests/test_prepared_mixed_sheet_network.py::test_restricted_carriers_keep_unmoved_bounds_under_ulp_rounding": {
    "ubuntu": 16.841,
-   "windows": 11.191
+   "windows": 15.213
   },
   "tests/test_prepared_mixed_sheet_network.py::test_restricted_cone_carriers_keep_unmoved_bounds_under_ulp_rounding": {
    "ubuntu": 1.744,
-   "windows": 1.094
+   "windows": 1.473
   },
   "tests/test_prepared_mixed_sheet_network.py::test_small_plane_cylinder_receipt": {
    "ubuntu": 1.463,
-   "windows": 1.122
+   "windows": 1.375
   },
   "tests/test_prepared_mixed_sheet_network.py::test_stale_receipt_refused": {
    "ubuntu": 1.009,
-   "windows": 0.702
+   "windows": 0.873
   },
   "tests/test_prepared_mixed_sheet_network.py::test_unowned_wall_source_less_owner_refused": {
    "ubuntu": 4.572,
-   "windows": 3.337
+   "windows": 4.084
   },
   "tests/test_prepared_partition_relation.py::test_callback_mutation_at_each_binding_and_global_proof_frontier_refuses[prepared partition injectivity]": {
    "ubuntu": 1.434,
@@ -114822,7 +114978,7 @@
   },
   "tests/test_prepared_partition_relation.py::test_callback_mutation_at_each_binding_and_global_proof_frontier_refuses[prepared partition relation binding]": {
    "ubuntu": 0.82,
-   "windows": 1.153
+   "windows": 1.225
   },
   "tests/test_prepared_partition_relation.py::test_callback_mutation_at_each_binding_and_global_proof_frontier_refuses[prepared partition relation complete]": {
    "ubuntu": 1.095,
@@ -114837,7 +114993,7 @@
    "windows": 1.981
   },
   "tests/test_prepared_partition_relation.py::test_injectivity_callback_error_matching_kernel_refusal_text_keeps_exception_identity": {
-   "ubuntu": 1.068,
+   "ubuntu": 1.148,
    "windows": 1.266
   },
   "tests/test_prepared_partition_relation.py::test_passive_cancellation_and_arbitrary_baseexception_propagate_without_geometry_change": {
@@ -114850,27 +115006,27 @@
   },
   "tests/test_prepared_partition_relation.py::test_raw_same_revision_source_or_prepared_changes_are_stale_errors[source]": {
    "ubuntu": 1.145,
-   "windows": 1.167
+   "windows": 1.227
   },
   "tests/test_prepared_partition_relation.py::test_registered_global_injectivity_unresolved_is_not_a_support_identity_exemption": {
    "ubuntu": 0.828,
-   "windows": 1.113
+   "windows": 1.222
   },
   "tests/test_prepared_partition_relation.py::test_unknown_loaded_and_ordinary_equal_document_clones_have_no_partition_authority": {
    "ubuntu": 1.675,
    "windows": 2.468
   },
   "tests/test_prepared_partition_relation.py::test_wrong_model_and_malformed_handles_refuse": {
-   "ubuntu": 1.035,
-   "windows": 0.963
+   "ubuntu": 1.144,
+   "windows": 1.074
   },
   "tests/test_prepared_planar_member_sheet_network.py::test_complete_small_network[connected_hub-10-25]": {
-   "ubuntu": 2.84,
+   "ubuntu": 3.628,
    "windows": 2.891
   },
   "tests/test_prepared_planar_member_sheet_network.py::test_edge_local_source_point_and_reversed_interior_member": {
    "ubuntu": 1.179,
-   "windows": 0.769
+   "windows": 0.808
   },
   "tests/test_prepared_planar_member_sheet_network.py::test_stale_cancelled_and_callback_binding": {
    "ubuntu": 1.659,
@@ -114894,7 +115050,7 @@
   },
   "tests/test_quadrature_fixed_order_sums_20261124.py::test_no_module_imports_a_blas_product_under_another_name": {
    "ubuntu": 3.234,
-   "windows": 2.857
+   "windows": 3.799
   },
   "tests/test_quadrature_fixed_order_sums_20261124.py::test_no_quadrature_weight_reduction_goes_through_a_blas_dot": {
    "ubuntu": 4.04,
@@ -114925,7 +115081,7 @@
    "windows": 3.311
   },
   "tests/test_ring_split_equivalence.py::test_cap_arrangements_are_equivalent[0.6435011087932844]": {
-   "ubuntu": 2.01,
+   "ubuntu": 2.602,
    "windows": 2.612
   },
   "tests/test_ring_split_equivalence.py::test_cap_arrangements_are_equivalent[2.0943951023931953]": {
@@ -114937,7 +115093,7 @@
    "windows": 8.069
   },
   "tests/test_ring_split_equivalence.py::test_the_regions_check_detects_a_missing_material_edge": {
-   "ubuntu": 1.322,
+   "ubuntu": 1.743,
    "windows": 1.552
   },
   "tests/test_ring_split_seams.py::test_a_downstream_refusal_of_the_ring_split_layout_reruns_baseline": {
@@ -114946,14 +115102,14 @@
   },
   "tests/test_ring_split_seams.py::test_a_holed_cell_postcondition_reruns_baseline": {
    "ubuntu": 1.657,
-   "windows": 1.486
+   "windows": 1.754
   },
   "tests/test_ring_split_seams.py::test_budget_keeps_baseline": {
-   "ubuntu": 1.338,
+   "ubuntu": 1.486,
    "windows": 1.388
   },
   "tests/test_ring_split_seams.py::test_cancellation_anywhere_in_the_selection_raises": {
-   "ubuntu": 11.134,
+   "ubuntu": 17.391,
    "windows": 16.588
   },
   "tests/test_ring_split_seams.py::test_cancellation_while_the_ring_split_layout_is_refused_is_a_cancellation": {
@@ -114965,8 +115121,8 @@
    "windows": 1.819
   },
   "tests/test_ring_split_seams.py::test_digest_is_identical_twice": {
-   "ubuntu": 2.779,
-   "windows": 2.306
+   "ubuntu": 3.463,
+   "windows": 3.365
   },
   "tests/test_ring_split_seams.py::test_domain_with_an_inner_loop_declines": {
    "ubuntu": 1.554,
@@ -114974,7 +115130,7 @@
   },
   "tests/test_ring_split_seams.py::test_input_order_does_not_change_the_layout": {
    "ubuntu": 2.158,
-   "windows": 1.733
+   "windows": 1.734
   },
   "tests/test_ring_split_seams.py::test_new_boundary_vertices_count_accepted_boundary_changes": {
    "ubuntu": 2.384,
@@ -114986,7 +115142,7 @@
   },
   "tests/test_ring_split_seams.py::test_rotation_gives_the_same_layout_signature[0.6435011087932844]": {
    "ubuntu": 3.251,
-   "windows": 2.976
+   "windows": 3.461
   },
   "tests/test_ring_split_seams.py::test_rotation_gives_the_same_layout_signature[1.0]": {
    "ubuntu": 4.245,
@@ -115005,15 +115161,15 @@
    "windows": 1.451
   },
   "tests/test_same_support_material_relation.py::test_closed_public_disk_complement_cancel_only_fresh_complete_cycle[clone]": {
-   "ubuntu": 2.167,
+   "ubuntu": 2.289,
    "windows": 2.234
   },
   "tests/test_same_support_material_relation.py::test_closed_public_disk_complement_cancel_only_fresh_complete_cycle[direct]": {
-   "ubuntu": 6.552,
+   "ubuntu": 6.73,
    "windows": 6.597
   },
   "tests/test_same_support_material_relation.py::test_closed_public_disk_complement_cancel_only_fresh_complete_cycle[load]": {
-   "ubuntu": 4.731,
+   "ubuntu": 5.051,
    "windows": 4.854
   },
   "tests/test_same_support_material_relation.py::test_flat_public_split_regenerates_after_plain_clone_and_load[direct]": {
@@ -115021,12 +115177,12 @@
    "windows": 1.009
   },
   "tests/test_same_support_material_relation.py::test_repeated_public_axis_cuts_and_saved_partitions": {
-   "ubuntu": 1.797,
-   "windows": 1.844
+   "ubuntu": 1.959,
+   "windows": 1.861
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_actual_one_face_reuses_selection_with_fresh_equal_sampling": {
    "ubuntu": 20.929,
-   "windows": 20.527
+   "windows": 21.977
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_anchor_code_object_rebinding_refuses_identical_code_values": {
    "ubuntu": 11.824,
@@ -115038,15 +115194,15 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_anchor_default_tuple_rebinding_refuses_without_equality[signed_zero]": {
    "ubuntu": 12.309,
-   "windows": 7.652
+   "windows": 8.92
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_at_capacity_hit_is_free_and_unknown_parent_recomputes": {
-   "ubuntu": 8.953,
+   "ubuntu": 11.864,
    "windows": 9.284
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_calculator_changes_refuse_before_poison_invocation[callee]": {
    "ubuntu": 9.493,
-   "windows": 9.532
+   "windows": 10.44
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_calculator_changes_refuse_before_poison_invocation[default]": {
    "ubuntu": 12.461,
@@ -115062,19 +115218,19 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_calculator_changes_refuse_before_poison_invocation[patch_bounds]": {
    "ubuntu": 15.209,
-   "windows": 8.852
+   "windows": 10.716
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_calculator_changes_refuse_before_poison_invocation[search]": {
    "ubuntu": 15.315,
-   "windows": 8.667
+   "windows": 10.691
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_chart_property_drift_refuses_before_getter[boundaries]": {
    "ubuntu": 8.334,
-   "windows": 8.581
+   "windows": 10.54
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_callback_chart_property_drift_refuses_before_getter[support]": {
    "ubuntu": 9.404,
-   "windows": 7.248
+   "windows": 10.349
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_domain_subclass_keeps_original_uncached_search_component": {
    "ubuntu": 7.929,
@@ -115090,7 +115246,7 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_failed_selection_is_never_a_cached_success[exception]": {
    "ubuntu": 9.376,
-   "windows": 9.609
+   "windows": 10.722
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_failed_selection_is_never_a_cached_success[no_anchor]": {
    "ubuntu": 9.282,
@@ -115102,10 +115258,10 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_function_ownership_ignores_cosmetic_module_equality": {
    "ubuntu": 12.352,
-   "windows": 8.442
+   "windows": 8.893
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_hit_cannot_conceal_consumed_or_exhausted_work[exhausted]": {
-   "ubuntu": 9.716,
+   "ubuntu": 11.413,
    "windows": 10.947
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_hit_cannot_conceal_consumed_or_exhausted_work[local_reset]": {
@@ -115122,7 +115278,7 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_hit_preserves_callback_terminal_identity[exception]": {
    "ubuntu": 12.329,
-   "windows": 7.717
+   "windows": 9.041
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_new_descriptor_binding_refuses_without_invocation[False]": {
    "ubuntu": 11.121,
@@ -115130,23 +115286,23 @@
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_new_descriptor_binding_refuses_without_invocation[True]": {
    "ubuntu": 8.469,
-   "windows": 9.934
+   "windows": 10.281
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_public_complete_callback_alias_drift_is_typed_before_generic_context": {
    "ubuntu": 23.693,
    "windows": 24.859
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_retained_choice_refuses_changed_source_inputs[domain]": {
-   "ubuntu": 9.656,
+   "ubuntu": 11.379,
    "windows": 8.781
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_retained_choice_refuses_changed_source_inputs[holes]": {
-   "ubuntu": 8.569,
+   "ubuntu": 11.409,
    "windows": 8.401
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_retained_choice_refuses_changed_source_inputs[source]": {
    "ubuntu": 15.373,
-   "windows": 9.236
+   "windows": 10.465
   },
   "tests/test_sampling_anchor_arithmetic_reuse.py::test_retained_choice_refuses_changed_source_inputs[tolerance]": {
    "ubuntu": 8.597,
@@ -115157,12 +115313,12 @@
    "windows": 16.579
   },
   "tests/test_sampling_chart_arithmetic_reuse.py::test_exact_boxes_share_the_same_bounded_bank_with_world_bounds": {
-   "ubuntu": 2.56,
+   "ubuntu": 3.019,
    "windows": 2.29
   },
   "tests/test_sampling_chart_arithmetic_reuse.py::test_public_sampling_builds_each_real_chart_endpoint_once": {
    "ubuntu": 1.253,
-   "windows": 0.604
+   "windows": 0.698
   },
   "tests/test_sampling_chart_arithmetic_reuse.py::test_real_plane_nurbs_endpoint_box_is_reused_without_narrowing": {
    "ubuntu": 4.318,
@@ -115190,7 +115346,7 @@
   },
   "tests/test_sampling_operation_reference.py::test_cached_query_runtime_mutation_refuses_active_final_and_publication[kernel-curvilinear boundary qualification complete]": {
    "ubuntu": 2.024,
-   "windows": 1.318
+   "windows": 1.648
   },
   "tests/test_sampling_operation_reference.py::test_cached_query_runtime_mutation_refuses_active_final_and_publication[kernel-curvilinear boundary sampling complete]": {
    "ubuntu": 1.527,
@@ -115214,10 +115370,14 @@
   },
   "tests/test_sampling_operation_reference.py::test_callback_cannot_seed_curved_terminal_key_with_detached_straight_operands": {
    "ubuntu": 3.808,
-   "windows": 3.735
+   "windows": 4.163
+  },
+  "tests/test_sampling_operation_reference.py::test_cell_reference_reuses_only_terminal_arithmetic_and_bounded_reference_sets[True]": {
+   "ubuntu": 0.685,
+   "windows": 1.513
   },
   "tests/test_sampling_operation_reference.py::test_every_actual_shared_trace_occurrence_is_checked": {
-   "ubuntu": 21.148,
+   "ubuntu": 21.969,
    "windows": 22.775
   },
   "tests/test_sampling_operation_reference.py::test_linear_image_reference_does_not_inherit_descriptor_speed": {
@@ -115225,7 +115385,7 @@
    "windows": 1.641
   },
   "tests/test_sampling_operation_reference.py::test_rational_reference_certifies_full_vector_interpolation": {
-   "ubuntu": 0.879,
+   "ubuntu": 1.38,
    "windows": 1.447
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_private_calculator_mutation[curvilinear boundary qualification complete-curve_jet]": {
@@ -115233,12 +115393,12 @@
    "windows": 2.21
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_private_calculator_mutation[curvilinear boundary qualification complete-memo_getattr]": {
-   "ubuntu": 2.254,
+   "ubuntu": 2.537,
    "windows": 2.996
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_private_calculator_mutation[curvilinear boundary qualification complete-memo_init]": {
    "ubuntu": 2.196,
-   "windows": 2.199
+   "windows": 2.232
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_private_calculator_mutation[curvilinear boundary qualification complete-metric_code]": {
    "ubuntu": 2.792,
@@ -115262,7 +115422,7 @@
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_BINDINGS]": {
    "ubuntu": 2.349,
-   "windows": 2.225
+   "windows": 2.524
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_FUNCTIONS]": {
    "ubuntu": 2.14,
@@ -115270,14 +115430,14 @@
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_METHODS]": {
    "ubuntu": 2.967,
-   "windows": 2.195
+   "windows": 2.333
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_canonical_literals]": {
    "ubuntu": 3.995,
-   "windows": 2.212
+   "windows": 2.32
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_context]": {
-   "ubuntu": 2.262,
+   "ubuntu": 2.958,
    "windows": 2.464
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-_keywords]": {
@@ -115286,15 +115446,15 @@
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-caps]": {
    "ubuntu": 2.37,
-   "windows": 2.463
+   "windows": 2.558
   },
   "tests/test_sampling_operation_reference.py::test_reused_terminal_context_refuses_source_enclosure_dispatch_mutation[curvilinear boundary qualification complete-source_enclosure]": {
-   "ubuntu": 2.181,
+   "ubuntu": 2.963,
    "windows": 2.212
   },
   "tests/test_sampling_operation_reference.py::test_scope_balance_split_proves_only_new_intervals": {
    "ubuntu": 2.395,
-   "windows": 1.555
+   "windows": 2.067
   },
   "tests/test_sampling_operation_reference.py::test_scope_bank_isolates_nested_and_exited_lifetimes": {
    "ubuntu": 1.649,
@@ -115302,7 +115462,7 @@
   },
   "tests/test_sampling_operation_reference.py::test_scope_hit_cannot_erase_exhausted_parent_work": {
    "ubuntu": 1.247,
-   "windows": 0.878
+   "windows": 0.895
   },
   "tests/test_sampling_operation_reference.py::test_scope_hit_keeps_actual_callback_cancellation_and_exception": {
    "ubuntu": 1.526,
@@ -115317,20 +115477,24 @@
    "windows": 8.221
   },
   "tests/test_sampling_operation_reference.py::test_terminal_reuse_still_refuses_final_callback_mutation": {
-   "ubuntu": 0.99,
+   "ubuntu": 1.732,
    "windows": 1.837
   },
   "tests/test_sampling_operation_reference.py::test_true_plane_section_reference_uses_plane_occurrence": {
    "ubuntu": 7.402,
    "windows": 7.021
   },
+  "tests/test_sdist_no_internal_content_20261124.py::test_built_sdist_ships_no_internal_working_material": {
+   "ubuntu": 3.313,
+   "windows": 2.914
+  },
   "tests/test_section_audit.py::test_a_deck_spreading_over_the_unshared_half_is_reported": {
    "ubuntu": 5.636,
-   "windows": 6.438
+   "windows": 7.116
   },
   "tests/test_section_audit.py::test_a_half_shared_deck_edge_with_the_rest_outside_the_deck_audits_clean": {
    "ubuntu": 2.075,
-   "windows": 2.023
+   "windows": 2.427
   },
   "tests/test_section_audit.py::test_a_line_piercing_the_bow_is_reported": {
    "ubuntu": 2.255,
@@ -115345,12 +115509,12 @@
    "windows": 2.129
   },
   "tests/test_section_audit.py::test_a_section_crossing_a_chart_segment_on_a_folded_surface_is_reported": {
-   "ubuntu": 1.12,
+   "ubuntu": 1.543,
    "windows": 1.181
   },
   "tests/test_section_audit.py::test_delegated_predicates_follow_the_qualification_budget": {
    "ubuntu": 1.545,
-   "windows": 1.57
+   "windows": 1.758
   },
   "tests/test_section_audit.py::test_the_bow_and_the_deck_audit_clean": {
    "ubuntu": 3.822,
@@ -115358,11 +115522,11 @@
   },
   "tests/test_section_audit.py::test_two_pieces_of_a_self_crossing_section_are_not_cleared": {
    "ubuntu": 0.911,
-   "windows": 1.204
+   "windows": 1.391
   },
   "tests/test_section_boundary_sampling.py::test_owner_sampling_cancellation_refuses_and_leaves_the_caller_unchanged": {
    "ubuntu": 4.601,
-   "windows": 4.93
+   "windows": 5.681
   },
   "tests/test_section_boundary_sampling.py::test_owner_sampling_of_the_closed_plane_disk_is_complete_and_within_the_supplied_world_error[0.0025]": {
    "ubuntu": 64.185,
@@ -115370,7 +115534,7 @@
   },
   "tests/test_section_boundary_sampling.py::test_owner_sampling_of_the_closed_plane_disk_is_complete_and_within_the_supplied_world_error[0.01]": {
    "ubuntu": 16.973,
-   "windows": 16.019
+   "windows": 18.61
   },
   "tests/test_section_boundary_sampling.py::test_owner_sampling_refuses_with_a_typed_error_under_low_work_and_leaves_the_caller_unchanged": {
    "ubuntu": 22.099,
@@ -115378,11 +115542,11 @@
   },
   "tests/test_section_chart_domain.py::test_boundary_flags_and_certified_section_sampling": {
    "ubuntu": 2.769,
-   "windows": 1.651
+   "windows": 2.008
   },
   "tests/test_section_faces.py::test_a_half_ellipse_deck_validates_and_has_the_analytic_area": {
    "ubuntu": 7.427,
-   "windows": 8.103
+   "windows": 9.36
   },
   "tests/test_section_faces.py::test_a_hole_crossing_the_curve_is_refused": {
    "ubuntu": 6.09,
@@ -115390,7 +115554,7 @@
   },
   "tests/test_section_faces.py::test_a_hole_outside_the_deck_is_refused": {
    "ubuntu": 5.401,
-   "windows": 4.037
+   "windows": 4.885
   },
   "tests/test_section_faces.py::test_a_line_crossing_the_curve_is_refused": {
    "ubuntu": 2.605,
@@ -115406,11 +115570,11 @@
   },
   "tests/test_section_faces.py::test_a_square_hole_inside_the_deck": {
    "ubuntu": 7.459,
-   "windows": 4.639
+   "windows": 6.23
   },
   "tests/test_section_faces.py::test_acute_corners_validate": {
    "ubuntu": 1.412,
-   "windows": 0.744
+   "windows": 0.919
   },
   "tests/test_section_faces.py::test_an_excursion_before_the_joint_is_refused": {
    "ubuntu": 41.99,
@@ -115421,23 +115585,23 @@
    "windows": 2.561
   },
   "tests/test_section_faces.py::test_far_origins_of_oblique_planes_validate": {
-   "ubuntu": 1.91,
+   "ubuntu": 2.215,
    "windows": 3.668
   },
   "tests/test_section_faces.py::test_far_plane_origins_validate": {
    "ubuntu": 2.833,
-   "windows": 2.202
+   "windows": 2.383
   },
   "tests/test_section_faces.py::test_small_holes_and_small_loops_are_judged_at_their_own_scale": {
    "ubuntu": 5.709,
    "windows": 6.002
   },
   "tests/test_section_faces.py::test_the_area_bound_tightens_with_pieces": {
-   "ubuntu": 6.02,
+   "ubuntu": 7.537,
    "windows": 6.093
   },
   "tests/test_section_faces.py::test_vertices_within_the_surface_residual_validate": {
-   "ubuntu": 1.589,
+   "ubuntu": 1.844,
    "windows": 2.857
   },
   "tests/test_section_plane_elimination.py::test_transverse_roots_match_the_analytic_circle_line_intersections": {
@@ -115465,7 +115629,7 @@
    "windows": 1.8
   },
   "tests/test_separating_plane_certificate.py::test_return_inside_small_ball_is_undecided": {
-   "ubuntu": 1.433,
+   "ubuntu": 1.747,
    "windows": 1.903
   },
   "tests/test_shell_detail.py::test_rotated_plate_footprint_not_refused_by_normal_noise_across_grid": {
@@ -115474,7 +115638,7 @@
   },
   "tests/test_source_cell_certification.py::test_cancellation_after_memo_reuse_in_a_later_iteration": {
    "ubuntu": 1.054,
-   "windows": 0.602
+   "windows": 0.916
   },
   "tests/test_source_cell_certification.py::test_certifier_result_is_unchanged_by_the_memo_and_repeated_enclosures_are_reduced": {
    "ubuntu": 1.415,
@@ -115486,7 +115650,7 @@
   },
   "tests/test_source_cell_certification.py::test_fan_side_memo_runs_the_exact_ranges_once_per_interval_and_serves_box_and_derivative": {
    "ubuntu": 1.045,
-   "windows": 0.593
+   "windows": 0.763
   },
   "tests/test_source_cell_certification.py::test_identical_base_exception_after_memo_reuse_in_a_later_iteration": {
    "ubuntu": 1.092,
@@ -115526,7 +115690,7 @@
   },
   "tests/test_source_skeleton_index.py::test_large_cartesian_grid_has_complete_boundary_cover_with_fixed_budget": {
    "ubuntu": 18.807,
-   "windows": 10.972
+   "windows": 15.87
   },
   "tests/test_source_station_transport.py::test_alias_binding_refuses_raw_stale_source_and_each_output_callback_frontier": {
    "ubuntu": 10.97,
@@ -115546,10 +115710,10 @@
   },
   "tests/test_source_station_transport.py::test_alias_callback_raw_mutation_refuses_and_does_not_publish[transfer]": {
    "ubuntu": 10.667,
-   "windows": 11.314
+   "windows": 12.473
   },
   "tests/test_source_station_transport.py::test_alias_cancelled_or_callback_failure_keeps_geometry_unchanged": {
-   "ubuntu": 14.342,
+   "ubuntu": 15.049,
    "windows": 11.446
   },
   "tests/test_source_station_transport.py::test_alias_receipt_copy_forgery_and_raw_output_edits_refuse": {
@@ -115558,10 +115722,10 @@
   },
   "tests/test_source_station_transport.py::test_alias_weak_registry_does_not_retain_its_key": {
    "ubuntu": 20.281,
-   "windows": 10.671
+   "windows": 11.148
   },
   "tests/test_source_station_transport.py::test_exact_binary_legacy_stations_need_no_alias_rows": {
-   "ubuntu": 0.733,
+   "ubuntu": 0.939,
    "windows": 1.005
   },
   "tests/test_source_station_transport.py::test_genuine_public_split_cell_chord_station_has_certified_nominal_alias_and_exact_ancestry": {
@@ -115589,7 +115753,7 @@
    "windows": 2.254
   },
   "tests/test_strict_audit.py::test_shared_endpoint_curves_and_generated_cylinders_are_conformal": {
-   "ubuntu": 10.734,
+   "ubuntu": 13.474,
    "windows": 18.087
   },
   "tests/test_structural_section_hulls.py::test_genuine_public_curved_sweep_section_sampling[False]": {
@@ -115598,14 +115762,14 @@
   },
   "tests/test_structural_section_hulls.py::test_genuine_public_curved_sweep_section_sampling[True]": {
    "ubuntu": 4.856,
-   "windows": 4.584
+   "windows": 5.42
   },
   "tests/test_sweep_local_boundary_transport.py::test_literal_surface_boundary_path_is_unchanged": {
    "ubuntu": 0.979,
    "windows": 1.421
   },
   "tests/test_sweep_local_boundary_transport.py::test_raw_sweep_allocation_entry_rejects_late_source_mutation": {
-   "ubuntu": 3.819,
+   "ubuntu": 5.318,
    "windows": 3.67
   },
   "tests/test_sweep_local_boundary_transport.py::test_raw_sweep_real_allocation_uses_owner_uv_without_source_change": {
@@ -115618,14 +115782,14 @@
   },
   "tests/test_sweep_world_adjacency.py::test_owned_sweep_nonincident_trims_still_refuse_world_joint_box": {
    "ubuntu": 1.685,
-   "windows": 1.07
+   "windows": 1.254
   },
   "tests/test_sweep_world_adjacency.py::test_public_sampling_preserves_foreign_world_section_adjacency[False]": {
    "ubuntu": 4.144,
    "windows": 2.891
   },
   "tests/test_sweep_world_adjacency.py::test_public_sampling_preserves_foreign_world_section_adjacency[True]": {
-   "ubuntu": 3.528,
+   "ubuntu": 4.855,
    "windows": 3.678
   },
   "tests/test_tight_x_memo.py::test_repeated_tight_x_boxes_are_not_recharged": {
@@ -115642,10 +115806,10 @@
   },
   "tests/test_trimmed_charts.py::test_later_physical_cut_promotes_a_construction_seam[imprint]": {
    "ubuntu": 1.476,
-   "windows": 0.772
+   "windows": 0.851
   },
   "tests/test_volume_cut.py::test_a_cylinder_cut_by_a_tilted_box": {
-   "ubuntu": 0.699,
+   "ubuntu": 1.162,
    "windows": 1.491
   },
   "tests/test_volume_cut.py::test_a_cylinder_patch_across_a_seam": {
@@ -115654,14 +115818,14 @@
   },
   "tests/test_volume_cut.py::test_a_member_outside_the_box_is_not_carried": {
    "ubuntu": 1.21,
-   "windows": 0.645
+   "windows": 0.97
   },
   "tests/test_volume_cut.py::test_a_partitioned_member_oriented_outside_the_box_refuses": {
    "ubuntu": 1.67,
-   "windows": 0.802
+   "windows": 1.001
   },
   "tests/test_volume_cut.py::test_a_plate_with_a_hole[box0-True]": {
-   "ubuntu": 2.35,
+   "ubuntu": 2.91,
    "windows": 3.688
   },
   "tests/test_volume_cut.py::test_a_plate_with_a_hole[box1-False]": {
@@ -115674,7 +115838,7 @@
   },
   "tests/test_volume_cut.py::test_a_wider_cut_at_the_disc_extreme": {
    "ubuntu": 3.145,
-   "windows": 2.43
+   "windows": 3.662
   },
   "tests/test_volume_cut.py::test_an_extremum_between_samples_is_not_lost": {
    "ubuntu": 3.826,
@@ -115686,7 +115850,7 @@
   },
   "tests/test_volume_cut.py::test_seam_members_are_partitioned_at_the_box": {
    "ubuntu": 1.851,
-   "windows": 1.451
+   "windows": 1.513
   },
   "tests/test_volume_cut.py::test_the_cut_is_deterministic": {
    "ubuntu": 1.358,
@@ -115699,12 +115863,12 @@
  },
  "totals": {
   "ubuntu": {
-   "seconds": 5964.043,
-   "tests": 9594
+   "tests": 10912,
+   "seconds": 6072.829
   },
   "windows": {
-   "seconds": 6471.615,
-   "tests": 9594
+   "tests": 10912,
+   "seconds": 6637.347
   }
  }
 }
