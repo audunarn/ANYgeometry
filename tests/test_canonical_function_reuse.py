@@ -549,7 +549,7 @@ def test_reuse_state_names_have_no_other_binding():
     """The walker registers roots by NAME only; the RS-1 names must be bound in exact_predicates alone."""
     import pathlib, re
     root = pathlib.Path(ep.__file__).parent
-    pattern = re.compile(r"^\s*(_FUNCTION_CACHE|_MEMO_PI_CACHE|_FUNCTION_RECORDS)(?=\s*(:[^=]*)?=)", re.M)
+    pattern = re.compile(r"^\s*(_FUNCTION_CACHE|_MEMO_PI_CACHE|_FUNCTION_RECORDS)\b(?=\s*(:[^=]*)?=)", re.M)
     for path in root.glob("*.py"):
         if path.name != "exact_predicates.py":
             assert not pattern.search(path.read_text(encoding="utf8")), path.name
