@@ -46,8 +46,9 @@ def test_warm_reuse_matches_the_original_series(level, name, argument, monkeypat
     assert _call(cold, name, argument) == expected
     assert _state(cold) == _state(oracle)
     series = []
-    original = ep._NATIVE_SERIES[name]
-    monkeypatch.setitem(ep._NATIVE_SERIES, name, lambda engine, x: series.append(x) or original(engine, x))
+    attribute = f"_NATIVE_{name.upper()}"
+    original = getattr(ep, attribute)
+    monkeypatch.setattr(ep, attribute, lambda engine, x: series.append(x) or original(engine, x))
     result = _call(warm, name, argument)
     assert result == expected and _state(warm) == _state(oracle)
     assert series == []                                           # the reuse path is active: no series ran
@@ -530,14 +531,14 @@ def test_open_series_changes_no_scalar_module_global(monkeypatch):
     """The planning manifest binds scalar module globals: an open series (any thread) must not change one."""
     before = _scalar_globals()
     seen = []
-    native = ep._NATIVE_SERIES["atan"]
+    native = ep._NATIVE_ATAN
 
     def probe(engine, x):
         seen.append(_scalar_globals())
         assert ep._FUNCTION_RECORDS            # the fast-path hint is the record dict itself
         return native(engine, x)
 
-    monkeypatch.setitem(ep._NATIVE_SERIES, "atan", probe)
+    monkeypatch.setattr(ep, "_NATIVE_ATAN", probe)
     ep._FUNCTION_CACHE.clear()
     ep.Canonical(2).atan(ep.Box(Fraction(1, 7), Fraction(1, 7)))
     assert seen and seen[0] == before == _scalar_globals()
@@ -585,3 +586,11 @@ def test_profile_callback_series_between_record_steps_is_harmless(trigger):
         sys.setprofile(None)
     assert (got.lo, got.hi) == (expected.lo, expected.hi)
     assert ep._FUNCTION_RECORDS == {}
+
+
+def test_exact_predicates_adds_no_declined_planning_store():
+    """A mutable module global the ledger does not know is declined, and parallel planning then runs serially."""
+    from anygeometry import _planning_ledger as ledger
+    rows = ledger.loaded_geometry_ledger(modules=(ep,)).rows
+    assert f"{ep.__name__}._FUNCTION_CACHE" in rows
+    assert sorted(path for path, row in rows.items() if row["action"] == "decline") == []

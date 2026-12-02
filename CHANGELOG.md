@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
+  `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no
+  planning-layer change and no result change.
 - RS-1 exact canonical function reuse (`exact_predicates`): engines that carry `planar_arcs` node memos
   (`_num_memo`/`_num_alive`) now reuse pi through a cache of their own holding copies (before, they declined reuse
   and about 10,000 pi series per floating-tripod mesh were recomputed; every other engine sees the original pi cache

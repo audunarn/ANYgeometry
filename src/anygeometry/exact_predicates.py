@@ -504,7 +504,8 @@ _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
 _PI_CACHE_LOCK = RLock()
 _MEMO_PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}   # pi for planar_arcs memo engines only (RS-1)
 _PI_ENGINE_STATE = frozenset(('level', 'bits', 'grid', 'operations', '_pi'))
-_PI_MEMO_STATE = {'_num_memo': dict, '_num_alive': list}
+# Constant lookups are tuples: the planning ledger declines a mutable module store it does not register.
+_PI_MEMO_STATE = (('_num_memo', dict), ('_num_alive', list))
 
 
 def _pi_cache_key(engine):
@@ -535,8 +536,9 @@ def _pi_cache_key(engine):
         # list). Neither name exists on Canonical (its namespace is checked above), so plain builtin
         # containers under exactly these names cannot redirect any arithmetic of the Machin series.
         extra = keys - _PI_ENGINE_STATE
-        if (not _PI_ENGINE_STATE <= keys or not extra <= _PI_MEMO_STATE.keys()
-                or any(type(state[name]) is not _PI_MEMO_STATE[name] for name in extra)):
+        if (not _PI_ENGINE_STATE <= keys
+                or any(not any(name == known and type(state[name]) is kind for known, kind in _PI_MEMO_STATE)
+                       for name in extra)):
             return None
     level, bits, grid, operations = (state[name] for name in
                                      ('level', 'bits', 'grid', 'operations'))
@@ -604,7 +606,8 @@ def _function_key(engine):
 _FUNCTION_CACHE: dict = {}
 _FUNCTION_CACHE_LIMIT = 1 << 13
 _FUNCTION_RECORDS: dict = {}          # thread id -> stack of open series records; empty at rest (a registered planning root)
-_NATIVE_SERIES = {"atan": Canonical._atan_uncached, "sincos": Canonical._sincos_uncached}
+_NATIVE_ATAN = Canonical._atan_uncached
+_NATIVE_SINCOS = Canonical._sincos_uncached
 
 
 def _count_charge(engine) -> None:
@@ -694,7 +697,8 @@ def _end_record(record) -> None:
 
 
 def _reused(engine, name: str, x):
-    uncached = _NATIVE_SERIES[name]       # the original bodies; never looked up on the engine or its class
+    # The original bodies; never looked up on the engine or its class.
+    uncached = _NATIVE_ATAN if name == "atan" else _NATIVE_SINCOS
     key = _function_key(engine)
     made_pi = engine._pi if key is not None else None
     if (key is None or not _plain_argument(x)
