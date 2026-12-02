@@ -7,6 +7,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 - Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
   `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no
   planning-layer change and no result change.
+- Known limit (accepted 2026-12-02): a function cache of some thousand entries would make the package worker
+  ledger decline (about 21 ledger identities per `sincos` and 15 per `atan` entry against 80,000; 3,000 `sincos`
+  entries pass, 5,000 decline). Not reachable: the ledger is built only in the planner and worker children, where the
+  cache is empty and reuse is refused afterwards; `tests/test_planning_function_cache_process.py` checks both.
 - RS-1 exact canonical function reuse (`exact_predicates`): engines that carry `planar_arcs` node memos
   (`_num_memo`/`_num_alive`) now reuse pi through a cache of their own holding copies (before, they declined reuse
   and about 10,000 pi series per floating-tripod mesh were recomputed; every other engine sees the original pi cache
