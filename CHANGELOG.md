@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
+  `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no
+  planning-layer change and no result change.
+- Known limit (accepted 2026-12-02): a function cache of some thousand entries would make the package worker
+  ledger decline (about 21 ledger identities per `sincos` and 15 per `atan` entry against 80,000; 3,000 `sincos`
+  entries pass, 5,000 decline). No reachable path is known: the ledger is built only in the planner and worker
+  children, and reuse is refused there once it exists; `tests/test_planning_function_cache_process.py` checks the
+  cache stays small and closed for its fixture model.
 - RS-1 exact canonical function reuse (`exact_predicates`): engines that carry `planar_arcs` node memos
   (`_num_memo`/`_num_alive`) now reuse pi through a cache of their own holding copies (before, they declined reuse
   and about 10,000 pi series per floating-tripod mesh were recomputed; every other engine sees the original pi cache
@@ -109,6 +117,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   incident-face preflight calls the model under N1's own model error state, and a failing model lookup there is
   `SUPPORT_UNSUPPORTED`. Hostile `GeometryModel` subclasses are outside the contract, like hostile supports.
   Round 10: a lazy lookup is materialised inside that call. No change for ordinary models and supports.
+- N3 tests on fixed inputs (2026-12-02): the two C1 tests of the aligned 400-vertex polygon failed on macos-15-intel
+  (accepted there). Not a lift defect: that runner's fixture vertices (libm `cos` / `sin`) and N1 arc samples differ by
+  rounding, no two of its cut points coincide (nothing is merged), and the mesh is certified; the lift reproduces its
+  points bit for bit on Windows from the recorded inputs. The tests now use recorded inputs (refused by C1: the Windows
+  inputs; accepted without merges and certified, points and triangles pinned: the macos-15-intel inputs). No source or
+  result change.
 - N3 full-suite fix (2026-11-27): every three-term dot in the lift is written out left to right (`_dot3`), so
   none goes through BLAS (Accelerate's dot is not repeatable across memory offsets on Intel macOS: main's 0.4.7
   quadrature gate flagged the cylinder `reach`); the round-2 L2 test reads its old module from a vendored copy
