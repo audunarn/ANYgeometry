@@ -11,7 +11,7 @@ Environment switches at build time:
 * ``ANYGEOMETRY_REQUIRE_NATIVE=1`` (with the above) turns a failed compile into
   a build error instead of a pure-Python package.
 
-One ``cp311-abi3`` wheel per platform serves CPython 3.11 and newer.
+One ``cp314-abi3`` wheel per platform serves CPython 3.14 and newer.
 """
 
 from __future__ import annotations
@@ -34,7 +34,9 @@ except ImportError:  # setuptools < 70.1
     from wheel.bdist_wheel import bdist_wheel
 
 _TRUE = {"1", "true", "TRUE", "yes", "YES"}
-LIMITED_API = "0x030B0000"
+CORE_LIMITED_API = "0x030E0000"
+# The planning helper keeps its qualified identity (its limited API is part of the sealed route).
+PLANNING_LIMITED_API = "0x030B0000"
 
 
 def _flag(name: str) -> bool:
@@ -65,13 +67,13 @@ def _ensure_msvc_tools_on_path() -> None:
 
 
 class AbiThreeWheel(bdist_wheel):
-    """Tag a wheel holding the compiled core as cp311-abi3."""
+    """Tag a wheel holding the compiled core as cp314-abi3."""
 
     def get_tag(self):
         python, abi, platform = super().get_tag()
         extensions = self.distribution.ext_modules or []
         if extensions and all(e.py_limited_api for e in extensions) and python.startswith("cp"):
-            return "cp311", "abi3", platform
+            return "cp314", "abi3", platform
         return python, abi, platform
 
 
@@ -165,7 +167,7 @@ if build_native and not _flag("ANYGEOMETRY_DISABLE_NATIVE"):
         depends=[str(path) for path in sorted(Path("native/include").glob("*.hpp"))],
         include_dirs=["native/include"],
         language="c++",
-        define_macros=[("Py_LIMITED_API", LIMITED_API)],
+        define_macros=[("Py_LIMITED_API", CORE_LIMITED_API)],
         py_limited_api=True,
         extra_compile_args=compile_args,
         extra_link_args=link_args,
@@ -181,7 +183,7 @@ if build_planning and not _flag("ANYGEOMETRY_DISABLE_PLANNING_NATIVE"):
         _ensure_msvc_tools_on_path()
         extensions.append(Extension(
             "anygeometry._planning_native_core", ["native/_planning_native_core.cpp"],
-            language="c++", define_macros=[("Py_LIMITED_API", LIMITED_API)],
+            language="c++", define_macros=[("Py_LIMITED_API", PLANNING_LIMITED_API)],
             py_limited_api=True, extra_compile_args=["/std:c++17", "/O2", "/EHsc"],
             extra_link_args=["/MANIFEST:NO"],
             optional=not _flag("ANYGEOMETRY_REQUIRE_PLANNING_NATIVE"),

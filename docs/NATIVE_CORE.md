@@ -46,9 +46,10 @@ Compiler settings: MSVC `/std:c++17 /O2 /fp:precise /fp:contract-`;
 GCC/Clang `-std=c++17 -O2 -ffp-contract=off -fno-fast-math`. A fast-math build
 is refused at compile time.
 
-One `cp311-abi3` wheel per platform serves CPython 3.11 and newer
-(`Py_LIMITED_API=0x030B0000`; the buffer protocol is in the limited API from
-3.11). Free-threaded interpreters cannot load abi3 modules and use the Python
+One `cp314-abi3` wheel per platform serves CPython 3.14 and newer
+(`Py_LIMITED_API=0x030E0000`; the Windows planning helper keeps its qualified
+`cp311-abi3` identity and `0x030B0000`). Free-threaded interpreters cannot
+load abi3 modules and use the Python
 references.
 
 ## Verification
@@ -59,7 +60,7 @@ references.
   an installed distribution outside the source tree.
 - `.github/workflows/native-wheels.yml` (manual): abi3 wheels on Windows,
   Linux (manylinux and musllinux x86_64) and macOS (arm64 and x86_64), each
-  wheel installed on Python 3.11-3.14, and a pure-Python sdist install. It
+  wheel installed on Python 3.14, and a pure-Python sdist install. It
   does not publish; the release workflow is unchanged.
 
 ## Kernel input contract
