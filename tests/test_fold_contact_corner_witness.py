@@ -320,3 +320,102 @@ def test_synthetic_corner_off_the_contact_point_refuses():
     b = _convex_face(2, math.radians(40), math.radians(120))
     for delta in (1e-9, 1e-8, 1e-7):
         assert corner_contact_certificate(a, b, (6., 0., delta), _R, _TOL) is None
+
+
+# ------------------------------------------------------------------ review round 2 (Astra on 835fdbb)
+
+
+def _with_start_angle(domain, angle):
+    return replace(domain, support=replace(domain.support, start_angle=angle))
+
+
+def test_a_chart_seam_near_the_corner_refuses():
+    """Main reads membership in the support's periodic chart; a seam 1.4 / 1.62 rad (P at pi/2) runs through
+    the faces near the corner, where main finds interior points of both faces 0.002 from the corner."""
+    first, second, tolerance = _fixture()
+    first, second = _with_start_angle(first, 1.4), _with_start_angle(second, 1.62)
+    for point, reach in _required(first, second, tolerance):
+        assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is None
+    _refuses_as_main(first, second, tolerance)
+
+
+def test_the_fixture_seam_is_far_from_the_corner():
+    """Control: the stored seam (start -0.131 rad, about 97 degrees from P) keeps the certificate."""
+    first, second, tolerance = _fixture()
+    point, reach = _required(first, second, tolerance)[0]
+    assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is not None
+
+
+def test_a_twice_wound_outer_loop_refuses():
+    """Main's rule is nonzero winding: a rectangle traversed twice around the corner (joined by a retraced
+    segment outside the ball) makes the reflex side material for main although its crossing parity is even."""
+    a = _convex_face(1, math.radians(-100), math.radians(-20))
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    loop = list(a.boundaries[0])
+    v = loop[1].curve.start
+
+    def surf(y, z):
+        return (math.sqrt(36-y*y), y, z)
+    rect = [surf(.09, .1), surf(-.09, .1), surf(-.09, -.1), surf(.09, -.1)]
+    seq = [v]+rect*2+[rect[0], v]
+    extra = [ArrangementPath(LinePath(x, y)) for x, y in zip(seq, seq[1:])]
+    wound = replace(a, boundaries=(tuple(loop[:1]+extra+loop[1:]),))
+    probe = (math.sqrt(36-.001**2), .001, .0001)                   # 0.001 from the corner, on the reflex side
+    assert wound.contains(LinePath(probe, probe), 0., _TOL, boundary=False)
+    assert _certify(wound, b) is None
+
+
+def _translate_face(domain, offset):
+    moved = _map_curves(domain, lambda curve: _translated(curve, offset))
+    return replace(moved, support=replace(domain.support, origin=domain.support.origin+offset))
+
+
+def test_each_contact_point_is_witnessed_with_its_own_reach():
+    """Translated by (64, 64, 64) the two contact orders give the same point with reaches 0.00567 / 0.00510; a
+    hole in face 79 between those radii must refuse in both face orders (a dict keyed by point kept only one)."""
+    first, second, tolerance = _fixture()
+    offset = np.array([64., 64., 64.])
+    first, second = _translate_face(first, offset), _translate_face(second, offset)
+    contact = undecidable_contact(second.support, first.support, tolerance=tolerance)
+    corner = np.asarray(first.boundaries[0][1].curve.evaluate(1.))
+    near = [(tuple(p), r) for p, r in zip(contact.points, contact.reaches) if np.linalg.norm(np.asarray(p)-corner) < 1e-10]
+    assert len({p for p, _r in near}) == 1 and len({r for _p, r in near}) == 2
+    radii = sorted(_REACH_MARGIN*r for _p, r in near)
+    down, along = np.array([0., 0., -1.]), np.array([-.5, .8660254037844386, 0.])
+    centre = corner+.5*(radii[0]+radii[1])*(down+along)/math.sqrt(2.)
+    size = .02*(radii[1]-radii[0])
+    triangle = [centre+size*down, centre+size*along, centre-size*(down+along)]
+    hole = tuple(ArrangementPath(LinePath(tuple(a), tuple(b))) for a, b in zip(triangle, triangle[1:]+triangle[:1]))
+    holed = MaterialDomain(first.face_id, first.support, first.boundaries+(hole,))
+    _refuses_as_main(holed, second, tolerance)
+
+
+def test_a_passing_corner_never_changes_mains_refusal_when_the_mitre_support_is_missing():
+    """Face 104's radius 7 ULPs smaller: admitted, no certified mitre ellipses, a witness required at the corner.
+    Main refuses with UNDECIDABLE_CONTACT (no stored edge); a passing corner must not turn that into
+    UNSUPPORTED_CONTACT (reproduced at 835fdbb)."""
+    first, second, tolerance = _fixture()
+    found = replace(second, support=replace(second.support, radius=6.-7*np.spacing(6.)))
+    contact = undecidable_contact(first.support, found.support, tolerance=tolerance)
+    assert contact.admitted and contact.support is None
+    _refuses_as_main(first, found, tolerance)
+
+
+@pytest.mark.parametrize("key, value", [("start_angle", float("nan")), ("start_angle", float("inf")),
+                                        ("start_angle", 1e308), ("radial_direction", (0., 1e308, 0.))])
+def test_an_invalid_support_chart_refuses(key, value):
+    with np.errstate(all="ignore"):
+        support = replace(_CYLINDER, **{key: value})
+    a = MaterialDomain(1, support, _convex_face(1, math.radians(-100), math.radians(-20)).boundaries)
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    assert _certify(a, b) is None
+
+
+@pytest.mark.parametrize("start, sweep, certified", [(-math.pi, math.pi, False), (-math.pi/2, math.pi, True),
+                                                     (0., math.tau, False), (math.pi, math.tau, True)])
+def test_main_chart_cut_must_be_far_from_the_corner(start, sweep, certified):
+    """Main's chart cut sits at start + sweep/2 + pi (``_angle_on_sweep``); P is at azimuth 0 of _CYLINDER."""
+    support = replace(_CYLINDER, start_angle=start, sweep_angle=sweep)
+    a = MaterialDomain(1, support, _convex_face(1, math.radians(-100), math.radians(-20)).boundaries)
+    b = MaterialDomain(2, support, _convex_face(2, math.radians(40), math.radians(120)).boundaries)
+    assert (_certify(a, b) is not None) is certified

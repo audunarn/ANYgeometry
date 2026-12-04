@@ -13,7 +13,8 @@ t. A returned :class:`CornerContactCertificate` proves
     (C1)  F1 n F2 n B(P, R)  is contained in  B(P, delta0),  delta0 <= t;
     (C2)  x1 in F1, x2 in F2, both in B(P, R), |x1 - x2| <= t   imply   |xi - P| <= delta_t.
 
-So inside the ball the faces meet only at the corner, whatever the undecidable fold of S1 n S2 is: no
+C1 and C2 only bound WHERE the faces can meet inside the ball; they do not assert that they meet (two
+concentric cylinders a ULP apart pass, vacuously). So whatever the undecidable fold of S1 n S2 is, no
 intersection branch of the supports (stored, double-contact or exact) can carry a trace of the pair there.
 
 Model of a face (what the proof is about)
@@ -22,12 +23,15 @@ A boundary record is evaluated exactly: a ``LinePath`` is the rational segment o
 ``EllipticArc`` is ``C + U cos th + V sin th`` on the exact parameter interval ``[th0, th0 + dth]`` of its
 stored doubles. A loop is closed by the straight segments joining the end of each path to the start of the
 next (stored gaps). The face boundary on S_i is the radial projection pi_i of the loops onto S_i (main's chart
-reads a point by its azimuth and axial height, i.e. by pi_i), and membership is main's rule: odd parity for
-the outer loop and even parity for every hole. Parity is taken in the gnomonic chart
-G(x) = ((x - o).t0 / (x - o).n0, (x - o).a) of the open half cylinder (x - o).n0 > 0 around P (n0 the
-projection of P - o normal to the axis, t0 = a x n0): G is a homeomorphism of that half cylinder onto the
-plane and G(pi_i(x)) = G(x), so the parity is the parity in main's (azimuth, height) chart. Faces whose loops
-leave that half cylinder are refused.
+reads a point by its azimuth and axial height, i.e. by pi_i), and membership is main's rule
+(``contains_loop``): nonzero winding number of the outer loop and zero winding of every hole; no loop
+simplicity is assumed. The winding is taken in the gnomonic chart G(x) = ((x - o).t0 / (x - o).n0, (x - o).a)
+of the open half cylinder (x - o).n0 > 0 around P (n0 the projection of P - o normal to the axis, t0 = a x n0):
+G is an orientation-preserving homeomorphism of that half cylinder onto the plane and G(pi_i(x)) = G(x).
+Main's own chart is continuous there only away from its cut at azimuth start + sweep/2 + pi
+(``_angle_on_sweep``): the cut is certified at least asin(1/16) beyond the half cylinder, so both charts agree
+on every loop and probe. Faces whose loops leave the half cylinder, supports whose chart frame is not finite and
+orthonormal (to 2^-40) or whose chart angles are not finite and moderate, are refused.
 
 Proof
 -----
@@ -68,9 +72,10 @@ f2 = nh x f1; y(x) = the T-coordinates of x - P, rho(x) = |y(x)|, phi(x) its ang
     open sectors Q_conv and Q_reflex (rho in (rho0, R), outside the bands) are graphs over planar annular
     sectors, hence connected, and miss the boundary, so membership is constant on each. A rational probe p in
     each (its projection pi_i(p) certified inside the sector, |pi_i(p) - p| = |dist(p, axis_i) - r_i|) is
-    classified by exact parity (rational ray crossings with lines and gaps; ellipse crossings at the two
-    certified roots of a + b cos th + c sin th = h, transversal since the discriminant is exactly
-    positive; any root on a path end, a probe on the ray or an undecided comparison refuses). Required:
+    classified by its exact winding numbers (signed ray crossings: rational with lines; for ellipses at the two
+    certified roots of a + b cos th + c sin th = h, transversal since the discriminant is exactly positive, with
+    the slope sign of each root times the arc's direction; a gap that may meet the ray, any root on a path end,
+    a probe on the ray or an undecided comparison refuses that ray). Required:
     Q_conv inside, Q_reflex outside. So F_i n N n {rho > rho0} lies in the widened convex wedge
     W_i = [start_i - eps_s, start_i + width_i + eps_e].
 (5) Separation. The two widened wedges are certified disjoint on the circle (the modular gaps g12, g21 sum
@@ -229,6 +234,33 @@ class _Support:
         self.a2 = sum(x*x for x in self.a)
         if self.a2 == 0 or self.r <= 0:
             raise _Refuse("degenerate cylinder")
+        # Main's chart (Cylinder.local_uv): azimuth atan2(q.c, q.r) mapped onto the stored sweep. Its frame must be
+        # finite and orthonormal to 2^-40 (an overflowed radial direction normalizes to zero) and its angles
+        # finite and moderate; otherwise the whole case is refused.
+        self.radial = _qv(cylinder.radial_direction)
+        self.circ = _qv(cylinder.circumferential_direction)
+        self.start, self.sweep = _q(cylinder.start_angle), _q(cylinder.sweep_angle)
+        dot = lambda x, y: sum(p*q for p, q in zip(x, y))
+        small = Q(1, 1 << 40)
+        if not (abs(self.a2 - 1) <= small and abs(dot(self.radial, self.radial) - 1) <= small
+                and abs(dot(self.circ, self.circ) - 1) <= small and abs(dot(self.radial, self.a)) <= small
+                and abs(dot(self.circ, self.a)) <= small and abs(dot(self.radial, self.circ)) <= small):
+            raise _Refuse("support chart frame is not orthonormal")
+        if not (self.sweep != 0 and abs(self.sweep) <= 7 and abs(self.start) <= 64):
+            raise _Refuse("support chart angles outside the certificate")
+
+    def cut_clear(self, ar, n0):
+        """Whether main's chart cut is certified at least asin(1/16) beyond the half cylinder around n0.
+
+        ``_angle_on_sweep`` is continuous in the azimuth except at start + sweep / 2 + pi (mod 2 pi): the start
+        itself for a full turn, the middle of the uncovered arc for a partial chart (its 64 eps snap moves the cut
+        by at most 2^-40 here). Every boundary point and probe of the certificate lies in (x - o).n0 > 0, so main's
+        (azimuth, height) chart is then a continuous bijection there and agrees with the gnomonic chart."""
+        sine, cosine = ar.e.sincos(ar.b(self.start + self.sweep/2 + ar.e.pi().lo))
+        pi_error = ar.e.pi().hi - ar.e.pi().lo
+        cut = tuple(ar.add(ar.mul(cosine, r), ar.mul(sine, c)) for r, c in zip(self.radial, self.circ))
+        cosine_to_n0 = ar.div(ar.dot(cut, n0), ar.norm(n0))
+        return cosine_to_n0.hi + 2*pi_error + Q(1, 1 << 30) <= -_GAP_SINE
 
     def proj(self, v):
         """Exact projection of a rational vector normal to the axis."""
@@ -415,6 +447,8 @@ class _Face:
         R3 = ar.sqrt(R*R + graph.height(R)**2).hi
         if R3 >= graph.dn0:
             raise _Refuse("ball reaches the axis plane")
+        if not support.cut_clear(ar, support.proj(tuple(p - o for p, o in zip(P, support.o)))):
+            raise _Refuse("main's chart cut is not certified away from the face's half cylinder")
         residual = {(j, k): c.residual(ar, support) for j, loop in enumerate(loops) for k, c in enumerate(loop)}
         junctions = _junctions(ar, loops)
         corner = []
@@ -499,8 +533,9 @@ def _inside_arc(ar, angle, start, width):
     return m.lo > 0 and m.hi < ar.b(width).lo
 
 
-class _Parity:
-    """Step 4: exact even-odd membership of a rational probe in the gnomonic chart of the half cylinder."""
+class _Winding:
+    """Step 4: main's membership rule (nonzero winding of the outer loop, zero winding of every hole), decided
+    exactly for a rational probe by signed ray crossings in the gnomonic chart of the half cylinder."""
 
     def __init__(self, ar, face, P):
         self.ar, self.face, self.s = ar, face, face.support
@@ -517,17 +552,18 @@ class _Parity:
         return ar.dot(ar.vsub(X, self.s.o), w)
 
     def inside(self, probe):
-        """Main's membership rule (odd outer parity, even hole parities). A ray towards either end of the chart's
-        x axis decides it; the second is tried only when the first meets a stored vertex or is undecided."""
+        """Main's membership rule (``contains_loop``: winding != 0; holes excluded). A ray towards either end of the
+        chart's x axis decides it (the winding number is the signed crossing count of either, up to its sign); the
+        second is tried only when the first meets a stored vertex or is undecided. No loop simplicity is assumed."""
         for sign in (1, -1):
             try:
-                parities = [self._parity(loop, probe, sign) for loop in self.face.loops]
+                windings = [self._winding(loop, probe, sign) for loop in self.face.loops]
             except _Refuse:
                 continue
-            return parities[0] == 1 and all(p == 0 for p in parities[1:])
-        raise _Refuse("no parity ray is decided")
+            return windings[0] != 0 and all(w == 0 for w in windings[1:])
+        raise _Refuse("no winding ray is decided")
 
-    def _parity(self, loop, probe, sign):
+    def _winding(self, loop, probe, sign):
         ar, s = self.ar, self.s
         dp, hp = self._lin(probe, self.n0).lo, self._lin(probe, s.a).lo
         if dp <= 0:
@@ -550,8 +586,8 @@ class _Parity:
                 continue
             if max(v.hi for v in values(right)) < 0:
                 continue
-            raise _Refuse("parity ray through a stored vertex")
-        return count % 2
+            raise _Refuse("winding ray through a stored vertex")
+        return count
 
     def _line(self, curve, hp, right):
         s = self.s
@@ -562,18 +598,18 @@ class _Parity:
         ha, hb = lin(A, s.a), lin(B, s.a)
         if ha == hb:
             if ha == hp:
-                raise _Refuse("parity ray along a boundary line")
+                raise _Refuse("winding ray along a boundary line")
             return 0
         t = (hp - ha)/(hb - ha)
         if t < 0 or t > 1:
             return 0
         if t == 0 or t == 1:
-            raise _Refuse("parity ray through a line end")
+            raise _Refuse("winding ray through a line end")
         X = tuple(a + t*(b - a) for a, b in zip(A, B))
         side = lin(X, right)
         if side == 0:
             raise _Refuse("probe on a boundary line")
-        return 1 if side > 0 else 0
+        return (1 if hb > ha else -1) if side > 0 else 0
 
     def _arc(self, curve, hp, right):
         ar, s = self.ar, self.s
@@ -606,16 +642,19 @@ class _Parity:
         rho2 = h1*h1 + h2*h2
         if rho2 == 0:
             if c == 0:
-                raise _Refuse("parity ray along a boundary arc")
+                raise _Refuse("winding ray along a boundary arc")
             return 0
         if c*c > rho2:
             return 0
         if c*c == rho2:
-            raise _Refuse("parity ray tangent to a boundary arc")
+            raise _Refuse("winding ray tangent to a boundary arc")
         phi = ar.angle(h2, h1)
         alpha = ar.angle(ar.sqrt(rho2 - c*c), c)
         count = 0
-        for root in (ar.add(phi, alpha), ar.sub(phi, alpha)):
+        # h = h0 + rho cos(th - phi): at phi + alpha the height decreases with th, at phi - alpha it increases;
+        # a crossing counts that slope's sign times the traversal direction of the arc.
+        direction = 1 if curve.dth > 0 else -1
+        for root, slope in ((ar.add(phi, alpha), -1), (ar.sub(phi, alpha), 1)):
             first = math.floor((low - root.hi)/period.lo) - 1
             last = math.ceil((high - root.lo)/period.lo) + 1
             for k in range(first, last + 1):
@@ -623,10 +662,10 @@ class _Parity:
                 if theta.hi < low or theta.lo > high:
                     continue
                 if not (theta.lo > low and theta.hi < high):
-                    raise _Refuse("parity ray through an arc end")
+                    raise _Refuse("winding ray through an arc end")
                 side = self._lin(curve.point(ar, theta), right)
                 if side.lo > 0:
-                    count += 1
+                    count += slope*direction
                 elif side.hi >= 0:
                     raise _Refuse("probe undecided against a boundary arc")
         return count
@@ -711,10 +750,10 @@ def _certify(first, second, point, radius, tolerance):
     wedges = []
     for face in faces:
         start, width, e_start, e_end = _wedge(ar, face, face.bands(ar, frame, rho0))
-        parity = _Parity(ar, face, P)
-        if not parity.inside(_probe(ar, frame, face, P, R, rho0, start, width, e_start, e_end, True)):
+        membership = _Winding(ar, face, P)
+        if not membership.inside(_probe(ar, frame, face, P, R, rho0, start, width, e_start, e_end, True)):
             raise _Refuse("the convex side of the corner is not material")
-        if parity.inside(_probe(ar, frame, face, P, R, rho0, start, width, e_start, e_end, False)):
+        if membership.inside(_probe(ar, frame, face, P, R, rho0, start, width, e_start, e_end, False)):
             raise _Refuse("the reflex side of the corner is material")
         wedges.append((ar.sub(start, e_start), ar.add(width, e_start + e_end)))
     (a1, w1), (a2, w2) = wedges

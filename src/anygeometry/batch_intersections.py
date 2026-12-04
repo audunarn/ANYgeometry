@@ -1833,19 +1833,21 @@ def _undecidable_contact_support(first, second, tolerance):
                 <= max(contact.near_radius, tolerance))
 
     if contact.admitted:
-        required = [point for point, reach in zip(contact.points, contact.reaches)
+        required = [(point, reach) for point, reach in zip(contact.points, contact.reaches)
                     if all(_requires_witness(domain, point, reach, tolerance) for domain in (first, second))]
     else:
-        required = [point for point in contact.points if all(near_box(domain, point) for domain in (first, second))]
+        required = [(point, None) for point in contact.points
+                    if all(near_box(domain, point) for domain in (first, second))]
     if not required:
         return None
+    # A stored edge through the contact point, or (only where the pair would otherwise be accepted: an admitted
+    # mitre with its certified ellipses, so main's refusal code never changes) a certified corner contact within
+    # this contact's own reach ball (:func:`_corner_witness`).
     from .analytic_supports import _REACH_MARGIN
-    radii = ({point: max(_REACH_MARGIN*reach, tolerance) for point, reach in zip(contact.points, contact.reaches)}
-             if contact.admitted else {point: max(contact.near_radius, tolerance) for point in contact.points})
-    # A stored edge through the contact point, or a certified corner contact: a stored convex corner of both faces
-    # at it whose widened tangent wedges are separated inside the ball (:func:`_corner_witness`).
     if not all(_stored_edge_through(first, second, point, tolerance)
-               or _corner_witness(first, second, point, radii[point], tolerance) for point in required):
+               or (contact.admitted and contact.support is not None
+                   and _corner_witness(first, second, point, max(_REACH_MARGIN*reach, tolerance), tolerance))
+               for point, reach in required):
         raise GeometryError(UNDECIDABLE_CONTACT)
     if contact.support is None:
         raise GeometryError(UNSUPPORTED_CONTACT)
