@@ -5,17 +5,21 @@ skins, webs_per_turn=24), arm 2: face 79 (column strip between two stiffener roo
 strip of the next root pair). The supports (r = 6) are a mitre with axes in irrational directions, so the stored
 doubles leave the double contact undecidable (K6). The faces meet only at the root vertex at the contact point:
 each has a corner there, on opposite rays of the mitre ellipse, and no stored edge is shared. Main refuses with
-UNDECIDABLE_CONTACT; the corner witness (prototype) accepts it because the corner wedges are separated.
+UNDECIDABLE_CONTACT; the certified corner witness (``anygeometry._corner_contact_certificate``) accepts it because
+the corner wedges are proven separated inside the reach ball. Every near miss below must refuse exactly as main.
 """
 from __future__ import annotations
 
 from dataclasses import replace
+from fractions import Fraction
 import json
+import math
 import pathlib
 
 import numpy as np
 import pytest
 
+from anygeometry._corner_contact_certificate import corner_contact_certificate
 from anygeometry.analytic_supports import _REACH_MARGIN, undecidable_contact
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.batch_intersections import (UNDECIDABLE_CONTACT, _corner_witness, _pair_paths_exact,
@@ -63,6 +67,29 @@ def _run(first, second, tolerance, contacts=None):
                              face_tolerances=(tolerance, tolerance))
 
 
+def _refuses_as_main(first, second, tolerance):
+    for a, b in ((first, second), (second, first)):
+        with pytest.raises(GeometryError) as error:
+            _run(a, b, tolerance)
+        assert str(error.value) == UNDECIDABLE_CONTACT
+
+
+def _map_curves(domain, change):
+    """``domain`` with every boundary curve replaced by ``change(curve)``."""
+    loops = tuple(tuple(replace(path, curve=change(path.curve)) for path in loop) for loop in domain.boundaries)
+    return MaterialDomain(domain.face_id, domain.support, loops)
+
+
+def _translated(curve, offset):
+    offset = np.asarray(offset, dtype=float)
+    if type(curve) is LinePath:
+        return LinePath(tuple(np.asarray(curve.start)+offset), tuple(np.asarray(curve.end)+offset))
+    return replace(curve, center=tuple(np.asarray(curve.center)+offset))
+
+
+# ------------------------------------------------------------------------------------------ the tripod pair
+
+
 def test_the_contact_point_is_a_corner_of_both_faces_and_no_stored_edge_is_shared():
     first, second, tolerance = _fixture()
     for point, _reach in _required(first, second, tolerance):
@@ -84,6 +111,21 @@ def test_separated_corners_witness_the_contact_and_the_pair_meets_only_there():
             assert max(np.linalg.norm(trace.evaluate(t)-corner) for t in np.linspace(0., 1., 33)) <= 1e-8
 
 
+def test_the_certificate_bounds_and_operand_order():
+    """Claims C1/C2 hold with margin: wedge gap just under the 67.5 degree mitre value (its bands removed), the
+    meeting set within 1e-11 of the corner, the tolerance neighbourhoods within about tolerance / sin(gap)."""
+    first, second, tolerance = _fixture()
+    for point, reach in _required(first, second, tolerance):
+        radius = max(_REACH_MARGIN*reach, tolerance)
+        certificate = corner_contact_certificate(first, second, point, radius, tolerance)
+        assert certificate is not None
+        assert certificate == corner_contact_certificate(second, first, point, radius, tolerance)
+        assert Fraction(116, 100) < certificate.gap < Fraction(math.radians(67.5))
+        assert certificate.meet_radius < Fraction(1, 10**11)
+        assert certificate.tolerance_meet_radius < Fraction(11, 10)*Fraction(tolerance)/Fraction(math.sin(1.16))
+        assert certificate.graph_height < Fraction(1, 10**5)
+
+
 def test_overlapping_corner_wedges_are_no_witness():
     """Fail closed: the same face twice has overlapping (identical) wedges."""
     first, _second, tolerance = _fixture()
@@ -92,19 +134,189 @@ def test_overlapping_corner_wedges_are_no_witness():
 
 
 def test_a_contact_point_that_is_not_a_corner_still_refuses():
-    """Fail closed: cut the corner off face 104 (its two corner paths end short of the contact point and a chord
-    closes the loop there): the contact lies on that chord, no corner, no shared edge: refused as on main."""
+    """Fail closed: move face 104's corner 1 mm along its outgoing arc tangent: no corner at the contact point."""
     first, second, tolerance = _fixture()
     (point, _reach), _ = _required(first, second, tolerance)
     loop = list(second.boundaries[0])
     index = next(k for k, path in enumerate(loop) if np.linalg.norm(path.curve.evaluate(1.)-point) < 1e-12)
     incoming, outgoing = loop[index], loop[(index+1) % len(loop)]
-    # Move the corner along the bisector: the face keeps a corner, but 1 mm away from the contact point.
     shift = 1e-3*(np.asarray(outgoing.curve.derivative(0.))/np.linalg.norm(outgoing.curve.derivative(0.)))
-    assert type(incoming.curve) is LinePath or type(outgoing.curve) is LinePath
     line = incoming if type(incoming.curve) is LinePath else outgoing
     moved = LinePath(tuple(line.curve.start), tuple(np.asarray(line.curve.end)+shift)) if line is incoming else \
         LinePath(tuple(np.asarray(line.curve.start)+shift), tuple(line.curve.end))
     loop[loop.index(line)] = replace(line, curve=moved)
     broken = MaterialDomain(second.face_id, second.support, (tuple(loop),)+second.boundaries[1:])
     assert not _corner_witness(first, broken, point, 1e-3, tolerance)
+    _refuses_as_main(first, broken, tolerance)
+
+
+_DIRECTION = np.array([1., 2., 3.])/math.sqrt(14.)
+
+
+@pytest.mark.parametrize("delta", [1e-9, 1e-8, 1e-7])
+def test_a_corner_vertex_moved_off_the_contact_refuses(delta):
+    """Face 104's corner end of its incoming line moved by ``delta``: the corner opens and leaves the contact."""
+    first, second, tolerance = _fixture()
+    (point, _reach), _ = _required(first, second, tolerance)
+    loop = list(second.boundaries[0])
+    index = next(k for k, path in enumerate(loop) if np.linalg.norm(path.curve.evaluate(1.)-point) < 1e-12)
+    line = loop[index]
+    assert type(line.curve) is LinePath
+    loop[index] = replace(line, curve=LinePath(tuple(line.curve.start),
+                                               tuple(np.asarray(line.curve.end)+delta*_DIRECTION)))
+    broken = MaterialDomain(second.face_id, second.support, (tuple(loop),))
+    _refuses_as_main(first, broken, tolerance)
+
+
+@pytest.mark.parametrize("delta", [1e-9, 1e-8, 1e-7])
+@pytest.mark.parametrize("which, along", [(1, "normal"), (0, "axis"), (1, "random")])
+def test_a_face_boundary_perturbed_by_delta_refuses(delta, which, along):
+    """A whole face's boundary translated by ``delta`` (off its support along the normal, along the strip, or in
+    a fixed oblique direction): the corner is no longer at the contact point within the certificate's bound."""
+    first, second, tolerance = _fixture()
+    faces = [first, second]
+    (point, _reach), _ = _required(first, second, tolerance)
+    support = faces[which].support
+    radial = np.asarray(point)-support.origin
+    radial -= float(radial @ support.axis)*support.axis
+    offset = {"normal": radial/np.linalg.norm(radial), "axis": np.asarray(support.axis),
+              "random": _DIRECTION}[along]*delta
+    faces[which] = _map_curves(faces[which], lambda curve: _translated(curve, offset))
+    _refuses_as_main(*faces, tolerance)
+
+
+def test_a_stored_branch_ray_shared_by_both_corners_refuses():
+    """Face 104's corner arc reversed onto face 79's ray of the mitre ellipse: both faces carry the same stored
+    branch out of the corner, and the stored gap closing 104's loop now spans the corner (its projection onto the
+    support is not certified clear of the ball). No certificate: refused as main. (The clean shared-ray case,
+    wedges touching along one branch, is the synthetic gap 0 case below.)"""
+    first, second, tolerance = _fixture()
+    (point, _reach), _ = _required(first, second, tolerance)
+    loop = list(second.boundaries[0])
+    index = next(k for k, path in enumerate(loop) if np.linalg.norm(path.curve.evaluate(0.)-point) < 1e-12)
+    arc = loop[index].curve
+    assert type(arc) is EllipticArc
+    loop[index] = replace(loop[index], curve=replace(arc, sweep_angle=-arc.sweep_angle))
+    touching = MaterialDomain(second.face_id, second.support, (tuple(loop),))
+    assert not _corner_witness(first, touching, point, 5e-3, tolerance)
+    _refuses_as_main(first, touching, tolerance)
+
+
+def test_an_edge_entering_the_reach_ball_refuses():
+    """A small hole in face 79 at half the reach radius from the corner, inside its wedge: refused as main."""
+    first, second, tolerance = _fixture()
+    (point, reach), _ = _required(first, second, tolerance)
+    radius = _REACH_MARGIN*reach
+    corner = np.asarray(point)
+    down, along = np.array([0., 0., -1.]), np.array([-.5, .8660254037844386, 0.])   # face 79's strip side
+    centre = corner+.5*radius*(down+along)/math.sqrt(2.)
+    size = .05*radius
+    triangle = [centre+size*down, centre+size*along, centre-size*(down+along)]
+    hole = tuple(ArrangementPath(LinePath(tuple(a), tuple(b))) for a, b in zip(triangle, triangle[1:]+triangle[:1]))
+    holed = MaterialDomain(first.face_id, first.support, first.boundaries+(hole,))
+    assert not _corner_witness(holed, second, point, radius, tolerance)
+    _refuses_as_main(holed, second, tolerance)
+
+
+# --------------------------------------------------------------------- synthetic corners on one cylinder
+
+_R, _TOL, _LENGTH = 5e-3, 1e-9, 5e-2
+_CYLINDER = Cylinder(origin=(0., 0., -5.), axis=(0., 0., 1.), radial_direction=(1., 0., 0.), radius=6., height=10.,
+                     start_angle=-math.pi/2, sweep_angle=math.pi)
+_P = (6., 0., 0.)
+# Planar angle phi in the certificate's frame at P: f1 = axis (z), f2 = n x f1 = -y.
+_GATE = math.asin(1/16)
+
+
+def _ray(phi, outgoing, length=_LENGTH):
+    """A curve on the cylinder leaving P with planar angle ``phi``: the plane section through the axis point of P
+    (an ellipse centred on the axis), as the outgoing path (starting at P) or the incoming one (ending at P)."""
+    s, c = math.sin(phi), math.cos(phi)
+    v = tuple(6/abs(s)*x for x in (0., -s, c))
+    theta = length*abs(s)/6
+    arc = EllipticArc((0., 0., 0.), (6., 0., 0.), v, 0., theta) if outgoing else \
+        EllipticArc((0., 0., 0.), (6., 0., 0.), v, theta, -theta)
+    return arc, tuple(float(x) for x in arc.evaluate(1. if outgoing else 0.))
+
+
+def _convex_face(face_id, phi_out, phi_in, holes=()):
+    """The curved triangle P -> X_out -> X_in -> P (its corner at P spans phi_out .. phi_in counter-clockwise)."""
+    out, x_out = _ray(phi_out, True)
+    back, x_in = _ray(phi_in, False)
+    loop = (ArrangementPath(out), ArrangementPath(LinePath(x_out, x_in)), ArrangementPath(back))
+    return MaterialDomain(face_id, _CYLINDER, (loop,)+tuple(holes))
+
+
+def _reflex_face(face_id, phi_out, phi_in):
+    """The dart P -> X_out -> Y -> X_in -> P, Y opposite the corner: the material side at P is the reflex one."""
+    out, x_out = _ray(phi_out, True)
+    back, x_in = _ray(phi_in, False)
+    _arc, y = _ray(.5*(phi_out+phi_in)+math.pi, True, 2*_LENGTH)
+    loop = (ArrangementPath(out), ArrangementPath(LinePath(x_out, y)), ArrangementPath(LinePath(y, x_in)),
+            ArrangementPath(back))
+    return MaterialDomain(face_id, _CYLINDER, (loop,))
+
+
+def _hole_at(distance, phi, size):
+    """A small triangle of chords around the cylinder point at ``distance`` from P along planar angle phi."""
+    def at(u, w):
+        return (math.sqrt(36.-w*w), -w, u)
+    cu, cw = distance*math.cos(phi), distance*math.sin(phi)
+    points = [at(cu+size, cw), at(cu, cw+size), at(cu-size, cw-size)]
+    return tuple(ArrangementPath(LinePath(a, b)) for a, b in zip(points, points[1:]+points[:1]))
+
+
+def _certify(first, second):
+    return corner_contact_certificate(first, second, _P, _R, _TOL)
+
+
+def test_synthetic_separated_corners_are_certified():
+    a = _convex_face(1, math.radians(-100), math.radians(-20))
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    certificate = _certify(a, b)
+    assert certificate is not None and certificate == _certify(b, a)
+    assert math.radians(57) < certificate.gap < math.radians(60)      # bands: about kappa s1 / 2 each
+    assert certificate.meet_radius <= _TOL
+
+
+@pytest.mark.parametrize("gap", [-.05, 0., 1e-12, 1e-9, 1e-6, 1e-3, .03, _GATE-1e-4])
+def test_synthetic_nearly_touching_wedges_refuse(gap):
+    """Overlapping, touching (gap 0: both corners on one stored branch ray), nearly touching and
+    just-under-the-gate wedges: no certificate."""
+    a = _convex_face(1, math.radians(-100), math.radians(-20))
+    b = _convex_face(2, math.radians(-20)+gap, math.radians(100))
+    assert _certify(a, b) is None
+    assert _certify(b, a) is None
+
+
+def test_synthetic_gap_above_the_gate_is_certified():
+    """Positive control for the gate tests: a true gap of 0.1 rad (gate 0.0625) is certified."""
+    a = _convex_face(1, math.radians(-100), math.radians(-20))
+    b = _convex_face(2, math.radians(-20)+.1, math.radians(100))
+    certificate = _certify(a, b)
+    assert certificate is not None and _GATE < certificate.gap < .1
+
+
+def test_synthetic_reflex_corner_refuses():
+    """The same two rays, the material on the reflex side: refused (its convex twin is certified)."""
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    assert _certify(_convex_face(1, math.radians(-100), math.radians(-20)), b) is not None
+    assert _certify(_reflex_face(1, math.radians(-100), math.radians(-20)), b) is None
+
+
+def test_synthetic_edge_entering_the_ball_refuses():
+    """A hole whose edges come within the reach ball refuses; the same hole well outside it is certified."""
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    phi = math.radians(-60)
+    near = _convex_face(1, math.radians(-100), math.radians(-20), holes=(_hole_at(.5*_R, phi, .1*_R),))
+    far = _convex_face(1, math.radians(-100), math.radians(-20), holes=(_hole_at(4*_R, phi, .1*_R),))
+    assert _certify(near, b) is None
+    assert _certify(far, b) is not None
+
+
+def test_synthetic_corner_off_the_contact_point_refuses():
+    """The corner 1e-9 .. 1e-7 away from the contact point (data perturbation): no certificate."""
+    a = _convex_face(1, math.radians(-100), math.radians(-20))
+    b = _convex_face(2, math.radians(40), math.radians(120))
+    for delta in (1e-9, 1e-8, 1e-7):
+        assert corner_contact_certificate(a, b, (6., 0., delta), _R, _TOL) is None

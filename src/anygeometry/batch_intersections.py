@@ -1730,120 +1730,12 @@ def _stored_edge_through(first, second, point, tolerance):
     return False
 
 
-#: Smallest angular gap between the two faces' corner wedges for the corner witness (sin^2 >= 2^-8, the mitre
-#: conditioning gate: about 3.6 degrees).
-_CORNER_GAP_LIMIT = math.asin(2.**-4)
-
-
-def _curvature_bound(curve):
-    """Upper bound of the curvature of a stored boundary curve, or None (unsupported curve type: no witness)."""
-    from .arrangement_geometry import LinePath
-    from .exact_curves import EllipticArc
-    if isinstance(curve, LinePath):
-        return 0.
-    if type(curve) is EllipticArc:
-        # An ellipse with semi-axes A >= B has curvature at most A / B^2; A and B are the singular values of [u v].
-        values = np.linalg.svd(np.column_stack((curve.u_vector, curve.v_vector)), compute_uv=False)
-        return float(values[0])/float(values[-1])**2*(1+1e-12)
-    return None
-
-
-def _corner_wedge(domain, point, normal, radius, tolerance):
-    """``(angles, kappa)`` of ``domain``'s corner at ``point``: the two edge-tangent angles (in a tangent frame of
-    ``normal``) bounding the face near the corner, ordered so the face lies on the counter-clockwise sweep from the
-    first to the second, which must be convex (sweep < pi); ``kappa`` bounds the curvature of the two incident
-    edges. None when ``point`` is not exactly one stored corner of ``domain`` (two boundary paths meeting at it,
-    every other boundary curve farther than ``radius``), or when the interior side is not decided by the probes."""
-    from .arrangement_geometry import LinePath
-    point = np.asarray(point, dtype=float)
-    corners = []
-    for index, loop in enumerate(domain.boundaries):
-        for k, path in enumerate(loop):
-            following = loop[(k+1) % len(loop)]
-            if (float(np.linalg.norm(np.asarray(path.curve.evaluate(1.), dtype=float)-point)) <= tolerance and
-                    float(np.linalg.norm(np.asarray(following.curve.evaluate(0.), dtype=float)-point)) <= tolerance):
-                corners.append((index, k, path, following))
-    if len(corners) != 1:
-        return None
-    index, k, incoming, outgoing = corners[0]
-    kappa = [_curvature_bound(path.curve) for path in (incoming, outgoing)]
-    if None in kappa:
-        return None
-
-    class _Rest:
-        boundaries = (tuple(path for j, loop in enumerate(domain.boundaries) for m, path in enumerate(loop)
-                            if (j, m) not in ((index, k), (index, (k+1) % len(loop)))),)
-    if _boundary_within(_Rest, point, radius):
-        return None                      # another boundary curve enters the ball: not a simple corner there
-    e1 = np.cross(normal, [1., 0., 0.]) if abs(normal[0]) < .9 else np.cross(normal, [0., 1., 0.])
-    e1 /= np.linalg.norm(e1)
-    e2 = np.cross(normal, e1)
-
-    def angle(vector):
-        vector = np.asarray(vector, dtype=float)
-        vector = vector-float(vector @ normal)*normal
-        if float(np.linalg.norm(vector)) == 0:
-            return None
-        return math.atan2(float(vector @ e2), float(vector @ e1))
-
-    rays = [angle(outgoing.curve.derivative(0.)), angle(-np.asarray(incoming.curve.derivative(1.)))]
-    if None in rays:
-        return None
-    support = domain.support
-    axis, origin = np.asarray(support.axis, dtype=float), np.asarray(support.origin, dtype=float)
-
-    def inside(theta, distance):
-        probe = point+distance*(math.cos(theta)*e1+math.sin(theta)*e2)
-        offset = probe-origin
-        radial = offset-float(offset @ axis)*axis
-        probe = origin+float(offset @ axis)*axis+float(support.radius)*radial/float(np.linalg.norm(radial))
-        return domain.contains(LinePath(tuple(probe), tuple(probe)), 0., tolerance, boundary=False)
-
-    sweep = (rays[1]-rays[0]) % math.tau
-    if not 0 < sweep < math.pi:
-        rays, sweep = rays[::-1], math.tau-sweep
-    if not 0 < sweep < math.pi:
-        return None
-    middle = rays[0]+.5*sweep
-    distance = .5*radius
-    # The convex sweep holds the face and the opposite direction does not (both probed well inside the ball).
-    if not (inside(middle, distance) and not inside(middle+math.pi, distance)):
-        return None
-    return (rays[0], sweep), max(kappa)
-
-
 def _corner_witness(first, second, point, radius, tolerance):
-    """Whether both faces have a stored convex corner at ``point`` and their corner wedges are separated there.
-
-    Why this decides the pair near the contact whatever the undecidable fold is: the supports are tangent at the
-    contact point (common normal ``n``), so inside the ball of ``radius`` each face lies within the angle
-    ``kappa radius`` (edge curvature) and the distance ``radius^2 / r`` (surface curvature) of its tangent wedge, and
-    every other boundary curve stays outside the ball. With an angular gap ``beta`` between the wedges larger than
-    those deviations, a point within ``tolerance`` of both faces lies within about ``tolerance / sin(beta / 2)`` of
-    the corner: the faces meet only at the corner inside the ball, under the exact double contact as under either
-    stored fold, so the stored intersection branches near the contact cannot add a trace there. Outside the ball
-    (beyond ``_REACH_MARGIN`` reaches) the stored branches and the double-contact ellipses agree within tolerance."""
-    point = np.asarray(point, dtype=float)
-    normals = []
-    for support in (first.support, second.support):
-        offset = point-np.asarray(support.origin, dtype=float)
-        axis = np.asarray(support.axis, dtype=float)
-        radial = offset-float(offset @ axis)*axis
-        normals.append(radial/float(np.linalg.norm(radial)))
-    normal = normals[0]
-    tilt = float(np.linalg.norm(np.cross(normals[0], normals[1])))
-    wedges = [_corner_wedge(domain, point, normal, radius, tolerance) for domain in (first, second)]
-    if None in wedges:
-        return False
-    (start1, sweep1), kappa1 = wedges[0]
-    (start2, sweep2), kappa2 = wedges[1]
-    # Angular gap between the two arcs [start, start + sweep] on the circle (negative when they overlap).
-    gap = min((start2-(start1+sweep1)) % math.tau, (start1-(start2+sweep2)) % math.tau)
-    if sweep1+sweep2+gap > math.tau:                 # overlap: the modular gaps wrapped
-        return False
-    smallest = float(min(r for r in (first.support.radius, second.support.radius)))
-    deviation = 2*max(kappa1, kappa2)*radius+2*radius/smallest+2*tilt
-    return gap >= _CORNER_GAP_LIMIT and deviation <= .25*gap
+    """Whether both faces have a stored convex corner at ``point`` that is certified, in exact and outward-rounded
+    arithmetic, to be the only place where the faces meet within ``radius`` (claims C1/C2 and their proof in
+    :mod:`anygeometry._corner_contact_certificate`). Anything not proven is no witness: the pair refuses as main."""
+    from ._corner_contact_certificate import corner_contact_certificate
+    return corner_contact_certificate(first, second, point, radius, tolerance) is not None
 
 
 #: Interval budget per curve of the K6 boundary near test; exhausting it counts as within (conservative).
@@ -1950,8 +1842,8 @@ def _undecidable_contact_support(first, second, tolerance):
     from .analytic_supports import _REACH_MARGIN
     radii = ({point: max(_REACH_MARGIN*reach, tolerance) for point, reach in zip(contact.points, contact.reaches)}
              if contact.admitted else {point: max(contact.near_radius, tolerance) for point in contact.points})
-    # A stored edge through the contact point, or (prototype, owner decision pending) a stored convex corner of
-    # both faces at it whose tangent wedges are separated (:func:`_corner_witness`).
+    # A stored edge through the contact point, or a certified corner contact: a stored convex corner of both faces
+    # at it whose widened tangent wedges are separated inside the ball (:func:`_corner_witness`).
     if not all(_stored_edge_through(first, second, point, tolerance)
                or _corner_witness(first, second, point, radii[point], tolerance) for point in required):
         raise GeometryError(UNDECIDABLE_CONTACT)
