@@ -13,9 +13,31 @@ t. A returned :class:`CornerContactCertificate` proves
     (C1)  F1 n F2 n B(P, R)  is contained in  B(P, delta0),  delta0 <= t;
     (C2)  x1 in F1, x2 in F2, both in B(P, R), |x1 - x2| <= t   imply   |xi - P| <= delta_t.
 
-C1 and C2 only bound WHERE the faces can meet inside the ball; they do not assert that they meet (two
-concentric cylinders a ULP apart pass, vacuously). So whatever the undecidable fold of S1 n S2 is, no
-intersection branch of the supports (stored, double-contact or exact) can carry a trace of the pair there.
+C1 and C2 are proven for the exact MODEL of the faces below. They only bound WHERE the faces can meet inside the
+ball; they do not assert that they meet (two concentric cylinders a ULP apart pass, vacuously), nor that the
+pair has no trace there: a trace may exist, but every point of it lies within delta0 (exact meeting) or delta_t
+(meeting within the tolerance) of P, e.g. a generator segment of length 2^-42 shared by opposed wedges. So
+whatever the undecidable fold of S1 n S2 is, no intersection branch of the supports (stored, double-contact or
+exact) carries a trace of the pair inside the ball farther than delta_t from P.
+
+Admitted class (everything else refuses exactly as main)
+--------------------------------------------------------
+* Both supports are ``Cylinder`` records inside main's own T2-0 junction-rule domain for every loop
+  (``MaterialDomain._junction_rule_applies``: finite orthonormal frame, 2^-64 <= |sweep| <= 2 pi, seam-free
+  loops keeping main's cut margin, the loop's float scale within the tolerance); the chart frame is also checked
+  orthonormal to 2^-40 here, |start| <= 64 and 0 < |sweep| <= the stored 2 pi.
+* Main's chart cut (start + sweep/2 + pi) lies at least asin(1/16) beyond the half cylinder around P.
+* Boundary records are ``LinePath`` / ``EllipticArc``; every loop lies in the open half cylinder around P.
+* No stored junction except the corner, no horizontal line and no height extremum of an arc lies at a height
+  a ray from the ball can have (|h - h(P)| <= R3 + t); the corner gap is within main's float band
+  (128 eps times the loop's scale).
+* Steps (1)-(6) below hold, in particular the corner is the unique junction within t of P and the wedge gap
+  passes the mitre gate.
+Under these conditions main's membership of every point of the ball is the model's winding (step 0): main
+counts the signed crossings of the horizontal ray of its chart at the point's height; those rays meet curves
+other than the corner paths only transversally and away from their ends, and the corner junction is a
+float-noise gap that main's T2-0 rule decides once. What is NOT re-proven here: main's float root finding of
+such transversal crossings, and main's T2-0 junction contract itself (main's own guarantees).
 
 Model of a face (what the proof is about)
 -----------------------------------------
@@ -246,7 +268,7 @@ class _Support:
                 and abs(dot(self.circ, self.circ) - 1) <= small and abs(dot(self.radial, self.a)) <= small
                 and abs(dot(self.circ, self.a)) <= small and abs(dot(self.radial, self.circ)) <= small):
             raise _Refuse("support chart frame is not orthonormal")
-        if not (self.sweep != 0 and abs(self.sweep) <= 7 and abs(self.start) <= 64):
+        if not (self.sweep != 0 and abs(self.sweep) <= Q(math.tau) and abs(self.start) <= 64):
             raise _Refuse("support chart angles outside the certificate")
 
     def cut_clear(self, ar, n0):
@@ -256,11 +278,16 @@ class _Support:
         itself for a full turn, the middle of the uncovered arc for a partial chart (its 64 eps snap moves the cut
         by at most 2^-40 here). Every boundary point and probe of the certificate lies in (x - o).n0 > 0, so main's
         (azimuth, height) chart is then a continuous bijection there and agrees with the gnomonic chart."""
-        sine, cosine = ar.e.sincos(ar.b(self.start + self.sweep/2 + ar.e.pi().lo))
         pi_error = ar.e.pi().hi - ar.e.pi().lo
-        cut = tuple(ar.add(ar.mul(cosine, r), ar.mul(sine, c)) for r, c in zip(self.radial, self.circ))
-        cosine_to_n0 = ar.div(ar.dot(cut, n0), ar.norm(n0))
-        return cosine_to_n0.hi + 2*pi_error + Q(1, 1 << 30) <= -_GAP_SINE
+        # (The snap of _angle_on_sweep at the start, 64 eps max(1, |angle|, |start|, |sweep|), is inside main's
+        # angle scale R (4 + |start| + |sweep|), which main's junction-rule domain keeps within the tolerance.)
+        for angle in (self.start + self.sweep/2 + ar.e.pi().lo,):
+            sine, cosine = ar.e.sincos(ar.b(angle))
+            direction = tuple(ar.add(ar.mul(cosine, r), ar.mul(sine, c)) for r, c in zip(self.radial, self.circ))
+            cosine_to_n0 = ar.div(ar.dot(direction, n0), ar.norm(n0))
+            if not cosine_to_n0.hi + 2*pi_error + Q(1, 1 << 30) <= -_GAP_SINE:
+                return False
+        return True
 
     def proj(self, v):
         """Exact projection of a rational vector normal to the axis."""
@@ -322,6 +349,55 @@ class _Curve:
         k3, k4 = (uu - vv)/2, uv
         bound = abs(k0) + ar.sqrt(k1*k1 + k2*k2).hi + ar.sqrt(k3*k3 + k4*k4).hi
         return bound/r
+
+
+def _main_rays_are_the_model(ar, domain, support, loops, junctions, corner, P, R3, tolerance):
+    """Step 0 (round 3): main's membership of every point of the ball is the model's winding, or refuse.
+
+    Main decides a point by the signed crossings of the horizontal ray of its (azimuth, height) chart at the
+    point's height, curve by curve, with its float junction rule (T2-0) at curve ends. The certificate admits only:
+    (a) every loop inside main's own T2-0 junction-rule domain (``MaterialDomain._junction_rule_applies``:
+        orthonormal frame, 2^-64 <= |sweep| <= 2 pi, seam-free loops keeping main's cut margin, float scale within
+        the tolerance), where main decides each junction of float-noise size exactly once;
+    (b) no junction other than the corner, and no horizontal curve or height extremum of an arc, at any height
+        a ray from the ball can have (|h - h(P)| <= R3, widened by the tolerance): rays of the ball meet the other
+        curves only transversally, away from their ends;
+    (c) the corner gap within main's float band (128 eps times the loop's scale), where the T2-0 rule closes it.
+    Main's float root finding of a transversal crossing away from curve ends is main's own and is not re-proven.
+    """
+    from .material_arrangement import _EPS, _FLOAT_RAY_BAND
+    for loop in domain.boundaries:
+        if not domain._junction_rule_applies(loop, float(tolerance)):
+            raise _Refuse("a loop is outside main's junction-rule domain")
+    a, o = support.a, support.o
+    height = lambda X: ar.dot(ar.vsub(X, o), a)
+    level = sum((p - q)*c for p, q, c in zip(P, o, a))
+    band = R3*(1 + Q(1, 1 << 20)) + tolerance
+    low, high = level - band, level + band
+    outside = lambda box: box.hi < low or box.lo > high
+    for jj, loop in enumerate(junctions):
+        for kk, (end, start) in enumerate(loop):
+            if (jj, kk) == corner:
+                gap = ar.norm(ar.vsub(end, start)).hi
+                scale = domain._float_ray_scale(domain.boundaries[jj])
+                if not gap <= Q(_FLOAT_RAY_BAND*_EPS*scale):
+                    raise _Refuse("the corner gap exceeds main's junction band")
+                continue
+            if not (outside(height(end)) and outside(height(start))):
+                raise _Refuse("a stored junction lies on a ray level of the ball")
+    for loop in loops:
+        for curve in loop:
+            if curve.line:
+                ha, hb = (sum((x - q)*c for x, q, c in zip(X, o, a)) for X in (curve.A, curve.B))
+                if ha == hb and low <= ha <= high:
+                    raise _Refuse("a horizontal boundary line on a ray level of the ball")
+                continue
+            h0 = sum((x - q)*c for x, q, c in zip(curve.C, o, a))
+            h1, h2 = sum(x*c for x, c in zip(curve.U, a)), sum(x*c for x, c in zip(curve.V, a))
+            rho = ar.sqrt(h1*h1 + h2*h2)
+            for extremum in (ar.add(h0, rho), ar.sub(h0, rho)):
+                if not outside(extremum):
+                    raise _Refuse("a boundary arc is horizontal or tangent to a ray level of the ball")
 
 
 def _segment_residual(ar, support, A, B):
@@ -473,6 +549,7 @@ class _Face:
             raise _Refuse("single-path loop")
         k_out = (k_in + 1) % len(loops[j])
         self.e0 = e0
+        _main_rays_are_the_model(ar, domain, support, loops, junctions, (j, k_in), P, R3, tolerance)
         for jj, loop in enumerate(loops):
             for kk, curve in enumerate(loop):
                 if (jj, kk) in ((j, k_in), (j, k_out)):

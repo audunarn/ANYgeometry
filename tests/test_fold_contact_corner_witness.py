@@ -419,3 +419,80 @@ def test_main_chart_cut_must_be_far_from_the_corner(start, sweep, certified):
     a = MaterialDomain(1, support, _convex_face(1, math.radians(-100), math.radians(-20)).boundaries)
     b = MaterialDomain(2, support, _convex_face(2, math.radians(40), math.radians(120)).boundaries)
     assert (_certify(a, b) is not None) is certified
+
+
+# ------------------------------------------------------------------ review round 3 (Codex re-review of cac0a12)
+
+
+def _extended_104(sweep_start=None, sweep=None, gap_at=None):
+    """Face 104 with its far chord replaced by a long detour of rulings and circles on its support (the round-3
+    reviewer's construction); optionally a support chart change, or a stored gap of 4 t in one far axial edge at
+    the axial offset ``gap_at`` from the corner."""
+    first, second, tolerance = _fixture()
+    point = np.array(_required(first, second, tolerance)[0][0])
+    s = second.support
+    base = (point-s.origin) @ s.axis
+
+    def surf(dth, z):
+        th = math.pi/2+dth
+        return tuple(s.origin+(base+z)*s.axis+6*(math.cos(th)*s.radial_direction+math.sin(th)*s.circumferential_direction))
+    loop = list(second.boundaries[0])
+    chord = loop[1].curve
+    steps = (.4, .65, .85, 1.10, 1.35)
+    vs = ([tuple(chord.evaluate(0.))]+[surf(x, .65) for x in steps]+[surf(1.35, -.1), surf(1.45, -.1), surf(1.45, 1.8)]
+          + [surf(x, 1.8) for x in reversed(steps)]+[tuple(chord.evaluate(1.))])
+    paths = [ArrangementPath(LinePath(x, y)) for x, y in zip(vs, vs[1:])]
+    if gap_at is not None:
+        index = next(i for i, path in enumerate(paths) if path.curve.start == surf(1.45, -.1))
+        paths[index:index+1] = [ArrangementPath(LinePath(surf(1.45, -.1), surf(1.45, gap_at-2*tolerance))),
+                                ArrangementPath(LinePath(surf(1.45, gap_at+2*tolerance), surf(1.45, 1.8)))]
+    support = s if sweep is None else replace(s, start_angle=sweep_start, sweep_angle=sweep)
+    return first, replace(second, support=support, boundaries=(tuple(loop[:1]+paths+loop[2:]),)), tolerance
+
+
+def test_a_chart_sweep_beyond_one_turn_refuses():
+    """Sweep 7 rad: main wraps at the start (not at start + sweep/2 + pi) and the far boundary crosses it."""
+    first, second, tolerance = _extended_104(math.pi/2+1.4, 7.)
+    for point, reach in _required(first, second, tolerance):
+        assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is None
+    _refuses_as_main(first, second, tolerance)
+
+
+def test_a_stored_gap_on_a_ray_level_of_the_ball_refuses():
+    """A 4 t gap in a far axial edge at an axial level of the reach ball: main's ray at that level sees no
+    crossing there, so its membership is not the closed loop's winding inside the ball."""
+    first, second, tolerance = _extended_104(gap_at=-.0018477590600099294)
+    for point, reach in _required(first, second, tolerance):
+        assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is None
+    _refuses_as_main(first, second, tolerance)
+
+
+def test_the_extended_face_without_gap_or_chart_change_keeps_its_certificate():
+    """Control for the two round-3 cases: the same detour, closed and in the stored chart, is certified."""
+    first, second, tolerance = _extended_104()
+    point, reach = _required(first, second, tolerance)[0]
+    assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is not None
+
+
+def test_main_angle_snapping_on_a_huge_radius_refuses():
+    """Radius 1e8, start 0, sweep 1: main snaps azimuths within 64 eps of the start (metres at this radius), so
+    its boundary-inclusive membership puts points 8e-7 from the corner in both faces."""
+    r = 1e8
+    support = replace(_CYLINDER, radius=r, start_angle=0., sweep_angle=1.)
+    corner = (r, 0., 0.)
+
+    def ray(phi, out):
+        s, c = math.sin(phi), math.cos(phi)
+        v = (0., -r*math.copysign(1., s), r*c/abs(s))
+        h = .05*abs(s)/r
+        arc = EllipticArc((0., 0., 0.), corner, v, 0. if out else h, h if out else -h)
+        return arc, tuple(arc.evaluate(1. if out else 0.))
+
+    def big(i, lo, hi):
+        c, x = ray(math.radians(lo), True)
+        d, y = ray(math.radians(hi), False)
+        return MaterialDomain(i, support, ((ArrangementPath(c), ArrangementPath(LinePath(x, y)), ArrangementPath(d)),))
+    a, b = big(1, -70, -50), big(2, -30, -10)
+    probe = LinePath((r, 0., 8e-7), (r, 0., 8e-7))
+    assert a.contains(probe, 0., _TOL) and b.contains(probe, 0., _TOL)
+    assert corner_contact_certificate(a, b, corner, _R, _TOL) is None
