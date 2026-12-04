@@ -11,7 +11,8 @@ Environment switches at build time:
 * ``ANYGEOMETRY_REQUIRE_NATIVE=1`` (with the above) turns a failed compile into
   a build error instead of a pure-Python package.
 
-One ``cp314-abi3`` wheel per platform serves CPython 3.14 and newer.
+One ``cp314-abi3`` wheel per platform serves CPython 3.14 and newer; a wheel
+holding only the Windows planning helper stays ``cp311-abi3``.
 """
 
 from __future__ import annotations
@@ -67,13 +68,14 @@ def _ensure_msvc_tools_on_path() -> None:
 
 
 class AbiThreeWheel(bdist_wheel):
-    """Tag a wheel holding the compiled core as cp314-abi3."""
+    """Tag an abi3 wheel: cp314 with the compiled core, cp311 for the planning helper alone."""
 
     def get_tag(self):
         python, abi, platform = super().get_tag()
         extensions = self.distribution.ext_modules or []
         if extensions and all(e.py_limited_api for e in extensions) and python.startswith("cp"):
-            return "cp314", "abi3", platform
+            core = any(e.name == "anygeometry._core" for e in extensions)
+            return "cp314" if core else "cp311", "abi3", platform
         return python, abi, platform
 
 

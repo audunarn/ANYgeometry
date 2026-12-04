@@ -33,7 +33,7 @@ they never enter a wheel.
 
 ```powershell
 $env:ANYGEOMETRY_BUILD_NATIVE = "1"          # opt in while the core is a scaffold
-python -m pip wheel --no-deps -w dist .      # -> anygeometry-<v>-cp311-abi3-<platform>.whl
+python -m pip wheel --no-deps -w dist .      # -> anygeometry-<v>-cp314-abi3-<platform>.whl
 python setup.py build_ext --inplace          # development build next to the sources
 ```
 
