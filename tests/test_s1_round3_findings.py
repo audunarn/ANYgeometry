@@ -20,7 +20,7 @@ import pytest
 from anygeometry import batch_intersections as bi
 from anygeometry.analytic_supports import undecidable_contact
 from anygeometry.batch_intersections import UNDECIDABLE_CONTACT, _corner_witness_plan, _pair_paths
-from anygeometry._corner_contact_certificate import far_behind_half_cylinder
+from anygeometry import _corner_contact_certificate as cc
 from anygeometry.errors import GeometryError
 from anygeometry.surfaces import Cylinder
 
@@ -73,7 +73,7 @@ def test_far_uses_the_actual_projection_with_a_short_stored_axis(scale, far):
         dot = sum(x*y for x, y in zip(w, n0))
         assert dot*dot > Q(radius)**2*sum(x*x for x in n0)*a2*a2   # the old formula: "FAR"
     corner, point = (6., 0., 0.), (-clearance, 0., 0.)
-    assert far_behind_half_cylinder(cylinder, corner, point, radius) is far
+    assert cc.far_behind_half_cylinder(cylinder, corner, point, radius) is far
 
 
 def test_far_on_the_fixture_classifies_the_two_far_points():

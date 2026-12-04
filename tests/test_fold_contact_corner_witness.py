@@ -22,8 +22,9 @@ import pytest
 from anygeometry._corner_contact_certificate import corner_contact_certificate
 from anygeometry.analytic_supports import _REACH_MARGIN, undecidable_contact
 from anygeometry.arrangement_geometry import LinePath
-from anygeometry.batch_intersections import (UNDECIDABLE_CONTACT, _corner_witness, _pair_paths_exact,
+from anygeometry.batch_intersections import (UNDECIDABLE_CONTACT, _corner_witness, _pair_paths, _pair_paths_exact,
                                              _stored_edge_through)
+import os
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
@@ -67,11 +68,54 @@ def _run(first, second, tolerance, contacts=None):
                              face_tolerances=(tolerance, tolerance))
 
 
+def _witnessed(first, second, tolerance, contacts=None):
+    """S1: the planner's pair entry with the corner witness (``_pair_paths(..., corner_witness=True)``)."""
+    return _pair_paths(first, second, None, tolerance, lambda: None, point_contacts=contacts,
+                       face_tolerances=(tolerance, tolerance), corner_witness=True)
+
+
+#: The certificate's refusal message per near miss, recorded once on the fold branch 608a6ec (probe
+#: ``s1_capture_reasons.py``, ``s1_fold_reasons_608a6ec.jsonl`` in the R4 notes): S1 must refuse for the same reason.
+_PINNED_REASONS = {
+    'test_a_chart_seam_near_the_corner_refuses': ["main's chart cut is not certified away from the face's half cylinder"],
+    'test_a_chart_sweep_beyond_one_turn_refuses': ['support chart angles outside the certificate'],
+    'test_a_contact_point_that_is_not_a_corner_still_refuses': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_corner_vertex_moved_off_the_contact_refuses[1e-07]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_corner_vertex_moved_off_the_contact_refuses[1e-08]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_corner_vertex_moved_off_the_contact_refuses[1e-09]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[0-axis-1e-07]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[0-axis-1e-08]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[0-axis-1e-09]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-normal-1e-07]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-normal-1e-08]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-normal-1e-09]': ['the meeting set is not within tolerance of the corner'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-random-1e-07]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-random-1e-08]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_face_boundary_perturbed_by_delta_refuses[1-random-1e-09]': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_stored_branch_ray_shared_by_both_corners_refuses': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_a_stored_gap_on_a_ray_level_of_the_ball_refuses': ['a stored junction lies on a ray level of the ball'],
+    'test_an_edge_entering_the_reach_ball_refuses': ['a boundary vertex or gap other than the certified corner lies in the ball'],
+    'test_each_contact_point_is_witnessed_with_its_own_reach': ['a boundary vertex or gap other than the certified corner lies in the ball', 'a stored junction lies on a ray level of the ball'],
+}
+
+
 def _refuses_as_main(first, second, tolerance):
+    """Main's path refuses (UNDECIDABLE_CONTACT), and so does the S1 corner-witness entry, in both operand orders;
+    where the fold branch recorded the certificate's reason, S1's reasons at the corner points are the same."""
+    name = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+    corner = np.asarray(first.boundaries[0][1].curve.end)
     for a, b in ((first, second), (second, first)):
         with pytest.raises(GeometryError) as error:
             _run(a, b, tolerance)
         assert str(error.value) == UNDECIDABLE_CONTACT
+        contacts = []
+        with pytest.raises(GeometryError) as error:
+            _witnessed(a, b, tolerance, contacts)
+        assert str(error.value) == UNDECIDABLE_CONTACT and contacts == []
+        if name in _PINNED_REASONS:
+            reasons = {reason for point, _radius, reason in error.value.reasons
+                       if np.linalg.norm(np.asarray(point)-corner) < 1e-3}
+            assert reasons == set(_PINNED_REASONS[name])
 
 
 def _map_curves(domain, change):
@@ -101,14 +145,16 @@ def test_the_contact_point_is_a_corner_of_both_faces_and_no_stored_edge_is_share
 
 
 def test_separated_corners_witness_the_contact_and_the_pair_meets_only_there():
+    """S1: main's path refuses; the corner-witness entry returns no curve and the one stored corner point (face 104's
+    incoming corner line end, source edge 283), in both operand orders."""
     first, second, tolerance = _fixture()
+    corner = next(path.curve.end for path in second.boundaries[0] if path.source_edge == 283)
     for a, b in ((first, second), (second, first)):
+        with pytest.raises(GeometryError, match="no stored shared edge"):
+            _run(a, b, tolerance, [])
         contacts = []
-        traces = _run(a, b, tolerance, contacts)
-        # The faces share no curve: any trace is within tolerance of the corner (no length).
-        corner = np.asarray(first.boundaries[0][1].curve.evaluate(1.))
-        for trace in traces:
-            assert max(np.linalg.norm(trace.evaluate(t)-corner) for t in np.linspace(0., 1., 33)) <= 1e-8
+        assert _witnessed(a, b, tolerance, contacts) == ()
+        assert [tuple(float(x).hex() for x in point) for point in contacts] == [tuple(x.hex() for x in corner)]
 
 
 def test_the_certificate_bounds_and_operand_order():

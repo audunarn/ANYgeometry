@@ -1810,7 +1810,7 @@ def _requires_witness(domain, point, reach, tolerance):
     return _boundary_within(domain, point, max(_REACH_MARGIN*reach, tolerance))
 
 
-def _undecidable_contact_support(first, second, tolerance):
+def _undecidable_contact_support(first, second, tolerance, _witness=None):
     """K6 policy (owner decisions 2026-11-19: F550 option B with the stored-edge check; near test option 1).
 
     None when no fold of the pair is undecidable at stored precision (every ordinary pair). Otherwise a contact
@@ -1821,11 +1821,34 @@ def _undecidable_contact_support(first, second, tolerance):
     when the point lies in it or within ``_REACH_MARGIN`` reaches of its boundary curves; outside them, when the
     point is within max(r / 4, tolerance) of its boundary box (r the smaller radius; the tolerance floor can only
     add a refusal). Returns the ellipse support when some point requires a witness, and None when none does (the contacts lie away from at least one face, where both
-    geometries agree within tolerance: main's path). Runs in the T2b shadow as well."""
-    contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+    geometries agree within tolerance: main's path). Runs in the T2b shadow as well.
+
+    S1: with ``_witness`` (from :func:`_corner_witness_plan`) a planned pair returns its plan's support without
+    re-running the gate, and a :class:`_MainGate` carries the gate's inputs already computed (same values).
+    Without it this is main's gate, unchanged."""
+    if isinstance(_witness, _CornerPlan):
+        return _witness.support
+    if isinstance(_witness, _MainGate):
+        contact, required = _witness.contact, _witness.required
+    else:
+        contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+        required = None
     if contact is None:
         return None
+    if required is None:
+        required = _required_contact_points(first, second, contact, tolerance)
+    if not required:
+        return None
+    if not all(_stored_edge_through(first, second, point, tolerance) for point, _reach in required):
+        raise GeometryError(UNDECIDABLE_CONTACT)
+    if contact.support is None:
+        raise GeometryError(UNSUPPORTED_CONTACT)
+    return contact.support
 
+
+def _required_contact_points(first, second, contact, tolerance):
+    """Main's K6 gate: the ``(point, reach)`` of ``contact`` that both faces reach, by main's float tests (inside the
+    scale gates :func:`_requires_witness`, outside them the boundary box within ``near_radius``)."""
     def near_box(domain, point):
         lo, hi = _domain_bounds(domain)
         point = np.asarray(point, dtype=float)
@@ -1833,41 +1856,245 @@ def _undecidable_contact_support(first, second, tolerance):
                 <= max(contact.near_radius, tolerance))
 
     if contact.admitted:
-        required = [(point, reach) for point, reach in zip(contact.points, contact.reaches)
-                    if all(_requires_witness(domain, point, reach, tolerance) for domain in (first, second))]
-    else:
-        required = [(point, None) for point in contact.points
-                    if all(near_box(domain, point) for domain in (first, second))]
-    if not required:
+        return [(point, reach) for point, reach in zip(contact.points, contact.reaches)
+                if all(_requires_witness(domain, point, reach, tolerance) for domain in (first, second))]
+    return [(point, None) for point in contact.points if all(near_box(domain, point) for domain in (first, second))]
+
+
+# ------------------------------------------------------------------ S1: corner witness with one checked return
+#
+# R4 design revision 3 (sections 3-5) with the round-3 fixes. A pair main refuses only because a K6 contact point
+# has no stored shared edge may be WITNESSED: every contact point of the fold is classified exactly as a certified
+# CORNER (:func:`anygeometry._corner_contact_certificate.corner_witness`) or as certified FAR from one face
+# (:func:`anygeometry._corner_contact_certificate.far_behind_half_cylinder`), or the pair refuses. A witnessed pair
+# never consults the T2b route; its only way out of :func:`_pair_paths` is :func:`_checked_return`, which enforces
+# claim K3 for every ball: (i) no returned curve meets the ball; (ii) the contacts this call adds inside it are none
+# (FAR, or no list) or exactly the stored corner C_k; (iii) C_k is a stored LinePath end with |C_k - P_k| <= e_k.
+# Claimed: localization at the pair return only (not that the faces meet only at a point).
+
+
+@dataclass(frozen=True)
+class _MainGate:
+    """Main's K6 gate inputs computed once by :func:`_corner_witness_plan` for a pair it leaves on main's path."""
+    contact: object
+    required: object
+
+
+@dataclass(frozen=True)
+class _Ball:
+    """One contact point of the fold: B(point, radius), closed; ``kind`` "CORNER" (with the emitted stored point
+    ``corner`` and the bound ``error`` >= |corner - point|) or "FAR"."""
+    point: tuple
+    radius: float
+    kind: str
+    corner: tuple | None = None
+    error: object = None
+
+
+@dataclass(frozen=True)
+class _CornerPlan:
+    """A witnessed pair: the mitre support and one ball per contact point of ``undecidable_contact``."""
+    support: object
+    balls: tuple
+
+
+def _witness_family(a, b):
+    """Whether ``_pair_paths_exact`` takes its cylinder-cylinder branch for these supports (the only branch with a
+    K6 gate), with both supports stored ``Cylinder`` records."""
+    from .surfaces import Cone
+    return (type(a) is Cylinder and type(b) is Cylinder
+            and not isinstance(a, (Plane, ExtrudedSurface, Cone)) and not isinstance(b, (Plane, ExtrudedSurface, Cone)))
+
+
+def _corner_witness_plan(first, second, tolerance):
+    """S1 entry (R4 rev. 3, 3.3): ``None`` / :class:`_MainGate` (the pair stays on main's path, bit for bit), a
+    :class:`_CornerPlan`, or ``GeometryError(UNDECIDABLE_CONTACT)``.
+
+    1-2. Main's own gate with main's float tests: no contact, no required point, or a stored edge through every
+         required point -> main's path.
+    3-5. (:func:`_classify_witness`, exact only.)"""
+    if not _witness_family(first.support, second.support):
         return None
-    # A stored edge through the contact point, or (only where the pair would otherwise be accepted: an admitted
-    # mitre with its certified ellipses, so main's refusal code never changes) a certified corner contact within
-    # this contact's own reach ball (:func:`_corner_witness`).
+    contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+    if contact is None:
+        return _MainGate(None, None)
+    required = _required_contact_points(first, second, contact, tolerance)
+    if not required:
+        return _MainGate(contact, required)
+    edges = [_stored_edge_through(first, second, point, tolerance) for point, _reach in required]
+    if all(edges):
+        return _MainGate(contact, required)
+    return _classify_witness(first, second, contact, edges, tolerance)
+
+
+class _WitnessRefusal(GeometryError):
+    """``UNDECIDABLE_CONTACT`` from S1; ``reasons``: ``(point, radius, message)`` of the certificate's refusal for
+    every contact point that is not CORNER, when the classification refused (diagnostic only; the error message is
+    main's code)."""
+
+    def __init__(self, reasons=()):
+        super().__init__(UNDECIDABLE_CONTACT)
+        self.reasons = tuple(reasons)
+
+
+def _classify_witness(first, second, contact, edges, tolerance):
+    """Steps 3-5 (exact; no float membership query). ``edges``: stored-edge flags of the required points."""
     from .analytic_supports import _REACH_MARGIN
-    if not all(_stored_edge_through(first, second, point, tolerance)
-               or (contact.admitted and contact.support is not None
-                   and _corner_witness(first, second, point, max(_REACH_MARGIN*reach, tolerance), tolerance))
-               for point, reach in required):
-        raise GeometryError(UNDECIDABLE_CONTACT)
-    if contact.support is None:
-        raise GeometryError(UNSUPPORTED_CONTACT)
-    return contact.support
+    from ._corner_contact_certificate import corner_witness, far_behind_half_cylinder
+    if not contact.admitted or contact.support is None:
+        raise _WitnessRefusal()
+    if any(edges):                                  # mixed pair: a stored edge at one required point
+        raise _WitnessRefusal()
+    points = [tuple(float(x) for x in point) for point in contact.points]
+    radii = [float(max(_REACH_MARGIN*reach, tolerance)) for reach in contact.reaches]
+    witnesses, reasons = {}, {}
+    for k, (point, radius) in enumerate(zip(points, radii)):    # every CORNER first (round-3 finding 3)
+        witness, reason = corner_witness(first, second, point, radius, tolerance, tolerance)
+        if witness is None:
+            reasons[k] = reason
+        else:
+            witnesses[k] = witness
+    refused = [(points[k], radii[k], reasons[k]) for k in sorted(reasons)]
+    if not witnesses:
+        raise _WitnessRefusal(refused)
+    balls = []
+    for k, (point, radius) in enumerate(zip(points, radii)):
+        if k in witnesses:
+            balls.append(_Ball(point, radius, "CORNER", witnesses[k].corner, witnesses[k].corner_error))
+        elif any(far_behind_half_cylinder(domain.support, points[j], point, radius)
+                 for domain in (first, second) for j in witnesses):
+            balls.append(_Ball(point, radius, "FAR"))
+        else:
+            raise _WitnessRefusal(refused)
+    return _CornerPlan(contact.support, tuple(balls))
 
 
-def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None, route=None):
+#: Interval evaluations per returned arc and ball in :func:`_checked_return`; exhausting it refuses.
+_RETURN_SUBDIVISION_BUDGET = 4096
+
+
+def _exact_point(point):
+    from fractions import Fraction
+    return tuple(Fraction(*float(x).as_integer_ratio()) for x in point)
+
+
+def _within_ball(point, ball):
+    """Whether the stored doubles of ``point`` lie in the closed ball (exact squared distance)."""
+    from fractions import Fraction
+    centre, radius = _exact_point(ball.point), Fraction(*float(ball.radius).as_integer_ratio())
+    return sum((x - c)**2 for x, c in zip(_exact_point(point), centre)) <= radius*radius
+
+
+def _curve_clear_of_ball(curve, ball, budget=None):
+    """Whether every point of ``curve`` is certified farther than the ball's radius from its centre: exact for a
+    ``LinePath``; interval subdivision with a fixed budget for an ``EllipticArc``; any other curve type is not
+    certified (the pair refuses)."""
+    from fractions import Fraction
+    from .exact_curves import EllipticArc
+    from ._corner_contact_certificate import _Arith, _Curve, _far, _Refuse
+    if type(curve) not in (LinePath, EllipticArc):
+        return False
+    try:
+        record = _Curve(curve)
+        centre, radius = _exact_point(ball.point), Fraction(*float(ball.radius).as_integer_ratio())
+        if record.line:
+            return _far(None, record, centre, radius)
+        from . import _corner_contact_certificate as certificate
+        saved = certificate._SUBDIVISION_BUDGET
+        try:
+            if budget is not None:
+                certificate._SUBDIVISION_BUDGET = budget
+            else:
+                certificate._SUBDIVISION_BUDGET = _RETURN_SUBDIVISION_BUDGET
+            return _far(_Arith(), record, centre, radius)
+        finally:
+            certificate._SUBDIVISION_BUDGET = saved
+    except (_Refuse, ArithmeticError, ValueError, OverflowError):
+        return False
+
+
+def _checked_return(curves, private_contacts, plan, point_contacts, tolerance):
+    """The one return of a witnessed pair (R4 rev. 3, 3.3, I1-I3 with the round-3 fix of I3); K3 is checked here
+    for every ball, CORNER and FAR alike, or ``UNDECIDABLE_CONTACT`` is raised and the caller's list is unchanged.
+
+    I1 every curve certified outside every ball. I2 a private candidate inside any ball is dropped; outside all it
+    is forwarded with main's dedupe. I3 each distinct corner C_k is added unless the identical point is already in
+    the list; a different point within ``tolerance`` of C_k (which main's dedupe would let suppress C_k) refuses."""
+    from fractions import Fraction
+    for curve in curves:                                                    # I1
+        for ball in plan.balls:
+            if not _curve_clear_of_ball(curve, ball):
+                raise _WitnessRefusal()
+    if point_contacts is None:
+        return curves
+    held, added = list(point_contacts), []
+    for candidate in private_contacts:                                      # I2
+        point = tuple(candidate)
+        if any(_within_ball(point, ball) for ball in plan.balls):
+            continue
+        if any(np.linalg.norm(np.asarray(point)-old) <= tolerance for old in held + added):
+            continue
+        added.append(point)
+    corners = sorted({ball.corner for ball in plan.balls if ball.kind == "CORNER"},
+                     key=lambda point: tuple(float(x).hex() for x in point))
+    limit = Fraction(*float(tolerance).as_integer_ratio())**2
+    for corner in corners:                                                  # I3
+        exact = _exact_point(corner)
+        present = False
+        for old in held + added:
+            distance = sum((x - c)**2 for x, c in zip(_exact_point(old), exact))
+            if distance == 0:
+                present = True
+            elif distance <= limit:
+                raise _WitnessRefusal()
+        if not present:
+            added.append(corner)
+    final = held + added
+    for ball in plan.balls:                                                 # K3 (ii), (iii)
+        inside = [point for point in added if _within_ball(point, ball)]
+        if ball.kind == "CORNER":
+            if (not _within_ball(ball.corner, ball) or any(_exact_point(point) != _exact_point(ball.corner)
+                                                         for point in inside)
+                    or sum(_exact_point(point) == _exact_point(ball.corner) for point in final) != 1):
+                raise _WitnessRefusal()
+        elif inside:
+            raise _WitnessRefusal()
+    point_contacts.extend(added)
+    return curves
+
+
+def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None, route=None,
+                corner_witness=False):
     """Pair-stage traces of two domains. ``route`` (topology_certified mode only) may replace the
     clipping stage of a certified pair by its stored shared topology (ADR-T2 v2 section 4, T2b);
-    without a route this is the unchanged exact path."""
-    if route is not None:
-        traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances)
-        if traces is not None:
-            return traces
-    return _pair_paths_exact(first, second, model, tolerance, check, point_contacts=point_contacts,
-                             face_tolerances=face_tolerances)
+    without a route this is the unchanged exact path.
+
+    ``corner_witness`` (S1; only the planner's own pair sites pass True): a K6 pair main refuses only for a missing
+    stored edge may be witnessed (:func:`_corner_witness_plan`); such a pair never consults ``route`` and leaves
+    only through :func:`_checked_return`. Every other pair is main's, bit for bit (exit E0)."""
+    plan = None
+    if corner_witness:
+        try:
+            plan = _corner_witness_plan(first, second, tolerance)
+        except _WitnessRefusal:
+            raise
+        except Exception:                           # noqa: BLE001 - main's own computation failed: E0 repeats it,
+            plan = None                             # so the refusal (type, text, order vs the route) is main's
+    if not isinstance(plan, _CornerPlan):
+        if route is not None:
+            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances)
+            if traces is not None:
+                return traces
+        return _pair_paths_exact(first, second, model, tolerance, check, point_contacts=point_contacts,
+                                 face_tolerances=face_tolerances, _witness=plan)
+    private = []
+    curves = _pair_paths_exact(first, second, model, tolerance, check, point_contacts=private,
+                               face_tolerances=face_tolerances, _witness=plan)
+    return _checked_return(curves, private, plan, point_contacts, tolerance)
 
 
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
-                      _shadow=None):
+                      _shadow=None, _witness=None):
     """The exact pair stage. With ``_shadow`` (a dict) it runs only the support stage, in full and
     with production's own coincidence test and overlap check, records ``_shadow["coincident"]``
     and returns None before clipping (the D3 / section 5 shadow of a certified pair)."""
@@ -1957,10 +2184,12 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
     else:
         # The policy runs in the T2b shadow too (refusal parity: a contact exact planning refuses is refused there);
         # the shadow then only records coincidence, which an admitted mitre never is.
-        result = _undecidable_contact_support(first, second, tolerance)
+        result = _undecidable_contact_support(first, second, tolerance, _witness)
         if result is None:
             result = cylinder_cylinder_support(a, b, tolerance=tolerance,
                                                cancellation_check=lambda: (check() or False))
+        if result.coincident and isinstance(_witness, _CornerPlan):
+            raise _WitnessRefusal()                 # S1 exit X2: a witnessed pair never takes the coincident route
         if result.coincident:
             _mark_coincident(_shadow)
             if _rectangular_cylinder(first, tolerance) and _rectangular_cylinder(second, tolerance):
@@ -2248,7 +2477,7 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
                 pair_paths = _pair_paths(first, second, model, tolerance, check,point_contacts=pair_points,
                                          face_tolerances=(model.tolerance.effective_length(lengths[first_id]),
                                                           model.tolerance.effective_length(lengths[second_id])),
-                                         route=route)
+                                         route=route, corner_witness=True)
         except GeometryError as exc:
             raise GeometryError(f"intersection batch face:{first_id}/face:{second_id}: {exc}") from exc
         for curve in pair_paths:
@@ -2262,7 +2491,7 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         def serial_pair(task,check=check):
             found=[]
             paths=_pair_paths(domains[task['first']],domains[task['second']],model,task['tolerance'],check,
-                point_contacts=found,face_tolerances=tuple(task['face_tolerances']),route=route)
+                point_contacts=found,face_tolerances=tuple(task['face_tolerances']),route=route,corner_witness=True)
             return paths,found
         for task,(paths,found) in zip(stage_pairs,_stages.run('pair',stage_pairs,serial_pair)):
             first_id,second_id=task['first'],task['second'];tolerance=task['tolerance']

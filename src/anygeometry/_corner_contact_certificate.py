@@ -33,11 +33,15 @@ Admitted class (everything else refuses exactly as main)
   (128 eps times the loop's scale).
 * Steps (1)-(6) below hold, in particular the corner is the unique junction within t of P and the wedge gap
   passes the mitre gate.
-Under these conditions main's membership of every point of the ball is the model's winding (step 0): main
-counts the signed crossings of the horizontal ray of its chart at the point's height; those rays meet curves
-other than the corner paths only transversally and away from their ends, and the corner junction is a
-float-noise gap that main's T2-0 rule decides once. What is NOT re-proven here: main's float root finding of
-such transversal crossings, and main's T2-0 junction contract itself (main's own guarantees).
+Step 0 (``_main_rays_are_the_model``) is a set of conservative GUARDS kept from the fold branch (S1, R4 design
+rev. 3, 3.2): each only refuses more. Nothing is claimed or inferred about main's float membership rule; the
+claims C1/C2 are about the exact model below and nothing else.
+
+S1 additions (``corner_witness``, ``far_behind_half_cylinder``; each only refuses more): the emitted point is a
+stored ``LinePath`` end at the corner, the four corner ends are pairwise within the tolerance, and
+delta_t + |C - P| <= 4 t, delta_t <= R / 16. Two tolerances are separate arguments: the corner-selection
+tolerance (``tolerance``, also every guard) and the C2 separation tolerance (``separation_tolerance``); S1 passes
+the pair tolerance for both.
 
 Model of a face (what the proof is about)
 -----------------------------------------
@@ -138,6 +142,24 @@ class CornerContactCertificate:
     meet_radius: Q            # delta0 >= every point of F1 n F2 n B(P, R)
     tolerance_meet_radius: Q  # delta_t of claim C2
     graph_height: Q           # max_i H0_i(R): the supports' separation from the common tangent plane in the ball
+    # Per face in the canonical order: the widened wedge W_i of step 4 as exact enclosures
+    # (start_lo, start_hi, width_lo, width_hi), angles in the frame of the proof (f1, f2 at P). Reported for the
+    # independent oracle; nothing in this module reads them back.
+    wedges: tuple = ()
+
+
+@dataclass(frozen=True)
+class CornerWitness:
+    """S1 (R4 design rev. 3, section 3.2): a certified corner contact with the point the pair return emits.
+
+    ``corner`` is three stored doubles: the stored end of the incoming corner ``LinePath`` (or the stored start of
+    the outgoing one) of the canonically first face that has one; ``corner_error`` >= |corner - P| exactly;
+    ``certificate.tolerance_meet_radius + corner_error <= 4 t`` and ``tolerance_meet_radius <= R / 16`` hold, and
+    the four corner-junction ends of both faces are pairwise within the corner-selection tolerance."""
+    certificate: CornerContactCertificate
+    corner: tuple
+    corner_error: Q
+    source: tuple             # (face_id, loop index, path index, "end" | "start") of the emitted stored point
 
 
 class _Refuse(Exception):
@@ -352,10 +374,9 @@ class _Curve:
 
 
 def _main_rays_are_the_model(ar, domain, support, loops, junctions, corner, P, R3, tolerance):
-    """Step 0 (round 3): main's membership of every point of the ball is the model's winding, or refuse.
+    """Step 0: conservative guards (they only refuse; no claim about main's float rule is made or used).
 
-    Main decides a point by the signed crossings of the horizontal ray of its (azimuth, height) chart at the
-    point's height, curve by curve, with its float junction rule (T2-0) at curve ends. The certificate admits only:
+    Kept whole from the fold branch's round 3. The certificate admits only:
     (a) every loop inside main's own T2-0 junction-rule domain (``MaterialDomain._junction_rule_applies``:
         orthonormal frame, 2^-64 <= |sweep| <= 2 pi, seam-free loops keeping main's cut margin, float scale within
         the tolerance), where main decides each junction of float-noise size exactly once;
@@ -548,6 +569,7 @@ class _Face:
         if len(loops[j]) < 2:
             raise _Refuse("single-path loop")
         k_out = (k_in + 1) % len(loops[j])
+        self.corner = (j, k_in, k_out)
         self.e0 = e0
         _main_rays_are_the_model(ar, domain, support, loops, junctions, (j, k_in), P, R3, tolerance)
         for jj, loop in enumerate(loops):
@@ -803,19 +825,128 @@ def _canonical(first, second):
     return sorted((first, second), key=key)
 
 
-def corner_contact_certificate(first, second, point, radius, tolerance):
+_NOT_PROVEN = (_Refuse, _BudgetExhausted, ArithmeticError, GeometryError, ValueError, OverflowError)
+
+
+def corner_contact_certificate(first, second, point, radius, tolerance, *, separation_tolerance=None):
     """The certificate of claims C1/C2 (module docstring) for the pair at ``point`` within ``radius``, or None
-    when anything is not proven (the caller then refuses exactly as main)."""
+    when anything is not proven (the caller then refuses exactly as main). ``tolerance`` selects the corner (and
+    every guard); ``separation_tolerance`` (default: the same value) is the t of claim C2."""
     try:
-        return _certify(first, second, point, radius, tolerance)
-    except (_Refuse, _BudgetExhausted, ArithmeticError, GeometryError, ValueError, OverflowError):
+        return _certify(first, second, point, radius, tolerance, separation_tolerance)
+    except _NOT_PROVEN:
         return None
 
 
-def _certify(first, second, point, radius, tolerance):
+def corner_contact_refusal(first, second, point, radius, tolerance, *, separation_tolerance=None):
+    """``(certificate, None)``, or ``(None, reason)`` with the ``_Refuse`` message (or the exception type name)
+    of the first step that is not proven. Diagnostic only: the decision is :func:`corner_contact_certificate`'s."""
+    try:
+        return _certify(first, second, point, radius, tolerance, separation_tolerance), None
+    except _Refuse as error:
+        return None, str(error)
+    except _NOT_PROVEN as error:
+        return None, type(error).__name__
+
+
+def corner_witness(first, second, point, radius, tolerance, separation_tolerance=None):
+    """S1 additions 1-3 on top of the certificate (R4 design rev. 3, section 3.2): ``(CornerWitness, None)`` or
+    ``(None, reason)``. Every addition only refuses more; the certificate's own steps (0)-(6) are unchanged.
+
+    1. Emitted point: the stored ``end`` of the incoming corner path or the stored ``start`` of the outgoing corner
+       path of the canonically first face, whichever is a ``LinePath``, incoming first; else the same on the other
+       face; else no witness. Three stored doubles, no ``evaluate``.
+    2. The four corner-junction ends (two per face; exact for lines, enclosed for arcs) are certified pairwise
+       within the corner-selection tolerance ``tolerance``; ``e`` = certified upper bound of |C - P|.
+    3. ``delta_t + e <= 4 t`` and ``delta_t <= R / 16`` (``delta_t`` the certificate's C2 radius, t the
+       separation tolerance)."""
+    try:
+        return _witness(first, second, point, radius, tolerance,
+                        tolerance if separation_tolerance is None else separation_tolerance), None
+    except _Refuse as error:
+        return None, str(error)
+    except _NOT_PROVEN as error:
+        return None, type(error).__name__
+
+
+def _end_box(ar, curve, which):
+    """A corner end as a box vector: the stored rationals of a line (degenerate boxes), an enclosure for an arc."""
+    if curve.line:
+        return tuple(Box(x, x) for x in (curve.B if which == "end" else curve.A))
+    return curve.end(ar) if which == "end" else curve.start(ar)
+
+
+def _box_distance_hi(ar, first, second):
+    """Upper bound of the distance between any point of one box vector and any point of the other."""
+    reach = sum((max(abs(a.hi - b.lo), abs(b.hi - a.lo))**2 for a, b in zip(first, second, strict=True)), Q(0))
+    return ar.sqrt(reach).hi
+
+
+def _witness(first, second, point, radius, tolerance, separation):
+    ar, P, R, t, ts, domains, faces, certificate = _prove(first, second, point, radius, tolerance, separation)
+    corner = source = None
+    for domain, face in zip(domains, faces):                       # canonical order
+        j, k_in, k_out = face.corner
+        incoming, outgoing = face.loops[j][k_in], face.loops[j][k_out]
+        if incoming.line:
+            corner, source = incoming.B, (domain.face_id, j, k_in, "end")
+            break
+        if outgoing.line:
+            corner, source = outgoing.A, (domain.face_id, j, k_out, "start")
+            break
+    if corner is None:
+        raise _Refuse("no stored line end at the corner")
+    ends = []
+    for face in faces:
+        j, k_in, k_out = face.corner
+        ends += [_end_box(ar, face.loops[j][k_in], "end"), _end_box(ar, face.loops[j][k_out], "start")]
+    for a in range(len(ends)):
+        for b in range(a + 1, len(ends)):
+            if not _box_distance_hi(ar, ends[a], ends[b]) <= t:
+                raise _Refuse("the corner ends of the two faces are not within tolerance of each other")
+    error = ar.sqrt(sum(((c - p)**2 for c, p in zip(corner, P)), Q(0))).hi
+    delta_t = certificate.tolerance_meet_radius
+    if not delta_t + error <= 4*ts:
+        raise _Refuse("the emitted corner and the tolerance meeting radius exceed 4 t")
+    if not delta_t <= R/16:
+        raise _Refuse("the tolerance meeting radius exceeds R / 16")
+    return CornerWitness(certificate=certificate, corner=tuple(float(x) for x in corner), corner_error=error,
+                         source=source)
+
+
+def far_behind_half_cylinder(cylinder, corner_point, point, radius):
+    """S1 FAR test (R4 design rev. 3, 3.3 step 4, with the round-3 fix): whether ``point`` lies more than
+    ``radius`` behind the boundary plane of the open half cylinder {(x - o).n0 > 0} of ``cylinder``, n0 the exact
+    perpendicular projection of ``corner_point - o`` (the half cylinder in which a passing certificate at
+    ``corner_point`` has proven every loop of the face on this support to lie). With w the exact projection of
+    ``point - o``: ``w.n0 < 0`` and ``(w.n0)^2 > R^2 |n0|^2``. The projections are the actual perpendicular ones
+    (``_Support.proj`` divides by |a|^2), so no power of |a| enters. Exact rationals; anything not decided is not
+    FAR."""
+    try:
+        support = _Support(cylinder)
+        Pj, Pk, R = _qv(corner_point), _qv(point), _q(radius)
+    except _NOT_PROVEN:
+        return False
+    if R <= 0:
+        return False
+    n0 = support.proj(tuple(p - o for p, o in zip(Pj, support.o)))
+    w = support.proj(tuple(p - o for p, o in zip(Pk, support.o)))
+    n2 = sum(x*x for x in n0)
+    if n2 == 0:
+        return False
+    d = sum(x*y for x, y in zip(w, n0))
+    return d < 0 and d*d > R*R*n2
+
+
+def _certify(first, second, point, radius, tolerance, separation=None):
+    return _prove(first, second, point, radius, tolerance, separation)[7]
+
+
+def _prove(first, second, point, radius, tolerance, separation=None):
     ar = _Arith()
     P, R, t = _qv(point), _q(radius), _q(tolerance)
-    if R <= 0 or t <= 0:
+    ts = t if separation is None else _q(separation)
+    if R <= 0 or t <= 0 or ts <= 0:
         raise _Refuse("radius and tolerance must be positive")
     domains = _canonical(first, second)
     supports = [_Support(domain.support) for domain in domains]
@@ -833,6 +964,7 @@ def _certify(first, second, point, radius, tolerance):
         if membership.inside(_probe(ar, frame, face, P, R, rho0, start, width, e_start, e_end, False)):
             raise _Refuse("the reflex side of the corner is material")
         wedges.append((ar.sub(start, e_start), ar.add(width, e_start + e_end)))
+    reported = tuple((a.lo, a.hi, w.lo, w.hi) for a, w in wedges)
     (a1, w1), (a2, w2) = wedges
     g12 = ar.mod2pi(ar.sub(a2, ar.add(a1, w1)))
     g21 = ar.mod2pi(ar.sub(a1, ar.add(a2, w2)))
@@ -849,7 +981,8 @@ def _certify(first, second, point, radius, tolerance):
     meet = rho0 + max(graph.height(rho0) for graph in graphs)
     if meet > t:
         raise _Refuse("the meeting set is not within tolerance of the corner")
-    rho_t = max(t/sine, rho0 + t)
-    return CornerContactCertificate(radius=R, gap=gap, inner_radius=rho0, meet_radius=meet,
-                                    tolerance_meet_radius=rho_t + max(graph.height(rho_t) for graph in graphs),
-                                    graph_height=max(graph.height(R) for graph in graphs))
+    rho_t = max(ts/sine, rho0 + ts)
+    certificate = CornerContactCertificate(radius=R, gap=gap, inner_radius=rho0, meet_radius=meet,
+                                           tolerance_meet_radius=rho_t + max(graph.height(rho_t) for graph in graphs),
+                                           graph_height=max(graph.height(R) for graph in graphs), wedges=reported)
+    return ar, P, R, t, ts, domains, faces, certificate
