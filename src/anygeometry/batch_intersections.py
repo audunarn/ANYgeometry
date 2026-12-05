@@ -38,7 +38,6 @@ from itertools import combinations
 import math
 import os
 from contextlib import nullcontext
-import contextvars
 from uuid import UUID
 
 import numpy as np
@@ -1641,15 +1640,16 @@ class _TopologyRoute:
         o1, o2 = self._orientation(first), self._orientation(second)
         return o1 is not None and o1 == o2
 
-    def pair(self, first, second, model, tolerance, check, point_contacts, face_tolerances):
-        """The certified pair's traces (point contacts appended), or None for the exact path."""
+    def pair(self, first, second, model, tolerance, check, point_contacts, face_tolerances, *, _gate=None):
+        """The certified pair's traces (point contacts appended), or None for the exact path. ``_gate`` (S1): main's
+        gate outcome already computed by the S1 entry, handed explicitly to the shadow's one gate call."""
         verdict = self._certify(first, second, check)
         if verdict is None:
             return None
         shadow = {}
         with _timed_phase('t2b_support_shadow'):
             output = _pair_paths_exact(first, second, model, tolerance, check, face_tolerances=face_tolerances,
-                                       _shadow=shadow)
+                                       _shadow=shadow, _gate=_gate)
         production = shadow.get("coincident", False) is True
         flagged = verdict.evidence.get("coincident_support") is True
         if production != flagged:
@@ -1707,6 +1707,9 @@ class _TopologyRoute:
                                      r_pairs=tuple(self.r_pairs), route_tolerance=float(self.tolerance),
                                      seam_policy=seam_policy, seam_policy_version=version)
 
+
+#: S1: the real T2b route's ``pair`` (bound at import; a replaced or subclassed route never receives ``_gate``).
+_ROUTE_PAIR = _TopologyRoute.pair
 
 UNDECIDABLE_CONTACT = ("cylinder pair fold contact is undecidable at stored precision and no stored shared "
                        "edge passes through its contact point")
@@ -1811,7 +1814,7 @@ def _requires_witness(domain, point, reach, tolerance):
     return _boundary_within(domain, point, max(_REACH_MARGIN*reach, tolerance))
 
 
-def _undecidable_contact_support(first, second, tolerance, _witness=None):
+def _undecidable_contact_support(first, second, tolerance, _witness=None, _gate=None):
     """K6 policy (owner decisions 2026-11-19: F550 option B with the stored-edge check; near test option 1).
 
     None when no fold of the pair is undecidable at stored precision (every ordinary pair). Otherwise a contact
@@ -1824,18 +1827,16 @@ def _undecidable_contact_support(first, second, tolerance, _witness=None):
     add a refusal). Returns the ellipse support when some point requires a witness, and None when none does (the contacts lie away from at least one face, where both
     geometries agree within tolerance: main's path). Runs in the T2b shadow as well.
 
-    S1: a planned pair (``_witness`` a :class:`_CornerPlan`) returns its plan's support. For a pair the S1 entry
-    left on main's path, the FIRST call for that pair inside the same ``_pair_paths`` call replays the outcome of
-    main's gate that the entry already computed in main's order (its value, or its exception re-raised here, where
-    main raises it); any later call computes the gate again, as main does. Otherwise this is main's gate."""
+    S1: a planned pair (``_witness`` a :class:`_CornerPlan`) returns its plan's support. ``_gate`` (a
+    :class:`_GateOutcome`, passed explicitly down exactly one call by :func:`_pair_paths`) is main's gate already
+    computed for this pair in main's order: its value is returned, or its exception raised here, where main raises
+    it. Otherwise this is main's gate, computed."""
     if isinstance(_witness, _CornerPlan):
         return _witness.support
-    replay = _GATE_REPLAY.get()
-    if replay is not None and not replay.used and replay.key == (id(first), id(second), tolerance):
-        replay.used = True
-        if replay.error is not None:
-            raise replay.error
-        return replay.value
+    if _gate is not None:
+        if _gate.error is not None:
+            raise _gate.error
+        return _gate.value
     return _main_gate(first, second, tolerance)
 
 
@@ -1882,20 +1883,16 @@ def _required_contact_points(first, second, contact, tolerance):
 # ball with a list, the stored corner C_k exactly once (bit for bit); (iii) C_k is a stored LinePath end with
 # |C_k - P_k| <= e_k. Claimed: localization at the pair return only (not that the faces meet only at a point).
 #
-# Every other pair is main's path, bit for bit: the entry computes main's gate once, in main's order, and the gate
-# call inside main's path replays that outcome (value or exception) at the point where main computes it, so the
-# gate's call counts, its exception and the exception's order against the route are main's.
+# Every other pair is main's path, bit for bit: the entry computes main's gate once, in main's order, and hands
+# that outcome (value or exception) EXPLICITLY down the one call where main computes it first (the route's shadow
+# when the route takes it, else the exact stage); every other call, nested or later, computes its own gate.
 
-_GATE_REPLAY = contextvars.ContextVar("anygeometry_s1_gate_replay", default=None)
-
-
-@dataclass
-class _GateReplay:
-    """Main's gate outcome for one pair (``value`` or ``error``), replayed once inside the same ``_pair_paths``."""
-    key: tuple
+@dataclass(frozen=True)
+class _GateOutcome:
+    """Main's gate for one pair, computed once by the S1 entry in main's order: ``value`` or ``error``. It is
+    handed explicitly to exactly one call (the route's shadow, or else the exact stage) and to nothing else."""
     value: object = None
     error: BaseException | None = None
-    used: bool = False
 
 
 @dataclass(frozen=True)
@@ -1934,34 +1931,31 @@ class _WitnessRefusal(GeometryError):
 
 
 def _corner_witness_plan(first, second, tolerance):
-    """S1 entry (R4 rev. 3, 3.3): ``None`` (not a cylinder-cylinder pair), a :class:`_GateReplay` (main's path, with
-    main's gate outcome), a :class:`_CornerPlan`, or ``_WitnessRefusal``.
+    """S1 entry (R4 rev. 3, 3.3): ``None`` (not a cylinder-cylinder pair), a :class:`_GateOutcome` (main's path,
+    with main's gate outcome), a :class:`_CornerPlan`, or ``_WitnessRefusal``.
 
     1-2. Main's gate, computed exactly as :func:`_main_gate` (same calls, same order, same short-circuit): an
          exception, no contact, no required point, or a stored edge through every required point -> main's path,
-         the outcome replayed where main computes it.
+         the outcome handed explicitly to the call where main computes it.
     3-5. A required point without a stored edge: main refuses here. S1 decides instead (:func:`_classify_witness`,
          exact only); every exception from here on is the typed refusal, never a fallback."""
     if not _witness_family(first.support, second.support):
         return None
-    replay = _GateReplay((id(first), id(second), tolerance))
     try:
         contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
         if contact is None:
-            return replay
+            return _GateOutcome()
         required = _required_contact_points(first, second, contact, tolerance)
         if not required:
-            return replay
+            return _GateOutcome()
         missing = next((k for k, (point, _reach) in enumerate(required)
                         if not _stored_edge_through(first, second, point, tolerance)), None)
         if missing is None:
             if contact.support is None:
                 raise GeometryError(UNSUPPORTED_CONTACT)
-            replay.value = contact.support
-            return replay
-    except Exception as error:                      # noqa: BLE001 - main's own gate raised: replayed where main raises
-        replay.error = error
-        return replay
+            return _GateOutcome(value=contact.support)
+    except Exception as error:                      # noqa: BLE001 - main's own gate raised: raised where main raises
+        return _GateOutcome(error=error)
     try:
         if not contact.admitted or contact.support is None:
             raise _WitnessRefusal()
@@ -2108,28 +2102,51 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     ``corner_witness`` (S1; only the planner's own pair sites pass True): a K6 pair main refuses only for a missing
     stored edge may be witnessed (:func:`_corner_witness_plan`); such a pair never consults ``route`` and leaves
     only through :func:`_checked_return` or with ``_WitnessRefusal``. Every other pair is main's, bit for bit (exit
-    E0), with main's gate outcome replayed where main computes it."""
+    E0), with main's gate outcome handed explicitly to the one call where main computes it first."""
     plan = _corner_witness_plan(first, second, tolerance) if corner_witness else None
     if isinstance(plan, _CornerPlan):
+        return _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts, face_tolerances)
+    gate = plan                                     # a _GateOutcome or None; handed to exactly one call
+    if route is not None:
+        if gate is not None and getattr(type(route), "pair", None) is _ROUTE_PAIR:   # the real route only
+            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances, _gate=gate)
+            gate = None                             # consumed by the route's shadow (or never reached, as main)
+        else:
+            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances)
+        if traces is not None:
+            return traces
+    return _pair_paths_exact(first, second, model, tolerance, check, point_contacts=point_contacts,
+                             face_tolerances=face_tolerances, _gate=gate)
+
+
+def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts, face_tolerances):
+    """The witnessed path under ONE guard: the exact stage with the plan (into a private list) and the checked
+    return. Main's X1 exits pass unchanged: a ``GeometryError`` from the support or the clip, and the caller's own
+    cancellation (any exception raised by ``check``). Every other exception is the typed refusal; the caller's list
+    is changed only by a successful return."""
+    cancellations = []
+
+    def watched():
+        try:
+            return check()
+        except BaseException as error:
+            cancellations.append(error)
+            raise
+    try:
         private = []
-        curves = _pair_paths_exact(first, second, model, tolerance, check, point_contacts=private,
+        curves = _pair_paths_exact(first, second, model, tolerance, watched, point_contacts=private,
                                    face_tolerances=face_tolerances, _witness=plan)
         return _checked_return(curves, private, plan, point_contacts, tolerance)
-    token = _GATE_REPLAY.set(plan) if isinstance(plan, _GateReplay) else None
-    try:
-        if route is not None:
-            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances)
-            if traces is not None:
-                return traces
-        return _pair_paths_exact(first, second, model, tolerance, check, point_contacts=point_contacts,
-                                 face_tolerances=face_tolerances)
-    finally:
-        if token is not None:
-            _GATE_REPLAY.reset(token)
+    except GeometryError:
+        raise
+    except BaseException as error:
+        if not isinstance(error, Exception) or any(error is cancel for cancel in cancellations):
+            raise
+        raise _WitnessRefusal() from error
 
 
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
-                      _shadow=None, _witness=None):
+                      _shadow=None, _witness=None, _gate=None):
     """The exact pair stage. With ``_shadow`` (a dict) it runs only the support stage, in full and
     with production's own coincidence test and overlap check, records ``_shadow["coincident"]``
     and returns None before clipping (the D3 / section 5 shadow of a certified pair)."""
@@ -2219,7 +2236,7 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
     else:
         # The policy runs in the T2b shadow too (refusal parity: a contact exact planning refuses is refused there);
         # the shadow then only records coincidence, which an admitted mitre never is.
-        result = _undecidable_contact_support(first, second, tolerance, _witness)
+        result = _undecidable_contact_support(first, second, tolerance, _witness, _gate)
         if result is None:
             result = cylinder_cylinder_support(a, b, tolerance=tolerance,
                                                cancellation_check=lambda: (check() or False))

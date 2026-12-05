@@ -17,6 +17,7 @@ from anygeometry import batch_intersections as bi
 
 import test_s1_corner_witness as acceptance
 import test_s1_round3_findings as findings
+import test_s1_code_round2 as code_round2
 
 
 def _install(patch, counter, name):
@@ -127,6 +128,14 @@ def _install(patch, counter, name):
                         return curves                   # main's dedupe: C is "already there"
             return real_return(curves, private, plan, point_contacts, tolerance)
         patch.setattr(bi, "_checked_return", mutant)
+    elif name == "code round 2: halve the FAR radius stored in the plan":
+        def mutant(first, second, contact, edges, tolerance):
+            plan = real_classify(first, second, contact, edges, tolerance)
+            balls = tuple(replace(ball, radius=ball.radius/2) if ball.kind == "FAR" else ball for ball in plan.balls)
+            if balls != plan.balls:
+                hit()
+            return replace(plan, balls=balls)
+        patch.setattr(bi, "_classify_witness", mutant)
     else:
         raise AssertionError(name)
 
@@ -157,6 +166,9 @@ _KILLERS = {
     "round 3: FAR with |a|^4": [lambda: findings.test_far_uses_the_actual_projection_with_a_short_stored_axis(
         1-Q(1, 2**43), False)],
     "round 3: classify in the given order": [_permutation_killer((1, 2, 0, 3))],
+    "code round 2: halve the FAR radius stored in the plan": [
+        code_round2.check_plan_balls_match_the_independent_derivation,
+        code_round2.check_a_curve_inside_a_far_ball_of_the_real_plan_refuses],
     "round 3: tolerance dedupe suppresses the corner": [
         lambda: findings.test_a_caller_point_within_tolerance_of_the_corner_refuses(0.5)],
 }
