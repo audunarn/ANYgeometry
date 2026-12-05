@@ -141,3 +141,35 @@ def test_pairwise_arc_station_on_a_parameterized_plane_is_not_refused():
     application = _imprint(model, member, face)
     attachment = next(model.attachments[item.id] for item in application.relations if item.kind == "attachment")
     assert [(r.start, r.end) for r in attachment.target_parameters] == pytest.approx([(.45, .45), (.4, .4)])
+
+
+# Documented known gaps (owner, 2026-12-05: "cover ordinary faces only"). A face with a separate
+# parameterization is not checked by either route, so a clipped station there is still stored as on 62ac2f4.
+# The strict xfail states the wanted refusal; it is not a pass.
+_PARAMETERIZED_GAP = pytest.mark.xfail(
+    strict=True, raises=AssertionError,
+    reason="known gap: faces with a separate parameterization are not checked (docs/ATTACHMENT_STATION_REFUSAL.md)")
+
+
+@_PARAMETERIZED_GAP
+def test_known_gap_batch_station_outside_a_parameterization_is_not_checked():
+    model, member, apply = _holed_plate_with_member(20.)
+    plate = min(model.faces)
+    model.set_face_parameterization(plate, Plane((0., 0., 0.), (5., 0., 0.), (0., 5., 0.)))
+    try:
+        apply()
+    except AttachmentStationMismatch:
+        return
+    raise AssertionError("not checked: the clipped station was stored as on 62ac2f4")
+
+
+@_PARAMETERIZED_GAP
+def test_known_gap_pairwise_station_outside_a_parameterization_is_not_checked():
+    model, face = _unit_frame_plate()
+    model.set_face_parameterization(face, Plane((0., 0., 0.), (2., 0., 0.), (0., 2., 0.)))
+    member = model.add_member((model.add_line(*model.add_points(((5., 5., -1.), (5., 5., 1.)))),))
+    try:
+        _imprint(model, member, face)
+    except AttachmentStationMismatch:
+        return
+    raise AssertionError("not checked: the station was stored as on 62ac2f4")

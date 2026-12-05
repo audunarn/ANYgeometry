@@ -24,20 +24,19 @@ edit is rolled back. Nothing is repaired.
 - Both points are evaluated on the same support, so the measure contains only the clipping: no member
   sampling, no residual (`max_residual` does not widen the tolerance), and equivalent seam coordinates
   evaluate to the same point.
-- Supports without an unclipped inverse (no support, boundary-less Coons charts handled by the topology
-  inverse, supports without `local_uv` such as `NurbsSurface`) are not checked; those inverses are not
-  clipped by `face_local_uv`.
+- Only ordinary faces are checked, in both routes: a `Plane` support and no separate parameterization
+  (owner, 2026-12-05: "cover ordinary faces only"). There `face_local_uv` and every route detector invert the
+  same chart, the support itself.
 - Pairwise tolerance: the relation's `tolerance_used`, floored at `TolerancePolicy.length`. Batch tolerance:
   the contact's qualified world tolerance.
-- Charts. The batch route checks the chart `face_local_uv` inverts (parameterization first, else the
-  support). The pairwise detectors write uv in either chart (`face_local_uv`, or the support itself in the
-  exact planar and curved routes, e.g. `curved_intersections` on `face.surface`), so the pairwise check runs
-  only on faces with a `Plane` support and refuses only when neither the parameterization nor the support
-  explains the station. Pairwise stations on other supports are not checked (their detectors may report in a
-  fitted chart). Review r1: an arc on a 10 m `Plane` support with a 1 m parameterization was falsely refused;
-  now stored as on 62ac2f4.
 
-## Not covered (follow-ups)
+## Not covered (documented gaps and follow-ups)
+
+- Faces with a separate parameterization are not checked at all, in either route: a clipped station there is
+  still stored as on 62ac2f4 (known gap; the detectors write uv in either the parameterization or the support
+  chart, so one guard chart can falsely refuse, as review r1 showed for an arc on a 10 m `Plane` support with a
+  1 m parameterization). Pinned by the strict-xfail tests `test_known_gap_*_outside_a_parameterization_*`.
+- Faces on other supports (cylinders, cones, ruled, Coons, NURBS, no support) are not checked.
 
 - Hand-declared records (`GeometryModel.add_attachment` / `ensure_attachment` called directly) are not checked.
 - `restore_topology` and `from_dict` do not check stored stations.
@@ -58,5 +57,6 @@ edit is rolled back. Nothing is repaired.
 ## Tests
 
 `tests/test_attachment_station_refusal.py`: the batch and pairwise reproducers (refused and rolled back),
-in-frame controls with unchanged parameters, a station clipped within tolerance that is not refused, and
-an arc station on a parameterized `Plane` that is stored as on 62ac2f4.
+in-frame controls with unchanged parameters, a station clipped within tolerance that is not refused, an arc
+station on a parameterized `Plane` that is stored as on 62ac2f4, and two strict-xfail known-gap tests (batch
+and pairwise clipped stations on parameterized faces, not checked; they show as XFAIL, not as passes).

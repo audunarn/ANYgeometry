@@ -13,13 +13,15 @@ when that unclipped inverse lies outside the unit square and the stored paramete
 from it than the route's tolerance. Nothing is repaired, and stations whose inverse lies in the unit
 square are not evaluated at all, so ordinary records are written exactly as before.
 
-Out of scope (follow-ups, see ``docs/ATTACHMENT_STATION_REFUSAL.md``): hand-declared records
-(``add_attachment``), ``restore_topology``, ``from_dict``, and attachment remaps.
+Only ordinary faces are checked: a ``Plane`` support and no separate parameterization. Out of scope
+(documented gaps and follow-ups, see ``docs/ATTACHMENT_STATION_REFUSAL.md``): parameterized faces and
+other supports, hand-declared records (``add_attachment``), ``restore_topology``, ``from_dict``, and
+attachment remaps.
 """
 import numpy as np
 
 from .errors import GeometryError
-from .surfaces import CoonsSurface, Plane
+from .surfaces import Plane
 
 __all__ = ["AttachmentStationMismatch", "require_route_station"]
 
@@ -47,62 +49,30 @@ class AttachmentStationMismatch(GeometryError):
 
 
 def _chart(model, face_id):
-    """The support whose unclipped inverse ``face_local_uv`` clips, else None (no clipping there)."""
-    face = model.faces[face_id]
-    evaluable = face.parameterization if face.parameterization is not None else face.surface
-    if evaluable is None or (isinstance(evaluable, CoonsSurface) and not evaluable.has_boundaries):
-        return None
-    if not (callable(getattr(evaluable, "local_uv", None)) and callable(getattr(evaluable, "evaluate", None))):
-        return None
-    return evaluable
+    """The ``Plane`` support of an ordinary face (no separate parameterization), else None.
 
-
-def _plane_route_charts(model, face_id):
-    """Charts a pairwise route may have written a station in, for a face on a ``Plane`` support.
-
-    The pairwise detectors compute uv either through ``face_local_uv`` (parameterization first) or on
-    the support itself (``face.surface``: the exact planar and curved routes), so both are candidates.
-    Other supports are not checked on the pairwise route (their detectors may report in a fitted chart).
+    Only such faces are checked (owner, 2026-12-05: "cover ordinary faces only"): there
+    ``face_local_uv`` and the route detectors invert the same chart, the support itself. Faces with a
+    separate parameterization, and other supports, are not checked at all (documented gap).
     """
     face = model.faces[face_id]
-    if not isinstance(face.surface, Plane):
-        return ()
-    charts = [face.surface]
-    parameterization = face.parameterization
-    if (parameterization is not None and callable(getattr(parameterization, "local_uv", None))
-            and callable(getattr(parameterization, "evaluate", None))
-            and not (isinstance(parameterization, CoonsSurface) and not parameterization.has_boundaries)):
-        charts.insert(0, parameterization)
-    return tuple(charts)
+    if face.parameterization is not None or not isinstance(face.surface, Plane):
+        return None
+    return face.surface
 
 
-def require_route_station(model, face_id, point, stored_uv, tolerance, *, member_id=None, any_plane_chart=False):
-    """Refuse ``stored_uv`` when it is a clipped inverse of ``point`` naming another point of the support.
-
-    By default the chart is the one ``face_local_uv`` inverts (the batch route). With
-    ``any_plane_chart`` (the pairwise route, whose detectors use either chart) the station is refused
-    only when no candidate chart explains it: in every chart the unclipped inverse lies outside the
-    unit square and the stored parameters evaluate farther from it than ``tolerance``.
-    """
-    if any_plane_chart:
-        charts = _plane_route_charts(model, face_id)
-    else:
-        chart = _chart(model, face_id)
-        charts = () if chart is None else (chart,)
-    if not charts:
+def require_route_station(model, face_id, point, stored_uv, tolerance, *, member_id=None):
+    """Refuse ``stored_uv`` when it is a clipped inverse of ``point`` naming another point of the support."""
+    chart = _chart(model, face_id)
+    if chart is None:
+        return
+    local = tuple(float(value) for value in chart.local_uv(point))
+    if all(0.0 <= value <= 1.0 for value in local) or not all(np.isfinite(local)):
         return
     stored = tuple(float(value) for value in stored_uv)
-    refusal = None
-    for chart in charts:
-        local = tuple(float(value) for value in chart.local_uv(point))
-        if all(0.0 <= value <= 1.0 for value in local) or not all(np.isfinite(local)):
-            return
-        true_point = np.asarray(chart.evaluate(*local), dtype=float)
-        stored_point = np.asarray(chart.evaluate(*stored), dtype=float)
-        distance = float(np.linalg.norm(stored_point - true_point))
-        if distance <= tolerance:
-            return
-        if refusal is None:
-            refusal = (stored_point, distance)
-    raise AttachmentStationMismatch(face_id, np.asarray(point, dtype=float), refusal[0],
-                                    refusal[1], tolerance, member_id)
+    true_point = np.asarray(chart.evaluate(*local), dtype=float)
+    stored_point = np.asarray(chart.evaluate(*stored), dtype=float)
+    distance = float(np.linalg.norm(stored_point - true_point))
+    if distance > tolerance:
+        raise AttachmentStationMismatch(face_id, np.asarray(point, dtype=float), stored_point,
+                                        distance, tolerance, member_id)
