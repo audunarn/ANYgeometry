@@ -1,7 +1,9 @@
 """Independent ``mpmath.iv`` oracle for the S1 corner witness (acceptance test 7).
 
 It uses only the public result of the certificate (the numbers under test) and the stored doubles of the two domains;
-every bound is an ``mpmath.iv`` enclosure.
+every bound is an ``mpmath.iv`` enclosure
+(outward rounded) or an exact ``Fraction``.  Round-to-nearest ``mp`` arithmetic is used only to choose sample points,
+split points shared by neighbouring boxes, search heuristics and the preconditioner.
 
 (a) Wedge containment: boxes in (ln rho, phi) over the annulus ``rho0 < rho < R`` outside the certified arc are lifted
     to the face's support and proven outside the face (box image disjoint from every gnomonic loop image, winding
@@ -62,10 +64,6 @@ def _span(a, b):
     return iv.mpf([a, b])
 
 
-def _frac(q):
-    return mp.mpf(q.numerator) / q.denominator
-
-
 def _ifrac(q):
     return iv.mpf(q.numerator) / q.denominator
 
@@ -100,7 +98,8 @@ def _normal_part(v, a):
 
 def _sq(x):
     lo, hi = _lo(x), _hi(x)
-    low = mp.zero if lo <= 0 <= hi else min(lo * lo, hi * hi)
+    nearest = lo if lo > 0 else hi
+    low = mp.zero if lo <= 0 <= hi else _lo(iv.mpf(nearest) * iv.mpf(nearest))     # rounded down
     square = x * x
     return _span(low, _hi(square))
 
@@ -310,8 +309,7 @@ def _classify(support, loops, t0, t1, ph0, ph1):
     centre = (ph0 + ph1) / 2
     c, s = iv.cos(iv.mpf(centre)), iv.sin(iv.mpf(centre))
     rho = iv.exp(_span(t0, t1))
-    half = (ph1 - ph0) / 2
-    delta = _span(-half, half)
+    delta = _span(ph0, ph1) - iv.mpf(centre)       # outward: covers [ph0, ph1] although centre is rounded
     w1, w2 = rho * iv.cos(delta), rho * iv.sin(delta)
     y1, y2 = c * w1 - s * w2, s * w1 + c * w2
     _num, den, _g2, height = support.chart_parts(y1, y2)
@@ -333,6 +331,11 @@ def _classify(support, loops, t0, t1, ph0, ph1):
     middle = iv.exp(iv.mpf((t0 + t1) / 2))
     num, den, g2, _s = support.chart_parts(middle * c, middle * s)
     p1, p2 = _mid(num / den), _mid(g2)
+    # The winding point must be certified to lie in the box shown to be free of the loops.
+    for row, (low, high) in zip(A, image):
+        q = row[0] * p1 + row[1] * p2
+        if not (low <= _lo(q) and _hi(q) <= high):
+            return "unknown"
     windings = [_winding(pieces, p1, p2) for pieces in loops]
     if windings[0] == 0 or any(w not in (0, None) for w in windings[1:]):
         return "outside"
@@ -344,8 +347,9 @@ def _classify(support, loops, t0, t1, ph0, ph1):
 def _containment(support, loops, arc, inner, radius):
     """Cover (inner, radius) x (complement of ``arc``) by boxes; stop at the first box not certified outside."""
     start = time.monotonic()
-    t_lo, t_hi = _lo(iv.log(iv.mpf(inner))), _hi(iv.log(iv.mpf(radius)))
-    ph_lo, ph_hi = arc[1], arc[0] + 2 * mp.pi
+    t_lo, t_hi = _lo(iv.log(inner)), _hi(iv.log(iv.mpf(radius)))
+    # Complement of the certified arc, rounded outward (arc = enclosures of its two exact ends).
+    ph_lo, ph_hi = _lo(arc[1]), _hi(arc[0] + 2 * iv.pi)
     assert ph_hi > ph_lo
     nt = int(mp.ceil((t_hi - t_lo) / mp.mpf("0.75")))
     nph = int(mp.ceil((ph_hi - ph_lo) / mp.mpf("0.5")))
@@ -380,12 +384,16 @@ def _containment(support, loops, arc, inner, radius):
 
 # ---------------------------------------------------------------------------------------------- (b) separation
 
-def _separation(supports, arcs, inner, radius, delta, tolerance):
-    """Certify |x1 - x2| > t wherever max |x_i - P| >= delta; returns counts and the first failure."""
+def _separation(supports, arcs, inner, radius, delta, tolerance, world=True):
+    """Certify |x1 - x2| > t wherever max |x_i - P| >= delta; returns counts and the first failure.
+
+    ``world=False`` is the deliberately wrong variant (shell floor on the planar radius), for the negative control.
+    """
     start = time.monotonic()
     tol2 = _sq(tolerance)
-    full = _span(-mp.pi - mp.mpf("0.01"), mp.pi + mp.mpf("0.01"))
-    arc_boxes = [_span(a, b) for a, b in arcs]
+    margin = iv.pi + iv.mpf(1) / 100
+    full = _span(-_hi(margin), _hi(margin))
+    arc_boxes = [_span(_lo(a), _hi(b)) for a, b in arcs]          # superset of each certified arc
     stats = {"boxes": 0, "certified": 0, "depth": 0, "bad": None}
     inner_hi, radius_hi = _hi(inner), _hi(radius)
 
@@ -399,9 +407,9 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
         s = supports[i].height(r * iv.cos(angle), r * iv.sin(angle))
         return max(abs(_lo(s)), abs(_hi(s)))
 
-    def counterexample(r1, r2, first_in_arc, second_in_arc):
+    def counterexample(r1, r2):
         """A point proven admissible with max |x_i - P| >= delta and |x1 - x2| <= t, or ``None``."""
-        angles = _closest_angles(arcs, first_in_arc, second_in_arc)
+        angles = _closest_angles(arcs, r1 > _lo(inner), r2 > _lo(inner))
         radii = [iv.mpf(r1), iv.mpf(r2)]
         y = [(m * iv.cos(iv.mpf(f)), m * iv.sin(iv.mpf(f))) for m, f in zip(radii, angles)]
         s = [supports[i].height(*y[i]) for i in (0, 1)]
@@ -410,7 +418,7 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
         if (_hi(distance2) <= _lo(tol2) and max(_lo(w) for w in world) >= _hi(delta)
                 and all(_hi(w) <= _lo(radius) for w in world)):
             return ("counterexample", float(r1), float(angles[0]), float(r2), float(angles[1]),
-                    float(mp.sqrt(_hi(distance2))))
+                    math.nextafter(float(_hi(iv.sqrt(distance2))), math.inf))
         return None
 
     # The extremal configuration first: one point just outside the shell radius, the other at its foot on the
@@ -418,7 +426,7 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
     near = delta_up = _hi(delta) * (1 + mp.mpf("1e-20"))
     foot = delta_up * max(mp.zero, mp.cos(_closest_angles(arcs, True, True)[0] - _closest_angles(arcs, True, True)[1]))
     for r1, r2 in ((near, foot), (foot, near)):
-        found = counterexample(r1, r2, r1 >= inner_hi, r2 >= inner_hi)
+        found = counterexample(r1, r2)
         if found:
             stats["bad"] = found
             stats["seconds"] = round(time.monotonic() - start, 2)
@@ -427,8 +435,17 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
     # max |x_i - P| >= delta: case i has rho_i >= sqrt(delta^2 - sbar^2), sbar the height bound near delta.
     for big in (0, 1):
         sbar = height_bound(big, 2 * _hi(delta))
-        floor = _lo(iv.sqrt(_sq(delta) - _sq(iv.mpf(sbar))))
+        floor = _lo(iv.sqrt(_sq(delta) - _sq(iv.mpf(sbar)))) if world else _lo(delta)
         assert 0 < floor <= radius_hi
+        # The extremal configuration of this shell: between its floor and delta (empty when the floor is delta).
+        shell = (floor + _hi(delta)) / 2
+        first, second = _closest_angles(arcs, True, True)
+        radii = [shell * max(mp.zero, mp.cos(first - second))] * 2
+        radii[big] = shell
+        found = counterexample(*radii)
+        if found:
+            stats["bad"] = found
+            break
         # Beyond 2 delta the rho >= floor condition holds trivially, so sbar is only needed below it.
         big_cells = [(floor, radius_hi)] if floor >= inner_hi else [(floor, inner_hi), (inner_hi, radius_hi)]
         other_cells = [(mp.zero, inner_hi), (inner_hi, radius_hi)]
@@ -450,7 +467,7 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
             if lower > _hi(tol2):
                 stats["certified"] += 1
                 continue
-            found = counterexample((p0 + p1) / 2, (q0 + q1) / 2, p0 >= inner_hi, q0 >= inner_hi)
+            found = counterexample((p0 + p1) / 2, (q0 + q1) / 2)
             if found:
                 stats["bad"] = found
                 break
@@ -477,7 +494,8 @@ def _separation(supports, arcs, inner, radius, delta, tolerance):
 
 
 def _closest_angles(arcs, first_in_arc, second_in_arc):
-    """A pair of admissible angles of smallest circular distance (candidates: the arc ends)."""
+    """A pair of admissible angles of smallest circular distance (candidates: the arc ends, rounded inward)."""
+    arcs = [(_hi(a), _lo(b)) for a, b in arcs]
     if not first_in_arc and not second_in_arc:
         return mp.zero, mp.zero
     if not first_in_arc:
@@ -527,7 +545,7 @@ def _prepare(name):
     domains = sorted((first, second), key=_key)
     frame = _Frame(domains[0], point)
     supports = [_Support(d, frame) for d in domains]
-    arcs = [(_frac(w[0]), _frac(w[1]) + _frac(w[3])) for w in certificate.wedges]
+    arcs = [(_ifrac(w[0]), _ifrac(w[1] + w[3])) for w in certificate.wedges]      # enclosures of the exact ends
     return domains, supports, arcs, certificate, witness, point, radius, tolerance
 
 
@@ -538,7 +556,7 @@ def _prepare(name):
 def test_face_material_lies_in_the_certified_arc(name, face):
     domains, supports, arcs, certificate, _w, _point, radius, _t = _prepare(name)
     loops = _loops(domains[face], supports[face])
-    stats = _containment(supports[face], loops, arcs[face], _frac(certificate.inner_radius), mp.mpf(radius))
+    stats = _containment(supports[face], loops, arcs[face], _ifrac(certificate.inner_radius), mp.mpf(radius))
     print(f"\n(a) {name} face {domains[face].face_id}: {stats}")
     assert stats["bad"] is None and stats["outside"] > 0
 
@@ -550,11 +568,11 @@ def test_control_a_shrunk_arc_is_detected(name, face):
     loops = _loops(domains[face], supports[face])
     start, end = arcs[face]
     shrunk = (start, end - (end - start) / 5)
-    stats = _containment(supports[face], loops, shrunk, _frac(certificate.inner_radius), mp.mpf(radius))
+    stats = _containment(supports[face], loops, shrunk, _ifrac(certificate.inner_radius), mp.mpf(radius))
     print(f"\n(a control) {name} face {domains[face].face_id}: {stats}")
     assert stats["bad"] is not None and stats["bad"][0] in ("inside", "unresolved")
     # Stronger: a small box in the middle of the removed strip is certified INSIDE the face.
-    middle, tiny = end - (end - start) / 10, mp.mpf("1e-6")
+    middle, tiny = _mid(end - (end - start) / 10), mp.mpf("1e-6")
     log_r = _mid(iv.log(iv.mpf(radius) / 2))
     assert _classify(supports[face], loops, log_r, log_r + tiny, middle, middle + tiny) == "inside"
 
@@ -577,23 +595,48 @@ def test_control_half_the_meet_radius_is_detected(name):
     assert stats["bad"] is not None and stats["bad"][0] == "counterexample" and stats["bad"][-1] <= tolerance
 
 
+class _Level:
+    """Control geometry: a face lifted by the constant height h, so |x - P|^2 = rho^2 + h^2 and s1 - s2 = 0."""
+
+    def __init__(self, h):
+        self.h = h
+
+    def height(self, _y1, _y2):
+        return iv.mpf(self.h)
+
+
+def test_control_a_planar_shell_floor_is_detected():
+    """Every violating configuration has both planar radii below delta while one world distance reaches delta.
+
+    With height 0.6 delta the world shell starts at rho = 0.8 delta; the closest points there are
+    ``rho sin(gap)`` apart and t = 0.95 delta sin(gap).  The oracle must report it; a floor on the planar radius
+    certifies the same data, so reverting the floor fails this test.
+    """
+    delta, gap = mp.mpf("1e-9"), mp.mpf("0.9")
+    supports = [_Level(delta * 6 / 10)] * 2
+    arcs = [(iv.mpf("-0.1"), iv.mpf(0)), (iv.mpf(gap), iv.mpf(gap + mp.mpf("0.1")))]
+    tolerance = iv.mpf(delta) * 95 / 100 * iv.sin(iv.mpf(gap))
+    arguments = (supports, arcs, iv.mpf(delta) / 1000, iv.mpf("5e-3"), iv.mpf(delta), tolerance)
+    correct = _separation(*arguments)
+    planar = _separation(*arguments, world=False)
+    print(f"\n(b floor control) world: {correct}\n(b floor control) planar: {planar}")
+    assert correct["bad"] is not None and correct["bad"][0] == "counterexample"
+    r1, r2 = correct["bad"][1], correct["bad"][3]
+    assert max(r1, r2) < float(delta) <= math.hypot(max(r1, r2), 0.6 * float(delta))
+    assert planar["bad"] is None and planar["certified"] > 0
+
+
 @pytest.mark.parametrize("name", [n for n in CASES if n != "convex"])
 def test_the_corner_point_and_its_error(name):
     domains, _s, _a, certificate, witness, point, _radius, tolerance = _prepare(name)
-    old = mp.dps
-    mp.dps = 60
-    try:
-        distance = mp.sqrt(sum((mp.mpf(float(c)) - mp.mpf(float(p))) ** 2 for c, p in zip(witness.corner, point)))
-        error = _frac(witness.corner_error)
-        reach = _frac(certificate.tolerance_meet_radius) + distance
-        print(f"\n(c) {name}: |C-P| = {mp.nstr(distance, 20)}, e = {mp.nstr(error, 20)}, "
-              f"delta_t + |C-P| = {mp.nstr(reach, 20)}")
-        assert distance <= error
-        assert reach <= 4 * mp.mpf(float(tolerance))
-    finally:
-        mp.dps = old
+    # Exact rational arithmetic: squares are compared, nothing is rounded.
+    square = sum((Fraction(float(c)) - Fraction(float(p))) ** 2 for c, p in zip(witness.corner, point))
+    error, delta, t = witness.corner_error, certificate.tolerance_meet_radius, Fraction(float(tolerance))
+    print(f"\n(c) {name}: |C-P| = {math.sqrt(square):.17g}, e = {float(error):.17g}, delta_t = {float(delta):.17g}")
+    assert error >= 0 and square <= error ** 2
+    assert 4 * t - delta >= 0 and square <= (4 * t - delta) ** 2
+    assert square <= t ** 2
     bits = tuple(float(x).hex() for x in witness.corner)
     ends = [tuple(float(x).hex() for x in end) for d in domains for loop in d.boundaries for path in loop
             if type(path.curve) is LinePath for end in (path.curve.start, path.curve.end)]
     assert bits in ends
-    assert math.dist(witness.corner, point) <= tolerance
