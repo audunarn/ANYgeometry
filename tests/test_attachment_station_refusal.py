@@ -129,3 +129,15 @@ def test_station_just_outside_the_frame_within_tolerance_is_not_refused():
     except GeometryError:
         pass  # the route may classify a boundary touch differently; only the station refusal matters
 
+
+
+def test_pairwise_arc_station_on_a_parameterized_plane_is_not_refused():
+    # Review r1: the curved route computes uv on the 10 m support; a 1 m parameterization must not make the
+    # guard read that correct station (0.45, 0.4) = (4.5, 4, 0) in the other chart (62ac2f4 stores it).
+    model, face = _unit_frame_plate(10.)
+    model.set_face_parameterization(face, Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    start, via, end = model.add_points(((4., 4., -1.), (4.5, 4., 0.), (4., 4., 1.)))
+    member = model.add_member((model.add_arc(start, via, end),))
+    application = _imprint(model, member, face)
+    attachment = next(model.attachments[item.id] for item in application.relations if item.kind == "attachment")
+    assert [(r.start, r.end) for r in attachment.target_parameters] == pytest.approx([(.45, .45), (.4, .4)])

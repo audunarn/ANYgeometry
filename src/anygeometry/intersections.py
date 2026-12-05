@@ -5620,6 +5620,7 @@ def _member_sheet_application(
                         uv,
                         station_tolerance,
                         member_id=member.id,
+                        any_plane_chart=True,
                     )
             metadata = {
                 "connection_intent": intent.value,

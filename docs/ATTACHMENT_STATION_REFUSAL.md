@@ -29,6 +29,13 @@ edit is rolled back. Nothing is repaired.
   clipped by `face_local_uv`.
 - Pairwise tolerance: the relation's `tolerance_used`, floored at `TolerancePolicy.length`. Batch tolerance:
   the contact's qualified world tolerance.
+- Charts. The batch route checks the chart `face_local_uv` inverts (parameterization first, else the
+  support). The pairwise detectors write uv in either chart (`face_local_uv`, or the support itself in the
+  exact planar and curved routes, e.g. `curved_intersections` on `face.surface`), so the pairwise check runs
+  only on faces with a `Plane` support and refuses only when neither the parameterization nor the support
+  explains the station. Pairwise stations on other supports are not checked (their detectors may report in a
+  fitted chart). Review r1: an arc on a 10 m `Plane` support with a 1 m parameterization was falsely refused;
+  now stored as on 62ac2f4.
 
 ## Not covered (follow-ups)
 
@@ -39,8 +46,17 @@ edit is rolled back. Nothing is repaired.
 - The batch `VERTEX_ON_FACE` route already refuses a clipped station through its face-contact residual
   check (plain `GeometryError`, unchanged).
 - No frame repair: a face whose chart does not cover it still cannot carry stations outside the chart.
+- Vertex-merge drift (review r1, documented limit): a later batch contact can merge an earlier
+  `VERTEX_ON_FACE` source vertex (`intersections._merge_vertex`, about line 822), rewriting `source_id` but
+  keeping the earlier checked uv; the reviewer measured 1.5e-9 m from the stored station against the record's
+  1e-9 m tolerance in a three-plate batch. `_merge_vertex` and the `VERTEX_ON_FACE` write are unchanged by
+  this branch, so 62ac2f4 takes the same path (not separately reproduced here).
+- A refused edit is rolled back (entities, records, revision), but ID allocators that advanced inside the
+  edit are not: the next attachment ID after a refusal can be higher than without the refused edit, which
+  changes the serialized checksum of later models (review r1, documented limit).
 
 ## Tests
 
 `tests/test_attachment_station_refusal.py`: the batch and pairwise reproducers (refused and rolled back),
-in-frame controls with unchanged parameters, and a station clipped within tolerance that is not refused.
+in-frame controls with unchanged parameters, a station clipped within tolerance that is not refused, and
+an arc station on a parameterized `Plane` that is stored as on 62ac2f4.
