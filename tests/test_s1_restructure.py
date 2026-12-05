@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from anygeometry import batch_intersections as bi
@@ -228,3 +229,33 @@ def test_the_route_signature_is_mains():
     assert list(inspect.signature(bi._TopologyRoute.pair).parameters) == [
         "self", "first", "second", "model", "tolerance", "check", "point_contacts", "face_tolerances"]
     assert not hasattr(bi, "_GateOutcome") and not hasattr(bi, "_ROUTE_PAIR")
+
+
+# ------------------------------------------------------------------------------------------- 7. code round 4
+
+
+@pytest.mark.parametrize("args", [(np.array(["cancel", "deadline"]),), (np.array([1, 2]),), ("a", "b"), ()])
+def test_a_foreign_refusal_is_not_compared_before_its_provenance(args):
+    """A caller's ``check`` may raise a ``GeometryError`` whose args do not support ``==``: it propagates unchanged."""
+    first, second, tolerance = _fixture()
+    stop, calls = GeometryError(*args), {"n": 0}
+
+    def check():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise stop
+    with pytest.raises(GeometryError) as error:
+        _call(first, second, tolerance, [], real_route(True), check=check)
+    assert error.value is stop
+
+
+@pytest.mark.parametrize("certify", [False, True])
+def test_the_routed_path_runs_the_checked_return(certify):
+    """A point already held inside a FAR ball: only the checked return refuses it, on both routed paths."""
+    first, second, tolerance = _fixture()
+    plan = bi._corner_witness_plan(first, second, tolerance)
+    held = next(ball.point for ball in plan.balls if ball.kind == "FAR")
+    contacts = [held]
+    with pytest.raises(bi._WitnessRefusal):
+        _call(first, second, tolerance, contacts, real_route(certify, MARKER))
+    assert contacts == [held]

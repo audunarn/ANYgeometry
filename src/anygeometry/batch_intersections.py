@@ -2268,14 +2268,17 @@ def _mains_contact_refusal(error):
     ``GeometryError(UNDECIDABLE_CONTACT)``, raised in :func:`_undecidable_contact_support` and propagated along one of main's own
     call chains (:data:`_MAIN_REFUSAL_CHAINS`, every frame of the traceback). A refusal-shaped exception from the
     caller's ``check``, a nested query or a route double is not, and propagates unchanged."""
-    if type(error) is not GeometryError or error.args != (UNDECIDABLE_CONTACT,):
+    if type(error) is not GeometryError:
         return False
     codes, frame = [], error.__traceback__
     while frame is not None:
         codes.append(frame.tb_frame.f_code)
         frame = frame.tb_next
-    return any(len(codes) == len(chain) and all(code is link for code, link in zip(codes, chain))
-               for chain in _MAIN_REFUSAL_CHAINS)
+    if not any(len(codes) == len(chain) and all(code is link for code, link in zip(codes, chain))
+               for chain in _MAIN_REFUSAL_CHAINS):
+        return False
+    # Contents only after provenance: a foreign error's args may not support ``==`` (an array, say).
+    return len(error.args) == 1 and type(error.args[0]) is str and error.args[0] == UNDECIDABLE_CONTACT
 
 
 class _ThreadRouteFailure(GeometryError):
