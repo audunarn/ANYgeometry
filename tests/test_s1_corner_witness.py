@@ -106,8 +106,15 @@ def test_end_to_end_combinations(order, routed, with_list):
 def test_the_plan_has_two_corner_and_two_far_balls():
     first, second, tolerance = _fixture()
     plan = bi._corner_witness_plan(first, second, tolerance)
-    corner = sorted(ball.radius for ball in plan.balls if ball.kind == "CORNER")
-    assert [round(radius, 6) for radius in corner] == [5.100e-3, 5.669e-3]
+    # A ball's radius is main's float reach of its contact point. It is exactly main's number, but one of the two
+    # depends on the BLAS kernel (5.669e-3, or 5.560e-3 with OPENBLAS_CORETYPE=Haswell/Nehalem/Sandybridge/Zen).
+    contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+    assert [(tuple(float(x) for x in ball.point), float(ball.radius).hex()) for ball in plan.balls] == [
+        (tuple(float(x) for x in point), float(max(_REACH_MARGIN*reach, tolerance)).hex())
+        for point, reach in zip(contact.points, contact.reaches)]
+    small, large = sorted(ball.radius for ball in plan.balls if ball.kind == "CORNER")
+    assert round(small, 6) == 5.100e-3
+    assert 5.5e-3 < large < 5.7e-3
     assert sum(ball.kind == "FAR" for ball in plan.balls) == 2
     assert {_hex(ball.corner) for ball in plan.balls if ball.kind == "CORNER"} == {_hex(_stored_corner_end())}
     for ball in plan.balls:
