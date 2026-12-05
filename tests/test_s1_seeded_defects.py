@@ -18,6 +18,7 @@ from anygeometry import batch_intersections as bi
 import test_s1_corner_witness as acceptance
 import test_s1_round3_findings as findings
 import test_s1_code_round2 as code_round2
+import test_s1_restructure as restructure
 
 
 def _install(patch, counter, name):
@@ -27,7 +28,18 @@ def _install(patch, counter, name):
     def hit():
         counter["n"] += 1
 
-    if name == "consult the route for a witnessed pair":
+    if name == "witness a refusal main's gate did not raise":
+        real_provenance = bi._mains_contact_refusal
+
+        def mutant(error):
+            if real_provenance(error):
+                return True
+            if isinstance(error, bi.GeometryError) and str(error) == bi.UNDECIDABLE_CONTACT:
+                hit()
+                return True
+            return False
+        patch.setattr(bi, "_mains_contact_refusal", mutant)
+    elif name == "consult the route outside main's refusal for a witnessed pair":
         def mutant(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
                    route=None, corner_witness=False):
             if route is not None and corner_witness and isinstance(
@@ -156,7 +168,9 @@ def _permutation_killer(permutation):
 
 
 _KILLERS = {
-    "consult the route for a witnessed pair": [acceptance.check_the_route_is_never_consulted_for_a_witnessed_pair],
+    "witness a refusal main's gate did not raise": [restructure.check_only_mains_own_gate_refusal_is_witnessed],
+    "consult the route outside main's refusal for a witnessed pair": [
+        acceptance.check_the_route_never_answers_a_witnessed_pair],
     "classify only float-required points": [acceptance.check_neither_corner_nor_far_refuses],
     "check only CORNER balls": [acceptance.check_a_curve_meeting_only_a_far_ball_refuses],
     "check only the first ball": [acceptance.check_a_curve_in_the_second_ball_refuses],

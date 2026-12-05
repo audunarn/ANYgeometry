@@ -24,7 +24,7 @@ from anygeometry.exact_curves import EllipticArc
 from fractions import Fraction as Q
 
 from test_fold_contact_corner_witness import _P, _R, _TOL, _fixture
-from test_s1_corner_witness import _SentinelRoute, _line_face, _relabelled, _standard_pair
+from test_s1_corner_witness import _SentinelRoute, _line_face, _relabelled, _standard_pair, real_route
 from test_s1_round3_findings import _stored_corner_end
 
 
@@ -72,9 +72,11 @@ def test_an_internal_error_in_the_classification_is_the_typed_refusal_and_never_
     def broken(*args, **kwargs):
         raise RuntimeError("internal error inside the certificate")
     monkeypatch.setattr(cc, "corner_witness", broken)
-    route = _SentinelRoute()
-    _typed_refusal(lambda: _witnessed(first, second, tolerance, [], route))
-    assert route.calls == 0
+    # Restructure: the real route is consulted once, as at main, before main's refusal; never again afterwards.
+    for certify in (False, True):
+        route = real_route(certify, _SentinelRoute.MARKER)
+        _typed_refusal(lambda: _witnessed(first, second, tolerance, [], route))
+        assert route.log == {"certify": 1, "emit": 0}
 
 
 def _flaky(monkeypatch, failures):

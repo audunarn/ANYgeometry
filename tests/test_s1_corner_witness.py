@@ -42,7 +42,7 @@ def _witnessed(first, second, tolerance, contacts=None, route=None):
 
 
 class _SentinelRoute:
-    """A route whose answer must never be returned for a witnessed pair (test 5a)."""
+    """A route that answers every pair without running main's gate (an ordinary pair takes its answer, as main)."""
     MARKER = (LinePath((1e9, 1e9, 1e9), (1e9+1., 1e9, 1e9)),)
 
     def __init__(self):
@@ -51,6 +51,29 @@ class _SentinelRoute:
     def pair(self, *args):
         self.calls += 1
         return self.MARKER
+
+
+MARKER = _SentinelRoute.MARKER
+
+
+def real_route(certify, marker=()):
+    """An instance of the real ``_TopologyRoute`` (its own ``pair``), with the certificate replaced on the instance
+    (restructure, Codex code round 3): it declines before the shadow (``certify`` False), or certifies, so the
+    shadow runs main's gate. ``_emit`` is counted and returns ``marker``."""
+    from types import SimpleNamespace
+    route = object.__new__(bi._TopologyRoute)
+    route.log = {"certify": 0, "emit": 0}
+
+    def certify_(first, second, check):
+        route.log["certify"] += 1
+        check()
+        return SimpleNamespace(evidence={}) if certify else None
+
+    def emit(verdict, first, second, tolerance, point_contacts):
+        route.log["emit"] += 1
+        return marker
+    route._certify, route._emit = certify_, emit
+    return route
 
 
 def _refuses(call):
@@ -64,18 +87,20 @@ def _refuses(call):
 
 
 @pytest.mark.parametrize("order", [0, 1])
-@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize("routed", [None, "declines", "certifies"])
 @pytest.mark.parametrize("with_list", [False, True])
-def test_end_to_end_eight_combinations(order, routed, with_list):
+def test_end_to_end_combinations(order, routed, with_list):
+    """Restructure: the route is the real T2b route (declining before its shadow, or certifying so that its shadow
+    runs main's gate), consulted once as at main and never emitting for the witnessed pair."""
     first, second, tolerance = _fixture()
     a, b = (first, second) if order == 0 else (second, first)
-    route = _SentinelRoute() if routed else None
+    route = None if routed is None else real_route(routed == "certifies", MARKER)
     contacts = [] if with_list else None
     assert _witnessed(a, b, tolerance, contacts, route) == ()
     if with_list:
         assert [_hex(point) for point in contacts] == [_hex(_stored_corner_end())]
     if routed:
-        assert route.calls == 0
+        assert route.log == {"certify": 1, "emit": 0}
 
 
 def test_the_plan_has_two_corner_and_two_far_balls():
@@ -124,7 +149,7 @@ def test_a_stored_shared_edge_at_the_corner_keeps_mains_path():
         main_contacts, s1_contacts = [], []
         main = bi._pair_paths_exact(a, b, None, tolerance, lambda: None, point_contacts=main_contacts,
                                     face_tolerances=(tolerance, tolerance))
-        assert isinstance(bi._corner_witness_plan(a, b, tolerance), bi._GateOutcome)
+        assert bi._corner_witness_plan(a, b, tolerance) is None       # no witness: main's path
         assert _witnessed(a, b, tolerance, s1_contacts) == main
         assert [_hex(p) for p in s1_contacts] == [_hex(p) for p in main_contacts]
 
@@ -439,18 +464,26 @@ def test_an_unsupported_curve_type_refuses():
 # --------------------------------------------------------------------------------- 5. routing evidence
 
 
-def check_the_route_is_never_consulted_for_a_witnessed_pair():
+def check_the_route_never_answers_a_witnessed_pair():
+    """Restructure (replaces "the route is never consulted"): the real route is consulted once, as at main; its
+    shadow (or the exact stage, when it declines) raises main's refusal before it could emit, and the witnessed
+    pair's answer is the checked return, never the route's."""
     first, second, tolerance = _fixture()
     for a, b in ((first, second), (second, first)):
-        route = _SentinelRoute()
-        contacts = []
-        traces = _witnessed(a, b, tolerance, contacts, route)
-        assert route.calls == 0 and traces == () and _SentinelRoute.MARKER[0] not in traces
+        for certify in (False, True):
+            route = real_route(certify, MARKER)
+            contacts = []
+            traces = _witnessed(a, b, tolerance, contacts, route)
+            assert route.log == {"certify": 1, "emit": 0} and traces == () and MARKER[0] not in traces
 
 
-def test_the_route_is_never_consulted_for_a_witnessed_pair_and_is_for_an_ordinary_pair():
-    check_the_route_is_never_consulted_for_a_witnessed_pair()
+def test_the_route_never_answers_a_witnessed_pair_and_does_an_ordinary_pair():
+    check_the_route_never_answers_a_witnessed_pair()
     first, second, tolerance = _fixture()
+    for a, b in ((first, second), (second, first)):
+        # A route that answers without main's gate: main takes its answer, there is no refusal, nothing to witness.
+        route = _SentinelRoute()
+        assert _witnessed(a, b, tolerance, [], route) == MARKER and route.calls == 1
     ordinary = replace(second, support=replace(second.support, radius=5.5))       # no mitre, no K6 contact
     assert undecidable_contact(first.support, ordinary.support, tolerance=tolerance) is None
     route = _SentinelRoute()
