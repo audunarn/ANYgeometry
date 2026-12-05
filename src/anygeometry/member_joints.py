@@ -4,6 +4,7 @@ from .entities import EntityRef
 from .structural import (AttachmentKind, AttachmentTargetKind, AttachmentEvidence,
     ConnectionIntent, JunctionKind, JunctionMemberUse, ParameterRange, Orientation)
 from .errors import GeometryError
+from .attachment_stations import require_route_station
 
 
 def _member_point(model,member_id,parameter):
@@ -53,6 +54,8 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                            if not model._face_structural_uses.get(face))
             for sheet,face in targets:
                 uv=model.face_local_uv(face,position)
+                # A station outside the face chart is clipped; refuse instead of storing another point.
+                require_route_station(model,face,position,uv,tolerance,member_id=member)
                 sheet_target=sheet in sheet_target_ids
                 at_endpoint=parameter in (0.,1.)
                 kind=(AttachmentKind.MEMBER_ENDPOINT_ON_SHEET if at_endpoint

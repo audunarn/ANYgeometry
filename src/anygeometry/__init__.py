@@ -184,6 +184,7 @@ from .editing import (
     translate_entities,
 )
 from .errors import GeometryError, GeometryTopologyError, SourceCellRefinementRequired, SourceCellApproximationInconclusive
+from .attachment_stations import AttachmentStationMismatch
 from .evaluation import (
     edge_tangent_many,
     evaluate_edge_many,
@@ -534,6 +535,7 @@ __all__ = [
     "SourceCellApproximationInconclusive",
     "GeometryModel",
     "GeometryTopologyError",
+    "AttachmentStationMismatch",
     "FrozenMetadata",
     "IndexDiagnostics",
     "IndexUpdate",

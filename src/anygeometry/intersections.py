@@ -18,6 +18,7 @@ from .curved_intersections import (
 )
 from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
+from .attachment_stations import require_route_station
 from .exact_predicates import Outcome, canonical_extent, correctly_rounded_sqrt, exact, exact_dot, exact_vector
 from .planar_exact import (ExactLine, ExactPlane, canonical_face_plane, clip_line_to_region, plane_plane_line,
                            point_in_region, region_is_simple, to_float)
@@ -5603,6 +5604,23 @@ def _member_sheet_application(
             attachment_id = existing.id
         else:
             reused = False
+            if attachment_target_kind in (AttachmentTargetKind.FACE, AttachmentTargetKind.SHEET) and len(
+                component.witnesses
+            ) == len(parameter_path):
+                # Each stored station is checked where the route computed it: a
+                # station outside the face chart was clipped and names another point.
+                station_tolerance = max(
+                    revalidated.tolerance_used or 0.0, geometry.tolerance.length
+                )
+                for witness, uv in zip(component.witnesses, parameter_path):
+                    require_route_station(
+                        geometry,
+                        face_handle.id,
+                        witness,
+                        uv,
+                        station_tolerance,
+                        member_id=member.id,
+                    )
             metadata = {
                 "connection_intent": intent.value,
                 "classification": revalidated.kind.value,
