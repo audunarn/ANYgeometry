@@ -319,6 +319,7 @@ class _Support:
 
 class _Curve:
     def __init__(self, curve):
+        self.raw = curve                # the stored record (its doubles are emitted bit for bit, signed zero kept)
         if type(curve) is LinePath:
             self.line = True
             self.A, self.B = _qv(curve.start), _qv(curve.end)
@@ -884,15 +885,15 @@ def _box_distance_hi(ar, first, second):
 
 def _witness(first, second, point, radius, tolerance, separation):
     ar, P, R, t, ts, domains, faces, certificate = _prove(first, second, point, radius, tolerance, separation)
-    corner = source = None
+    corner = stored = source = None
     for domain, face in zip(domains, faces):                       # canonical order
         j, k_in, k_out = face.corner
         incoming, outgoing = face.loops[j][k_in], face.loops[j][k_out]
         if incoming.line:
-            corner, source = incoming.B, (domain.face_id, j, k_in, "end")
+            corner, stored, source = incoming.B, incoming.raw.end, (domain.face_id, j, k_in, "end")
             break
         if outgoing.line:
-            corner, source = outgoing.A, (domain.face_id, j, k_out, "start")
+            corner, stored, source = outgoing.A, outgoing.raw.start, (domain.face_id, j, k_out, "start")
             break
     if corner is None:
         raise _Refuse("no stored line end at the corner")
@@ -910,7 +911,7 @@ def _witness(first, second, point, radius, tolerance, separation):
         raise _Refuse("the emitted corner and the tolerance meeting radius exceed 4 t")
     if not delta_t <= R/16:
         raise _Refuse("the tolerance meeting radius exceeds R / 16")
-    return CornerWitness(certificate=certificate, corner=tuple(float(x) for x in corner), corner_error=error,
+    return CornerWitness(certificate=certificate, corner=tuple(float(x) for x in stored), corner_error=error,
                          source=source)
 
 

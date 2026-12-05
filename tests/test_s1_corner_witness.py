@@ -124,7 +124,7 @@ def test_a_stored_shared_edge_at_the_corner_keeps_mains_path():
         main_contacts, s1_contacts = [], []
         main = bi._pair_paths_exact(a, b, None, tolerance, lambda: None, point_contacts=main_contacts,
                                     face_tolerances=(tolerance, tolerance))
-        assert isinstance(bi._corner_witness_plan(a, b, tolerance), bi._MainGate)
+        assert isinstance(bi._corner_witness_plan(a, b, tolerance), bi._GateReplay)
         assert _witnessed(a, b, tolerance, s1_contacts) == main
         assert [_hex(p) for p in s1_contacts] == [_hex(p) for p in main_contacts]
 
