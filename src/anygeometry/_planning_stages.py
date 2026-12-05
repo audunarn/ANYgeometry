@@ -68,7 +68,8 @@ def stage_task(context,task):
         _domain_bounds(first);_domain_bounds(second)
         points=[]
         value=_pair_paths(first,second,model,task['tolerance'],lambda:None,
-                          point_contacts=points,face_tolerances=tuple(task['face_tolerances']),route=None)
+                          point_contacts=points,face_tolerances=tuple(task['face_tolerances']),route=None,
+                          corner_witness=True)
         result=(value,points)
     elif kind=='face':
         model=context.view((task['face'],))
