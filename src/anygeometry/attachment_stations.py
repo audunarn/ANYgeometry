@@ -5,13 +5,14 @@ frame need not cover its face. The batch and pairwise intersection routes stored
 station as the record's face parameters, so the record named another point of the support and
 ANYmesh coupled the member there silently.
 
-This check sits where those routes compute a station. It compares the stored parameters with the
-route's own *unclipped* chart inverse of the same world point, both evaluated on the same support
-(``evaluate``), so nothing but the clipping is measured: no member sampling, no residual widening,
-no seam or convention ambiguity (equivalent coordinates evaluate to the same point). It refuses only
-when that unclipped inverse lies outside the unit square and the stored parameters evaluate farther
-from it than the route's tolerance. Nothing is repaired, and stations whose inverse lies in the unit
-square are not evaluated at all, so ordinary records are written exactly as before.
+This check sits where those routes compute a station. When the support's unclipped inverse of the
+route's world point lies outside the unit square (the station was clipped), it evaluates the stored
+parameters on the support and measures their in-plane separation from that world point itself (no
+rebuild of the point from the inverse, whose roundoff flips verdicts near tolerance; the normal offset
+of a witness lying off the plane is not counted). It refuses only when that separation exceeds the
+route's tolerance: no member sampling, no residual widening. Nothing is repaired, and stations whose
+inverse lies in the unit square are not evaluated at all, so ordinary records are written exactly as
+before.
 
 Only ordinary faces are checked: a ``Plane`` support and no separate parameterization. Out of scope
 (documented gaps and follow-ups, see ``docs/ATTACHMENT_STATION_REFUSAL.md``): parameterized faces and
@@ -70,9 +71,14 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
     if all(0.0 <= value <= 1.0 for value in local) or not all(np.isfinite(local)):
         return
     stored = tuple(float(value) for value in stored_uv)
-    true_point = np.asarray(chart.evaluate(*local), dtype=float)
+    # Compare with the point the route computed, not a rebuild from ``local`` (whose roundoff flips the
+    # verdict near tolerance). Only the in-plane separation is the clipping: a witness off the support
+    # within the route's tolerance does not add its normal offset.
     stored_point = np.asarray(chart.evaluate(*stored), dtype=float)
-    distance = float(np.linalg.norm(stored_point - true_point))
+    separation = stored_point - np.asarray(point, dtype=float)
+    normal = chart.normal
+    separation = separation - float(separation @ normal) * normal
+    distance = float(np.linalg.norm(separation))
     if distance > tolerance:
         raise AttachmentStationMismatch(face_id, np.asarray(point, dtype=float), stored_point,
                                         distance, tolerance, member_id)

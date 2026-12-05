@@ -173,3 +173,48 @@ def test_known_gap_pairwise_station_outside_a_parameterization_is_not_checked():
     except AttachmentStationMismatch:
         return
     raise AssertionError("not checked: the station was stored as on 62ac2f4")
+
+
+def _plate_on(surface):
+    model = GeometryModel()
+    corners = model.add_points([(x, y, 0.) for x, y in ((-5., -5.), (5., -5.), (5., 5.), (-5., 5.))])
+    face = model.add_face([model.add_line(a, b) for a, b in zip(corners, corners[1:] + corners[:1])],
+                          surface=surface)
+    return model, face
+
+
+def _crossing(model, face, point, offset=(0., 0., 0.)):
+    point = np.asarray(point, dtype=float)
+    ends = (point + np.asarray(offset) + (0., 0., -1.), point + np.asarray(offset) + (0., 0., 1.))
+    member = model.add_member((model.add_line(*model.add_points(tuple(map(tuple, ends)))),))
+    return member, _imprint(model, member, face)
+
+
+def test_skew_plane_station_stored_exactly_is_not_refused():
+    # Review dc3dc57: (0, 0, 0) is uv (1, 0.5) exactly; 62ac2f4 stores it. Rebuilding the witness from
+    # local_uv (1 + 1 ulp) put it 1.86e-9 m away and refused the correct record.
+    model, face = _plate_on(Plane((-1e7, -2e7, 0.), (0., 1e7, 0.), (2e7, 2e7, 0.)))
+    _member, application = _crossing(model, face, (0., 0., 0.))
+    attachment = next(model.attachments[item.id] for item in application.relations if item.kind == "attachment")
+    assert tuple(r.start for r in attachment.target_parameters) == (1., .5)
+
+
+def test_clip_beyond_tolerance_on_a_large_frame_is_refused():
+    # Review dc3dc57: a 4e6 m frame ending at x = 0; the crossing at x = 1.3e-9 m was clipped to (0, 0, 0),
+    # 1.3e-9 m away (tolerance 1e-9), but the rebuilt witness measured 9.31e-10 m and the clip was stored.
+    k = 4e6
+    model, face = _plate_on(Plane((-k, -k * .5, 0.), (k, 0., 0.), (0., k, 0.)))
+    with pytest.raises(AttachmentStationMismatch) as caught:
+        _crossing(model, face, (1.3e-9, 0., 0.))
+    assert caught.value.distance == pytest.approx(1.3e-9, rel=1e-6) and caught.value.tolerance == 1e-9
+    assert not model.attachments
+
+
+def test_witness_slightly_off_the_plane_inside_the_frame_edge_is_not_refused():
+    # Only the in-plane separation is the clipping; a witness off the support by less than the route's
+    # tolerance must not add its normal offset to the measure. The station sits on the frame edge.
+    from anygeometry.attachment_stations import require_route_station
+    model, face = _plate_on(Plane((-5., -5., 0.), (10., 0., 0.), (0., 10., 0.)))
+    require_route_station(model, face, (5. + 1e-13, 0., 8e-10), (1., .5), 1e-9)
+    with pytest.raises(AttachmentStationMismatch):
+        require_route_station(model, face, (5. + 2e-9, 0., 8e-10), (1., .5), 1e-9)

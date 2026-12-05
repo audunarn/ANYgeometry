@@ -21,9 +21,11 @@ edit is rolled back. Nothing is repaired.
 
 - Stations whose inverse lies in the unit square are not evaluated, so ordinary records are written exactly
   as before (bit-identical).
-- Both points are evaluated on the same support, so the measure contains only the clipping: no member
-  sampling, no residual (`max_residual` does not widen the tolerance), and equivalent seam coordinates
-  evaluate to the same point.
+- The measure is the in-plane separation between the stored parameters evaluated on the support and the
+  world point the route computed (review dc3dc57: rebuilding that point from its unclipped inverse let
+  roundoff flip the verdict near tolerance both ways). The normal offset of a witness lying off the plane
+  within the route's tolerance is not counted; no member sampling, no residual (`max_residual` does not
+  widen the tolerance).
 - Only ordinary faces are checked, in both routes: a `Plane` support and no separate parameterization
   (owner, 2026-12-05: "cover ordinary faces only"). There `face_local_uv` and every route detector invert the
   same chart, the support itself.
