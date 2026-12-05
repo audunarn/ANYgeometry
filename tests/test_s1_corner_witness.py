@@ -2,7 +2,7 @@
 
 Fixture ``data/tripod_strip_corner_pair.json`` (faces 79 and 104). Expected values were fixed before the
 implementation: 0 curves; with a list exactly one contact, bit-equal to the stored end of face 104's incoming
-corner line (source edge 283); a plan of 4 points: 2 CORNER (radii 5.100e-3 and 5.669e-3, same corner), 2 FAR.
+corner line (source edge 283); a plan of 4 points: 2 CORNER (radii 5.100e-3 and, by BLAS kernel, 5.669e-3 or 5.560e-3; same corner), 2 FAR.
 Coordinates are compared bit for bit (``float.hex``).
 """
 from __future__ import annotations
