@@ -143,11 +143,11 @@ def test_full_ci_keeps_every_runtime_and_sixteen_shards_under_original_caps():
     regular = text.split("\n  pytest:\n", 1)[1].split("\n  pytest-qualified:\n", 1)[0]
     qualified = text.split("\n  pytest-qualified:\n", 1)[1].split("\n  pytest-shards:\n", 1)[0]
     minimum = text.split("\n  minimum-dependencies:\n", 1)[1].split("\n  wheel-smoke:\n", 1)[0]
-    assert "os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]" in regular
-    assert 'python-version: ["3.11", "3.12", "3.13", "3.14"]' in regular
-    assert "python-version: '3.11'" in minimum and "runs-on: ubuntu-latest" in minimum
-    assert ".[dev,planar,sketch,test]" in minimum and "'scipy==1.13.0'" in minimum
-    assert "'numpy==1.26.0'" in minimum and "'shapely==2.0.0'" in minimum
+    assert "os: [ubuntu-latest, macos-15, macos-15-intel]" in regular
+    assert 'python-version: ["3.14"]' in regular
+    assert "python-version: '3.14'" in minimum and "runs-on: ubuntu-latest" in minimum
+    assert ".[dev,planar,sketch,test]" in minimum and "'scipy==1.16.1'" in minimum
+    assert "'numpy==2.3.2'" in minimum and "'shapely==2.1.2'" in minimum
     absence = text.split("\n  planar-absence:\n", 1)[1].split("\n  wheel:\n", 1)[0]
     assert '-m pip install -e ".[dev]"' in absence
     assert "[dev,planar" not in absence and "[dev,sketch" not in absence
@@ -165,7 +165,7 @@ def test_full_ci_keeps_every_runtime_and_sixteen_shards_under_original_caps():
     assert "timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 50 || 30 }}" in regular
     assert "timeout-minutes: 30" in minimum
     assert "exclude:" not in minimum
-    assert 'exclude:\n          - os: windows-latest\n            python-version: "3.14"' in regular
+    assert "exclude:" not in regular
     assert 'os: [windows-latest]' in qualified and 'python-version: ["3.14"]' in qualified
     assert 'timeout-minutes: 30' in qualified
     qualified_shards = re.search(r"(?m)^        shard: \[([0-9, ]+)\]$", qualified)

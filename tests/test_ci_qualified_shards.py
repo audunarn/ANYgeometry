@@ -26,39 +26,26 @@ def test_qualified_matrix_is_separate_and_preserves_all_runtime_assignments():
     text = WORKFLOW.read_text(encoding='utf-8')
     regular, qualified = job(text, 'pytest'), job(text, 'pytest-qualified')
     assert 'include:' not in regular and 'include:' not in qualified
-    assert set(re.findall(r'^        ([\w-]+):', regular.split('    steps:\n')[0], re.M)) == {'os', 'python-version', 'shard', 'exclude'}
+    assert set(re.findall(r'^        ([\w-]+):', regular.split('    steps:\n')[0], re.M)) == {'os', 'python-version', 'shard'}
     assert set(re.findall(r'^        ([\w-]+):', qualified.split('    steps:\n')[0], re.M)) == {'os', 'python-version', 'shard'}
-    systems = ['windows-latest', 'ubuntu-latest', 'macos-15', 'macos-15-intel']
-    versions = ['3.11', '3.12', '3.13', '3.14']
+    # Python 3.14 only (owner, 2026-12-04): Windows runs in the qualified job, the others here.
+    systems = ['ubuntu-latest', 'macos-15', 'macos-15-intel']
+    versions = ['3.14']
     assert axis(regular, 'os') == systems
     assert axis(regular, 'python-version') == versions
     assert axis(regular, 'shard') == list(range(1, 17))
-    exclusion = re.search(r'^        exclude:\n(.*?)(?=^    steps:)', regular, re.M | re.S)
-    assert exclusion is not None
-    assert exclusion.group(1).strip() == (
-        '- os: windows-latest\n            python-version: "3.14"\n'
-        '          # Mac lanes are trimmed to cut CI load (owner, 2026-11-25): Intel keeps Python 3.13,\n'
-        '          # Apple silicon keeps 3.11 and 3.14.\n'
-        '          - os: macos-15-intel\n            python-version: "3.11"\n'
-        '          - os: macos-15-intel\n            python-version: "3.12"\n'
-        '          - os: macos-15-intel\n            python-version: "3.14"\n'
-        '          - os: macos-15\n            python-version: "3.12"\n'
-        '          - os: macos-15\n            python-version: "3.13"')
     assert axis(qualified, 'os') == ['windows-latest']
     assert axis(qualified, 'python-version') == ['3.14']
     assert axis(qualified, 'shard') == list(range(1, 65))
     assert 'exclude:' not in qualified
-    trimmed = {('macos-15-intel', '3.11'), ('macos-15-intel', '3.12'), ('macos-15-intel', '3.14'),
-               ('macos-15', '3.12'), ('macos-15', '3.13')}
     rows = [(system, version, shard) for system in systems for version in versions
-            for shard in range(1, 17)
-            if (system, version) != ('windows-latest', '3.14') and (system, version) not in trimmed]
+            for shard in range(1, 17)]
     qrows = [('windows-latest', '3.14', shard) for shard in range(1, 65)]
-    assert len(rows) == 160 and len(qrows) == 64
+    assert len(rows) == 48 and len(qrows) == 64
     assert max(len(rows), len(qrows)) <= 256
-    assert len(set(rows + qrows)) == 224
+    assert len(set(rows + qrows)) == 112
     counts = Counter((system, version) for system, version, _ in rows + qrows)
-    assert set(counts) == {(system, version) for system in systems for version in versions} - trimmed
+    assert set(counts) == {(system, '3.14') for system in systems + ['windows-latest']}
     assert all(value == (64 if pair == ('windows-latest', '3.14') else 16) for pair, value in counts.items())
 
 
@@ -89,7 +76,7 @@ def test_aggregate_requires_both_matrices_and_original_exact_coverage_and_profil
         assert 'if [ "$' + variable + '" != success ]; then' in gate
     assert 'python tools/ci_shards.py verify lanes/kernel-runtime-$os-$py-*/shard-*.json' in gate
     # the gate verifies exactly the lanes the two matrices run (no lane may be dropped silently)
-    assert 'for lane in windows-latest/3.11 windows-latest/3.12 windows-latest/3.13 windows-latest/3.14 ubuntu-latest/3.11 ubuntu-latest/3.12 ubuntu-latest/3.13 ubuntu-latest/3.14 macos-15/3.11 macos-15/3.14 macos-15-intel/3.13; do' in gate
+    assert 'for lane in windows-latest/3.14 ubuntu-latest/3.14 macos-15/3.14 macos-15-intel/3.14; do' in gate
     assert gate.count('for lane in ') == 1
     assert 'python tools/ci_shards.py verify lanes/minimum-dependencies-runtime-*/shard-*.json' in gate
     assert 'python tools/ci_planning_profile.py lanes/kernel-runtime-windows-latest-3.14-*/kernel-results.xml' in gate
