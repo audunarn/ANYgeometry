@@ -55,6 +55,11 @@ edit is rolled back. Nothing is repaired.
 - A refused edit is rolled back (entities, records, revision), but ID allocators that advanced inside the
   edit are not: the next attachment ID after a refusal can be higher than without the refused edit, which
   changes the serialized checksum of later models (review r1, documented limit).
+- Edge rounding on extreme frames (documented limit): the check fires only when the support's inverse of the
+  route's point lies outside the unit square. On a very large frame (e.g. a 1e8 m basis) the inverse of a
+  point about 3e-9 m outside the frame edge rounds onto the edge (exactly 1.0), so nothing is clipped as far
+  as the check can see and the station is stored without refusal, although it lies beyond the 1e-9 m
+  tolerance from the stored point.
 
 ## Tests
 
