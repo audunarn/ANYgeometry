@@ -2,7 +2,7 @@
 
 Fixture ``data/tripod_strip_corner_pair.json`` (faces 79 and 104). Expected values were fixed before the
 implementation: 0 curves; with a list exactly one contact, bit-equal to the stored end of face 104's incoming
-corner line (source edge 283); a plan of 4 points: 2 CORNER (radii 5.100e-3 and 5.669e-3, same corner), 2 FAR.
+corner line (source edge 283); a plan of 4 points: 2 CORNER (radii 5.100e-3 and, by BLAS kernel, 5.669e-3 or 5.560e-3; same corner), 2 FAR.
 Coordinates are compared bit for bit (``float.hex``).
 """
 from __future__ import annotations
@@ -106,8 +106,15 @@ def test_end_to_end_combinations(order, routed, with_list):
 def test_the_plan_has_two_corner_and_two_far_balls():
     first, second, tolerance = _fixture()
     plan = bi._corner_witness_plan(first, second, tolerance)
-    corner = sorted(ball.radius for ball in plan.balls if ball.kind == "CORNER")
-    assert [round(radius, 6) for radius in corner] == [5.100e-3, 5.669e-3]
+    # A ball's radius is main's float reach of its contact point. It is exactly main's number, but one of the two
+    # depends on the BLAS kernel (5.669e-3, or 5.560e-3 with OPENBLAS_CORETYPE=Haswell/Nehalem/Sandybridge/Zen).
+    contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+    assert [(tuple(float(x) for x in ball.point), float(ball.radius).hex()) for ball in plan.balls] == [
+        (tuple(float(x) for x in point), float(max(_REACH_MARGIN*reach, tolerance)).hex())
+        for point, reach in zip(contact.points, contact.reaches)]
+    small, large = sorted(ball.radius for ball in plan.balls if ball.kind == "CORNER")
+    assert round(small, 6) == 5.100e-3
+    assert 5.5e-3 < large < 5.7e-3
     assert sum(ball.kind == "FAR" for ball in plan.balls) == 2
     assert {_hex(ball.corner) for ball in plan.balls if ball.kind == "CORNER"} == {_hex(_stored_corner_end())}
     for ball in plan.balls:

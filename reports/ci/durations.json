@@ -115160,6 +115160,18 @@
    "ubuntu": 0.699,
    "windows": 1.451
   },
+  "tests/test_s1_corner_oracle.py::test_face_material_lies_in_the_certified_arc[convex-1]": {
+   "ubuntu": 10.6,
+   "windows": 10.6
+  },
+  "tests/test_s1_corner_oracle.py::test_face_material_lies_in_the_certified_arc[standard-0]": {
+   "ubuntu": 30.5,
+   "windows": 24.0
+  },
+  "tests/test_s1_corner_oracle.py::test_face_material_lies_in_the_certified_arc[standard-1]": {
+   "ubuntu": 40.9,
+   "windows": 31.0
+  },
   "tests/test_same_support_material_relation.py::test_closed_public_disk_complement_cancel_only_fresh_complete_cycle[clone]": {
    "ubuntu": 2.289,
    "windows": 2.234
