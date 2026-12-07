@@ -185,3 +185,17 @@ def test_initial_diagnostic_capture_refuses_altered_export_without_invoking(monk
     with pytest.raises(fresh['InspectionUnavailable']):
         fresh['snapshot']()
     assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='the planning helper requires Windows')
+@pytest.mark.parametrize('flags,expected', [
+    ({'BUILD_NATIVE': '1'}, 'cp314'),
+    ({'BUILD_NATIVE': '1', 'BUILD_PLANNING_NATIVE': '1'}, 'cp314'),
+    ({'BUILD_PLANNING_NATIVE': '1'}, 'cp311'),
+])
+def test_abi3_wheel_tag_follows_the_compiled_core(monkeypatch, flags, expected):
+    from setuptools import Distribution
+    config = configuration(monkeypatch, **flags)
+    wheel = config['cmdclass']['bdist_wheel'](Distribution(config))
+    wheel.ensure_finalized()
+    assert wheel.get_tag() == (expected, 'abi3', 'win_amd64')
