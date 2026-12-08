@@ -167,30 +167,30 @@ def test_parallel_reuse_keeps_exact_results_and_accounting():
 # ---- review round 1: nothing of the caller runs, and nothing foreign is recorded, before the original route
 
 
-def test_other_thread_work_on_the_same_engine_never_enters_an_entry():
-    import sys, threading
-    previous = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        for trial in range(6):
-            _clear()
-            shared, stop = ep.Canonical(ep.L_MAX), threading.Event()
+def test_other_thread_work_on_the_same_engine_never_enters_an_entry(monkeypatch):
+    # The foreign charges land while the record is certainly open. A free-running noise thread either
+    # spent the whole operation budget before the call (a spurious failure) or missed the record.
+    import threading
+    begin, shared, foreign = ep._begin_record, ep.Canonical(ep.L_MAX), []
 
-            def noise():
-                # Unbounded, this loop alone spends the whole operation budget in milliseconds.
-                while not stop.is_set() and shared.operations < ep._MAX_OPERATIONS // 2:
-                    shared._charge()
-            worker = threading.Thread(target=noise)
+    def charge():
+        for _ in range(1000):
+            shared._charge()
+        foreign.append(shared.operations)
+
+    def begin_then_foreign_charges(engine):
+        record = begin(engine)
+        if engine is shared and not foreign:
+            worker = threading.Thread(target=charge)
             worker.start()
-            try:
-                shared.atan(Fraction(9, 10))
-            finally:
-                stop.set(); worker.join()
-            fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
-            assert fresh.atan(Fraction(9, 10)) == oracle.atan(Fraction(9, 10))
-            assert _state(fresh) == _state(oracle), trial
-    finally:
-        sys.setswitchinterval(previous)
+            worker.join()
+        return record
+    monkeypatch.setattr(ep, '_begin_record', begin_then_foreign_charges)
+    shared.atan(Fraction(9, 10))
+    assert foreign and ep._FUNCTION_CACHE
+    fresh, oracle = ep.Canonical(ep.L_MAX), Legacy(ep.L_MAX)
+    assert fresh.atan(Fraction(9, 10)) == oracle.atan(Fraction(9, 10))
+    assert _state(fresh) == _state(oracle)
 
 
 class _Sneaky(int):
