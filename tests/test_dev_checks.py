@@ -143,6 +143,8 @@ def integration_job_names():
     """Expand every job name of integration.yml over its matrix (no YAML dependency)."""
     text = (Path(__file__).parents[1] / ".github/workflows/integration.yml").read_text(encoding="utf-8")
     names = []
+    # The expansion below is a plain product; refuse a workflow it cannot read faithfully.
+    assert not re.search(r"(?m)^\s*(include|exclude):", text), "matrix include/exclude is not expanded here"
     for block in re.split(r"(?m)^  (?=[\w-]+:$)", text.split("\njobs:\n", 1)[1]):
         if not block.strip():
             continue
