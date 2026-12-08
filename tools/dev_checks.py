@@ -43,10 +43,11 @@ SCOPES = {
 # Shared geometry, numerical primitives and all unfamiliar paths run the full suite.
 MODULE_SCOPES = {"src/anygeometry/coordinates.py": "coordinates",
                  "src/anygeometry/serialization.py": "serialization"}
+# Must equal the job names of .github/workflows/integration.yml (tests/test_dev_checks.py).
 DEVELOPMENT_JOBS = {
     "Classify changes", "Build and verify wheel", "Development gate",
-    *(f"Development kernel ({os}, Python 3.14, shard {k}/3)"
-      for os in ("ubuntu-latest", "windows-latest") for k in (1, 2, 3)),
+    *(f"Development kernel ({os}, Python 3.14, shard {k}/8)"
+      for os in ("ubuntu-latest", "windows-latest") for k in range(1, 9)),
     "Development kernel shards complete",
     "Installed wheel (ubuntu-latest)", "Installed wheel (macos-15)",
     "Installed mesher development check",
