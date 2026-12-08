@@ -177,7 +177,8 @@ def test_other_thread_work_on_the_same_engine_never_enters_an_entry():
             shared, stop = ep.Canonical(ep.L_MAX), threading.Event()
 
             def noise():
-                while not stop.is_set():
+                # Unbounded, this loop alone spends the whole operation budget in milliseconds.
+                while not stop.is_set() and shared.operations < ep._MAX_OPERATIONS // 2:
                     shared._charge()
             worker = threading.Thread(target=noise)
             worker.start()

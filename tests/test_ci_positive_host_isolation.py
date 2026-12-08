@@ -9,6 +9,12 @@ sys.path.insert(0,str(TOOLS))
 import ci_isolated_tests as ci
 from ci_planning_profile import REQUIRED_PROFILE_CASES,CONTRACT
 
+
+@pytest.fixture(autouse=True)
+def _caller_shard_grouping_not_inherited(monkeypatch):
+    """The real driver removes this before its test children; a caller's shell must not leak into mini drivers."""
+    monkeypatch.delenv('ANYGEOMETRY_SHARD_GROUPING',raising=False)
+
 def node(key):
     module,rest=key.split('::',1)
     return 'tests/'+module+'.py::'+rest

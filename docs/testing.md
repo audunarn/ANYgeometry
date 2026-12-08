@@ -148,3 +148,10 @@ CI does not have. They are environmental, not product failures; any other failur
   `test_native_curved_planar_material_scope.py::test_runtime`,
   `test_native_material_reference_scope.py::test_source_runtime`,
   `test_preparation_epoch.py::test_runtime`.
+
+On a busy machine (observed 2026-12-08 with two full suites and another test job running)
+the multi-process planning tests can fail because the planner ran serially or finished before
+cancellation (`assert 'serial' == 'parallel'`, `DID NOT RAISE PlannerCancelled`):
+`test_planning_cancellation_process.py` (three cases), `test_planning_memory_process.py::test_two_worker_geometry_under_explicit_tree_cap[False]`,
+`test_planning_r8_integration.py::test_public_eight_worker_canary_matches_serial[True]`.
+All five passed when rerun alone. The cause of the serial fallback was not established.
