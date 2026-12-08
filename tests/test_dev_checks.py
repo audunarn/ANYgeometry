@@ -1,6 +1,8 @@
 """Guard against silently under-testing unfamiliar or deleted inputs."""
 import importlib.util
+import itertools
 from pathlib import Path
+import re
 import pytest
 
 SPEC = importlib.util.spec_from_file_location("dev_checks", Path(__file__).parents[1] / "tools/dev_checks.py")
@@ -135,3 +137,30 @@ def test_reuse_binds_actual_git_delta_and_successful_jobs(monkeypatch):
     assert checks.ci_reuse()["head_sha"] == "a" * 40
     monkeypatch.setattr(checks, "git", lambda *args: "src/anygeometry/model.py\0")
     assert checks.ci_reuse() is None
+
+
+def integration_job_names():
+    """Expand every job name of integration.yml over its matrix (no YAML dependency)."""
+    text = (Path(__file__).parents[1] / ".github/workflows/integration.yml").read_text(encoding="utf-8")
+    names = []
+    # The expansion below is a plain product; refuse a workflow it cannot read faithfully.
+    assert not re.search(r"""(?m)^\s*["']?(include|exclude)["']?\s*:""", text), "matrix include/exclude is not expanded here"
+    for block in re.split(r"(?m)^  (?=[\w-]+:$)", text.split("\njobs:\n", 1)[1]):
+        if not block.strip():
+            continue
+        name = re.search(r"(?m)^    name: (.+)$", block).group(1)
+        axes = {key: [value.strip() for value in values.split(",")]
+                for key, values in re.findall(r"(?m)^        (\w+): \[(.+)\]$", block)}
+        keys = re.findall(r"\$\{\{ matrix\.(\w+) \}\}", name)
+        for combination in itertools.product(*(axes[key] for key in keys)):
+            expanded = name
+            for key, value in zip(keys, combination):
+                expanded = expanded.replace("${{ matrix.%s }}" % key, value)
+            names.append(expanded)
+    return names
+
+
+def test_reuse_requires_exactly_the_jobs_integration_yml_declares():
+    names = integration_job_names()
+    assert len(names) == len(set(names))
+    assert checks.DEVELOPMENT_JOBS == set(names)

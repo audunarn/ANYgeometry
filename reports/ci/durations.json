@@ -148,6 +148,24 @@
      "ci-isolation/core-progress.jsonl": "c057a8ee316bda71019bd6b9e239f3d2a5aa4dba24640b29f4040eb121eb8393"
     },
     "source_sha256": "a6fe6c79f7d9af63368a0c376ef9ade39e52008f0f72bbf244a081eeae861e54"
+   },
+   {
+    "run": "47305327584",
+    "head_sha": "ab6c7c17e74751d4e56a4123df60def80bf10076",
+    "source_sha256": "3af86c1b64e8d2c1fee590e33df99d3aa6e3ba2a0221e3e51ea911fdaefb5431",
+    "source_path": "kernel-results.xml of the sixteen macos-15-intel 3.14 shard artifacts, concatenated in shard order",
+    "applicability": "Historical scheduling only: passed tests of at least 30 s; no fit bound",
+    "semantics": "junit-testcase",
+    "passed_observations": 118
+   },
+   {
+    "run": "47538173898",
+    "head_sha": "93bac8102391b162b85752fa4dfb61601e9e13d3",
+    "source_sha256": "6c9baea9b2b4af820484b6604f00110c1ba5e05affa5e4eafe0409920a99a663",
+    "source_path": "kernel-results.xml of the sixteen macos-15-intel 3.14 shard artifacts, concatenated in shard order",
+    "applicability": "Historical scheduling only: passed tests of at least 30 s; no fit bound",
+    "semantics": "junit-testcase",
+    "passed_observations": 111
    }
   ],
   "censored_observations": [
@@ -28382,6 +28400,19 @@
      "maximum_seconds": 15.55,
      "minimum_seconds": 15.55,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.022,
+     "maximum_seconds": 33.384,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-5@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-5@47538173898"
+     ],
+     "retained_seconds": [
+      31.022,
+      33.384
+     ]
     }
    },
    "tests/nurbs_surface_intersection/test_active_discovery.py::test_adjacent_shift_has_strict_whole_graph_and_exact_branch_overlap": {
@@ -30665,6 +30696,19 @@
      "maximum_seconds": 10.74,
      "minimum_seconds": 10.74,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 37.157,
+     "maximum_seconds": 41.308,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-7@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-7@47538173898"
+     ],
+     "retained_seconds": [
+      41.308,
+      37.157
+     ]
     }
    },
    "tests/nurbs_surface_intersection/test_array_enclosure_prototype.py::test_paired_enclose_single_shape_fallback_and_unknown_do_not_cache_partial": {
@@ -36117,6 +36161,19 @@
      "maximum_seconds": 27.755,
      "minimum_seconds": 27.755,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 42.585,
+     "maximum_seconds": 43.087,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      42.585,
+      43.087
+     ]
     }
    },
    "tests/nurbs_surface_intersection/test_exact_preparation_reuse.py::test_incomplete_filtered_proof_keeps_full_exact_preparation[missing_c]": {
@@ -43660,6 +43717,19 @@
      "maximum_seconds": 90.082,
      "minimum_seconds": 90.082,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 139.799,
+     "maximum_seconds": 156.187,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      156.187,
+      139.799
+     ]
     }
    },
    "tests/nurbs_surface_intersection/test_generic.py::test_generic_contraction_records_bound_the_exact_owned_k_image": {
@@ -58941,6 +59011,19 @@
      "maximum_seconds": 32.93,
      "minimum_seconds": 32.93,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 104.304,
+     "maximum_seconds": 118.075,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      104.304,
+      118.075
+     ]
     }
    },
    "tests/test_arrangement_seam_rotation_retry.py::test_original_1082_subset_is_accepted_by_cap1_before_any_retry": {
@@ -59079,6 +59162,19 @@
      "maximum_seconds": 26.136,
      "minimum_seconds": 26.136,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 43.345,
+     "maximum_seconds": 57.0,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      57.0,
+      43.345
+     ]
     }
    },
    "tests/test_arrangement_seam_rotation_retry.py::test_other_refusals_are_not_retried": {
@@ -59339,6 +59435,19 @@
      "maximum_seconds": 29.942,
      "minimum_seconds": 29.942,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 90.653,
+     "maximum_seconds": 102.442,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      102.442,
+      90.653
+     ]
     }
    },
    "tests/test_arrangement_seam_rotation_retry.py::test_retry_failing_with_another_error_raises_the_original": {
@@ -70901,6 +71010,19 @@
      "maximum_seconds": 9.005,
      "minimum_seconds": 9.005,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.552,
+     "maximum_seconds": 37.193,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      37.193,
+      33.552
+     ]
     }
    },
    "tests/test_authored_curve_stations.py::test_numpy_real_source_station_types_preserve_exact_values[parameters0-expected0]": {
@@ -93498,6 +93620,19 @@
      "maximum_seconds": 13.72,
      "minimum_seconds": 13.72,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.384,
+     "maximum_seconds": 38.982,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      32.384,
+      38.982
+     ]
     }
    },
    "tests/test_bounded_nurbs.py::test_low_qualification_limits_refuse_bounded_imprint_without_source_mutation": {
@@ -93637,6 +93772,19 @@
      "maximum_seconds": 27.588,
      "minimum_seconds": 27.588,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 43.125,
+     "maximum_seconds": 78.399,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      78.399,
+      43.125
+     ]
     }
    },
    "tests/test_bounded_nurbs.py::test_public_query_uses_original_authored_coons_chart[vector0-0-False]": {
@@ -93733,6 +93881,19 @@
      "retained_seconds": [
       110.165
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 138.493,
+     "maximum_seconds": 202.74,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-7@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-7@47538173898"
+     ],
+     "retained_seconds": [
+      202.74,
+      138.493
+     ]
     }
    },
    "tests/test_bounded_nurbs_clipping.py::test_candidate_exclusion_uses_a_strict_distance_and_needs_exactly_one_possible_root": {
@@ -93803,6 +93964,19 @@
      "maximum_seconds": 249.777,
      "minimum_seconds": 249.777,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 237.986,
+     "maximum_seconds": 322.705,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-7@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-7@47538173898"
+     ],
+     "retained_seconds": [
+      322.705,
+      237.986
+     ]
     }
    },
    "tests/test_bounded_nurbs_clipping.py::test_local_proof_recursion_respects_cancellation_and_the_active_work_budget": {
@@ -93842,6 +94016,19 @@
      "maximum_seconds": 227.084,
      "minimum_seconds": 227.084,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 164.062,
+     "maximum_seconds": 206.814,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      164.062,
+      206.814
+     ]
     }
    },
    "tests/test_bounded_nurbs_clipping.py::test_partial_crossing_clips_both_domains_with_physical_traces_and_nurbs_only_auxiliaries[points1]": {
@@ -93892,6 +94079,19 @@
      "maximum_seconds": 88.555,
      "minimum_seconds": 88.555,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 155.003,
+     "maximum_seconds": 162.428,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      155.003,
+      162.428
+     ]
     }
    },
    "tests/test_bounded_nurbs_clipping.py::test_plane_nurbs_and_straight_sides_consume_the_same_joint_interval_and_endpoint_transport": {
@@ -93904,6 +94104,19 @@
      "observations": 1,
      "retained_seconds": [
       130.892
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 180.964,
+     "maximum_seconds": 214.447,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      214.447,
+      180.964
      ]
     }
    },
@@ -93931,6 +94144,19 @@
      "maximum_seconds": 74.549,
      "minimum_seconds": 74.549,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 49.26,
+     "maximum_seconds": 98.951,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      98.951,
+      49.26
+     ]
     }
    },
    "tests/test_bounded_nurbs_clipping.py::test_section_through_a_plate_vertex_is_refused": {
@@ -93998,6 +94224,17 @@
      "observations": 1,
      "retained_seconds": [
       34.845
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.257,
+     "maximum_seconds": 30.257,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584"
+     ],
+     "retained_seconds": [
+      30.257
      ]
     }
    },
@@ -98859,6 +99096,19 @@
      "retained_seconds": [
       50.496
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 76.784,
+     "maximum_seconds": 81.674,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      76.784,
+      81.674
+     ]
     }
    },
    "tests/test_certified_hydrostatics_ch3_loops.py::test_the_new_categories_exist": {
@@ -98950,6 +99200,17 @@
      "maximum_seconds": 0.004,
      "minimum_seconds": 0.004,
      "observations": 1
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.299,
+     "maximum_seconds": 31.299,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-1@47305327584"
+     ],
+     "retained_seconds": [
+      31.299
+     ]
     }
    },
    "tests/test_certified_hydrostatics_ch3_query.py::test_fc_equals_ch1_on_the_planar_equivalent_solid": {
@@ -99092,6 +99353,19 @@
      "observations": 1,
      "retained_seconds": [
       32.456
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 45.169,
+     "maximum_seconds": 46.74,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      45.169,
+      46.74
      ]
     }
    },
@@ -100289,6 +100563,19 @@
      "retained_seconds": [
       36.996
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 39.147,
+     "maximum_seconds": 46.455,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      46.455,
+      39.147
+     ]
     }
    },
    "tests/test_consumer_contract_fixtures.py::test_consumer_fixture_contract[tangent_pipe-args2]": {
@@ -100678,6 +100965,19 @@
      "observations": 1,
      "retained_seconds": [
       33.4
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 39.2,
+     "maximum_seconds": 39.806,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      39.806,
+      39.2
      ]
     }
    },
@@ -102252,6 +102552,19 @@
      "retained_seconds": [
       37.914
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 37.135,
+     "maximum_seconds": 45.726,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      37.135,
+      45.726
+     ]
     }
    },
    "tests/test_hydrostatics.py::test_the_volume_grows_with_the_draft_at_the_waterplane_area": {
@@ -102810,6 +103123,19 @@
      "observations": 1,
      "retained_seconds": [
       110.812
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 262.965,
+     "maximum_seconds": 264.035,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      264.035,
+      262.965
      ]
     }
    },
@@ -104409,6 +104735,19 @@
      "observations": 1,
      "retained_seconds": [
       54.248
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 51.551,
+     "maximum_seconds": 76.167,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      76.167,
+      51.551
      ]
     }
    },
@@ -108856,6 +109195,19 @@
      "retained_seconds": [
       59.198
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 38.63,
+     "maximum_seconds": 38.784,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      38.784,
+      38.63
+     ]
     }
    },
    "tests/test_prepared_material_curvilinear.py::test_owner_sampling_refines_s_bend_with_midpoint_on_original_chord": {
@@ -108920,6 +109272,19 @@
      "observations": 1,
      "retained_seconds": [
       23.747
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 41.141,
+     "maximum_seconds": 54.918,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-3@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-3@47538173898"
+     ],
+     "retained_seconds": [
+      54.918,
+      41.141
      ]
     }
    },
@@ -109115,6 +109480,17 @@
      "observations": 1,
      "retained_seconds": [
       15.725
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.943,
+     "maximum_seconds": 31.943,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      31.943
      ]
     }
    },
@@ -110026,6 +110402,19 @@
      "retained_seconds": [
       25.321
      ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 47.54,
+     "maximum_seconds": 56.041,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      56.041,
+      47.54
+     ]
     }
    },
    "tests/test_sampling_operation_reference.py::test_parent_watermark_allows_nested_charges_and_preserves_original_exception": {
@@ -110298,6 +110687,19 @@
      "observations": 1,
      "retained_seconds": [
       120.829
+     ]
+    },
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 70.623,
+     "maximum_seconds": 90.865,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      90.865,
+      70.623
      ]
     }
    },
@@ -112248,6 +112650,1406 @@
      "observations": 1,
      "retained_seconds": [
       1.416
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_old_fully_contained_route_is_unchanged_and_creates_no_auxiliary": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 41.169,
+     "maximum_seconds": 41.169,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-1@47305327584"
+     ],
+     "retained_seconds": [
+      41.169
+     ]
+    }
+   },
+   "tests/test_local_contact_transport.py::test_actual_pre_cell_realization_complete_uses_and_finite_lookup": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 220.777,
+     "maximum_seconds": 314.981,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-1@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-1@47538173898"
+     ],
+     "retained_seconds": [
+      314.981,
+      220.777
+     ]
+    }
+   },
+   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_multi_hump_matches_atlas_with_a_fifth_of_the_boxes[2 real humps z=.1]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 43.138,
+     "maximum_seconds": 44.598,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      43.138,
+      44.598
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_pilot_planes_enclose_the_independent_references[z1.0-full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 37.143,
+     "maximum_seconds": 39.873,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      39.873,
+      37.143
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_pilot_planes_enclose_the_independent_references[trim+0.1-full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 39.531,
+     "maximum_seconds": 40.102,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      40.102,
+      39.531
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_pilot_planes_enclose_the_independent_references[trim-0.1-full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.543,
+     "maximum_seconds": 34.543,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584"
+     ],
+     "retained_seconds": [
+      34.543
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_pilot_planes_enclose_the_independent_references[both+0.1-full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 37.214,
+     "maximum_seconds": 43.578,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      43.578,
+      37.214
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_pilot_planes_enclose_the_independent_references[both-0.1-full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.104,
+     "maximum_seconds": 35.562,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      35.562,
+      32.104
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_query.py::test_the_policy_default_bit_cap_admits_the_pilot_queries": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 41.227,
+     "maximum_seconds": 41.536,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-2@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-2@47538173898"
+     ],
+     "retained_seconds": [
+      41.536,
+      41.227
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_trace_walk_cap_is_the_refusal_bound_and_ordinary_traces_stay_far_below_it": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 35.38,
+     "maximum_seconds": 35.38,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-3@47305327584"
+     ],
+     "retained_seconds": [
+      35.38
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_overlapping_bows_in_a_hull_are_refused": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.181,
+     "maximum_seconds": 46.305,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-3@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-3@47538173898"
+     ],
+     "retained_seconds": [
+      46.305,
+      33.181
+     ]
+    }
+   },
+   "tests/test_local_sweep_competition.py::test_complete_source_field_has_finite_participant_ledgers": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 397.523,
+     "maximum_seconds": 520.234,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-3@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-3@47538173898"
+     ],
+     "retained_seconds": [
+      520.234,
+      397.523
+     ]
+    }
+   },
+   "tests/test_local_sweep_competition.py::test_actual_plane_connect_preserves_all_original_participants": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 199.215,
+     "maximum_seconds": 253.08,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-3@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-3@47538173898"
+     ],
+     "retained_seconds": [
+      253.08,
+      199.215
+     ]
+    }
+   },
+   "tests/test_curved_intersection_matrix.py::test_curved_face_pair_matrix_returns_complete_typed_result[1-3]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 35.558,
+     "maximum_seconds": 45.055,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      35.558,
+      45.055
+     ]
+    }
+   },
+   "tests/test_hydrostatics.py::test_the_full_b1_hull_is_two_half_hulls_upright": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 35.386,
+     "maximum_seconds": 48.732,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      35.386,
+      48.732
+     ]
+    }
+   },
+   "tests/test_hydrostatics.py::test_the_heeled_volume_grows_at_the_waterplane_area": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 35.241,
+     "maximum_seconds": 49.353,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      35.241,
+      49.353
+     ]
+    }
+   },
+   "tests/test_hydrostatics.py::test_free_trim_where_newton_stalls_uses_the_bracketed_solve": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 57.059,
+     "maximum_seconds": 66.685,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      57.059,
+      66.685
+     ]
+    }
+   },
+   "tests/test_plane_split.py::test_second_nonparallel_cut_reuses_original_shared_event_vertices": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 41.269,
+     "maximum_seconds": 59.319,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      41.269,
+      59.319
+     ]
+    }
+   },
+   "tests/test_sampling_anchor_arithmetic_reuse.py::test_actual_one_face_reuses_selection_with_fresh_equal_sampling": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.547,
+     "maximum_seconds": 46.262,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      32.547,
+      46.262
+     ]
+    }
+   },
+   "tests/test_display_tessellation_lift_cone.py::test_q5_cone_face_tolerance_uses_the_larger_radius": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.097,
+     "maximum_seconds": 37.127,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      33.097,
+      37.127
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_raw_line_regeneration_after_save_load_and_a_remote_endpoint_edit_is_refused": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 211.096,
+     "maximum_seconds": 219.383,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-5@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-5@47538173898"
+     ],
+     "retained_seconds": [
+      219.383,
+      211.096
+     ]
+    }
+   },
+   "tests/test_nurbs_pair_public.py::test_advisory_area_reuse_is_literal_scoped_and_regenerates_for_settings_or_orientation": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 38.914,
+     "maximum_seconds": 44.301,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-5@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-5@47538173898"
+     ],
+     "retained_seconds": [
+      38.914,
+      44.301
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_publication_failure_rolls_back_the_auxiliary_registry": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 91.109,
+     "maximum_seconds": 93.9,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      91.109,
+      93.9
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_small_normal_honest_claim_not_producer_failure": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 48.633,
+     "maximum_seconds": 50.88,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      50.88,
+      48.633
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_honest_b1_partial": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.187,
+     "maximum_seconds": 36.006,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      36.006,
+      34.187
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_execution_changes_do_not_change_acceptance": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.222,
+     "maximum_seconds": 36.29,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      36.29,
+      33.222
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_honest_b1_endpoint_states[10-FULL]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 52.612,
+     "maximum_seconds": 56.921,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      56.921,
+      52.612
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_coherent_shifted_claim": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.791,
+     "maximum_seconds": 32.791,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584"
+     ],
+     "retained_seconds": [
+      32.791
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_coherent_public_rounding_tamper[decimal_width]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.082,
+     "maximum_seconds": 31.082,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584"
+     ],
+     "retained_seconds": [
+      31.082
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_coherent_public_rounding_tamper[binary64_endpoint]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.869,
+     "maximum_seconds": 31.869,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584"
+     ],
+     "retained_seconds": [
+      31.869
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_overlapping_closed_components_refuse_after_coherent_rebinding[0.25]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 44.255,
+     "maximum_seconds": 52.799,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      52.799,
+      44.255
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_overlapping_closed_components_refuse_after_coherent_rebinding[2.0]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 44.958,
+     "maximum_seconds": 59.063,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      59.063,
+      44.958
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_independent_pair_predicates_reject_crossing_components[planar_planar]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 31.291,
+     "maximum_seconds": 31.291,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584"
+     ],
+     "retained_seconds": [
+      31.291
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_independent_pair_predicates_reject_crossing_components[curved_planar]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.48,
+     "maximum_seconds": 30.48,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584"
+     ],
+     "retained_seconds": [
+      30.48
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_verify.py::test_two_crossings_on_one_planar_arc_use_previous_breakpoint": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 43.166,
+     "maximum_seconds": 49.951,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      49.951,
+      43.166
+     ]
+    }
+   },
+   "tests/test_codex_findings_serial_20261110.py::test_r8_randomized_dtype_container_degree_differential[62]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 55.869,
+     "maximum_seconds": 60.839,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-6@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-6@47538173898"
+     ],
+     "retained_seconds": [
+      60.839,
+      55.869
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_auxiliary_tag_alone_never_grants_registry_authority": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 147.673,
+     "maximum_seconds": 193.122,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-7@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-7@47538173898"
+     ],
+     "retained_seconds": [
+      193.122,
+      147.673
+     ]
+    }
+   },
+   "tests/test_local_curved_field.py::test_hole_branches_remain_nonlocal_competitors": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.051,
+     "maximum_seconds": 43.108,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-7@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-7@47538173898"
+     ],
+     "retained_seconds": [
+      43.108,
+      34.051
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_the_signed_volume_is_the_known_one": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 49.35,
+     "maximum_seconds": 62.17,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      49.35,
+      62.17
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_cold_preparation_of_the_full_hull_is_recorded": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.778,
+     "maximum_seconds": 37.586,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      32.778,
+      37.586
+     ]
+    }
+   },
+   "tests/test_material_domain_vertex_ray.py::test_known_limit_family_counts": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 82.308,
+     "maximum_seconds": 119.023,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      82.308,
+      119.023
+     ]
+    }
+   },
+   "tests/test_plane_split_sheet_ownership.py::test_save_and_load_reconstruct_the_structural_tables_and_a_second_cut_continues_the_transfer": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 48.443,
+     "maximum_seconds": 65.935,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      48.443,
+      65.935
+     ]
+    }
+   },
+   "tests/test_source_lineage_publication_lifetime.py::test_public_repeated_cuts_survive_gc_at_publication": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.143,
+     "maximum_seconds": 37.832,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      32.143,
+      37.832
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_the_whole_isolator_width_enters_the_parameter_transport_bound": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 135.962,
+     "maximum_seconds": 205.156,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      135.962,
+      205.156
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3e_verify.py::test_public_qualified_model_does_not_repeat_topology_validation": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 77.672,
+     "maximum_seconds": 128.614,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      77.672,
+      128.614
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3e_verify.py::test_incidence_mutation_during_verification_refuses": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 40.313,
+     "maximum_seconds": 63.725,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      40.313,
+      63.725
+     ]
+    }
+   },
+   "tests/test_prepared_material_curvilinear.py::test_closed_section_disk_has_true_source_boundary_coverage": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 36.666,
+     "maximum_seconds": 45.612,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      45.612,
+      36.666
+     ]
+    }
+   },
+   "tests/test_prepared_material_curvilinear.py::test_section_runtime_final_callback_cannot_poison_arc_parameter": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.735,
+     "maximum_seconds": 46.053,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-9@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-9@47538173898"
+     ],
+     "retained_seconds": [
+      46.053,
+      34.735
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_sheet_owned_faces_keep_one_use_per_descendant_with_three_coedge_loops[points0]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 140.058,
+     "maximum_seconds": 150.56,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      150.56,
+      140.058
+     ]
+    }
+   },
+   "tests/test_codex_findings_serial_20261110.py::test_r8_randomized_dtype_container_degree_differential[61]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 51.264,
+     "maximum_seconds": 69.2,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      69.2,
+      51.264
+     ]
+    }
+   },
+   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[False-closed_cut]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 38.448,
+     "maximum_seconds": 49.618,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      49.618,
+      38.448
+     ]
+    }
+   },
+   "tests/test_existing_material_preparation.py::test_public_complete_no_recut_plan_apply_and_repeated_apply[True-closed_cut]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.07,
+     "maximum_seconds": 41.648,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      41.648,
+      34.07
+     ]
+    }
+   },
+   "tests/test_line_ranges.py::test_public_general_mantissa_oblique_plate_cut_material_topology_and_carriers": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 109.726,
+     "maximum_seconds": 125.489,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      125.489,
+      109.726
+     ]
+    }
+   },
+   "tests/test_plane_nurbs_curves.py::test_points_lie_on_both_exact_surfaces": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.858,
+     "maximum_seconds": 34.419,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-10@47538173898"
+     ],
+     "retained_seconds": [
+      34.419,
+      33.858
+     ]
+    }
+   },
+   "tests/test_section_boundary_sampling.py::test_owner_sampling_refuses_with_a_typed_error_under_low_work_and_leaves_the_caller_unchanged": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.532,
+     "maximum_seconds": 30.532,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-10@47305327584"
+     ],
+     "retained_seconds": [
+      30.532
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs.py::test_direct_imprint_plan_has_genuine_epoch_native_binding": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.957,
+     "maximum_seconds": 30.957,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-11@47305327584"
+     ],
+     "retained_seconds": [
+      30.957
+     ]
+    }
+   },
+   "tests/test_local_graph_clearance.py::test_saved_circle_pair_actual_local_field_uses_complete_graph_clearance": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 88.579,
+     "maximum_seconds": 92.06,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-11@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-11@47538173898"
+     ],
+     "retained_seconds": [
+      88.579,
+      92.06
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_joint_symbol_survives_save_and_load_regeneration": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 196.993,
+     "maximum_seconds": 207.463,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      196.993,
+      207.463
+     ]
+    }
+   },
+   "tests/test_local_contact_field.py::test_complete_local_source_partition_is_conditional": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 139.14,
+     "maximum_seconds": 145.497,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      139.14,
+      145.497
+     ]
+    }
+   },
+   "tests/test_local_contact_field.py::test_actual_connect_realizes_before_numerical_queries": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 312.635,
+     "maximum_seconds": 356.635,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      356.635,
+      312.635
+     ]
+    }
+   },
+   "tests/test_local_contact_field.py::test_one_parent_generation_keeps_all_shared_boundary_restrictions": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 320.826,
+     "maximum_seconds": 361.06,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      361.06,
+      320.826
+     ]
+    }
+   },
+   "tests/test_local_contact_field.py::test_field_final_issuance_refuses_contact_mutation_after_chart_validation": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 137.414,
+     "maximum_seconds": 145.985,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      137.414,
+      145.985
+     ]
+    }
+   },
+   "tests/test_planning_threads.py::test_threaded_plan_and_prepared_model_equal_serial[1-baseline]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.913,
+     "maximum_seconds": 31.727,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      31.727,
+      30.913
+     ]
+    }
+   },
+   "tests/test_planning_threads.py::test_repeated_threaded_runs_are_identical": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 84.37,
+     "maximum_seconds": 89.926,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-12@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-12@47538173898"
+     ],
+     "retained_seconds": [
+      84.37,
+      89.926
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_partial_crossing_clips_both_domains_with_physical_traces_and_nurbs_only_auxiliaries[points0]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 182.31,
+     "maximum_seconds": 393.946,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      393.946,
+      182.31
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_b1_and_the_fixture_solids_prepare_with_convention_2_and_snapshot_v2[full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.462,
+     "maximum_seconds": 54.574,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      54.574,
+      30.462
+     ]
+    }
+   },
+   "tests/test_codex_boundaries_threads_20261112.py::test_records_of_both_stages_are_compared_by_content_and_order": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 43.749,
+     "maximum_seconds": 43.749,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584"
+     ],
+     "retained_seconds": [
+      43.749
+     ]
+    }
+   },
+   "tests/test_line_ranges.py::test_public_general_mantissa_oblique_plate_fresh_load_native_reconstruction": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 211.059,
+     "maximum_seconds": 398.729,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-13@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-13@47538173898"
+     ],
+     "retained_seconds": [
+      398.729,
+      211.059
+     ]
+    }
+   },
+   "tests/nurbs_surface_intersection/test_plane_prepass.py::test_random_smooth_surfaces_decide_consistently_or_decline": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.763,
+     "maximum_seconds": 32.763,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584"
+     ],
+     "retained_seconds": [
+      32.763
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_plate_with_a_hole_crossing_the_section_keeps_all_material": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 221.573,
+     "maximum_seconds": 310.407,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      310.407,
+      221.573
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_check_preparation_detects_a_changed_curved_model": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.145,
+     "maximum_seconds": 39.561,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      39.561,
+      34.145
+     ]
+    }
+   },
+   "tests/test_curved_queries_plane_frame_unclipped.py::test_face_face_fallback_on_unbounded_plane_does_not_depend_on_frame_scale": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 35.204,
+     "maximum_seconds": 35.204,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584"
+     ],
+     "retained_seconds": [
+      35.204
+     ]
+    }
+   },
+   "tests/test_junction_sweep_rejection.py::test_random_and_near_touching_lines_match_unfiltered_route": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 169.213,
+     "maximum_seconds": 197.638,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      169.213,
+      197.638
+     ]
+    }
+   },
+   "tests/test_plane_nurbs_curves.py::test_bounds_distance_bounds_and_projection": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 39.91,
+     "maximum_seconds": 49.795,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      39.91,
+      49.795
+     ]
+    }
+   },
+   "tests/test_plane_split.py::test_closed_split_preserves_source_support_and_shared_trace": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 34.191,
+     "maximum_seconds": 40.628,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      34.191,
+      40.628
+     ]
+    }
+   },
+   "tests/test_prepared_mixed_sheet_network.py::test_mixed_binding_is_deterministic": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.059,
+     "maximum_seconds": 41.615,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      30.059,
+      41.615
+     ]
+    }
+   },
+   "tests/test_prepared_mixed_sheet_network.py::test_restricted_carriers_keep_unmoved_bounds_under_ulp_rounding": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 32.047,
+     "maximum_seconds": 43.594,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      32.047,
+      43.594
+     ]
+    }
+   },
+   "tests/test_section_boundary_sampling.py::test_owner_sampling_of_the_closed_plane_disk_is_complete_and_within_the_supplied_world_error[0.01]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 57.37,
+     "maximum_seconds": 60.919,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      57.37,
+      60.919
+     ]
+    }
+   },
+   "tests/test_section_faces.py::test_an_excursion_before_the_joint_is_refused": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 122.067,
+     "maximum_seconds": 140.299,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      140.299,
+      122.067
+     ]
+    }
+   },
+   "tests/test_source_skeleton_index.py::test_large_cartesian_grid_has_complete_boundary_cover_with_fixed_budget": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 62.467,
+     "maximum_seconds": 72.694,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      72.694,
+      62.467
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_sheet_owned_faces_keep_one_use_per_descendant_with_three_coedge_loops[points1]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 118.63,
+     "maximum_seconds": 132.622,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      132.622,
+      118.63
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_the_library_full_hull_is_outward_and_prepares": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 83.693,
+     "maximum_seconds": 85.033,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      85.033,
+      83.693
+     ]
+    }
+   },
+   "tests/test_junction_sweep_rejection.py::test_curve_pairs_and_ellipse_lines_match_unfiltered_route": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 42.665,
+     "maximum_seconds": 45.818,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      45.818,
+      42.665
+     ]
+    }
+   },
+   "tests/test_local_field_transport.py::test_closed_split_retains_hole_and_shared_trace_in_actual_child_domains": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 51.904,
+     "maximum_seconds": 58.416,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      51.904,
+      58.416
+     ]
+    }
+   },
+   "tests/test_sampling_anchor_arithmetic_reuse.py::test_final_callback_drift_cannot_publish_a_retained_choice": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 44.174,
+     "maximum_seconds": 45.984,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      44.174,
+      45.984
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_both_source_protocols_consume_the_same_canonical_joint_symbol": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 222.967,
+     "maximum_seconds": 224.18,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      222.967,
+      224.18
+     ]
+    }
+   },
+   "tests/test_bounded_nurbs_clipping.py::test_a_very_shallow_regeneration_refuses_instead_of_merging_far_roots": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 159.668,
+     "maximum_seconds": 161.924,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      161.924,
+      159.668
+     ]
+    }
+   },
+   "tests/test_local_multispan_field.py::test_actual_public_multispan_flat_mesh_uses_owner_local_field": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 125.529,
+     "maximum_seconds": 132.678,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      125.529,
+      132.678
+     ]
+    }
+   },
+   "tests/test_plane_split_budget_reason.py::test_independent_self_intersection_keeps_its_class_at_every_cap[0.5]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 33.088,
+     "maximum_seconds": 33.38,
+     "observations": 2,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-16@47305327584",
+      "kernel-runtime-macos-15-intel-3.14-16@47538173898"
+     ],
+     "retained_seconds": [
+      33.38,
+      33.088
+     ]
+    }
+   },
+   "tests/test_hydrostatics.py::test_a_curved_bottom_below_its_vertices_floats": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 36.872,
+     "maximum_seconds": 36.872,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      36.872
+     ]
+    }
+   },
+   "tests/test_hydrostatics.py::test_an_ill_conditioned_waterline_root_is_exact": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 38.399,
+     "maximum_seconds": 38.399,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-4@47538173898"
+     ],
+     "retained_seconds": [
+      38.399
+     ]
+    }
+   },
+   "tests/test_certified_hydrostatics_ch3_loops.py::test_v_monotone_exact_evidence_for_the_b1_and_fixture_faces[full]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 30.911,
+     "maximum_seconds": 30.911,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-5@47538173898"
+     ],
+     "retained_seconds": [
+      30.911
+     ]
+    }
+   },
+   "tests/test_sampling_anchor_arithmetic_reuse.py::test_public_complete_callback_alias_drift_is_typed_before_generic_context": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 40.489,
+     "maximum_seconds": 40.489,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-8@47538173898"
+     ],
+     "retained_seconds": [
+      40.489
+     ]
+    }
+   },
+   "tests/test_branch_models.py::test_a_second_pipe_splits_an_earlier_joint_with_explicit_attachment_remapping": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 36.161,
+     "maximum_seconds": 36.161,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-11@47538173898"
+     ],
+     "retained_seconds": [
+      36.161
+     ]
+    }
+   },
+   "tests/test_s1_corner_oracle.py::test_face_material_lies_in_the_certified_arc[standard-1]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 95.199,
+     "maximum_seconds": 95.199,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-14@47538173898"
+     ],
+     "retained_seconds": [
+      95.199
+     ]
+    }
+   },
+   "tests/test_s1_corner_oracle.py::test_face_material_lies_in_the_certified_arc[standard-0]": {
+    "macos-15-intel/python3.14/x86_64": {
+     "minimum_seconds": 65.883,
+     "maximum_seconds": 65.883,
+     "observations": 1,
+     "artifacts": [
+      "kernel-runtime-macos-15-intel-3.14-15@47538173898"
+     ],
+     "retained_seconds": [
+      65.883
      ]
     }
    }
