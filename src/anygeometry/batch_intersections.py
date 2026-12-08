@@ -56,6 +56,7 @@ from .extruded_supports import extruded_support
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .identity import EntityHandle
+from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
                                    MaterialArrangement, arrange_material, _clip, _clip_intervals)
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
@@ -179,6 +180,36 @@ class IntersectionPlan:
     content_checksum: str = ''
     face_contacts: tuple[FacePointContact, ...] = ()
 
+    @property
+    def interior_contacts(self):
+        return ()
+
+    @property
+    def existing_cap_edges(self):
+        return ()
+
+    @property
+    def cone_interior_contacts(self):
+        return ()
+
+    @property
+    def coincident_contacts(self):
+        return ()
+
+    @property
+    def skew_contacts(self):
+        return ()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _InteriorContactPlan(IntersectionPlan):
+    """Exact-mode plan carrying source-certified interior incidences."""
+    interior_contacts: tuple = field(default=(), repr=False)
+    cone_interior_contacts: tuple = field(default=(), repr=False)
+    existing_cap_edges: tuple[int, ...] = field(default=(), repr=False)
+    coincident_contacts: tuple = field(default=(), repr=False)
+    skew_contacts: tuple = field(default=(), repr=False)
+
 
 @dataclass(frozen=True, slots=True)
 class IntersectionApplication:
@@ -218,6 +249,23 @@ class TopologyCertifiedPlan(IntersectionPlan):
 
     def __setstate__(self, state):
         _restore_route_carrier(self, state)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _SourceBoundRoutePlan(TopologyCertifiedPlan):
+    """Serial sealed route carrying the same source proofs as the exact planner."""
+    interior_contacts: tuple = field(default=(), repr=False)
+    cone_interior_contacts: tuple = field(default=(), repr=False)
+    existing_cap_edges: tuple[int, ...] = field(default=(), repr=False)
+    coincident_contacts: tuple = field(default=(), repr=False)
+    skew_contacts: tuple = field(default=(), repr=False)
+
+    def __post_init__(self):
+        from .r4_source_route import validate_source_route
+        validate_source_route(self)
+
+    def __setstate__(self, state):
+        _restore_route_carrier(self, state, validator=self.__post_init__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -530,6 +578,13 @@ def _is_replacement(value):
             and _is_tuple_of(value[1], _of_type(EntityRef)))
 
 
+def _is_application_plan(value):
+    if type(value) is TopologyCertifiedPlan:
+        return True
+    from .r4_source_route import is_source_route
+    return is_source_route(value)
+
+
 _ENTITY_KEYS = lambda value: _is_tuple_of(value, _is_entity_key)
 # Row 14: the fields of each carrier that are not owned by rows 5-12.
 _CARRIER_FIELDS = {
@@ -549,7 +604,8 @@ _CARRIER_FIELDS = {
         "document_settings_changed": _of_type(bool)},
     _RecordEntry: {"source_revision": _is_revision, "source_checksum": _is_checksum},
     TopologyCertifiedApplication: {
-        "plan": _of_type(TopologyCertifiedPlan), "change_set": _of_type(TopologyCertifiedChangeSet),
+        "plan": _is_application_plan,
+        "change_set": _of_type(TopologyCertifiedChangeSet),
         "joint_edges": _tuple_of_type(EntityHandle), "reused": _of_type(bool)},
 }
 _IDENTITY_ROWS = (12, 11, 10, 15, 5, 7, 8, 6, 14)  # persisted route identities carry no r_pairs
@@ -563,21 +619,28 @@ def _validate_route_carrier(carrier):
     """THE validator of every route carrier (see the section comment); raises ``GeometryError``."""
     rows = _CARRIER_ROWS.get(type(carrier))
     if rows is None:
+        from .r4_source_route import is_source_route, validate_source_route
+        if is_source_route(carrier):
+            validate_source_route(carrier)
+            return
         raise GeometryError(f"{type(carrier).__name__} is not a topology-certified route carrier")
     checks = globals()             # looked up at call time: each row has its own unsound test double
     for row in rows:
         checks[f"_route_row_{row}"](carrier)
 
 
-def _restore_route_carrier(carrier, state):
+def _restore_route_carrier(carrier, state, *, validator=None):
     """Unpickling of a dataclass route carrier: exactly its fields, then the validator."""
     names = [item.name for item in fields(carrier)]
     state = list(state) if type(state) in (list, tuple) else None
     if state is None or len(state) != len(names):
         raise GeometryError(f"{type(carrier).__name__} state is malformed")
-    for name, value in zip(names, state):
+    for name, value in zip(names, state, strict=True):
         object.__setattr__(carrier, name, value)
-    _validate_route_carrier(carrier)
+    if validator is None:
+        _validate_route_carrier(carrier)
+    else:
+        validator()
 
 
 # ADR section 7 matrix: one function per row, each with its own unsound test double (review R5).
@@ -602,10 +665,11 @@ def _same_value(first, second):
     return type(first) is type(second) and first == second
 
 
-def _route_row_14(carrier):
+def _route_row_14(carrier, *, field_rules=None):
     """Row 14: every field not owned by rows 5-12 has its exact type and form; an application's
     identity is exactly its plan's (mode, r_max, version) and its change set's (all six fields)."""
-    for name, valid in _CARRIER_FIELDS[type(carrier)].items():
+    rules = _CARRIER_FIELDS[type(carrier)] if field_rules is None else field_rules
+    for name, valid in rules.items():
         if not valid(getattr(carrier, name)):
             raise GeometryError(f"topology-certified route carrier field {name} is malformed")
     if type(carrier) is TopologyCertifiedChangeSet and carrier.revision_after < carrier.revision_before:
@@ -777,9 +841,26 @@ def _policy(value):
 
 
 def _plan_content(plan):
-    return definition_checksum((plan.operands,plan.policy.intent,
+    contents = (plan.operands,plan.policy.intent,
         plan.policy.face_connections,plan.policy.member_connections,plan.policy.member_face_connections,
-        plan.arrangements,plan.axes,plan.contacts,plan.face_contacts))
+        plan.arrangements,plan.axes,plan.contacts,plan.face_contacts)
+    if plan.interior_contacts:
+        contents += (plan.interior_contacts,)
+    if plan.existing_cap_edges:
+        contents += (("existing_cap_edges",plan.existing_cap_edges),)
+    if plan.cone_interior_contacts:
+        contents += (("cone_interior_contacts",plan.cone_interior_contacts),)
+    if plan.coincident_contacts:
+        contents += (("coincident_contacts",plan.coincident_contacts),)
+    if plan.skew_contacts:
+        contents += (("skew_contacts",plan.skew_contacts),)
+    events = tuple((arrangement.face_id, index, path.event)
+                   for arrangement in plan.arrangements
+                   for index, path in enumerate(arrangement.paths)
+                   if path.event is not None)
+    if events:
+        contents += (("arrangement_path_events", events),)
+    return definition_checksum(contents)
 
 
 def _validate_policy(plan, policy, model=None, *, planning_mode=None):
@@ -796,6 +877,23 @@ def _validate_policy(plan, policy, model=None, *, planning_mode=None):
     _validate_route(plan, state, policy, model, planning_mode=planning_mode)
 
 
+def _event_subpath(path, start, end, *, source_parameters=False):
+    from . import r3_source_stations as r3
+    from .material_arrangement import SourceStationPath
+    if r3.enabled() and isinstance(path,SourceStationPath):
+        if path.event is not None and (start,end)!=(0.,1.):
+            raise r3.StationRefusal("cap subdivision requires a certified inherited root station")
+        curve=path.curve if path.event is not None else path.curve.subcurve(start,end)
+        return r3.bound_path(path,curve,r3.path_station(path,start,parameter_is_source=source_parameters),
+                             r3.path_station(path,end,parameter_is_source=source_parameters),span=(start,end))
+    if getattr(path,"event",None) is not None:
+        if start == 0 and end == 1:
+            return path
+        from .r4_support_events import R4SupportRefusal
+        raise R4SupportRefusal("a generated cap requires an exact inherited interior split station")
+    return replace(path,curve=path.curve.subcurve(start,end))
+
+
 def _normalise_cells(arrangement):
     # Kernel loops have at least three edges. Analytic lenses and circles can
     # have two mathematical edges; split one chart without adding a seam.
@@ -803,7 +901,12 @@ def _normalise_cells(arrangement):
     for cell in arrangement.cells:
         for loop in (cell.outer, *cell.holes):
             if len(loop) == 2:
-                split.add(loop[0][0])
+                first,second = (index for index,_ in loop)
+                # A certified cap carries the same source interval on both
+                # owners. Split the other side if it has no bound cap event.
+                if arrangement.paths[first].event is not None and arrangement.paths[second].event is None:
+                    first = second
+                split.add(first)
     if not split:
         return arrangement
     paths, mapping = [], {}
@@ -811,7 +914,7 @@ def _normalise_cells(arrangement):
         indices = []
         for a, b in (((0., .5), (.5, 1.)) if index in split else ((0., 1.),)):
             indices.append(len(paths))
-            paths.append(replace(path, curve=path.curve.subcurve(a, b)))
+            paths.append(_event_subpath(path, a, b,source_parameters=True))
         mapping[index] = tuple(indices)
     def loop(old):
         result = []
@@ -823,7 +926,7 @@ def _normalise_cells(arrangement):
         for cell in arrangement.cells))
 
 
-def _synchronize_boundary_events(arrangements, check):
+def _synchronize_boundary_events(arrangements, check, intact_caps=()):
     """Propagate decomposition ports across all exact shared boundaries.
 
     A construction seam is local to one domain, but its endpoint splits the
@@ -844,6 +947,10 @@ def _synchronize_boundary_events(arrangements, check):
     for arrangement in arrangements:
         paths,mapping=[],{}
         for index,path in enumerate(arrangement.paths):
+            if path.source_edge in intact_caps:
+                mapping[index]=(len(paths),)
+                paths.append(path)
+                continue
             values={0.,1.}
             events=list(by_edge.get(path.source_edge,()))
             if len(path.owners)>1:
@@ -863,7 +970,7 @@ def _synchronize_boundary_events(arrangements, check):
             children=[]
             for start,end in zip(parameters,parameters[1:]):
                 children.append(len(paths))
-                paths.append(replace(path,curve=path.curve.subcurve(start,end)))
+                paths.append(_event_subpath(path,start,end))
             mapping[index]=tuple(children)
         def loop(old):
             return tuple((child,forward) for index,forward in old
@@ -1397,8 +1504,14 @@ def _coplanar_traces(first, second, tolerance, check, model):
                      and physical(LinePath(component.witnesses[0], component.witnesses[-1])))
     # Partition original material by the other domain's complete boundary.
     # Classify cells in both domains; positive-area ownership stays explicit.
-    traces = tuple(ArrangementPath(path.curve, owners=(first.face_id, second.face_id))
-                   for loop in second.boundaries for path in loop)
+    owners = (first.face_id,second.face_id)
+    from .r4_trim_membership import trim_membership_enabled
+    if r3_source_stations.enabled() and trim_membership_enabled():
+        from .r4_retained_caps import retained_plane_overlay
+        traces,reused = retained_plane_overlay(model,first,second,owners,same_sheet)
+    else:
+        traces = tuple(ArrangementPath(path.curve,owners=owners) for loop in second.boundaries for path in loop)
+        reused = set()
     arranged = arrange_material(first, traces, tolerance=tolerance, cancellation_check=lambda: (check() or False))
     for cell in arranged.cells:
         index, forward = cell.outer[0]
@@ -1415,6 +1528,8 @@ def _coplanar_traces(first, second, tolerance, check, model):
     result = []
     for loop in first.boundaries:
         for path in loop:
+            if path.source_edge in reused:
+                continue
             for part in _clip(second, path.curve, tolerance, check):
                 if any(point_parameters(boundary.curve, part.evaluate(.5), tolerance=tolerance)
                        for boundary_loop in second.boundaries for boundary in boundary_loop):
@@ -1640,7 +1755,7 @@ class _TopologyRoute:
         o1, o2 = self._orientation(first), self._orientation(second)
         return o1 is not None and o1 == o2
 
-    def pair(self, first, second, model, tolerance, check, point_contacts, face_tolerances):
+    def pair(self, first, second, model, tolerance, check, point_contacts, face_tolerances, *, cap_events=False):
         """The certified pair's traces (point contacts appended), or None for the exact path."""
         verdict = self._certify(first, second, check)
         if verdict is None:
@@ -1648,7 +1763,7 @@ class _TopologyRoute:
         shadow = {}
         with _timed_phase('t2b_support_shadow'):
             output = _pair_paths_exact(first, second, model, tolerance, check, face_tolerances=face_tolerances,
-                                       _shadow=shadow)
+                                       _shadow=shadow, **({"cap_events": True} if cap_events else {}))
         production = shadow.get("coincident", False) is True
         flagged = verdict.evidence.get("coincident_support") is True
         if production != flagged:
@@ -1697,11 +1812,11 @@ class _TopologyRoute:
         return tuple(traces)
 
     def seal(self, plan, seam_policy="baseline"):
-        values = {item.name: getattr(plan, item.name) for item in fields(IntersectionPlan)}
+        carrier, values = _route_plan_fields(plan)
         version = SEAM_POLICY_VERSIONS[seam_policy]
         route_checksum = _route_binding(plan.content_checksum, "topology_certified", self.version, self.r_max,
                                         seam_policy, version)
-        return TopologyCertifiedPlan(**values, planning_mode="topology_certified", route_checksum=route_checksum,
+        return carrier(**values, planning_mode="topology_certified", route_checksum=route_checksum,
                                      certificate_version=self.version, r_max=self.r_max,
                                      r_pairs=tuple(self.r_pairs), route_tolerance=float(self.tolerance),
                                      seam_policy=seam_policy, seam_policy_version=version)
@@ -2072,7 +2187,7 @@ def _checked_return_body(curves, private_contacts, plan, point_contacts, toleran
 
 
 def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None, route=None,
-                corner_witness=False):
+                corner_witness=False, cap_events=False):
     """Pair-stage traces of two domains. ``route`` (topology_certified mode only) may replace the
     clipping stage of a certified pair by its stored shared topology (ADR-T2 v2 section 4, T2b);
     without a route this is the unchanged exact path.
@@ -2083,12 +2198,20 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     ``_WitnessRefusal``, and the route is not consulted again. Where no witness is attempted, or the recomputed gate
     does not reach main's refusal, main's refusal propagates (the same exception object)."""
     try:
+        if cap_events and route is not None and {type(first.support),type(second.support)} == {Plane,Cylinder}:
+            from .r4_generated_event import axis_normal_source
+            plane, cylinder = (first,second) if type(first.support) is Plane else (second,first)
+            if axis_normal_source(plane.support,cylinder.support) is not None:
+                # Only the exact pair stage carries the source event. The
+                # topology shortcut emits bare edge records.
+                route = None
         if route is not None:
-            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances)
+            traces = route.pair(first, second, model, tolerance, check, point_contacts, face_tolerances,
+                                **({"cap_events": True} if cap_events else {}))
             if traces is not None:
                 return traces
         return _pair_paths_exact(first, second, model, tolerance, check, point_contacts=point_contacts,
-                                 face_tolerances=face_tolerances)
+                                 face_tolerances=face_tolerances, **({"cap_events": True} if cap_events else {}))
     except GeometryError as refusal:
         if not (corner_witness and _mains_contact_refusal(refusal)):
             raise
@@ -2127,7 +2250,7 @@ def _witnessed_pair(first, second, model, tolerance, check, plan, point_contacts
 
 
 def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=None, face_tolerances=None,
-                      _shadow=None, _witness=None):
+                      _shadow=None, _witness=None, cap_events=False):
     """The exact pair stage. With ``_shadow`` (a dict) it runs only the support stage, in full and
     with production's own coincidence test and overlap check, records ``_shadow["coincident"]``
     and returns None before clipping (the D3 / section 5 shadow of a certified pair)."""
@@ -2213,11 +2336,41 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                                         cancellation_check=lambda: (check() or False), face_pair=pair)
         from .plane_ruled import qualify_plane_cylinder_result
         qualify_plane_cylinder_result(result, plane, cylinder, strict, pair)
+        if _shadow is None and getattr(result,"cap_source",None) is not None:
+            from .r4_trim_membership import trim_membership_enabled
+            if trim_membership_enabled():
+                from .r4_generated_event import clip_axis_normal_cap, clip_axis_normal_cap_sections
+                plate, side = (first,second) if isinstance(a, Plane) else (second,first)
+                if cap_events:
+                    sections = clip_axis_normal_cap_sections(plate,side,result.cap_source,strict,check,allow_partial=True)
+                    return tuple(event for _,event in sections)
+                clipped = clip_axis_normal_cap(plate,side,result.cap_source,strict,check)
+                if clipped is None:
+                    return ()
+                curve,event = clipped
+                return (event if cap_events else curve,)
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     else:
         # The policy runs in the T2b shadow too (refusal parity: a contact exact planning refuses is refused there);
         # the shadow then only records coincidence, which an admitted mitre never is.
         # S1: a witnessed pair (``_witness``, only from :func:`_witnessed_pair`) takes its plan's support.
+        from .r4_trim_membership import TrimMembershipRefusal, trim_membership_enabled
+        from .r4_angular_patch import angular_patch_enabled
+        if angular_patch_enabled() and type(a) is Cylinder and type(b) is Cylinder:
+            from .exact_predicates import exact_cross, exact_vector
+            if any(exact_cross(exact_vector(a.axis),exact_vector(b.axis))):
+                raise TrimMembershipRefusal(min(first.face_id,second.face_id),"native_cylinder_trace",
+                                            "finite face placement requires the authored branch graph")
+        r4_cylinders = trim_membership_enabled() and type(a) is Cylinder and type(b) is Cylinder
+        if r4_cylinders:
+            from .r4_coincident_cylinders import certified_rectangle_paths, exact_coincident_supports
+            if exact_coincident_supports(a, b):
+                if _witness is not None:
+                    raise _WitnessRefusal()
+                check()
+                _mark_coincident(_shadow)
+                return certified_rectangle_paths(first, second, model, tolerance,
+                    check=check, source_contacts=cap_events, point_contacts=point_contacts)
         result = (_undecidable_contact_support(first, second, tolerance) if _witness is None
                   else _witness.support)
         if result is None:
@@ -2226,6 +2379,10 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         if result.coincident and _witness is not None:
             raise _WitnessRefusal()                 # S1 exit X2: a witnessed pair never takes the coincident route
         if result.coincident:
+            if r4_cylinders:
+                pair = tuple(sorted((first.face_id, second.face_id)))
+                raise TrimMembershipRefusal(pair[0], "coincident_rectangle",
+                                            f"faces {pair}: support coincidence is tolerance-only")
             _mark_coincident(_shadow)
             if _rectangular_cylinder(first, tolerance) and _rectangular_cylinder(second, tolerance):
                 return _coincident_cylinder_rectangles(first, second, model, tolerance)
@@ -2343,10 +2500,11 @@ def plan_intersections(model, operands, *, policy, _parallel_control=None):
     with root_isolation_memo(), _timed_phase('intersection_planning'), junction_policy:
         # Parallel remains experimental and explicitly opt-in.
         if os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') == '1':
+            from ._planning_document_scope import _plan_intersections as scoped_plan
             from ._planning_host import qualified_plan
             plan=qualified_plan(model,_parallel_control,
                 lambda:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam),
-                lambda stages:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_stages=stages),
+                lambda stages:scoped_plan(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_stages=stages),
                 policy=effective,mode=mode,eligible=native is None,
                 serial_replay=lambda poll:_plan_intersections(model,operands,policy=policy,_planning_mode=mode,_seam_policy=seam,_replay_poll=poll),
                 preparation=lambda:dict(operands=[list(h.key) for h in handles],seam=seam,
@@ -2405,10 +2563,14 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         else:
             raise GeometryError("intersection batch operands must be faces, sheets or members")
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
+    from .r4_angular_patch import AngularPatchRefusal
+    from .r4_trim_membership import TrimMembershipRefusal
     domains, boundary_only = {}, {}
     for face_id in sorted(faces):
         try:
             domains[face_id] = MaterialDomain.from_model(model, face_id)
+        except (AngularPatchRefusal, TrimMembershipRefusal):
+            raise
         except GeometryError:
             boundary_only[face_id] = bilinear_boundary(model, face_id)
     if getattr(_stages,'in_process',False):
@@ -2521,6 +2683,37 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         account_skipped(count * (count - 1) // 2 - last_ordinal - 1)
 
     stage_pairs=[]
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    cap_events_enabled = angular_patch_enabled() and trim_membership_enabled()
+    existing_pairs = {}
+    existing_cap_edges = set()
+    coincident_contacts = []
+    skew_contacts = []
+    tangent_faces, tangent_ports = set(), set()
+    if cap_events_enabled and model.interior_edges:
+        from .r4_interior_batch import existing_cap_pairs
+        existing_pairs = existing_cap_pairs(model,domains,check)
+    if cap_events_enabled and model.sheets:
+        from .r4_retained_caps import existing_retained_cap_pairs
+        existing_pairs.update(existing_retained_cap_pairs(model,domains,check))
+    def arrangement_trace(value, owners):
+        if cap_events_enabled:
+            from .r4_cap_contact_split import CoincidentCapSplit
+            from .r4_coincident_cylinders import CoincidentBoundaryContact
+            from .r4_generated_event import CapTraceEvent
+            from .r4_ruling_contact_split import is_ruling_split
+            if type(value) in (CoincidentBoundaryContact, CoincidentCapSplit) or is_ruling_split(value):
+                coincident_contacts.append(value)
+                return None
+            if isinstance(value,CapTraceEvent):
+                path = ArrangementPath(value.curve,owners=owners,event=value)
+                if r3_source_stations.enabled() and all(point is not None for point in value.source_vertices):
+                    stations = tuple(map(r3_source_stations.Station.stored,value.source_vertices))
+                    return r3_source_stations.bound_path(path,value.curve,*stations,cap_source=value)
+                return path
+        return ArrangementPath(value,owners=owners)
+
     for first_id, second_id in candidate_face_pairs():
         check()
         first, second = domains[first_id], domains[second_id]
@@ -2529,7 +2722,46 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         if np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
             continue
         check_pair()
+        if (first_id,second_id) in existing_pairs:
+            existing_cap_edges.update(existing_pairs[first_id,second_id])
+            continue
+        if cap_events_enabled and type(first.support) is Cylinder and type(second.support) is Cylinder:
+            from .exact_predicates import exact_cross, exact_vector
+            if any(exact_cross(exact_vector(first.support.axis),exact_vector(second.support.axis))):
+                if _stages is not None:
+                    raise GeometryError("planner stages cannot transport a source-bound skew cylinder graph")
+                from .r4_skew_incidence import make_contact
+                strict = min(model.tolerance.effective_length(lengths[face]) for face in (first_id,second_id))
+                contact = make_contact(model,(first_id,second_id),strict,check)
+                if contact.curves or contact.isolated:
+                    skew_contacts.append(contact)
+                continue
+        if cap_events_enabled and {type(first.support),type(second.support)} in ({Cylinder},{Plane,Cylinder}):
+            from .r4_cylinder_tangent_point import tangent_contact
+            tangent = tangent_contact(model,(first_id,second_id),tolerance,check,include_spans=True)
+            if tangent == ():
+                continue
+            if tangent is not None:
+                if _stages is not None:
+                    raise GeometryError("planner stages cannot transport a source-bound cylinder tangency")
+                if not isinstance(tangent,FacePointContact):
+                    coincident_contacts.append(tangent)
+                    continue
+                for port in tangent.ports:
+                    if port is not None:
+                        if port.edge in tangent_ports:
+                            raise GeometryError("tangent point has competing edge split stations")
+                        tangent_ports.add(port.edge)
+                face_contacts.append(tangent)
+                tangent_faces.update(tangent.face_ids)
+                continue
         if _stages is not None:
+            if cap_events_enabled and not getattr(_stages,"in_process",False) and {type(first.support),type(second.support)} == {Plane,Cylinder}:
+                from .r4_generated_event import axis_normal_source
+                from .r4_support_events import R4SupportRefusal
+                plane,side = (first,second) if type(first.support) is Plane else (second,first)
+                if axis_normal_source(plane.support,side.support) is not None:
+                    raise R4SupportRefusal("process-stage transport lacks a source-bound cap record")
             stage_pairs.append(dict(kind='pair',first=first_id,second=second_id,tolerance=tolerance,
                 face_tolerances=[model.tolerance.effective_length(lengths[first_id]),model.tolerance.effective_length(lengths[second_id])],
                 cost=float(1+sum(map(len,first.boundaries))*sum(map(len,second.boundaries)))))
@@ -2540,11 +2772,16 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
                 pair_paths = _pair_paths(first, second, model, tolerance, check,point_contacts=pair_points,
                                          face_tolerances=(model.tolerance.effective_length(lengths[first_id]),
                                                           model.tolerance.effective_length(lengths[second_id])),
-                                         route=route, corner_witness=True)
+                                         route=route, corner_witness=True, cap_events=cap_events_enabled)
         except GeometryError as exc:
             raise GeometryError(f"intersection batch face:{first_id}/face:{second_id}: {exc}") from exc
         for curve in pair_paths:
-            path = ArrangementPath(curve, owners=(first_id, second_id))
+            path = arrangement_trace(curve, (first_id, second_id))
+            if path is None:
+                continue
+            if r3_source_stations.enabled() and not cap_events_enabled and len(pair_paths)==1:
+                owner_tolerance=min(model.tolerance.effective_length(lengths[i]) for i in path.owners)
+                path=r3_source_stations.certify_axis_normal_trace(model,domains,path,min(tolerance,owner_tolerance),check)
             traces[first_id].append(path); traces[second_id].append(path)
         for point in pair_points:
             face_contacts.append(FacePointContact((first_id,second_id),point,tolerance))
@@ -2554,19 +2791,31 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         def serial_pair(task,check=check):
             found=[]
             paths=_pair_paths(domains[task['first']],domains[task['second']],model,task['tolerance'],check,
-                point_contacts=found,face_tolerances=tuple(task['face_tolerances']),route=route,corner_witness=True)
+                point_contacts=found,face_tolerances=tuple(task['face_tolerances']),route=route,corner_witness=True,
+                cap_events=cap_events_enabled)
             return paths,found
         for task,(paths,found) in zip(stage_pairs,_stages.run('pair',stage_pairs,serial_pair)):
             first_id,second_id=task['first'],task['second'];tolerance=task['tolerance']
             for curve in paths:
-                path=ArrangementPath(curve,owners=(first_id,second_id))
-                traces[first_id].append(path);traces[second_id].append(path)
+                path=arrangement_trace(curve,(first_id,second_id))
+                if path is not None:
+                    traces[first_id].append(path);traces[second_id].append(path)
             for point in found:
                 face_contacts.append(FacePointContact((first_id,second_id),point,tolerance))
                 for face_id in (first_id,second_id):points[face_id].append(ArrangementPoint(point))
+    paired_endpoint_roots = []
     axes, contacts = plan_member_arrangements(model, members, domains, traces, points, check,
         include_axis_axis=policy.member_connections, include_axis_face=policy.member_face_connections,
-        check_pair=check_pair, domain_bounds=domain_bounds)
+        check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots)
+    interior_contacts = cone_interior_contacts = ()
+    if cap_events_enabled:
+        for face_id in domains:
+            if model.interior_edges_for_face(face_id) and (traces[face_id] or points[face_id]):
+                raise GeometryError("new traces on an interior-edge owner need certified remapping of existing contacts")
+        from .r4_interior_batch import extract_interior_contacts
+        interior_contacts = extract_interior_contacts(model, domains, traces, points, check)
+        from .r4_cone_interior import extract_cone_interior_contacts
+        cone_interior_contacts = extract_cone_interior_contacts(model,domains,traces,points,check)
     arrangements = []
     # RS-0 (Codex RS R1 P3): the default call is unchanged; the keyword only for a non-baseline policy
     seam_options = {} if _seam_policy == "baseline" else {"seam_policy": _seam_policy}
@@ -2597,6 +2846,8 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
                     area_tolerance=model.tolerance.effective_area(lengths[face_id]),
                     points=points[face_id],
                     cancellation_check=lambda: (check() or False), **seam_options)
+        except r3_source_stations.StationRefusal:
+            raise
         except GeometryError as exc:
             raise GeometryError(f"intersection material arrangement face:{face_id}: {exc}") from exc
         arrangements.append(_normalise_cells(arrangement))
@@ -2614,10 +2865,52 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         arrangements.extend(values if in_process else (_normalise_cells(value) for value in values))
     if model.revision != revision or _qualified_model_state(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
-    arrangements=_synchronize_boundary_events(arrangements,check)
+    member_junction = False
+    if trim_membership_enabled():
+        from .r4_member_decomposition import MemberJunctionArrangement
+        member_junction = any(type(item) is MemberJunctionArrangement for item in arrangements)
+    if member_junction:
+        if len(arrangements) != 1:
+            raise GeometryError("certified member ruling needs an isolated member/face arrangement")
+        arrangement, = arrangements
+        if len(axes) != 1 and not any(
+                root.face_id == arrangement.face_id and root.event.edge_id == arrangement.root_edge
+                for root in paired_endpoint_roots):
+            raise GeometryError("certified member ruling needs an isolated member/face arrangement")
+        arrangements = tuple(arrangements)
+    else:
+        intact_caps=()
+        if cap_events_enabled:
+            from .r4_child_support import intact_strip_caps
+            intact_caps=intact_strip_caps(model,arrangements,check)
+        arrangements=_synchronize_boundary_events(arrangements,check,intact_caps)
     axes=_synchronize_member_events(arrangements,axes,check)
-    plan=IntersectionPlan(model.model_id, revision, checksum, handles, policy,
-                          arrangements, axes, contacts,face_contacts=tuple(face_contacts))
+    plan_type, options = IntersectionPlan, {}
+    if coincident_contacts and any(traces[face] or points[face]
+                                   for contact in coincident_contacts for face in contact.face_ids):
+        raise GeometryError("coincident cylinder contact requires certified boundary remapping for other edits")
+    skew_owners = [face for contact in skew_contacts for face in contact.faces]
+    if (len(skew_owners) != len(set(skew_owners))
+            or any(traces[face] or points[face] for face in skew_owners)
+            or any(set(contact.face_ids).intersection(skew_owners) for contact in coincident_contacts)):
+        raise GeometryError("skew cylinder contacts need a common source arrangement for competing owner edits")
+    cone_owners = {face for contact in cone_interior_contacts for face in (contact.cone,contact.cylinder)}
+    cap_owners = {face for item in interior_contacts for face in (item.event.face_id,item.event.plane_face_id)}
+    if tangent_faces and (any(traces[face] or points[face] for face in tangent_faces)
+            or tangent_faces.intersection(cone_owners|cap_owners|set(skew_owners))
+            or any(tangent_faces.intersection(contact.face_ids) for contact in coincident_contacts)):
+        raise GeometryError("cylinder tangent points with competing edits need certified boundary remapping")
+    if (cone_owners.intersection(cap_owners) or cone_owners.intersection(skew_owners) or any(
+            cone_owners.intersection(contact.face_ids) for contact in coincident_contacts)):
+        raise GeometryError("paired cone graph needs isolated material owners for certified remapping")
+    if (interior_contacts or cone_interior_contacts or existing_cap_edges or coincident_contacts or skew_contacts
+            or tangent_faces and (route is not None or _seam_policy != "baseline")):
+        plan_type = _InteriorContactPlan
+        options = dict(interior_contacts=interior_contacts,cone_interior_contacts=cone_interior_contacts,
+                       existing_cap_edges=tuple(sorted(existing_cap_edges)),
+                       coincident_contacts=tuple(coincident_contacts),skew_contacts=tuple(skew_contacts))
+    plan = plan_type(model.model_id,revision,checksum,handles,policy,arrangements,axes,contacts,
+                     face_contacts=tuple(face_contacts),**options)
     plan=replace(plan,content_checksum=_plan_content(plan))
     if route is not None:
         return route.seal(plan, _seam_policy)
@@ -2626,13 +2919,21 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
     return plan
 
 
+def _route_plan_fields(plan):
+    from .r4_source_route import source_route_fields
+    source = source_route_fields(plan)
+    if source is not None:
+        return source
+    return TopologyCertifiedPlan, {item.name: getattr(plan, item.name) for item in fields(IntersectionPlan)}
+
+
 def _seal_exact_route(plan, seam_policy):
     """The route plan of an exact-mode planning call with a non-baseline seam policy (RS-0): no
     certificate fields, ``planning_mode`` stored as "exact"."""
-    values = {item.name: getattr(plan, item.name) for item in fields(IntersectionPlan)}
+    carrier, values = _route_plan_fields(plan)
     version = SEAM_POLICY_VERSIONS[seam_policy]
     route_checksum = _route_binding(plan.content_checksum, "exact", None, None, seam_policy, version)
-    return TopologyCertifiedPlan(**values, planning_mode="exact", route_checksum=route_checksum,
+    return carrier(**values, planning_mode="exact", route_checksum=route_checksum,
                                  seam_policy=seam_policy, seam_policy_version=version)
 
 
@@ -2807,6 +3108,10 @@ def _child_support(model, face, outer, holes, tolerance):
     This changes the parameter extent, never the underlying physical surface.
     """
     support=face.surface
+    if isinstance(support, (Cylinder, Cone)):
+        from .r4_trim_membership import TrimMembershipRefusal, trim_membership_enabled
+        if trim_membership_enabled():
+            raise TrimMembershipRefusal(face.id, "child_support", "angular child requires a certified source arrangement")
     if holes or not isinstance(support,(Plane,Cylinder,Cone,ExtrudedSurface)):
         return outer,support,face.parameterization,None
     if isinstance(support,ExtrudedSurface):
@@ -2908,6 +3213,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
     from .intersections import _merge_vertex
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
     from .edge_attachment_remapping import split_edge_attachments, _member_parameter
+    from .member_arrangements import MemberRootContact, bezier_contact_split_parameter
     outer_journal=model._transaction_journal
     def keys():
         return {(kind,identifier) for kind in model._next_id for identifier in model._entity_store(kind)} | {
@@ -2925,7 +3231,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         raise GeometryError("intersection plan source binding changed")
     tolerances_by_face = {item.face_id: item.world_tolerance for item in plan.arrangements}
     tolerance = model.tolerance.length
-    joint_ids = set()
+    joint_ids = set(plan.existing_cap_edges)
     examined = 0
     def check():
         nonlocal examined
@@ -2936,64 +3242,194 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             raise GeometryError("intersection application budget exhausted")
     with model.transaction():
         check()
+        if plan.skew_contacts:
+            from .r4_skew_incidence import validate_contacts as validate_skew_contacts
+            validate_skew_contacts(model,plan,check)
+        ruling_splits, embedded_tangents = (), ()
+        if plan.coincident_contacts:
+            from .r4_coincident_cylinders import validate_contacts
+            from .r4_ruling_contact_split import is_ruling_split
+            from .r4_tangent_embedded import is_embedded_tangent
+            validate_contacts(model, plan, check)
+            embedded_tangents = tuple(contact for contact in plan.coincident_contacts if is_embedded_tangent(contact))
+            ruling_splits = tuple(contact for contact in plan.coincident_contacts
+                                  if is_ruling_split(contact))
+        tangent_points = ()
+        if plan.face_contacts:
+            from .r4_cylinder_tangent_point import CylinderTangentPointContact, validate_tangent_points
+            tangent_points = tuple(contact for contact in plan.face_contacts
+                                   if type(contact) is CylinderTangentPointContact)
+            if tangent_points:
+                validate_tangent_points(model,plan,tangent_points,check)
+        from fractions import Fraction
+        from .r4_child_support import (NotchedSource, ObliqueSource, StripSource, prepare_strips, rebase_strip,
+                                       retained_ruling_edge, retained_strip_caps, retained_strip_rulings,
+                                       retained_strip_sections, section_key)
+        from .r4_generated_event import CapTraceEvent
+        strip_sources = prepare_strips(model,plan,check)
+        retained_caps = retained_strip_caps(strip_sources,plan.arrangements,check)
+        retained_rulings = retained_strip_rulings(model,plan.arrangements,strip_sources)
+        retained_sections = (retained_strip_sections(model,plan.arrangements,strip_sources,retained_caps,check,
+                                                     rulings=retained_rulings)
+                             if retained_caps or retained_rulings else {})
+        retained_strip_curves = {}
+        for key,section in retained_sections.items():
+            retained_strip_curves.setdefault(key[0],set()).add(section.curve)
+        notched_caps = {}
+        interior = None
+        cone_interiors = {contact.cone:contact for contact in plan.cone_interior_contacts}
+        if plan.existing_cap_edges:
+            from .r4_interior_batch import validate_reuse
+            validate_reuse(model, plan, check)
+        if plan.interior_contacts:
+            from .r4_interior_batch import InteriorApplication
+            interior = InteriorApplication(model, plan.interior_contacts, plan.arrangements, check)
         contact_ranges = {
             (member, parameter): next(model.member_edge_uses[use_id].parent_range
                 for use_id in model.members[member].edge_use_ids
                 if model.member_edge_uses[use_id].parent_range.contains(parameter,
                     tolerance=model.tolerance.parameter))
             for contact in plan.contacts for member, parameter in contact.member_parameters}
+        bezier_contacts = {
+            (contact.event.edge_id, contact.event.root.parameter.lo): contact.event
+            for contact in plan.contacts
+            if type(contact) is MemberRootContact and type(contact.event.curve) is BezierPath
+        }
         if policy.intent is ConnectionIntent.CONNECT:
             # Declare physical owners before fragmentation. Creating one
             # owner for each descendant would turn decomposition seams into
             # artificial multi-Sheet joints in downstream mesh preparation.
-            for arrangement in plan.arrangements:
-                if not any(use.face_id == arrangement.face_id for use in model.face_uses.values()):
-                    model.add_sheet((arrangement.face_id,),
-                                    name=f"intersection owner for face {arrangement.face_id}")
+            owners = dict.fromkeys(arrangement.face_id for arrangement in plan.arrangements)
+            for item in plan.interior_contacts:
+                owners.update(dict.fromkeys((item.event.face_id, item.event.plane_face_id)))
+            for contact in cone_interiors.values():
+                owners.update(dict.fromkeys((contact.cone,contact.cylinder)))
+            for contact in plan.coincident_contacts:
+                owners.update(dict.fromkeys(contact.face_ids))
+            for contact in plan.skew_contacts:
+                owners.update(dict.fromkeys(contact.faces))
+            for owner in owners:
+                if not any(use.face_id == owner for use in model.face_uses.values()):
+                    model.add_sheet((owner,), name=f"intersection owner for face {owner}")
         # Split original trim edges globally before rebuilding any face. This
         # also updates untouched face loops and MemberEdgeUse parent intervals.
         fractions = {}
         originals = {}
+        if interior is not None:
+            for edge_id, stations in interior.by_ruling.items():
+                originals[edge_id] = freeze_edge(model, edge_id)
+                fractions[edge_id] = set(stations)
         for axis in plan.axes:
+            if axis.edge_id in retained_caps:
+                raise GeometryError("retained strip cap has a competing member split")
             originals[axis.edge_id] = axis.curve
             fractions[axis.edge_id] = set(axis.split_parameters)
+        oblique_sources = {face:source for face,source in strip_sources.items() if isinstance(source,ObliqueSource)}
+        section_bindings = {**retained_sections,**{source.section.key:source.section for source in oblique_sources.values()}}
+        exact_splits = {}
+        section_vertices = {}
+        for (face_id,_,_),source in section_bindings.items():
+            for world,vertex in source.vertices:
+                if section_vertices.setdefault((face_id,world),vertex)!=vertex:
+                    raise GeometryError("certified section port has competing authored vertices")
+            for edge_id,parameter,world,ruling in source.splits:
+                check()
+                if edge_id not in exact_splits:
+                    if edge_id in fractions:
+                        raise GeometryError("certified section edge has another active split route")
+                    exact_splits[edge_id] = (face_id,{})
+                    originals[edge_id] = freeze_edge(model,edge_id)
+                    fractions[edge_id] = set()
+                owner,stations = exact_splits[edge_id]
+                if owner!=face_id or parameter in stations:
+                    raise GeometryError("certified section edge has competing exact split stations")
+                stations[parameter] = (world,ruling)
+                fractions[edge_id].add(parameter)
+        section_descendants = {}
         for arrangement in plan.arrangements:
-            for path in arrangement.paths:
+            for path_index, path in enumerate(arrangement.paths):
                 if path.source_edge is None:
                     continue
                 edge_id = path.source_edge
+                if edge_id in retained_caps:
+                    if edge_id in fractions:
+                        raise GeometryError("retained strip cap has a competing split route")
+                    continue
+                if edge_id in exact_splits:
+                    if arrangement.face_id!=exact_splits[edge_id][0]:
+                        raise GeometryError("certified section edge also belongs to another planned arrangement")
+                    continue
+                if edge_id in retained_rulings:
+                    if edge_id in fractions or not isinstance(strip_sources.get(arrangement.face_id),StripSource):
+                        raise GeometryError("retained strip ruling has a competing split route")
+                    continue
                 original = originals.setdefault(edge_id, freeze_edge(model, edge_id))
                 for parameter in (0., 1.):
-                    fractions.setdefault(edge_id, set()).update(point_parameters(original, path.curve.evaluate(parameter), tolerance=tolerance))
+                    point = path.curve.evaluate(parameter)
+                    bound = interior.parameter(arrangement.face_id,path_index,int(parameter)) if interior is not None else None
+                    fractions.setdefault(edge_id, set()).update(
+                        (bound,) if bound is not None else point_parameters(original, point, tolerance=tolerance))
         for edge_id, values in sorted(fractions.items()):
             tolerance = min((tolerances_by_face[face_id] for face_id in model.faces_using_edge(edge_id)
                              if face_id in tolerances_by_face),
                             default=next((axis.world_tolerance for axis in plan.axes
                                           if axis.edge_id == edge_id), model.tolerance.length))
             current, previous = edge_id, 0.
+            exact_stations = exact_splits[edge_id][1] if edge_id in exact_splits else {}
             original = originals[edge_id]
             unique = []
             for fraction in sorted(values):
                 point = original.evaluate(fraction)
                 if min(np.linalg.norm(point-original.evaluate(0.)),
                        np.linalg.norm(point-original.evaluate(1.))) <= tolerance:
+                    if fraction in exact_stations:
+                        raise GeometryError("certified section station lies within the endpoint clearance band")
                     continue
                 if unique and np.linalg.norm(point-original.evaluate(unique[-1])) <= tolerance:
+                    if fraction in exact_stations:
+                        raise GeometryError("distinct certified section stations cannot be coalesced")
+                    if interior is not None and (fraction in interior.by_ruling.get(edge_id, {}) or
+                                                unique[-1] in interior.by_ruling.get(edge_id, {})):
+                        raise GeometryError(f"ruling {edge_id} parameters {unique[-1]!r}, {fraction!r} cannot be coalesced with an interior station")
                     continue
                 unique.append(fraction)
             for fraction in unique:
                 check()
                 # Earlier children can use different regularized charts; invert
                 # the original station on the current exact descendant.
-                current_curve = freeze_edge(model, current)
-                stations = point_parameters(current_curve, original.evaluate(fraction), tolerance=tolerance)
+                station = interior.by_ruling.get(edge_id, {}).get(fraction) if interior is not None else None
+                if fraction in exact_stations:
+                    world,station = exact_stations[fraction]
+                    stations = ((fraction-Fraction(previous))/(1-Fraction(previous)),) if station is None else (
+                        station.descendant_parameter(model,current),)
+                elif station is not None and all(float(x) == x for x in station.world):
+                    stations = (float(station.descendant_parameter(model, current)),)
+                elif (event := bezier_contacts.get((edge_id, fraction))) is not None:
+                    station = None
+                    descendant = freeze_edge(model, current)
+                    stations = (bezier_contact_split_parameter(event, descendant, previous),)
+                else:
+                    station = None
+                    current_curve = freeze_edge(model, current)
+                    stations = point_parameters(current_curve, original.evaluate(fraction), tolerance=tolerance)
                 if len(stations) != 1:
                     raise GeometryError("split station has no unique descendant parameter")
                 parent_definition = None
                 if _edge_preimage_draft is not None:
                     from .edge_subcurve_preimages import _edge_ancestry_definition
                     parent_definition = _edge_ancestry_definition(model, current)
-                _vertex, (left, right) = split_edge_attachments(model, current, stations[0], check)
+                if station is None:
+                    _vertex, (left, right) = split_edge_attachments(model, current, stations[0], check)
+                else:
+                    _vertex, (left, right) = split_edge_attachments(
+                        model, current, float(stations[0]), check, ruling_station=station)
+                if fraction in exact_stations:
+                    if tuple(map(Fraction,model.vertex_position(_vertex)))!=world:
+                        raise GeometryError("certified split did not preserve its exact authored endpoint")
+                    section_vertices[exact_splits[edge_id][0],world] = _vertex
+                    section_descendants.setdefault(edge_id,set()).add(left)
+                if interior is not None and fraction in interior.by_ruling.get(edge_id, {}):
+                    interior.vertices[interior.by_ruling[edge_id][fraction]] = _vertex
                 if _edge_preimage_draft is not None:
                     from .edge_subcurve_preimages import (_drop_edge_subcurve_records,
                         _record_edge_subcurve_split, _SubcurveEnclosureUnavailable)
@@ -3012,6 +3448,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                         _drop_edge_subcurve_records(_edge_preimage_draft,
                             (current, left, right))
                 current, previous = right, fraction
+            if exact_stations:
+                section_descendants[edge_id].add(current)
 
         edge_curves = {edge_id: freeze_edge(model, edge_id) for edge_id in model.edges}
         used_vertices = {vertex for edge in model.edges.values() for vertex in (edge.start, edge.end)}
@@ -3021,6 +3459,23 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             *[("member", member_id) for edge_id in model.edges_using_vertex(identifier)
               for member_id in model.members_using_edge(edge_id)]}
             for identifier in used_vertices}
+        exact_incidence = {}
+        protected_source_vertices = set(section_vertices.values())
+        protected_source_vertices.update(v for contact in (*ruling_splits,*embedded_tangents)
+                                         for v in contact.source_vertices)
+        if tangent_points:
+            from .r4_cylinder_tangent_point import protected_vertices
+            protected_source_vertices.update(protected_vertices(model,tangent_points))
+        protected_source_vertices.update(v for edge_id in retained_caps
+                                         for v in (model.edges[edge_id].start,model.edges[edge_id].end))
+        protected_source_vertices.update(v for edge_id in retained_rulings
+            for child in section_descendants.get(edge_id,(edge_id,))
+            for v in (model.edges[child].start,model.edges[child].end))
+        if section_bindings:
+            from .r4_oblique_cuts import section_incidence
+            exact_incidence = section_incidence(plan.arrangements,section_bindings,section_vertices,check)
+            for (face_id,_,_),vertex_id in exact_incidence.items():
+                vertex_sources[vertex_id].add(("face",face_id))
         canonical = []
         canonical_bounded = [True]
         # Uniform grids over the used vertices (one per tolerance in force) so
@@ -3054,32 +3509,62 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     for dz in (-1, 0, 1):
                         found.extend(grid.get((x+dx, y+dy, z+dz), ()))
             return sorted(identifier for identifier in found if identifier in used_vertices)
-        def vertex(point, sources):
+        from . import r3_source_stations as r3
+        exact_identity=r3.enabled()
+        generated_stations={}
+        def merge_existing_vertex(duplicate, chosen):
+            vertex_sources[chosen].update(vertex_sources.get(duplicate, ()))
+            prior_definitions = {}
+            if _edge_preimage_draft is not None:
+                from .edge_subcurve_preimages import _edge_ancestry_definition
+                prior_definitions = {edge: _edge_ancestry_definition(model, edge)
+                    for edge in model.edges_using_vertex(duplicate)}
+            _merge_vertex(model, duplicate, chosen)
+            if _edge_preimage_draft is not None:
+                from .edge_subcurve_preimages import _rebind_edge_subcurve_incidence
+                _rebind_edge_subcurve_incidence(_edge_preimage_draft, prior_definitions, model=model)
+            used_vertices.discard(duplicate)
+
+        def vertex(point, sources, proof=None):
+            if exact_identity:
+                if proof is None:
+                    raise r3.StationRefusal("batch vertex lacks a certified source station")
+                point=np.asarray(r3.output(proof,tolerance))
             grid_exhaustive = (canonical_bounded[0] and 1e-100 < tolerance < 1e100
                                and type(point) is np.ndarray and point.shape == (3,) and point.dtype == np.float64
                                and np.geterr()["under"] == "ignore"
                                and all(math.isfinite(float(value)) and abs(float(value)) < 1e150 for value in point))
-            candidates = [identifier for identifier in nearby(point) if identifier in model.vertices
+            if exact_identity:
+                candidates=[]
+                for identifier in sorted(used_vertices):
+                    if identifier not in model.vertices or not vertex_sources.get(identifier,set()) & sources:
+                        continue
+                    other=generated_stations.get(identifier)
+                    if other is None:
+                        other=r3.Station.stored(model.vertex_position(identifier))
+                    if r3.within(proof,other,tolerance):
+                        candidates.append(identifier)
+                    elif np.array_equal(model.vertex_position(identifier),point):
+                        raise r3.StationRefusal("distinct applied stations have identical output coordinates")
+            else:
+                candidates = [identifier for identifier in nearby(point) if identifier in model.vertices
                           and vertex_sources.get(identifier, set()) & sources
                           and np.linalg.norm(model.vertex_position(identifier)-point) <= tolerance]
             if candidates:
-                chosen = candidates[0]
+                protected = protected_source_vertices.intersection(candidates)
+                if len(protected)>1:
+                    raise GeometryError("distinct certified source vertices cannot be coalesced")
+                chosen = next(iter(protected)) if protected else candidates[0]
+                if protected and any(not np.array_equal(model.vertex_position(chosen),model.vertex_position(other))
+                                     for other in candidates if other!=chosen):
+                    raise GeometryError("certified source vertex would coalesce with a different stored point")
                 vertex_sources[chosen].update(sources)
-                for duplicate in candidates[1:]:
-                    vertex_sources[chosen].update(vertex_sources.get(duplicate, ()))
-                    prior_definitions = {}
-                    if _edge_preimage_draft is not None:
-                        from .edge_subcurve_preimages import _edge_ancestry_definition
-                        prior_definitions = {edge: _edge_ancestry_definition(model, edge)
-                            for edge in model.edges_using_vertex(duplicate)}
-                    _merge_vertex(model, duplicate, chosen)
-                    if _edge_preimage_draft is not None:
-                        from .edge_subcurve_preimages import _rebind_edge_subcurve_incidence
-                        _rebind_edge_subcurve_incidence(_edge_preimage_draft,
-                            prior_definitions, model=model)
-                    used_vertices.discard(duplicate)
+                for duplicate in candidates:
+                    if duplicate==chosen:
+                        continue
+                    merge_existing_vertex(duplicate, chosen)
                 return chosen
-            for identifier in canonical:
+            for identifier in (() if exact_identity else canonical):
                 # Canonical vertices still in used_vertices were offered by
                 # nearby() and rejected above, provided its 2*tolerance grid
                 # sees every vertex the norm test can accept (no underflow or
@@ -3090,6 +3575,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     vertex_sources[identifier].update(sources)
                     return identifier
             identifier = model.add_point(*point)
+            if exact_identity:
+                generated_stations[identifier]=proof
             canonical.append(identifier); used_vertices.add(identifier)
             # The canonical skip above is exhaustive only while every stored
             # canonical vertex is also of moderate size (no overflowing norm).
@@ -3100,17 +3587,79 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 grid.setdefault(cell(size, model.vertex_position(identifier)), []).append(identifier)
             return identifier
 
-        def edge(path, face_id):
+        exact_section_edges = {}
+
+        def edge(path, face_id, path_index):
             check()
             curve = path.curve
+            if path.source_edge in retained_rulings:
+                descendants = section_descendants.get(path.source_edge,(path.source_edge,))
+                return retained_ruling_edge(model,retained_rulings[path.source_edge],descendants,
+                                            strip_sources[face_id].path_endpoints[path_index])
+            if path.source_edge in retained_caps:
+                edge_id = path.source_edge
+                authored = model.edges[edge_id]
+                if authored.curve!=retained_caps[edge_id]:
+                    raise GeometryError("retained strip cap carrier changed during application")
+                return OrientedEdge(edge_id,curve==authored.curve)
+            if section_bindings and type(path.event) is CapTraceEvent:
+                key = section_key(path.event)
+                binding = section_bindings.get(key)
+                if binding is not None:
+                    section = binding.curve
+                    endpoints = tuple(section.exact_point(t) for t in (0,1))
+                    ids = tuple(section_vertices[path.event.face_id,p] for p in endpoints)
+                    if any(v not in model.vertices for v in ids):
+                        raise GeometryError("shared section lost an exact source vertex")
+                    forward = path.event.source_vertices==endpoints
+                    if not forward and path.event.source_vertices!=endpoints[::-1]:
+                        raise GeometryError("section occurrence differs from its certified endpoints")
+                    if key not in exact_section_edges:
+                        if binding.authored_via is None:
+                            edge_id = model.add_curve(*ids,section)
+                        else:
+                            via = model.add_point(*map(float,binding.authored_via))
+                            model.mark_construction_vertices((via,))
+                            edge_id = model.add_arc(ids[0],via,ids[1])
+                        exact_section_edges[key] = edge_id
+                        edge_curves[edge_id] = freeze_edge(model,edge_id)
+                        joint_ids.add(edge_id)
+                    return OrientedEdge(exact_section_edges[key],forward)
+            if interior is not None:
+                bound = interior.boundary_edge(model, path)
+                if bound is not None:
+                    edge_curves[bound] = curve
+                    joint_ids.add(bound)
+                    return OrientedEdge(bound,True)
             sources = {("face", owner) for owner in (face_id, *path.owners)}
             sources.update(("member", member) for member in path.member_ids)
-            start, end = vertex(curve.evaluate(0.), sources), vertex(curve.evaluate(1.), sources)
-            candidates = []
-            for edge_id in model.edges_using_vertex(start):
-                record = model.edges[edge_id]
-                if {record.start, record.end} == {start, end} and _coincident(curve, edge_curves[edge_id], tolerance):
-                    candidates.append(edge_id)
+            attached = tuple(exact_incidence.get((face_id,path_index,t)) for t in (0,1))
+            if exact_identity:
+                if face_id in strip_sources:
+                    pair=strip_sources[face_id].path_endpoints[path_index]
+                    proofs=tuple(r3.Station.stored(v) for v in pair)
+                else:
+                    proofs=(r3.path_station(path,0),r3.path_station(path,1))
+                start,end=(bound if bound is not None else vertex(None,sources,proof)
+                           for bound,proof in zip(attached,proofs,strict=True))
+            else:
+                start,end=(bound if bound is not None else vertex(curve.evaluate(float(t)),sources)
+                           for t,bound in enumerate(attached))
+            incident = [edge_id for edge_id in model.edges_using_vertex(start)
+                        if {model.edges[edge_id].start,model.edges[edge_id].end}=={start,end}]
+            exact_cap = False
+            if face_id in oblique_sources and path.source_edge is not None:
+                from .rational_conic_span import RationalConicSpan
+                exact_cap = type(curve) is RationalConicSpan
+            if exact_cap:
+                reverse = curve.subcurve(1,0)
+                permitted = section_descendants.get(path.source_edge,{path.source_edge})
+                candidates = [edge_id for edge_id in incident
+                              if edge_id in permitted and edge_curves[edge_id] in (curve,reverse)]
+                if not candidates:
+                    raise GeometryError("oblique cap path lacks its original rational edge or split descendant")
+            else:
+                candidates = [edge_id for edge_id in incident if _coincident(curve,edge_curves[edge_id],tolerance)]
             if candidates:
                 edge_id = min(candidates)
                 if _edge_preimage_draft is not None and len(candidates) > 1:
@@ -3140,12 +3689,40 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 model.tag(EntityRef("edge", edge_id), "intersection_decomposition_seam")
             return OrientedEdge(edge_id, model.edges[edge_id].start == start)
 
+        from .r4_member_decomposition import MemberJunctionArrangement, prepare_junction, retire_caps
+        exact_contacts = {}
         certified_cells = []
         for arrangement in plan.arrangements:
             check()
             tolerance = arrangement.world_tolerance
             face = model.faces[arrangement.face_id]
-            mapping = {index: edge(path, arrangement.face_id) for index, path in enumerate(arrangement.paths)}
+            retired_caps = {}
+            if type(arrangement) is MemberJunctionArrangement:
+                bound, retired_caps, root_id = prepare_junction(model,arrangement,check)
+                mapping = dict(enumerate(bound))
+                exact_contacts[(arrangement.face_id,arrangement.root_edge)] = root_id
+            else:
+                mapping = {index: edge(path, arrangement.face_id,index) for index, path in enumerate(arrangement.paths)}
+            strip = strip_sources.get(face.id)
+            if isinstance(strip,NotchedSource):
+                for index, use in mapping.items():
+                    check()
+                    start,end = model.oriented_start_vertex(use),model.oriented_end_vertex(use)
+                    actual = tuple(tuple(map(Fraction,model.vertex_position(vertex))) for vertex in (start,end))
+                    if actual!=strip.path_endpoints[index]:
+                        raise GeometryError("notched cylinder path differs from its exact source endpoints")
+            for index,path in enumerate(arrangement.paths):
+                if type(path.event) is not CapTraceEvent:
+                    continue
+                key=section_key(path.event)
+                if key not in section_bindings and not isinstance(strip_sources.get(path.event.face_id),NotchedSource):
+                    continue
+                check()
+                edge_id=mapping[index].edge
+                incidence=notched_caps.setdefault(key,{})
+                if (incidence and edge_id not in incidence.values()) or face.id in incidence:
+                    raise GeometryError("notched cap section does not use one edge on both owners")
+                incidence[face.id]=edge_id
             def loop(values):
                 return tuple(OrientedEdge(mapping[index].edge, mapping[index].forward == forward) for index, forward in values)
             loops = [(loop(cell.outer), tuple(loop(hole) for hole in cell.holes)) for cell in arrangement.cells]
@@ -3183,15 +3760,52 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             model._delete_entity("face", face.id)
             children = []
             for outer, holes in loops:
-                outer,support,parameterization,corners=_child_support(model,child_definition,outer,holes,tolerance)
+                if isinstance(strip,NotchedSource):
+                    support,parameterization,corners=face.surface,face.parameterization,None
+                elif type(arrangement) is MemberJunctionArrangement:
+                    # The rational cap pieces bind both trims in the authored cylinder chart.
+                    support,parameterization,corners=face.surface,None,None
+                elif face.id in cone_interiors:
+                    support,parameterization,corners=arrangement.support,None,None
+                elif strip is not None:
+                    outer,support,parameterization,corners=rebase_strip(
+                        model,child_definition,outer,holes,tolerance,strip,
+                        exact_caps=retained_strip_curves.get(face.id,()))
+                else:
+                    outer,support,parameterization,corners=_child_support(model,child_definition,outer,holes,tolerance)
                 if corners is not None and len(corners)!=4:
                     corners=None
                 child = model.add_face_from_loop(outer, corners, surface=support)
                 model._put_entity("face", replace(model.faces[child], holes=holes,
                     metadata=face.metadata, parameterization=parameterization))
+                if isinstance(strip,NotchedSource) or face.id in retained_strip_curves:
+                    from .r4_trim_membership import (CylinderTrim, OrthogonalCylinderTrim, certificate_for,
+                                                     classify_point, oblique_trim_bound)
+                    certificate=certificate_for(model,child,material_holes=True)
+                    if (not oblique_trim_bound(certificate) if isinstance(strip,ObliqueSource) else
+                            type(certificate) not in (CylinderTrim,OrthogonalCylinderTrim)):
+                        raise GeometryError("published notched child lacks its closed cylinder trim proof")
+                    for loop in (outer,*holes):
+                        for use in loop:
+                            check()
+                            point=model.vertex_position(model.oriented_start_vertex(use))
+                            if classify_point(certificate,point,tolerance).state!="Boundary":
+                                raise GeometryError("published notched child has an unqualified boundary vertex")
                 children.append(child)
+            if retired_caps:
+                retire_caps(model,retired_caps)
             remap_face_attachments(model, face, children, snapshots,check)
             model.record_replacement(face.ref, tuple(EntityRef("face", child) for child in children))
+            cone_contact = cone_interiors.pop(face.id,None)
+            if cone_contact is not None:
+                from .r4_cone_interior import apply_cone_interior_contact
+                joint_ids.add(apply_cone_interior_contact(model,cone_contact,children,check))
+        if cone_interiors:
+            raise GeometryError("paired cone graph is missing its two-cell arrangement")
+        if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
+            raise GeometryError("notched cap section lacks one of its two material owners")
+        if interior is not None:
+            joint_ids.update(interior.finish(model, check))
         member_contacts=[]
         for contact in plan.contacts:
             check()
@@ -3199,7 +3813,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             sources = {("member", member) for member, _parameter in contact.member_parameters}
             if contact.face_id is not None:
                 sources.add(("face", contact.face_id))
-            member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
+            exact_vertex = exact_contacts.get((contact.face_id,contact.edge_ids[0])) if len(contact.edge_ids)==1 else None
+            if exact_vertex is not None:
+                if tuple(model.vertex_position(exact_vertex)) != contact.position:
+                    raise GeometryError("applied member junction differs from its source station")
+                member_contacts.append((contact,exact_vertex))
+            else:
+                member_contacts.append((contact,vertex(np.asarray(contact.position), sources)))
         _canonicalize_member_edges(model, edge_curves, plan.axes, joint_ids, check)
         # A later physical trace can coincide with a previously artificial
         # seam. Reconcile after all faces and member edges are canonicalized:
@@ -3211,19 +3831,68 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 model.untag(reference, "intersection_decomposition_seam")
         # Contacts in the immutable plan use the original axis coordinates.
         # Resolve their retained world stations after every split/canonicalization.
-        member_contacts = [(replace(contact, member_parameters=tuple(
+        member_contacts = [(contact if (len(contact.edge_ids)==1 and
+            (contact.face_id,contact.edge_ids[0]) in exact_contacts) else replace(contact, member_parameters=tuple(
             (member, _member_parameter(model, member, np.asarray(contact.position),
                 contact_ranges[member, parameter], contact.world_tolerance))
             for member, parameter in contact.member_parameters)), station)
             for contact, station in member_contacts]
-        for contact in plan.face_contacts:
+        existing_points = []
+        if plan.skew_contacts:
+            from .r4_skew_incidence import apply_contact as apply_skew_contact
+            for contact in plan.skew_contacts:
+                joint_ids.update(apply_skew_contact(model,contact,check,_edge_preimage_draft,intent=policy.intent))
+        for contact in plan.coincident_contacts:
+            check()
+            from .r4_cap_contact_split import CoincidentCapSplit, apply_split
+            if contact in embedded_tangents:
+                from .r4_tangent_embedded import apply_embedded_tangent
+                shared,points = apply_embedded_tangent(model,contact,check,_edge_preimage_draft,merge_existing_vertex)
+                joint_ids.update(shared)
+                existing_points.extend(points)
+                continue
+            if contact in ruling_splits:
+                if not contact.incident(model):
+                    raise GeometryError("coincident cylinder ruling source changed during application")
+                for duplicate, chosen in contact.aliases:
+                    merge_existing_vertex(duplicate, chosen)
+                from .r4_ruling_contact_split import apply_ruling_split
+                joint_ids.update(apply_ruling_split(model, contact, check, _edge_preimage_draft))
+                continue
+            if type(contact) is CoincidentCapSplit:
+                if not contact.incident(model):
+                    raise GeometryError("coincident cylinder cap source changed during application")
+                joint_ids.add(apply_split(model, contact, check, _edge_preimage_draft))
+                continue
+            if not contact.incident(model):
+                raise GeometryError("coincident cylinder source incidence changed during application")
+            if contact.kind == "edge":
+                joint_ids.add(contact.source_id)
+            else:
+                position = tuple(map(float, model.vertex_position(contact.source_id)))
+                existing_points.append((FacePointContact(contact.face_ids, position, contact.world_tolerance),
+                                        contact.source_id,None))
+        for contact, source_vertex, interior_owners in (*((item,None,None) for item in plan.face_contacts), *existing_points):
             check()
             tolerance=contact.world_tolerance
-            station=vertex(np.asarray(contact.position),{('face',face) for face in contact.face_ids})
+            prebound = interior_owners is not None
+            tangent = prebound or contact in tangent_points
+            if tangent and not prebound:
+                from .r4_cylinder_tangent_point import live_tangent_vertices, split_tangent_ports
+                ports = sorted(set(live_tangent_vertices(model,contact)))
+                station = ports[0] if ports else model.add_point(*contact.position)
+                for duplicate in ports[1:]:
+                    merge_existing_vertex(duplicate,station)
+                split_tangent_ports(model,contact,station,check,_edge_preimage_draft)
+            else:
+                station = source_vertex if source_vertex is not None else vertex(
+                    np.asarray(contact.position), {('face',face) for face in contact.face_ids})
             if policy.intent is ConnectionIntent.CONNECT:
                 from .joint_edges import query_joint_edge
                 incident={face for edge_id in model.edges_using_vertex(station)
                           for face in model.faces_using_edge(edge_id)}
+                if prebound:
+                    incident.update(interior_owners)
                 owners={sheet for face in incident for use_id in model._face_structural_uses.get(face,())
                         for sheet in (model.face_uses[use_id].sheet_id,)}
                 selected_owners={sheet for parent in contact.face_ids
@@ -3252,16 +3921,29 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                     for face in sorted(ref.id for ref in model.resolve_ref(EntityRef('face',parent))
                                        if ref.id in incident):
                         point=model.vertex_position(station)
-                        uv=model.face_local_uv(face,point)
-                        residual=_face_contact_residual(model,face,point,uv)
+                        if tangent:
+                            from .attachment_stations import certified_tangent_attachment_station
+                            uv,residual = certified_tangent_attachment_station(model,face,point,tolerance)
+                        elif source_vertex is not None:
+                            from .r4_coincident_cylinders import source_vertex_attachment_station
+                            uv,residual = source_vertex_attachment_station(model,face,point,tolerance)
+                        else:
+                            uv=model.face_local_uv(face,point)
+                            residual=_face_contact_residual(model,face,point,uv)
                         if residual>tolerance:
                             raise GeometryError('canonical face contact exceeds its qualified tolerance')
+                        target_parameters = tuple(ParameterRange(float(value),float(value)) for value in uv)
+                        provenance = {'contract':'ANYGEOMETRY_ANALYTIC_FACE_POINT_JOINT_V1'}
+                        if prebound:
+                            from .attachment_stations import has_qualified_vertex_attachment
+                            if has_qualified_vertex_attachment(model,station,face,target_parameters,residual,tolerance):
+                                continue
                         model.ensure_attachment(None,AttachmentKind.VERTEX_ON_FACE,
                             AttachmentTargetKind.FACE,face,ParameterRange(0.,0.),
-                            tuple(ParameterRange(float(value),float(value)) for value in uv),
+                            target_parameters,
                             source_kind='vertex',source_id=station,connection_intent=ConnectionIntent.CONNECT,
                             evidence=AttachmentEvidence.EXACT,max_residual=residual,tolerance_used=tolerance,
-                            provenance={'contract':'ANYGEOMETRY_ANALYTIC_FACE_POINT_JOINT_V1'})
+                            provenance=provenance)
         if policy.intent in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT):
             from .member_joints import declare_member_contacts, declare_member_boundaries
             declare_member_contacts(model,member_contacts,check,
@@ -3326,6 +4008,10 @@ def _apply_intersections(model, plan, *, policy):
     if isinstance(plan, TopologyCertifiedPlan):
         # A state-T plan is validated before any route dispatch (matrix rows 3-11).
         _validate_policy(plan, effective, model)
+    from .material_arrangement import SourceStationPath
+    if not r3_source_stations.enabled() and any(
+            isinstance(path,SourceStationPath) for arrangement in plan.arrangements for path in arrangement.paths):
+        raise r3_source_stations.StationRefusal("a source-station plan requires its active application context")
     from .existing_material_preparation import is_existing_plan, eligible, apply_existing
     # Mode-agnostic routes: the caller's policy object is passed through unchanged (their policy
     # pins and callbacks must see a change made during the apply); the mode is a separate override.

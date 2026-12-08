@@ -14,7 +14,7 @@ from ._planning_executor import (OwnedPlanner,PlannerDeadline,PlannerSourceChang
 from ._planning_qualification import QualificationDecline,check_ci_equality
 from ._planning_admission import stratified_samples
 from ._planning_values import encode_value,decode_value,comparison_packet,decode_stage_values
-from .serialization import to_dict
+from ._planning_document_scope import to_dict
 from .runtime_diagnostics import _increment
 from .cancellation import is_cancellation_signal
 from .errors import GeometryError

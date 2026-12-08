@@ -57,7 +57,7 @@ from .structural import (
     Orientation,
     validate_structural_topology,
 )
-from .surfaces import CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface
+from .surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface
 from .tolerance import (
     DEFAULT_TOLERANCE_POLICY,
     TolerancePolicy,
@@ -186,6 +186,7 @@ class _StrictAuditState:
         self._face_bounds: dict[int, AABB] = {}
         self._face_points: dict[int, np.ndarray] = {}
         self._face_support_trim_uv: dict[int, tuple[np.ndarray, ...]] = {}
+        self._r4_face_certificates = {}
         self._polygon_cache: dict[tuple[int, int], object] = {}
         # Exact measurements are immutable for the lifetime of this one audit.
         # No cache survives a source revision or changes candidate enumeration.
@@ -267,7 +268,8 @@ class _StrictAuditState:
             }
             parts.update(
                 part_id
-                for face_id in self.model.faces_using_edge(identifier)
+                for face_id in (*self.model.faces_using_edge(identifier),
+                                *self.model.faces_using_interior_edge(identifier))
                 for part_id in self.parts_for_face(face_id)
             )
             self.edge_parts[identifier] = parts
@@ -823,6 +825,13 @@ class _StrictAuditState:
         candidate = np.asarray(uv, dtype=float)
         if candidate.shape != (2,) or not np.all(np.isfinite(candidate)):
             raise GeometryError("support coordinates must contain finite u and v")
+        from .r4_trim_membership import trim_membership_enabled
+
+        if type(self.model.faces[face_id].surface) in (Cylinder, Cone) and trim_membership_enabled():
+            from .r4_cone_trim import native_chart_contains
+
+            cert = self._r4_face_certificate(face_id)
+            return native_chart_contains(cert, candidate, self.model.tolerance.length)
         polygons = self.face_support_trim_loops_uv(face_id)
         if not polygons or not self.model._point_in_polygon(  # noqa: SLF001
             candidate, polygons[0]
@@ -985,6 +994,7 @@ class _StrictAuditState:
 
         structural_errors = validate_structural_topology(
             parts=self.model.parts,
+            interior_face_edges=self.model._interior_face_edges,
             sheets=self.model.sheets,
             face_uses=self.model.face_uses,
             coedges=self.model.coedges,
@@ -1214,7 +1224,8 @@ class _StrictAuditState:
                 for vertex_id in edge.curve.control_vertices:
                     add_vertex(vertex_id, dependants=False)
             if neighbouring_faces:
-                for face_id in self.model.faces_using_edge(edge_id):
+                for face_id in (*self.model.faces_using_edge(edge_id),
+                                *self.model.faces_using_interior_edge(edge_id)):
                     result.add(("face", face_id))
 
         def add_face(face_id: int) -> None:
@@ -1225,6 +1236,8 @@ class _StrictAuditState:
             for loop in (face.loop,) + tuple(face.holes):
                 for oriented in loop:
                     add_edge(oriented.edge, neighbouring_faces=False)
+            for edge_id in self.model.interior_edges_for_face(face_id):
+                add_edge(edge_id, neighbouring_faces=False)
 
         def add_member(member_id: int) -> None:
             member = self.model.members.get(member_id)
@@ -1502,6 +1515,31 @@ class _StrictAuditState:
                 )
         return _PairClassification(True)
 
+    def _r4_face_certificate(self, face_id):
+        from .r4_trim_membership import certificate_for
+
+        if face_id not in self._r4_face_certificates:
+            cert = certificate_for(self.model, face_id, material_holes=True)
+            if cert is None:
+                raise GeometryError("authored trim has no strict-audit certificate")
+            self._r4_face_certificates[face_id] = cert
+        return self._r4_face_certificates[face_id]
+
+    def _certified_vertex_face(self, face_id, point, tolerance):
+        from .r4_cone_trim import project
+        from .r4_trim_membership import classify_point
+
+        cert = self._r4_face_certificate(face_id)
+        membership = classify_point(cert, point, tolerance)
+        if membership.state == "Exterior":
+            return None
+        projection = project(cert, point, tolerance, incidence=True)
+        if projection is None:
+            if membership.state == "Boundary":
+                raise GeometryError("trim boundary and closest-point certificates disagree")
+            return None
+        return (*projection, membership.state.lower())
+
     def classify_vertex_face(
         self, vertex_key: SpatialKey, face_key: SpatialKey
     ) -> _PairClassification:
@@ -1528,20 +1566,31 @@ class _StrictAuditState:
                 return _PairClassification(True)
             return self.unclassified(vertex_key, face_key, "nurbs_vertex_face_not_certified")
         point = self.model.vertex_position(vertex_id)
-        projected, uv, distance = self.project_to_face_support(face_id, point)
         extent = self._face_extent(face_id)
         tolerance = self.tolerance.effective_surface_residual(extent)
-        if distance > tolerance or not self.face_support_contains_uv(face_id, uv):
-            return _PairClassification(True)
-        boundary_distance = min(
-            (
-                self.model.closest_edge_point(oriented.edge, point)[2]
-                for loop in (face.loop,) + tuple(face.holes)
-                for oriented in loop
-            ),
-            default=float("inf"),
-        )
-        location = "boundary" if boundary_distance <= tolerance else "interior"
+        from .r4_trim_membership import trim_membership_enabled
+
+        if type(face.surface) in (Cylinder, Cone) and trim_membership_enabled():
+            try:
+                incidence = self._certified_vertex_face(face_id, point, tolerance)
+            except GeometryError as error:
+                return self.unclassified(vertex_key, face_key, f"r4_vertex_face_refused:{error}")
+            if incidence is None:
+                return _PairClassification(True)
+            projected, uv, distance, location = incidence
+        else:
+            projected, uv, distance = self.project_to_face_support(face_id, point)
+            if distance > tolerance or not self.face_support_contains_uv(face_id, uv):
+                return _PairClassification(True)
+            boundary_distance = min(
+                (
+                    self.model.closest_edge_point(oriented.edge, point)[2]
+                    for loop in (face.loop,) + tuple(face.holes)
+                    for oriented in loop
+                ),
+                default=float("inf"),
+            )
+            location = "boundary" if boundary_distance <= tolerance else "interior"
         intent = self.ownership_intent(
             vertex_key, face_key, IntersectionKind.TOUCH_POINT
         )
@@ -2695,6 +2744,14 @@ class _StrictAuditState:
         edge_id, face_id = edge_key[1], face_key[1]
         edge = self.model.edges[edge_id]
         members = sorted(self.members_for_edge(edge_id))
+        interior = self.model.interior_edges.get(edge_id)
+        if interior is not None and face_id in interior.face_ids and not members:
+            from .interior_edges import bind_interior_edge
+            # Recheck the finite curve and literal owner. This covers this edge/face
+            # incidence only; the face/face audit still checks for other intersections.
+            if bind_interior_edge(self.model, edge_id, interior.face_ids, interior.provenance) == interior:
+                return _PairClassification(True)
+            return self.unclassified(edge_key, face_key, "interior_edge_binding_changed")
         edge_length = self._edge_length(edge_id)
         face_extent = self._face_extent(face_id)
         local_extent = max(edge_length, face_extent)

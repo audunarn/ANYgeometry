@@ -25,6 +25,7 @@ from .exact_curves import EllipticArc
 from .extrusions import BezierDirectrix, EllipseDirectrix
 from .quadric_algebra import QuadricSupport, RuledSupport, TWO_PI, circle_angles, get_plan, ruled_support
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
+from .r4_angular_patch import angular_patch_contains, angular_patch_enabled, both_patch_candidates
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
 _EPS = float(np.finfo(float).eps)
@@ -91,6 +92,8 @@ def _extruded_uv_many(surface, points):
 
 def _inside_patch(surface, point, tolerance):
     """Whether ``point`` (on the support) lies in the surface's native rectangle."""
+    if angular_patch_enabled() and isinstance(surface, (Cylinder, Cone)):
+        return angular_patch_contains(surface, point, tolerance)
     if isinstance(surface, Plane):
         return True
     if isinstance(surface, ExtrudedSurface):
@@ -105,6 +108,11 @@ def _inside_patch(surface, point, tolerance):
 
 def _inside_patch_many(surface, points, tolerance):
     """Vectorized :func:`_inside_patch` (the same angle-on-sweep rule as ``Cylinder.local_uv``)."""
+    if angular_patch_enabled() and isinstance(surface, (Cylinder, Cone)):
+        # A mixed int/float input must retain each stored scalar value.
+        # NumPy's usual common dtype may round an integer before certification.
+        rows = np.atleast_2d(np.asarray(points, dtype=object))
+        return np.asarray([angular_patch_contains(surface, point, tolerance) for point in rows], dtype=bool)
     points = np.atleast_2d(points)
     if isinstance(surface, Plane):
         return np.ones(len(points), dtype=bool)
@@ -228,6 +236,10 @@ def charts_support(first_surface, second_surface, *, tolerance=1e-10, cancellati
     lo, hi = sorted((start, start + sweep))
     tol = tolerance / max(1.0, _max_radius(first_surface))
     _poll(cancellation_check)
+    if angular_patch_enabled() and (isinstance(first_surface,Cone) or isinstance(second_surface,Cone)):
+        for surface in (first_surface,second_surface):
+            if isinstance(surface,(Cylinder,Cone)) and surface.start_angle+surface.sweep_angle == surface.start_angle:
+                raise GeometryError("R4 cone chart lacks distinct authored angular limits at the output scale")
     folds, nodes = _fold_split(plan)
     fold_angles = _in_range(folds, lo, hi, tol)
     node_angles = _in_range(nodes, lo, hi, tol)
@@ -347,14 +359,19 @@ def _generator_segments(first_surface, second_surface, plan, angle, tolerance):
                 s = float(normal @ (np.asarray(plane.origin) - start)) / rate
                 if z_lo < s < z_hi:
                     cuts.append(s)
-    cuts = _merge(cuts, 1e-14)
+    mixed_angular_patch = (angular_patch_enabled()
+                           and {type(first_surface), type(second_surface)} == {Cylinder, ExtrudedSurface})
+    # A fixed parameter gap can erase a positive-length common generator
+    # before the two material domains get a chance to clip it.
+    cuts = sorted(set(cuts)) if mixed_angular_patch else _merge(cuts, 1e-14)
+    join_gap = 0.0 if mixed_angular_patch else 1e-14
     stretches = []
     for lower, upper in zip(cuts, cuts[1:]):
         if (upper - lower) * float(np.linalg.norm(direction)) <= tolerance:
             continue
         middle = start + .5 * (lower + upper) * direction
-        if _inside_patch(first_surface, middle, tolerance) and _inside_patch(second_surface, middle, tolerance):
-            if stretches and abs(stretches[-1][1] - lower) <= 1e-14:
+        if both_patch_candidates(_inside_patch, first_surface, second_surface, middle, tolerance):
+            if stretches and abs(stretches[-1][1] - lower) <= join_gap:
                 stretches[-1][1] = upper
             else:
                 stretches.append([lower, upper])
@@ -375,7 +392,8 @@ def _apex_contacts(first_surface, second_surface, tolerance):
         apex = np.asarray(cone.origin) - (float(cone.radius_start) / slope) * np.asarray(cone.axis)
         quadric = QuadricSupport.from_surface(other)
         scale = float(quadric.gradient_norm(apex)) + tolerance
-        if abs(float(quadric.value(apex))) <= tolerance * scale and _inside_patch(cone, apex, tolerance)                 and _inside_patch(other, apex, tolerance):
+        if (abs(float(quadric.value(apex))) <= tolerance * scale
+                and both_patch_candidates(_inside_patch, cone, other, apex, tolerance)):
             contacts.append(tuple(float(v) for v in apex))
     return contacts
 
@@ -400,10 +418,19 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None)
     """
     if not isinstance(plane, Plane) or not isinstance(cone, Cone):
         raise GeometryError("analytic plane/cone intersection needs a Plane and a Cone")
+    active = angular_patch_enabled()
+    if active:
+        from .r4_cone_support import certified_plane_section
+
+        section = certified_plane_section(plane, cone, tolerance, lambda: _poll(cancellation_check))
+        if section is not None:
+            return section
     first = RuledSupport.from_surface(cone)
     plan = get_plan(first, plane)
     a_hp, b_hp, c_hp = plan.hp
     if c_hp.is_zero():
+        if active:
+            raise GeometryError("rounded cone support disagrees with the exact plane–apex incidence")
         return _plane_through_apex(plane, cone, plan, tolerance, cancellation_check)
     if not plan.pole_roots():
         return _plane_cone_ellipse(plane, cone, plan, tolerance, cancellation_check)
@@ -632,8 +659,15 @@ def cone_support(a, b, *, tolerance=1e-10, cancellation_check=None):
         return plane_cone_support(b, a, tolerance=tolerance, cancellation_check=cancellation_check)
     if not isinstance(b, (Cylinder, Cone)):
         raise GeometryError("a Cone meets a Plane, Cylinder or Cone")
-    relation = _coaxial(RuledSupport.from_surface(a), RuledSupport.from_surface(b), tolerance)
-    if relation is not None:
-        return _coaxial_rings(a, b, relation, tolerance)
+    if angular_patch_enabled():
+        from .r4_cone_support import certified_parallel_section
+
+        section = certified_parallel_section(a,b,tolerance,lambda: _poll(cancellation_check))
+        if section is not None:
+            return section
+    else:
+        relation = _coaxial(RuledSupport.from_surface(a), RuledSupport.from_surface(b), tolerance)
+        if relation is not None:
+            return _coaxial_rings(a, b, relation, tolerance)
     first, second = (a, b) if _prefer_first(a, b) else (b, a)
     return charts_support(first, second, tolerance=tolerance, cancellation_check=cancellation_check)

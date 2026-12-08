@@ -407,6 +407,7 @@ class IntersectionComponent:
             from .branch_curves import BezierQuadricCurve
             from .support_curves import PlaneNurbsCurve
             from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
+            from .rational_conic_span import RationalConicSpan
             if isinstance(self.analytic_curve, PlaneNurbsCurve):
                 from .nurbs_runtime_binding import validate_section_runtime
                 validate_section_runtime(self.analytic_curve)
@@ -414,7 +415,7 @@ class IntersectionComponent:
                     raise GeometryError('implicit NURBS component requires complete residual qualification')
             if not isinstance(self.analytic_curve, (LinePath, BezierPath, EllipticArc, CylinderIntersectionCurve,
                                                      QuadricIntersectionCurve, BezierQuadricCurve, PlaneNurbsCurve,
-                                                     NurbsSurfaceIntersectionCurve)):
+                                                     NurbsSurfaceIntersectionCurve, RationalConicSpan)):
                 raise GeometryError("component analytic_curve must be an immutable exact curve")
         object.__setattr__(self, "direction", direction)
         object.__setattr__(self, "max_residual", residual)

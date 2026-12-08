@@ -1663,3 +1663,26 @@ if __name__=='__main__':raise SystemExit(main())
     assert observed['mode'] == 'exact' and observed['plan_type'] == 'IntersectionPlan'
     assert not any(observed['route_and_query_calls'].values())
     assert observed['t2b_mode_counter'] == 0
+
+
+def test_r4_coincident_orientation_uses_axial_projection_without_angle_snap(monkeypatch):
+    from anygeometry import material_arrangement, surfaces
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+
+    model,strips,_ = _strips_and_fin()
+    if not model.sheets:
+        model.add_sheet(strips)
+
+    def forbidden(*_args):
+        pytest.fail("R4 orientation reached the legacy angle snap")
+
+    with experimental_angular_patch(),experimental_trim_membership():
+        baseline = plan_intersections(model,strips[:2],policy=T)
+        monkeypatch.setattr(surfaces,"_angle_on_sweep",forbidden)
+        monkeypatch.setattr(material_arrangement,"_angle_on_sweep",forbidden)
+        with collect_runtime_diagnostics() as counters:
+            plan = plan_intersections(model,strips[:2],policy=T)
+        assert counters["t2b_coincident_exact_output"] == 1
+        assert plan.content_checksum == baseline.content_checksum
+        assert not plan.arrangements and not plan.coincident_contacts

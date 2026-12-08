@@ -13,6 +13,7 @@ import numpy as np
 
 from .arrangement_geometry import LinePath, point_parameters
 from .errors import GeometryError
+from .exact_predicates import exact
 from .identity import EntityHandle
 from .material_arrangement import MaterialDomain, arrange_material
 from .member_arrangements import _support_roots
@@ -112,6 +113,21 @@ def _selected_faces(model, operands):
     return tuple(sorted(faces))
 
 
+def _arranged_material_area(domain, tolerance, area_tolerance, cancellation_check, *, claimed=None):
+    arrangement = arrange_material(
+        domain, (), tolerance=tolerance, area_tolerance=area_tolerance,
+        cancellation_check=lambda: (_check(cancellation_check, "trim arrangement") or False),
+    )
+    trim = domain._r4_trim_certificate() if type(domain.support) is Cylinder else None
+    if trim is not None:
+        from .r4_cylinder_ordering import authored_world_area
+
+        return authored_world_area(
+            trim, area_tolerance, lambda: _check(cancellation_check, "trim physical area"), claimed=claimed
+        )
+    return domain.material_world_area(arrangement)
+
+
 def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False):
     _check(cancellation_check, "trimmed surface chart qualification")
     from .source_tensor_chart import source_tensor_chart
@@ -121,12 +137,18 @@ def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False
     length = float(np.linalg.norm(np.max([box[1] for box in boxes],axis=0)
                                   - np.min([box[0] for box in boxes],axis=0)))
     tolerance = model.tolerance.effective_length(length)
-    for loop in domain.boundaries:
-        for path in loop:
-            roots = _support_roots(path.curve, domain.support, tolerance,
-                lambda: _check(cancellation_check, "trim support predicate"))
-            if roots is not None:
-                raise GeometryError(f"face {face_id} trim is not contained in its analytic support")
+    trim = domain._r4_trim_certificate(require_cylinder=True) if type(domain.support) is Cylinder else None
+    if trim is not None and all(
+        sector.boundary_error <= exact(tolerance) for sector in (trim, *trim.holes)
+    ):
+        _check(cancellation_check, "trim support predicate")
+    else:
+        for loop in domain.boundaries:
+            for path in loop:
+                roots = _support_roots(path.curve, domain.support, tolerance,
+                    lambda: _check(cancellation_check, "trim support predicate"))
+                if roots is not None:
+                    raise GeometryError(f"face {face_id} trim is not contained in its analytic support")
     from .nurbs import NurbsSurface
     if isinstance(domain.support, NurbsSurface):
         # NURBS material is established by the owner's chart predicates, not
@@ -163,10 +185,9 @@ def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False
         if not np.isfinite(material_area) or material_area <= 0:
             raise GeometryError('plane implicit material area estimate is not positive')
     else:
-        arrangement = arrange_material(domain, (), tolerance=tolerance,
-            area_tolerance=model.tolerance.effective_area(length),
-            cancellation_check=lambda: (_check(cancellation_check, "trim arrangement") or False))
-        material_area = domain.material_world_area(arrangement)
+        material_area = _arranged_material_area(
+            domain, tolerance, model.tolerance.effective_area(length), cancellation_check
+        )
     return TrimmedSurfaceChart(model.handle("face",face_id), tuple(
         model.handle("face_use",identifier) for identifier,use in sorted(model.face_uses.items())
         if use.face_id == face_id), domain, tolerance, material_area)
@@ -275,9 +296,14 @@ def validate_trimmed_surface_charts_binding(model, result, *, expected_revision=
         if chart.world_tolerance != model.tolerance.effective_length(length):
             raise GeometryError("trimmed chart tolerance binding changed")
         area_tolerance=model.tolerance.effective_area(length)
-        native_tolerance=area_tolerance/live.area_jacobian
-        area=live.original_world_area(native_tolerance*.05*live.area_jacobian)
-        if not np.isfinite(chart.material_area) or abs(area-chart.material_area)>area_tolerance:
+        if type(live.support) is Cylinder and live._r4_trim_certificate(require_cylinder=True) is not None:
+            area = _arranged_material_area(
+                live, chart.world_tolerance, area_tolerance, cancellation_check, claimed=chart.material_area
+            )
+        else:
+            native_tolerance=area_tolerance/live.area_jacobian
+            area=live.original_world_area(native_tolerance*.05*live.area_jacobian)
+        if area is None or not np.isfinite(chart.material_area) or abs(area-chart.material_area)>area_tolerance:
             raise GeometryError("trimmed chart material area binding changed")
         for use in chart.face_uses:
             _handle(model,use)
@@ -322,8 +348,19 @@ def evaluate_trimmed_surface_chart(model,result,face,parameters,*,require_materi
     if chart is None:
         raise GeometryError("face is not selected by the trimmed chart binding")
     values,rows=_rows(parameters)
+    trim = None
+    if require_material and type(chart.support) is Cylinder:
+        trim = chart.domain._r4_trim_certificate()
+    if trim is not None:
+        from .r4_cone_trim import native_chart_contains
+
+        for row in rows:
+            _check(cancellation_check, "trim chart material evaluation")
+            if not native_chart_contains(trim, row, chart.world_tolerance):
+                raise GeometryError("trimmed chart sample is outside material")
+
     positions=np.asarray([chart.support.evaluate(*uv) for uv in rows],dtype=float).reshape((-1,3))
-    if require_material:
+    if require_material and trim is None:
         for point in positions:
             boundary=any(point_parameters(path.curve,point,tolerance=chart.world_tolerance)
                          for loop in chart.boundaries for path in loop)

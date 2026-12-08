@@ -25,6 +25,7 @@ from .errors import GeometryError
 from .exact_predicates import correctly_rounded_sqrt, exact_dot, exact_vector
 from .planar_exact import ExactPlane
 from . import planar_stations as stations
+from . import r3_source_stations as r3
 from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
@@ -32,6 +33,8 @@ from .extrusions import EllipseDirectrix
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep
 from .nurbs import NurbsSurface
 from . import nurbs_domain
+from . import r4_trim_membership as _r4_trim
+from . import r4_cylinder_ordering as _r4_order
 
 _EPS = float(np.finfo(float).eps)
 
@@ -236,6 +239,16 @@ class ArrangementPath:
     owners: tuple[int, ...] = ()
     decomposition: bool = False
     member_ids: tuple[int, ...] = ()
+    event: object | None = field(default=None, kw_only=True, hash=False, compare=False, repr=False,
+                                 metadata={"definition": False})
+
+
+@dataclass(frozen=True, slots=True)
+class SourceStationPath(ArrangementPath):
+    identity_curve: object = field(kw_only=True,repr=False,compare=False,metadata={"definition":False})
+    endpoint_stations: tuple = field(kw_only=True)
+    parameter_source: object = field(kw_only=True,default=None)
+    cap_source: object = field(kw_only=True,default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +281,8 @@ class MaterialDomain:
     face_id: int
     support: Plane | Cylinder | Cone | ExtrudedSurface | NurbsSurface
     boundaries: tuple[tuple[ArrangementPath, ...], ...]
+    _r4_binding: tuple[_r4_trim.CylinderTrim | _r4_trim.ConeTrim, tuple, _r4_order.CylinderOrdering | None] | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     # Instance-lifetime reuse of the support's exact chart (see _exact_chart).
     _exact_chart_cache: tuple | None = field(default=None, init=False, hash=False,
                                              compare=False, repr=False, metadata={"definition": False})
@@ -589,18 +604,71 @@ class MaterialDomain:
                         # provide the full affine frame, including scale/shear.
                         support=Plane(origin,first,second)
                         break
+        certificate = (_r4_trim.certificate_for(model, face_id, material_holes=True)
+                       if _r4_trim.trim_membership_enabled() else None)
+        ordering = (_r4_order.bind_ordering(model, face_id, certificate)
+                    if type(certificate) in (
+                        _r4_trim.CylinderTrim, _r4_trim.OrthogonalCylinderTrim, _r4_trim.RationalChildTrim,
+                        _r4_trim.ConeTrim,
+                    ) else None)
         boundaries = []
         for loop in (face.loop, *face.holes):
             paths = []
             for use in loop:
                 curve = freeze_edge(model, use.edge)
+                original_curve=curve
                 if not use.forward:
                     curve = curve.subcurve(1., 0.)
                 decomposition = "intersection_decomposition_seam" in model.tags_for(
                     EntityRef("edge", use.edge))
-                paths.append(ArrangementPath(curve, use.edge, decomposition=decomposition))
+                path=ArrangementPath(curve,use.edge,decomposition=decomposition)
+                if r3.enabled():
+                    from .curves import Arc
+                    parameter_source=(None if type(model.edges[use.edge].curve) is Arc else
+                                      r3.ParameterSource(original_curve).restrict(
+                                          0 if use.forward else 1,1 if use.forward else 0))
+                    path=r3.bound_path(path,curve,*(
+                        r3.Station.stored(model.vertex_position(v)) for v in
+                        (model.oriented_start_vertex(use),model.oriented_end_vertex(use))),parameter_source=parameter_source)
+                paths.append(path)
             boundaries.append(tuple(paths))
-        return cls(face_id, support, tuple(boundaries))
+        boundaries = tuple(boundaries)
+        binding = (certificate, boundaries, ordering) if certificate is not None else None
+        return cls(face_id, support, boundaries, _r4_binding=binding)
+
+    def _r4_trim_certificate(self, *, require_cylinder=False):
+        if _r4_trim.trim_membership_enabled() and self._r4_binding is not None:
+            certificate, boundaries, _ = self._r4_binding
+            if certificate.support is not self.support or certificate.face_id != self.face_id or boundaries is not self.boundaries:
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "domain_binding", "support, face or boundary identity changed")
+            return certificate
+        if _r4_trim.trim_membership_enabled():
+            if isinstance(self.support, Cone):
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "cone_source", "missing authored face binding")
+            if require_cylinder and isinstance(self.support, Cylinder):
+                predicate = "hole_source" if len(self.boundaries) > 1 else "cylinder_source"
+                if predicate == "cylinder_source":
+                    from .r4_angular_patch import require_trim_decision_frame
+
+                    require_trim_decision_frame(self.support, self.face_id)
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, predicate, "missing authored cylinder loop binding")
+        return None
+
+    def _r4_cylinder_ordering(self, *, material_holes=False, authored_only=False):
+        certificate = self._r4_trim_certificate()
+        if certificate is None or type(certificate) is _r4_trim.ConeTrim or (isinstance(certificate, _r4_trim.CylinderTrim)
+                                   and certificate.holes and not material_holes):
+            return None
+        if isinstance(certificate, _r4_trim.RationalChildTrim) and not authored_only:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "rational_child_ordering",
+                                                "generated child topology lacks a certified ordering")
+        if isinstance(certificate, _r4_trim.AlgebraicChildTrim):
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"algebraic_child_ordering",
+                                                "algebraic trim ports require source-bound topology ordering")
+        if _r4_trim.oblique_trim_bound(certificate):
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"oblique_ordering",
+                                                "oblique cap topology requires certified junction ordering")
+        return self._r4_binding[2]
 
     def at_apex(self, point):
         """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point."""
@@ -623,6 +691,17 @@ class MaterialDomain:
         return uv
 
     def uv(self, curve, parameter):
+        if _r4_trim.trim_membership_enabled() and (isinstance(self.support, Cone) or
+                (self._r4_binding is not None and (
+                    isinstance(self._r4_binding[0],(_r4_trim.RationalChildTrim,_r4_trim.AlgebraicChildTrim,
+                                                     _r4_trim.OrthogonalCylinderTrim))
+                    or _r4_trim.oblique_trim_bound(self._r4_binding[0])))):
+            from .r4_cone_trim import station_uv
+            return station_uv(self._r4_trim_certificate(), curve, parameter)
+        ordering = self._r4_cylinder_ordering()
+        if ordering is not None:
+            return np.asarray([float((box.lo + box.hi) / 2)
+                               for box in _r4_order.lifted_coordinates(ordering, curve, parameter)])
         if isinstance(self.support, NurbsSurface):        # the pcurve's chart point; never an inversion
             return nurbs_domain.uv(self, curve, parameter)
         if isinstance(self.support, ExtrudedSurface):
@@ -745,6 +824,30 @@ class MaterialDomain:
         return self._exact_chart().uv(position)
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
+        certificate = self._r4_trim_certificate(require_cylinder=True)
+        if type(certificate) is _r4_trim.CylinderTrim:
+            from .r4_cone_trim import classify_chart
+
+            outer = replace(certificate,holes=()) if certificate.holes else certificate
+            for source,sector in zip(self.boundaries,(outer,*certificate.holes),strict=True):
+                if loop is source:
+                    result = classify_chart(sector,uv,tolerance)
+                    return result.state=="Interior" or (result.state=="Boundary" and boundary)
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"cylinder_loop","loop lacks an authored trim certificate")
+        if isinstance(certificate, _r4_trim.OrthogonalCylinderTrim):
+            from .r4_cone_trim import classify_chart
+            for source,projected in zip(self.boundaries,certificate.projected_loops,strict=True):
+                if loop is source:
+                    result = classify_chart(replace(certificate,projected_loops=(projected,)),uv,tolerance)
+                    return result.state == "Interior" or (result.state == "Boundary" and boundary)
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"orthogonal_loop","generated loop lacks a bound source")
+        if (isinstance(certificate, (_r4_trim.ConeTrim, _r4_trim.RationalChildTrim, _r4_trim.AlgebraicChildTrim))
+                or _r4_trim.oblique_trim_bound(certificate)):
+            from .r4_cone_trim import classify_chart
+            if loop is not self.boundaries[0]:
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "cone_loop", "generated loop lacks an authored certificate")
+            result = classify_chart(certificate, uv, tolerance)
+            return result.state == "Interior" or (result.state == "Boundary" and boundary)
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -891,6 +994,13 @@ class MaterialDomain:
         return 1 if before <= 0 else -1
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
+        certificate = self._r4_trim_certificate(require_cylinder=True)
+        if certificate is not None:
+            result = _r4_trim.classify_station(certificate, curve, parameter, tolerance)
+            return result.state == "Interior" or (result.state == "Boundary" and boundary)
+        if isinstance(self.support, (Cylinder, Cone)):
+            from .r4_angular_patch import require_trim_decision_frame
+            require_trim_decision_frame(self.support, self.face_id)
         uv = None
         if self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
             uv = self._exact_station_uv(curve, parameter)          # exact station (robust-predicate R1b/R1c)
@@ -956,12 +1066,19 @@ class MaterialDomain:
                     value -= constant_v[id(curve)]*(last[0]-first[0])
                 return value
         elif isinstance(support, (Cylinder, Cone)):
+            certified_cylinder = type(support) is Cylinder and _r4_trim.trim_membership_enabled()
+            trim = self._r4_trim_certificate() if certified_cylinder else None
+            hole_ordering = (self._r4_cylinder_ordering(material_holes=True)
+                             if type(trim) is _r4_trim.CylinderTrim and trim.holes else None)
+
             def integrand(curve, parameters):
                 world = curve.evaluate(parameters)
                 direction = curve.derivative(parameters)
                 offset = world-support.origin
                 if isinstance(support, Cone):
                     v = offset @ support.axis/support.height              # the axial fraction, as Cone.local_uv
+                elif certified_cylinder:
+                    v = np.asarray([float(point @ support.axis)/support.height for point in offset])
                 else:
                     v = np.asarray([support.local_uv(point)[1] for point in world])
                 x, y = offset @ support.radial_direction, offset @ support.circumferential_direction
@@ -975,7 +1092,14 @@ class MaterialDomain:
                 return -v*((x*dy-y*dx)/(x*x+y*y)/support.sweep_angle)
 
             def boundary(curve):
-                first, last = self.uv(curve, 0.), self.uv(curve, 1.)
+                if hole_ordering is None:
+                    first, last = self.uv(curve, 0.), self.uv(curve, 1.)
+                else:
+                    first, last = (
+                        tuple(float((box.lo+box.hi)/2)
+                              for box in _r4_order.lifted_coordinates(hole_ordering, curve, t))
+                        for t in (0, 1)
+                    )
                 return .5*(last[0]*last[1]-first[0]*first[1])
         else:
             def integrand(curve, parameters):
@@ -2724,6 +2848,8 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         try:
             arrangement = _arrange_material_once(domain, traces, seam_rotation=_SEAM_RETRY_ROTATION, **options)
         except Exception as error:
+            if isinstance(error, _r4_trim.TrimMembershipRefusal):
+                raise
             if isinstance(error, GeometryError) and str(error).endswith("cancelled"):
                 raise                               # a cancellation from within the retry, as raised
             # Any other retry failure: a cancellation requested meanwhile wins, else the original refusal
@@ -2752,6 +2878,8 @@ def _ring_split_attempt(domain, traces, options):
     try:
         arrangement = _arrange_material_once(domain, traces, seam_policy="ring_split", record=record, **options)
     except GeometryError as error:
+        if isinstance(error, _r4_trim.TrimMembershipRefusal):
+            raise
         if str(error).endswith("cancelled"):
             raise
         if cancellation_check is not None and cancellation_check():
@@ -2793,9 +2921,48 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         if max_predicates is not None and examined > max_predicates:
             raise GeometryError("intersection arrangement predicate budget exhausted")
 
+    if _r4_trim.trim_membership_enabled() and isinstance(domain.support, Cone):
+        from .r4_cone_cell_ordering import arrange_cone_graphs
+
+        return arrange_cone_graphs(domain,tuple(traces),points,tolerance,native_area_tolerance,check)
     traces = tuple(traces)                      # read more than once (E1 gate, clipping)
+    if _r4_trim.oblique_trim_bound(domain._r4_trim_certificate(require_cylinder=True)):
+        from .r4_oblique_trim import arrange_authored_cell
+        return arrange_authored_cell(domain,traces,points,tolerance,native_area_tolerance,check)
     boundaries = [path for loop in domain.boundaries for path in loop]
     paths = list(boundaries)
+    ordering = (domain._r4_cylinder_ordering(material_holes=True, authored_only=not traces and not points)
+                if _r4_trim.trim_membership_enabled() else None)
+    if ordering is not None:
+        check()
+        _r4_order.certify_lift(ordering,tolerance)
+        if isinstance(ordering.trim,_r4_trim.OrthogonalCylinderTrim):
+            if points:
+                ordering.refuse("junction_incidence","retained orthogonal cuts require source-bound cap curves")
+            from .r4_orthogonal_cuts import arrange_cuts
+            return arrange_cuts(domain,ordering,boundaries,traces,tolerance,native_area_tolerance,check)[0]
+        periodic = _r4_order.full_turn_sector(ordering.trim)
+        if not traces and not points:
+            if not periodic:
+                from .exact_predicates import exact
+                from .r4_coincident_curve import _native_extent
+
+                _native_extent(ordering.trim, exact(tolerance))
+            outer, holes, area, orientation = _r4_order.authored_sector_cell(
+                ordering, paths, tolerance, native_area_tolerance, check,
+            )
+            return MaterialArrangement(domain.face_id, tuple(paths), (ArrangementCell(outer, holes),), area,
+                                       tolerance, native_area_tolerance, domain.support, orientation)
+        if points:
+            if ordering.trim.holes or periodic:
+                ordering.refuse("junction_incidence", "generated holed-cylinder incidence requires source events")
+            from .r4_member_decomposition import member_junction_arrangement
+
+            return member_junction_arrangement(
+                domain, ordering, boundaries, traces, points, tolerance, native_area_tolerance, check
+            )
+        return _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolerance,
+                                               native_area_tolerance, check)
     # Station model (robust-predicate R1b step 2a): on a Plane support every
     # straight piece keeps its exact end positions (``segments[index]``); its
     # splits, junctions and vertex identities are decided on them, and its
@@ -2809,13 +2976,27 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     segments = {index: stations.segment_of(path.curve) for index, path in enumerate(paths)
                 if exact and type(path.curve) is LinePath}
 
+    if r3.enabled():
+        for index in segments:
+            path=paths[index]
+            if isinstance(path,SourceStationPath) and path.identity_curve is path.curve:
+                start,end=path.endpoint_stations
+                if start.point and end.point:
+                    segments[index]=stations.Segment(start.point,end.point)
+
     def add_clipped(path, curve):
         if exact and type(curve) is LinePath:
             for segment in _clip_line_exact(domain, curve, tolerance, check, deferred=deferred):
                 segments[len(paths)] = segment
                 paths.append(replace(path, curve=stations.to_line(segment)))
         else:
-            paths.extend(replace(path, curve=piece) for piece in _clip(domain, curve, tolerance, check))
+            if r3.enabled() and isinstance(path,SourceStationPath):
+                for lo,hi in _clip_intervals(domain,curve,tolerance,check):
+                    piece=curve.subcurve(lo,hi)
+                    paths.append(r3.bound_path(path,piece,r3.path_station(path,lo),
+                                              r3.path_station(path,hi),span=(lo,hi)))
+            else:
+                paths.extend(replace(path, curve=piece) for piece in _clip(domain, curve, tolerance, check))
 
     # RING-SPLIT: the input trace of every clipped piece (its same-trace rule); only in that mode.
     sources = {} if seam_policy == "ring_split" else None
@@ -2839,7 +3020,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                         deferred=deferred, rotation=seam_rotation, **policy_options)
         if record is not None:
             record["seams"] = seams
-    else:
+    elif ordering is None:
         # Interior-ended traces need material decomposition seams. Their physical
         # directions must not inherit scale/shear from an affine support chart.
         endpoints = [np.asarray(point.position) for point in points
@@ -2889,9 +3070,15 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                     continue
                 splits[index].extend(point_parameters(path.curve, point.position, tolerance=tolerance))
                 probed = True
+    proven_cuts=r3.recover_ruling_splits(paths,domain.face_id,tolerance) if r3.enabled() else {}
+    source_cuts={}
     for first in range(len(paths)):
         for second in range(first+1, len(paths)):
             check()
+            if ordering is not None:
+                # The proved authored cap/ruling rectangle already supplies
+                # exactly these incidences; frozen arcs may round their joins.
+                continue
             if first in segments and second in segments:
                 # Main's pair skip (some box gap > tol), decided on the exact boxes.
                 if stations.boxes_separated(segments[first], segments[second], tolerance):
@@ -2923,6 +3110,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 continue
             for a, b in curve_junctions(paths[first].curve, paths[second].curve, tolerance=tolerance,
                                        cancellation_check=lambda:(check() or False)):
+                if proven_cuts:
+                    r3.bind_reported_junction(proven_cuts,source_cuts,first,second,a,b,paths,tolerance)
                 splits[first].append(Fraction(float(a)) if first in segments else a)
                 splits[second].append(Fraction(float(b)) if second in segments else b)
 
@@ -2947,17 +3136,31 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     stored_of = {}
     support_chart = ExactPlane.from_plane(domain.support) if deferred else None
     chart_index = {}
-    def vertex(point, station=None):
-        if segments:
+    source_vertices = []
+    exact_identity = r3.enabled()
+    def vertex(point, station=None, proof=None):
+        if exact_identity or segments:
             floats = np.asarray(stations.rounded(station)) if station is not None else point
             # S3: stations with equal exact chart coordinates are one vertex (inputs may lie up to
             # tol off the support); otherwise main's lowest-index world-distance identity.
             key = support_chart.uv(station) if (deferred and station is not None) else None
             index = chart_index.get(key) if key is not None else None
             if index is None:
-                index = lookup.find(station, floats)
+                if exact_identity:
+                    proof=r3.Station.stored(station) if station is not None else proof
+                    if proof is None:
+                        raise r3.StationRefusal("arrangement vertex lacks a certified source station")
+                    index=r3.first_fit(source_vertices,proof,tolerance)
+                else:
+                    index = lookup.find(station, floats)
             if index is None:
-                lookup.add(station, floats)
+                if exact_identity:
+                    floats=np.asarray(r3.output(proof,tolerance))
+                    if any(np.array_equal(floats,old) for old in vertices):
+                        raise r3.StationRefusal("distinct arrangement stations have identical output coordinates")
+                    source_vertices.append(proof)
+                else:
+                    lookup.add(station, floats)
                 vertices.append(floats.copy()); incidence.append([])
                 index = len(vertices)-1
             if key is not None:
@@ -2977,6 +3180,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         # S9 also for derived stations (seams, clipped pieces) before identification.
         _check_support(domain, [p for segment in segments.values() for p in segment], tolerance)
     endpoints_by_edge, edge_segments = [], {}
+    cylinder_entries = []
     boundary_uses = []                              # (path index, edge index, same direction)
     for path_index, (path, parameters) in enumerate(zip(paths, splits)):
         segment = segments.get(path_index)
@@ -2990,8 +3194,16 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 curve = stations.to_line(piece)
                 start, end = vertex(None, piece[0]), vertex(None, piece[1])
             else:
-                curve = path.curve.subcurve(a, b)
-                start, end = vertex(curve.evaluate(0.)), vertex(curve.evaluate(1.))
+                curve = path.curve if ordering is not None else path.curve.subcurve(a, b)
+                if exact_identity:
+                    resolved=tuple(source_cuts.get((path_index,Fraction(t))) for t in (a,b))
+                    source_pair=tuple(value[0] if value is not None else r3.path_station(path,t)
+                                      for t,value in zip((a,b),resolved,strict=True))
+                    source_span=tuple(value[1] if value is not None else Fraction(t)
+                                      for t,value in zip((a,b),resolved,strict=True))
+                    start,end=(vertex(None,proof=proof) for proof in source_pair)
+                else:
+                    start, end = vertex(curve.evaluate(0.)), vertex(curve.evaluate(1.))
             if start == end:
                 if segment is not None and deferred:
                     # S4 (T-b/D8 design, slice E1): the one place a split sub-piece is
@@ -3049,15 +3261,33 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                 and np.linalg.norm(curve.evaluate(.5)-old.evaluate(.5)) <= tolerance):
                             duplicate = index; break
             if duplicate is not None:
+                if ordering is not None:
+                    ordering.refuse("junction_incidence", "coincident cylinder edges need exact overlap ownership")
                 if deferred and path_index < len(boundaries):
                     boundary_uses.append((path_index, duplicate, endpoints_by_edge[duplicate][0] == start))
                 old = edges[duplicate]
-                edges[duplicate] = ArrangementPath(old.curve, old.source_edge or path.source_edge,
+                combined = ArrangementPath(old.curve, old.source_edge or path.source_edge,
                     tuple(sorted(set((*old.owners, *path.owners)))), old.decomposition and path.decomposition,
                     tuple(sorted(set((*old.member_ids, *path.member_ids)))))
+                edges[duplicate]=(r3.bound_path(combined,old.curve,*old.endpoint_stations,parameter_source=old.parameter_source)
+                                  if exact_identity else combined)
                 continue
             index = len(edges)
-            edges.append(replace(path, curve=curve))
+            if exact_identity:
+                if segment is not None:
+                    source_pair=tuple(r3.Station.stored(x) for x in piece)
+                    edge_path=r3.bound_path(path,curve,*source_pair,
+                        parameter_source=r3.ParameterSource(LinePath(*piece)))
+                else:
+                    edge_path=r3.bound_path(path,curve,*source_pair,span=source_span)
+                edges.append(edge_path)
+            else:
+                edges.append(replace(path, curve=curve))
+            if ordering is not None:
+                native = ordering.native[path_index]
+                first = _r4_order.Endpoint(ordering, path.curve, Fraction(0), 1, native)
+                last = _r4_order.Endpoint(ordering, path.curve, Fraction(1), -1, native)
+                cylinder_entries.append(((first, None, index, True), (last, None, index, False)))
             if segment is not None:
                 edge_segments[index] = piece
             if deferred and path_index < len(boundaries):
@@ -3069,13 +3299,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
-    entries = [_outgoing_entries(domain, chart_exact, edge_segments, index, path) for index, path in enumerate(edges)]
+    entries = (cylinder_entries if ordering is not None else
+               [_outgoing_entries(domain, chart_exact, edge_segments, index, path) for index, path in enumerate(edges)])
     outgoing = [[] for _ in vertices]
     for (start, end), (first_entry, second_entry) in zip(endpoints_by_edge, entries):
         outgoing[start].append(first_entry); outgoing[end].append(second_entry)
     chart = ExactPlane.from_plane(domain.support) if exact else None
-    for values in outgoing:
-        _order_outgoing(values, exact, chart, edge_segments)
+    if ordering is not None:
+        _r4_order.order_outgoing(ordering, outgoing, check)
+    else:
+        for values in outgoing:
+            _order_outgoing(values, exact, chart, edge_segments)
 
     # D3/D5 on planes (robust-predicate R1b step 2d): when the domain and every
     # edge are straight, main's cell phase (areas, drop threshold, probes,
@@ -3118,6 +3352,36 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         raise failure
     return MaterialArrangement(domain.face_id, tuple(edges), cells, retained, tolerance,
                                native_area_tolerance, domain.support, -1 if outer_area < 0 else 1)
+
+
+def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolerance, area_tolerance, check):
+    """Arrange source-qualified transverse cap strips without rounded split discovery."""
+    # Only a cap with both authored incidences can partition this chart into
+    # boundary loops. The source-qualified embedding refuses native free ends
+    # before splitting rulings, ordering cycles or producing persisted paths.
+    outer_count = len(ordering.native)
+    if ordering.trim.holes and any(path.event is None for path in traces):
+        ordering.refuse("junction_incidence", "generated holed-cylinder incidence requires source events")
+    if ordering.trim.holes and any(set(path.event.rays)!=set(ordering.trim.sides) for path in traces):
+        from .r4_orthogonal_cuts import arrange_cuts
+        return arrange_cuts(domain,ordering,boundaries,traces,tolerance,area_tolerance,check)[0]
+    paths, ends, outgoing, keys, levels = _r4_order.generated_embedding(
+        ordering, boundaries[:outer_count], traces, tolerance, check,
+    )
+    if r3.enabled():
+        radial = {ray:point[:2] for edge in ordering.native
+                  for (ray,_),point in zip(edge.keys(),edge.endpoints,strict=True)}
+        node_stations=[r3.Station.stored(_r4_order._world_for_local(ordering,(*radial[ray],height)))
+                       for ray,height in keys]
+        paths=tuple(r3.bound_path(path,path.curve,node_stations[i],node_stations[j])
+                    for path,(i,j) in zip(paths,ends,strict=True))
+    chains = []
+    _walk_cycles(paths, ends, outgoing, check, chains.append)
+    cells, area, orientation = _r4_order.generated_cells(ordering, chains, ends, keys, levels, tolerance,
+                                                         area_tolerance, check)
+    paths += tuple(boundaries[outer_count:])
+    return MaterialArrangement(domain.face_id, paths, tuple(ArrangementCell(chain, holes) for chain, holes in cells), area,
+                               tolerance, area_tolerance, domain.support, orientation)
 
 
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
@@ -3215,6 +3479,10 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     if abs(area) <= tolerance*tolerance:
         return None
     curve = loop[0].curve
+    certificate = domain._r4_trim_certificate() if _r4_trim.trim_membership_enabled() else None
+    if certificate is not None:
+        result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
+        return (chain, loop, area) if result.state == "Interior" else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
     probe = domain.left_probe(middle, tangent, 2*tolerance)
@@ -3231,6 +3499,8 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
     for chain, loop, area in cycles:
         if area >= 0:
             continue
+        if _r4_trim.trim_membership_enabled() and domain._r4_trim_certificate() is not None:
+            _r4_trim.record_trim_coverage("outside_scope:generated_hole_owner_loop")
         curve = loop[0].curve
         point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
         containers = [i for i, (_chain, outer, _area) in enumerate(positive)
@@ -3678,6 +3948,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     # The unchanged conservation inequality and tolerance, written so that NaN fails it.
                     accepted = (cells == first_cells and bool(cells)
                                 and abs(original-retained) <= native_area_tolerance)
+    except _r4_trim.TrimMembershipRefusal:
+        raise
     except (GeometryError, OverflowError):            # OverflowError: a rational beyond the double range
         if cancelled:
             raise

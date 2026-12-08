@@ -242,7 +242,13 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check):
                                 continue
                     probe=LinePath(point,point)
                     if domain.contains(probe,0.,tolerance):
-                        uv=domain.support.local_uv(point)
+                        certificate = domain._r4_trim_certificate()
+                        if certificate is None:
+                            uv = domain.support.local_uv(point)
+                        else:
+                            from .r4_cylinder_projection import chart_witness
+
+                            uv = chart_witness(certificate, point)
                         parameters=tuple(ParameterRange(min(1.,max(0.,float(value))),
                             min(1.,max(0.,float(value)))) for value in uv)
                         candidates.append((face_id,source_interval,parameters))

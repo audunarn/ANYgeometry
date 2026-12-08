@@ -98,7 +98,7 @@ def _remap_member_ranges(model, snapshots, split_targets, tolerance, check):
         model._put_structural('junction', replace(record, member_uses=uses))
 
 
-def split_edge_attachments(model, edge_id, parameter, check=lambda: None):
+def split_edge_attachments(model, edge_id, parameter, check=lambda: None, *, ruling_station=None):
     """Split with explicit point/interval maps inside an owner transaction.
 
     Child charts can reparameterize nonlinearly. Recover coordinates from their
@@ -107,12 +107,19 @@ def split_edge_attachments(model, edge_id, parameter, check=lambda: None):
     """
     if not 0. < parameter < 1.:
         raise GeometryError("split parameter must be strictly between 0 and 1")
+    if ruling_station is not None and model._transaction_journal is None:
+        raise GeometryError("a source ruling split needs an owner transaction")
     if model._source_attachments.get(('edge', edge_id)):
         raise GeometryError("source-edge attachments require a qualified source interval remap")
     attachments = [model.attachments[i] for i in sorted(model._target_attachments.get(('edge', edge_id), ()))]
     affected_members = set(model.members_using_edge(edge_id))
+    def split():
+        if ruling_station is None:
+            return model.split_edge(edge_id, parameter)
+        return model._split_edge_impl(edge_id, parameter, ruling_station)
+
     if not attachments and not affected_members:
-        return model.split_edge(edge_id, parameter)
+        return split()
     original = freeze_edge(model, edge_id)
     lo, hi = original.bounds()
     tolerance = model.tolerance.effective_length(float(np.linalg.norm(hi - lo)))
@@ -144,7 +151,7 @@ def split_edge_attachments(model, edge_id, parameter, check=lambda: None):
             pieces.append((attachment, child_index, endpoints, source_interval))
     for attachment in attachments:
         model._delete_structural('attachment', attachment.id)
-    vertex, children = model.split_edge(edge_id, parameter)
+    vertex, children = split()
     child_curves = [freeze_edge(model, child) for child in children]
     replacements = {attachment.id: [] for attachment in attachments}
     for attachment, child_index, endpoints, member_range in pieces:
