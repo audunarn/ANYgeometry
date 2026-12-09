@@ -15,7 +15,7 @@ from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
 from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
-from .r4_trim_membership import _coordinates, _curve_station, _local_point
+from .r4_trim_membership import TrimMembershipRefusal, _coordinates, _curve_station, _local_point
 from .surfaces import Cone, Cylinder
 
 
@@ -216,8 +216,11 @@ class _Span:
         x, y, z = point
         if rho is None:
             rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+        # A box that holds the axis keeps the published displacement off the ray for clearance:
+        # rho bounds the radius, not the angle (Codex r10 HIGH 3).
+        clear = extra if extra is not None else self._ray_extra(engine)
         if not radial:
-            return (u, v), None, rho, extra or 0
+            return (u, v), None, rho, clear
         if extra is not None:
             return (u, v), _radial_error(engine, self.chart, point, rho, self.metric_scale(engine))+extra, rho, extra
         # The box holds the axis and the ray stands in for the angle: a point and its patch
@@ -226,7 +229,12 @@ class _Span:
         r0, r1 = _radii(self.chart.support)
         radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/self.chart.height))
         reach = rho.hi+max(abs(radius.lo), abs(radius.hi))
-        return (u, v), reach*self.metric_scale(engine), rho, 0
+        return (u, v), reach*self.metric_scale(engine), rho, clear
+
+    def _ray_extra(self, engine):
+        """Twice the planar published deviation: the world displacement a published point off
+        an axis ray may add to the ray's exact angle."""
+        return 2*sum(self.published_widths(engine)[:2])*self.metric_scale(engine)
 
     def metric_scale(self, engine):
         if self.scale is not None:
@@ -472,6 +480,24 @@ def _gap_lift(engine, chart, start, theta):
     raise _BudgetExhausted()
 
 
+def _snapshot(loop):
+    """The curves of ``loop`` with bitwise snapshots of their storage, or ``None`` (not cacheable)."""
+    from .r4_published_span import stored_geometry
+
+    curves, keys = [], []
+    for path in loop:
+        curve = path.curve
+        curves.append(curve)
+        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+            try:
+                keys.append(stored_geometry(curve))
+            except _BudgetExhausted:
+                return None
+        else:
+            keys.append(None)       # the other curve types normalise to immutable storage
+    return tuple(curves), tuple(keys)
+
+
 def _cylinder_branch(chart, curve):
     """Bind one stored carrier. Only the first carrier supplies the source angle."""
     from .r4_cylinder_branch import definition
@@ -519,13 +545,20 @@ class AngularLoop:
         """Bind ``loop`` on ``chart``; a repeated bind of the same two objects reuses the result
         (both are immutable; the identity check rules out a recycled id)."""
         key = id(chart), id(loop)
+        snapshot = _snapshot(loop)
         entry = _BOUND.get(key)
-        if entry is not None and entry[0] is chart and entry[1] is loop:
-            return entry[2]
+        # Paths may be replaced and stored rows changed in place, so a hit also needs the same
+        # curves with bitwise equal storage (Codex r10 HIGH 4); a curve without a snapshot
+        # is not cached.
+        if (snapshot is not None and entry is not None and entry[0] is chart and entry[1] is loop
+                and len(entry[2][0]) == len(snapshot[0]) and all(a is b for a, b in zip(entry[2][0], snapshot[0]))
+                and entry[2][1] == snapshot[1]):
+            return entry[3]
         bound = cls._bind(chart, loop)
-        if len(_BOUND) >= 512:
-            _BOUND.clear()
-        _BOUND[key] = chart, loop, bound
+        if snapshot is not None:
+            if len(_BOUND) >= 512:
+                _BOUND.clear()
+            _BOUND[key] = chart, loop, snapshot, bound
         return bound
 
     @classmethod
@@ -544,6 +577,15 @@ class AngularLoop:
                 # them in a loop), so their loops refuse instead.
                 chart.refuse("angular_loop_source",
                              f"{type(path.curve).__name__} span has no published-output bound")
+            if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+                from .r4_published_span import stored_geometry
+
+                try:
+                    stored_geometry(path.curve)
+                except _BudgetExhausted:
+                    # The published-output model needs binary64 storage (Codex r10 HIGH 2).
+                    chart.refuse("angular_loop_source",
+                                 f"{type(path.curve).__name__} span is not stored as binary64")
             spans.append(replace(_Span.bind(chart, path.curve), scale=scale).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
@@ -952,7 +994,7 @@ def _publication_error(engine, chart, curve, parameter):
     from .errors import GeometryError
 
     if exact(float(parameter)) != parameter:
-        return 0
+        return 0, None
     try:
         with np.errstate(all="ignore"):
             published = tuple(float(v) for v in curve.evaluate(float(parameter)))
@@ -965,7 +1007,15 @@ def _publication_error(engine, chart, curve, parameter):
     error = _metric_error(chart.support)
     if error >= 1:
         raise _BudgetExhausted()
-    return engine.sqrt(distance/(1-error)).hi
+    return engine.sqrt(distance/(1-error)).hi, local
+
+
+def _published_uv(engine, chart, local):
+    """The lift of a published station point (its angle and height), or ``None`` (no unique lift)."""
+    try:
+        return _beyond_apex(engine, chart, _lift(engine, chart, local))
+    except _BudgetExhausted:
+        return None
 
 
 def contains_station(domain, curve, parameter, tolerance, *, boundary):
@@ -977,26 +1027,58 @@ def contains_station(domain, curve, parameter, tolerance, *, boundary):
         chart.refuse("angular_loop_station", "invalid finite station or membership band")
     uv = station_uv(chart, curve, parameter)
     try:
-        error = _publication_error(engine, chart, curve, parameter)
+        error, published = _publication_error(engine, chart, curve, parameter)
     except _BudgetExhausted:
         chart.refuse("angular_loop_station", "published station cannot be bounded")
-    return _within_error(domain, chart, uv, error, tolerance, boundary, banded=True)
+    return _within_error(domain, chart, uv, error, tolerance, boundary, banded=True,
+                         published=None if published is None else _published_uv(engine, chart, published))
 
 
-def _within_error(domain, chart, uv, error, tolerance, boundary, what="station error", *, banded=False):
+_SAME = object()       # ``_within_error``: the published lift lies in the query box
+
+
+def _within_error(domain, chart, uv, error, tolerance, boundary, what="station error", *, banded=False,
+                  published=None):
+    """Membership of the station at ``uv`` that holds for every point within ``error`` of it.
+
+    A distance band does not fix the side: a chord off the support can pass between two lifts
+    that are both far from it in space (Codex r10 HIGH 1). So the lift of the published point
+    (``published``) must get the same answer, unless it lies in the query box ``uv`` (membership
+    is certified for every point of a query box): first the hull of both lifts is queried, and
+    where that does not resolve, each lift on its own. A published point with no lift refuses.
+
+    Two calls at ``tolerance -+ error`` fix the answer within ``error`` of the station; the
+    published lift then needs only its side, at ``tolerance`` itself."""
     if error > tolerance:
         chart.refuse("angular_loop_station", f"{what} exceeds the membership band")
+    if error and published is None:
+        chart.refuse("angular_loop_station", f"{what}: the published station has no angular lift")
+    if published is _SAME or published is not None and all(
+            a.lo <= b.lo and b.hi <= a.hi for a, b in zip(uv, published, strict=True)):
+        published = uv
+    elif error:
+        # First the box that holds both lifts (one query, certified for each of its points);
+        # where it does not resolve, each lift on its own.
+        try:
+            return _within_error(domain, chart, _hull(uv, published), error, tolerance, boundary, what,
+                                 banded=banded, published=_SAME)
+        except TrimMembershipRefusal:
+            pass
     if banded and error and _angular_only(domain):
-        # One walk decides for the whole band (``_STATION_ERROR``).
+        # One walk per lift decides for the whole band (``_STATION_ERROR``).
         token = _STATION_ERROR.set(error)
         try:
-            return domain.contains_uv(uv, tolerance, boundary=boundary)
+            inner = domain.contains_uv(uv, tolerance, boundary=boundary)
+            if published is not uv and domain.contains_uv(published, tolerance, boundary=boundary) != inner:
+                chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
+            return inner
         except _BudgetExhausted:
             chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
         finally:
             _STATION_ERROR.reset(token)
     inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
-    if error and domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner:
+    if error and (domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner
+                  or published is not uv and domain.contains_uv(published, tolerance, boundary=boundary) != inner):
         chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
     return inner
 
@@ -1021,10 +1103,12 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     try:
         uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
                                                         measure_projection=True)
-        error += _publication_error(engine, chart, curve, parameter)
+        publication, published = _publication_error(engine, chart, curve, parameter)
+        error += publication
     except _BudgetExhausted:
         chart.refuse("angular_loop_station", "station has no unique angular lift")
-    return _within_error(domain, chart, uv, error, tolerance, boundary, "radial projection")
+    return _within_error(domain, chart, uv, error, tolerance, boundary, "radial projection",
+                         published=uv if published is None else _published_uv(engine, chart, published))
 
 
 def left_probe(chart, curve, tolerance):

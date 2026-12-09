@@ -28,7 +28,6 @@ branches of the evaluator are followed on every side the boxes allow; a branch w
 cannot be bounded (a division by a box containing zero, an overflow) refuses.
 """
 
-import functools
 import math
 from fractions import Fraction
 
@@ -370,27 +369,91 @@ def _float_box(parameter):
     return lo, hi
 
 
+#: Stored magnitudes the bounds admit: every evaluator intermediate stays below 2**1022 (Codex r10).
+_MAGNITUDE = 2.0**1020
+
+
 def _binary64(value):
-    """A coordinate the evaluator uses as the float it already is (else the model does not apply)."""
+    """A stored coordinate the evaluator uses as the float it is, or an int it converts exactly."""
     import numpy as np
 
-    if type(value) not in (float, np.float64, int):
+    if type(value) in (float, np.float64):
+        value = float(value)
+    elif type(value) in (int, np.int64) and abs(int(value)) <= 2**52:
+        value = float(value)
+    else:
         raise _BudgetExhausted()
-    return _const(value)[0]
+    if not abs(value) <= _MAGNITUDE:
+        raise _BudgetExhausted()
+    return value
+
+
+def stored_geometry(curve):
+    """A bitwise snapshot of a loop curve's stored coordinates, or ``_BudgetExhausted``.
+
+    The bounds model the evaluator on binary64 storage (Codex r10): rows of three floats, or of
+    ints of at most ``2**52`` that numpy converts exactly; a ``BezierPath`` needs a float64
+    control array (integer controls make its de Casteljau work array truncate); every magnitude
+    at most ``_MAGNITUDE``, so no intermediate overflows. ``EllipticArc`` and ``LineRange``
+    normalise their storage to float tuples. Rows may be mutable (lists, arrays): equal
+    snapshots mean bitwise equal storage, so callers that cache a bind compare snapshots, and
+    ``0.0`` and ``-0.0`` stay apart.
+    """
+    import struct
+
+    import numpy as np
+
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+    from .line_ranges import LineRange
+
+    kind = type(curve)
+    if kind is LinePath:
+        rows = (curve.start, curve.end)
+    elif kind is BezierPath:
+        rows = curve.controls
+        try:
+            array = np.asarray(rows)
+        except (TypeError, ValueError):
+            raise _BudgetExhausted() from None
+        if array.dtype != np.float64 or array.ndim != 2 or not len(array):
+            raise _BudgetExhausted()
+    elif kind is EllipticArc:
+        rows = (curve.center, curve.u_vector, curve.v_vector, (curve.start_angle, curve.sweep_angle, 0.0))
+    elif kind is LineRange:
+        rows = (curve.a, curve.b)
+    else:
+        raise _BudgetExhausted()
+    values, kinds = [], []
+    for row in rows:
+        if type(row) not in (tuple, list, np.ndarray) or len(row) != 3:
+            raise _BudgetExhausted()
+        for value in row:
+            values.append(_binary64(value))
+            kinds.append(type(value).__name__)
+    key = (kind.__name__, tuple(kinds), struct.pack(f"<{len(values)}d", *values))
+    if kind is LineRange:
+        key += (curve.domain,)
+    return key
 
 
 def _singleton(curve, t):
     """The scalar published point at one binary64 parameter, evaluated as published (both
-    signed zeros at zero, which a libm need not map alike); memoized per (curve, t)."""
-    try:
-        return _singleton_memo(curve, t)
-    except TypeError:                       # an unhashable curve: evaluate directly
-        return _singleton_points(curve, t)
+    signed zeros at zero, which a libm need not map alike); memoized per bitwise storage and
+    ``t`` (value equality would alias ``0.0`` and ``-0.0``; Codex r10)."""
+    import struct
+
+    key = stored_geometry(curve), struct.pack("<d", t)
+    entry = _SINGLETONS.get(key)
+    if entry is None:
+        entry = _singleton_points(curve, t)
+        if len(_SINGLETONS) >= 8192:
+            _SINGLETONS.clear()
+        _SINGLETONS[key] = entry
+    return entry
 
 
-@functools.lru_cache(maxsize=8192)
-def _singleton_memo(curve, t):
-    return _singleton_points(curve, t)
+_SINGLETONS = {}
 
 
 def _singleton_points(curve, t):
@@ -423,9 +486,8 @@ def line_published_range(curve, parameter):
     ends = _float_box(parameter)
     if ends is None:
         return None
+    stored_geometry(curve)
     start, end = (tuple(_binary64(v) for v in p) for p in (curve.start, curve.end))
-    if len(start) != 3 or len(end) != 3:
-        raise _BudgetExhausted()
     values = []
     for t in ends:
         point = tuple(s+t*(e-s) for s, e in zip(start, end))
@@ -440,6 +502,7 @@ def line_range_published_range(curve, parameter):
     ends = _float_box(parameter)
     if ends is None:
         return None
+    stored_geometry(curve)
     values = []
     for t in ends:
         try:
@@ -459,11 +522,10 @@ def bezier_published_range(curve, parameter):
     ends = _float_box(parameter)
     if ends is None:
         return None
+    stored_geometry(curve)
     t = _box(*ends)
     rest = _sub(_const(1.0), t)
     work = [[_const(_binary64(v)) for v in row] for row in curve.controls]
-    if not work or any(len(row) != 3 for row in work):
-        raise _BudgetExhausted()
     while len(work) > 1:
         work = [[_add(_mul(rest, x), _mul(t, y)) for x, y in zip(a, b)] for a, b in zip(work, work[1:])]
     return tuple(Box(Fraction(v[0]), Fraction(v[1])) for v in work[0])
@@ -483,6 +545,7 @@ def line_deviation(curve):
     from .line_ranges import LineRange
 
     u, floor = Fraction(1, 2**53), Fraction(1, 2**1072)
+    stored_geometry(curve)
     if type(curve) is LinePath:
         pairs = [(Fraction(_binary64(s)), Fraction(_binary64(e))) for s, e in zip(curve.start, curve.end)]
         terms = [0 if s == e else u*abs(s)+4*u*abs(e-s)+floor for s, e in pairs]
@@ -507,6 +570,7 @@ def ellipse_published_range(engine, curve, parameter):
     ends = _float_box(parameter)
     if ends is None:
         return None
+    stored_geometry(curve)
     if ends[0] == ends[1]:
         return _singleton(curve, ends[0])
     t = _box(*ends)
@@ -534,6 +598,7 @@ def ellipse_deviation(curve):
     ``2**-1072`` for subnormal results.
     """
     u = Fraction(1, 2**53)
+    stored_geometry(curve)
     start, sweep = (Fraction(_const(value)[0]) for value in (curve.start_angle, curve.sweep_angle))
     da = u*(abs(start)+3*abs(sweep))+Fraction(1, 2**1073)
     et = da+NUMPY_ULPS*(Fraction(1, 2**52)+Fraction(_TINY))

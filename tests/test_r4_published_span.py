@@ -613,3 +613,123 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
     paths = (curve, LinePath(b, a))
     with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
         _closed(chart, paths)
+
+
+# --- Codex round 10 (review of b5874c7) ------------------------------------------------------
+
+def test_a_station_band_does_not_fix_the_side_of_an_off_support_chord():
+    # Codex r10 HIGH 1: the top chord at z = p/2 runs inside the cylinder, so both lifts of the
+    # query station are far from it in space, yet the exact station (1, 0, p) lifts above it
+    # (outside) and the published one (1, 0, 0) below it (inside).
+    from anygeometry.material_arrangement import MaterialDomain
+
+    p = 2.0**-20
+    support = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, -1, 2)
+    bottom = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), -.5, 1)
+    a, b = _point(bottom, 0.0), _point(bottom, 1.0)
+    up, down = (b[0], b[1], p/2), (a[0], a[1], p/2)
+    loop = (bottom, LinePath(b, up), LinePath(up, down), LinePath(down, a))
+    domain = MaterialDomain(1, support, (tuple(ArrangementPath(c) for c in loop),))
+    query = LinePath((1.0, 0.0, 2.0**54), (1.0, 0.0, p))
+    assert float(query.evaluate(1.0)[2]) == 0.0
+    with pytest.raises(TrimMembershipRefusal):
+        domain.contains(query, 1.0, 2*p)
+
+
+def _vertical_loop(edge):
+    """``edge`` runs down the line at angle 0 from z = 1 to z = 0, closed at angle .5."""
+    bottom, top = _level_arc(0.0, 0.0, .5), _level_arc(1.0, .5, -.5)
+    return (edge, bottom, LinePath(_point(bottom, 1.0), _point(top, 0.0)), top)
+
+
+def test_a_loop_span_needs_binary64_storage():
+    # Codex r10 HIGH 2: integer Bezier controls make the evaluator's work array truncate
+    # (z(.5) publishes 0, not .5), which the float model does not describe.
+    from anygeometry.arrangement_geometry import BezierPath
+
+    curve = BezierPath(((1, 0, 1), (1, 0, 0)))
+    assert float(curve.evaluate(.5)[2]) == 0.0
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.5, 1.5))
+    with pytest.raises(TrimMembershipRefusal, match="stored as binary64"):
+        _closed(chart, _vertical_loop(curve)).classify((1/3, .5), 1e-9)
+
+
+def test_a_rebind_sees_storage_changed_in_place():
+    # Codex r10 HIGH 4: list endpoints shifted up by 2 after a bind leave the loop open (a
+    # fresh bind refuses); the cached bind would still call the old interior inside.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = tuple(ArrangementPath(c) for c in _vertical_loop(edge))
+    assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == "Interior"
+    edge.start[2] += 2.0
+    edge.end[2] += 2.0
+    with pytest.raises(TrimMembershipRefusal):
+        AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9)
+
+
+def test_integer_line_ends_the_evaluator_converts_exactly_still_bind():
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.5, 1.5))
+    assert _closed(chart, _vertical_loop(LinePath((1, 0, 1), (1, 0, 0)))).classify((1/3, .5), 1e-9) == "Boundary"
+
+
+def test_a_rebind_sees_a_replaced_path_of_the_same_loop_object():
+    # Codex r10 HIGH 4: the bind cache keys on the loop object; a list loop whose path is
+    # replaced must not reuse the old bind.
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.5, 1.5))
+    loop = [ArrangementPath(c) for c in _vertical_loop(LinePath((1.0, 0.0, 1.0), (1.0, 0.0, 0.0)))]
+    first = AngularLoop.bind(chart, loop)
+    loop[0] = ArrangementPath(LinePath((1.0, 0.0, 1.0), (1.0, 0.0, 0.0)))
+    assert AngularLoop.bind(chart, loop) is not first
+
+
+def test_an_axis_ray_box_keeps_the_published_displacement_for_clearance():
+    # Codex r10 HIGH 3: the span from (1, 3, 0) to (1.25, 3.75, 10) lies on the ray through
+    # (1, 3); its published point at t = .4 is within 1e-16 of the query, the query's radial
+    # projection onto a full-turn cylinder through it (the walk's first boxes hold the axis).
+    from anygeometry.arrangement_geometry import BezierPath
+    import numpy as np
+
+    span = BezierPath(((1.0, 3.0, 0.0), (1.25, 3.75, 10.0)))
+    point = span.evaluate(.4)
+    radius = 3.478505426185217
+    angle = float(np.arctan2(point[1], point[0]))
+    paths = (span, LinePath((1.25, 3.75, 10.0), (0.0, 3.75, 10.0)), LinePath((0.0, 3.75, 10.0), (0.0, 3.0, 0.0)),
+             LinePath((0.0, 3.0, 0.0), (1.0, 3.0, 0.0)))
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), radius, 10, -pi, 2*pi))
+    _not(_closed(chart, paths), ((angle+pi)/(2*pi), float(point[2])/10), 1e-16, "Exterior")
+
+
+def test_published_bounds_refuse_storage_that_can_overflow():
+    # Codex r10 MEDIUM: both ends are finite but z(.5) publishes inf.
+    from anygeometry.exact_predicates import _BudgetExhausted
+    from anygeometry.r4_published_span import ellipse_deviation
+
+    big = 2.0**1023
+    arc = EllipticArc((0, 0, big), (1, 0, big), (0, 1, 0), -.25, .5)
+    assert math.isinf(float(arc.evaluate(.5)[2]))
+    with pytest.raises(_BudgetExhausted):
+        ellipse_deviation(arc)
+
+
+def test_singleton_points_do_not_alias_signed_zero_starts(monkeypatch):
+    # Codex r10 MEDIUM: arcs starting at 0.0 and -0.0 are equal as values; a sine allowed by
+    # the platform model may publish them differently, so each needs its own singleton box.
+    import math as _math
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_published_span import ellipse_published_range
+
+    original = EllipticArc.evaluate
+
+    def evaluate(self, parameters):
+        point = original(self, parameters)
+        if _math.copysign(1, self.start_angle) < 0:
+            point = point.copy(); point[..., 1] = -2.0**-1074
+        return point
+
+    monkeypatch.setattr(EllipticArc, "evaluate", evaluate)
+    plus, minus = (EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), s, -1.0) for s in (0.0, -0.0))
+    assert plus == minus
+    zero = Box(Fraction(0), Fraction(0))
+    ellipse_published_range(Canonical(1), plus, zero)
+    box = ellipse_published_range(Canonical(1), minus, zero)
+    assert box[1].lo <= Fraction(-2.0**-1074)
