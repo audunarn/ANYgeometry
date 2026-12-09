@@ -181,7 +181,7 @@ def _cylinder_chart_window(support, margin):
     return .5 - half + margin, .5 + half - margin
 
 
-def _cylinder_loop_admitted(support, loop, scale) -> bool:
+def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
     """Whether ``loop`` (lines and elliptic arcs) is seam-free on the Cylinder ``support`` (review R5).
 
     MaterialDomain.uv picks each point's angle period per curve: a loop that touches the chart's cut, or a
@@ -208,18 +208,61 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
     def perpendicular(vector):
         return vector - float(vector @ axis) * axis
 
+    from .exact_predicates import exact
+    from .r4_angular_loop import station_uv
+    from .r4_default_ordering import StoredChart
+
+    chart = StoredChart.bind(face_id, support)
+    undecided = []
+
+    def at_most(box, bound):
+        """True/False when every/no value of ``box`` is <= ``bound`` (a float or Fraction); None if undecided."""
+        bound = exact(bound)
+        return True if box.hi <= bound else (False if box.lo > bound else None)
+
+    def difference(first, second):
+        from .exact_predicates import Box
+        return Box(first.lo-second.hi, first.hi-second.lo)
+
+    def magnitude(box):
+        from .exact_predicates import Box
+        return Box(0 if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi)), max(abs(box.lo), abs(box.hi)))
+
+    def verdict(value):
+        """False ends the admission now; None is a comparison the exact chart does not decide."""
+        if value is None:
+            undecided.append(value)
+        return value is not False
+
+    # The chart u of the stations are the stored chart's exact boxes (certified lift), not the float
+    # ``local_uv`` whose angle snaps within 64 eps: an undecided comparison is a typed refusal, never a silent
+    # "not admitted".
     for path in loop:
         curve = path.curve
-        us = [float(support.local_uv(curve.evaluate(t))[0]) for t in (0., .5, 1.)]
-        if not all(low <= u <= high for u in us):
+        us = [station_uv(chart, curve, t)[0] for t in (0., .5, 1.)]
+        inside = []
+        for box in us:
+            top, bottom = at_most(box, high), at_most(type(box)(-box.hi, -box.lo), -exact(low))
+            if top is False or bottom is False:
+                inside.append(False)
+            elif top is None or bottom is None:
+                inside.append(None)
+            else:
+                inside.append(True)
+        if not all(verdict(value) for value in inside):
             return False
-        if full and not (abs(us[1] - us[0]) <= half_period and abs(us[1] - us[2]) <= half_period):
-            return False
+        if full:
+            near = [at_most(magnitude(difference(us[1], us[i])), half_period) for i in (0, 2)]
+            if not all(verdict(value) for value in near):
+                return False
         if type(curve) is LinePath:
             start = perpendicular(np.asarray(curve.start, dtype=float) - origin)
             end = perpendicular(np.asarray(curve.end, dtype=float) - origin)
             reach = max(float(np.linalg.norm(start)), float(np.linalg.norm(end))) - float(np.linalg.norm(end - start))
-            if not (reach >= .5 * radius and abs(us[2] - us[0]) * abs(sweep) <= math.pi - margin * abs(sweep)):
+            if not reach >= .5 * radius:
+                return False
+            span = at_most(magnitude(difference(us[2], us[0])), exact(math.pi - margin * abs(sweep)) / exact(abs(sweep)))
+            if not verdict(span):
                 return False
         else:                                                         # EllipticArc (clause (a))
             centre = perpendicular(np.asarray(curve.center, dtype=float) - origin)
@@ -230,8 +273,16 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
             if not (spread > 0 and abs(normal) / spread - float(np.linalg.norm(centre)) >= .5 * radius):
                 return False
             direction = math.copysign(1., normal) * math.copysign(1., float(curve.sweep_angle)) * math.copysign(1., sweep)
-            if not direction * (us[2] - us[0]) >= margin:
+            advance = difference(us[2], us[0])
+            if direction < 0:
+                advance = type(advance)(-advance.hi, -advance.lo)
+            bound = exact(margin)
+            if not verdict(True if advance.lo >= bound else (False if advance.hi < bound else None)):
                 return False
+    if undecided:
+        from .r4_trim_membership import TrimMembershipRefusal
+        raise TrimMembershipRefusal(face_id, "cylinder_loop_admission",
+                                    "a seam-free window comparison is not decided by the exact station chart")
     return True
 
 
@@ -401,7 +452,7 @@ class MaterialDomain:
             return math.inf
         scale = max([float(np.max(np.abs(np.asarray(support.origin, dtype=float)))), extra,
                      *(_curve_float_scale(path.curve) for path in loop)])
-        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale):
+        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale, self.face_id):
             return math.inf
         return scale
 
@@ -763,6 +814,7 @@ class MaterialDomain:
             support = self.support
             angle = math.atan2(float(direction @ support.circumferential_direction),
                                float(direction @ support.radial_direction))
+            # coordinate-only: the apex azimuth is a chart coordinate of an apex station; MaterialDomain.contains and the certified routes never read it
             uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
         return uv
 
