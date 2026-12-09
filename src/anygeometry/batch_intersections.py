@@ -1542,9 +1542,7 @@ def _rectangular_cylinder(domain, tolerance):
     if not isinstance(domain.support, Cylinder) or len(domain.boundaries) != 1:
         return False
     support = domain.support
-    covered = {side: [] for side in range(4)}
-    anchored = set()   # cap sides holding a piece whose ends lift to different chart copies (decision 24)
-    period_ends = {}   # side -> (lower, upper) of a copy-anchored arc with its own ends' azimuths (period shift)
+    import itertools
     from fractions import Fraction
     from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
     from .r4_angular_loop import station_uv
@@ -1569,8 +1567,8 @@ def _rectangular_cylinder(domain, tolerance):
         refuse("the support frame is not metric")
     origin = exact_vector(support.origin)
     radius, height = exact(support.radius), exact(support.height)
-    if radius <= 0 or height <= 0:
-        return False
+    if radius <= 0 or height == 0 or exact(support.sweep_angle) == 0:
+        refuse("the support is degenerate")
 
     def local_vector(vector):
         return tuple(exact_dot(vector, row) for row in inverse)
@@ -1616,42 +1614,64 @@ def _rectangular_cylinder(domain, tolerance):
             except _BudgetExhausted:
                 continue
 
-    def cap_distance(arc, z0):
-        """True/False/None: every point of the arc is within the tolerance of the cap circle z = z0 / a point of the
-        arc is certified beyond it / undecided. Accepted on a bound over the arc's whole circle: the axial offset is
-        at most |c_z - z0| + |(u_z, v_z)| and the distance from the axis lies within sqrt(lmin) - |c_xy| and
-        sqrt(lmax) + |c_xy| (lmin, lmax the eigenvalues of the Gram matrix of the planar parts of u, v)."""
+    def cap_distance(arc, first, sweep, z0):
+        """True/False/None: every point of the arc (parameter angles first .. first + sweep) is within the tolerance
+        of the cap circle z = z0 / a point of it is certified beyond / undecided.
+
+        Over the whole circle of the arc's basis the axial offset is at most |c_z - z0| + |(u_z, v_z)| and the
+        distance from the axis lies within sqrt(lmin) - |c_xy| .. sqrt(lmax) + |c_xy| (lmin, lmax the eigenvalues
+        of the Gram matrix of the planar parts of u, v): beyond the tolerance everywhere is a definite False. On the
+        arc's own range (Codex review of decision 22: a whole-circle acceptance and three rejection stations made
+        partial caps depend on how they were split) the distance is bisected: at a piece's midpoint it is enclosed
+        exactly (interval sine and cosine), and over the piece it moves by at most rate * half-width, where rate
+        bounds |d/dtheta| of the axial offset (|(u_z, v_z)|) and of the distance from the axis
+        (|q.q'|/|q| <= (|(c.u, c.v)| + |(u.v, (|v|^2 - |u|^2)/2)|)/sqrt(lmin) - |c_xy|, planar parts). A midpoint
+        beyond the tolerance is a definite False; undecided pieces are halved within a budget, then None.
+        True also needs the arc's circle to be near-circular (its whole circle within R/16 of radius R): the chart
+        copy test below derives the azimuth from the parameter sweep."""
         (cx, cy, cz), (ux, uy, uz), (vx, vy, vz) = arc
         offset = abs(cz-z0)
-        _, swing = root(uz*uz+vz*vz)
+        swing_squared = uz*uz+vz*vz
+        _, swing = root(swing_squared)
         a, b, d = ux*ux+uy*uy, ux*vx+uy*vy, vx*vx+vy*vy
         _, split = root((a-d)**2+4*b*b)
         _, widest = root((a+d+split)/2)
         narrowest, _ = root(max(Fraction(0), (a+d-split)/2))
         _, off_axis = root(cx*cx+cy*cy)
         near, far = max(Fraction(0), narrowest-off_axis), widest+off_axis
-        axial_high, axial_low = offset+swing, max(Fraction(0), offset-swing)
-        radial_high = max(radius-near, far-radius)
-        radial_low = max(Fraction(0), near-radius, radius-far)
-        if accepted(axial_high**2+radial_high**2):
-            return True
-        if rejected(axial_low**2+radial_low**2):
+        if rejected(max(Fraction(0), offset-swing)**2+max(Fraction(0), near-radius, radius-far)**2):
             return False
-        return None
-
-    def station_beyond(arc, angle, z0):
-        """Whether the arc point at the exact parameter angle is certified beyond the tolerance of the circle z0."""
-        (cx, cy, cz), (ux, uy, uz), (vx, vy, vz) = arc
-        for sine, cosine in sincos(angle):
-            x, y, z = (plus(shifted(scaled(cosine, p), c), scaled(sine, q))
-                       for c, p, q in ((cx, ux, vx), (cy, uy, vy), (cz, uz, vz)))
-            (x_low, x_high), (y_low, y_high) = magnitude(x), magnitude(y)
-            near, _ = root(x_low**2+y_low**2)
-            _, far = root(x_high**2+y_high**2)
-            axial, _ = magnitude(shifted(z, -z0))
-            if rejected(axial**2+max(Fraction(0), near-radius, radius-far)**2):
-                return True
-        return False
+        circular = 16*max(radius-near, far-radius) <= radius
+        if circular and accepted((offset+swing)**2+max(radius-near, far-radius)**2):
+            return True     # the whole circle is within the tolerance (the ordinary case: one evaluation)
+        rate = None
+        if near > 0:
+            _, centre_rate = root((cx*ux+cy*uy)**2+(cx*vx+cy*vy)**2)
+            _, shape_rate = root(b*b+((d-a)/2)**2)
+            _, rate = root(swing_squared+((centre_rate+shape_rate)/near)**2)
+        pieces, budget = [tuple(sorted((first, first+sweep)))], 256
+        while pieces:
+            low, high = pieces.pop()
+            budget -= 1
+            if budget < 0:
+                return None
+            middle, half = (low+high)/2, (high-low)/2
+            # The first certified enclosure of (sin, cos) is used; a finer one would not decide what halving cannot.
+            for sine, cosine in itertools.islice(sincos(middle), 1):
+                x, y, z = (plus(shifted(scaled(cosine, p), c), scaled(sine, q))
+                           for c, p, q in ((cx, ux, vx), (cy, uy, vy), (cz, uz, vz)))
+                (x_low, x_high), (y_low, y_high) = magnitude(x), magnitude(y)
+                inner, _ = root(x_low**2+y_low**2)
+                _, outer = root(x_high**2+y_high**2)
+                axial_low, axial_high = magnitude(shifted(z, -z0))
+                if rejected(axial_low**2+max(Fraction(0), inner-radius, radius-outer)**2):
+                    return False
+                _, distance = root(axial_high**2+max(radius-inner, outer-radius)**2)
+                if rate is not None and accepted((distance+rate*half)**2):
+                    break
+            else:
+                pieces += [(low, middle), (middle, high)]
+        return True if circular else None
 
     def line_distance(point, angle):
         """True/False/None: the local point is within / certified beyond / undecided the tolerance of the side line
@@ -1676,7 +1696,7 @@ def _rectangular_cylinder(domain, tolerance):
     # Coverage along a side in chart units: 1 chart u is an arc of length R*|sweep| on the cap circle, 1 chart v is the
     # height on a ruling (local metric). A length within the tolerance in world units is a chart length within
     # tol/(L (1 + metric)); one beyond it exceeds tol/(L (1 - metric)) (sqrt(1 +- m) lies between 1 - m and 1 + m).
-    side_length = {0: height, 1: height, 2: radius*abs(exact(support.sweep_angle)),
+    side_length = {0: abs(height), 1: abs(height), 2: radius*abs(exact(support.sweep_angle)),
                    3: radius*abs(exact(support.sweep_angle))}
     limits = {side: (bound/(length*(1+metric)), bound/(length*(1-metric))) for side, length in side_length.items()}
 
@@ -1691,6 +1711,17 @@ def _rectangular_cylinder(domain, tolerance):
 
     full_turn = abs(support.sweep_angle) == math.tau
 
+    def interval(first, second):
+        return (Box(min(first.lo, second.lo), min(first.hi, second.hi)),
+                Box(max(first.lo, second.lo), max(first.hi, second.hi)))
+
+    def judge(covered, anchored, period_ends):
+        return _rectangle_side_judge(covered, anchored, period_ends, full_turn=full_turn, limits=limits,
+                                     side_length=side_length, within=within, rejected=rejected, refuse=refuse)
+
+    seam = []       # full-turn seam rulings: chart v intervals
+    records = []    # other paths: (side verdicts, coordinate, interval, copy anchored, own-azimuth interval)
+
     for path in domain.boundaries[0]:
         curve = path.curve
         # Side verdicts (low side, high side) by exact distance (decision 22), before the chart lifts so that a
@@ -1703,11 +1734,8 @@ def _rectangular_cylinder(domain, tolerance):
         elif isinstance(curve, EllipticArc):
             arc = (local_point(curve.center), local_vector(exact_vector(curve.u_vector)),
                    local_vector(exact_vector(curve.v_vector)))
-            sides = [cap_distance(arc, z0) for z0 in (Fraction(0), height)]
-            for index, z0 in enumerate((Fraction(0), height)):
-                if sides[index] is None and any(station_beyond(arc, exact(curve.start_angle)+k*exact(curve.sweep_angle),
-                                                               z0) for k in (0, 1, Fraction(1, 2))):
-                    sides[index] = False
+            sides = [cap_distance(arc, exact(curve.start_angle), exact(curve.sweep_angle), z0)
+                     for z0 in (Fraction(0), height)]
             coordinate, varying = 1, 0
         else:
             return False
@@ -1733,12 +1761,11 @@ def _rectangular_cylinder(domain, tolerance):
                 refuse("the arc orientation is not exact")
             delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
             shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
-            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units; an arc whose whole
-            # circle is within the tolerance of the cap circle (the decision 22 bound, checked above for the side
-            # this arc can take) has, in the local chart, a centre within the tolerance of the axis, basis lengths
-            # within R -+ tol and |u.v| <= 2 R tol (planar parts); with radius >= 16 tolerance (enforced here) that
-            # moves the azimuth advance from the parameter sweep by well under 1 rad, i.e. 1/|sweep| units: the half
-            # period 3/|sweep| separates the two.
+            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units. An arc accepted on a
+            # side has its whole circle within R/16 of the radius (cap_distance): in the local chart its centre is
+            # within R/16 of the axis, its planar basis lengths within R -+ R/16 and |u.v| <= R^2/8, which moves the
+            # azimuth advance from the parameter sweep by well under 1 rad, i.e. 1/|sweep| units: the half period
+            # 3/|sweep| separates the two. An arc not accepted on any side gives no True below.
             # DOCUMENTED REFUSAL (owner decision 2026-12-09, a changed result vs main): a cap arc on a support whose
             # radius is below 16 tolerances has no azimuth the copy bound can vouch for; a tilted or off-centre cap
             # could cross the half period. Fail closed instead of widening the bound.
@@ -1788,42 +1815,57 @@ def _rectangular_cylinder(domain, tolerance):
                 if any(all(row[index] is False for row in table) for index in range(2)):
                     return False
                 refuse("a boundary path is not decided on a rectangle side within the tolerance")
-            first, second = start[varying], end[varying]
-            covered[0].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
-                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+            seam.append(interval(start[varying], end[varying]))
             continue
-        low_side, high_side = sides
-        if low_side is True and high_side is True:
-            # Both sides within the tolerance (a sweep within 2 tol / R of 0 or of a full turn, or a height within
-            # 2 tol): the chart coordinate names the side.
-            ends = (start[coordinate], end[coordinate])
-            if all(box.hi < Fraction(1, 2) for box in ends):
-                high_side = False
-            elif all(box.lo > Fraction(1, 2) for box in ends):
-                low_side = False
-            else:
-                refuse("a boundary path is not decided on a rectangle side within the tolerance")
-        if low_side is None or (low_side is False and high_side is None):
-            refuse("a boundary path is not decided on a rectangle side within the tolerance")
-        if low_side:
-            side = 2*coordinate
-        elif high_side:
-            side = 2*coordinate+1
-        else:
-            return False
-        if copy_anchored:
-            anchored.add(side)
-            period_ends.setdefault(side, []).append((Box(min(own[0].lo, own[1].lo), min(own[0].hi, own[1].hi)),
-                                                     Box(max(own[0].lo, own[1].lo), max(own[0].hi, own[1].hi))))
-        first, second = start[varying], end[varying]
-        covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
-                              Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+        records.append((sides, coordinate, interval(start[varying], end[varying]), copy_anchored,
+                        interval(*own) if copy_anchored else None))
+
+    # Side assignment (Codex review of decision 22): a path within the tolerance of both of its candidate sides
+    # (a sweep within 2 tol / R of 0 or of a full turn, a height within 2 tol), or proved on one and undecided on
+    # the other, has no side of its own. Every assignment to a side not ruled out is judged: True when one
+    # assignment has every path proved on its side and the coverage rules hold; False when every assignment fails
+    # the coverage rules; otherwise a typed refusal.
+    options = [[side for side in (0, 1) if sides[side] is not False] for sides, *_ in records]
+    if sum(len(choice) > 1 for choice in options) > 6:
+        refuse("too many boundary paths are within the tolerance of two rectangle sides")
+    outcomes = []
+    for assignment in itertools.product(*options):
+        covered = {side: [] for side in range(4)}
+        covered[0].extend(seam)
+        anchored, period_ends = set(), {}
+        for choice, (sides, coordinate, span, copy_anchored, own) in zip(assignment, records):
+            side = 2*coordinate+choice
+            covered[side].append(span)
+            if copy_anchored:
+                anchored.add(side)
+                period_ends.setdefault(side, []).append(own)
+        try:
+            verdict = judge(covered, anchored, period_ends)
+        except TrimMembershipRefusal as error:
+            verdict = error
+        if verdict is True and all(sides[choice] is True for choice, (sides, *_) in zip(assignment, records)):
+            return True
+        outcomes.append(None if verdict is True else verdict)
+    if all(verdict is False for verdict in outcomes):
+        return False
+    refusals = [verdict for verdict in outcomes if verdict is not False]
+    if all(verdict is not None for verdict in refusals):
+        raise refusals[0]
+    refuse("a boundary path is not decided on a rectangle side within the tolerance")
+
+
+def _rectangle_side_judge(covered, anchored, period_ends, *, full_turn, limits, side_length, within, rejected,
+                          refuse):
+    """The coverage rules of ``_rectangular_cylinder`` for one assignment of boundary paths to sides: True, False,
+    or a typed refusal (raised)."""
+    from .exact_predicates import Box, exact
     if not full_turn and any(len(covered[side]) > 1 for side in anchored):
         # Owner decision 24 (C-cap extension, 2026-12-09): a cap side of several pieces in which a piece's ends lift
         # to different chart copies is a typed refusal. Such a piece is anchored by its parameter sweep, which is
         # off by the arc's azimuth error; in a split side that error entered the summed gap and repeat measures and
         # made the verdict depend on how the cap is split (Codex review of C-cap, round 2); a full turn refuses any
-        # split cap below (decision C-cap). Single-arc caps keep the anchoring with per-end checks; pieces lifted on one copy have exact azimuths and are unchanged.
+        # split cap below (decision C-cap). Single-arc caps keep the anchoring with per-end checks; pieces lifted on
+        # one copy have exact azimuths and are unchanged.
         refuse("a split cap has a piece lifted onto two chart copies")
     chains = list(covered.items())
     if full_turn:
@@ -1845,6 +1887,10 @@ def _rectangular_cylinder(domain, tolerance):
             # tolerance decisions are not stable under splitting (Codex A5 round 2: a retrace of 4 tolerances cut
             # into tolerance-long pieces passed every junction test).
             refuse("a full turn seam traversal is split into several pieces")
+        if not covered[0]:
+            if rejected(side_length[0]**2):
+                return False
+            refuse("a rectangle side has no boundary path")
         first_reach = second_reach = Box(exact(0), exact(0))
         for lower, upper in sorted(covered[0], key=lambda pair: (pair[0].lo, pair[0].hi)):
             meets = within(Box(second_reach.lo-lower.hi, second_reach.hi-lower.lo), 0, 0)
@@ -1863,6 +1909,11 @@ def _rectangular_cylinder(domain, tolerance):
         chains = [(2, covered[2]), (3, covered[3])]
     for side, intervals in chains:
         inside, outside = limits[side]
+        if not intervals:
+            # A side with no boundary path (Codex review of decision 22: a short empty side crashed).
+            if rejected(side_length[side]**2):
+                return False
+            refuse("a rectangle side has no boundary path")
         right = gaps = Box(exact(0), exact(0))
         for index, (lower, upper) in enumerate(sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi))):
             if lower.lo > right.hi+outside:

@@ -657,3 +657,70 @@ def test_a_copy_anchored_arc_end_is_checked_with_its_own_azimuth(sign, centre, s
             _rectangular_cylinder(domain, t)
     else:
         assert _rectangular_cylinder(domain, t) is expected
+
+
+# --- Codex review of decision 22, round 1 (2026-12-09).
+
+@pytest.mark.parametrize("sweep", [1., -1.])
+def test_a_negative_height_rectangle_is_a_rectangle(sweep):
+    """Cylinder allows a negative height; the side lengths are |height| (was False)."""
+    assert _rectangular_cylinder(_rectangle(0., sweep, 1., -1.), 1e-9) is True
+
+
+def _caps_and_rulings(support, bottom, top, left, right, height):
+    def at(angle, z):
+        return support.radius*math.cos(angle), support.radius*math.sin(angle), z
+
+    loop = (ArrangementPath(bottom), ArrangementPath(LinePath(at(right, 0.), at(right, height))), ArrangementPath(top),
+            ArrangementPath(LinePath(at(left, height), at(left, 0.))))
+    return MaterialDomain(9, support, (loop,))
+
+
+def test_a_cap_near_both_sides_is_not_assigned_before_the_other_side_is_decided():
+    """R 1, t 1e-6, height .8t, angles -.5 .. .5; the top cap rises .7t (cos theta - cos .5) above the height and
+    stays within .086t of the top circle; it is also within t of the bottom. Assigned to the bottom because the top
+    was undecided, the loop was False; the valid assignment makes it a rectangle."""
+    t = 1e-6
+    h = .8*t
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., h, -.5, 1.)
+    bottom = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), -.5, 1.)
+    top = EllipticArc((0., 0., h-.7*t*math.cos(.5)), (1., 0., .7*t), (0., 1., 0.), -.5, 1.).subcurve(1., 0.)
+    assert _rectangular_cylinder(_caps_and_rulings(support, bottom, top, -.5, .5, h), t) is True
+
+
+@pytest.mark.parametrize("start", [0., math.pi, -math.pi])
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("height", [1., .5e-6])
+def test_rulings_near_both_side_lines_across_the_chart_cut(start, sign, height):
+    """R 1, t 1e-6, sweep W = tau - .1t: the two side lines are .1t apart. Caps from -.075t to W (past the chart
+    start), rulings at those ends: each error is .075t. The chart coordinate put both rulings on one side (False);
+    with height .5t the empty side crashed (ValueError). Every assignment is judged: True."""
+    t = 1e-6
+    W = math.tau-.1*t
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., height, start, sign*W)
+    a, b = start-sign*.075*t, start+sign*W
+    u, v = (1., 0., 0.), (0., 1., 0.)
+    bottom = EllipticArc((0., 0., 0.), u, v, a, b-a)
+    top = EllipticArc((0., 0., height), u, v, a, b-a).subcurve(1., 0.)
+    assert _rectangular_cylinder(_caps_and_rulings(support, bottom, top, a, b, height), t) is True
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_an_elliptic_cap_is_decided_on_its_own_range_whatever_the_split(split):
+    """R 1, t 1e-6, bottom basis lengths 1 + 1.001t and 1 over -.5 .. .5: the midpoint is 1.001t off the circle.
+    Split at -.125 every sampled station was within t (refusal instead of False)."""
+    t = 1e-6
+    domain = _rectangle(-.5, 1., 1., 1.)
+    _, up, top, down = domain.boundaries[0]
+    cuts = (-.5, -.125, .5) if split else (-.5, .5)
+    bottom = [ArrangementPath(EllipticArc((0., 0., 0.), (1+1.001*t, 0., 0.), (0., 1., 0.), p, q-p))
+              for p, q in zip(cuts, cuts[1:])]
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((*bottom, up, top, down),)), t) is False
+
+
+def test_an_elliptic_cap_within_the_tolerance_on_its_range_is_a_side():
+    """The same ellipse on .375 .. .625 stays within .867t of the circle: True (the whole-circle bound refused)."""
+    t = 1e-6
+    domain = _rectangle(.375, .25, 1., 1.)
+    arc = EllipticArc((0., 0., 0.), (1+1.001*t, 0., 0.), (0., 1., 0.), .375, .25)
+    assert _rectangular_cylinder(_with_bottom(domain, arc), t) is True
