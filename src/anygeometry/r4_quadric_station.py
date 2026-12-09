@@ -623,14 +623,20 @@ def require_scalar_identity(curve, parameter, batch_point):
         raise _BudgetExhausted() from None
     if not 0 <= value <= 1 or exact(float(value)) != value:
         raise _BudgetExhausted()
+    # A binary64 parameter is evaluated as given (a -0.0 stays -0.0); others are exact values.
+    tau = float(parameter) if type(parameter) in (float, np.float64) else float(value)
+    # The witness must already be binary64 element by element: it is never converted.
+    if isinstance(batch_point, np.ndarray):
+        if batch_point.dtype != np.float64:
+            raise _BudgetExhausted()
+    elif not all(type(v) in (float, np.float64) for v in batch_point):
+        raise _BudgetExhausted()
     try:
         with np.errstate(all="ignore"):
-            scalar = np.asarray(curve.evaluate(float(value)), dtype=float)
-            batch = np.asarray(batch_point)
+            scalar = np.asarray(curve.evaluate(tau), dtype=float)
+            batch = np.asarray(batch_point, dtype=np.float64)
     except (ArithmeticError, ValueError, TypeError, GeometryError):
         raise _BudgetExhausted() from None
-    if batch.dtype != np.float64:
-        raise _BudgetExhausted()            # a witness that is not binary64 is never converted
     if scalar.shape != batch.shape or not all(math.isfinite(v) for v in scalar.ravel()):
         raise _BudgetExhausted()
     if scalar.tobytes() != batch.tobytes():

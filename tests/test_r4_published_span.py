@@ -121,6 +121,13 @@ def test_platform_sin_and_cos_are_within_the_stated_ulp_bound():
             bound = LIBM_ULPS*(abs(y)/2**52+Fraction(1, 2**1074))
             error = abs(Fraction(value)-y)
             assert error <= bound, (x, value, float(error/bound))
+            # The stated K ulp of the exact value as well, not only the envelope (Codex r8 LOW).
+            if y:
+                exponent = abs(y).numerator.bit_length()-abs(y).denominator.bit_length()
+                if Fraction(2)**exponent > abs(y):
+                    exponent -= 1                       # now 2**exponent <= |y| < 2**(exponent+1)
+                ulp = Fraction(2)**max(exponent-52, -1074)
+                assert error <= LIBM_ULPS*ulp, (x, value, float(error/ulp))
             worst = max(worst, float(error/(abs(y)/2**52+Fraction(1, 2**1074))))
     assert worst <= LIBM_ULPS
 
@@ -314,3 +321,31 @@ def test_a_zero_argument_box_covers_both_signed_zeros(monkeypatch):
     monkeypatch.setattr(span, "math", Libm())
     sine, _cosine = span._libm(Canonical(1), (0.0, 0.0, 2000))
     assert sine[0] <= -2.0**-1074 and sine[1] >= 0.0
+
+
+def test_scalar_identity_rejects_a_mixed_witness_and_keeps_a_negative_zero():
+    from anygeometry.exact_predicates import _BudgetExhausted
+    from anygeometry.r4_quadric_station import require_scalar_identity
+
+    # Codex round 8 MEDIUM: np.asarray would round H+1 (an int) to H before the dtype check.
+    big = 2.0**54
+    first = RuledSupport((0, 0, big), (0, 0, 1), (1, 0, 0), 1.0)
+    plane = QuadricSupport("plane", origin=(0, 0, big), axis=(0, 0, 1))
+    curve = QuadricIntersectionCurve(first, plane, 0.0, .25, 1, "linear")
+    point = curve.evaluate(0.0)
+    require_scalar_identity(curve, 0.0, [float(v) for v in point])
+    with pytest.raises(_BudgetExhausted):
+        require_scalar_identity(curve, 0.0, [float(point[0]), 0, int(point[2])+1])
+    calls = []
+    original = QuadricIntersectionCurve.evaluate
+
+    def spy(self, t):
+        calls.append(math.copysign(1.0, t))
+        return original(self, t)
+
+    QuadricIntersectionCurve.evaluate = spy
+    try:
+        require_scalar_identity(curve, -0.0, curve.evaluate(-0.0))
+    finally:
+        QuadricIntersectionCurve.evaluate = original
+    assert calls[-1] == -1.0

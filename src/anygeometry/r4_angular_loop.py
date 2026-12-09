@@ -51,14 +51,13 @@ def _lift(engine, chart, point):
     return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
 
 
-def _radial_error(engine, chart, point):
+def _radial_error(engine, chart, point, rho):
     """World distance bound between chart-local points and the patch points of their lifts."""
-    x, y, z = point
+    z = point[2]
     r0, r1 = _radii(chart.support)
     radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/chart.height))
     if radius.lo < 0:
         raise _BudgetExhausted()            # beyond an apex the patch point is not radial
-    rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
     residual = engine.sub(rho, radius)
     return max(abs(residual.lo), abs(residual.hi))*engine.sqrt(1+_metric_error(chart.support)).hi
 
@@ -178,13 +177,19 @@ class _Span:
         support; the dropped radial part is returned so that closure, clearance and boundary
         decisions see it (Codex round 6, HIGH 2). Other spans return 0.
         """
+        return self.uv_rho(engine, t)[:2]
+
+    def uv_rho(self, engine, t):
+        """``uv_radial`` and the box of the enclosed points' actual radii (``None``: on the support)."""
         if self.kind != "quadric":
-            return self.uv(engine, t), 0
+            return self.uv(engine, t), 0, None
         point = self._point(engine, t)
         u, v = self._lifted(engine, point)
         if self.copy:
             u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
-        return (u, v), _radial_error(engine, self.chart, point)
+        x, y, _ = point
+        rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+        return (u, v), _radial_error(engine, self.chart, point, rho), rho
 
     def _lifted(self, engine, point):
         if self.reference is None:
@@ -448,9 +453,11 @@ class AngularLoop:
                     engine = Canonical(engine.level)
                 lower, upper, left, right, left_error, right_error, depth = todo.pop()
                 try:
-                    box, error = span.uv_radial(engine, engine.box(lower, upper))
+                    box, _error, rho = span.uv_rho(engine, engine.box(lower, upper))
                     box = _hull(box, left, right)
-                    if self._clear(engine, uv, box, tolerance, max(error, left_error, right_error)):
+                    # The span box's own radii cover every point it stands for (the stations
+                    # at its ends included), so clearance is measured off the support exactly.
+                    if self._clear(engine, uv, box, tolerance, radii=rho):
                         polygon.append(tuple(_midpoint(b) for b in right))
                         hull.append(box[0])
                         continue
@@ -518,11 +525,13 @@ class AngularLoop:
             return "Exterior"
         raise _BudgetExhausted()
 
-    def _clear(self, engine, uv, enclosure, tolerance, radial_error=0):
+    def _clear(self, engine, uv, enclosure, tolerance, radial_error=0, *, radii=None):
         """Whether every point the enclosure stands for lies beyond the band about the query.
 
         ``radial_error`` bounds the distance from those points to the patch points of their
-        lifts, so the patch distance must exceed the band by it.
+        lifts, so the patch distance must exceed the band by it. ``radii``, when given, is a box
+        of the points' actual radii: the distance below is then measured to the points
+        themselves, (rho - r)^2 + 4 rho r sin^2(angle/2) + height^2, with no band widening.
         """
         tolerance_squared = (tolerance+radial_error)**2
         if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
@@ -531,6 +540,10 @@ class AngularLoop:
         r0, r1 = _radii(chart.support)
         first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
         second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
+        if radii is not None:
+            if second_radius.lo < 0:
+                return False                # beyond an apex: the lift is not radial
+            second_radius = radii
         if second_radius.lo < 0:
             return False
         axial = interval._scale(interval._sub(uv[1], enclosure[1]), chart.height)

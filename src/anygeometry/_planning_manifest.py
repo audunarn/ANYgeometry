@@ -493,7 +493,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '7362bf63d469333df4497ab40bd0db45213dbbceb3d1946f225244c9e196cf76',('arrange_cone_graphs',),
         ),
         'anygeometry.r4_quadric_station': (
-            'd9dc16b22dcf6568d4d928330a8ab9364c4fe5415759304562c6e51de945b632',('quadric_station',),
+            '17dac0e117d5b26656477e0886b4054b065c450e8584f8cff526e90982f7cb47',('quadric_station',),
         ),
         'anygeometry.r4_oblique_trim': (
             'badc9b88fbc0d3fcc3d7a819f2c453d66d96da77e28a8d4ebf838e481dfb772b',
