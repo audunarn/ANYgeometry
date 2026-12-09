@@ -303,3 +303,9 @@ def test_decision_40_the_memo_separates_cones_that_share_a_rounded_slope():
     assert curve_quadric_roots(RULING, ROUNDED_CONE, tolerance=0.) is None
     with pytest.raises(R4MemberSupportRefusal):
         curve_quadric_roots(RULING, THIRD_CONE, tolerance=0.)
+
+
+def test_decision_40_a_negative_height_cone_is_proved_not_refused():
+    # Codex r1 (decision 40): a signed height is a valid Cone; the ruling lies exactly on it
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., -1.)
+    assert roots(LinePath((1, 0, 0), (0, 0, -1)), cone, 0.) is None

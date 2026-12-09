@@ -392,8 +392,8 @@ def authored_cone_relative(quadric, authored, frame_origin):
     (a.w)^2 - 2 r0 k a.w - r0^2``).
     """
     r0, r1, height = (Fraction(value) for value in authored)
-    if height <= 0:
-        _refuse("a cone needs a positive height")
+    if height == 0:
+        _refuse("a cone needs a nonzero height")      # a signed height is valid: slope (r1-r0)/h
     k = (r1-r0)/height
     a = exact_vector(quadric.axis)
     d = tuple(Fraction(f)-Fraction(o) for f, o in zip(frame_origin, quadric.origin, strict=True))
