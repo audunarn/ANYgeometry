@@ -20,6 +20,9 @@ a trim boundary).
 
 from __future__ import annotations
 
+import math
+from fractions import Fraction
+
 from .errors import GeometryError
 from .exact_predicates import Box, Canonical, _BudgetExhausted, exact
 from .r4_trim_membership import TrimMembershipRefusal, certificate_for, classify_point
@@ -76,13 +79,32 @@ class QueryTrim:
         if self._certificate is not None:
             return classify_point(self._certificate, tuple(float(x) for x in point), tolerance).state
         chart, outer, holes = self._loops
-        uv = _lift_point(chart, point)
-        states = [outer.classify(uv, tolerance)] + [hole.classify(uv, tolerance) for hole in holes]
-        if states[0] == "Exterior" or any(state == "Interior" for state in states[1:]):
-            return "Exterior"
-        if any(state == "Boundary" for state in states):
-            return "Boundary"
-        return "Interior"
+        tolerance = exact(tolerance)
+        uv, offset = _lift_point(chart, point)
+        # The loops classify the patch point S at the lifted chart coordinates;
+        # the query point P is |P - S| <= offset from it. Interior/Exterior with
+        # the band widened by the offset, or Boundary with it narrowed, hold
+        # for P itself (closed material, owner decision 2026-12-09).
+        wide = _combine(outer, holes, uv, tolerance + offset)
+        if wide != "Boundary" or offset == 0:
+            return wide
+        if tolerance < offset:
+            raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
+                                        "query point lies farther from the support than the boundary band")
+        narrow = _combine(outer, holes, uv, tolerance - offset)
+        if narrow == "Exterior":
+            raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
+                                        "support offset leaves the boundary band undecided")
+        return narrow
+
+
+def _combine(outer, holes, uv, band):
+    states = [outer.classify(uv, band)] + [hole.classify(uv, band) for hole in holes]
+    if states[0] == "Exterior" or any(state == "Interior" for state in states[1:]):
+        return "Exterior"
+    if any(state == "Boundary" for state in states):
+        return "Boundary"
+    return "Interior"
 
 
 def _angular_loops(model, face_id):
@@ -105,12 +127,58 @@ def _angular_loops(model, face_id):
 
 
 def _lift_point(chart, point):
-    from .r4_angular_loop import _beyond_apex, _lift
+    """Chart coordinates of the patch point S at the query point's angle and
+    height, and an exact upper bound of the world distance |P - S|."""
+    from .r4_angular_loop import _beyond_apex, _lift, _radii
     from .r4_trim_membership import _local_point
 
     engine = Canonical(1)
     boxes = tuple(Box(exact(float(x)), exact(float(x))) for x in point)
+    local = _local_point(chart, boxes)
     try:
-        return _beyond_apex(engine, chart, _lift(engine, chart, _local_point(chart, boxes)))
+        uv = _beyond_apex(engine, chart, _lift(engine, chart, local))
     except _BudgetExhausted:
         chart.refuse("angular_loop_station", "query point has no unique angular lift")
+    return uv, _offset_bound(chart, local, _radii(chart.support))
+
+
+def _offset_bound(chart, local, radii):
+    # In stored local coordinates P = (rho cos t, rho sin t, z) and
+    # S = (r(z) cos t, r(z) sin t, z) (a negative r(z) beyond a cone apex is the
+    # point at the opposite angle, the same formula). The stored frame F maps
+    # local to world: |F (c, s, 0)|^2 <= max(a.a, b.b) + |a.b| for the
+    # radial and transverse columns a, b, so |P - S| <= |rho - r(z)| * k.
+    x, y, z = local
+    if any(box.lo != box.hi for box in local):
+        chart.refuse("query_trim_offset", "query point has no exact local coordinates")
+    x, y, z = x.lo, y.lo, z.lo
+    r0, r1 = radii
+    radius = r0 + (r1 - r0) * z / chart.height
+    squared = x * x + y * y
+    rho_lo, rho_hi = _sqrt_bounds(squared)
+    gap = max(abs(rho_lo - radius), abs(rho_hi - radius))
+    a, b = _frame_columns(chart)
+    dot = lambda p, q: sum((i * j for i, j in zip(p, q, strict=True)), Fraction(0))
+    k_squared = max(dot(a, a), dot(b, b)) + abs(dot(a, b))
+    return _sqrt_bounds(gap * gap * k_squared)[1]
+
+
+def _frame_columns(chart):
+    from .r4_angular_patch import certified_support_patch_frame
+
+    frame, _inverse = certified_support_patch_frame(chart.support, entities=(chart.face_id,))
+    return frame[0], frame[1]
+
+
+def _sqrt_bounds(value):
+    """Exact rationals lo, hi with lo*lo <= value <= hi*hi."""
+    value = Fraction(value)
+    if value <= 0:
+        return Fraction(0), Fraction(0)
+    root = Fraction(math.sqrt(float(value)))
+    lo, hi = root, root
+    while lo > 0 and lo * lo > value:
+        lo = Fraction(math.nextafter(float(lo), 0.0))
+    while hi * hi < value:
+        hi = Fraction(math.nextafter(float(hi), math.inf))
+    return max(lo, Fraction(0)), hi

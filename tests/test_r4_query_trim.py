@@ -124,3 +124,43 @@ def test_every_own_boundary_edge_is_contained_in_the_closed_face(use):
     result = qualified_curve_face(model, edge, face)
     assert result.kind is IntersectionKind.CONTAINED
     assert [(c.first_parameter_range.lower, c.first_parameter_range.upper) for c in result.components] == [(0.0, 1.0)]
+
+
+@pytest.mark.parametrize("theta", [math.pi / 8, math.pi / 3])
+def test_angular_fallback_counts_the_support_offset_in_the_boundary_band(theta):
+    # The oblique face has no default-route certificate, so the angular loops
+    # decide. P is offset radially and above the cap by the same amount; the
+    # band applies to P, not to its patch point.
+    from anygeometry import r4_query_trim
+
+    model, face, _cap = _oblique_face()
+    trim = r4_query_trim.QueryTrim(model, face)
+    tol = 1e-6
+    cap = 1 + _A * math.cos(theta)
+
+    def point(offset, radial=None):
+        radius = 65 + (offset if radial is None else radial)
+        return (radius * math.cos(theta), radius * math.sin(theta), cap + offset)
+
+    assert trim.state(point(0.3 * tol), tol) == "Boundary"      # |P - cap| ~ 0.42 tol
+    with pytest.raises(TrimMembershipRefusal, match="query_trim_offset"):
+        trim.state(point(0.8 * tol), tol)                       # |P - cap| ~ 1.13 tol: never Boundary
+    assert trim.state(point(3 * tol, radial=0), tol) == "Exterior"
+    with pytest.raises(TrimMembershipRefusal, match="query_trim_offset"):
+        trim.state(point(3 * tol), tol)                         # offset beyond the band: no certified verdict
+    assert trim.state((65 * math.cos(theta), 65 * math.sin(theta), 0.5), tol) == "Interior"
+
+
+def test_trace_witness_is_the_support_inversion_of_the_world_midpoint_not_a_uv_average():
+    # A uv average across a chart copy (u = 0 and u = 1 of a seam) can land
+    # anywhere in the chart; the membership must follow the world midpoint.
+    from anygeometry import r4_query_trim
+
+    model, face, _cap = _oblique_face()
+    trim = r4_query_trim.QueryTrim(model, face)
+    loops = engine._support_trim_loops(model, face)
+    inside = np.asarray((65 * math.cos(0.4), 65 * math.sin(0.4), 0.5))
+    outside = np.asarray((65 * math.cos(0.4), 65 * math.sin(0.4), 1.5))
+    for wrong_uv in (np.asarray((0.5, 0.25)), np.asarray((5.0, 0.95))):
+        assert engine._inside_material_face(model, face, wrong_uv, loops, trim, inside, 1e-9, project=True)
+        assert not engine._inside_material_face(model, face, wrong_uv, loops, trim, outside, 1e-9, project=True)
