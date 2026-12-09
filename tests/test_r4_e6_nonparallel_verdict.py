@@ -96,3 +96,47 @@ def test_parallel_axes_are_refused():
     second = Cylinder((1., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
     with pytest.raises(NonparallelCylinderCertificateRefusal, match="parallel_axes"):
         exact_nonparallel_verdict(first, second)
+
+
+def test_a_window_of_more_than_one_turn_is_refused():
+    # Codex 3a round 1 finding 1: a first window [0, 7] holds five lifted folds; one arc cannot represent it.
+    first = Cylinder((0., 0., -3.), (0., 0., 1.), (1., 0., 0.), 1., 6., 0., 7.)
+    second = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 0., 1.), .5, 6.)
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="multi_turn_window"):
+        exact_nonparallel_verdict(first, second)
+
+
+def test_ruling_plane_events_need_an_existing_branch():
+    # Codex 3a round 1 finding 3: with a1 . a2 = 0 the second caps x = 0, x = 1/2 cut the first circle where the
+    # discriminant is negative; the cylinders never meet, so there is no event.
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    second = Cylinder((0., 3., 0.), (1., 0., 0.), (0., 0., 1.), .25, .5)
+    verdict = exact_nonparallel_verdict(first, second)
+    assert _kinds(verdict) == [["window1_start"]]
+    assert _material(verdict) == [(False, False)]
+
+
+def test_negative_sweeps_keep_the_stored_start():
+    # Codex 3a round 1 finding 4: events are listed in ascending angle; the stored start is the upper end, and a
+    # closed negative turn is cut at its stored start, not at start - fl(2 pi).
+    main = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 6.)
+    partial = exact_nonparallel_verdict(Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, 3., 1., -2.), main)
+    assert partial.descending
+    assert _kinds(partial)[0] == ["window1_end"] and _kinds(partial)[-1] == ["window1_start"]
+    assert (partial.events[0].angle.lo, partial.events[-1].angle.lo) == (-1, 1)
+    closed = exact_nonparallel_verdict(Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, 3., 1., -2*math.pi),
+                                       main)
+    assert closed.closed_turn and closed.events[0].angle.lo == 1
+
+
+def test_isolation_bounds_must_be_level_grid_points():
+    # Codex 3a round 1 finding 6: an off-grid lower bound could be rounded below and certify a root outside it.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_legacy_nonparallel_cylinders import _isolate
+    from anygeometry.r4_round_cylinder import _Undecided
+    engine = Canonical(0)
+    p = [Box(Fraction(-2-2**83), Fraction(-2-2**83)), Box(Fraction(2**84), Fraction(2**84))]
+    with pytest.raises(_Undecided, match="off the level grid"):
+        _isolate(engine, p, lambda: None, Fraction(1, 2)+Fraction(1, 2**82), Fraction(1))

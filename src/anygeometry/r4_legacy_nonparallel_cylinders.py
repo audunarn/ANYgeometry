@@ -344,10 +344,9 @@ def _isolate(engine, p, check, lo=_ZERO, hi=_ONE):
     Raises :class:`_Undecided` when not decided at this level's precision."""
     f = _Fixed(p, engine.bits)
     scale = 1 << f.B
-    a0 = (lo.numerator*scale)//lo.denominator
-    b0 = -((-hi.numerator*scale)//hi.denominator)
-    if a0 < (lo.numerator*scale)/lo.denominator or b0 > (hi.numerator*scale)/hi.denominator:
-        a0, b0 = a0+1, b0-1                     # stay inside the given box
+    if (lo.numerator*scale) % lo.denominator or (hi.numerator*scale) % hi.denominator:
+        raise _Undecided("isolation bounds off the level grid")      # callers pass grid points of this level
+    a0, b0 = lo.numerator*scale//lo.denominator, hi.numerator*scale//hi.denominator
     if not (_isign(f.at(f.c, (a0, a0))) and _isign(f.at(f.c, (b0, b0)))):
         raise _Undecided("root at an isolation end")
     roots = []
@@ -430,13 +429,17 @@ class Verdict:
 
     ``events`` ordered along the window from its start (a closed turn starts at the stored start, a harmless cut);
     ``material[i]``: ``{branch: bool}`` on the open piece after ``events[i]`` (for a closed turn the last piece wraps to
-    ``events[0]``); ``isolated``: ``(event index, branch)`` of isolated contacts; ``closed_turn``; ``level``.
+    ``events[0]``); ``isolated``: ``(event index, branch)`` of isolated contacts; ``closed_turn``; ``level``;
+    ``descending``: the stored sweep is negative (events stay in ascending angle; the stored start is then the upper
+    end, tagged ``window1_start``). Windows of more than one turn are refused; ``|sweep| == fl(2 pi)`` is a closed
+    turn (the R4 full-turn convention), cut at the stored start.
     """
     events: list
     material: list
     isolated: list
     closed_turn: bool
     level: int = field(default=0)
+    descending: bool = field(default=False)
 
 
 def _closed_turn(cylinder):
@@ -464,9 +467,17 @@ class _Source:
                        for x in first.p1)
         self.W = tuple(F.scale(t, x/(first.aa*first.pp)) if not isinstance(t, Fraction)
                        else F.lift(t*x/(first.aa*first.pp)) for x in first.w)
+        turn = exact(_TAU)
+        if abs(first.sweep) > turn or abs(second.sweep) > turn:
+            # A window of more than one turn (every double above fl(2 pi) exceeds 2 pi) is not one arc.
+            raise NonparallelCylinderCertificateRefusal("multi_turn_window")
         self.window2 = None if _closed_turn(second) else (second.start, second.start+second.sweep)
         self.closed = _closed_turn(first)
-        self.window1 = tuple(sorted((first.start, first.start+first.sweep)))
+        self.descending = first.sweep < 0
+        # Ascending order along the window; a closed turn is cut at its stored start (a harmless cut on that ray).
+        self.window1 = ((first.start, first.start) if self.closed
+                        else tuple(sorted((first.start, first.start+first.sweep))))
+        self.lower_kind = "window1_end" if self.descending and not self.closed else "window1_start"
 
     def chart(self, tau0, q):
         """Exact chart polynomials of quarter ``q``."""
@@ -641,8 +652,11 @@ def _chart_roots(engine, src, chart, boxes, check):
         tag_boxes = _pboxes(e, F, tag) if tag is not None else None
         for lo, hi in _isolate(e, fb, check):
             box = Box(lo, hi)
-            if kind == "fold" or tag is None:
+            if kind == "fold":
                 branches = frozenset((1, -1))
+            elif tag is None:
+                # A ruling in the plane: both branch points cross it where the branches exist.
+                branches = frozenset((1, -1)) if _branches_exist(e, src, chart, boxes, box, free, check) else frozenset()
             else:
                 branches = _branch_tag(e, F, tag, tag_boxes, tag_sign, free, box, check)
             if ray is not None:
@@ -661,6 +675,18 @@ def _chart_roots(engine, src, chart, boxes, check):
             if _ray_side(e, src, boxes, box, branch, ray, F):
                 roots.append(_Root(chart.q, box, {branch: frozenset((kind,))}, []))
     return _merge(e, F, sorted(roots, key=lambda r: r.box.lo), check)
+
+
+def _branches_exist(engine, src, chart, boxes, box, free, check):
+    """Whether the branches exist at a root (discriminant >= 0); a root at a fold is decided by the exact gcd."""
+    S = _horner(engine, boxes.S, box)
+    nm = _horner(engine, boxes.nm, box)
+    s = _sign(engine.sub(engine.mul(src.c2.r*src.c2.r*src.mm, engine.mul(S, S)), engine.mul(nm, nm)))
+    if s:
+        return s > 0
+    if _gcd_root_in(engine, src.F, free, _squarefree(src.F, chart.fold), box, check):
+        return True
+    raise _Undecided("discriminant at a ruling event")
 
 
 def _merge(engine, F, roots, check):
@@ -820,7 +846,8 @@ def _assemble(engine, src, tau0, check):
     _check_folds(src, roots)
     # First-window ends (a closed turn keeps its stored start as a harmless cut).
     lower, upper = src.window1
-    ends = [("window1_start", lower)] if src.closed else [("window1_start", lower), ("window1_end", upper)]
+    upper_kind = "window1_start" if src.lower_kind == "window1_end" else "window1_end"
+    ends = [("window1_start", lower)] if src.closed else [(src.lower_kind, lower), (upper_kind, upper)]
     for kind, angle in ends:
         q, box = _position(e, tau0, angle)
         hit = [i for i, r in enumerate(roots) if r.q == q and not (box.hi < r.box.lo or box.lo > r.box.hi)]
@@ -836,8 +863,8 @@ def _assemble(engine, src, tau0, check):
             merged[b] = merged.get(b, frozenset()) | frozenset((kind,))
         roots[hit[0]] = _Root(q, box, merged, root.exact)
     roots.sort(key=lambda r: (r.q, r.box.lo))
-    is_start = lambda r: any("window1_start" in kinds for kinds in r.tags.values())
-    is_end = lambda r: any("window1_end" in kinds for kinds in r.tags.values())
+    is_start = lambda r: any(src.lower_kind in kinds for kinds in r.tags.values())
+    is_end = lambda r: (not src.closed) and any(upper_kind in kinds for kinds in r.tags.values())
     start = next(i for i, r in enumerate(roots) if is_start(r))
     cyclic = roots[start:]+roots[:start]
     if not src.closed:
@@ -887,7 +914,7 @@ def _assemble(engine, src, tau0, check):
                 continue
             if _membership(e, src, boxes[q], box, branch, kinds):
                 isolated.append((index, branch))
-    return Verdict(events, material, isolated, src.closed, level=e.level)
+    return Verdict(events, material, isolated, src.closed, level=e.level, descending=src.descending)
 
 
 def _branch_absent(engine, src, boxes, box):
