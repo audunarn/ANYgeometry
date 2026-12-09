@@ -1580,14 +1580,18 @@ def _rectangular_cylinder(domain, tolerance):
         """A full turn ruling's ends are compared with one ray at a time: the seam ray (u = 0 and its copy one
         period P = 2*pi/|sweep| away; P is not 1 for a binary64 sweep) or the chart side ray (u = 1 and 1 - P).
         Both ends near copies of the SAME ray put the whole straight ruling near it (its angle lies between its
-        ends' angles); ends near different rays do not, when the two bands are apart (Codex, A5 round 1)."""
+        ends' angles); ends near different rays do not, when the two bands are apart (Codex, A5 round 1).
+        Owner decision C (2026-12-09): a ruling whose ends are each near a seam ray but not near the same one is a
+        typed refusal, not a verdict (False here would depend on how the boundary is split, Codex A5 round 2).
+        Returns True (seam ruling), False (an end is off both rays) or None (undecided or mixed: refuse)."""
         zero = Box(exact(0), exact(0))
         rays = (((0, zero), (0, period)), ((1, zero), (1, Box(-period.hi, -period.lo))))
-        verdicts = []
-        for copies in rays:
-            each = [on_ray(box, copies) for box in ends]
-            verdicts.append(False if False in each else (True if all(each) else None))
-        return True if True in verdicts else (False if all(verdict is False for verdict in verdicts) else None)
+        table = [[on_ray(box, copies) for box in ends] for copies in rays]
+        if any(all(verdict is True for verdict in each) for each in table):
+            return True
+        if any(all(each[index] is False for each in table) for index in range(len(ends))):
+            return False
+        return None
 
     for path in domain.boundaries[0]:
         curve = path.curve
@@ -1691,6 +1695,11 @@ def _rectangular_cylinder(domain, tolerance):
         # one; so the SECOND-largest reach so far must equal L within the tolerance (two virtual reaches at 0 make
         # the start the same test). The second-largest of boxes is enclosed by the second-largest lower and upper
         # bounds. Caps (sides 2, 3): one cover each, unchanged.
+        if len(covered[0]) > 2:
+            # Owner decision C (2026-12-09): a seam traversal split into several pieces is a typed refusal. Per-piece
+            # tolerance decisions are not stable under splitting (Codex A5 round 2: a retrace of 4 tolerances cut
+            # into tolerance-long pieces passed every junction test).
+            refuse("a full turn seam traversal is split into several pieces")
         first_reach = second_reach = Box(exact(0), exact(0))
         for lower, upper in sorted(covered[0], key=lambda pair: (pair[0].lo, pair[0].hi)):
             meets = within(Box(second_reach.lo-lower.hi, second_reach.hi-lower.lo), 0)

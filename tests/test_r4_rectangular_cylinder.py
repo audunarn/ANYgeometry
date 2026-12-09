@@ -14,7 +14,12 @@ from anygeometry.arrangement_geometry import LinePath
 from anygeometry.batch_intersections import _rectangular_cylinder
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+from anygeometry.r4_trim_membership import TrimMembershipRefusal
 from anygeometry.surfaces import Cylinder
+
+
+def _split():
+    return pytest.raises(TrimMembershipRefusal, match="split into several pieces")
 
 
 def _rectangle(start=0.3, sweep=math.pi, radius=2., height=3.):
@@ -163,13 +168,15 @@ def test_a_full_turn_loop_without_its_closing_ruling_is_not_a_rectangle(sweep):
     assert _rectangular_cylinder(open_loop, 1e-9) is False
 
 
-def test_a_full_turn_rectangle_with_a_split_seam_ruling_is_still_a_rectangle():
+def test_a_full_turn_rectangle_with_a_split_seam_ruling_refuses():
+    """Owner decision C (2026-12-09): a split seam traversal is a typed refusal (was True on the branch)."""
     domain = _rectangle(.3, math.tau, 2., 3.)
     arc0, up, arc1, down = domain.boundaries[0]
     start, end = up.curve.start, up.curve.end
     middle = tuple((a+b)/2 for a, b in zip(start, end))
     loop = (arc0, ArrangementPath(LinePath(start, middle)), ArrangementPath(LinePath(middle, end)), arc1, down)
-    assert _rectangular_cylinder(MaterialDomain(domain.face_id, domain.support, (loop,)), 1e-9) is True
+    with _split():
+        _rectangular_cylinder(MaterialDomain(domain.face_id, domain.support, (loop,)), 1e-9)
 
 
 # --- A5 full-turn counterexamples (Codex, 2026-12-09; handover R4-A5-FULLTURN-HANDOVER-20261209.md). The expected
@@ -192,14 +199,16 @@ def _seam(z, radius=2.):
     return (radius, 0., z)
 
 
-def test_full_turn_split_seam_rulings_with_different_cuts_are_a_rectangle():
+def test_full_turn_split_seam_rulings_with_different_cuts_refuse():
     """(i) one seam traversal split 0->4->7->10, the other 10->3->0, every point exactly on the seam (angle 0 =
     the chart start, rulings parallel to the axis): both traversals cover the axis, so it is a rectangle. A greedy
     first chain (0-4, then 3-10) strands the second (False on 368d73b); f56c45a also answers False (wrong): every
-    piece lifts to u = 0 and side u = 1 is left uncovered."""
+    piece lifts to u = 0 and side u = 1 is left uncovered. Owner decision C (2026-12-09): split seam traversals
+    are a typed refusal (per-piece tolerance decisions are not stable under splitting, Codex A5 round 2)."""
     up = [(_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)), (_seam(7.), _seam(10.))]
     down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
-    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
+    with _split():
+        _rectangular_cylinder(_full_turn(up, down), 1e-9)
 
 
 def test_a_seam_ruling_whose_endpoints_lift_to_opposite_copies_is_a_rectangle():
@@ -216,7 +225,6 @@ def test_a_full_turn_rectangle_with_a_negative_sweep_start_03_is_a_rectangle():
 
 
 @pytest.mark.parametrize("up, down", [
-    ([(_seam(0.), _seam(4.)), (_seam(5.), _seam(10.))], [(_seam(10.), _seam(0.))]),   # one traversal has a gap
     ([(_seam(0.), _seam(6.))], [(_seam(10.), _seam(4.))]),                             # overlapping partial rulings
     ([(_seam(0.), _seam(5.))], [(_seam(10.), _seam(5.))]),                             # abutting: one cover only
     ([(_seam(0.), _seam(10.))], [(_seam(11.), _seam(0.))]),                            # reaches past the top
@@ -226,10 +234,15 @@ def test_full_turn_seam_rulings_that_do_not_cover_the_axis_twice_are_not_a_recta
     assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
 
 
-def test_full_turn_split_seam_rulings_are_decided_in_any_order():
-    up = [(_seam(7.), _seam(10.)), (_seam(0.), _seam(4.)), (_seam(4.), _seam(7.))]
-    down = [(_seam(3.), _seam(0.)), (_seam(10.), _seam(3.))]
-    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
+@pytest.mark.parametrize("up, down", [
+    ([(_seam(7.), _seam(10.)), (_seam(0.), _seam(4.)), (_seam(4.), _seam(7.))],
+     [(_seam(3.), _seam(0.)), (_seam(10.), _seam(3.))]),                               # any order
+    ([(_seam(0.), _seam(4.)), (_seam(5.), _seam(10.))], [(_seam(10.), _seam(0.))]),    # one traversal has a gap
+])
+def test_full_turn_split_seam_rulings_refuse_whatever_their_order_or_gaps(up, down):
+    """Owner decision C (2026-12-09)."""
+    with _split():
+        _rectangular_cylinder(_full_turn(up, down), 1e-9)
 
 
 def test_a_full_turn_ruling_off_the_seam_is_not_a_rectangle():
@@ -242,23 +255,25 @@ def test_a_full_turn_ruling_off_the_seam_is_not_a_rectangle():
 
 # --- Codex A5 round 1 (2026-12-09): wrong True answers of the first multiplicity version.
 
-def test_full_turn_seam_rulings_that_dip_below_the_bottom_cap_are_not_a_rectangle():
+def test_full_turn_seam_rulings_that_dip_below_the_bottom_cap_refuse():
     """The ascending traversal goes 0 -> -3 -> 0 before climbing: the boundary leaves the chart (v = -0.3)."""
     up = [(_seam(0.), _seam(-3.)), (_seam(-3.), _seam(0.)), (_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)),
           (_seam(7.), _seam(10.))]
     down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
-    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+    with _split():  # owner decision C (2026-12-09); False before decision C
+        _rectangular_cylinder(_full_turn(up, down), 1e-9)
 
 
-def test_full_turn_seam_rulings_that_retrace_a_stretch_are_not_a_rectangle():
+def test_full_turn_seam_rulings_that_retrace_a_stretch_refuse():
     """0 -> 4 -> 7 -> 6 -> 7 -> 10 covers (6, 7) three times with the other traversal four: exactly two needed."""
     up = [(_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)), (_seam(7.), _seam(6.)), (_seam(6.), _seam(7.)),
           (_seam(7.), _seam(10.))]
     down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
-    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+    with _split():  # owner decision C (2026-12-09); False before decision C
+        _rectangular_cylinder(_full_turn(up, down), 1e-9)
 
 
-def test_a_ruling_between_the_two_seam_rays_leaves_both_bands_at_a_fine_tolerance():
+def test_a_ruling_between_the_two_seam_rays_at_a_fine_tolerance_refuses():
     """u = 1 (angle tau in binary64) and the seam copy u = P = 2 pi / tau are different rays 2.4e-16 rad apart.
     A straight piece from angle tau to angle 0 has interior points about 1e-17 chart units from every copy,
     more than the tolerance 1e-18: its ends must be compared with ONE ray at a time."""
@@ -269,4 +284,49 @@ def test_a_ruling_between_the_two_seam_rays_leaves_both_bands_at_a_fine_toleranc
 
     up = [(at(0., math.tau), at(.5, 0.)), (at(.5, 0.), at(1., math.tau))]
     down = [(at(1., 0.), at(0., 0.))]
-    assert _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 1e-18) is False
+    with pytest.raises(TrimMembershipRefusal):  # owner decision C: split and mixed rays refuse (False before C)
+        _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 1e-18)
+    with pytest.raises(TrimMembershipRefusal, match="not decided on a rectangle side"):  # unsplit: mixed rays
+        _rectangular_cylinder(_full_turn([(at(0., math.tau), at(1., 0.))], down, radius=radius, height=1.), 1e-18)
+
+
+# --- Codex A5 round 2 (2026-12-09), owner decision C: both repros refuse.
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_a_retrace_split_into_tolerance_long_pieces_refuses(sweep):
+    """Up 0 -> .4 -> .5 -> .5+4t -> .5 -> .5+4t -> 1 with each pass of [.5, .5+4t] in t-long pieces, down 1 -> .3 -> 0:
+    the round-2 multiplicity scan accepted it (each junction overlap within tolerance); a split seam refuses."""
+    t, height = 2.**-20, 1.
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., height, 0., sweep)
+    stations = [0., .4, .5, *(.5+k*t for k in range(1, 5)), *(.5+k*t for k in range(3, -1, -1)),
+                *(.5+k*t for k in range(1, 5)), 1.]
+    up = list(zip(stations, stations[1:]))
+    down = [(1., .3), (.3, 0.)]
+
+    def arc(z):
+        return EllipticArc((0., 0., z), (2., 0., 0.), (0., 2., 0.), 0., sweep)
+
+    loop = (ArrangementPath(arc(0.)), *(ArrangementPath(LinePath(_seam(a), _seam(b))) for a, b in up),
+            ArrangementPath(arc(height).subcurve(1., 0.)),
+            *(ArrangementPath(LinePath(_seam(a), _seam(b))) for a, b in down))
+    with _split():
+        _rectangular_cylinder(MaterialDomain(11, support, (loop,)), t)
+
+
+@pytest.mark.parametrize("extra", [False, True])
+def test_collinear_vertices_inside_overlapping_seam_bands_do_not_change_the_answer(extra):
+    """r = 2**-12, tolerance 3e-17, ascending (z, y) (0, y0) -> (.5, 0) -> (1, y0), y0 = -9*2**-67: False as written
+    and True with exactly collinear extra vertices on the round-2 code. Both forms
+    are typed refusals (owner decision C): split seam, and piece ends near different seam rays."""
+    radius, y0 = 2.**-12, -9*2.**-67
+
+    def at(z, y):
+        return radius, y, z
+
+    stations = [(0., y0), (.5, 0.), (1., y0)]
+    if extra:
+        stations = [(0., y0), (3/16, 5*y0/8), (.5, 0.), (13/16, 5*y0/8), (1., y0)]
+    up = [(at(*a), at(*b)) for a, b in zip(stations, stations[1:])]
+    down = [(at(1., 0.), at(0., 0.))]
+    with pytest.raises(TrimMembershipRefusal):
+        _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 3e-17)
