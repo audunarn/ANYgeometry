@@ -1100,16 +1100,43 @@ def test_cylinder_range_refuses_object_storage_and_a_mode_subclass():
     from anygeometry.r4_published_span import cylinder_published_range
 
     class Mode(str):
+        # The mirror asks ``!= "right_square"``; the evaluator asks ``==``.
         def __ne__(self, other):
-            return True
+            return False if other == "right_square" else str.__ne__(self, other)
+
+    def build(mode):  # fresh supports per curve: a mutation of one must not reach the other
+        first = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+        second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), .6, 4.)
+        fold = math.asin(.6)
+        return CylinderIntersectionCurve(first, second, fold, -fold, 1, parameterization=mode)
+
+    box = Box(Fraction(.49), Fraction(.51))
+    with pytest.raises(_BudgetExhausted):
+        cylinder_published_range(Canonical(1), build(Mode("left_square")), box)
+    curve = build("left_square")
+    object.__setattr__(curve.first, "origin", np.asarray(curve.first.origin, dtype=object))
+    with pytest.raises(_BudgetExhausted):
+        cylinder_published_range(Canonical(1), curve, box)
+
+
+@pytest.mark.parametrize("row", [1.0, [[1.0, 0.0, 0.0]]], ids=["0d", "2d"])
+def test_array_rows_of_the_wrong_shape_are_refused(row):
+    # A 0-d array raised TypeError from len() instead of the documented refusal.
+    import numpy as np
+
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range, stored_geometry
 
     first = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
     second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), .6, 4.)
     fold = math.asin(.6)
     curve = CylinderIntersectionCurve(first, second, fold, -fold, 1, parameterization="left_square")
-    odd = CylinderIntersectionCurve(first, second, fold, -fold, 1, parameterization=Mode("left_square"))
-    support = curve.first
-    object.__setattr__(support, "origin", np.asarray(support.origin, dtype=object))
-    for c in (curve, odd):
-        with pytest.raises(_BudgetExhausted):
-            cylinder_published_range(Canonical(1), c, Box(Fraction(.49), Fraction(.51)))
+    object.__setattr__(curve.first, "origin", np.asarray(row))
+    with pytest.raises(_BudgetExhausted):
+        cylinder_published_range(Canonical(1), curve, Box(Fraction(.49), Fraction(.51)))
+    line = LinePath((0., 0., 0.), (1., 0., 0.))
+    object.__setattr__(line, "start", np.asarray(row))
+    with pytest.raises(_BudgetExhausted):
+        stored_geometry(line)

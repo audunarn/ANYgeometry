@@ -430,7 +430,9 @@ def stored_geometry(curve):
         raise _BudgetExhausted()
     values, kinds = [], []
     for row in rows:
-        if type(row) not in (tuple, list, np.ndarray) or len(row) != 3:
+        # An array's shape before ``len``: a 0-d array has no length.
+        if type(row) not in (tuple, list, np.ndarray) or (
+                row.shape != (3,) if type(row) is np.ndarray else len(row) != 3):
             raise _BudgetExhausted()
         for value in row:
             values.append(_binary64(value))
@@ -929,8 +931,9 @@ def _cylinder_storage(curve):
     for support in (curve.first, curve.second):
         for name in ("origin", "axis", "radial_direction"):
             row = getattr(support, name)
-            if type(row) not in (tuple, list, np.ndarray) or len(row) != 3 or (
-                    type(row) is np.ndarray and row.dtype != np.float64):
+            if type(row) not in (tuple, list, np.ndarray) or (
+                    row.shape != (3,) or row.dtype != np.float64
+                    if type(row) is np.ndarray else len(row) != 3):
                 raise _BudgetExhausted()       # e.g. an object array of floats (Codex cyl r2)
             values += list(row)
         values += [support.radius, support.height, support.start_angle, support.sweep_angle]
