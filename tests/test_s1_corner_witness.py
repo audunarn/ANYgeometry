@@ -532,7 +532,7 @@ def test_only_the_three_planner_sites_pass_corner_witness():
             self.generic_visit(node)
     for path in sorted(SRC.rglob("*.py")):
         Calls(path.relative_to(SRC).as_posix()).visit(ast.parse(path.read_text(encoding="utf-8")))
-    assert sorted(found) == [("_planning_stages.py", "stage_task"), ("batch_intersections.py", "_plan_intersections"),
+    assert sorted(found) == [("_planning_stages.py", "stage_task"), ("batch_intersections.py", "_prepare_intersections"),
                              ("batch_intersections.py", "serial_pair")]
     assert sorted(others) == [("_planning_canaries.py", "face_canary"), ("_planning_canaries.py", "pair_canary"),
                               ("_planning_tasks.py", "model_task"), ("material_pair.py", "query_exact_pair")], others

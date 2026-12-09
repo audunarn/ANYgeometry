@@ -78,3 +78,43 @@ def test_polishing_cannot_replace_a_better_certified_candidate(monkeypatch):
     target = np.asarray((.37, .4, 1.))
     _point, _parameter, distance = project_analytic_curve(curve, target, 1e-9)
     assert .4 <= distance <= .4 + 1e-9
+
+
+def test_exact_polynomial_branch_jet_at_a_fold_and_in_the_interior(monkeypatch):
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_branch_station import branch_jet
+
+    first = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.),
+                            linear=(-.5, 0., 0.), constant=0.)
+    curve = BezierQuadricCurve(first, second, 0., 1., parameterization="left_square")
+
+    def rounded(*args):
+        pytest.fail("branch station sampled the rounded evaluator")
+
+    monkeypatch.setattr(BezierQuadricCurve, "evaluate", rounded)
+    for parameter in (Fraction(0), Fraction(1, 4), Fraction(1)):
+        expected = ((parameter**2, 0, parameter), (2*parameter, 0, 1), (2, 0, 0))
+        result = branch_jet(Canonical(1), curve, parameter)
+        assert all(value.lo == wanted == value.hi
+                   for values, row in zip(result, expected, strict=True)
+                   for value, wanted in zip(values, row, strict=True))
+
+
+def test_polynomial_branch_enclosure_across_equal_fold_anchors():
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_branch_station import branch_jet
+
+    first = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 1.),
+                            linear=(-.5, 0., 0.), constant=0.)
+    curve = BezierQuadricCurve(first, second, 0., 1., parameterization="both_sine")
+    lower, upper = Fraction(7, 16), Fraction(9, 16)
+    point, = branch_jet(Canonical(1), curve, Box(lower, upper), order=0)
+    for value in (lower, Fraction(1, 2), upper):
+        station, = branch_jet(Canonical(1), curve, value, order=0)
+        assert all(whole.lo <= sub.lo <= sub.hi <= whole.hi for whole, sub in zip(point, station, strict=True))

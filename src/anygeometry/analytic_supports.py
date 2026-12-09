@@ -7,13 +7,14 @@ isolated. No display polyline defines the intersection.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import numpy as np
 
 from .analytic_roots import trigonometric_roots
 from .errors import GeometryError
 from .exact_curves import CylinderIntersectionCurve, EllipticArc, _node_angle_images
+from .r4_angular_patch import angular_patch_contains, angular_patch_enabled, both_patch_candidates
 from .surfaces import Cylinder, Plane
 
 
@@ -23,6 +24,8 @@ class SupportIntersection:
     segments: tuple = ()
     points: tuple = ()
     coincident: bool = False
+    # Transient exact construction for clipping a finite cap to authored faces.
+    cap_source: object = field(default=None, kw_only=True, compare=False, repr=False, metadata={"definition": False})
 
 
 def _events(coefficients, cylinder, tolerance, cancellation_check):
@@ -49,16 +52,24 @@ def _ordered(values, cylinder, tolerance):
 
 
 def _inside(cylinder, point, tolerance):
-    u, v = cylinder.local_uv(point)
-    angular = tolerance/max(cylinder.radius*abs(cylinder.sweep_angle), tolerance)
-    axial = tolerance/max(abs(cylinder.height), tolerance)
-    return -angular <= u <= 1+angular and -axial <= v <= 1+axial
+    return angular_patch_contains(cylinder, point, tolerance)
 
 
 def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_check=None, face_pair=None):
     """All exact intersections within a Cylinder's native finite rectangle."""
     if not isinstance(plane, Plane) or not isinstance(cylinder, Cylinder):
         raise GeometryError("analytic plane/cylinder intersection needs Plane and Cylinder")
+    if angular_patch_enabled():
+        from .r4_generated_event import axis_normal_source
+        from .r4_plane_cylinder import plane_cylinder_geometry
+
+        def check():
+            if cancellation_check is not None and cancellation_check():
+                raise GeometryError("R4 plane/cylinder event isolation cancelled")
+
+        curves, segments, points = plane_cylinder_geometry(plane, cylinder, tolerance, check)
+        return SupportIntersection(curves=curves, segments=segments, points=points,
+                                   cap_source=axis_normal_source(plane,cylinder))
     normal = plane.normal
     e1, e2 = cylinder.radial_direction, cylinder.circumferential_direction
     center = float((cylinder.origin-plane.origin) @ normal)
@@ -313,6 +324,12 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     surface normals, which is the axes' angle at the major vertices and smaller only toward the contacts."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         return None
+    if angular_patch_enabled():
+        # The source-bound support route owns the fold decision in this mode.
+        from .r4_angular_patch import patch_frame_coordinates
+        for surface in (first,second):
+            patch_frame_coordinates(surface,surface.origin)
+        return None
     cross = np.cross(first.axis, second.axis)
     magnitude = float(np.linalg.norm(cross))
     if magnitude == 0:
@@ -352,10 +369,41 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     """All analytic nonparallel branches, or parallel generators/coincidence."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
+    def check():
+        if cancellation_check is not None and cancellation_check():
+            raise GeometryError("R4 cylinder/cylinder support intersection cancelled")
+
+    if angular_patch_enabled():
+        from .exact_predicates import exact_cross, exact_vector
+        from .r4_parallel_cylinders import parallel_cylinder_geometry
+
+        if any(exact_cross(exact_vector(first.axis),exact_vector(second.axis))):
+            from .r4_native_cylinders import native_nonparallel_geometry
+            return native_nonparallel_geometry(first,second,tolerance,check)
+        return parallel_cylinder_geometry(first, second, tolerance, check)
     cross = np.cross(first.axis, second.axis)
     magnitude = float(np.linalg.norm(cross))
     if magnitude == 0:
-        return _parallel(first, second, tolerance)
+        from .r4_angular_patch import certified_support_patch_frame
+        from .r4_parallel_cylinders import (
+            parallel_cylinder_geometry,
+            refuse_separated_affine_pair,
+            require_parallel_axes,
+        )
+
+        check()
+        require_parallel_axes(first, second)
+        frames = [certified_support_patch_frame(surface) for surface in (first, second)]
+        # The frame holds basis columns and the inverse holds rows. Their
+        # tuples agree for an orthonormal basis.
+        if all(frame == inverse for frame, inverse in frames):
+            return parallel_cylinder_geometry(first, second, tolerance, check)
+        result = _parallel(first, second, tolerance)
+        if result.segments or result.points or result.coincident:
+            check()
+            first_frame, second_frame = (frame for frame, _ in frames)
+            refuse_separated_affine_pair(first, second, first_frame, second_frame)
+        return result
     e1, e2 = first.radial_direction, first.circumferential_direction
     # D/4 = |a1 x a2|^2*r2^2 - ((base-o2).(a1 x a2))^2.
     n0 = float((first.origin-second.origin) @ cross)
@@ -400,14 +448,14 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         for branch in (-1, 1):
             curve = CylinderIntersectionCurve(first, second, start, end-start, branch, mode)
             point = curve.evaluate(.5)
-            if _inside(first, point, tolerance) and _inside(second, point, tolerance):
+            if both_patch_candidates(_inside, first, second, point, tolerance):
                 curves.append(curve)
     for angle in transition:
         base = first.origin+first.radius*(math.cos(angle)*e1+math.sin(angle)*e2)
         project = np.eye(3)-np.outer(second.axis, second.axis)
         q, w = project @ (base-second.origin), project @ first.axis
         point = base-float(q @ w)/float(w @ w)*first.axis
-        if _inside(first, point, tolerance) and _inside(second, point, tolerance) and not any(
+        if both_patch_candidates(_inside, first, second, point, tolerance) and not any(
             np.linalg.norm(point-curve.evaluate(t)) <= tolerance
             for curve in curves for t in (0., 1.)):
             points.append(tuple(point))
@@ -439,7 +487,7 @@ def _parallel(first, second, tolerance):
         if hi < lo-tolerance:
             continue
         middle = base+.5*(lo+hi)*first.axis
-        if not _inside(first, middle, tolerance) or not _inside(second, middle, tolerance):
+        if not both_patch_candidates(_inside, first, second, middle, tolerance):
             continue
         start, end = base+lo*first.axis, base+hi*first.axis
         if hi-lo <= tolerance:

@@ -1,0 +1,214 @@
+from math import atan2, dist, pi
+
+import numpy as np
+import pytest
+
+from anygeometry import Cylinder, GeometryModel, to_dict
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, _float_material_cells, arrange_material
+from anygeometry.r4_trim_membership import TrimMembershipRefusal
+from test_r4_trim_membership import _sector_with_hole
+
+
+def _rectangle(support, u0, u1, v0, v1):
+    def arc(v):
+        return EllipticArc((0, 0, v), (1, 0, 0), (0, 1, 0), u0, u1-u0)
+
+    a, b, c, d = (support.evaluate(u, v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
+    return tuple(ArrangementPath(curve) for curve in
+                 (arc(v0), LinePath(b, c), arc(v1).subcurve(1, 0), LinePath(d, a)))
+
+
+def test_linear_branch_lifts_on_both_unequal_radius_carriers(monkeypatch):
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import Canonical, exact
+    from anygeometry.r4_angular_loop import station_uv
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.r4_trim_membership import _curve_station
+
+    first = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, -.25, .5)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .6, 2, 0, pi)
+    curve = CylinderIntersectionCurve(first, second, -.25, .5, 1)
+    a, b = (StoredChart.bind(i, surface) for i, surface in enumerate((first, second), 1))
+
+    def rounded(*args):
+        pytest.fail("certified station evaluated the rounded branch")
+
+    monkeypatch.setattr(CylinderIntersectionCurve, "evaluate", rounded)
+    for source, parameter in ((curve, .5), (curve.subcurve(1, 0), .5)):
+        u, v = station_uv(a, source, parameter)
+        assert u.lo == u.hi == .5
+        assert v.lo <= (2+exact(.6))/4 <= v.hi
+        u, v = station_uv(b, source, parameter)
+        assert float(u.lo) == float(u.hi) == .5
+        assert v.lo == v.hi == .5
+        point, velocity = _curve_station(Canonical(1), b, source, parameter)
+        assert all(x.lo <= exact(y) <= x.hi for x, y in zip(point, (1, 0, .6), strict=True))
+        sign = 1 if source.sweep_angle > 0 else -1
+        assert all(x.lo <= exact(y) <= x.hi for x, y in zip(velocity, (0, .5*sign, 0), strict=True))
+
+    shifted = Cylinder((0, 2**-40, 0), second.axis, second.radial_direction, .6, 2, 0, pi)
+    with pytest.raises(TrimMembershipRefusal, match="identical native carrier"):
+        station_uv(StoredChart.bind(3, shifted), curve, .5)
+
+
+def test_oblique_double_node_uses_a_shared_point_and_one_sided_jets():
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import Canonical, exact
+    from anygeometry.r4_cylinder_branch import station_jet
+
+    first = Cylinder((0, 0, 0), (1, 0, 0), (0, 0, 1), 1, 2, -.25, .5)
+    second = Cylinder((0, 0, 0), (.6, .8, 0), (0, 0, 1), 1, 2)
+    engine = Canonical(1)
+    other_x, other_y = map(exact, second.axis[:2])
+    norm = engine.sqrt(other_x**2+other_y**2)
+    for side in (-1, 1):
+        for branch in (-1, 1):
+            curve = CylinderIntersectionCurve(first, second, 0, side*.25, branch)
+            point, tangent, _ = station_jet(engine, curve, exact(0), order=2)
+            assert tuple((float(x.lo), float(x.hi)) for x in point) == ((0, 0), (0, 0), (1, 1))
+            # The squared distance to the other axis at theta=0 is x^2+y^2
+            # projected along its perpendicular (other_y, -other_x). Its
+            # one-sided square root has angular slope +/- 1 at the node.
+            candidate = engine.div(engine.sub(engine.mul(branch, norm), side*other_x), 4*other_y)
+            assert tangent[0].lo <= candidate.hi and candidate.lo <= tangent[0].hi
+            assert tangent[1].lo <= -side/4 <= tangent[1].hi
+
+
+def test_exchanged_branch_refuses_if_radial_projection_can_change_membership(monkeypatch):
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import exact
+
+    first = Cylinder((0, 0, 0), (1, 0, 0), (0, 0, 1), 1, 2, 0, .5)
+    second = Cylinder((0, 0, 0), (.6, .8, 0), (0, 0, 1), 1, 2, -1, 2)
+    curve = CylinderIntersectionCurve(first, second, 0, .5, 1)
+    domain = MaterialDomain(2, second, ())
+    band = exact(1e-9)
+
+    with pytest.raises(TrimMembershipRefusal, match="projection exceeds the membership band"):
+        domain.contains(curve, .5, 0)
+
+    evaluated = []
+
+    def boundary_decision(self, uv, tolerance, *, boundary):
+        evaluated.append(tolerance)
+        return tolerance < band
+
+    monkeypatch.setattr(MaterialDomain, "contains_uv", boundary_decision)
+    with pytest.raises(TrimMembershipRefusal, match="projection leaves membership unresolved"):
+        domain.contains(curve, .5, band)
+    assert evaluated[0] < band < evaluated[1]
+
+
+def test_standalone_winding_uses_source_enclosures(monkeypatch):
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, 1)
+    loop = _rectangle(support, 0, 1, 0, 1)
+    domain = MaterialDomain(1, support, (loop,))
+    point = support.evaluate(.4, .6)
+    station = LinePath(point, point)
+
+    def rounded(*args):
+        pytest.fail("standalone membership sampled or inverted rounded coordinates")
+
+    monkeypatch.setattr(MaterialDomain, "uv", rounded)
+    monkeypatch.setattr(MaterialDomain, "_horizontal_roots_and_ends", rounded)
+    monkeypatch.setattr(EllipticArc, "evaluate", rounded)
+    monkeypatch.setattr(LinePath, "evaluate", rounded)
+    assert domain.contains(station, 0, 1e-9)
+    assert domain.contains_loop(loop, (.3, .4), 1e-9)
+    assert not domain.contains_loop(loop, (-.02, .4), 1e-9)
+    assert not domain.contains_loop(loop, (.3, 1.02), 1e-9)
+    assert domain.contains_loop(loop, (0, .5), 1e-9)
+    assert not domain.contains_loop(loop, (0, .5), 1e-9, boundary=False)
+    assert not domain.contains_loop(loop, (.3+2*pi, .4), 1e-9)
+
+
+def test_standalone_rejects_open_loop_and_axis_crossing():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, 1)
+    loop = _rectangle(support, 0, 1, 0, 1)
+    opened = loop[:-1]+(ArrangementPath(LinePath((1, 0, .8), (1, 0, 0))),)
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_closure"):
+        MaterialDomain(1, support, (opened,)).contains_uv((.5, .5), 1e-9)
+    crossing = (ArrangementPath(LinePath((1, 0, 0), (-1, 0, 0))),
+                ArrangementPath(LinePath((-1, 0, 0), (1, 0, 0))))
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_membership"):
+        MaterialDomain(1, support, (crossing,)).contains_uv((.5, .5), 1e-9)
+
+
+def test_default_arrangement_assigns_the_angular_hole_to_a_certified_owner():
+    model, face = _sector_with_hole()
+    domain = MaterialDomain.from_model(model, face)
+    result = arrange_material(domain, (), tolerance=model.tolerance.length, area_tolerance=1e-8)
+    assert len(result.cells) == 1
+    assert len(result.cells[0].holes) == 1
+
+
+def test_angular_hole_owner_refuses_competing_positive_cycles():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, 1)
+    outer = _rectangle(support, 0, 1, 0, 1)
+    hole = tuple(ArrangementPath(path.curve.subcurve(1, 0))
+                 for path in reversed(_rectangle(support, .25, .75, .25, .75)))
+    domain = MaterialDomain(1, support, (outer, hole))
+    cycles = [(((0, True),), outer, 1.), (((1, True),), outer, 2.), (((2, True),), hole, -.25)]
+    with pytest.raises(TrimMembershipRefusal, match="no unique certified material owner"):
+        _float_material_cells(domain, cycles, 1e-9, 1e-8)
+
+
+def test_default_scalar_and_batch_projection_admit_only_proved_material_feet(monkeypatch):
+    model, face = _sector_with_hole()
+    before = to_dict(model)
+    support = model.faces[face].surface
+    first = atan2(3, 4)/(pi/2)
+    # The third target is in the hole and close enough to fall in the band.
+    targets = [support.evaluate(.1, .5), support.evaluate(.5, .5), support.evaluate(first+2**-43, .5)]
+
+    def sampled(*args):
+        pytest.fail("angular projection fell back to sampled UV trim polygons")
+
+    monkeypatch.setattr(GeometryModel, "face_trim_loops_uv", sampled)
+    monkeypatch.setattr(GeometryModel, "_points_in_face_trim", sampled)
+    projected, uv, distances = model.project_to_face_many(face, targets)
+    for i, target in enumerate(targets):
+        single, single_uv, single_distance = model.project_to_face(face, target)
+        np.testing.assert_array_equal(single, projected[i])
+        assert tuple(uv[i]) == single_uv
+        assert distances[i] == single_distance
+        assert distances[i] == pytest.approx(dist(projected[i], target))
+    assert distances[0] < 1e-12
+    assert distances[1] == pytest.approx(.5)
+    assert distances[2] > 0
+    assert projected[2] == pytest.approx((4., 3., 1.), abs=1e-12)
+    assert to_dict(model) == before
+
+
+
+def test_projection_refuses_when_trim_band_cannot_be_certified(monkeypatch):
+    from dataclasses import replace
+
+    model, face = _sector_with_hole()
+    model.set_document_settings(tolerance=replace(model.tolerance, length=2**-55))
+    before = to_dict(model)
+    support = model.faces[face].surface
+    u = atan2(3, 4)/(pi/2)
+    target = support.evaluate(u, .5)
+
+    def boundary_search(*args):
+        pytest.fail("projection selected a boundary candidate after an uncertified trim decision")
+
+    monkeypatch.setattr(GeometryModel, "_closest_face_boundary_point", boundary_search)
+    with pytest.raises(TrimMembershipRefusal, match="common_verdict"):
+        model.project_to_face(face, target)
+    with pytest.raises(TrimMembershipRefusal, match="common_verdict"):
+        model.project_to_face_many(face, [target])
+    assert to_dict(model) == before
+
+
+def test_standalone_refuses_a_multiple_turn_chart():
+    from anygeometry.r4_angular_patch import AngularPatchRefusal
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, 3*pi)
+    loop = (ArrangementPath(LinePath((1, 0, 0), (1, 0, 1))),
+            ArrangementPath(LinePath((1, 0, 1), (1, 0, 0))))
+    with pytest.raises(AngularPatchRefusal, match="unbound_full_or_multiple_turn"):
+        MaterialDomain(1, support, (loop,)).contains_uv((.5, .5), 1e-9)

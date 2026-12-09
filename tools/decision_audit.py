@@ -211,7 +211,7 @@ INVENTORY: tuple[InventoryEntry, ...] = (
     _e("X1", "arrangement_geometry", r"freeze_edge"),
     # X2 broad-phase pruning in batch_intersections.
     _e("X2", "batch_intersections", r"_synchronize_boundary_events", text=r"lo-|hi\+|world_tolerance"),
-    _e("X2", "batch_intersections", r"_plan_intersections", text=r"hi1 < lo2|hi2 < lo1|min\(axis=0\)"),
+    _e("X2", "batch_intersections", r"_prepare_intersections", text=r"hi1 < lo2|hi2 < lo1|min\(axis=0\)"),
     # X3 tolerances derived from extents (batch_intersections -> tolerance.py).
     _e("X3", "batch_intersections", r"_plan_intersections", text=r"effective_length|norm\(hi|ptp"),
     _e("X3", "tolerance", r"TolerancePolicy\..*"),

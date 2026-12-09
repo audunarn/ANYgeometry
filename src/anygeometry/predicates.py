@@ -407,6 +407,7 @@ class IntersectionComponent:
             from .branch_curves import BezierQuadricCurve
             from .support_curves import PlaneNurbsCurve
             from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
+            from .rational_conic_span import RationalConicSpan
             if isinstance(self.analytic_curve, PlaneNurbsCurve):
                 from .nurbs_runtime_binding import validate_section_runtime
                 validate_section_runtime(self.analytic_curve)
@@ -414,7 +415,7 @@ class IntersectionComponent:
                     raise GeometryError('implicit NURBS component requires complete residual qualification')
             if not isinstance(self.analytic_curve, (LinePath, BezierPath, EllipticArc, CylinderIntersectionCurve,
                                                      QuadricIntersectionCurve, BezierQuadricCurve, PlaneNurbsCurve,
-                                                     NurbsSurfaceIntersectionCurve)):
+                                                     NurbsSurfaceIntersectionCurve, RationalConicSpan)):
                 raise GeometryError("component analytic_curve must be an immutable exact curve")
         object.__setattr__(self, "direction", direction)
         object.__setattr__(self, "max_residual", residual)
@@ -824,6 +825,21 @@ def qualified_line_cylinder(
         tolerance_policy.angular * tolerance_policy.angular,
     )
 
+    from .exact_predicates import DegenerateWithinBound
+    from .r4_angular_patch import AngularPatchRefusal, angular_patch_contains
+    from .surfaces import Cylinder
+
+    if bounded and not isinstance(cylinder, Cylinder):
+        return _unclassified("unsupported_angular_support")
+
+    def admit(witness: np.ndarray) -> bool | IntersectionResult:
+        if not bounded:
+            return True
+        try:
+            return angular_patch_contains(cylinder, witness, parameter_tolerance, parameter_space=True)
+        except (AngularPatchRefusal, DegenerateWithinBound) as error:
+            return _unclassified(str(error))
+
     def patch_parameters(witness: np.ndarray) -> tuple[float, float] | None:
         try:
             u, v = getattr(cylinder, "local_uv")(witness)
@@ -832,11 +848,6 @@ def qualified_line_cylinder(
         u, v = float(u), float(v)
         if not np.isfinite(u) or not np.isfinite(v):
             return None
-        if bounded and not (
-            -parameter_tolerance <= u <= 1.0 + parameter_tolerance
-            and -parameter_tolerance <= v <= 1.0 + parameter_tolerance
-        ):
-            return ()  # type: ignore[return-value]
         return (
             _snap_unit_parameter(u, parameter_tolerance) if bounded else u,
             _snap_unit_parameter(v, parameter_tolerance) if bounded else v,
@@ -857,10 +868,11 @@ def qualified_line_cylinder(
         axial_at_point = float(offset @ axis)
         roots = sorted(((-axial_at_point) / axial_speed, (height - axial_at_point) / axial_speed))
         witnesses = tuple(point + root * direction for root in roots)
-        parameters = tuple(patch_parameters(item) for item in witnesses)
-        if any(item is None for item in parameters):
-            return _unclassified("cylinder_parameterization_failed")
-        if any(item == () for item in parameters):
+        admissions = tuple(admit(item) for item in witnesses)
+        for item in admissions:
+            if isinstance(item, IntersectionResult):
+                return item
+        if not all(admissions):
             return _disjoint("generatrix_outside_angular_patch")
         component = _component(
             witnesses,
@@ -889,15 +901,18 @@ def qualified_line_cylinder(
     components = []
     for root in roots:
         witness = point + float(root) * direction
-        parameters = patch_parameters(witness)
-        if parameters is None:
-            return _unclassified("cylinder_parameterization_failed")
-        if parameters == ():
+        inside = admit(witness)
+        if isinstance(inside, IntersectionResult):
+            return inside
+        if not inside:
             continue
         radial = witness - origin - float((witness - origin) @ axis) * axis
         residual = abs(_stable_norm(radial) - radius)
         if residual > length_tolerance:
             return _unclassified("unverified_line_cylinder_root")
+        parameters = patch_parameters(witness)
+        if parameters is None:
+            return _unclassified("cylinder_parameterization_failed")
         components.append(
             _component(
                 (witness,),

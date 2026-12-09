@@ -217,7 +217,7 @@ def _has(report, file, function, subkind, inventory_id):
     ("model.py", "GeometryModel._detect_corners", "select-by-float-key", "A9"),
     # endpoint identity, broad phase, arc frames, derived tolerances.
     ("arrangement_geometry.py", "point_parameters", "tolerance-compare", "B3"),
-    ("batch_intersections.py", "_plan_intersections", "tolerance-compare", "X2"),
+    ("batch_intersections.py", "_prepare_intersections", "tolerance-compare", "X2"),
     ("curves.py", "arc_frame", "tolerance-compare", "X1"),
     ("tolerance.py", "TolerancePolicy.effective_area", "min-max-value", "X3"),
 ])
