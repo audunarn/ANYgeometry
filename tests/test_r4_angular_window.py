@@ -441,28 +441,76 @@ def test_apex_keeps_a_delegating_cone_subclass_answer():
         assert uv[0] == pytest.approx(.5) and uv[1] == pytest.approx(expected_v)
 
 
-def test_float32_frames_keep_mains_bits():
+# Owner decision 46: R4 supports float64 chart data; anything else is refused at entry.
+
+def _override(base, **values):
+    """A ``base`` support (sweep 7, a multi-turn chart) with stored attributes replaced after validation."""
+    arguments = {Cylinder: (1.0, 1.0, 0.0, 7.0), Cone: (1.0, 0.0, 1.0, 0.0, 7.0)}[base]
+    support = base((0, 0, 0), (0, 0, 1), (1, 0, 0), *arguments)
+    for name, value in values.items():
+        object.__setattr__(support, name, value)
+    return support
+
+
+_FRAMES = ("origin", "axis", "radial_direction", "_circumferential")
+_SCALARS = ("start_angle", "sweep_angle", "height")
+
+
+def _refused_data():
+    vector = (0, 1, 0)
+    for name in _FRAMES:
+        for dtype in (np.float16, np.float32, np.longdouble, bool, np.int64, object, ">f8"):
+            yield name, np.asarray(vector, dtype=dtype)
+        yield name, [False, True, False]
+        yield name, np.zeros((3, 1))
+        yield name, [0, 2**53 + 1, 0]
+    for name in _SCALARS:
+        for value in (np.float16(1), np.float32(1), np.longdouble(1), True, np.int64(1), 2**53 + 1, 10**400):
+            yield name, value
+
+
+@pytest.mark.parametrize("sweep", [2.0, 7.0])
+def test_non_float64_chart_data_is_refused_at_entry(sweep):
+    for name, value in _refused_data():
+        support = _override(Cylinder, **{"sweep_angle": sweep, name: value})
+        with np.errstate(all="raise"), pytest.raises(AngularWindowRefusal, match="float64") as refusal:
+            support.local_uv((0.0, 1.0, 0.5))
+        assert not isinstance(refusal.value, FloatingPointError), (name, value)
+        if name in ("origin", "axis", "height"):
+            continue                                  # not read by the direction azimuth
+        with np.errstate(all="raise"), pytest.raises(AngularWindowRefusal, match="float64"):
+            angular_direction_on_sweep(support, np.asarray((0.0, 1.0, 0.0)))
+
+
+def test_a_non_float64_direction_is_refused():
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
+    for dtype in (np.float16, np.float32, np.longdouble, bool, np.int64):
+        with pytest.raises(AngularWindowRefusal, match="float64"):
+            angular_direction_on_sweep(cone, np.asarray((0, 1, 0), dtype=dtype))
+    expected = angular_direction_on_sweep(cone, np.asarray((0.0, 1.0, -1.0)))
+    assert angular_direction_on_sweep(cone, (0, 1.0, -1)) == expected
+
+
+def test_exactly_convertible_python_data_keeps_the_float_bits():
+    point = (0.6, 0.8, 0.5)
+    plain = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 2.0)
+    mixed = _override(Cylinder, origin=(0, 0, 0), axis=[0, 0, 1.0], radial_direction=(1, 0, 0),
+                      start_angle=0, sweep_angle=np.float64(2.0), height=1)
+    assert _bits(mixed.local_uv(point)) == _bits(plain.local_uv(point))
+
+
+def test_a_float16_apex_answer_does_not_round_the_certified_azimuth():
     from anygeometry.arrangement_geometry import LinePath
     from anygeometry.material_arrangement import MaterialDomain
 
-    class Float32Cone(Cone):
-        @property
-        def circumferential_direction(self):
-            return np.asarray(super().circumferential_direction, dtype=np.float32)
+    class Narrow(Cone):
+        def local_uv(self, point):
+            return tuple(np.float16(value) for value in super().local_uv(point))
 
-    class Float32Line(LinePath):
-        def derivative(self, parameter):
-            return np.asarray(super().derivative(parameter), dtype=np.float32)
-
-    cone = Float32Cone((0, 0, 0), (0, 0, 1), (4, 3, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
-    line = Float32Line((0, 0, 1), (.31234, .92345, 0))
-    direction = np.asarray(line.derivative(0.0)) * 1.
-    angle = math.atan2(float(direction @ cone.circumferential_direction), float(direction @ cone.radial_direction))
-    main = _angle_on_sweep(angle, 0.0, 2.0) / 2.0
-    assert _bits([MaterialDomain(1, cone, ()).uv(line, 0.0)[0]]) == _bits([main])
-    assert _bits([angular_direction_on_sweep(cone, direction)]) == _bits([_angle_on_sweep(angle, 0.0, 2.0)])
-    for point in ((0.3, 0.2, 0.4), (-0.5, 0.1, 0.9)):
-        assert _bits(cone.local_uv(point)) == _bits(_main_local_uv(cone, point))
+    cone = Narrow((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 7.0)
+    line = LinePath(cone.evaluate(math.pi / 14, 1), cone.evaluate(math.pi / 14, 0))
+    with pytest.raises(AngularWindowRefusal, match="float64"):
+        MaterialDomain(1, cone, ()).uv(line, 0.0)
 
 
 def test_a_huge_subclass_frame_does_not_leak_an_overflow_error():

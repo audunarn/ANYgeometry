@@ -766,6 +766,8 @@ class MaterialDomain:
         # returned must be finite.
         with point_turn_uncertified(self.support):
             uv = np.asarray(self.support.local_uv(point))
+        if uv.dtype != np.float64:       # the assignment below would round the certified azimuth
+            raise AngularWindowRefusal(f"angular_window: local_uv did not return float64 coordinates ({uv.dtype})")
         # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
         direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
         uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle
