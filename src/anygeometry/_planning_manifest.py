@@ -1080,7 +1080,7 @@ class CallableManifest:
                 if not execute or execution_key in execution_requests:
                     duplicate_edges+=1;return
                 key=('execution-upgrade',key,execution_key[1])
-            if len(scheduled_edges)>=80000:raise QualificationDecline('callable edge bound 80000 exceeded')
+            if len(scheduled_edges)>=100000:raise QualificationDecline('callable edge bound 100000 exceeded')
             scheduled_edges.add(key)
             if execute:execution_requests.add(execution_key)
             queue.append((path,value,definition,synthetic,execute))
@@ -1118,8 +1118,8 @@ class CallableManifest:
             return (name,qualname,module_pin(sys.modules[name]))
         def authority_data(value):
             nonlocal nodes
-            if nodes+(0 if self.budget is None else self.budget[0])>=80000:
-                raise QualificationDecline('authority metadata bound 80000 exceeded')
+            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
+                raise QualificationDecline('authority metadata bound 100000 exceeded')
             nodes+=1
             typ=type(value)
             if value is None or typ in (bool,int,str):return (typ.__name__,value)
@@ -1194,8 +1194,8 @@ class CallableManifest:
                 raise QualificationDecline('owned function source outside package')
             return True
         while queue:
-            if nodes+(0 if self.budget is None else self.budget[0])>=80000:
-                refusals.append('callable closure truncated at unchanged 80000-node bound');break
+            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
+                refusals.append('callable closure truncated at 100000-node bound');break
             path,value,definition,synthetic,execute=queue.pop();nodes+=1;binding_count+=1
             emit_definition=True
             typ=type(value)
@@ -1685,7 +1685,7 @@ class CallableManifest:
                     else:raise QualificationDecline('unsupported callable state: '+path)
             except (QualificationDecline,ImportError) as error:
                 refusals.append(path+': '+str(error))
-                if 'bound 80000 exceeded' in str(error):break
+                if 'bound 100000 exceeded' in str(error):break
         if cache_ids & definition_ids:raise QualificationDecline('registered cache aliases protected callable definition')
         self.nodes=nodes;self.edges=len(scheduled_edges)-initial_edges;self.duplicate_edges=duplicate_edges
         self.registered_stores=store_rows
@@ -1698,7 +1698,7 @@ class CallableManifest:
         self.graph=graph
         if self.budget is not None:
             self.budget[0]+=nodes
-            if self.budget[0]>80000:refusals.append('assembled role manifest bound 80000 exceeded')
+            if self.budget[0]>100000:refusals.append('assembled role manifest bound 100000 exceeded')
         if refusals:
             error=QualificationDecline('callable closure refused: '+str(refusals[:5]));error.refusals=refusals
             error.nodes=nodes;error.graph=graph
@@ -1833,8 +1833,8 @@ class LoadedManifest:
             for manifest in self.roles.values():manifest.verify(shared=shared,full=full)
         finally:
             if full:self.callables._immutable_evidence.release_parsing()
-        if sum(item.nodes for item in (self.callables,*self.roles.values()))>80000:
-            raise PlannerSourceChanged('assembled role manifest bound 80000 exceeded')
+        if sum(item.nodes for item in (self.callables,*self.roles.values()))>100000:
+            raise PlannerSourceChanged('assembled role manifest bound 100000 exceeded')
         try:
             if effective_settings()!=self.settings:
                 raise PlannerSourceChanged('loaded settings binding changed')
