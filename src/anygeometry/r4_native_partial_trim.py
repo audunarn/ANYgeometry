@@ -109,7 +109,16 @@ class NativePartialLoop:
                 world = curve.exact_point(end) if type(curve) is LineRange else (curve.end if end else curve.start)
                 if _coordinates(world, chart.origin, chart.frame) != apex:
                     chart.refuse("partial_trim_source", "ruling does not terminate at the authored apex")
-        error = 2*max(2, 1+slope)*residual
+        if r0 == r1:
+            # Cylinder: x -> r x/|x| in the cross-section has Lipschitz constant r/rho where
+            # |x| >= rho, and keeps z. A stored point p within the (L1, hence Euclidean)
+            # residual of a native point q on the rim lies at |p_xy| >= r - residual > 0 (checked
+            # above), and so does the segment pq, so |proj(p) - q| <= r/(r-residual) |p - q|.
+            # This replaces the triangle bound |proj(p) - p| + |p - q| <= 2 |p - q|.
+            projection = max(1, r0/(r0-residual))
+        else:
+            projection = max(2, 1+slope)
+        error = 2*projection*residual
         return cls(chart, start, radii, corners, metric_error, error)
 
     def contains(self, tolerance, *, uv=None, curve=None, parameter=None, boundary=True):
