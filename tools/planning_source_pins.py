@@ -26,20 +26,30 @@ import sys
 
 MANIFEST = Path(__file__).resolve().parents[1] / 'src' / 'anygeometry' / '_planning_manifest.py'
 TABLES = ('_MODEL_CALLER_SOURCE_PINS', '_ROLE_MODEL_CALLER_SOURCE_PINS')
-# Whole-file digests written inline before a guard's refusal (role 'guard').
+# Whole-file digests written inline in the manifest (role 'guard'):
+# 1. "if data[0] != '<hex>':" followed by one of these refusals;
+# 2. R4 context rows "(r4_module, '_NAME', 'reader', inactive, '<hex>')";
+# 3. dormant R4 entry rows "'anygeometry.module': ('<hex>', (...))".
 GUARDS = {'anygeometry.interior_edges': 'serial interior document guard source changed',
           'anygeometry.r3_source_stations': 'unqualified R3 source-station reader source'}
+_CONTEXT_ROW = re.compile(rb"\((\w+), '\w+', '\w+', \w+,\s*'([0-9a-f]{64})'\)")
+_ENTRY_ROW = re.compile(rb"'(anygeometry\.\w+)': \(\s*'([0-9a-f]{64})',")
 
 
 def _guards(raw):
-    found = {}
+    """[(module, span, digest)] for every inline whole-file pin."""
+    found = []
     for module, refusal in GUARDS.items():
         pattern = (rb"if data\[0\] != '([0-9a-f]{64})':\r?\n\s*raise QualificationDecline\('"
                    + re.escape(refusal.encode()) + rb"'\)")
         matches = list(re.finditer(pattern, raw))
         if len(matches) != 1:
             raise SystemExit('guard pin not found exactly once: ' + module)
-        found[module] = (matches[0].span(1), matches[0].group(1).decode())
+        found.append((module, matches[0].span(1), matches[0].group(1).decode()))
+    for match in _CONTEXT_ROW.finditer(raw):
+        found.append(('anygeometry.' + match.group(1).decode(), match.span(2), match.group(2).decode()))
+    for match in _ENTRY_ROW.finditer(raw):
+        found.append((match.group(1).decode(), match.span(2), match.group(2).decode()))
     return found
 
 
@@ -62,7 +72,7 @@ def _rows(tables):
 
 def _all_rows(raw):
     yield from _rows(_tables(raw))
-    yield from (('guard', module, digest) for module, (_, digest) in _guards(raw).items())
+    yield from (('guard', module, digest) for module, _, digest in _guards(raw))
 
 
 def _source(module):
@@ -124,7 +134,7 @@ def main(argv=None):
                     raise SystemExit(f'ambiguous pin text: {module}')
                 text = text.replace(old, new)
         raw = raw[:start] + text + raw[end:]
-    for module, ((start, end), pinned) in _guards(raw).items():
+    for module, (start, end), pinned in _guards(raw):
         if module in args.repin and pinned != current[module]:
             raw = raw[:start] + current[module].encode() + raw[end:]  # same length: spans stay valid
     MANIFEST.write_bytes(raw)
