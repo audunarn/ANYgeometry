@@ -356,7 +356,7 @@ def _bind_inactive_r4_context(checks, evidence=None):
         (r4_angular_patch, '_ENABLED', 'angular_patch_enabled', False,
          'c3a418d0aa35d3d25fd081f5c593628f6019d03dee6f0ce2ae730a3f790937a7'),
         (r4_trim_membership, '_coverage', 'trim_membership_enabled', None,
-         'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348'),
+         'd224ebc6d41de42e305e737e8948578af2a2fd4c6d5f88d45e970899e6a5b130'),
     ):
         function = vars(owner).get(reader)
         if type(function) is not types.FunctionType or function.__globals__ is not vars(owner):
@@ -487,7 +487,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '9067593a0892b4b9c1cf59f0e6bf5b6d140ba00e073a8be98a263fa1570901f9',('clip_coincident_curve',),
         ),
         'anygeometry.r4_trim_membership': (
-            'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348',('oblique_trim_bound',),
+            'd224ebc6d41de42e305e737e8948578af2a2fd4c6d5f88d45e970899e6a5b130',('oblique_trim_bound',),
         ),
         'anygeometry.r4_cone_cell_ordering': (
             '7362bf63d469333df4497ab40bd0db45213dbbceb3d1946f225244c9e196cf76',('arrange_cone_graphs',),

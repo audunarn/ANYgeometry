@@ -515,6 +515,11 @@ def _curve_station(engine, certificate, curve, parameter):
         from .r4_cylinder_branch import station_jet
 
         return station_jet(engine, curve, parameter)
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_fold_station import FOLD_PARAMETERIZATIONS, fold_station_jet
+
+        if curve.parameterization in FOLD_PARAMETERIZATIONS:
+            return fold_station_jet(engine, curve, parameter)
     from .branch_curves import BezierQuadricCurve
     if type(curve) is BezierQuadricCurve:
         from .r4_branch_station import branch_jet

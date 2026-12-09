@@ -1,5 +1,7 @@
 """Enclosed stations and tangent vectors of stored quadric branch charts."""
 
+from fractions import Fraction
+
 from .errors import GeometryError
 from .exact_predicates import Box, _BudgetExhausted, exact, exact_vector
 from .quadric_algebra import build_hp
@@ -137,10 +139,213 @@ def linear_branch_enclosure(engine, curve, parameter):
     return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
 
 
+# --- Anchored fold charts -------------------------------------------------
+# A fold chart is published with the anchored discriminant
+# Delta(theta) - Delta(anchor): the stored float anchor is the fold by
+# definition (``QuadricIntersectionCurve._radical`` and ``Plan.difference``).
+# The exact curve is the root of a s^2 + b s + c_a = 0 with
+# c_a = c + Delta(anchor)/(4a), i.e. s = (-b + branch r)/(2a), r = f sqrt(G),
+# G = side*sweep*H(delta), H(delta) = (Delta(anchor+delta) - Delta(anchor))/delta.
+# Trigonometric polynomials are exact Fraction coefficient maps
+# {k: (cos k theta coefficient, sin k theta coefficient)}.
+
+def _tp_harmonic(base, u, v):
+    return {0: (base, 0), 1: (u, v)}
+
+
+def _tp_add(*items):
+    total = {}
+    for item in items:
+        for k, (c, s) in item.items():
+            c0, s0 = total.get(k, (0, 0))
+            total[k] = (c0+c, s0+s)
+    return total
+
+
+def _tp_scale(item, factor):
+    return {k: (factor*c, factor*s) for k, (c, s) in item.items()}
+
+
+def _tp_mul(first, second):
+    total = {}
+
+    def put(k, c, s):
+        if k < 0:
+            k, s = -k, -s
+        c0, s0 = total.get(k, (0, 0))
+        total[k] = (c0+c, s0+s)
+
+    for i, (ci, si) in first.items():
+        for j, (cj, sj) in second.items():
+            # cos i cos j, sin i sin j, cos i sin j and sin i cos j by product-to-sum.
+            put(i-j, (ci*cj+si*sj)/2, (si*cj-ci*sj)/2)
+            put(i+j, (ci*cj-si*sj)/2, (si*cj+ci*sj)/2)
+    return {k: (c, s if k else 0) for k, (c, s) in total.items()}
+
+
+def _tp_derivative(item):
+    return {k: (k*s, -k*c) for k, (c, s) in item.items() if k}
+
+
+def _tp_vector_dot(first, second):
+    return _tp_add(*(_tp_mul(a, b) for a, b in zip(first, second, strict=True)))
+
+
+def _fold_polynomials(rows, quadric):
+    """Exact a, b, c and Delta = b^2 - 4ac of the stored ruling/quadric pair."""
+    (pb, pu, pv), (db, du, dv) = (tuple(tuple(map(exact, vector)) for vector in row) for row in rows)
+    p = tuple(_tp_harmonic(*column) for column in zip(pb, pu, pv, strict=True))
+    d = tuple(_tp_harmonic(*column) for column in zip(db, du, dv, strict=True))
+    matrix, linear, constant = quadric
+    matrix = tuple(tuple(map(exact, row)) for row in matrix)
+    linear, constant = tuple(map(exact, linear)), exact(constant)
+    md = tuple(_tp_add(*(_tp_scale(x, m) for m, x in zip(row, d, strict=True))) for row in matrix)
+    mp = tuple(_tp_add(*(_tp_scale(x, m) for m, x in zip(row, p, strict=True))) for row in matrix)
+    normal = tuple(_tp_add(x, {0: (l, 0)}) for x, l in zip(mp, linear, strict=True))
+    a = _tp_vector_dot(d, md)
+    b = _tp_scale(_tp_vector_dot(d, normal), 2)
+    lin = _tp_add(*(_tp_scale(x, l) for x, l in zip(p, linear, strict=True)))
+    c = _tp_add({0: (constant, 0)}, _tp_vector_dot(p, mp), _tp_scale(lin, 2))
+    delta = _tp_add(_tp_mul(b, b), _tp_scale(_tp_mul(a, c), -4))
+    return a, b, c, delta
+
+
+def _tp_evaluate(engine, item, harmonics):
+    value = engine.box(item.get(0, (0, 0))[0])
+    for k, (c, s) in item.items():
+        if k:
+            sine, cosine = harmonics[k]
+            value = engine.add(value, engine.add(engine.mul(c, cosine), engine.mul(s, sine)))
+    return value
+
+
+def _harmonics(engine, theta, degree):
+    return {k: section_sincos(engine, engine.mul(k, theta)) for k in range(1, degree+1)}
+
+
+def _difference_quotient(engine, delta_poly, anchor, delta):
+    """H(delta) = (Delta(anchor+delta) - Delta(anchor))/delta by difference identities."""
+    from .r4_fold_station import sinc_box
+
+    total = engine.box(0)
+    for k, (c, s) in delta_poly.items():
+        if not k:
+            continue
+        half = engine.mul(Fraction(k, 2), delta)
+        sine, cosine = section_sincos(engine, engine.add(engine.box(k*anchor), half))
+        term = engine.add(engine.mul(-c, sine), engine.mul(s, cosine))
+        total = engine.add(total, engine.mul(k, engine.mul(sinc_box(engine, half), term)))
+    return total
+
+
+def _fold_chart(engine, curve, parameter, start, sweep):
+    """(anchor, side, delta, f, f', f'') of a fold chart; delta is exact or a Box."""
+    kind = curve.parameterization
+    if kind == "left_square":
+        return start, 1, engine.box(sweep*parameter*parameter), engine.box(parameter), engine.box(1), engine.box(0)
+    if kind == "right_square":
+        rest = 1-parameter
+        return start+sweep, -1, engine.box(-sweep*rest*rest), engine.box(rest), engine.box(-1), engine.box(0)
+    if kind != "both_sine":
+        raise GeometryError("unsupported certified quadric chart parameterization")
+    half_pi = engine.div(engine.pi(), 2)
+    if parameter in (0, 1):
+        side = 1 if parameter == 0 else -1
+        return (start if side == 1 else start+sweep, side, engine.box(0), engine.box(0),
+                engine.mul(side, half_pi), engine.box(0))
+    sine, cosine = section_sincos(engine, engine.mul(parameter, half_pi))
+    quarter = engine.square(half_pi)
+    if parameter <= Fraction(1, 2):
+        f, slope, bend, side, anchor = sine, engine.mul(half_pi, cosine), engine.neg(engine.mul(quarter, sine)), 1, start
+    else:
+        f, slope, bend, side, anchor = (cosine, engine.neg(engine.mul(half_pi, sine)),
+                                        engine.neg(engine.mul(quarter, cosine)), -1, start+sweep)
+    return anchor, side, engine.mul(side*sweep, engine.square(f)), f, slope, bend
+
+
+def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order):
+    a_poly, b_poly, c_poly, delta_poly = _fold_polynomials(rows, quadric)
+    start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
+    anchor, side, delta, f, slope, bend = _fold_chart(engine, curve, parameter, start, sweep)
+    sigma = side*sweep
+    theta = engine.add(engine.box(anchor), delta)
+    degree = max(delta_poly)
+    harmonics = _harmonics(engine, theta, degree)
+    a, b = (_tp_evaluate(engine, poly, harmonics) for poly in (a_poly, b_poly))
+    if a.lo <= 0 <= a.hi:
+        raise _BudgetExhausted()
+    da, db, ddelta = (_tp_evaluate(engine, _tp_derivative(poly), harmonics) for poly in (a_poly, b_poly, delta_poly))
+    g = engine.mul(sigma, _difference_quotient(engine, delta_poly, anchor, delta))
+    if g.lo <= 0:
+        raise _BudgetExhausted()
+    root_g = engine.sqrt(g)
+    radical = engine.mul(f, root_g)
+    theta_rate = engine.mul(2*sigma, engine.mul(f, slope))
+    # r' = Delta_theta theta'/(2r) with the f of theta' and r cancelled exactly.
+    radical_rate = engine.div(engine.mul(sigma, engine.mul(ddelta, slope)), root_g)
+    two_a = engine.mul(2, a)
+    root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), two_a)
+    a_rate, b_rate = engine.mul(da, theta_rate), engine.mul(db, theta_rate)
+    root_rate = engine.div(engine.sub(engine.add(engine.neg(b_rate), engine.mul(curve.branch, radical_rate)),
+                                      engine.mul(2, engine.mul(root, a_rate))), two_a)
+    sine, cosine = harmonics[1]
+    p, d, dp, dd, _abc, _dabc = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    tangent = _add(engine, dp, dd, root)
+    velocity = tuple(engine.add(engine.mul(theta_rate, t), engine.mul(root_rate, x)) for t, x in zip(tangent, d, strict=True))
+    relative = _add(engine, p, d, root)
+    point = _add(engine, origin, relative)
+    jet = (_transform(engine, curve, point, translate=True), _transform(engine, curve, velocity, translate=False))
+    if not second_order:
+        return jet
+    theta_bend = engine.mul(2*sigma, engine.add(engine.square(slope), engine.mul(f, bend)))
+    dda, ddb, dddelta = (_tp_evaluate(engine, _tp_derivative(_tp_derivative(poly)), harmonics)
+                         for poly in (a_poly, b_poly, delta_poly))
+    # Lagrange remainder of Delta between the anchor and theta (xi in their hull).
+    hull = Box(min(exact(anchor), theta.lo), max(exact(anchor), theta.hi))
+    middle, radius = (hull.lo+hull.hi)/2, (hull.hi-hull.lo)/2
+    widened = {}
+    for k in range(1, degree+1):
+        s_k, c_k = section_sincos(engine, engine.box(k*middle))
+        widened[k] = (Box(max(-1, s_k.lo-k*radius), min(1, s_k.hi+k*radius)),
+                      Box(max(-1, c_k.lo-k*radius), min(1, c_k.hi+k*radius)))
+    remainder = _tp_evaluate(engine, _tp_derivative(_tp_derivative(delta_poly)), widened)
+    slope2 = engine.square(slope)
+    regular = engine.div(engine.add(engine.add(
+        engine.mul(2*sigma*sigma, engine.mul(f, engine.mul(slope2, dddelta))),
+        engine.mul(sigma, engine.mul(ddelta, bend))),
+        engine.neg(engine.div(engine.mul(sigma**3, engine.mul(slope2, engine.mul(f, engine.mul(ddelta, remainder)))),
+                              engine.mul(2, g)))), root_g)
+    radical_bend = regular
+    if radical.lo > 0:
+        direct = engine.div(engine.sub(engine.add(
+            engine.mul(Fraction(1, 2), engine.mul(dddelta, engine.square(theta_rate))),
+            engine.mul(Fraction(1, 2), engine.mul(ddelta, theta_bend))), engine.square(radical_rate)), radical)
+        radical_bend = Box(max(regular.lo, direct.lo), min(regular.hi, direct.hi))
+        if radical_bend.lo > radical_bend.hi:
+            raise _BudgetExhausted()
+    a_bend = engine.add(engine.mul(dda, engine.square(theta_rate)), engine.mul(da, theta_bend))
+    b_bend = engine.add(engine.mul(ddb, engine.square(theta_rate)), engine.mul(db, theta_bend))
+    root_bend = engine.div(engine.sub(engine.sub(engine.add(engine.neg(b_bend), engine.mul(curve.branch, radical_bend)),
+                                                 engine.mul(2, engine.mul(a_bend, root))),
+                                      engine.mul(4, engine.mul(a_rate, root_rate))), two_a)
+    p2 = _add(engine, rows[0][0], p, -1)
+    d2 = _add(engine, rows[1][0], d, -1)
+    curvature = _add(engine, p2, d2, root)
+    acceleration = tuple(
+        engine.add(engine.add(engine.add(engine.mul(engine.square(theta_rate), q), engine.mul(theta_bend, t)),
+                              engine.mul(engine.mul(2, engine.mul(root_rate, theta_rate)), y)),
+                   engine.mul(root_bend, x))
+        for q, t, y, x in zip(curvature, tangent, dd, d, strict=True))
+    return (*jet, _transform(engine, curve, acceleration, translate=False))
+
+
 def station_from_definition(engine, curve, parameter, *, second_order=False):
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
         raise GeometryError("quadric station lies outside its finite curve")
+    if curve.parameterization != "linear" and not build_hp(curve.first, curve.second)[0].is_zero():
+        origin, rows, quadric = _definition(curve)
+        return _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     if second_order and curve.parameterization != "linear":
         raise _BudgetExhausted()
     origin, rows, quadric = _definition(curve)
@@ -184,3 +389,65 @@ def station_from_definition(engine, curve, parameter, *, second_order=False):
     root_second = engine.div(engine.mul(-2, residual), denominator)
     acceleration = tuple(engine.mul(sweep*sweep, v) for v in _add(engine, base_second, d, root_second))
     return (*jet, _transform(engine, curve, acceleration, translate=False))
+
+
+def _widened_harmonics(engine, theta, degree):
+    """sin/cos(k theta) over a Box theta by the Lipschitz bound about its midpoint."""
+    middle, radius = (theta.lo+theta.hi)/2, (theta.hi-theta.lo)/2
+    result = {}
+    for k in range(1, degree+1):
+        sine, cosine = section_sincos(engine, engine.box(k*middle))
+        result[k] = (Box(max(-1, sine.lo-k*radius), min(1, sine.hi+k*radius)),
+                     Box(max(-1, cosine.lo-k*radius), min(1, cosine.hi+k*radius)))
+    return result
+
+
+def fold_branch_enclosure(engine, curve, parameter):
+    """Enclose the anchored fold chart's points over a parameter Box inside [0, 1]."""
+    if curve.parameterization == "linear" or not 0 <= parameter.lo <= parameter.hi <= 1:
+        raise _BudgetExhausted()
+    if build_hp(curve.first, curve.second)[0].is_zero():
+        raise _BudgetExhausted()
+    parameter = Box(exact(parameter.lo), exact(parameter.hi))
+    origin, rows, quadric = _definition(curve)
+    a_poly, b_poly, _c_poly, delta_poly = _fold_polynomials(rows, quadric)
+    start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
+    kind = curve.parameterization
+    if kind == "left_square":
+        anchor, side, f = start, 1, parameter
+    elif kind == "right_square":
+        anchor, side, f = start+sweep, -1, Box(1-parameter.hi, 1-parameter.lo)
+    elif parameter.hi <= Fraction(1, 2) or parameter.lo >= Fraction(1, 2):
+        left = parameter.hi <= Fraction(1, 2)
+        quarter = engine.div(engine.pi(), 2)
+        phase = Box(engine.mul(parameter.lo, quarter).lo, engine.mul(parameter.hi, quarter).hi)
+        sine, cosine = _widened_harmonics(engine, phase, 1)[1]
+        anchor, side = (start, 1) if left else (start+sweep, -1)
+        f = Box(max(0, (sine if left else cosine).lo), (sine if left else cosine).hi)
+    else:
+        raise _BudgetExhausted()
+    sigma = side*sweep
+    delta = engine.mul(sigma, engine.square(f))
+    theta = engine.add(engine.box(anchor), delta)
+    degree = max(delta_poly)
+    harmonics = _widened_harmonics(engine, theta, degree)
+    a, b = (_tp_evaluate(engine, poly, harmonics) for poly in (a_poly, b_poly))
+    if a.lo <= 0 <= a.hi:
+        raise _BudgetExhausted()
+    total = engine.box(0)
+    from .r4_fold_station import sinc_box
+    for k, (c, s) in delta_poly.items():
+        if not k:
+            continue
+        half = engine.mul(Fraction(k, 2), delta)
+        sine, cosine = _widened_harmonics(engine, engine.add(engine.box(k*anchor), half), 1)[1]
+        term = engine.add(engine.mul(-c, sine), engine.mul(s, cosine))
+        total = engine.add(total, engine.mul(k, engine.mul(sinc_box(engine, half), term)))
+    g = engine.mul(sigma, total)
+    if g.lo <= 0:
+        raise _BudgetExhausted()
+    radical = engine.mul(f, engine.sqrt(g))
+    root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
+    sine, cosine = harmonics[1]
+    p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
