@@ -151,6 +151,17 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, *, certi
             return published
         return certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check,
                                        authored=authored)
+    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
+        # R4 E2: main's branch answer is kept and proved (or refused) against the exact data.
+        from .r4_legacy_member_support import certify_branch_support
+
+        def check():
+            if cancellation_check is not None and cancellation_check():
+                raise GeometryError("curve/quadric predicate cancelled")
+        published = _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
+        if published is not None and not certify_roots:
+            return published
+        return certify_branch_support(curve, quadric, tolerance, published, check)
     return _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
 
 
@@ -159,7 +170,7 @@ def _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
     from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import CylinderIntersectionCurve, EllipticArc
     if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
-        return curve.roots_on(quadric, tolerance=tolerance, cancellation_check=cancellation_check)
+        return curve._legacy_roots_on(quadric, tolerance=tolerance, cancellation_check=cancellation_check)
     if isinstance(curve, CylinderIntersectionCurve):
         from .quadric_curve_events import quadric_roots
         matrix, linear, constant = quadric.general_float()

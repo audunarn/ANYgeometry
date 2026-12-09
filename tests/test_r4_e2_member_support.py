@@ -309,3 +309,58 @@ def test_decision_40_a_negative_height_cone_is_proved_not_refused():
     # Codex r1 (decision 40): a signed height is a valid Cone; the ruling lies exactly on it
     cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., -1.)
     assert roots(LinePath((1, 0, 0), (0, 0, -1)), cone, 0.) is None
+
+
+# -- slice 2: branch curves (QuadricIntersectionCurve, BezierQuadricCurve) roots_on --------------
+
+def _bezier_branches(second, controls=((0., 0., 0.), (1., 2., 0.), (2., -1., 0.), (3., 1., 0.)),
+                     vector=(.25, 0., 1.5)):
+    from anygeometry.branch_supports import bezier_quadric_support
+    from anygeometry.extrusions import BezierDirectrix
+    from anygeometry.surfaces import ExtrudedSurface
+    return list(bezier_quadric_support(ExtrudedSurface(BezierDirectrix(controls), vector), second).curves)
+
+
+def test_slice2_whole_branch_answers_need_identity_or_a_proved_band():
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    second = Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7, 8.)
+    near = Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7+3e-11, 8.)
+    off = Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7+5e-10, 8.)
+    cone = Cone((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7, .7+1e-12, 8.)
+    for curve in _bezier_branches(second):
+        assert curve.roots_on(second) is None                  # declared identity
+        assert curve.roots_on(near) is None                    # proved within the 1e-10 band
+        with pytest.raises(R4MemberSupportRefusal, match="band"):
+            certify_branch_support(curve, off, 1e-10, None, lambda: None)
+        with pytest.raises(R4MemberSupportRefusal, match="declared identity"):
+            certify_branch_support(curve, cone, 1e-10, None, lambda: None)
+
+
+def test_slice2_decision_49_main_duplicate_station_of_one_root_is_kept():
+    # main publishes two stations 3.3e-10 apart for one simple root at tol 1e-10 (2.6 tol, L1)
+    from anygeometry.surfaces import Plane
+    import numpy as np
+    pipe = Cylinder((-2., .5, .7), (math.cos(.17), 0., math.sin(.17)), (0., 1., 0.), .4, 8.)
+    controls = ((0., 0., 0.), (1., 2., 0.), (2., -1., 0.), (3., 2., 0.), (4., 0., 0.))
+    curve = [c for c in _bezier_branches(pipe, controls)
+             if (c.start, c.sweep) == (0.01313455638033778, 0.0408458570316661)][0]
+    rng = np.random.default_rng(5)
+    for c in _bezier_branches(pipe, controls):
+        point = c.evaluate(rng.uniform(.2, .8))
+        normal = rng.normal(size=3)
+        normal /= np.linalg.norm(normal)
+        u = np.cross(normal, rng.normal(size=3))
+        u /= np.linalg.norm(u)
+        if c is curve:
+            break
+    assert curve.roots_on(Plane(point, u, np.cross(normal, u))) == (0.22716511634146708, 0.22716511666869388)
+
+
+def test_cylinder_roots_common_branch_is_exact_identity_not_tolerance():
+    from anygeometry.cylinder_curve_events import cylinder_roots
+    branch = _junction_branch()
+    second = Cylinder((0, 0, -.5), (1, 0, 0), (0, 0, 1), 1.0, 2.0)
+    assert cylinder_roots(branch, second) is None
+    assert cylinder_roots(branch, Cylinder((3., 0, -.5), (-1, 0, 0), (0, 0, 1), 1.0, 2.0)) is None  # same infinite cylinder
+    with pytest.raises(R4MemberSupportRefusal, match="declared identity"):
+        cylinder_roots(branch, Cylinder((0, 0, -.5), (1, 0, 0), (0, 0, 1), 1.0+5e-11, 2.0))  # main: None by tolerance

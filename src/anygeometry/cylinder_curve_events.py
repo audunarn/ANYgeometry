@@ -49,6 +49,18 @@ def same_cylinder(first, second, tolerance):
             and abs(first.radius-second.radius) <= tolerance)
 
 
+def _exact_same_cylinder(first, second):
+    """Exactly the same infinite cylinder: parallel axes, origins on one axis line, equal radii."""
+    a = [Fraction(float(v)) for v in first.axis]
+    b = [Fraction(float(v)) for v in second.axis]
+    d = [Fraction(float(q))-Fraction(float(p)) for p, q in zip(first.origin, second.origin)]
+
+    def cross(u, v):
+        return (u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0])
+    return (not any(cross(a, b)) and not any(cross(d, a))
+            and Fraction(float(first.radius)) == Fraction(float(second.radius)))
+
+
 def _quadratic(curve, support, target_transform):
     matrix = np.linalg.solve(np.asarray(target_transform), np.asarray(curve.transform))
     first = curve.first
@@ -91,7 +103,13 @@ def cylinder_roots(curve, support, *, transform=None, tolerance=1e-10,
     transform = np.eye(4) if transform is None else np.asarray(transform)
     if np.array_equal(transform, curve.transform) and any(
         same_cylinder(parent, support, tolerance) for parent in (curve.first, curve.second)):
-        return None
+        # R4 E2: the common-branch answer is the declared identity of the infinite cylinders, decided
+        # exactly; a support only within tolerance of a parent is a typed refusal (no ordinary reach)
+        if any(_exact_same_cylinder(parent, support) for parent in (curve.first, curve.second)):
+            return None
+        from .r4_legacy_member_support import R4MemberSupportRefusal
+        raise R4MemberSupportRefusal("member support: a cylinder within tolerance of a parent support is not "
+                                     "its declared identity")
     a, b, c = _quadratic(curve, curve.second, curve.transform)
     d, e, h = _quadratic(curve, support, transform)
     m = _add(_scale(h, a), _scale(c, -d))
