@@ -39,12 +39,13 @@ def applies(model, face_id) -> bool:
 class QueryTrim:
     """Per-query binding of one face; the binding is computed at most once."""
 
-    __slots__ = ("model", "face_id", "_bound", "_certificate", "_loops", "_refusal")
+    __slots__ = ("model", "face_id", "_bound", "_certificate", "_loops", "_refusal", "_memo")
 
     def __init__(self, model, face_id):
         self.model, self.face_id = model, face_id
         self._bound = False
         self._certificate = self._loops = self._refusal = None
+        self._memo = {}
 
     def _bind(self):
         if self._bound:
@@ -126,7 +127,7 @@ class QueryTrim:
             except _BudgetExhausted:
                 chart.refuse("angular_loop_station", "trace witness has no unique angular lift")
             _outer_chart, outer, holes = self._loops
-            return _combine(outer, holes, uv, exact(tolerance)) != "Exterior"
+            return _combine(outer, holes, uv, exact(tolerance), self._memo) != "Exterior"
         r0, r1 = _radii(support)
         radius = abs(r0 + (r1 - r0) * z / chart.height)
         rho_lo, rho_hi = _sqrt_bounds(x * x + y * y)
@@ -166,13 +167,13 @@ class QueryTrim:
         # |P - S| <= offset from it. Interior/Exterior with
         # the band widened by the offset, or Boundary with it narrowed, hold
         # for P itself (closed material, owner decision 2026-12-09).
-        wide = _combine(outer, holes, uv, tolerance + offset)
+        wide = _combine(outer, holes, uv, tolerance + offset, self._memo)
         if wide != "Boundary" or offset == 0:
             return wide, True
         if tolerance < offset:
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "query point lies farther from the support than the boundary band")
-        narrow = _combine(outer, holes, uv, tolerance - offset)
+        narrow = _combine(outer, holes, uv, tolerance - offset, self._memo)
         if narrow == "Exterior":
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "support offset leaves the boundary band undecided")
@@ -181,14 +182,186 @@ class QueryTrim:
         return narrow, narrow == "Boundary"
 
 
-def _combine(outer, holes, uv, band):
-    states = [outer.classify(uv, band)] + [hole.classify(uv, band) for hole in holes]
+def _combine(outer, holes, uv, band, memo):
+    states = [_loop_state(outer, uv, band, memo)] + [_loop_state(hole, uv, band, memo) for hole in holes]
     if states[0] == "Exterior" or any(state == "Interior" for state in states[1:]):
         return "Exterior"
     if any(state == "Boundary" for state in states):
         return "Boundary"
     return "Interior"
 
+
+# Span kinds whose bound coefficients are exact rationals only (no curve
+# object), so a closure measure cached on the loop is a pure function of the
+# frozen AngularLoop, and a float estimate of the nearest parameter is cheap.
+_WITNESS_KINDS = frozenset({"polynomial", "ellipse"})
+_WITNESS_OPERATIONS = 150_000
+
+
+def _loop_state(loop, uv, band, memo):
+    """``loop.classify(uv, band)``, short-circuited by an exact Boundary witness.
+
+    The short cut returns Boundary only when (a) the chart-window check that
+    ``AngularLoop._classify`` runs before any metric test would not return
+    Exterior, (b) its query-independent closure check would not refuse, and
+    (c) one boundary station is certified within the band of the query's patch
+    point by the loop's own ``_on_boundary`` (same enclosures, same metric
+    factor). Then classify cannot answer Interior or Exterior: the walk would
+    have to clear a box enclosing that station's true boundary point, which its
+    ``_clear`` lower bound rules out, so it returns Boundary or refuses (visit
+    cap, undecided depth). The short cut therefore never changes an answer; it
+    can only answer Boundary where the walk would have run out of budget.
+    """
+    if _boundary_witness(loop, uv, band, memo):
+        return "Boundary"
+    return loop.classify(uv, band)
+
+
+def _memoized(memo, key, loop, compute):
+    """``compute()`` once per (key, loop object) in a QueryTrim's ``memo``.
+
+    The memo belongs to one QueryTrim, whose loops are bound once from the
+    model and then frozen; the witness kinds hold exact rational coefficients
+    copied at bind time (no curve object), so a cached value is a function of
+    the bound loop alone and later model edits cannot make it stale. The loop
+    object is kept in the entry and compared by identity, so a recycled id()
+    cannot alias another loop.
+    """
+    cached = memo.get((key, id(loop)))
+    if cached is not None and cached[0] is loop:
+        return cached[1]
+    value = compute()
+    memo[(key, id(loop))] = (loop, value)
+    return value
+
+
+def _closure(loop):
+    """(spans, closure measure) mirroring the query-independent part of
+    ``AngularLoop._classify``: the seam chain of a full-turn chart, the span
+    end stations and the closure gaps of consecutive ends. None where that
+    part raises or nears the operation budget (the short cut is then not taken
+    and classify decides, and refuses, as before).
+    """
+    from .r4_angular_loop import _hull, _local_patch
+    from .r4_native_partial_trim import _squared
+
+    chart = loop.chart
+    engine = Canonical(1)
+    try:
+        spans = loop._seam_spans(engine) if abs(chart.sweep) >= exact(math.tau) else loop.spans  # noqa: SLF001
+        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in spans)
+        measure = Fraction(0)
+        for (_, last), (first, _) in zip(partitions, partitions[1:] + partitions[:1], strict=True):
+            if last == first and all(value.lo == value.hi for value in last):
+                continue
+            gap = _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, _hull(last, first)))
+            measure = max(measure, (1 + loop.metric_error) * gap.hi)
+    except Exception:  # noqa: BLE001 - no short cut; classify decides (and raises) as before
+        return None
+    return (spans, measure) if engine.operations < _WITNESS_OPERATIONS else None
+
+
+def _float_spans(loop):
+    if not all(span.kind in _WITNESS_KINDS for span in loop.spans):
+        return None
+    return tuple(_float_span(span) for span in loop.spans)
+
+def _float_span(span):
+    if span.kind == "ellipse":
+        center, u, v, angle, sweep = span.coefficients
+        return ("ellipse", tuple(map(float, center)), tuple(map(float, u)), tuple(map(float, v)),
+                float(angle), float(sweep))
+    return ("polynomial", tuple(tuple(map(float, control)) for control in span.coefficients))
+
+
+def _float_point(shape, t):
+    if shape[0] == "ellipse":
+        _kind, center, u, v, angle, sweep = shape
+        a = angle + t * sweep
+        c, s = math.cos(a), math.sin(a)
+        return tuple(p + c * x + s * y for p, x, y in zip(center, u, v, strict=True))
+    nets = shape[1]
+    while len(nets) > 1:
+        nets = tuple(tuple(x + t * (y - x) for x, y in zip(a, b, strict=True)) for a, b in zip(nets, nets[1:]))
+    return nets[0]
+
+
+def _nearest_parameter(shape, target, reach):
+    """Float estimate of the span parameter nearest ``target`` (a guess only:
+    the station it names is certified exactly or the short cut is not taken)."""
+    def distance(t):
+        return sum((a - b) ** 2 for a, b in zip(_float_point(shape, t), target, strict=True))
+
+    count = 32
+    points = [_float_point(shape, i / count) for i in range(count + 1)]
+    samples = [sum((a - b) ** 2 for a, b in zip(p, target, strict=True)) for p in points]
+    best = min(range(count + 1), key=samples.__getitem__)
+    step = max(math.dist(p, q) for p, q in zip(points, points[1:]))
+    if math.sqrt(samples[best]) > reach + step:
+        return None, samples[best]      # no sample near enough to refine (a guess; classify decides)
+    lower, upper = max(0, best - 1) / count, min(count, best + 1) / count
+    ratio = (math.sqrt(5) - 1) / 2
+    left, right = upper - ratio * (upper - lower), lower + ratio * (upper - lower)
+    first, second = distance(left), distance(right)
+    for _ in range(90):
+        if upper - lower <= 1e-17:
+            break
+        if first <= second:
+            upper, right, second = right, left, first
+            left = upper - ratio * (upper - lower)
+            first = distance(left)
+        else:
+            lower, left, first = left, right, second
+            right = lower + ratio * (upper - lower)
+            second = distance(right)
+    t = min(max((lower + upper) / 2, 0.0), 1.0)
+    return t, distance(t)
+
+
+def _boundary_witness(loop, uv, band, memo):
+    from . import r4_cylinder_ordering as interval
+    from .r4_angular_loop import _local_patch, _radii
+
+    band = exact(band)
+    shapes = _memoized(memo, "float", loop, lambda: _float_spans(loop))
+    if band < 0 or shapes is None:
+        return False
+    chart = loop.chart
+    try:
+        # Float guess of the query's patch point and of the nearest boundary
+        # parameters; only used to choose stations, each certified below.
+        u, v = (float((box.lo + box.hi) / 2) for box in uv)
+        r0, r1 = (float(r) for r in _radii(chart.support))
+        angle = float(chart.support.start_angle) + u * float(chart.sweep)
+        radius = r0 + v * (r1 - r0)
+        point = (radius * math.cos(angle), radius * math.sin(angle), v * float(chart.height))
+        reach = 2 * float(band)
+        guesses = sorted((guess[1], index, guess[0]) for index, guess in
+                         ((index, _nearest_parameter(shape, point, reach)) for index, shape in enumerate(shapes)))
+        if guesses[0][2] is None or guesses[0][0] > reach * reach:
+            return False
+        closure = _memoized(memo, "closure", loop, lambda: _closure(loop))
+        tolerance_squared = band * band
+        if closure is None or closure[1] > tolerance_squared:
+            return False      # classify would refuse at its closure check (or the mirror is unavailable)
+        spans = closure[0]
+        engine = Canonical(1)
+        uv = tuple(engine.box(value) for value in uv)
+        if abs(chart.sweep) < exact(math.tau):
+            relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
+            pi = engine.pi()
+            if relative.lo > pi.hi or relative.hi < -pi.hi:
+                return False      # classify: Exterior before any metric check (owner decision 6)
+        target = _local_patch(engine, chart, uv)
+        for squared, index, t in guesses[:2]:
+            if t is None or squared > reach * reach:
+                break
+            station = spans[index].uv(engine, engine.box(t))
+            if loop._on_boundary(engine, uv, target, station, tolerance_squared):  # noqa: SLF001
+                return True
+    except Exception:  # noqa: BLE001 - no short cut; classify decides (and raises) as before
+        return False
+    return False
 
 def _angular_loops(model, face_id):
     from . import r4_angular_loop
@@ -272,13 +445,56 @@ def _sqrt_bounds(value):
     return Fraction(root, scale), Fraction(root + 1, scale)
 
 
-def radial_deviation_bound(model, edge_id, support):
-    """Exact upper bound of |rho - R| over a whole Arc or Straight edge on a Cylinder.
+def support_deviation_bound(model, edge_id, support):
+    """Exact upper bound of |P - S(P)| over a whole Arc or Straight edge on a Cylinder.
 
-    rho is the world distance from the support axis. None where no bound is
-    available (another curve type or support). Used to make the curve-on-
-    support interval branch's trim events complete for the projected trim.
+    S(P) is the stored support patch point at P's patch angle and height: the
+    radial projection in the patch's own affine coordinates (x^2 + y^2 = R^2,
+    ``certified_support_patch_frame``), which is the point trim membership
+    classifies against the projected trim. None where no bound is available
+    (another curve type or support, or an uncertified stored frame). Used to
+    make the curve-on-support interval branch's trim events complete.
+
+    The ideal cylinder (axis line and radius) gives rho_i = |Pi w| for
+    w = P - origin; the patch gives rho_p = |M w| with M the first two rows of
+    the frame inverse. rho_p^2 - rho_i^2 = w^T (M^T M - Pi) w, bounded by the
+    exact Frobenius norm of that rational matrix times |w|^2, so the patch
+    radius range follows from the ideal one; |P - S| <= |rho_p - R| k with k
+    the frame factor of ``_offset_bound``. An exactly orthonormal stored frame
+    gives a zero matrix and k = 1: the ideal bound, unchanged.
     """
+    from .r4_angular_patch import AngularPatchRefusal, certified_support_patch_frame
+
+    ideal = _ideal_radial_range(model, edge_id, support)
+    if ideal is None:
+        return None
+    rho_lo, rho_hi, reach_sq, radius = ideal
+    try:
+        frame, inverse = certified_support_patch_frame(support, entities=(edge_id,))
+    except AngularPatchRefusal:
+        return None
+    axis = tuple(exact(float(v)) for v in support.axis)
+    axis_sq = _dot(axis, axis)
+    rows = (tuple(inverse[0]), tuple(inverse[1]))
+    spread_sq = Fraction(0)
+    for i in range(3):
+        for j in range(3):
+            patch = sum((row[i] * row[j] for row in rows), Fraction(0))
+            ideal_entry = (i == j) - axis[i] * axis[j] / axis_sq
+            spread_sq += (patch - ideal_entry) ** 2
+    if spread_sq:
+        spread = _sqrt_bounds(spread_sq)[1] * reach_sq      # bound of |rho_p^2 - rho_i^2|
+        rho_lo = _sqrt_bounds(max(rho_lo * rho_lo - spread, Fraction(0)))[0]
+        rho_hi = _sqrt_bounds(rho_hi * rho_hi + spread)[1]
+    gap = max(rho_hi - radius, radius - rho_lo, Fraction(0))
+    a, b = frame[0], frame[1]
+    k_squared = max(_dot(a, a), _dot(b, b)) + abs(_dot(a, b))
+    return gap if k_squared == 1 else _sqrt_bounds(gap * gap * k_squared)[1]
+
+
+def _ideal_radial_range(model, edge_id, support):
+    """(rho_lo, rho_hi, |w|^2 upper bound, R) of an Arc or Straight edge about a
+    Cylinder's ideal axis line, in exact rationals; None where unavailable."""
     from .curves import Arc, Straight
 
     if type(support) is not Cylinder:
@@ -305,7 +521,9 @@ def radial_deviation_bound(model, edge_id, support):
             t = -b / (2 * a)
             values.append(a * t * t + b * t + c)
         low, high = min(values), max(values)
-    elif type(edge.curve) is Arc:
+        rho_lo, rho_hi = _sqrt_bounds(max(low, Fraction(0)))[0], _sqrt_bounds(max(high, Fraction(0)))[1]
+        return rho_lo, rho_hi, max(_dot(p0, p0), _dot(p1, p1)), radius
+    if type(edge.curve) is Arc:
         from .curved_intersections import _exact_circumcircle
 
         points = tuple(model.vertex_position(v) for v in (edge.start, edge.curve.via_vertex, edge.end))
@@ -313,18 +531,16 @@ def radial_deviation_bound(model, edge_id, support):
         if circle is None:
             return None
         center, _radial, circle_sq, normal, normal_sq = circle
-        offset_sq = radial_sq(tuple(c - o for c, o in zip(center, origin, strict=True)))
+        shift = tuple(c - o for c, o in zip(center, origin, strict=True))
+        offset_sq = radial_sq(shift)
         tilt_sq = _dot(normal, axis) ** 2 / (normal_sq * axis_sq)   # (n.a)^2 for unit n, a
         offset = _sqrt_bounds(max(offset_sq, Fraction(0)))[1]
         circle_hi = _sqrt_bounds(circle_sq)[1]
         reach_lo = _sqrt_bounds(circle_sq * tilt_sq)[0]
         rho_lo, rho_hi = max(Fraction(0), reach_lo - offset), circle_hi + offset
-        return max(rho_hi - radius, radius - rho_lo, Fraction(0))
-    else:
-        return None
-    rho_lo, rho_hi = _sqrt_bounds(max(low, Fraction(0)))[0], _sqrt_bounds(max(high, Fraction(0)))[1]
-    return max(rho_hi - radius, radius - rho_lo, Fraction(0))
-
+        far = _sqrt_bounds(_dot(shift, shift))[1] + circle_hi
+        return rho_lo, rho_hi, far * far, radius
+    return None
 
 def _dot(first, second):
     return sum((a * b for a, b in zip(first, second, strict=True)), Fraction(0))

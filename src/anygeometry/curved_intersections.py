@@ -2021,6 +2021,25 @@ def qualified_curve_face(
         # that band of every trim edge unless it follows one (R4 E4).
         event_bands: list[float] = []
         followed: list[tuple[float, float]] = []
+        deviations: list = []
+        if query_trim is not None:
+            # Owner decision 2026-12-09 (trim-event tolerance): the band is the
+            # trim events' tolerance, narrowed by exact bounds of how far the
+            # query curve and the authored trim edges lie off the stored
+            # support patch, so every approach of the curve to the projected
+            # trim within the band is a trim event (Arc/Straight on a Cylinder;
+            # else refused). The scope check runs before any trim relation, so
+            # a relation's own failure cannot mask it (Codex r6).
+            from .r4_query_trim import support_deviation_bound
+
+            support = model.faces[face.id].surface
+            trim_edges = tuple(
+                oriented.edge for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes for oriented in loop
+            )
+            deviations = [support_deviation_bound(model, item, support) for item in (edge.id, *trim_edges)]
+            if any(item is None for item in deviations):
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                    face.id, "curve_on_support_band", "no exact support deviation bound for the curve or a trim edge"))
         for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes:
             for oriented in loop:
                 boundary = model.handle("edge", oriented.edge)
@@ -2048,21 +2067,6 @@ def qualified_curve_face(
                                                       float(component.first_parameter_range.end)))))
         band = tolerance
         if query_trim is not None:
-            # Owner decision 2026-12-09 (trim-event tolerance): the band is the
-            # trim events' tolerance, narrowed by exact bounds of how far the
-            # query curve and the authored trim edges lie off the support, so
-            # every approach of the curve to the projected trim within the band
-            # is a trim event (Arc/Straight on a Cylinder; else refused).
-            from .r4_query_trim import radial_deviation_bound
-
-            support = model.faces[face.id].surface
-            trim_edges = tuple(
-                oriented.edge for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes for oriented in loop
-            )
-            deviations = [radial_deviation_bound(model, item, support) for item in (edge.id, *trim_edges)]
-            if any(item is None for item in deviations):
-                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
-                    face.id, "curve_on_support_band", "no exact support deviation bound for the curve or a trim edge"))
             exact_band = Fraction(min(event_bands, default=tolerance)) - deviations[0] - max(deviations[1:], default=0)
             if exact_band < 0:
                 return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(

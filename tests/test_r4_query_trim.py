@@ -403,3 +403,96 @@ def test_band_midpoint_without_a_followed_trim_edge_is_refused(monkeypatch):
     result = qualified_curve_face(model, twin, face)
     assert result.kind is IntersectionKind.UNCLASSIFIED
     assert any("curve_on_support_band" in item for item in result.diagnostics)
+
+
+def test_support_deviation_bound_covers_the_stored_patch_not_only_the_ideal_cylinder():
+    # Codex r6 (high): the interval band subtracts the curve's and trim edges'
+    # deviation from the support, but membership uses the stored affine patch.
+    # With axis (0, 1, 1) the stored frame is orthonormal only to rounding, so a
+    # line on the ideal cylinder (deviation < 5e-33) is ~1e-16 off the patch;
+    # the bound must cover the patch displacement |rho_patch - R|.
+    from fractions import Fraction
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.r4_angular_patch import support_patch_coordinates
+    from anygeometry.r4_query_trim import support_deviation_bound
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 1, 1), (1, 0, 0), 1, 1, 0, math.pi)
+    a, x = 0.7071067811865475, 1.3315491676371419e-8
+    start, end = (x, a, -a), (x, a + .125, -a + .125)
+    edge = model.add_line(*model.add_points((start, end)))
+    bound = support_deviation_bound(model, edge, support)
+    assert bound is not None
+    for point in (start, end):
+        u, v, _w = support_patch_coordinates(support, point)
+        gap = abs(u * u + v * v - 1)          # |rho^2 - R^2| = |rho - R| (rho + R)
+        assert gap > 0
+        assert bound >= gap / Fraction(3)     # rho + R < 3 here
+
+
+def test_cone_interval_scope_refusal_precedes_trim_relations():
+    # Codex r6 (medium): a Cone face is outside the curve-on-support band before
+    # any trim relation runs, so a relation budget failure cannot mask the
+    # typed scope refusal.
+    from anygeometry import Cone, GeometryModel
+    from anygeometry.entities import OrientedEdge
+    from anygeometry.predicates import IntersectionQualificationPolicy
+
+    model = GeometryModel()
+    support = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., .5, 1., 0., math.pi)
+    a, b, c, d, e, f = model.add_points([(r * math.cos(t), r * math.sin(t), z) for r, z in ((1., 0.), (.5, 1.))
+                                         for t in (0., math.pi / 2, math.pi)])
+    cap = model.add_arc(a, b, c)
+    loop = ((cap, True), (model.add_line(c, f), True), (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    result = query_intersection(model, model.handle("edge", cap), face,
+                                qualification=IntersectionQualificationPolicy(max_boxes_per_pair=1))
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert any("curve_on_support_band" in item for item in result.diagnostics), result.diagnostics
+
+@pytest.mark.parametrize("sweep", [math.tau, math.pi])
+def test_boundary_witness_short_cut_never_changes_the_angular_loop_answer(sweep, monkeypatch):
+    # Speed (owner rule): a query within the band of the trim boundary is
+    # certified Boundary by one exact station instead of the full walk. The
+    # short cut must agree with AngularLoop.classify wherever classify answers,
+    # and must not fire away from the boundary or beyond the sector window.
+    from anygeometry import Cylinder, GeometryModel, r4_query_trim
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, sweep)
+    half = sweep / 2 if sweep < math.tau else math.pi
+    angles = (0., half / 2, half)
+    a, b, c, d, e, f = model.add_points([(math.cos(t), math.sin(t), z) for z in (0., 1.) for t in angles])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support)
+
+    def no_certificate(model, face_id, **_kwargs):
+        raise TrimMembershipRefusal(face_id, "test", "angular-loop route")
+
+    monkeypatch.setattr(r4_query_trim, "certificate_for", no_certificate)
+    trim = r4_query_trim.QueryTrim(model, face)
+    trim._bind()
+    assert trim._loops is not None
+    _chart, outer, _holes = trim._loops
+    points = {
+        (math.cos(.3), math.sin(.3), 0.): True, (math.cos(.3), math.sin(.3), 1. - 4e-9): True,
+        (1., 3e-9, .5): True, (math.cos(half), math.sin(half), .25): True,
+        (math.cos(.3), math.sin(.3), .5): False, (math.cos(half + .4), math.sin(half + .4), .5): False,
+        (math.cos(.3), math.sin(.3), 1.5): False,
+        # Full turn: 1e-12 past the ruling at pi. Sector: beyond the chart window
+        # (Exterior before any metric check, owner decision 6), so no witness.
+        (-1., -1e-12, .5): sweep == math.tau,
+    }
+    for point, on_boundary in points.items():
+        try:
+            uv, _offset = r4_query_trim._lift_point(outer.chart, point)
+        except TrimMembershipRefusal:
+            continue
+        witnessed = r4_query_trim._boundary_witness(outer, uv, 1e-8, trim._memo)
+        assert witnessed is on_boundary, point
+        expected = outer.classify(uv, 1e-8)
+        assert r4_query_trim._loop_state(outer, uv, 1e-8, trim._memo) == expected, point
+        if witnessed:
+            assert expected == "Boundary", point
