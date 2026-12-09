@@ -712,13 +712,13 @@ class MaterialDomain:
     def at_apex(self, point):
         """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point.
 
-        Only a cone with an EXACTLY zero end radius has an apex (``origin`` for ``radius_start == 0``,
-        ``origin + height axis`` for ``radius_end == 0``); a frustum, however strongly tapered, has none,
-        so its stations keep their certified point azimuth. Main's screen (radial distance at most
-        ``1e-9`` of the cone's radius) is kept; a point passing it is the apex when it is the stored
-        apex to that apex's own rounding (``8 eps (|origin| + |height axis|)``, max norms), and a point
-        whose axial station is within main's screen of the apex but is not the apex is refused (a
-        station that close cannot be told from the apex). A point passing the screen at another
+        Only a cone with an EXACTLY zero end radius has an apex, the stored point ``origin`` for
+        ``radius_start == 0`` or ``origin + height axis`` (as ``evaluate`` forms it) for ``radius_end == 0``;
+        a frustum, however strongly tapered, has none, so its stations keep their certified point azimuth.
+        A point within ``8 eps max(|origin|, |apex|)`` (max norms; the rounding of the apex's own
+        coordinates, not scaled by the height) of the stored apex is the apex. Any other point passing main's screen (radial
+        distance at most ``1e-9`` of the cone's radius) whose axial station is within ``1e-9 |height|`` of
+        the apex is refused (it cannot be told from a rounded apex); a point passing the screen at another
         station is off the cone and is not the apex.
         """
         support = self.support
@@ -728,18 +728,18 @@ class MaterialDomain:
             origin = _chart_vector(support.origin, "origin")     # float64, before any arithmetic
             axis = _chart_vector(support.axis, "axis")
             start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
-            offset = np.asarray(point)-origin
-            radial = offset-float(offset @ axis)*axis
-            if not float(np.linalg.norm(radial)) <= 1e-9*max(start, end):
-                return False
             if start != 0.0 and end != 0.0:
                 return False                    # a frustum has no apex
             height = _chart_scalar(support.height, "height")
             apex = origin if start == 0.0 else origin+height*axis
             gap = np.asarray(point)-apex
-            rounding = 8*_EPS*(float(np.abs(origin).max())+abs(height)*float(np.abs(axis).max()))
+            rounding = 8*_EPS*max(float(np.abs(origin).max()), float(np.abs(apex).max()))
             if float(np.abs(gap).max()) <= rounding:
-                return True
+                return True                     # the stored apex, to its coordinates' own rounding
+            offset = np.asarray(point)-origin
+            radial = offset-float(offset @ axis)*axis
+            if not float(np.linalg.norm(radial)) <= 1e-9*max(start, end):
+                return False
             if abs(float(gap @ axis)) <= 1e-9*abs(height):
                 raise AngularWindowRefusal("angular_window: a station within the apex screen is not the stored apex")
             return False

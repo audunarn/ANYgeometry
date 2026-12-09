@@ -654,3 +654,31 @@ def test_tangent_and_curvature_check_the_frame_and_rate_before_arithmetic():
     line = Half(tuple(support.evaluate(0.1, 0.2)), tuple(support.evaluate(0.6, 0.7)))
     with pytest.raises(AngularWindowRefusal, match="float64"):
         MaterialDomain(1, support, ()).tangent(line, 0.3)
+
+
+def test_a_regular_station_near_a_tall_cone_apex_is_refused_not_taken_for_the_apex():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = Cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 0.0, 1.0, 2.0**37, 0.0, 2.0)
+    point = cone.evaluate(0.125, 2.0**-50)
+    line = LinePath(tuple(point), tuple(cone.evaluate(0.5, 0.5)))
+    domain = MaterialDomain(1, cone, ())
+    for method in (domain.uv, domain.tangent):
+        with pytest.raises(AngularWindowRefusal, match="apex"):
+            method(line, 0.0)
+
+
+def test_the_stored_apex_is_the_apex_even_where_the_projection_leaves_a_radial_residual():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = Cone((0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (1.0, -1.0, 0.0), 1.0, 0.0, 2.0**40, 0.0, 2.0)
+    apex = cone.evaluate(0.125, 1.0)
+    assert _bits(apex) == _bits(cone.origin + cone.height * cone.axis)
+    domain = MaterialDomain(1, cone, ())
+    line = LinePath(tuple(apex), tuple(cone.evaluate(0.5, 0.5)))
+    assert domain.at_apex(apex)
+    assert domain.tangent(line, 0.0)[0] == 0.0
+    assert domain.curvature(line, 0.0, True) is None
+
