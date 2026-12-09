@@ -168,7 +168,8 @@ class _Span:
     # Per chart-local coordinate, the published deviation from the exact curve (``None``:
     # not computed yet; polynomial and elliptic loop spans get it at bind).
     widths: tuple | None = None
-    # Enclosures already formed, by engine level, parameter box (and ``radial``): a walk
+    # Enclosures already formed, by engine level, parameter box with its endpoint types (a
+    # float and a Fraction box of equal value enclose apart; Codex r12 LOW) and ``radial``: a walk
     # revisits the same boxes for every query on a loop. Each one depends only on the span and
     # those keys (``Canonical`` is deterministic per level); refusals are never stored. Not an
     # init field, so ``replace`` starts a fresh memo.
@@ -224,7 +225,7 @@ class _Span:
         from ``rho`` itself."""
         if self.kind == "cylinder_branch":
             return self.uv(engine, t), 0, None, 0
-        key = ("uv_rho", engine.level, t.lo, t.hi, radial)
+        key = ("uv_rho", engine.level, type(t.lo), t.lo, type(t.hi), t.hi, radial)
         found = self._memo.get(key)
         if found is None:
             found = self._remember(key, self._uv_rho(engine, t, radial))
@@ -326,7 +327,7 @@ class _Span:
         line (a point at distance d from a point on the ray is within 2d of the ray's point at
         its own radius), or ``None`` when the box holds the axis.
         """
-        key = ("points", engine.level, t.lo, t.hi)
+        key = ("points", engine.level, type(t.lo), t.lo, type(t.hi), t.hi)
         found = self._memo.get(key)
         if found is None:
             found = self._remember(key, self._enclose(engine, t))
@@ -519,6 +520,12 @@ def _snapshot(loop):
     return None if keys is None else (curves, keys)
 
 
+def _same_snapshot(first, second):
+    """Whether two ``_snapshot`` results show the same curves with equal storage."""
+    return (first is not None and second is not None and len(first[0]) == len(second[0])
+            and all(a is b for a, b in zip(first[0], second[0])) and first[1] == second[1])
+
+
 def _snapshot_keys(curves):
     from .r4_published_span import stored_geometry
 
@@ -574,7 +581,8 @@ class AngularLoop:
     spans: tuple
     metric_error: Fraction
     # Query-independent span ends, computed on first use (deterministic, so a race only repeats work).
-    _memo: dict = field(default_factory=dict, compare=False, hash=False, repr=False)
+    # Not an init field: ``replace`` with other spans must not inherit them (Codex r12 HIGH 2).
+    _memo: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, chart, loop):
@@ -587,11 +595,10 @@ class AngularLoop:
         # curves with bitwise equal storage (Codex r10 HIGH 4); a curve without a snapshot
         # is not cached.
         if (snapshot is not None and entry is not None and entry[0] is chart and entry[1] is loop
-                and len(entry[2][0]) == len(snapshot[0]) and all(a is b for a, b in zip(entry[2][0], snapshot[0]))
-                and entry[2][1] == snapshot[1]):
+                and _same_snapshot(entry[2], snapshot)):
             return entry[3]
         bound = cls._bind(chart, loop)
-        bound._memo["snapshot"] = snapshot
+        bound._memo["snapshot"] = loop, snapshot
         if snapshot is not None:
             if len(_BOUND) >= 512:
                 _BOUND.clear()
@@ -627,10 +634,23 @@ class AngularLoop:
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None):
-        snapshot = self._memo.get("snapshot", False)
-        if snapshot is not False and (snapshot is None or _snapshot_keys(snapshot[0]) != snapshot[1]):
-            # Spans, ends and seam boxes describe the storage seen at bind (Codex r11 HIGH 1).
+        self._require_bound_storage()
+        verdict = self._classify_bound(uv, tolerance, check)
+        # The walk's ``check`` may itself change the loop (Codex r12 HIGH 1).
+        self._require_bound_storage()
+        return verdict
+
+    def _require_bound_storage(self):
+        """Spans, ends and seam boxes describe the loop seen at bind: the same paths and curves
+        with bitwise equal storage (Codex r11 HIGH 1, r12 HIGH 1)."""
+        bound = self._memo.get("snapshot")
+        if bound is None:
+            return                      # bound without ``bind`` (no live loop to compare)
+        loop, snapshot = bound
+        if snapshot is None or not _same_snapshot(snapshot, _snapshot(loop)):
             self.chart.refuse("angular_loop_source", "loop storage changed after the bind")
+
+    def _classify_bound(self, uv, tolerance, check):
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart

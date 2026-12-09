@@ -815,3 +815,60 @@ def test_a_span_remembers_its_own_enclosures_only():
     assert bare._memo == {} and bare._memo is not span._memo
     assert bare.uv_rho(Canonical(1), t) == replace(_Span.bind(chart, arc), source=None).uv_rho(Canonical(1), t)
     assert bare.uv_rho(Canonical(1), t)[0] != first[0]     # the published widening is the span's own
+
+
+def test_a_retained_classifier_refuses_storage_changed_during_its_walk():
+    # Codex r12 HIGH 1: storage changed from the walk's own ``check`` callback.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    classifier = _closed(chart, _vertical_loop(edge))
+
+    def check():
+        if edge.end[2] < 2:
+            edge.start[2] += 2.0
+            edge.end[2] += 2.0
+
+    with pytest.raises(TrimMembershipRefusal, match="changed"):
+        classifier.classify((.5, .125), 1e-9, check=check)
+
+
+def test_a_retained_classifier_refuses_once_its_paths_were_replaced():
+    # Codex r12 HIGH 1: a list-backed loop whose paths are replaced after the bind.
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = [ArrangementPath(path) for path in _vertical_loop(LinePath((1.0, 0.0, 1.0), (1.0, 0.0, 0.0)))]
+    classifier = AngularLoop.bind(chart, loop)
+    assert classifier.classify((.5, .125), 1e-9) == "Interior"
+    bottom, top = _level_arc(2.0, 0.0, .5), _level_arc(3.0, .5, -.5)
+    loop[:] = [ArrangementPath(path) for path in (LinePath((1.0, 0.0, 3.0), (1.0, 0.0, 2.0)), bottom,
+                                                   LinePath(_point(bottom, 1.0), _point(top, 0.0)), top)]
+    with pytest.raises(TrimMembershipRefusal, match="changed"):
+        classifier.classify((.5, .125), 1e-9)
+
+
+def test_a_replaced_angular_loop_starts_without_derived_caches():
+    # Codex r12 HIGH 2: ``replace`` must not carry the seam, ends or snapshot of other spans.
+    from dataclasses import replace
+
+    edge = LinePath((1.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    bound = _closed(chart, _vertical_loop(edge))
+    assert bound.classify((.5, .125), 1e-9) == "Interior" and bound._memo
+    copy = replace(bound)
+    assert copy._memo == {} and copy._memo is not bound._memo
+
+
+def test_span_memo_keeps_float_and_rational_boxes_apart():
+    # Codex r12 LOW: Box(.1, .1) and Box(Fraction(.1), Fraction(.1)) hash alike but enclose apart.
+    from fractions import Fraction
+
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_angular_loop import _Span
+
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    curve = BezierPath(((1.0, 0.0, 0.0), (1.0, 0.0, 1.0), (1.0, 0.0, 1.0)))
+    rational = Box(Fraction(.1), Fraction(.1))
+    fresh = _Span.bind(chart, curve)._points(Canonical(1), rational)
+    span = _Span.bind(chart, curve)
+    span._points(Canonical(1), Box(.1, .1))
+    assert span._points(Canonical(1), rational) == fresh
