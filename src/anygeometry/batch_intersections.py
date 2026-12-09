@@ -1542,6 +1542,7 @@ def _rectangular_cylinder(domain, tolerance):
     if not isinstance(domain.support, Cylinder) or len(domain.boundaries) != 1:
         return False
     support = domain.support
+    import collections
     import itertools
     from fractions import Fraction
     from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
@@ -1566,6 +1567,9 @@ def _rectangular_cylinder(domain, tolerance):
     if metric >= Fraction(1, 2):
         refuse("the support frame is not metric")
     origin = exact_vector(support.origin)
+    if not all(math.isfinite(value) for value in (support.radius, support.height, support.start_angle,
+                                                    support.sweep_angle)):
+        refuse("the support is not finite")
     radius, height = exact(support.radius), exact(support.height)
     if radius <= 0 or height == 0 or exact(support.sweep_angle) == 0:
         refuse("the support is degenerate")
@@ -1639,22 +1643,24 @@ def _rectangular_cylinder(domain, tolerance):
         narrowest, _ = root(max(Fraction(0), (a+d-split)/2))
         _, off_axis = root(cx*cx+cy*cy)
         near, far = max(Fraction(0), narrowest-off_axis), widest+off_axis
-        if rejected(max(Fraction(0), offset-swing)**2+max(Fraction(0), near-radius, radius-far)**2):
-            return False
         circular = 16*max(radius-near, far-radius) <= radius
+        if rejected(max(Fraction(0), offset-swing)**2+max(Fraction(0), near-radius, radius-far)**2):
+            return False, circular
         if circular and accepted((offset+swing)**2+max(radius-near, far-radius)**2):
-            return True     # the whole circle is within the tolerance (the ordinary case: one evaluation)
+            return True, circular   # the whole circle is within the tolerance (the ordinary case: one evaluation)
         rate = None
         if near > 0:
             _, centre_rate = root((cx*ux+cy*uy)**2+(cx*vx+cy*vy)**2)
             _, shape_rate = root(b*b+((d-a)/2)**2)
             _, rate = root(swing_squared+((centre_rate+shape_rate)/near)**2)
-        pieces, budget = [tuple(sorted((first, first+sweep)))], 256
+        # Breadth first (Codex review of decision 22, round 2: depth first spent the budget next to a point at
+        # exactly the tolerance before visiting a violating half).
+        pieces, budget = collections.deque([tuple(sorted((first, first+sweep)))]), 256
         while pieces:
-            low, high = pieces.pop()
+            low, high = pieces.popleft()
             budget -= 1
             if budget < 0:
-                return None
+                return None, circular
             middle, half = (low+high)/2, (high-low)/2
             # The first certified enclosure of (sin, cos) is used; a finer one would not decide what halving cannot.
             for sine, cosine in itertools.islice(sincos(middle), 1):
@@ -1665,13 +1671,13 @@ def _rectangular_cylinder(domain, tolerance):
                 _, outer = root(x_high**2+y_high**2)
                 axial_low, axial_high = magnitude(shifted(z, -z0))
                 if rejected(axial_low**2+max(Fraction(0), inner-radius, radius-outer)**2):
-                    return False
+                    return False, circular
                 _, distance = root(axial_high**2+max(radius-inner, outer-radius)**2)
                 if rate is not None and accepted((distance+rate*half)**2):
                     break
             else:
                 pieces += [(low, middle), (middle, high)]
-        return True if circular else None
+        return (True if circular else None), circular
 
     def line_distance(point, angle):
         """True/False/None: the local point is within / certified beyond / undecided the tolerance of the side line
@@ -1699,6 +1705,11 @@ def _rectangular_cylinder(domain, tolerance):
     side_length = {0: abs(height), 1: abs(height), 2: radius*abs(exact(support.sweep_angle)),
                    3: radius*abs(exact(support.sweep_angle))}
     limits = {side: (bound/(length*(1+metric)), bound/(length*(1-metric))) for side, length in side_length.items()}
+    if any((1-metric)*length <= 2*bound for length in side_length.values()):
+        # A side no longer than twice the tolerance (Codex review of decision 22, round 2: a missing seam ruling
+        # and rulings crossing in the chart passed as rectangles): every point of it is within the tolerance of
+        # both of its ends, so coverage cannot tell its paths apart. Typed refusal.
+        refuse("a rectangle side is not longer than twice the tolerance")
 
     def within(box, centre, side):
         """True/False when every/no value of ``box`` lies within the tolerance of ``centre`` (chart units of
@@ -1714,6 +1725,29 @@ def _rectangular_cylinder(domain, tolerance):
     def interval(first, second):
         return (Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                 Box(max(first.lo, second.lo), max(first.hi, second.hi)))
+
+    def advance(first, second):
+        return Box(second.lo-first.hi, second.hi-first.lo)
+
+    def oriented(advances):
+        """Whether the sides are traversed in one orientation (Codex review of decision 22, round 2: coverage
+        alone admitted two full-turn caps in the same angular direction, winding 2). In the chart, a positive
+        rectangle runs bottom +u, side u = 1 +v, top -u, side u = 0 -v; a full turn's two seam rulings run in
+        opposite directions. True, False (certified otherwise) or None (a net advance of undetermined sign)."""
+        def sign(boxes):
+            total = Box(sum(box.lo for box in boxes), sum(box.hi for box in boxes))
+            return 1 if total.lo > 0 else (-1 if total.hi < 0 else None)
+        if full_turn:
+            signs = [sign([box]) for box in advances[0]] + [sign(advances[2]), -sign(advances[3])
+                                                           if sign(advances[3]) is not None else None]
+            if None in signs:
+                return None
+            return len(advances[0]) == 2 and signs[0] == -signs[1] and signs[2] == signs[3]
+        signs = [sign(advances[2]), sign(advances[1])] + [None if sign(advances[side]) is None else -sign(advances[side])
+                                                          for side in (3, 0)]
+        if None in signs:
+            return None
+        return len(set(signs)) == 1
 
     def judge(covered, anchored, period_ends):
         return _rectangle_side_judge(covered, anchored, period_ends, full_turn=full_turn, limits=limits,
@@ -1734,8 +1768,14 @@ def _rectangular_cylinder(domain, tolerance):
         elif isinstance(curve, EllipticArc):
             arc = (local_point(curve.center), local_vector(exact_vector(curve.u_vector)),
                    local_vector(exact_vector(curve.v_vector)))
-            sides = [cap_distance(arc, exact(curve.start_angle), exact(curve.sweep_angle), z0)
-                     for z0 in (Fraction(0), height)]
+            verdicts = [cap_distance(arc, exact(curve.start_angle), exact(curve.sweep_angle), z0)
+                        for z0 in (Fraction(0), height)]
+            sides = [verdict for verdict, _ in verdicts]
+            if not verdicts[0][1] and sides != [False, False]:
+                # The chart copy test below derives the arc's azimuth from its parameter sweep, which needs the
+                # near-circularity premise (Codex review of decision 22, round 2: an undecided non-circular piece
+                # ruled out the valid side assignment through a phantom overlap).
+                refuse("a cap arc is not circular enough for its azimuth to follow its parameter")
             coordinate, varying = 1, 0
         else:
             return False
@@ -1815,10 +1855,10 @@ def _rectangular_cylinder(domain, tolerance):
                 if any(all(row[index] is False for row in table) for index in range(2)):
                     return False
                 refuse("a boundary path is not decided on a rectangle side within the tolerance")
-            seam.append(interval(start[varying], end[varying]))
+            seam.append((interval(start[varying], end[varying]), advance(start[varying], end[varying])))
             continue
         records.append((sides, coordinate, interval(start[varying], end[varying]), copy_anchored,
-                        interval(*own) if copy_anchored else None))
+                        interval(*own) if copy_anchored else None, advance(start[varying], end[varying])))
 
     # Side assignment (Codex review of decision 22): a path within the tolerance of both of its candidate sides
     # (a sweep within 2 tol / R of 0 or of a full turn, a height within 2 tol), or proved on one and undecided on
@@ -1831,16 +1871,21 @@ def _rectangular_cylinder(domain, tolerance):
     outcomes = []
     for assignment in itertools.product(*options):
         covered = {side: [] for side in range(4)}
-        covered[0].extend(seam)
+        covered[0].extend(span for span, _ in seam)
+        advances = {side: [] for side in range(4)}
+        advances[0].extend(step for _, step in seam)
         anchored, period_ends = set(), {}
-        for choice, (sides, coordinate, span, copy_anchored, own) in zip(assignment, records):
+        for choice, (sides, coordinate, span, copy_anchored, own, step) in zip(assignment, records):
             side = 2*coordinate+choice
             covered[side].append(span)
+            advances[side].append(step)
             if copy_anchored:
                 anchored.add(side)
                 period_ends.setdefault(side, []).append(own)
         try:
             verdict = judge(covered, anchored, period_ends)
+            if verdict is True and not oriented(advances):
+                refuse("the rectangle sides are not traversed in one orientation")
         except TrimMembershipRefusal as error:
             verdict = error
         if verdict is True and all(sides[choice] is True for choice, (sides, *_) in zip(assignment, records)):

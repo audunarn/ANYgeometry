@@ -679,13 +679,15 @@ def _caps_and_rulings(support, bottom, top, left, right, height):
 def test_a_cap_near_both_sides_is_not_assigned_before_the_other_side_is_decided():
     """R 1, t 1e-6, height .8t, angles -.5 .. .5; the top cap rises .7t (cos theta - cos .5) above the height and
     stays within .086t of the top circle; it is also within t of the bottom. Assigned to the bottom because the top
-    was undecided, the loop was False; the valid assignment makes it a rectangle."""
+    was undecided, the loop was False. Codex round 2: a side no longer than twice the tolerance (here the rulings,
+    .8t) is a typed refusal."""
     t = 1e-6
     h = .8*t
     support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., h, -.5, 1.)
     bottom = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), -.5, 1.)
     top = EllipticArc((0., 0., h-.7*t*math.cos(.5)), (1., 0., .7*t), (0., 1., 0.), -.5, 1.).subcurve(1., 0.)
-    assert _rectangular_cylinder(_caps_and_rulings(support, bottom, top, -.5, .5, h), t) is True
+    with pytest.raises(TrimMembershipRefusal, match="not longer than twice the tolerance"):
+        _rectangular_cylinder(_caps_and_rulings(support, bottom, top, -.5, .5, h), t)
 
 
 @pytest.mark.parametrize("start", [0., math.pi, -math.pi])
@@ -694,7 +696,8 @@ def test_a_cap_near_both_sides_is_not_assigned_before_the_other_side_is_decided(
 def test_rulings_near_both_side_lines_across_the_chart_cut(start, sign, height):
     """R 1, t 1e-6, sweep W = tau - .1t: the two side lines are .1t apart. Caps from -.075t to W (past the chart
     start), rulings at those ends: each error is .075t. The chart coordinate put both rulings on one side (False);
-    with height .5t the empty side crashed (ValueError). Every assignment is judged: True."""
+    with height .5t the empty side crashed (ValueError). Every assignment is judged: True; height .5t is a side
+    shorter than twice the tolerance: typed refusal (Codex round 2)."""
     t = 1e-6
     W = math.tau-.1*t
     support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., height, start, sign*W)
@@ -702,7 +705,12 @@ def test_rulings_near_both_side_lines_across_the_chart_cut(start, sign, height):
     u, v = (1., 0., 0.), (0., 1., 0.)
     bottom = EllipticArc((0., 0., 0.), u, v, a, b-a)
     top = EllipticArc((0., 0., height), u, v, a, b-a).subcurve(1., 0.)
-    assert _rectangular_cylinder(_caps_and_rulings(support, bottom, top, a, b, height), t) is True
+    domain = _caps_and_rulings(support, bottom, top, a, b, height)
+    if height < 2*t:
+        with pytest.raises(TrimMembershipRefusal, match="not longer than twice the tolerance"):
+            _rectangular_cylinder(domain, t)
+    else:
+        assert _rectangular_cylinder(domain, t) is True
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -724,3 +732,91 @@ def test_an_elliptic_cap_within_the_tolerance_on_its_range_is_a_side():
     domain = _rectangle(.375, .25, 1., 1.)
     arc = EllipticArc((0., 0., 0.), (1+1.001*t, 0., 0.), (0., 1., 0.), .375, .25)
     assert _rectangular_cylinder(_with_bottom(domain, arc), t) is True
+
+
+# --- Codex review of decision 22, round 2 (2026-12-09).
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_a_full_turn_with_one_seam_ruling_on_a_short_side_refuses(sign):
+    """R 1, t 1e-6, height .5t: bottom cap 0 -> (1 - .1t) sweep, one ruling, the top cap z = H (1 - cos theta)
+    back to 0; the caps meet at 0 with no second ruling. Coverage passed it (True): the side is shorter than t."""
+    t, h = 1e-6, .5e-6
+    sweep = sign*math.tau
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., h, 0., sweep)
+    a = (1-.1*t)*sweep
+    bottom = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., a)
+    top = EllipticArc((0., 0., h), (1., 0., -h), (0., 1., 0.), 0., a).subcurve(1., 0.)
+    loop = (ArrangementPath(bottom), ArrangementPath(LinePath((math.cos(a), math.sin(a), 0.), (math.cos(a), math.sin(a), h))),
+            ArrangementPath(top))
+    with pytest.raises(TrimMembershipRefusal, match="not longer than twice the tolerance"):
+        _rectangular_cylinder(MaterialDomain(9, support, (loop,)), t)
+
+
+def test_rulings_crossing_in_a_chart_narrower_than_twice_the_tolerance_refuse():
+    """R = H = 1, t 1e-6, sweep .75t: bottom over [0, W], top over [.1t, W + .1t], both increasing, rulings joining
+    opposite ends (crossing in the chart): True before; a side shorter than twice the tolerance refuses."""
+    t = 1e-6
+    W = .75*t
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., W)
+    u, v = (1., 0., 0.), (0., 1., 0.)
+    at = lambda angle, z: (math.cos(angle), math.sin(angle), z)
+    loop = (ArrangementPath(EllipticArc((0., 0., 0.), u, v, 0., W)), ArrangementPath(LinePath(at(W, 0.), at(.1*t, 1.))),
+            ArrangementPath(EllipticArc((0., 0., 1.), u, v, .1*t, W)),
+            ArrangementPath(LinePath(at(W+.1*t, 1.), at(0., 0.))))
+    with pytest.raises(TrimMembershipRefusal, match="not longer than twice the tolerance"):
+        _rectangular_cylinder(MaterialDomain(9, support, (loop,)), t)
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_full_turn_caps_in_the_same_angular_direction_are_not_a_rectangle(sign):
+    """Pre-existing (Codex round 2): both full-turn caps traversed in the same angular direction (winding 2) passed
+    the coverage rules: True. A typed refusal now (one orientation required)."""
+    domain = _rectangle(0., sign*math.tau, 1., 1.)
+    bottom, up, top, down = domain.boundaries[0]
+    loop = (bottom, up, ArrangementPath(top.curve.subcurve(1., 0.)), down)
+    with pytest.raises(TrimMembershipRefusal, match="one orientation"):
+        _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), 1e-9)
+
+
+def test_an_undecided_non_circular_cap_piece_refuses():
+    """R = H = 1, t 1e-6, sweep tau - .05t: the bottom starts with a tiny ellipse (centre (1, 0, 0), basis (-.08t, 0,
+    0), (0, -.16t, 0), from pi/2 + .15 sweeping -(pi + .3)) within .18t of the cap circle, then a centred arc to the
+    chart end. The tiny piece fails the near-circularity premise of the copy test, whose parameter sweep made it
+    cover the whole chart: False from a phantom overlap. Typed refusal."""
+    t = 1e-6
+    W = math.tau-.05*t
+    domain = _rectangle(0., W, 1., 1.)
+    _, up, top, down = domain.boundaries[0]
+    e0, sweep = math.pi/2+.15, -(math.pi+.3)
+    tiny = EllipticArc((1., 0., 0.), (-.08*t, 0., 0.), (0., -.16*t, 0.), e0, sweep)
+    x, y, _ = (float(c) for c in tiny.evaluate(1.))
+    rest = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), math.atan2(y, x), W-math.atan2(y, x))
+    sx, sy, _ = (float(c) for c in tiny.evaluate(0.))
+    start_ruling = ArrangementPath(LinePath((sx, sy, 1.), (sx, sy, 0.)))
+    loop = (ArrangementPath(tiny), ArrangementPath(rest), up, top, start_ruling)
+    with pytest.raises(TrimMembershipRefusal, match="not circular enough"):
+        _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), t)
+
+
+def test_the_cap_bisection_visits_both_halves_before_its_budget():
+    """v = 2**-23, t = 5v, R = H = 1: bottom arc over [-1, 1] with planar radius 1 + 3v and height v (4 - sin theta),
+    rulings to its actual ends. Every point at negative theta is beyond t (the left end 1.139t); at theta 0 the
+    distance is exactly t. Depth first spent the budget next to 0: refusal instead of False."""
+    v = 2.**-23
+    t = 5*v
+    domain = _rectangle(-1., 2., 1., 1.)
+    _, _, top, _ = domain.boundaries[0]
+    r = 1+3*v
+    arc = EllipticArc((0., 0., 4*v), (r, 0., 0.), (0., r, -v), -1., 2.)
+    at = lambda angle, z: (math.cos(angle), math.sin(angle), z)
+    first, last = (tuple(float(c) for c in arc.evaluate(q)) for q in (0., 1.))
+    loop = (ArrangementPath(arc), ArrangementPath(LinePath(last, at(1., 1.))), top,
+            ArrangementPath(LinePath(at(-1., 1.), first)))
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), t) is False
+
+
+def test_a_non_finite_start_angle_is_a_typed_refusal():
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., float("nan"), 1.)
+    loop = (ArrangementPath(LinePath((1., 0., 0.), (1., 0., 1.))),)
+    with pytest.raises(TrimMembershipRefusal):
+        _rectangular_cylinder(MaterialDomain(7, support, (loop,)), 1e-6)
