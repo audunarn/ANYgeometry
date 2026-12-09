@@ -1,5 +1,7 @@
 import importlib.util
 from pathlib import Path
+import re
+import shutil
 import sys
 import types
 
@@ -23,7 +25,7 @@ def test_model_caller_source_pins_match_the_checked_out_sources():
 def test_pins_are_hashed_from_this_checkout_never_a_foreign_import(tmp_path, monkeypatch):
     tool = _tool()
     module = 'anygeometry.material_arrangement'
-    assert tool._source(module).parent == tool.MANIFEST.parent
+    assert tool._source(module).parent == tool.SRC / 'anygeometry'
     foreign = tmp_path / 'material_arrangement.py'
     foreign.write_text('# another checkout\n', encoding='utf-8')
     stand_in = types.ModuleType(module)
@@ -33,31 +35,107 @@ def test_pins_are_hashed_from_this_checkout_never_a_foreign_import(tmp_path, mon
         tool.main([])
 
 
-def _context_row(tool, raw):
-    return [row for row in tool._guards(raw) if row[0] == 'anygeometry.r4_angular_patch']
-
-
-def test_inline_pins_are_found_by_syntax_not_by_quote_style_or_local_name():
+@pytest.fixture
+def copy(tmp_path):
+    """The tool pointed at a private copy of src/."""
     tool = _tool()
-    raw = tool.MANIFEST.read_bytes()
-    (module, _, digest), = _context_row(tool, raw)
-    # Double quotes: the row is still found (a missed row would report no drift).
-    quoted = raw.replace(f"'{digest}'".encode(), f'"{digest}"'.encode(), 1)
-    assert [row[2] for row in _context_row(tool, quoted)] == [digest]
-    # A local import alias resolves to the imported module, not to the alias text.
-    aliased = raw.replace(b'from . import r4_angular_patch, r4_trim_membership',
-                          b'from . import r4_angular_patch as r4_oblique_trim, r4_trim_membership', 1)
-    aliased = aliased.replace(b"(r4_angular_patch, '_ENABLED'", b"(r4_oblique_trim, '_ENABLED'", 1)
-    assert aliased != raw
-    assert [row[2] for row in _context_row(tool, aliased)] == [digest]
-    assert not [row for row in tool._guards(aliased)
-                if row[0] == 'anygeometry.r4_oblique_trim' and row[2] == digest]
+    src = tmp_path / 'src'
+    shutil.copytree(Path(__file__).resolve().parents[1] / 'src' / 'anygeometry', src / 'anygeometry',
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyd'))
+    tool.SRC = src
+    tool.MANIFEST = src / 'anygeometry' / '_planning_manifest.py'
+    # The copy is not what this process imported; the foreign-import guard is tested above.
+    tool.sys = types.SimpleNamespace(modules={})
+    return tool
 
 
-def test_an_unparsed_inline_pin_row_is_an_error():
-    tool = _tool()
-    raw = tool.MANIFEST.read_bytes()
-    (_, (start, end), digest), = _context_row(tool, raw)
-    broken = raw[:start - 1] + b"'not-a-digest'" + raw[end + 1:]
-    with pytest.raises(SystemExit, match='unparsed pin row'):
-        tool._guards(broken)
+def _edit(path, old, new):
+    data = path.read_bytes()
+    assert old in data
+    path.write_bytes(data.replace(old, new, 1))
+
+
+def _touch(tool, name):
+    path = tool.MANIFEST.parent / (name + '.py')
+    path.write_bytes(path.read_bytes() + b'# changed\r\n')
+
+
+def test_an_unused_nested_import_does_not_move_a_pin_to_another_module(copy):
+    _edit(copy.MANIFEST, b'    from . import r4_angular_patch, r4_trim_membership\r\n',
+          b'    from . import r4_angular_patch, r4_trim_membership\r\n'
+          b'    def unused():\r\n        from . import errors as r4_angular_patch\r\n')
+    assert copy.main([]) == 0
+
+
+def test_dormant_rows_added_by_update_are_still_checked(copy, capsys):
+    _edit(copy.MANIFEST, b'    registered = {\r\n', b'    registered = {}\r\n    registered.update({\r\n')
+    _edit(copy.MANIFEST, b'    }\r\n    row=registered.get', b'    })\r\n    row=registered.get')
+    _touch(copy, 'r4_cone_interior')
+    assert copy.main([]) == 1
+    assert 'anygeometry.r4_cone_interior' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('name', ['_planning_document_scope', '_planning_executor', '_planning_stages',
+                                  '_planning_qualification', 'errors'])
+def test_every_enforced_whole_file_pin_is_checked(copy, capsys, name):
+    _touch(copy, name)
+    assert copy.main([]) == 1
+    out = capsys.readouterr().out
+    marked = [line for line in copy.MANIFEST.read_text(encoding='utf-8').splitlines()
+              if line.endswith('# pin: anygeometry.' + name)]
+    holder = '_dependencies.py' if name == 'errors' else '_planning_manifest.py'
+    assert holder in out
+    for line in marked:
+        digest = line.split("'")[-2]
+        assert digest[:16] in out
+
+
+@pytest.mark.parametrize('line', [
+    b"_X = '" + b'a' * 64 + b"'",
+    b"_X = ('" + b'a' * 32 + b"' '" + b'a' * 32 + b"')",
+    b"# " + b'a' * 64,
+    b"_X = {'anygeometry.errors': '" + b'a' * 64 + b"'}  # pin: anygeometry.model",
+])
+@pytest.mark.parametrize('name', ['_planning_manifest', 'model'])
+def test_a_digest_the_tool_cannot_attribute_is_an_error(copy, line, name):
+    path = copy.MANIFEST.parent / (name + '.py')
+    path.write_bytes(path.read_bytes() + line + b'\r\n')
+    with pytest.raises(SystemExit):
+        copy.main([])
+
+
+def test_a_new_digest_in_a_file_without_source_pins_is_an_error(copy):
+    path = copy.MANIFEST.parent / '_planning_child.py'
+    path.write_bytes(path.read_bytes() + b"_X = '" + b'a' * 64 + b"'\r\n")
+    with pytest.raises(SystemExit, match='expected 2'):
+        copy.main([])
+
+
+def test_a_manifest_that_is_not_utf8_is_an_error(copy):
+    data = copy.MANIFEST.read_bytes()
+    copy.MANIFEST.write_bytes(b'# coding: latin-1\r\n# \xe9\r\n' + data)
+    with pytest.raises(SystemExit, match='UTF-8'):
+        copy.main([])
+
+
+@pytest.mark.parametrize('opening, closing', [(b"'''", b"'''"), (b"r'", b"'"), (b'"""', b'"""')])
+def test_prefixed_and_triple_quoted_pins_are_checked_and_repinned(copy, opening, closing):
+    data = copy.MANIFEST.read_bytes()
+    digest = re.search(rb"'([0-9a-f]{64})':  # pin: anygeometry.r3_source_stations", data).group(1)
+    _edit(copy.MANIFEST, b"'" + digest + b"'", opening + digest + closing)
+    before = copy.MANIFEST.read_bytes()
+    _touch(copy, 'r3_source_stations')
+    assert copy.main([]) == 1
+    assert copy.main(['--repin', 'anygeometry.r3_source_stations']) == 0
+    after = copy.MANIFEST.read_bytes()
+    assert len(after) == len(before) and after != before and opening in after
+    assert copy.main([]) == 0
+
+
+def test_repin_writes_nothing_when_the_check_fails(copy):
+    _touch(copy, 'r3_source_stations')
+    copy.MANIFEST.write_bytes(copy.MANIFEST.read_bytes() + b"_X = '" + b'a' * 64 + b"'\r\n")
+    before = copy.MANIFEST.read_bytes()
+    with pytest.raises(SystemExit, match='names no source'):
+        copy.main(['--repin', 'anygeometry.r3_source_stations'])
+    assert copy.MANIFEST.read_bytes() == before
