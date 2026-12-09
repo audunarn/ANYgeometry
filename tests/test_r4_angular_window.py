@@ -682,3 +682,17 @@ def test_the_stored_apex_is_the_apex_even_where_the_projection_leaves_a_radial_r
     assert domain.tangent(line, 0.0)[0] == 0.0
     assert domain.curvature(line, 0.0, True) is None
 
+
+
+def test_a_resolved_section_a_few_ulps_from_a_far_apex_is_not_the_apex():
+    from anygeometry.arrangement_geometry import EllipticArc
+    from anygeometry.material_arrangement import MaterialDomain
+
+    z, r = 2.0**39, 2.0**-10
+    cone = Cone((0.0, 0.0, z), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 0.0, 1.0, 1.0, 0.0, 2.0)
+    arc = EllipticArc((0.0, 0.0, z + r), (r, 0.0, 0.0), (0.0, r, 0.0), 0.25, 0.5)
+    domain = MaterialDomain(1, cone, ())
+    assert not domain.at_apex(arc.evaluate(0.25))
+    assert domain.uv(arc, 0.25)[0] == pytest.approx(0.1875)
+    assert domain.tangent(arc, 0.25)[0] == pytest.approx(0.25)
+    assert domain.curvature(arc, 0.25, True) is not None
