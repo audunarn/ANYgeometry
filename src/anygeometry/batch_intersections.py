@@ -1542,43 +1542,472 @@ def _rectangular_cylinder(domain, tolerance):
     if not isinstance(domain.support, Cylinder) or len(domain.boundaries) != 1:
         return False
     support = domain.support
-    covered = {side: [] for side in range(4)}
+    import collections
+    import itertools
+    from fractions import Fraction
+    from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
+    from .r4_angular_loop import station_uv
+    from .r4_angular_patch import certified_support_patch_frame
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    bound = exact(tolerance)
+    bound_squared = bound**2
+
+    def refuse(reason):
+        raise TrimMembershipRefusal(domain.face_id, "rectangle_side", reason)
+
+    # Owner decision 22 (2026-12-09): a cap or ruling is on a rectangle side only if its exact distance to that side
+    # (the cap circle, the ruling line) is within the tolerance; radius, centre, tilt and direction errors are not
+    # checked one by one (they added up). Distances are computed in the stored chart's local frame (the support is
+    # x^2 + y^2 = R^2 there, the caps z = 0 and z = height, the side rulings at the start and end angles) and carried
+    # to world length by the stored frame's metric: |F x|^2 lies within (1 -+ metric)|x|^2 (Gershgorin bound of the
+    # Gram matrix of the stored radial, transverse and axis vectors; 0 for an exact rotation).
+    # Curve kinds (coordinator decision, 2026-12-09, as main): a cap side is an elliptic arc and a side ruling a
+    # straight line. A straight chord within the tolerance of a cap circle is judged as a ruling only, so it is not
+    # a cap: the boundary is not a native rectangle (False), even where the distance contract alone would admit it.
+    frame, inverse = certified_support_patch_frame(support, entities=(domain.face_id,))
+    metric = max(sum(abs(exact_dot(a, b)-(i == j)) for j, b in enumerate(frame)) for i, a in enumerate(frame))
+    if metric >= Fraction(1, 2):
+        refuse("the support frame is not metric")
+    origin = exact_vector(support.origin)
+    if not all(math.isfinite(value) for value in (support.radius, support.height, support.start_angle,
+                                                    support.sweep_angle)):
+        refuse("the support is not finite")
+    radius, height = exact(support.radius), exact(support.height)
+    if radius <= 0 or height == 0 or exact(support.sweep_angle) == 0:
+        refuse("the support is degenerate")
+
+    def local_vector(vector):
+        return tuple(exact_dot(vector, row) for row in inverse)
+
+    def local_point(point):
+        return local_vector([a-b for a, b in zip(exact_vector(point), origin)])
+
+    def accepted(squared_distance):
+        """A local squared distance whose world length is certified within the tolerance."""
+        return (1+metric)*squared_distance <= bound_squared
+
+    def rejected(squared_distance):
+        """A local squared distance whose world length is certified beyond the tolerance."""
+        return (1-metric)*squared_distance > bound_squared
+
+    def root(value, bits=320):
+        """Rational lo <= sqrt(value) <= hi."""
+        if value <= 0:
+            return Fraction(0), Fraction(0)
+        shift = max(0, bits-(value.numerator.bit_length()-value.denominator.bit_length())//2)
+        floor = math.isqrt((value.numerator << 2*shift)//value.denominator)
+        low = Fraction(floor, 1 << shift)
+        return low, (low if low*low == value else Fraction(floor+1, 1 << shift))
+
+    def scaled(box, factor):
+        return Box(min(box.lo*factor, box.hi*factor), max(box.lo*factor, box.hi*factor))
+
+    def shifted(box, value):
+        return Box(box.lo+value, box.hi+value)
+
+    def plus(first, second):
+        return Box(first.lo+second.lo, first.hi+second.hi)
+
+    def magnitude(box):
+        """(min, max) of |x| over ``box``."""
+        return (Fraction(0) if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi))), max(abs(box.lo), abs(box.hi))
+
+    def sincos(angle):
+        """Enclosures of (sin, cos) of an exact angle, at increasing precision; empty when none is certified."""
+        for level in range(1, L_MAX+1):
+            try:
+                yield Canonical(level).sincos(angle)
+            except _BudgetExhausted:
+                continue
+
+    def cap_distance(arc, first, sweep, z0):
+        """True/False/None: every point of the arc (parameter angles first .. first + sweep) is within the tolerance
+        of the cap circle z = z0 / a point of it is certified beyond / undecided.
+
+        Over the whole circle of the arc's basis the axial offset is at most |c_z - z0| + |(u_z, v_z)| and the
+        distance from the axis lies within sqrt(lmin) - |c_xy| .. sqrt(lmax) + |c_xy| (lmin, lmax the eigenvalues
+        of the Gram matrix of the planar parts of u, v): beyond the tolerance everywhere is a definite False. On the
+        arc's own range (Codex review of decision 22: a whole-circle acceptance and three rejection stations made
+        partial caps depend on how they were split) the distance is bisected: at a piece's midpoint it is enclosed
+        exactly (interval sine and cosine), and over the piece it moves by at most rate * half-width, where rate
+        bounds |d/dtheta| of the axial offset (|(u_z, v_z)|) and of the distance from the axis
+        (|q.q'|/|q| <= (|(c.u, c.v)| + |(u.v, (|v|^2 - |u|^2)/2)|)/sqrt(lmin) - |c_xy|, planar parts). A midpoint
+        beyond the tolerance is a definite False; undecided pieces are halved within a budget, then None.
+        True also needs the arc's circle to be near-circular (its whole circle within R/16 of radius R): the chart
+        copy test below derives the azimuth from the parameter sweep."""
+        (cx, cy, cz), (ux, uy, uz), (vx, vy, vz) = arc
+        offset = abs(cz-z0)
+        swing_squared = uz*uz+vz*vz
+        _, swing = root(swing_squared)
+        a, b, d = ux*ux+uy*uy, ux*vx+uy*vy, vx*vx+vy*vy
+        _, split = root((a-d)**2+4*b*b)
+        _, widest = root((a+d+split)/2)
+        narrowest, _ = root(max(Fraction(0), (a+d-split)/2))
+        _, off_axis = root(cx*cx+cy*cy)
+        near, far = max(Fraction(0), narrowest-off_axis), widest+off_axis
+        circular = 16*max(radius-near, far-radius) <= radius
+        if rejected(max(Fraction(0), offset-swing)**2+max(Fraction(0), near-radius, radius-far)**2):
+            return False, circular
+        if circular and accepted((offset+swing)**2+max(radius-near, far-radius)**2):
+            return True, circular   # the whole circle is within the tolerance (the ordinary case: one evaluation)
+        rate = None
+        if near > 0:
+            _, centre_rate = root((cx*ux+cy*uy)**2+(cx*vx+cy*vy)**2)
+            _, shape_rate = root(b*b+((d-a)/2)**2)
+            _, rate = root(swing_squared+((centre_rate+shape_rate)/near)**2)
+        # Breadth first (Codex review of decision 22, round 2: depth first spent the budget next to a point at
+        # exactly the tolerance before visiting a violating half).
+        pieces, budget = collections.deque([tuple(sorted((first, first+sweep)))]), 256
+        while pieces:
+            low, high = pieces.popleft()
+            budget -= 1
+            if budget < 0:
+                return None, circular
+            middle, half = (low+high)/2, (high-low)/2
+            # The first certified enclosure of (sin, cos) is used; a finer one would not decide what halving cannot.
+            for sine, cosine in itertools.islice(sincos(middle), 1):
+                x, y, z = (plus(shifted(scaled(cosine, p), c), scaled(sine, q))
+                           for c, p, q in ((cx, ux, vx), (cy, uy, vy), (cz, uz, vz)))
+                (x_low, x_high), (y_low, y_high) = magnitude(x), magnitude(y)
+                inner, _ = root(x_low**2+y_low**2)
+                _, outer = root(x_high**2+y_high**2)
+                axial_low, axial_high = magnitude(shifted(z, -z0))
+                if rejected(axial_low**2+max(Fraction(0), inner-radius, radius-outer)**2):
+                    return False, circular
+                _, distance = root(axial_high**2+max(radius-inner, outer-radius)**2)
+                if rate is not None and accepted((distance+rate*half)**2):
+                    break
+            else:
+                pieces += [(low, middle), (middle, high)]
+        return (True if circular else None), circular
+
+    def line_distance(point, angle):
+        """True/False/None: the local point is within / certified beyond / undecided the tolerance of the side line
+        at ``angle`` (the support ruling through (R cos, R sin, *)); a straight ruling's distance to a line is convex,
+        so its two ends decide."""
+        x, y, _ = point
+        for sine, cosine in sincos(angle):
+            low_x, high_x = magnitude(Box(x-radius*cosine.hi, x-radius*cosine.lo))
+            low_y, high_y = magnitude(Box(y-radius*sine.hi, y-radius*sine.lo))
+            if accepted(high_x**2+high_y**2):
+                return True
+            if rejected(low_x**2+low_y**2):
+                return False
+        return None
+
+    def all_true(verdicts):
+        verdicts = list(verdicts)
+        return False if False in verdicts else (True if all(verdicts) else None)
+
+    start_angle = exact(support.start_angle)
+    side_angles = (start_angle, start_angle+exact(support.sweep_angle))
+    # Coverage along a side in chart units: 1 chart u is an arc of length R*|sweep| on the cap circle, 1 chart v is the
+    # height on a ruling (local metric). A length within the tolerance in world units is a chart length within
+    # tol/(L (1 + metric)); one beyond it exceeds tol/(L (1 - metric)) (sqrt(1 +- m) lies between 1 - m and 1 + m).
+    side_length = {0: abs(height), 1: abs(height), 2: radius*abs(exact(support.sweep_angle)),
+                   3: radius*abs(exact(support.sweep_angle))}
+    limits = {side: (bound/(length*(1+metric)), bound/(length*(1-metric))) for side, length in side_length.items()}
+    if any((1-metric)*length <= 2*bound for length in side_length.values()):
+        # A side no longer than twice the tolerance (Codex review of decision 22, round 2: a missing seam ruling
+        # and rulings crossing in the chart passed as rectangles): every point of it is within the tolerance of
+        # both of its ends, so coverage cannot tell its paths apart. Typed refusal.
+        refuse("a rectangle side is not longer than twice the tolerance")
+
+    def within(box, centre, side):
+        """True/False when every/no value of ``box`` lies within the tolerance of ``centre`` (chart units of
+        ``side``); None when undecided."""
+        inside, outside = limits[side]
+        low, high = box.lo-centre, box.hi-centre
+        if max(abs(low), abs(high)) <= inside:
+            return True
+        return False if (0 if low <= 0 <= high else min(abs(low), abs(high))) > outside else None
+
+    full_turn = abs(support.sweep_angle) == math.tau
+
+    def interval(first, second):
+        return (Box(min(first.lo, second.lo), min(first.hi, second.hi)),
+                Box(max(first.lo, second.lo), max(first.hi, second.hi)))
+
+    def advance(first, second):
+        return Box(second.lo-first.hi, second.hi-first.lo)
+
+    def oriented(advances):
+        """Whether the sides are traversed in one orientation (Codex review of decision 22, round 2: coverage
+        alone admitted two full-turn caps in the same angular direction, winding 2). In the chart, a positive
+        rectangle runs bottom +u, side u = 1 +v, top -u, side u = 0 -v; a full turn's two seam rulings run in
+        opposite directions. True, False (certified otherwise) or None (a net advance of undetermined sign)."""
+        def sign(boxes):
+            total = Box(sum(box.lo for box in boxes), sum(box.hi for box in boxes))
+            return 1 if total.lo > 0 else (-1 if total.hi < 0 else None)
+        if full_turn:
+            signs = [sign([box]) for box in advances[0]] + [sign(advances[2]), -sign(advances[3])
+                                                           if sign(advances[3]) is not None else None]
+            if None in signs:
+                return None
+            return len(advances[0]) == 2 and signs[0] == -signs[1] and signs[2] == signs[3]
+        signs = [sign(advances[2]), sign(advances[1])] + [None if sign(advances[side]) is None else -sign(advances[side])
+                                                          for side in (3, 0)]
+        if None in signs:
+            return None
+        return len(set(signs)) == 1
+
+    def judge(covered, anchored, period_ends):
+        return _rectangle_side_judge(covered, anchored, period_ends, full_turn=full_turn, limits=limits,
+                                     side_length=side_length, within=within, rejected=rejected, refuse=refuse)
+
+    seam = []       # full-turn seam rulings: chart v intervals
+    records = []    # other paths: (side verdicts, coordinate, interval, copy anchored, own-azimuth interval)
+
     for path in domain.boundaries[0]:
         curve = path.curve
-        start, end = domain.uv(curve, 0.), domain.uv(curve, 1.)
+        # Side verdicts (low side, high side) by exact distance (decision 22), before the chart lifts so that a
+        # definite rejection stays a rejection.
         if isinstance(curve, LinePath):
-            direction = np.asarray(curve.end)-curve.start
-            if np.linalg.norm(_cross3(direction, support.axis)) > tolerance:
-                return False
+            ends_local = (local_point(curve.start), local_point(curve.end))
+            table = [[line_distance(point, angle) for point in ends_local] for angle in side_angles]
+            sides = [all_true(row) for row in table]
             coordinate, varying = 0, 1
         elif isinstance(curve, EllipticArc):
-            normal = _cross3(curve.u_vector, curve.v_vector)
-            normal /= np.linalg.norm(normal)
-            if np.linalg.norm(_cross3(normal, support.axis)) > tolerance:
-                return False
-            center = np.asarray(curve.center)-support.origin
-            radial = center-float(center @ support.axis)*support.axis
-            if np.linalg.norm(radial) > tolerance or max(abs(np.linalg.norm(vector)-support.radius)
-                for vector in (curve.u_vector, curve.v_vector)) > tolerance:
-                return False
+            arc = (local_point(curve.center), local_vector(exact_vector(curve.u_vector)),
+                   local_vector(exact_vector(curve.v_vector)))
+            verdicts = [cap_distance(arc, exact(curve.start_angle), exact(curve.sweep_angle), z0)
+                        for z0 in (Fraction(0), height)]
+            sides = [verdict for verdict, _ in verdicts]
+            if not verdicts[0][1] and sides != [False, False]:
+                # The chart copy test below derives the arc's azimuth from its parameter sweep, which needs the
+                # near-circularity premise (Codex review of decision 22, round 2: an undecided non-circular piece
+                # ruled out the valid side assignment through a phantom overlap).
+                refuse("a cap arc is not circular enough for its azimuth to follow its parameter")
             coordinate, varying = 1, 0
         else:
             return False
-        if max(abs(start[coordinate]), abs(end[coordinate])) <= tolerance:
-            side = 2*coordinate
-        elif max(abs(start[coordinate]-1), abs(end[coordinate]-1)) <= tolerance:
-            side = 2*coordinate+1
-        else:
+        if sides == [False, False] and not (full_turn and coordinate == 0):
             return False
-        covered[side].append(tuple(sorted((start[varying], end[varying]))))
-    for intervals in covered.values():
-        right = 0.
-        for start, end in sorted(intervals):
-            if start > right+tolerance:
+        # The exact station charts of the stored support (a typed refusal where none is certified): the legacy
+        # float chart snaps angles within 64 eps and cuts the circle at a rounded position. Shape checks come
+        # first so a definite rejection stays a rejection.
+        chart = domain._stored_angular_chart()
+        start, end = (station_uv(chart, curve, t) for t in (0., 1.))
+        copy_anchored = False
+        if coordinate == 1:
+            # An arc's two ends are lifted separately; both must be on the arc's own chart copy: the
+            # difference of the lifted u equals the arc's signed sweep over the support's sweep.
+            normal_sign = exact_dot(exact_cross(exact_vector(curve.u_vector), exact_vector(curve.v_vector)),
+                                    exact_vector(support.axis))
+            axis_radial = exact_cross(exact_vector(support.axis), exact_vector(support.radial_direction))
+            handed = exact_dot(axis_radial, exact_vector(support.circumferential_direction))
+            if handed == 0:
+                refuse("the support's angle orientation is not exact")
+            handedness = 1 if handed > 0 else -1
+            if normal_sign == 0 or exact(curve.sweep_angle) == 0:
+                refuse("the arc orientation is not exact")
+            delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
+            shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
+            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units. An arc accepted on a
+            # side has its whole circle within R/16 of the radius (cap_distance): in the local chart its centre is
+            # within R/16 of the axis, its planar basis lengths within R -+ R/16 and |u.v| <= R^2/8, which moves the
+            # azimuth advance from the parameter sweep by well under 1 rad, i.e. 1/|sweep| units: the half period
+            # 3/|sweep| separates the two. An arc not accepted on any side gives no True below.
+            # DOCUMENTED REFUSAL (owner decision 2026-12-09, a changed result vs main): a cap arc on a support whose
+            # radius is below 16 tolerances has no azimuth the copy bound can vouch for; a tilted or off-centre cap
+            # could cross the half period. Fail closed instead of widening the bound.
+            if 16*bound > exact(support.radius):
+                refuse("the tolerance is too coarse for the arc's azimuth to be defined")
+            half_period = Fraction(3)/abs(exact(support.sweep_angle))
+            if not (-half_period < shift.lo and shift.hi < half_period):
+                # Different copies: anchor the arc at either end; exactly one anchoring must lie in the chart.
+                slack = Fraction(1, 10**9)+limits[2][1]
+
+                def spans(first, second):
+                    low, high = min(first.lo, second.lo), max(first.hi, second.hi)
+                    return -slack <= low and high <= 1+slack
+
+                from_start = (start[0], Box(start[0].lo+delta, start[0].hi+delta))
+                from_end = (Box(end[0].lo-delta, end[0].hi-delta), end[0])
+                fits = [anchored for anchored in (from_start, from_end) if spans(*anchored)]
+                if len(fits) != 1:
+                    refuse("the ends of an arc are lifted onto different chart copies")
+                # The anchored end is moved by the arc's parameter sweep, which differs from its own azimuth by
+                # the arc's azimuth error (Codex review of decision 24: that error flipped a single arc's end check
+                # either way). The same end shifted by a whole period P = 2 pi/|sweep| keeps its own azimuth; the
+                # side end checks below must agree for both (owner decision C-cap keeps the delta anchoring for the
+                # coverage; a disagreement is a typed refusal).
+                pi = Canonical(1).pi()
+                period = Box(2*pi.lo/abs(exact(support.sweep_angle)), 2*pi.hi/abs(exact(support.sweep_angle)))
+
+                def by_period(original, target):
+                    shifts = (Box(original.lo-period.hi, original.hi-period.lo),
+                              Box(original.lo+period.lo, original.hi+period.hi))
+                    middle = (target.lo+target.hi)/2
+                    return min(shifts, key=lambda box: abs((box.lo+box.hi)/2-middle))
+
+                if fits[0] is from_start:
+                    own = (start[0], by_period(end[0], from_start[1]))
+                else:
+                    own = (by_period(start[0], from_end[0]), end[0])
+                start, end = (fits[0][0], start[1]), (fits[0][1], end[1])
+                copy_anchored = True
+        if full_turn and coordinate == 0:
+            # A full turn identifies its chart sides: the seam is the support ruling at the start angle or the one
+            # at start + sweep (a binary64 sweep is not exactly 2 pi). Both ends within the tolerance of the SAME
+            # line put the straight ruling within it (convexity), whichever chart copy its ends lift to.
+            # Owner decision C (2026-12-09): ends each near a seam line but not near the same one are a typed
+            # refusal, not a verdict (False would depend on how the boundary is split, Codex A5 round 2).
+            if True not in sides:
+                if any(all(row[index] is False for row in table) for index in range(2)):
+                    return False
+                refuse("a boundary path is not decided on a rectangle side within the tolerance")
+            seam.append((interval(start[varying], end[varying]), advance(start[varying], end[varying])))
+            continue
+        records.append((sides, coordinate, interval(start[varying], end[varying]), copy_anchored,
+                        interval(*own) if copy_anchored else None, advance(start[varying], end[varying])))
+
+    # Side assignment (Codex review of decision 22): a path within the tolerance of both of its candidate sides
+    # (a sweep within 2 tol / R of 0 or of a full turn, a height within 2 tol), or proved on one and undecided on
+    # the other, has no side of its own. Every assignment to a side not ruled out is judged: True when one
+    # assignment has every path proved on its side and the coverage rules hold; False when every assignment fails
+    # the coverage rules; otherwise a typed refusal.
+    options = [[side for side in (0, 1) if sides[side] is not False] for sides, *_ in records]
+    if sum(len(choice) > 1 for choice in options) > 6:
+        refuse("too many boundary paths are within the tolerance of two rectangle sides")
+    outcomes = []
+    for assignment in itertools.product(*options):
+        covered = {side: [] for side in range(4)}
+        covered[0].extend(span for span, _ in seam)
+        advances = {side: [] for side in range(4)}
+        advances[0].extend(step for _, step in seam)
+        anchored, period_ends = set(), {}
+        for choice, (sides, coordinate, span, copy_anchored, own, step) in zip(assignment, records):
+            side = 2*coordinate+choice
+            covered[side].append(span)
+            advances[side].append(step)
+            if copy_anchored:
+                anchored.add(side)
+                period_ends.setdefault(side, []).append(own)
+        try:
+            verdict = judge(covered, anchored, period_ends)
+            if verdict is True and not oriented(advances):
+                refuse("the rectangle sides are not traversed in one orientation")
+        except TrimMembershipRefusal as error:
+            verdict = error
+        if verdict is True and all(sides[choice] is True for choice, (sides, *_) in zip(assignment, records)):
+            return True
+        outcomes.append(None if verdict is True else verdict)
+    if all(verdict is False for verdict in outcomes):
+        return False
+    refusals = [verdict for verdict in outcomes if verdict is not False]
+    if all(verdict is not None for verdict in refusals):
+        raise refusals[0]
+    refuse("a boundary path is not decided on a rectangle side within the tolerance")
+
+
+def _rectangle_side_judge(covered, anchored, period_ends, *, full_turn, limits, side_length, within, rejected,
+                          refuse):
+    """The coverage rules of ``_rectangular_cylinder`` for one assignment of boundary paths to sides: True, False,
+    or a typed refusal (raised)."""
+    from .exact_predicates import Box, exact
+    if not full_turn and any(len(covered[side]) > 1 for side in anchored):
+        # Owner decision 24 (C-cap extension, 2026-12-09): a cap side of several pieces in which a piece's ends lift
+        # to different chart copies is a typed refusal. Such a piece is anchored by its parameter sweep, which is
+        # off by the arc's azimuth error; in a split side that error entered the summed gap and repeat measures and
+        # made the verdict depend on how the cap is split (Codex review of C-cap, round 2); a full turn refuses any
+        # split cap below (decision C-cap). Single-arc caps keep the anchoring with per-end checks; pieces lifted on
+        # one copy have exact azimuths and are unchanged.
+        refuse("a split cap has a piece lifted onto two chart copies")
+    chains = list(covered.items())
+    if full_turn:
+        if len(covered[2]) > 1 or len(covered[3]) > 1:
+            # Owner decision C-cap (2026-12-09): a full turn cap must be ONE arc piece; a split cap is a typed
+            # refusal (tolerance measures on a side that wraps through the period are not stable under splitting,
+            # Codex review of the one-cover rule, round 2).
+            refuse("a full turn cap is split into several pieces")
+        # The seam rulings (all in covered[0]) traverse the one seam line twice, once per rectangle side: every
+        # point of [0, 1] must be covered EXACTLY twice (overlaps within the tolerance aside); fewer is a gap, more
+        # is a retrace or an excursion past a cap (Codex, A5 round 1). Decided by multiplicity, not by building
+        # chains: in order of the lower ends, the points just before the next lower end L are covered by the
+        # intervals already seen that reach L, the points just after it by those reaching beyond L plus the new
+        # one; so the SECOND-largest reach so far must equal L within the tolerance (two virtual reaches at 0 make
+        # the start the same test). The second-largest of boxes is enclosed by the second-largest lower and upper
+        # bounds. Caps (sides 2, 3): one cover each, unchanged.
+        if len(covered[0]) > 2:
+            # Owner decision C (2026-12-09): a seam traversal split into several pieces is a typed refusal. Per-piece
+            # tolerance decisions are not stable under splitting (Codex A5 round 2: a retrace of 4 tolerances cut
+            # into tolerance-long pieces passed every junction test).
+            refuse("a full turn seam traversal is split into several pieces")
+        if not covered[0]:
+            if rejected(side_length[0]**2):
                 return False
-            right = max(right, end)
-        if abs(right-1) > tolerance:
+            refuse("a rectangle side has no boundary path")
+        first_reach = second_reach = Box(exact(0), exact(0))
+        for lower, upper in sorted(covered[0], key=lambda pair: (pair[0].lo, pair[0].hi)):
+            meets = within(Box(second_reach.lo-lower.hi, second_reach.hi-lower.lo), 0, 0)
+            if meets is False:
+                return False
+            if meets is None:
+                refuse("a coverage gap is not decided within the tolerance")
+            los = sorted((first_reach.lo, second_reach.lo, upper.lo))
+            his = sorted((first_reach.hi, second_reach.hi, upper.hi))
+            first_reach, second_reach = Box(los[2], his[2]), Box(los[1], his[1])
+        verdicts = [within(first_reach, 1, 0), within(second_reach, 1, 0)]
+        if False in verdicts:
             return False
+        if None in verdicts:
+            refuse("the coverage end is not decided within the tolerance")
+        chains = [(2, covered[2]), (3, covered[3])]
+    for side, intervals in chains:
+        inside, outside = limits[side]
+        if not intervals:
+            # A side with no boundary path (Codex review of decision 22: a short empty side crashed).
+            if rejected(side_length[side]**2):
+                return False
+            refuse("a rectangle side has no boundary path")
+        right = gaps = Box(exact(0), exact(0))
+        for index, (lower, upper) in enumerate(sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi))):
+            if lower.lo > right.hi+outside:
+                return False
+            if lower.hi > right.lo+inside:
+                refuse("a coverage gap is not decided within the tolerance")
+            if index:
+                # Internal gaps are summed (Codex review of the one-cover rule: gaps each within the tolerance hid
+                # a retrace from the length test below). The leading and trailing parts are added further down.
+                gaps = Box(gaps.lo+max(lower.lo-right.hi, 0), gaps.hi+max(lower.hi-right.lo, 0))
+                right = Box(max(right.lo, upper.lo), max(right.hi, upper.hi))
+            else:
+                # The reach starts at the first piece, not at 0: a piece below 0 must not hide the gap after it.
+                right = upper
+        closed = within(right, 1, side)
+        if side in period_ends and len(intervals) == 1 and within(period_ends[side][0][1], 1, side) != closed:
+            closed = None
+        if closed is None:
+            refuse("the coverage end is not decided within the tolerance")
+        if not closed:
+            return False
+        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and end at 1, each
+        # end within the tolerance on its own (as before); the summed internal gaps and the measure covered more
+        # than once (total length minus the covered measure) are each at most the tolerance. A retrace, a wrap or an
+        # excursion beyond a side end adds length however the pieces are split. The side ends are NOT summed into
+        # the missing measure (Codex review of C-cap: with the parameter-sweep copy anchoring a split cap's ends
+        # move by the arc's azimuth error, and a summed shortfall rejected a valid split cap).
+        lowest = Box(min(lower.lo for lower, _ in intervals), min(lower.hi for lower, _ in intervals))
+        begins = within(lowest, 0, side)
+        if side in period_ends and len(intervals) == 1 and within(period_ends[side][0][0], 0, side) != begins:
+            begins = None
+        if begins is None:
+            refuse("the coverage start is not decided within the tolerance")
+        if not begins:
+            return False
+        if gaps.lo > outside:
+            return False
+        if gaps.hi > inside:
+            refuse("the missing measure of a rectangle side is not decided within the tolerance")
+        total = Box(sum(upper.lo-lower.hi for lower, upper in intervals),
+                    sum(upper.hi-lower.lo for lower, upper in intervals))
+        excess = Box(total.lo-(right.hi-lowest.lo)+gaps.lo, total.hi-(right.lo-lowest.hi)+gaps.hi)
+        if excess.lo > outside:
+            return False
+        if excess.hi > inside:
+            refuse("the multiplicity of a rectangle side is not decided within the tolerance")
     return True
 
 
@@ -3132,6 +3561,97 @@ def _snapped_chart_bounds(lower, upper, lengths, tolerance):
     return lower,upper
 
 
+def _exact_child_rectangle(domain, native_tolerance, support, tolerance):
+    """Decide the rectangular-child tests of ``_child_support`` on exact station boxes.
+
+    Returns ``(rectangular, extent_exceeds_tolerance, lowest_corner_index)``; raises ``TrimMembershipRefusal``
+    where a comparison cannot be decided (a decided False is returned as such).
+    """
+    from .exact_predicates import exact
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    bound = exact(native_tolerance)
+
+    def refuse(reason):
+        raise TrimMembershipRefusal(domain.face_id, "child_support", reason)
+
+    paths = domain.boundaries[0]
+    if not all(isinstance(path.curve, (LinePath, EllipticArc)) for path in paths):
+        return False, False, None        # decided by the curve types alone, before any station is bound
+    chart = domain._stored_angular_chart()
+    if abs(support.sweep_angle) == math.tau:
+        # The retained float values of a full turn use the curve-aware periodic lift: decide on the same copy.
+        from .r4_default_ordering import periodic_coordinates as station_uv
+    else:
+        from .r4_angular_loop import station_uv
+    stations = [(station_uv(chart, path.curve, 0.), station_uv(chart, path.curve, 1.)) for path in paths]
+    rows = [pair[0] for pair in stations]
+
+    def distance(first, second):
+        """Box of |first-second|."""
+        low, high = first.lo-second.hi, first.hi-second.lo
+        if low <= 0 <= high:
+            return 0, max(-low, high)
+        return (low, high) if low > 0 else (-high, -low)
+
+    def within(first, second):
+        """True / False / None for |first-second| <= bound over the boxes."""
+        low, high = distance(first, second)
+        return True if high <= bound else (False if low > bound else None)
+
+    def any_of(verdicts):
+        return True if True in verdicts else (None if None in verdicts else False)
+
+    def all_of(verdicts):
+        return False if False in verdicts else (None if None in verdicts else True)
+
+    def extreme(coordinate, pick):
+        """Box of the true minimum / maximum of the coordinate over the rows."""
+        boxes = [row[coordinate] for row in rows]
+        return type(boxes[0])(pick(box.lo for box in boxes), pick(box.hi for box in boxes))
+
+    lower = [extreme(k, min) for k in (0, 1)]
+    upper = [extreme(k, max) for k in (0, 1)]
+    # per row: on a u side or on a v side
+    per_row = [any_of([any_of([within(row[0], lower[0]), within(row[0], upper[0])]),
+                       any_of([within(row[1], lower[1]), within(row[1], upper[1])])]) for row in rows]
+    flags = [all_of(per_row)]
+    for path, (first, last) in zip(paths, stations):
+        if isinstance(path.curve, LinePath):
+            flags.append(within(first[0], last[0]))
+        elif isinstance(path.curve, EllipticArc):
+            shape = (abs(float(np.asarray(path.curve.u_vector) @ support.axis)) <= tolerance
+                     and abs(float(np.asarray(path.curve.v_vector) @ support.axis)) <= tolerance)
+            flags.append(all_of([within(first[1], last[1]), shape]))
+        else:
+            flags.append(False)
+    rectangular = all_of(flags)
+    if rectangular is None:
+        refuse("a rectangular-child comparison is not decided on the station charts")
+    if not rectangular:
+        return False, False, None
+    tall = []
+    for k in (0, 1):
+        gap_low, gap_high = upper[k].lo-lower[k].hi, upper[k].hi-lower[k].lo
+        tall.append(True if gap_low > bound else (False if gap_high <= bound else None))
+    tall = all_of(tall)
+    if tall is None:
+        refuse("the extent of a rectangular child is not decided against the tolerance")
+    if not tall:
+        return True, False, None
+    candidates = [i for i, row in enumerate(rows) if within(row[1], lower[1]) is not False]
+    decided = [i for i in candidates if within(rows[i][1], lower[1]) is True]
+    if len(decided) != len(candidates) or not decided:
+        refuse("the lowest axial level of a rectangular child is not decided")
+    # The lowest corner is the row whose angular box is not provably above another candidate's; a tie between
+    # rows that cannot be told apart is a refusal (rows provably above the minimum do not matter).
+    possible = [i for i in decided if not any(rows[j][0].hi < rows[i][0].lo for j in decided)]
+    if len(possible) != 1 and not all(rows[i][0].lo == rows[i][0].hi == rows[possible[0]][0].lo for i in possible):
+        refuse("the lowest angular corner of a rectangular child is not decided")
+    best = possible[0]
+    return True, True, best
+
+
 def _child_support(model, face, outer, holes, tolerance):
     """Rebase a proven rectangular support; general trims stay native charts.
 
@@ -3155,25 +3675,11 @@ def _child_support(model, face, outer, holes, tolerance):
         lower,upper=np.min(rows,axis=0),np.max(rows,axis=0)
         widest=max(support.radius_start,support.radius_end) if isinstance(support,Cone) else support.radius
         native_tolerance=tolerance/min(widest*abs(support.sweep_angle),support.height)
-        rectangular=all((abs(row[0]-lower[0])<=native_tolerance or abs(row[0]-upper[0])<=native_tolerance)
-                        or (abs(row[1]-lower[1])<=native_tolerance or abs(row[1]-upper[1])<=native_tolerance)
-                        for row in rows)
-        for path in domain.boundaries[0]:
-            first,last=domain.uv(path.curve,0.),domain.uv(path.curve,1.)
-            if isinstance(path.curve,LinePath):
-                rectangular &= abs(first[0]-last[0]) <= native_tolerance
-            elif isinstance(path.curve,EllipticArc):
-                rectangular &= (abs(first[1]-last[1])<=native_tolerance
-                    and abs(float(np.asarray(path.curve.u_vector) @ support.axis))<=tolerance
-                    and abs(float(np.asarray(path.curve.v_vector) @ support.axis))<=tolerance)
-            else:
-                rectangular=False
-        if rectangular and np.all(upper-lower>native_tolerance):
-            index=min(range(len(rows)),key=lambda i:(rows[i][1],rows[i][0]))
-            # Numerical equality on the lower axial level is qualified in
-            # physical tolerance before selecting the lowest angular corner.
-            index=min((i for i,row in enumerate(rows) if abs(row[1]-lower[1])<=native_tolerance),
-                      key=lambda i:rows[i][0])
+        # The float rows stay the VALUES of the child; every decision (rectangular sides, a non-degenerate
+        # extent, the lowest corner) is taken on the exact station boxes of the same stored chart, with a typed
+        # refusal where a comparison is undecided (R4 default route, inventory _child_support).
+        rectangular,tall,index=_exact_child_rectangle(domain,native_tolerance,support,tolerance)
+        if rectangular and tall:
             outer=outer[index:]+outer[:index]
             # A bound physically within tolerance of the parent's own bound is that bound: the float
             # local_uv of an unmoved boundary can differ from 0 or 1 by a few ulps between
