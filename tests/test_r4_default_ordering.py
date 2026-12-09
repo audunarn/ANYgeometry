@@ -321,3 +321,52 @@ def test_refusal_names_the_finest_level_outcome():
     arc = EllipticArc((0, -e, 0), (0, 0, 1), (1, 2, 0), e, 1)
     with pytest.raises(TrimMembershipRefusal, match="within 2"):
         domain.uv(arc, 0)
+
+
+def test_station_on_the_second_seam_copy_takes_the_true_seam_coordinate():
+    # Codex review round 3 (high): the seam of a binary64 full turn is at
+    # 2*pi/sweep, not 1. The arc runs backwards from the +x ray, so its station
+    # at t = 0 is on the seam at the end of the chart copy its midpoint selects.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical, exact
+    from anygeometry.r4_default_ordering import StoredChart, periodic_coordinates
+
+    chart = StoredChart.bind(1, cylinder())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, -.25)
+    u, _ = periodic_coordinates(chart, arc, Fraction(0))
+    pi = Canonical(4).pi()
+    seam = (2*pi.lo/exact(tau), 2*pi.hi/exact(tau))
+    assert seam[0] > 1
+    assert u.lo <= seam[1] and seam[0] <= u.hi and u.hi-u.lo < Fraction(1, 2**60)
+
+
+@pytest.mark.parametrize("offset", [2**-60, 2**-51])
+def test_station_just_below_the_true_seam_is_refused(offset):
+    # Codex review round 3 (high): a station 2**-60 below the seam at 2*pi lies
+    # above u = 1 but below the seam; one 2**-51 below has a float midpoint of
+    # 1.0. Neither float keeps the side, so both are refused.
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, -offset, .25), (1, 0, 0), (0, 1, 0), 0, -.25)
+    with pytest.raises(TrimMembershipRefusal, match="within 2"):
+        domain.uv(arc, 0)
+
+
+def test_endpoint_is_probed_before_the_pieces():
+    # Codex review round 3 (medium): an enclosure that is never evaluable from
+    # t = 0 spent the piece budget without probing the end station.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical, _BudgetExhausted
+    from anygeometry.r4_default_ordering import StoredChart, _TurnBudget, _source_turn
+
+    chart = StoredChart.bind(1, cylinder())
+    calls = []
+
+    def fails(lower, upper):
+        calls.append((lower, upper))
+        return lower == 0
+    with pytest.raises(_BudgetExhausted) as raised:
+        _source_turn(Canonical(1), chart, _synthetic_circle(fails), Fraction(0), Fraction(1))
+    assert not isinstance(raised.value, _TurnBudget)
+    assert calls == [(0, 0)]

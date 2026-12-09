@@ -204,6 +204,10 @@ def _source_turn(engine, chart, enclose, lower, upper):
     if upper < lower:
         turn = _source_turn(engine, chart, enclose, upper, lower)
         return order.Box(-turn.hi, -turn.lo)
+    # The end stations are probed first: one that is not evaluable at this
+    # level goes to the next level rather than through the piece budget.
+    for end in (lower, upper):
+        enclose(engine, end, end)
     total = order._ZERO
     todo = [(lower, upper)]
     pieces = 0
@@ -232,21 +236,37 @@ def _source_turn(engine, chart, enclose, lower, upper):
     return total
 
 
-def _resolved(engine, chart, coordinate, on_seam_ray, parameter):
+def _resolved(engine, chart, lifted, period, on_seam_ray, parameter):
     """The certified chart coordinate, or None while its seam side or width is open.
 
-    A coordinate box that meets a chart seam (an integer) is accepted only when
-    the station is proved to lie on the seam ray: the chart seam is the exact +x
-    ray of the local frame (start angle zero) and the source proves the station
-    on that ray. Otherwise the box must exclude the seam and be at most 2**-60
-    wide, so its float midpoint keeps the side.
+    ``lifted`` is the station's angle from the chart start; the chart seams are
+    the whole turns ``k*period`` (period 2*pi), at coordinates ``k*period/sweep``,
+    which for a binary64 sweep are not the integers. A lifted angle that meets a
+    seam is accepted only when the station is proved to lie on the seam ray: the
+    seam is the exact +x ray of the local frame (start angle zero) and the source
+    proves the station on that ray; the coordinate is then that seam's. Otherwise
+    the angle must exclude every seam, the coordinate be at most 2**-60 wide, and
+    its float midpoint lie strictly between the floats of the neighbouring seams,
+    so the float keeps the side.
     """
-    lowest, highest = -((-coordinate.lo) // 1), coordinate.hi // 1
+    turns = engine.div(lifted, period)
+    lowest, highest = -((-turns.lo) // 1), turns.hi // 1
     if lowest <= highest:
         if lowest == highest and not exact(chart.support.start_angle) and on_seam_ray(engine, parameter):
-            return order.Box(Fraction(lowest), Fraction(lowest))
+            if not lowest:
+                return order.Box(Fraction(0), Fraction(0))
+            return engine.div(engine.mul(lowest, period), chart.sweep)
         return None
-    return coordinate if coordinate.hi-coordinate.lo <= _LIFT_WIDTH else None
+    coordinate = engine.div(lifted, chart.sweep)
+    if coordinate.hi-coordinate.lo > _LIFT_WIDTH:
+        return None
+    seams = sorted(float(_midpoint_of(engine.div(engine.mul(k, period), chart.sweep))) for k in (highest, highest+1))
+    middle = float((coordinate.lo+coordinate.hi)/2)
+    return coordinate if seams[0] < middle < seams[1] else None
+
+
+def _midpoint_of(box):
+    return (box.lo+box.hi)/2
 
 
 def _line_phase(chart, curve, parameter):
@@ -318,7 +338,7 @@ def periodic_coordinates(chart, curve, parameter):
                 coordinates = engine.div(lifted, chart.sweep), engine.div(height, chart.height)
                 if enclose is None:
                     return coordinates
-                resolved = _resolved(engine, chart, coordinates[0], on_seam_ray, parameter)
+                resolved = _resolved(engine, chart, lifted, period, on_seam_ray, parameter)
                 if resolved is not None:
                     return resolved, coordinates[1]
                 failure = "side"

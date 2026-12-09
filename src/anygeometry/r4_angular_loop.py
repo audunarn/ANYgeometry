@@ -51,6 +51,45 @@ def _lift(engine, chart, point):
     return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
 
 
+def _period(engine, chart):
+    """Chart-coordinate shift of one full turn, 2*pi/sweep (not 1 for a binary64 sweep)."""
+    pi = engine.pi()
+    return interval._scale(Box(2*pi.lo, 2*pi.hi), 1/chart.sweep)
+
+
+def _whole_turns(engine, chart, gap):
+    """The integer number of full turns ``gap`` certifiably lies within a quarter of."""
+    period = _period(engine, chart)
+    turns = round(_midpoint(gap)/_midpoint(period))
+    rest = interval._sub(gap, interval._scale(period, turns))
+    if not (rest.lo > -Fraction(1, 4) and rest.hi < Fraction(1, 4)):
+        raise _BudgetExhausted()
+    return turns
+
+
+def _polygon_side(polygon, u, v):
+    """Whether the horizontal segment ``u`` x {v} lies inside ``polygon``.
+
+    Crossings of the rightward ray are counted with the half-open rule; an edge
+    or vertex that meets the segment itself leaves the side open.
+    """
+    inside = False
+    for (ax, ay), (bx, by) in zip(polygon, polygon[1:]+polygon[:1], strict=True):
+        if ay == v and u.lo <= ax <= u.hi:
+            raise _BudgetExhausted()
+        if ay == by:
+            if ay == v and min(ax, bx) <= u.hi and u.lo <= max(ax, bx):
+                raise _BudgetExhausted()
+            continue
+        if (ay > v) == (by > v):
+            continue
+        x = ax+(v-ay)*(bx-ax)/(by-ay)
+        if u.lo <= x <= u.hi:
+            raise _BudgetExhausted()
+        inside ^= x > u.hi
+    return inside
+
+
 def _principal(engine, chart, x, y):
     """Angle relative to the chart centre, taking the cut representative near +pi."""
     center = exact(chart.support.start_angle)+chart.sweep/2
@@ -116,7 +155,7 @@ class _Span:
         else:
             u, v = self._lifted(engine, self._point(engine, t))
         if self.copy:
-            u = interval._add(u, engine.box(self.copy))
+            u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
         return u, v
 
     def _lifted(self, engine, point):
@@ -267,7 +306,6 @@ class AngularLoop:
     def _seam_spans(self, engine):
         """Spans of a full-turn chart lifted through its seam onto one chain of chart copies."""
         half, ends = engine.box(Fraction(1, 2)), (engine.box(0), engine.box(1))
-        quarter = Fraction(1, 4)
         spans = []
         for span in self.spans:
             if span.kind != "cylinder_branch":
@@ -276,16 +314,10 @@ class AngularLoop:
             if spans:
                 previous = spans[-1].uv(engine, ends[1])[0]
                 gap = interval._sub(previous, span.uv(engine, ends[0])[0])
-                copy = round(_midpoint(gap))
-                if not (gap.lo-copy > -quarter and gap.hi-copy < quarter):
-                    raise _BudgetExhausted()
-                span = replace(span, copy=copy)
+                span = replace(span, copy=_whole_turns(engine, self.chart, gap))
             spans.append(span)
         closing = interval._sub(spans[-1].uv(engine, ends[1])[0], spans[0].uv(engine, ends[0])[0])
-        turns = round(_midpoint(closing))
-        if not (closing.lo-turns > -quarter and closing.hi-turns < quarter):
-            raise _BudgetExhausted()
-        if turns:
+        if _whole_turns(engine, self.chart, closing):
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
@@ -367,21 +399,23 @@ class AngularLoop:
         from .exact_predicates import point_in_polygon
 
         query = tuple(_midpoint(b) for b in uv)
-        copies = (0,)
-        if full_turn:
-            # Accepted boxes are metric-clear of the patch point, so no copy of
-            # the query lies in them and each copy has an exact polygon side.
-            lowest = min(vertex[0] for vertex in polygon)
-            highest = max(vertex[0] for vertex in polygon)
-            copies = range(int((lowest-query[0])//1), int((highest-query[0])//1)+1)
-        inside = 0
-        for copy in copies:
-            verdict = point_in_polygon((query[0]+copy, query[1]), polygon)
-            if verdict is Outcome.EQUAL:
-                raise _BudgetExhausted()
-            inside += verdict is Outcome.ABOVE
-        if inside > 1:
+        verdict = point_in_polygon(query, polygon)
+        if verdict is Outcome.EQUAL:
             raise _BudgetExhausted()
+        inside = verdict is Outcome.ABOVE
+        if full_turn:
+            # Accepted boxes are metric-clear of every patch-point copy of the
+            # query (copies 2*pi/sweep apart in u), so each copy's polygon side
+            # is exact; copies beyond the polygon's u-range are outside it.
+            period = _period(engine, chart)
+            lowest = min(vertex[0] for vertex in polygon)-query[0]
+            highest = max(vertex[0] for vertex in polygon)-query[0]
+            ends = sorted((lowest/_midpoint(period), highest/_midpoint(period)))
+            for copy in range(int(ends[0]//1)-1, int(-(-ends[1]//1))+2):
+                if copy and _polygon_side(polygon, interval._add(uv[0], interval._scale(period, copy)), query[1]):
+                    if inside:
+                        raise _BudgetExhausted()
+                    inside = True
         return "Interior" if inside else "Exterior"
 
     def _exterior_across_cut(self, relative, hull, pi):
@@ -521,8 +555,11 @@ def _beyond_apex(engine, chart, uv):
     u, v = uv
     r0, r1 = _radii(chart.support)
     radius = interval._add(engine.box(r0), interval._scale(v, r1-r0))
-    if radius.hi >= 0:
+    if radius.lo >= 0:
         return uv
+    if radius.hi >= 0:
+        # The station's side of the apex is not resolved.
+        raise _BudgetExhausted()
     relative = interval._scale(interval._sub(u, engine.box(Fraction(1, 2))), chart.sweep)
     turn = engine.pi() if relative.hi <= 0 else engine.neg(engine.pi())
     return interval._add(u, interval._scale(turn, 1/chart.sweep)), v
@@ -545,10 +582,10 @@ def station_uv(chart, curve, parameter):
         if point is not None:
             try:
                 uv = _singular_station_uv(engine, chart, point)
+                if uv is not None:
+                    return _beyond_apex(engine, chart, uv)
             except _BudgetExhausted:
-                uv = None
-            if uv is not None:
-                return uv
+                pass
         chart.refuse("angular_loop_station", "station has no unique angular lift")
 
 
