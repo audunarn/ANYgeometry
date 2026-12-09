@@ -26,9 +26,19 @@ _RENEW_OPERATIONS = 100_000
 # Boundary within ``tolerance - error`` and clearance beyond ``tolerance + error``, so its verdict
 # holds for every point within ``error`` of the station, or it refuses.
 _STATION_ERROR = ContextVar("r4_angular_station_error", default=0)
+_SPAN_MEMO = 1 << 14     # entries per span before its memo is cleared
 
 # ``AngularLoop.bind`` results by (id(chart), id(loop)), holding both objects.
 _BOUND = {}
+
+
+def _rho_terms(center, u, v):
+    """The exact coefficients of rho^2 = A + B cos + C sin + D cos 2a + E sin 2a of an ellipse
+    in chart coordinates, and the bound on the derivative of the right-hand side."""
+    (cx, cy, _), (ux, uy, _), (vx, vy, _) = center, u, v
+    uu, vv = ux*ux+uy*uy, vx*vx+vy*vy
+    terms = (cx*cx+cy*cy+(uu+vv)/2, 2*(cx*ux+cy*uy), 2*(cx*vx+cy*vy), (uu-vv)/2, ux*vx+uy*vy)
+    return terms, abs(terms[1])+abs(terms[2])+2*abs(terms[3])+2*abs(terms[4])
 
 
 def _hull(*points):
@@ -158,6 +168,11 @@ class _Span:
     # Per chart-local coordinate, the published deviation from the exact curve (``None``:
     # not computed yet; polynomial and elliptic loop spans get it at bind).
     widths: tuple | None = None
+    # Enclosures already formed, by engine level, parameter box (and ``radial``): a walk
+    # revisits the same boxes for every query on a loop. Each one depends only on the span and
+    # those keys (``Canonical`` is deterministic per level); refusals are never stored. Not an
+    # init field, so ``replace`` starts a fresh memo.
+    _memo: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, chart, curve):
@@ -209,6 +224,19 @@ class _Span:
         from ``rho`` itself."""
         if self.kind == "cylinder_branch":
             return self.uv(engine, t), 0, None, 0
+        key = ("uv_rho", engine.level, t.lo, t.hi, radial)
+        found = self._memo.get(key)
+        if found is None:
+            found = self._remember(key, self._uv_rho(engine, t, radial))
+        return found
+
+    def _remember(self, key, value):
+        if len(self._memo) >= _SPAN_MEMO:
+            self._memo.clear()
+        self._memo[key] = value
+        return value
+
+    def _uv_rho(self, engine, t, radial):
         lifted, point, extra, rho = self._points(engine, t)
         u, v = self._lifted(engine, lifted)
         if self.copy:
@@ -298,6 +326,13 @@ class _Span:
         line (a point at distance d from a point on the ray is within 2d of the ray's point at
         its own radius), or ``None`` when the box holds the axis.
         """
+        key = ("points", engine.level, t.lo, t.hi)
+        found = self._memo.get(key)
+        if found is None:
+            found = self._remember(key, self._enclose(engine, t))
+        return found
+
+    def _enclose(self, engine, t):
         chart = self.chart
         if self.kind == "bezier_quadric":
             from .r4_branch_station import branch_jet
@@ -382,16 +417,13 @@ class _Span:
         sine, cosine = (Box(max(-1, value.lo-width), min(1, value.hi+width)) for value in at)
         point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
                       for c, a, b in zip(center, u, v, strict=True))
-        (cx, cy, _), (ux, uy, _), (vx, vy, _) = center, u, v
-        uu, vv = ux*ux+uy*uy, vx*vx+vy*vy
-        terms = (cx*cx+cy*cy+(uu+vv)/2, 2*(cx*ux+cy*uy), 2*(cx*vx+cy*vy), (uu-vv)/2, ux*vx+uy*vy)
+        terms, slope = self._memo.get("rho terms") or self._remember("rho terms", _rho_terms(center, u, v))
         s_m, c_m = at
         double = (interval._sub(interval._square(c_m), interval._square(s_m)),
                   interval._scale(interval._product(s_m, c_m), 2))
         value = engine.box(terms[0])
         for k, trig in zip(terms[1:], (c_m, s_m, *double), strict=True):
             value = interval._add(value, interval._scale(trig, k))
-        slope = abs(terms[1])+abs(terms[2])+2*abs(terms[3])+2*abs(terms[4])
         rho = engine.sqrt(Box(max(0, value.lo-slope*width), max(0, value.hi+slope*width)))
         if self.source is not None:
             ends = float_parameters(t)

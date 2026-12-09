@@ -792,3 +792,26 @@ def test_a_station_at_zero_covers_the_negative_zero_publication(monkeypatch):
     assert float(query.evaluate(-0.0)[2]) == 0.0 and float(query.evaluate(0.0)[2]) == p
     with pytest.raises(TrimMembershipRefusal):
         domain.contains(query, 0.0, 2*p)
+
+
+def test_a_span_remembers_its_own_enclosures_only():
+    # Speed cut after r11: a span remembers its enclosures by level and parameter box. A
+    # ``replace`` copy (the exact station's ``source=None``) starts afresh, and a remembered
+    # enclosure equals a fresh one.
+    from dataclasses import replace
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_angular_loop import _Span
+
+    support = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, -1, 2)
+    chart = StoredChart.bind(1, support)
+    arc = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), -.5, 1)
+    span = _Span.bind(chart, arc)
+    t = Box(Fraction(0), Fraction(1, 2))
+    first = span.uv_rho(Canonical(1), t)
+    assert span.uv_rho(Canonical(1), t) == first == _Span.bind(chart, arc).uv_rho(Canonical(1), t)
+    bare = replace(span, source=None)
+    assert bare._memo == {} and bare._memo is not span._memo
+    assert bare.uv_rho(Canonical(1), t) == replace(_Span.bind(chart, arc), source=None).uv_rho(Canonical(1), t)
+    assert bare.uv_rho(Canonical(1), t)[0] != first[0]     # the published widening is the span's own
