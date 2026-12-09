@@ -1034,3 +1034,57 @@ def test_platform_dot_and_square_are_within_the_stated_model():
         v = float(x[0])
         for square in (v**2, np.float64(v)**2):
             assert abs(Fraction(float(square))-Fraction(v)**2) <= LIBM_ULPS*(abs(Fraction(v)**2)/2**52+Fraction(1, 2**1074))
+
+
+def _big_pair(K=2.0**520, height=8.0):
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    first = Cylinder((K, K, K), (1., 0., 0.), (0., 0., 1.), 1., height)
+    second = Cylinder((K, K, K), (0., 1., 0.), (0., 0., 1.), 2., 8.)
+    return lambda transform: CylinderIntersectionCurve(first, second, .1, .1, 1, "linear", transform)
+
+
+@pytest.mark.parametrize("row", [(2.0**505, -2.0**505, 0., 0.), (2.0**503, 2.0**503, -2.0**503, 0.)])
+def test_cylinder_range_refuses_when_a_dot_product_overflows(row):
+    # Codex cyl r1 HIGH 1: scalar evaluate() publishes an infinity; the range must not be finite.
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    curve = _big_pair()((row, (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.)))
+    assert not all(math.isfinite(v) for v in curve.evaluate(.5))
+    with pytest.raises(_BudgetExhausted):
+        cylinder_published_range(Canonical(1), curve, Box(Fraction(.49), Fraction(.51)))
+
+
+def test_cylinder_range_refuses_storage_outside_the_supported_range():
+    # Codex cyl r1 MEDIUM 4: every stored field is gated, singletons included.
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    identity = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    shifted = ((1., 0., 0., 2.0**1021), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    tall = _big_pair(K=0., height=2.0**1021)(identity)
+    for curve, box in ((_big_pair(K=0.)(shifted), (.5, .5)), (tall, (.5, .5)), (tall, (.4, .6))):
+        with pytest.raises(_BudgetExhausted):
+            cylinder_published_range(Canonical(1), curve, Box(Fraction(box[0]), Fraction(box[1])))
+
+
+def test_node_reduction_follows_both_turns_at_a_tie():
+    # Codex cyl r1 MEDIUM 3: psi/(2 pi) == .5 exactly; a ties-away round picks turn 1.
+    from anygeometry.r4_published_span import _box, _float_reduction
+
+    boxes = _float_reduction(_box(math.pi, math.pi))
+    assert min(b[0] for b in boxes) <= math.pi-2*math.pi and max(b[1] for b in boxes) >= math.pi
+
+
+def test_platform_numpy_sqrt_is_correctly_rounded():
+    import random
+
+    import numpy as np
+
+    rng = random.Random(5)
+    for _ in range(20000):
+        x = rng.uniform(0, 4)*2.0**rng.randint(-1070, 1000)
+        for y in (float(np.sqrt(np.float64(x))), float(np.sqrt(np.asarray(x))), float(np.sqrt(np.asarray([x]*9))[4])):
+            f = Fraction(y)
+            assert (f-Fraction(math.ulp(y))/2)**2 <= x <= (f+Fraction(math.ulp(y))/2)**2, x

@@ -622,6 +622,8 @@ def ellipse_deviation(curve):
 #    ``u = 2**-53`` (any summation order; Higham, Accuracy and Stability, section 3.1). A term
 #    with an exact zero factor is exactly zero and drops out; a single remaining term is one
 #    rounded (or fused, the same value) product.
+# 2'. ``np.sqrt`` on float64 (0-d and arrays) is correctly rounded, like ``math.sqrt`` (IEEE 754;
+#    numpy uses the hardware square root); tested with item 5.
 # 6. ``x**2`` on a float (CPython or numpy scalar ``pow``) is within ``LIBM_ULPS`` ulp of the
 #    exact square (a correctly rounded square is within half an ulp).
 # 7. Recomputing the same float64 expression on the same operands gives the same float: the
@@ -658,6 +660,10 @@ def _dot(xs, ys):
         hi += max(corners)
         magnitude += max(abs(v) for v in corners)
     n = len(terms)
+    # The bound needs every product and partial sum finite (Codex cyl r1 HIGH 1): each is at most
+    # the absolute sum times (1 + g_n), so refuse unless that stays below the overflow threshold.
+    if magnitude*(1+2*n*_U) >= Fraction(2**1023):
+        raise _BudgetExhausted()
     error = n*_U/(1-n*_U)*magnitude+n*Fraction(_TINY)
     return _box(_down(lo-error), _up(hi+error))
 
@@ -673,7 +679,7 @@ def _pow2(x):
     low = Fraction(0) if lo <= 0 <= hi else min(lo*lo, hi*hi)
     high = max(lo*lo, hi*hi)
     error = LIBM_ULPS*(_ULP*high+Fraction(_TINY))
-    return _box(max(0.0, _down(low-error)), _up(high+error))
+    return _box(_down(low-error), _up(high+error))       # no sign assumed (Codex cyl r1 LOW 5)
 
 
 def _ksq(k, x):
@@ -704,7 +710,8 @@ def _float_reduction(psi):
     """``psi - 2*math.pi*np.round(psi/(2*math.pi))`` over the float box ``psi`` (``_node_psi``)."""
     period = _const(2*math.pi)
     q = _div(psi, period)
-    first, last = round(q[0]), round(q[1])
+    # Both neighbours at a tie: no assumption on np.round's tie rule (Codex cyl r1 MEDIUM 3).
+    first, last = math.ceil(q[0]-.5), math.floor(q[1]+.5)
     if last-first >= _TURNS:
         return [_box(-3.2, 3.2)]           # |psi| <= 2**31: |reduced| <= pi(1 + 2**-20) < 3.2
     p = Fraction(period[0])
@@ -764,8 +771,6 @@ class _Pair:
         from .exact_curves import _branch_constants, _node_treatment
 
         self.engine = engine
-        for value in (curve.start_angle, curve.sweep_angle, *(v for row in curve.transform for v in row)):
-            _binary64(value)
         k = _branch_constants(curve)
         self.e1, self.e2, self.w, self.other = (
             [_const(float(v)) for v in array] for array in (k.e1, k.e2, k.w, k.other_axis))
@@ -906,6 +911,28 @@ def _cylinder_point(engine, curve, pair, t, left):
     return [_add(_dot(points, row[:3]), row[3]) for row in rows]
 
 
+def _cylinder_storage(curve):
+    """The supported range (decision 46) on every stored field, before any path (Codex cyl r1 MEDIUM 4)."""
+    import numpy as np
+
+    if type(curve.branch) is not int or curve.branch not in (-1, 1):
+        raise _BudgetExhausted()
+    transform = curve.transform
+    if type(transform) is not tuple or len(transform) != 4 or any(
+            type(row) is not tuple or len(row) != 4 for row in transform):
+        raise _BudgetExhausted()
+    values = [curve.start_angle, curve.sweep_angle, *(v for row in transform for v in row)]
+    for support in (curve.first, curve.second):
+        for name in ("origin", "axis", "radial_direction"):
+            row = getattr(support, name)
+            if type(row) not in (tuple, list, np.ndarray) or len(row) != 3:
+                raise _BudgetExhausted()
+            values += list(row)
+        values += [support.radius, support.height, support.start_angle, support.sweep_angle]
+    for value in values:
+        _binary64(value)
+
+
 def _cylinder_singleton(curve, t):
     from .errors import GeometryError
 
@@ -935,6 +962,7 @@ def cylinder_published_range(engine, curve, parameter):
     if type(curve) is not CylinderIntersectionCurve:
         raise _BudgetExhausted()
     lo, hi = ends
+    _cylinder_storage(curve)
     try:
         if lo == hi:
             return _cylinder_singleton(curve, lo)
