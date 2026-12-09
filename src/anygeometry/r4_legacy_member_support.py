@@ -19,8 +19,8 @@ cylinder:
   several roots is a contact cluster that main rounded into one station, such
   as a line passing 1e-16 from a cone apex; the bound below then holds for every
   curve point from the run's first to its last root, so no excursion is
-  hidden); a root not above 0 (not below 1) may only be matched by the station 0
-  (1), which is main's clamp to the end.  Each published station ``p`` and its root
+  hidden); a root whose enclosure reaches below 0 (above 1) may only be matched
+  by the station 0 (1), which is main's clamp to the end.  Each published station ``p`` and its root
   ``rho`` satisfy ``|C(p)_published - C(rho)|_1 <= tol + ROUNDING_ULPS*u*scale``,
   holds for every root of the station's run, where ``C(p)_published`` is the float evaluation of the curve at ``p`` (the
   world point the member route publishes) and ``scale`` is the larger of the
@@ -112,9 +112,45 @@ def _prove_polynomial_band(coefficients, lower, upper, check):
 def _polynomial_roots(coefficients, check):
     if not any(coefficients):
         _refuse("the curve lies exactly on the support but finite stations were published")
-    return _separated(Box(root.lower, root.upper) for root in isolate_real_roots(
+    boxes = _separated(Box(root.lower, root.upper) for root in isolate_real_roots(
         coefficients, interval=(-1, 2), tolerance=ROOT_WIDTH,
         cancellation_check=lambda: _poll(check)))
+
+    def sign(parameter):
+        value = _value(coefficients, parameter)
+        return (value > 0)-(value < 0)
+    return _split_at_ends(boxes, sign)
+
+
+def _value(coefficients, parameter):
+    total = Fraction(0)
+    for coefficient in reversed(coefficients):
+        total = total*parameter+coefficient
+    return total
+
+
+def _split_at_ends(boxes, sign):
+    """Decide on which side of the curve end 0 or 1 a straddling root box lies.
+
+    ``sign(t)`` is the exactly decided sign of the support equation at ``t``, or
+    None when undecided; an undecided box stays straddling (matched only by the
+    clamp station). Each box holds exactly one distinct root.
+    """
+    result = []
+    for box in boxes:
+        for end in (0, 1):
+            if box.lo < end < box.hi:
+                at_end = sign(Fraction(end))
+                if at_end == 0:
+                    box = Box(Fraction(end), Fraction(end))
+                elif at_end is not None:
+                    low, high = sign(box.lo), sign(box.hi)
+                    if low is not None and low != 0 and low != at_end:
+                        box = Box(box.lo, Fraction(end))
+                    elif high is not None and high != 0 and high != at_end:
+                        box = Box(Fraction(end), box.hi)
+        result.append(box)
+    return tuple(result)
 
 
 def _separated(boxes):
@@ -172,7 +208,18 @@ def _arc_roots(coefficients, start, sweep, check):
     extension = Fraction(1, 8)
     boxes = lifted_harmonic_roots(coefficients, start-extension*sweep, sweep*(1+2*extension), check)
     scale = 1+2*extension
-    return _separated(Box(box.lo*scale-extension, box.hi*scale-extension) for box in boxes)
+    boxes = _separated(Box(box.lo*scale-extension, box.hi*scale-extension) for box in boxes)
+
+    def sign(parameter):
+        for level in range(L_MAX+1):
+            try:
+                value = _harmonic_value(Canonical(level), coefficients, start+sweep*parameter)
+            except _BudgetExhausted:
+                continue
+            if value.lo > 0 or value.hi < 0:
+                return 1 if value.lo > 0 else -1
+        return None
+    return _split_at_ends(boxes, sign)
 
 
 def _arc_point_boxes(center, u, v, angle, hi=None):
@@ -208,15 +255,18 @@ def _match(published, roots, tolerance, radius, residual, check):
     cache = {}
 
     def within(station, box):
-        distance, magnitude = residual(station, box)
+        try:
+            distance, magnitude = residual(station, box)
+        except R4MemberSupportRefusal:
+            return False  # no enclosure for this pairing: another pairing may still prove the answer
         return distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude)
 
     def fits(i, j):
         if (i, j) not in cache:
             check()
             station, root = published[i], roots[j]
-            # a root that is not above 0 (below 1) is only main's clamp onto the end station
-            if (root.hi <= 0 and station != 0) or (root.lo >= 1 and station != 1):
+            # a root that may lie beyond an end is only matched by main's clamp station
+            if (root.lo < 0 and station != 0) or (root.hi > 1 and station != 1):
                 cache[i, j] = False
             else:
                 cache[i, j] = within(station, root)

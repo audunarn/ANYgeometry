@@ -263,3 +263,16 @@ def test_codex_r2_cancellation_keeps_its_cause():
     with pytest.raises(GeometryError, match="cancel") as caught:
         _proved(lambda poll: poll(), stop)
     assert caught.value.__cause__ is cause and type(caught.value) is GeometryError
+
+
+# -- Codex round 3 repros ---------------------------------------------------------------------------
+
+def test_codex_r3_a_root_box_straddling_zero_only_matches_the_clamp_station():
+    with pytest.raises(R4MemberSupportRefusal):
+        roots(EllipticArc((2.**-140, 0, 0), (1, 0, 0), (.1, 1, 0), -2.**-150, .2), C, 1e-10)
+
+
+def test_codex_r3_a_failed_span_enclosure_does_not_abort_the_matching():
+    a = .7071067811865474
+    curve = EllipticArc((0, 0, 0), (a, 1.225, 0), (a, -1.225, 0), .5, .5)
+    assert roots(curve, C, 1e-7) == _legacy_cylinder_roots(curve, C, 1e-7, lambda: None)
