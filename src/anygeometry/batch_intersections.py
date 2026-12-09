@@ -1585,12 +1585,17 @@ def _rectangular_cylinder(domain, tolerance):
 
 
 def _same_path_curve(first, second):
+    """Exact field-by-field identity. Values are compared as Python numbers (never through a numpy
+    conversion, which would round an integer coordinate beyond 2**53 onto a neighbouring float)."""
     if type(first) is not type(second):
         return False
     if is_dataclass(first):
-        return all(np.array_equal(np.asarray(getattr(first, f.name)), np.asarray(getattr(second, f.name)))
-                   for f in fields(first))
-    return first == second
+        return all(_same_path_curve(getattr(first, f.name), getattr(second, f.name)) for f in fields(first))
+    if isinstance(first, np.ndarray):
+        return first.shape == second.shape and _same_path_curve(first.tolist(), second.tolist())
+    if isinstance(first, (tuple, list)):
+        return len(first) == len(second) and all(map(_same_path_curve, first, second))
+    return bool(first == second)
 
 
 def _authored_rectangles(model, *domains):

@@ -53,14 +53,39 @@ def test_certified_refusal_keeps_the_tolerance_answer(monkeypatch):
 
 
 def test_certified_check_runs_without_the_experimental_flags_and_leaves_them_off(monkeypatch):
+    from anygeometry import r4_coincident_cylinders as certified
+    inside = []
+
+    def route_that_checks(*_args, check, **_kwargs):
+        assert trim_membership_enabled() and angular_patch_enabled()     # the route itself runs with both
+        check()
+        return ()
+
+    def check():
+        import traceback
+        if any(frame.name == "route_that_checks" for frame in traceback.extract_stack()):
+            inside.append((trim_membership_enabled(), angular_patch_enabled()))
+
+    monkeypatch.setattr(certified, "certified_rectangle_paths", route_that_checks)
     _stub(monkeypatch)
     fixture = Sectors()
     a = fixture.face(OUTER, (0, 4), radius=65)
     b = fixture.face(SEPARATED, (1, 3), radius=65)
-    seen = []
-    assert _paths(fixture, a, b, check=lambda: seen.append((trim_membership_enabled(), angular_patch_enabled()))) == ()
-    assert seen and set(seen) == {(False, False)}
+    assert _paths(fixture, a, b, check=check) == ()
+    assert inside == [(False, False)]
     assert not trim_membership_enabled() and not angular_patch_enabled()
+
+
+def test_certified_point_contact_keeps_the_tolerance_answer(monkeypatch):
+    # An exact shared corner on separate sheets: the certified route returns () but records a point contact,
+    # which is a real contact, so the tolerance answer is kept.
+    _stub(monkeypatch)
+    fixture = Sectors()
+    a = fixture.face(QUARTER, (0, 2))
+    b = fixture.face(NEXT, (2, 4))
+    for face in (a, b):
+        fixture.model.add_sheet((face,))
+    assert _paths(fixture, a, b) == MARKER
 
 
 def test_domain_with_other_curves_than_its_face_keeps_the_tolerance_answer(monkeypatch):
@@ -85,17 +110,29 @@ def test_domains_without_model_faces_keep_the_tolerance_answer(monkeypatch):
     assert batch._pair_paths(*domains, GeometryModel(), .01, lambda: None) == MARKER
 
 
-@pytest.mark.parametrize("second,heights", [(INNER, (2, 4)), (((56, 33), (39, 52), (0, 65)), (2, 4))])
-def test_stacked_coincident_cap_contacts_still_plan(second, heights):
+def _tight_chart(fixture, face, arc, heights, radius):
+    low = atan2(arc[0][1], arc[0][0])
+    fixture.model.set_face_surface(face, Cylinder((0, 0, heights[0]), (0, 0, 1), (1, 0, 0), radius,
+                                                  heights[1]-heights[0], low, atan2(arc[-1][1], arc[-1][0])-low))
+
+
+@pytest.mark.parametrize("second", [INNER, ((56, 33), (39, 52), (0, 65))])
+def test_stacked_coincident_cap_contacts_still_plan(second, monkeypatch):
+    # Contact objects of the certified route are not consumable by the default arranger: the tolerance answer
+    # stays. The charts match the authored rectangles, so the tolerance rectangle route (and E9) run.
     fixture = Sectors()
     a = fixture.face(OUTER, (0, 2), radius=65)
-    b = fixture.face(second, heights, radius=65)
+    b = fixture.face(second, (2, 4), radius=65)
+    _tight_chart(fixture, a, OUTER, (0, 2), 65)
+    _tight_chart(fixture, b, second, (2, 4), 65)
     for face in (a, b):
         fixture.model.add_sheet((face,))
+    asked = []
+    original = batch._certified_empty_or
+    monkeypatch.setattr(batch, "_certified_empty_or", lambda *args: asked.append(1) or original(*args))
     handles = tuple(fixture.model.handle("face", face) for face in (a, b))
-    # Contact objects of the certified route are not consumable by the default arranger: the tolerance answer
-    # stays (the certified check is not even asked, the tolerance route found no contact object here).
     assert len(plan_intersections(fixture.model, handles, policy="connect").arrangements) == 2
+    assert asked
 
 
 def test_cancellation_raised_by_the_callers_check_is_not_swallowed(monkeypatch):
@@ -150,3 +187,10 @@ def test_unmocked_planner_drops_a_tolerance_contact_between_separated_authored_s
         ids.append(face)
     plan = plan_intersections(s.model, tuple(s.model.handle("face", face) for face in ids), policy="connect")
     assert len(plan.arrangements) == 0
+
+
+def test_path_curve_comparison_is_exact():
+    first = LinePath((0., 0., float(2**53)), (0, 0, 1))
+    second = LinePath((0., 0., 2**53+1), (0, 0, 1))
+    assert not batch._same_path_curve(first, second)
+    assert batch._same_path_curve(first, LinePath((0., 0., float(2**53)), (0, 0, 1)))
