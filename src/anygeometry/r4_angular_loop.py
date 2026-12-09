@@ -14,7 +14,7 @@ from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
 from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
-from .r4_trim_membership import _coordinates, _curve_station, _local_point
+from .r4_trim_membership import TrimMembershipRefusal, _coordinates, _curve_station, _local_point
 from .surfaces import Cylinder
 
 
@@ -615,10 +615,43 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     return inner
 
 
+def _periodic_probe_station(chart, curve):
+    """Full-turn fallback for a probe station with no centred lift, else None.
+
+    A full-turn chart has a representative of every angle in each chart copy
+    and ``AngularLoop.classify`` tests the query in every copy, so the
+    certified periodic lift of the source station serves as well as a centred
+    one. It is the station's own meridian only where the chart radius at the
+    station height is positive: on a cone it is used for an exact line station
+    strictly on the regular nappe (never at or beyond the apex).
+    """
+    if abs(chart.sweep) != exact(tau) or type(curve) not in (LinePath, LineRange, EllipticArc):
+        return None
+    if type(chart.support) is not Cylinder:
+        point = _exact_line_station(chart, curve, Fraction(1, 2))
+        if point is None:
+            return None
+        r0, r1 = _radii(chart.support)
+        if r0+(r1-r0)*point[2]/chart.height <= 0:
+            return None
+    from .r4_default_ordering import periodic_coordinates
+
+    try:
+        return periodic_coordinates(chart, curve, Fraction(1, 2))
+    except TrimMembershipRefusal:
+        return None
+
+
 def left_probe(chart, curve, tolerance):
     engine = Canonical(1)
     try:
-        uv = station_uv(chart, curve, Fraction(1, 2))
+        try:
+            uv = station_uv(chart, curve, Fraction(1, 2))
+        except TrimMembershipRefusal:
+            # Only after the centred lift refused; any failure keeps its refusal.
+            uv = _periodic_probe_station(chart, curve)
+            if uv is None:
+                raise
         endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
         (du, dv), _ = endpoint.jet(engine)
         r0, r1 = _radii(chart.support)

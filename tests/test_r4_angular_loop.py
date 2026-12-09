@@ -354,3 +354,48 @@ def test_station_whose_side_of_the_apex_is_open_is_refused():
     station = EllipticArc((-2, 0, 0), (1, 0, 0), (0, 0, -1), 0, 1)
     with pytest.raises(TrimMembershipRefusal, match="no unique angular lift"):
         domain.contains(station, 2**-111, 2.25)
+
+
+def _full_turn_seam_patch():
+    """Full-turn unit cylinder starting at -pi; a cycle starts on the upward ruling at (-1, 0),
+    which lies on the chart seam (the _float_cycle case (a) of the default route)."""
+    import math
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    def patch(a0, a1, z0, z1):
+        point = lambda angle, z: (math.cos(angle), math.sin(angle), z)
+        def arc(z):
+            return EllipticArc((0., 0., z), (math.cos(a0), math.sin(a0), 0.), (-math.sin(a0), math.cos(a0), 0.),
+                               0., a1-a0)
+        return [arc(z0), LinePath(point(a1, z0), point(a1, z1)), arc(z1).subcurve(1., 0.),
+                LinePath(point(a0, z1), point(a0, z0))]
+
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., -math.pi, math.tau)
+    domain = MaterialDomain(1, support, (tuple(ArrangementPath(c) for c in patch(2.5, math.pi-1e-10, 0., 1.)),))
+    chart = domain._stored_angular_chart()
+    return chart, AngularLoop.bind(chart, domain.boundaries[0])
+
+
+def test_left_probe_on_a_full_turn_seam_ruling_uses_the_periodic_lift():
+    from anygeometry.r4_angular_loop import left_probe
+    chart, outer = _full_turn_seam_patch()
+    ruling = LinePath((-1., 0., .2), (-1., 0., .8))            # upward, exactly on the seam angle pi
+    point = left_probe(chart, ruling, 1e-9)
+    assert outer.classify(point, 1e-9) == "Interior"           # left of an upward ruling at pi: angles below pi
+    downward = LinePath((-1., 0., .8), (-1., 0., .2))
+    assert outer.classify(left_probe(chart, downward, 1e-9), 1e-9) == "Exterior"
+
+
+def test_left_probe_keeps_the_refusal_for_a_ruling_beyond_a_full_turn_cone_apex():
+    """Codex #9 on the default route: the periodic lift of a ruling extension beyond the apex
+    projects to the opposite meridian; the probe stays the original station refusal."""
+    import math
+    from anygeometry import Cone
+    from anygeometry.r4_angular_loop import left_probe
+    support = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., -math.pi, math.tau)
+    domain = MaterialDomain(1, support, ())
+    chart = domain._stored_angular_chart()
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
+        left_probe(chart, LinePath((0., 0., 0.), (-1., 0., -1.)), 1e-9)
+    left = left_probe(chart, LinePath((0., 0., 0.), (-1., 0., 1.)), 1e-9)    # regular nappe: lifted
+    assert all(value.lo <= value.hi for value in left)
