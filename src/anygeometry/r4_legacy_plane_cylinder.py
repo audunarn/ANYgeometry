@@ -198,7 +198,9 @@ def guard_plane_chart_route(cylinder):
     the literal reading of the window ends. Refuse that case on the default route instead of publishing across it."""
     import math
     sweep = abs(float(cylinder.sweep_angle))
-    # PENDING OWNER (window-end convention, option B): a stored sweep equal to fl(2 pi) is read as the closed turn.
+    # PENDING OWNER (E6 Q3, plane-chart fallback): decision A (window ends read exactly) makes even a stored sweep
+    # of fl(2 pi) an open window, so this exception bridges a 2.4e-16 rad seam gap; removing it refuses 26 ordinary
+    # tests that take the fallback on full-turn pipes. Kept until the owner decides Q3.
     if abs(sweep-math.tau) <= 1e-12 and sweep != math.tau:
         raise LegacyPlaneCylinderRefusal("plane_chart_seam_drop",
                                          "the stored angular window is not an exactly closed turn")
