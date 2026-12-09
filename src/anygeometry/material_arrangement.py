@@ -38,6 +38,7 @@ from . import r4_cylinder_ordering as _r4_order
 from . import r4_default_ordering as _r4_default_order
 from .r4_native_partial_trim import NativePartialLoop
 from . import r4_angular_loop
+from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
 
@@ -435,7 +436,9 @@ class MaterialDomain:
             with np.errstate(all="ignore"):
                 scale = self._measure_float_ray_scale_unguarded(loop)
             return scale if scale == scale else math.inf       # NaN: outside
-        except _ADMISSION_ERRORS:
+        except _ADMISSION_ERRORS as error:
+            if isinstance(error, (_r4_trim.TrimMembershipRefusal, AngularPatchRefusal)):
+                raise                                           # an undecided exact chart is a refusal, not 'outside'
             return math.inf
 
     def _measure_float_ray_scale_unguarded(self, loop) -> float:
@@ -814,7 +817,6 @@ class MaterialDomain:
             support = self.support
             angle = math.atan2(float(direction @ support.circumferential_direction),
                                float(direction @ support.radial_direction))
-            # coordinate-only: the apex azimuth is a chart coordinate of an apex station; MaterialDomain.contains and the certified routes never read it
             uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
         return uv
 

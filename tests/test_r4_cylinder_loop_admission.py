@@ -53,3 +53,21 @@ def test_an_undecided_window_comparison_is_the_typed_refusal(monkeypatch):
     monkeypatch.setattr(angular, "station_uv", straddling)
     with pytest.raises(TrimMembershipRefusal, match="cylinder_loop_admission"):
         _cylinder_loop_admitted(_SUPPORT, _INSIDE, _SCALE, 3)
+
+
+def test_the_refusal_is_not_swallowed_into_an_outside_scale(monkeypatch):
+    """Codex review of the admission change: ``_measure_float_ray_scale`` turns ValueError-family admission errors
+    into 'outside' (inf); the typed refusals derive from ValueError and must pass through."""
+    import anygeometry.material_arrangement as arrangement
+    from anygeometry.r4_angular_patch import AngularPatchRefusal
+
+    domain = arrangement.MaterialDomain(3, _SUPPORT, (_INSIDE,))
+    for error in (TrimMembershipRefusal(3, "cylinder_loop_admission", "undecided"),
+                  AngularPatchRefusal("uncertified_stored_frame", (3,))):
+        def refuse(*args, _error=error, **kwargs):
+            raise _error
+        monkeypatch.setattr(arrangement, "_cylinder_loop_admitted", refuse)
+        with pytest.raises(type(error)):
+            domain._measure_float_ray_scale(_INSIDE)
+    monkeypatch.setattr(arrangement, "_cylinder_loop_admitted", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError()))
+    assert domain._measure_float_ray_scale(_INSIDE) == math.inf        # a plain conversion error stays 'outside'
