@@ -172,8 +172,8 @@ def test_a_full_turn_rectangle_with_a_split_seam_ruling_is_still_a_rectangle():
     assert _rectangular_cylinder(MaterialDomain(domain.face_id, domain.support, (loop,)), 1e-9) is True
 
 
-# --- A5 full-turn counterexamples (Codex, 2026-12-09). EXPECTED TO FAIL on the branch tip a39ab9c: they pin the
-# --- answers a full-turn redesign must give (handover R4-A5-FULLTURN-HANDOVER-20261209.md). Not xfail on purpose.
+# --- A5 full-turn counterexamples (Codex, 2026-12-09; handover R4-A5-FULLTURN-HANDOVER-20261209.md). The expected
+# --- answers come from the exact construction, not from main: a full turn's seam is ONE line traversed twice.
 
 def _full_turn(up, down, radius=2., height=10., start=0.):
     support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, start, math.tau)
@@ -193,8 +193,10 @@ def _seam(z, radius=2.):
 
 
 def test_full_turn_split_seam_rulings_with_different_cuts_are_a_rectangle():
-    """(i) one seam traversal split 0->4->7->10, the other 10->3->0: both cover the axis. A greedy first chain
-    (0-4, then 3-10) strands the second; f56c45a answers True."""
+    """(i) one seam traversal split 0->4->7->10, the other 10->3->0, every point exactly on the seam (angle 0 =
+    the chart start, rulings parallel to the axis): both traversals cover the axis, so it is a rectangle. A greedy
+    first chain (0-4, then 3-10) strands the second (False on 368d73b); f56c45a also answers False (wrong): every
+    piece lifts to u = 0 and side u = 1 is left uncovered."""
     up = [(_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)), (_seam(7.), _seam(10.))]
     down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
     assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
@@ -203,7 +205,7 @@ def test_full_turn_split_seam_rulings_with_different_cuts_are_a_rectangle():
 def test_a_seam_ruling_whose_endpoints_lift_to_opposite_copies_is_a_rectangle():
     """(ii) the ascending ruling (2, 1e-10, 0) -> (2, -2e-10, 10) is within the seam band at both ends, but the
     centred lift puts one end near u = 0 and the other near u = 1; u = 0 and u = 1 are one ray, so the ruling is
-    on the seam. f56c45a answers True."""
+    on the seam (the whole ruling is within 2e-10 of the seam line, tolerance 1e-9)."""
     up = [((2., 1e-10, 0.), (2., -2e-10, 10.))]
     down = [(_seam(10.), _seam(0.))]
     assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
@@ -211,3 +213,60 @@ def test_a_seam_ruling_whose_endpoints_lift_to_opposite_copies_is_a_rectangle():
 
 def test_a_full_turn_rectangle_with_a_negative_sweep_start_03_is_a_rectangle():
     assert _rectangular_cylinder(_rectangle(.3, -math.tau), 1e-9) is True
+
+
+@pytest.mark.parametrize("up, down", [
+    ([(_seam(0.), _seam(4.)), (_seam(5.), _seam(10.))], [(_seam(10.), _seam(0.))]),   # one traversal has a gap
+    ([(_seam(0.), _seam(6.))], [(_seam(10.), _seam(4.))]),                             # overlapping partial rulings
+    ([(_seam(0.), _seam(5.))], [(_seam(10.), _seam(5.))]),                             # abutting: one cover only
+    ([(_seam(0.), _seam(10.))], [(_seam(11.), _seam(0.))]),                            # reaches past the top
+])
+def test_full_turn_seam_rulings_that_do_not_cover_the_axis_twice_are_not_a_rectangle(up, down):
+    """Multiplicity, not chains: a point of the seam covered once (or a reach past the top) is no rectangle."""
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+
+
+def test_full_turn_split_seam_rulings_are_decided_in_any_order():
+    up = [(_seam(7.), _seam(10.)), (_seam(0.), _seam(4.)), (_seam(4.), _seam(7.))]
+    down = [(_seam(3.), _seam(0.)), (_seam(10.), _seam(3.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
+
+
+def test_a_full_turn_ruling_off_the_seam_is_not_a_rectangle():
+    """The second ascending piece is parallel to the axis but a definite 1e-3 rad off the seam at both ends."""
+    off = (2.*math.cos(1e-3), 2.*math.sin(1e-3))
+    up = [((2., 0., 0.), (2., 0., 5.)), ((off[0], off[1], 5.), (off[0], off[1], 10.))]
+    down = [(_seam(10.), _seam(0.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+
+
+# --- Codex A5 round 1 (2026-12-09): wrong True answers of the first multiplicity version.
+
+def test_full_turn_seam_rulings_that_dip_below_the_bottom_cap_are_not_a_rectangle():
+    """The ascending traversal goes 0 -> -3 -> 0 before climbing: the boundary leaves the chart (v = -0.3)."""
+    up = [(_seam(0.), _seam(-3.)), (_seam(-3.), _seam(0.)), (_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)),
+          (_seam(7.), _seam(10.))]
+    down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+
+
+def test_full_turn_seam_rulings_that_retrace_a_stretch_are_not_a_rectangle():
+    """0 -> 4 -> 7 -> 6 -> 7 -> 10 covers (6, 7) three times with the other traversal four: exactly two needed."""
+    up = [(_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)), (_seam(7.), _seam(6.)), (_seam(6.), _seam(7.)),
+          (_seam(7.), _seam(10.))]
+    down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is False
+
+
+def test_a_ruling_between_the_two_seam_rays_leaves_both_bands_at_a_fine_tolerance():
+    """u = 1 (angle tau in binary64) and the seam copy u = P = 2 pi / tau are different rays 2.4e-16 rad apart.
+    A straight piece from angle tau to angle 0 has interior points about 1e-17 chart units from every copy,
+    more than the tolerance 1e-18: its ends must be compared with ONE ray at a time."""
+    radius = 1/4096
+
+    def at(z, angle):
+        return radius*math.cos(angle), radius*math.sin(angle), z
+
+    up = [(at(0., math.tau), at(.5, 0.)), (at(.5, 0.), at(1., math.tau))]
+    down = [(at(1., 0.), at(0., 0.))]
+    assert _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 1e-18) is False

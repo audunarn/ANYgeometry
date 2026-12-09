@@ -1564,6 +1564,31 @@ def _rectangular_cylinder(domain, tolerance):
         verdicts = [within(box, centre) for box in boxes]
         return False if False in verdicts else (True if all(verdicts) else None)
 
+    full_turn = abs(support.sweep_angle) == math.tau
+    if full_turn:
+        from .exact_predicates import Canonical
+        pi = Canonical(1).pi()
+        sweep = abs(exact(support.sweep_angle))
+        period = Box(2*pi.lo/sweep, 2*pi.hi/sweep)
+
+    def on_ray(box, copies):
+        """True/False when ``box`` is decided within ``bound`` of one/none of two chart copies of ONE ray; None."""
+        verdicts = [within(Box(box.lo-shift.hi, box.hi-shift.lo), centre) for centre, shift in copies]
+        return True if True in verdicts else (False if all(verdict is False for verdict in verdicts) else None)
+
+    def seam_ruling(ends):
+        """A full turn ruling's ends are compared with one ray at a time: the seam ray (u = 0 and its copy one
+        period P = 2*pi/|sweep| away; P is not 1 for a binary64 sweep) or the chart side ray (u = 1 and 1 - P).
+        Both ends near copies of the SAME ray put the whole straight ruling near it (its angle lies between its
+        ends' angles); ends near different rays do not, when the two bands are apart (Codex, A5 round 1)."""
+        zero = Box(exact(0), exact(0))
+        rays = (((0, zero), (0, period)), ((1, zero), (1, Box(-period.hi, -period.lo))))
+        verdicts = []
+        for copies in rays:
+            each = [on_ray(box, copies) for box in ends]
+            verdicts.append(False if False in each else (True if all(each) else None))
+        return True if True in verdicts else (False if all(verdict is False for verdict in verdicts) else None)
+
     for path in domain.boundaries[0]:
         curve = path.curve
         if isinstance(curve, LinePath):
@@ -1632,6 +1657,18 @@ def _rectangular_cylinder(domain, tolerance):
                     refuse("the ends of an arc are lifted onto different chart copies")
                 start, end = (fits[0][0], start[1]), (fits[0][1], end[1])
         ends = (start[coordinate], end[coordinate])
+        if full_turn and coordinate == 0:
+            # A full turn identifies its chart sides: the ruling's ends are put on the seam BEFORE any side is
+            # chosen, so a ruling whose ends lift to opposite chart copies of one ray is a seam ruling.
+            verdict = seam_ruling(ends)
+            if verdict is False:
+                return False
+            if verdict is None:
+                refuse("a boundary path is not decided on a rectangle side within the tolerance")
+            first, second = start[varying], end[varying]
+            covered[0].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
+                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+            continue
         low_side, high_side = all_within(ends, 0), all_within(ends, 1)
         if low_side is None or (low_side is False and high_side is None):
             refuse("a boundary path is not decided on a rectangle side within the tolerance")
@@ -1645,23 +1682,31 @@ def _rectangular_cylinder(domain, tolerance):
         covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
     chains = list(covered.values())
-    if abs(support.sweep_angle) == math.tau:
-        # A full turn closes on itself: its two chart sides u = 0 and u = 1 are one ruling line, and the exact
-        # lift may put both seam rulings on u = 0. The rulings of both sides are then one pool that must cover
-        # the axis twice: a first chain is picked greedily (farthest reach), each chain is verified below, and
-        # the rest has to cover the axis again. The cap sides (2, 3) are unchanged.
-        pool = covered[0]+covered[1]
-        first, right = [], Box(exact(0), exact(0))
-        while True:
-            reach = [pair for pair in pool if pair not in first and pair[0].lo <= right.hi+bound
-                     and pair[1].hi > right.hi]
-            if not reach:
-                break
-            best = max(reach, key=lambda pair: pair[1].hi)
-            first.append(best)
-            right = Box(max(right.lo, best[1].lo), max(right.hi, best[1].hi))
-        rest = [pair for pair in pool if all(pair is not used for used in first)]
-        chains = [first if first else pool, rest, covered[2], covered[3]]
+    if full_turn:
+        # The seam rulings (all in covered[0]) traverse the one seam line twice, once per rectangle side: every
+        # point of [0, 1] must be covered EXACTLY twice (overlaps within the tolerance aside); fewer is a gap, more
+        # is a retrace or an excursion past a cap (Codex, A5 round 1). Decided by multiplicity, not by building
+        # chains: in order of the lower ends, the points just before the next lower end L are covered by the
+        # intervals already seen that reach L, the points just after it by those reaching beyond L plus the new
+        # one; so the SECOND-largest reach so far must equal L within the tolerance (two virtual reaches at 0 make
+        # the start the same test). The second-largest of boxes is enclosed by the second-largest lower and upper
+        # bounds. Caps (sides 2, 3): one cover each, unchanged.
+        first_reach = second_reach = Box(exact(0), exact(0))
+        for lower, upper in sorted(covered[0], key=lambda pair: (pair[0].lo, pair[0].hi)):
+            meets = within(Box(second_reach.lo-lower.hi, second_reach.hi-lower.lo), 0)
+            if meets is False:
+                return False
+            if meets is None:
+                refuse("a coverage gap is not decided within the tolerance")
+            los = sorted((first_reach.lo, second_reach.lo, upper.lo))
+            his = sorted((first_reach.hi, second_reach.hi, upper.hi))
+            first_reach, second_reach = Box(los[2], his[2]), Box(los[1], his[1])
+        verdicts = [within(first_reach, 1), within(second_reach, 1)]
+        if False in verdicts:
+            return False
+        if None in verdicts:
+            refuse("the coverage end is not decided within the tolerance")
+        chains = [covered[2], covered[3]]
     for intervals in chains:
         right = Box(exact(0), exact(0))
         for lower, upper in sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi)):
