@@ -152,3 +152,21 @@ def test_a_tolerance_above_a_sixteenth_of_the_radius_is_a_documented_refusal():
     assert _rectangular_cylinder(_rectangle(.3, 1., 1., 1.), .06) is True
     with pytest.raises(TrimMembershipRefusal):
         _rectangular_cylinder(_rectangle(.3, 1., 1., 1.), .07)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_a_full_turn_loop_without_its_closing_ruling_is_not_a_rectangle(sweep):
+    """Codex #8: the two seam rulings are pooled, so the pool must cover the axis twice; one ruling is not a
+    closed rectangle."""
+    domain = _rectangle(.3, sweep)
+    open_loop = MaterialDomain(domain.face_id, domain.support, (domain.boundaries[0][:3],))
+    assert _rectangular_cylinder(open_loop, 1e-9) is False
+
+
+def test_a_full_turn_rectangle_with_a_split_seam_ruling_is_still_a_rectangle():
+    domain = _rectangle(.3, math.tau, 2., 3.)
+    arc0, up, arc1, down = domain.boundaries[0]
+    start, end = up.curve.start, up.curve.end
+    middle = tuple((a+b)/2 for a, b in zip(start, end))
+    loop = (arc0, ArrangementPath(LinePath(start, middle)), ArrangementPath(LinePath(middle, end)), arc1, down)
+    assert _rectangular_cylinder(MaterialDomain(domain.face_id, domain.support, (loop,)), 1e-9) is True

@@ -1644,11 +1644,25 @@ def _rectangular_cylinder(domain, tolerance):
         first, second = start[varying], end[varying]
         covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+    chains = list(covered.values())
     if abs(support.sweep_angle) == math.tau:
-        # A full turn closes on itself: its two chart sides u = 0 and u = 1 are one ruling line, so a seam
-        # ruling is on both sides whichever copy its station was lifted to.
-        covered[0] = covered[1] = covered[0]+covered[1]
-    for intervals in covered.values():
+        # A full turn closes on itself: its two chart sides u = 0 and u = 1 are one ruling line, and the exact
+        # lift may put both seam rulings on u = 0. The rulings of both sides are then one pool that must cover
+        # the axis twice: a first chain is picked greedily (farthest reach), each chain is verified below, and
+        # the rest has to cover the axis again. The cap sides (2, 3) are unchanged.
+        pool = covered[0]+covered[1]
+        first, right = [], Box(exact(0), exact(0))
+        while True:
+            reach = [pair for pair in pool if pair not in first and pair[0].lo <= right.hi+bound
+                     and pair[1].hi > right.hi]
+            if not reach:
+                break
+            best = max(reach, key=lambda pair: pair[1].hi)
+            first.append(best)
+            right = Box(max(right.lo, best[1].lo), max(right.hi, best[1].hi))
+        rest = [pair for pair in pool if all(pair is not used for used in first)]
+        chains = [first if first else pool, rest, covered[2], covered[3]]
+    for intervals in chains:
         right = Box(exact(0), exact(0))
         for lower, upper in sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi)):
             if lower.lo > right.hi+bound:

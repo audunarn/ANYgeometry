@@ -71,17 +71,18 @@ def test_a_full_turn_cycle_starting_on_the_seam_ruling_is_decided():
     assert _float_cycle(domain, edges, chain, 1e-9, 1e-10) is not None
 
 
-def test_a_partial_sweep_or_other_curve_type_still_uses_the_centred_station(monkeypatch):
-    """The periodic lift is only for a stored full turn and line / arc curves."""
-    from anygeometry import r4_default_ordering as ordering
-    called = []
+def test_the_periodic_lift_is_only_a_fallback_when_the_centred_lift_is_not_unique(monkeypatch):
+    """Codex #8: the centred lift is kept wherever it answers (it knows the apex side and its refusals); the
+    curve-aware periodic lift is used only after it refused, on a stored full turn and line / arc curves."""
+    from anygeometry import r4_angular_loop, r4_default_ordering as ordering
+    calls = []
     real = ordering.periodic_coordinates
-    monkeypatch.setattr(ordering, "periodic_coordinates", lambda *args: called.append(args) or real(*args))
-    domain = _rectangle(.3, 1., 2., 3.)                    # a partial sweep
-    edges, chain = _cycle(domain)
-    assert _float_cycle(domain, edges, chain, 1e-9, 1e-12) is not None
-    assert called == []
-    full = _rectangle(.3, math.tau, 2., 3.)
-    edges, chain = _cycle(full)
-    assert _float_cycle(full, edges, chain, 1e-9, 1e-12) is not None
-    assert called
+    monkeypatch.setattr(ordering, "periodic_coordinates", lambda *args: calls.append(args) or real(*args))
+    for sweep in (1., math.tau):
+        domain = _rectangle(.3, sweep, 2., 3.)
+        chart = domain._stored_angular_chart()
+        r4_angular_loop.left_probe(chart, domain.boundaries[0][1].curve, 1e-9)       # an off-seam ruling
+    assert calls == []
+    domain, edges, chain = _seam_cycle(-math.pi, math.tau)
+    assert _float_cycle(domain, edges, chain, 1e-9, 1e-10) is not None
+    assert calls                                               # the seam ruling needed the fallback
