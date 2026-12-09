@@ -1543,7 +1543,8 @@ def _rectangular_cylinder(domain, tolerance):
         return False
     support = domain.support
     covered = {side: [] for side in range(4)}
-    from .exact_predicates import Box, exact
+    from fractions import Fraction
+    from .exact_predicates import Box, exact, exact_cross, exact_dot, exact_vector
     from .r4_angular_loop import station_uv
     from .r4_trim_membership import TrimMembershipRefusal
 
@@ -1565,9 +1566,6 @@ def _rectangular_cylinder(domain, tolerance):
 
     for path in domain.boundaries[0]:
         curve = path.curve
-        # The exact station charts of the stored support (a typed refusal where none is certified): the legacy
-        # float chart snaps angles within 64 eps and cuts the circle at a rounded position.
-        start, end = (station_uv(domain._stored_angular_chart(), curve, t) for t in (0., 1.))
         if isinstance(curve, LinePath):
             direction = np.asarray(curve.end)-curve.start
             if np.linalg.norm(_cross3(direction, support.axis)) > tolerance:
@@ -1586,6 +1584,37 @@ def _rectangular_cylinder(domain, tolerance):
             coordinate, varying = 1, 0
         else:
             return False
+        # The exact station charts of the stored support (a typed refusal where none is certified): the legacy
+        # float chart snaps angles within 64 eps and cuts the circle at a rounded position. Shape checks come
+        # first so a definite rejection stays a rejection.
+        chart = domain._stored_angular_chart()
+        start, end = (station_uv(chart, curve, t) for t in (0., 1.))
+        if coordinate == 1:
+            # An arc's two ends are lifted separately; both must be on the arc's own chart copy: the
+            # difference of the lifted u equals the arc's signed sweep over the support's sweep.
+            normal_sign = exact_dot(exact_cross(exact_vector(curve.u_vector), exact_vector(curve.v_vector)),
+                                    exact_vector(support.axis))
+            axis_radial = exact_cross(exact_vector(support.axis), exact_vector(support.radial_direction))
+            handed = exact_dot(axis_radial, exact_vector(support.circumferential_direction))
+            if handed == 0:
+                refuse("the support's angle orientation is not exact")
+            handedness = 1 if handed > 0 else -1
+            if normal_sign == 0 or exact(curve.sweep_angle) == 0:
+                refuse("the arc orientation is not exact")
+            delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
+            shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
+            if not (-Fraction(1, 10**9) <= shift.lo and shift.hi <= Fraction(1, 10**9)):
+                # Different copies: anchor the arc at either end; exactly one anchoring must lie in the chart.
+                def spans(first, second):
+                    low, high = min(first.lo, second.lo), max(first.hi, second.hi)
+                    return -Fraction(1, 10**9) <= low and high <= 1+Fraction(1, 10**9)
+
+                from_start = (start[0], Box(start[0].lo+delta, start[0].hi+delta))
+                from_end = (Box(end[0].lo-delta, end[0].hi-delta), end[0])
+                fits = [anchored for anchored in (from_start, from_end) if spans(*anchored)]
+                if len(fits) != 1:
+                    refuse("the ends of an arc are lifted onto different chart copies")
+                start, end = (fits[0][0], start[1]), (fits[0][1], end[1])
         ends = (start[coordinate], end[coordinate])
         low_side, high_side = all_within(ends, 0), all_within(ends, 1)
         if low_side is None or (low_side is False and high_side is None):

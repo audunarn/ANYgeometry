@@ -47,3 +47,34 @@ def test_a_tolerance_below_the_angle_snap_is_not_decided_by_the_snap(tolerance):
     ``_angle_on_sweep`` snap (64 eps ~ 1.4e-14) moved them onto the side and answered True; the exact chart
     says they are not within the tolerance."""
     assert _rectangular_cylinder(_rectangle(5.9, 1., 1.), tolerance) is False
+
+
+def test_an_arc_that_starts_just_before_a_nearly_full_chart_keeps_one_chart_copy():
+    """Codex review of A5: both ends of a cap arc are lifted separately; with a 1.5e-13 gap in the chart the
+    start (8e-14 before the chart start) lands on the other copy. The arc's own sweep re-anchors it."""
+    sweep, before = math.tau-1.5e-13, -8e-14
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 3., 0., sweep)
+
+    def point(angle, z):
+        return 2.*math.cos(angle), 2.*math.sin(angle), z
+
+    def arc(z):
+        u, v = (2.*math.cos(before), 2.*math.sin(before), 0.), (-2.*math.sin(before), 2.*math.cos(before), 0.)
+        return EllipticArc((0., 0., z), u, v, 0., sweep-before)
+
+    loop = (ArrangementPath(arc(0.)), ArrangementPath(LinePath(point(sweep, 0.), point(sweep, 3.))),
+            ArrangementPath(arc(3.).subcurve(1., 0.)), ArrangementPath(LinePath(point(0., 3.), point(0., 0.))))
+    assert _rectangular_cylinder(MaterialDomain(5, support, (loop,)), 1e-9) is True
+
+
+def test_a_definite_shape_rejection_is_not_turned_into_a_station_refusal():
+    """Codex review of A5: an arc subclass the station binder does not know, on a tilted plane, is rejected by
+    the shape checks before any station is bound (a False, not a refusal)."""
+    class Arc(EllipticArc):
+        pass
+
+    domain = _rectangle()
+    first, *rest = domain.boundaries[0]
+    tilted = Arc((0., 0., 0.), (2., 0., 0.), (0., 2., 1.), 0., 1.)
+    loop = (ArrangementPath(tilted), *rest)
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), 1e-9) is False
