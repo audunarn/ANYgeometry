@@ -3636,6 +3636,16 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if (type(domain.support) in (Cylinder, Cone) and domain._r4_trim_certificate(require_cylinder=True) is None
+            and domain._partial_trim_certificate() is None):
+        # The left probe is an exact station box (the same 32 tolerance step as the float probe) classified by the
+        # exact angular loops; the float chart tangent and midpoint are not decisions of this route.
+        chart = domain._stored_angular_chart()
+        point = r4_angular_loop.left_probe(chart, curve, tolerance)
+        states = [r4_angular_loop.AngularLoop.bind(chart, boundary).classify(point, tolerance)
+                  for boundary in domain.boundaries]
+        material = states[0] == "Interior" and all(state == "Exterior" for state in states[1:])
+        return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
     probe = domain.left_probe(middle, tangent, 2*tolerance)
