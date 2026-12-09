@@ -50,3 +50,12 @@ def test_distinct_generators_need_distinct_records(z):
     second = Cylinder((math.nextafter(10., 0.), 2.**53, z), (0., 0., 1.), (C, S, 0.), 5., 1., -3., 6.)
     with pytest.raises(ParallelCylinderCertificateRefusal, match="published_records_collapse"):
         cylinder_cylinder_support(first, second, tolerance=1e-6)
+
+
+def test_each_operand_patch_verdict_must_agree():
+    # Codex E6 r2 F5: the first r4 patch test admits the tangent generator by slack, its exact window excludes it;
+    # the second operand rejects it both ways, so only the per-operand comparison sees the disagreement.
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (C, S, 0.), 1., 2., -.2+1e-12, 1.)
+    second = Cylinder((2., 0., 0.), (0., 0., 1.), (C, S, 0.), 1., 2., 0., 1.)
+    with pytest.raises(ParallelCylinderCertificateRefusal, match="patch_verdict_disagrees"):
+        cylinder_cylinder_support(first, second)

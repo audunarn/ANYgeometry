@@ -75,3 +75,12 @@ def test_collapsed_ruling_is_not_a_segment():
     cylinder = Cylinder((0., 0., 2.**53), Z, X, 1., .75, 0., 1.)
     with pytest.raises(LegacyPlaneCylinderRefusal, match="published_rulings_collapse"):
         plane_cylinder_support(Plane((1., 0., 0.), (0., 1., 0.), Z), cylinder, tolerance=1.)
+
+
+def test_distinct_rulings_cannot_share_a_published_endpoint():
+    # Codex E6 r2 F4: at y, z = 2**30 two disjoint exact rulings round to one shared top end.
+    y = 2.**30
+    plane = Plane((5-2*math.ulp(5), 0., 0.), (0., 1., 0.), Z)
+    cylinder = Cylinder((0., y, y), (0., 3., 4.), X, 5., 5., -1., 2.)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_rulings_collapse"):
+        plane_cylinder_support(plane, cylinder, tolerance=1.5e-7)

@@ -141,8 +141,10 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
         return ends
 
     exact_rulings = levels(rulings, LegacyPlaneCylinderRefusal("ruling_enclosure"))
-    published = [tuple(tuple(float(v) for v in end) for end in segment) for segment in segments]
-    if len(set(published)) != len(published) or any(start == end for start, end in published):
+    # Distinct exact rulings have pairwise distinct end stations (distinct generators, height > 0), so the published
+    # stations must be pairwise distinct: a shared endpoint would assert an incidence the exact result lacks.
+    stations = [tuple(float(v) for v in end) for segment in segments for end in segment]
+    if len(set(stations)) != len(stations):
         raise LegacyPlaneCylinderRefusal("published_rulings_collapse")
     if len(segments) != len(exact_rulings):
         raise LegacyPlaneCylinderRefusal("ruling_count", f"published {len(segments)}, exact {len(exact_rulings)}")

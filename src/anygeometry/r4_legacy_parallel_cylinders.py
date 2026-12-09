@@ -101,8 +101,8 @@ def _in_window(engine, cylinder, base, step, g):
 
 def exact_parallel_verdict(first, second, tolerance, check):
     """``(coincident, records, generators)``: records are tuples of exact end enclosures (one for a point, two for a
-    segment); generators are ``(radial offset enclosure from the first axis, in both windows)`` for every transverse
-    intersection over a common axial interval, admitted or not."""
+    segment); generators are ``(radial offset enclosure from the first axis, (in first window, in second window))``
+    for every transverse intersection over a common axial interval, admitted or not."""
     one, two = RoundCylinder(first), RoundCylinder(second)
     a1, aa = one.a, one.aa
     if any(exact_cross(a1, two.a)):
@@ -136,10 +136,11 @@ def exact_parallel_verdict(first, second, tolerance, check):
         records, generators = [], []
         for sign in ((1,) if not k else (-1, 1)):
             step = _scaled(across, sign)
-            admitted = _in_window(engine, one, base_first, step, g) and _in_window(engine, two, base_second, step, g)
+            verdicts = (_in_window(engine, one, base_first, step, g), _in_window(engine, two, base_second, step, g))
+            admitted = all(verdicts)
             root = Box(exact_root, exact_root) if exact_root is not None else engine.sqrt(g)
             radial = tuple(engine.add(b, engine.mul(root, s)) for b, s in zip(base_first, step, strict=True))
-            generators.append((radial, admitted))
+            generators.append((radial, verdicts))
             if not admitted:
                 continue
             ends = []
@@ -168,7 +169,10 @@ def _published_records(result):
     published += [(tuple(point),) for point in result.points]
     # Distinct exact records need distinct published records, and a segment needs two distinct ends: a matching of
     # slots alone would accept duplicates or a collapsed segment within the tolerance.
-    if len(set(published)) != len(published) or any(len(item) == 2 and item[0] == item[1] for item in published):
+    # Distinct exact records have pairwise distinct stations (distinct generators or distinct heights), so every
+    # published station must be distinct too: no shared endpoint may suggest an incidence the exact result lacks.
+    stations = [point for item in published for point in item]
+    if len(set(stations)) != len(stations):
         raise ParallelCylinderCertificateRefusal("published_records_collapse")
     return published
 
@@ -176,8 +180,9 @@ def _published_records(result):
 def certify_parallel_pair(first, second, result, tolerance, check, *, candidates=None):
     """Prove a published parallel-pair :class:`SupportIntersection` against the exact round verdict, or refuse.
 
-    ``candidates``: the legacy producer's ``(middle point, patch verdict)`` per generator it tested; each verdict of
-    the r4 patch predicate must equal the exact window verdict of its own generator (consistency condition)."""
+    ``candidates``: the legacy producer's ``(middle point, (first patch verdict, second patch verdict))`` per
+    generator it tested; each operand's r4 patch verdict must equal that operand's exact window verdict of its own
+    generator (consistency condition)."""
     coincident, records, generators = exact_parallel_verdict(first, second, tolerance, check)
     if bool(result.coincident) != coincident:
         raise ParallelCylinderCertificateRefusal("coincidence", f"published {bool(result.coincident)}, exact {coincident}")
@@ -200,6 +205,8 @@ def certify_parallel_pair(first, second, result, tolerance, check, *, candidates
             offset = tuple(exact(m)-o for m, o in zip(middle, one.o, strict=True))
             along = exact_dot(offset, one.a)/one.aa
             radial = tuple(x-along*a for x, a in zip(offset, one.a, strict=True))
-            own = [flag for box, flag in generators if distance_squared(radial, box) <= limit]
-            if len(own) != 1 or own[0] != bool(admitted):
+            own = [flags for box, flags in generators if distance_squared(radial, box) <= limit]
+            if len(own) != 1:
+                raise ParallelCylinderCertificateRefusal("candidate_correspondence")
+            if tuple(map(bool, admitted)) != own[0]:
                 raise ParallelCylinderCertificateRefusal("patch_verdict_disagrees")

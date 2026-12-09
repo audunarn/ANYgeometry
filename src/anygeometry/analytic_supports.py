@@ -519,7 +519,8 @@ def _parallel(first, second, tolerance, candidates=None):
         middle = base+.5*(lo+hi)*first.axis
         admitted = both_patch_candidates(_inside, first, second, middle, tolerance)
         if candidates is not None:
-            candidates.append((tuple(middle), admitted))
+            # Each operand's own r4 patch verdict is compared with its exact window verdict (consistency condition).
+            candidates.append((tuple(middle), (_inside(first, middle, tolerance), _inside(second, middle, tolerance))))
         if not admitted:
             continue
         start, end = base+lo*first.axis, base+hi*first.axis
