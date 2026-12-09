@@ -343,6 +343,9 @@ def _local_patch(engine, chart, uv):
 # A8 Budget. A far span costs the walk exactly one visit; the classifier counts them against its visit limit and
 #    polls cancellation per span. The clearance walk has per-piece limits that one visit never reaches.
 #
+# The shortcuts poll ``check`` (cancellation and predicate budget) fewer times than the full walks; this budget
+# saving is accepted (owner decision 47).
+#
 #: Magnitude bound of the chart start angle and of an ellipse span's parameter start angle and sweep (A2, A6).
 _ENVELOPE_ANGLE = 1 << 20
 #: Width bound of a level-1 sine or cosine enclosure at an exact argument of magnitude at most 2**22 (A2).
@@ -1259,10 +1262,9 @@ class ProbePieces(tuple):
 
 def _index_range(piece, profile):
     """The axial index range of a clearance piece: a span's profile range, a connector's hull of its two spans'
-    profile ranges (A5), a fixed box's v range; None (always walked) for every other piece. ``profile(span)`` is
-    the span's ``_Profile`` or None."""
-    if piece is None:
-        return None
+    profile ranges (A5); None (always walked) for every other piece. A fixed box has no range (owner decision 47):
+    the walk's radius check (a box past a cone's apex is never cleared) is not made here. ``profile(span)`` is the
+    span's ``_Profile`` or None."""
     if isinstance(piece, _Connector):
         found = [profile(piece.span), profile(piece.following)]
         if None in found:
@@ -1271,7 +1273,7 @@ def _index_range(piece, profile):
     if isinstance(piece, _Span):
         found = profile(piece)
         return None if found is None else (found.low, found.high)
-    return piece[1].lo, piece[1].hi
+    return None
 
 
 class _AxialIndex:

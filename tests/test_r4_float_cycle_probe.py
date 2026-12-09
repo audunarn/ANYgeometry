@@ -173,13 +173,17 @@ def test_far_runs_classify_as_the_span_walk(pieces):
     assert compared > 60
 
 
-def test_the_axial_index_returns_every_piece_meeting_the_range():
+def test_the_axial_index_returns_every_piece_meeting_the_range(monkeypatch):
+    """The query structure, on synthetic ranges: fixed boxes have none of their own (owner decision 47)."""
     from fractions import Fraction
     import random
 
+    from anygeometry import r4_angular_loop
     from anygeometry.exact_predicates import Box
     from anygeometry.r4_angular_loop import _AxialIndex
 
+    monkeypatch.setattr(r4_angular_loop, "_index_range",
+                        lambda piece, profile: None if piece is None else (piece[1].lo, piece[1].hi))
     generator = random.Random(5)
     for size in (0, 1, 2, 7, 50):
         pieces = []
@@ -699,3 +703,27 @@ def test_the_envelope_width_bounds_hold():
         width = generator.choice([Fraction(0), Fraction(1, 2**100), Fraction(1, 2**70), Fraction(1, 2**30)])
         result = engine.atan(Box(low, low+width))
         assert result.hi-result.lo <= 2*width+Fraction(1, 2**100)
+
+
+def test_a_fixed_box_past_the_cone_apex_is_not_indexed_out():
+    """Owner decision 47: the axial index skipped a fixed box by its v range without the walk's radius check. On a
+    cone, a box past the apex (negative radius) is never cleared by the walk, so the walk refuses the probe; the
+    index accepted it. Fixed boxes have no index range."""
+    from fractions import Fraction
+
+    from anygeometry import r4_angular_loop as angular
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.surfaces import Cone
+
+    chart = StoredChart.bind(7, Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, 1))
+    box = (Box(Fraction(0), Fraction(1)), Box(Fraction(11, 10), Fraction(6, 5)))
+    curve = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0, 1)
+
+    def probe(boundaries):
+        return _outcome(lambda: angular.certified_left_probe(chart, curve, boundaries, 0, 1e-3,
+                                                             lambda _: "accepted"))
+    assert probe([]) == "accepted"
+    assert probe([(None, box)]).startswith("refused")
+
