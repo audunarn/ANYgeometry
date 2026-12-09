@@ -188,7 +188,8 @@ def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
     if isinstance(support, Cone) or isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
         from .quadric_events import curve_quadric_roots
         return curve_quadric_roots(curve, support, tolerance=tolerance,
-                                   cancellation_check=lambda: (check() or False))
+                                   cancellation_check=lambda: (check() or False),
+                                   certify_roots=certify_roots)
     if isinstance(curve, CylinderIntersectionCurve):
         from .cylinder_curve_events import cylinder_roots
         return cylinder_roots(curve, support, tolerance=tolerance,

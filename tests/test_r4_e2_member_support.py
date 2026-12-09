@@ -138,8 +138,8 @@ def _random_cases():
 def test_random_differential_answers_are_main_or_refused_at_zero_tolerance():
     """1536 seeded cases (the handover's 768 plus two cones): identical to main or refused.
 
-    Every refusal is at tolerance 0, where main's float root misses the exact one
-    by more than 64 ulp of the contact (measured: at most 107 ulp).
+    The one refusal is at tolerance 0, where main's float world point misses the
+    exact contact by more than 64 ulp of the contact.
     """
     from anygeometry.quadric_events import _legacy_curve_quadric_roots
     from anygeometry.quadric_algebra import QuadricSupport
@@ -157,4 +157,70 @@ def test_random_differential_answers_are_main_or_refused_at_zero_tolerance():
             refused += 1
             continue
         assert result == main
-    assert refused == 18
+    assert refused == 1
+
+
+# -- Codex round 1 (GPT 6.2 Sol) repros ------------------------------------------------------------
+
+TINY = 2.**-600
+D = 2.**-48
+
+
+def general(matrix=(0.,)*9, linear=(0., 0., 0.), constant=0.):
+    from anygeometry.quadric_algebra import QuadricSupport
+    return QuadricSupport("general", matrix=matrix, linear=linear, constant=constant)
+
+
+def quadric_roots(curve, quadric, tolerance):
+    from anygeometry.quadric_events import curve_quadric_roots
+    result = curve_quadric_roots(curve, quadric, tolerance=tolerance)
+    return result if result is None else tuple(result)
+
+
+def _diagonal(a):
+    return (a, 0., 0., 0., 0., 0., 0., 0., 0.)
+
+
+@pytest.mark.parametrize("curve, quadric, tolerance", [
+    # a root at (or within 2**-140 inside) the end is unresolved, not optional
+    (L(0, 1), general(_diagonal(TINY), (-2.5*TINY, 0., 0.), 4*TINY), 0.),
+    (LinePath((0, 0, 0), (1, 2.**-140, 0)), general(_diagonal(TINY), (-2.5*TINY, -.5*TINY, 0.), 4*TINY), 0.),
+    (A(0, 1, 1, math.pi/2, 6.123233995736767e-17), general(linear=(TINY/2, TINY/2, 0.), constant=-TINY), 0.),
+    # a nonsymmetric matrix: main's expansion assumes symmetry
+    (LinePath((0, 1, 0), (2, 2, 0)), general((0., 1., 0., -1., 0., 0., 0., 0., 0.), (.5, 0., 0.), -1.), 0.),
+    (L(1, 2), general((0., 1., 0., -1., 0., 0., 0., 0., 0.), constant=1.), 1.),
+    # equal stations for distinct roots; exterior roots matched by an interior station
+    (L(2.**52, math.nextafter(1., 0.), 0, .5), CONE, 4.),
+    (L(0, 1), general(_diagonal(TINY), (-TINY/2, 0., 0.), -.3125*TINY), .8),
+    # proof failures are the typed refusal, not a plain GeometryError
+    (LinePath((-1, 0, -1e308), (2, 0, 1e308)), general(linear=(.5, 0., 0.)), 0.),
+])
+def test_codex_r1_quadric_answers_are_refused(curve, quadric, tolerance):
+    with pytest.raises(R4MemberSupportRefusal):
+        quadric_roots(curve, quadric, tolerance)
+
+
+@pytest.mark.parametrize("curve, support, tolerance", [
+    # Bezier speed bounded on [0,1] does not hold at a clamped exterior root
+    (BezierPath(((0, 0, 0), (.5, 0, 0), (1, 0, 1))), Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1+D, 2.0),
+     D-3.5*D*D),
+    # the rounding allowance needs a lower bound of the contact magnitude
+    (LinePath((-D, 2.**-80, 3.5), (1-D, 2.**-80, 1.5)), C, math.nextafter(4*D*D, 0.)),
+    (A(0, 1, 2, 2.**80, 1), C, 0.),
+    (L(0, 2), C, math.inf),
+])
+def test_codex_r1_cylinder_answers_are_refused(curve, support, tolerance):
+    with pytest.raises(R4MemberSupportRefusal):
+        roots(curve, support, tolerance)
+
+
+def test_codex_r1_answers_that_are_kept():
+    # an exterior root at -1/16 must not take main's station 0 from the interior root +1/16
+    assert quadric_roots(L(0, 1), general(_diagonal(TINY), constant=-TINY/256), .07) == (0.,)
+    # the None-only skip also holds on the cone arm
+    assert _support_roots(L(-2.**100, 2.**100, 0, .5), CONE, .01, lambda: None, certify_roots=False) == (.5,)
+    # a line passing 1.2e-16 from the cone apex: two exact roots 1.4e-17 apart, one station
+    from anygeometry.quadric_algebra import QuadricSupport
+    apex = QuadricSupport("cone", (0., 2., 0.), (1., 0., 0.), 0., 1/3)
+    line = LinePath((1.2246467991473532e-16, 2., -3.), (1.2246467991473532e-16, 2., 3.))
+    assert quadric_roots(line, apex, 1e-9) == (.5,)

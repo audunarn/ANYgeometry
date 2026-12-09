@@ -73,14 +73,21 @@ _MEMO_SIZE = 8192
 _MEMO_LOCK = threading.Lock()      # eviction and insertion are one step, so the size bound holds between threads
 
 
-def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=None):
+def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=None, certify_roots=True):
     """Parameters in ``[0, 1]`` where ``curve`` lies on ``quadric``; ``None`` if the whole curve does.
 
     The answer depends only on the curve and the support, and every facet that shares a boundary edge or
     a trace asks it again, so exact answers are remembered (a cancelled solve is not; curves that cannot
-    be hashed are recomputed).
+    be hashed are recomputed). ``certify_roots=False`` is for callers that only
+    test for ``None``: a tuple is then main's float tuple, unproved and not
+    remembered.
     """
     quadric = QuadricSupport.from_surface(quadric)
+    if not certify_roots:
+        try:
+            return _MEMO[(curve, quadric, tolerance)]
+        except (KeyError, TypeError):
+            return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False)
     try:
         key = (curve, quadric, tolerance)
         hash(key)
@@ -98,7 +105,7 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     return result
 
 
-def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
+def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, *, certify_roots=True):
     from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import EllipticArc
     if isinstance(curve, (LinePath, EllipticArc, BezierPath)):
@@ -110,6 +117,8 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
                 raise GeometryError("curve/quadric predicate cancelled")
         published, coefficients, origin = _legacy_curve_quadric_roots(curve, quadric, tolerance,
                                                                       cancellation_check)
+        if published is not None and not certify_roots:
+            return published
         return certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check)
     return _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
 

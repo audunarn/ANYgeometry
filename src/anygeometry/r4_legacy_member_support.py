@@ -13,16 +13,23 @@ cylinder:
   in the length band ``[R - tol, R + tol]``.  This is the band as a length,
   not main's symmetric band of the squared distance, which admitted radial
   errors above ``tol`` on the inner side.
-* A tuple of stations is in order-preserving one-to-one correspondence with
-  the exact distinct roots of the radial equation: every root certainly inside
-  ``[0, 1]`` is published, every published station ``p`` matches one root
-  ``rho`` with ``|C(p)_published - C(rho)| <= tol + ROUNDING_ULPS*u*scale``,
-  where ``C(p)_published`` is the float evaluation of the curve at ``p`` (the
+* A tuple of strictly increasing stations is in order-preserving one-to-one
+  correspondence with runs of consecutive exact distinct roots of the support
+  equation, covering every root not certainly outside ``[0, 1]`` (a run of
+  several roots is a contact cluster that main rounded into one station, such
+  as a line passing 1e-16 from a cone apex); a root
+  certainly below 0 (above 1) may only be matched by the station 0 (1), which
+  is main's clamp to the end.  Each published station ``p`` and its root
+  ``rho`` satisfy ``|C(p)_published - C(rho)|_1 <= tol + ROUNDING_ULPS*u*scale``,
+  holds for every root of the station's run, where ``C(p)_published`` is the float evaluation of the curve at ``p`` (the
   world point the member route publishes) and ``scale`` is the larger of the
-  radius and the largest coordinate magnitude of the exact contact point
-  ``C(rho)`` (a rounding bound of the contact itself, not of the curve's
-  extent).  Roots just outside ``[0, 1]`` may be published (main's clamp to
-  the end) or omitted.
+  cylinder radius (0 on other quadrics) and a lower bound of the largest
+  coordinate magnitude of the exact contact ``C(rho)`` (a rounding bound of the
+  contact itself, not of the curve's extent).
+
+Any failure inside a proof (overflow, an unseparated root, a budget) is the
+typed refusal; a cancellation raised by the caller's ``check`` passes through
+unchanged.
 
 No float midpoint of a root bracket is published: the published stations are
 main's floats, only checked here.
@@ -101,20 +108,19 @@ def _prove_polynomial_band(coefficients, lower, upper, check):
         pending.append((depth+1, tuple(row[0] for row in levels)))
 
 
-def _de_casteljau(controls, parameter):
-    work = list(controls)
-    while len(work) > 1:
-        work = [tuple((1-parameter)*a+parameter*b for a, b in zip(p, q, strict=True))
-                for p, q in zip(work, work[1:])]
-    return work[0]
-
-
 def _polynomial_roots(coefficients, check):
     if not any(coefficients):
         _refuse("the curve lies exactly on the support but finite stations were published")
-    return tuple(Box(root.lower, root.upper) for root in isolate_real_roots(
+    return _separated(Box(root.lower, root.upper) for root in isolate_real_roots(
         coefficients, interval=(-1, 2), tolerance=ROOT_WIDTH,
         cancellation_check=lambda: _poll(check)))
+
+
+def _separated(boxes):
+    boxes = tuple(sorted(boxes, key=lambda box: (box.lo, box.hi)))
+    if any(not a.hi < b.lo for a, b in zip(boxes, boxes[1:])):
+        _refuse("exact root enclosures are not separated")
+    return boxes
 
 
 # -- elliptic arcs ----------------------------------------------------------------
@@ -165,14 +171,14 @@ def _arc_roots(coefficients, start, sweep, check):
     extension = Fraction(1, 8)
     boxes = lifted_harmonic_roots(coefficients, start-extension*sweep, sweep*(1+2*extension), check)
     scale = 1+2*extension
-    return tuple(Box(box.lo*scale-extension, box.hi*scale-extension) for box in boxes)
+    return _separated(Box(box.lo*scale-extension, box.hi*scale-extension) for box in boxes)
 
 
-def _arc_point_boxes(center, u, v, angle):
+def _arc_point_boxes(center, u, v, angle, hi=None):
     for level in range(L_MAX+1):
         engine = Canonical(level)
         try:
-            sine, cosine = engine.sincos(angle)
+            sine, cosine = engine.sincos(engine.box(angle, hi))
             return tuple(engine.add(c, engine.add(engine.mul(a, cosine), engine.mul(b, sine)))
                          for c, a, b in zip(center, u, v, strict=True))
         except _BudgetExhausted:
@@ -182,33 +188,53 @@ def _arc_point_boxes(center, u, v, angle):
 
 # -- correspondence ---------------------------------------------------------------
 
-def _match(published, roots, tolerance, speed, distance, magnitude, check):
-    """Order-preserving one-to-one correspondence of main's stations and exact roots."""
+def _match(published, roots, tolerance, radius, residual, check):
+    """Order-preserving one-to-one correspondence of main's stations and exact roots.
+
+    ``residual(station, root)`` returns an upper bound of the L1 distance from the
+    published world point at ``station`` to the exact contact, and a lower bound
+    of the contact's largest coordinate magnitude.
+    """
     published = tuple(published)
-    if any(b < a for a, b in zip(published, published[1:])):
-        _refuse("published stations are not ordered")
-    index = 0
-    for station in published:
-        check()
-        if not 0 <= station <= 1:
-            _refuse("published station lies outside the curve")
-        exact_station = Fraction(station)
-        evaluation = distance(station)
-        while True:
-            if index == len(roots):
-                _refuse("a published station has no exact root")
-            root = roots[index]
-            gap = max(abs(exact_station-root.lo), abs(exact_station-root.hi))
-            bound = tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude(root)
-            if evaluation+speed*gap <= bound:
-                index += 1
-                break
-            if root.lo >= 0 and root.hi <= 1:
-                _refuse("an exact root inside the curve is not published within the bound")
-            index += 1
-    for root in roots[index:]:
-        if root.lo >= 0 and root.hi <= 1:
-            _refuse("an exact root inside the curve is not published")
+    if any(not 0 <= station <= 1 for station in published):
+        _refuse("published station lies outside the curve")
+    if any(not a < b for a, b in zip(published, published[1:])):
+        _refuse("published stations are not strictly increasing")
+
+    def optional(root):
+        return root.hi < 0 or root.lo > 1
+
+    cache = {}
+
+    def fits(i, j):
+        if (i, j) not in cache:
+            check()
+            station, root = published[i], roots[j]
+            if (root.hi < 0 and station != 0) or (root.lo > 1 and station != 1):
+                cache[i, j] = False
+            else:
+                distance, magnitude = residual(station, root)
+                cache[i, j] = distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude)
+        return cache[i, j]
+
+    reachable = {(len(published), len(roots))}
+    for j in range(len(roots)-1, -1, -1):
+        if optional(roots[j]) and (len(published), j+1) in reachable:
+            reachable.add((len(published), j))
+    for i in range(len(published)-1, -1, -1):
+        for j in range(len(roots)-1, -1, -1):
+            if (i, j+1) in reachable and optional(roots[j]):
+                reachable.add((i, j))
+                continue
+            # one station may stand for a run of consecutive roots, each within its bound
+            k = j
+            while k < len(roots) and fits(i, k):
+                if (i+1, k+1) in reachable:
+                    reachable.add((i, j))
+                    break
+                k += 1
+    if (0, 0) not in reachable:
+        _refuse("published stations do not correspond to the exact roots within the bound")
 
 
 # -- general harmonics (for the quadric band of an arc) ------------------------------
@@ -241,6 +267,9 @@ def _harmonic_sum(*terms):
 def _prove_nonnegative_harmonic(harmonic, start, end, check):
     """Prove sum a_k cos(k x)+b_k sin(k x) >= 0 on [start, end] by enclosures and a Lipschitz bound."""
     if not any(a or b for a, b in harmonic.values()):
+        return
+    constant = harmonic.get(0, (Fraction(0), Fraction(0)))[0]
+    if constant >= sum(abs(a)+abs(b) for k, (a, b) in harmonic.items() if k):
         return
     derivative = sum(k*(abs(a)+abs(b)) for k, (a, b) in harmonic.items())
     for level in range(L_MAX+1):
@@ -286,6 +315,11 @@ def _polynomial_sum(length, *terms):
 
 
 def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check):
+    return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
+                                                    origin, guarded), check)
+
+
+def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin, check):
     """Prove main's ``curve_quadric_roots`` answer for a line, Bezier path or elliptic arc.
 
     ``coefficients`` is main's exact support equation of the curve (power basis
@@ -302,6 +336,8 @@ def certify_quadric_support(curve, quadric, tolerance, published, coefficients, 
     if tol < 0:
         _refuse("negative tolerance")
     matrix, linear, _constant = quadric.exact_relative(origin)
+    if any(matrix[i][j] != matrix[j][i] for i in range(3) for j in range(i)):
+        _refuse("a quadric with a nonsymmetric matrix has no certified expansion")
     if isinstance(curve, EllipticArc):
         start, sweep = Fraction(curve.start_angle), Fraction(curve.sweep_angle)
         if sweep == 0:
@@ -345,33 +381,62 @@ def certify_quadric_support(curve, quadric, tolerance, published, coefficients, 
 
 def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check, radius):
     roots = _arc_roots(coefficients, start, sweep, check)
-    speed = abs(sweep)*(_l1(u)+_l1(v))
 
-    def distance(station):
+    def residual(station, root):
         position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
-        boxes = _arc_point_boxes(center, u, v, start+sweep*Fraction(station))
-        return sum(max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes))
-
-    def magnitude(root):
-        boxes = _arc_point_boxes(center, u, v, start+sweep*root.lo)
-        return max(radius, *(max(abs(box.lo), abs(box.hi)) for box in boxes))
-    _match(published, roots, tol, speed, distance, magnitude, check)
+        low, high = sorted((start+sweep*root.lo, start+sweep*root.hi))
+        boxes = _arc_point_boxes(center, u, v, low, high)
+        distance = sum(max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes))
+        magnitude = max(min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else 0 for box in boxes)
+        return distance, magnitude
+    _match(published, roots, tol, radius, residual, check)
 
 
 def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check, radius=Fraction(0)):
     roots = _polynomial_roots(coefficients, check)
-    degree = len(controls)-1
-    speed = degree*max(_l1(tuple(b-a for a, b in zip(p, q, strict=True)))
-                       for p, q in zip(controls, controls[1:]))
+    power = bezier_power(controls)
 
-    def magnitude(root):
-        return max(radius, *map(abs, _de_casteljau(controls, root.lo)))
+    def point(parameter):
+        total = (Fraction(0),)*3
+        for vector in reversed(power):
+            total = tuple(t*parameter+a for t, a in zip(total, vector, strict=True))
+        return total
 
-    def distance(station):
+    def residual(station, root):
         position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
-        exact_point = _de_casteljau(controls, Fraction(station))
-        return _l1(tuple(a-b for a, b in zip(position, exact_point, strict=True)))
-    _match(published, roots, tol, speed, distance, magnitude, check)
+        reach = max(abs(root.lo), abs(root.hi))
+        speed = sum(k*_l1(vector)*reach**(k-1) for k, vector in enumerate(power) if k)
+        slack = speed*(root.hi-root.lo)
+        contact = point(root.lo)
+        distance = _l1(tuple(a-b for a, b in zip(position, contact, strict=True)))+slack
+        return distance, max(Fraction(0), max(map(abs, contact))-slack)
+    _match(published, roots, tol, radius, residual, check)
+
+
+class _CheckRaised(Exception):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+
+def _proved(body, check):
+    """Run a proof; caller cancellations pass through, every other failure is the typed refusal."""
+    from .errors import GeometryError
+
+    def guarded():
+        try:
+            check()
+        except BaseException as error:
+            raise _CheckRaised(error) from None
+    try:
+        return body(guarded)
+    except _CheckRaised as raised:
+        raise raised.error from None
+    except R4MemberSupportRefusal:
+        raise
+    except (GeometryError, ArithmeticError, ValueError, TypeError) as error:
+        raise R4MemberSupportRefusal(
+            f"member support: proof failed ({type(error).__name__}: {error})") from error
 
 
 def certify_cylinder_support(curve, support, tolerance, published, check, *, certify_roots=True):
@@ -386,6 +451,13 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
 
     if published is not None and not certify_roots:
         return published
+    return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded), check)
+
+
+def _certify_cylinder(curve, support, tolerance, published, check):
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+
     check()
     origin, axis, norm, radius = _radial_data(support)
     lower, upper = _band(support, tolerance)
