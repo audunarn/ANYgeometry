@@ -637,14 +637,15 @@ class Ledger:
                         # Declared default False, guarded by a restoring context
                         # manager: inactive switch, not an active work/budget token.
                         continue
-                    if (path == 'anygeometry._planning_document_scope._NO_INTERIOR' and value is False
-                            and objects[path] not in contextvars.copy_context()
-                            and contextvars.Context().run(objects[path].get) is False):
+                    if path == 'anygeometry._planning_document_scope._NO_INTERIOR':
                         # Declared default False and never set in this context: the
                         # qualified-document scope (set only inside a restoring
-                        # try/finally) is inactive. An explicit set, True or False,
-                        # remains an active context and declines.
-                        continue
+                        # try/finally) is inactive. Any explicit set (True, False,
+                        # None, empty) or another default is an active context.
+                        if (value is False and objects[path] not in contextvars.copy_context()
+                                and contextvars.Context().run(objects[path].get) is False):
+                            continue
+                        raise QualificationDecline('active context declines: ' + path)
                     if value is not None and not (type(value) in (tuple, dict, list, set) and len(value) == 0):
                         raise QualificationDecline('active context declines: ' + path)
                 elif len(value):

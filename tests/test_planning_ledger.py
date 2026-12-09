@@ -150,7 +150,7 @@ def test_junction_switch_uses_its_declared_inactive_value(enabled):
         ledger.prepare(owned_worker=True)
 
 
-@pytest.mark.parametrize('state', ['default', 'set-true', 'set-false', 'default-true'])
+@pytest.mark.parametrize('state', ['default', 'set-true', 'set-false', 'set-none', 'set-empty', 'default-true'])
 def test_document_scope_admits_only_its_unset_default(state):
     # The qualified-document scope is inactive only at its unset default False.
     # Any explicit set (including False) or a changed default stays an active context.
@@ -159,8 +159,8 @@ def test_document_scope_admits_only_its_unset_default(state):
     objects = {}
     report = p.inventory((module,), store_objects=objects)
     ledger = ledger_api().build_ledger(report, objects, modules=(module,))
-    token = (module._NO_INTERIOR.set(state == 'set-true')
-             if state in ('set-true', 'set-false') else None)
+    values = {'set-true': True, 'set-false': False, 'set-none': None, 'set-empty': ()}
+    token = module._NO_INTERIOR.set(values[state]) if state in values else None
     try:
         if state == 'default':
             ledger.prepare(owned_worker=True)

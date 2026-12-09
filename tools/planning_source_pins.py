@@ -7,8 +7,10 @@ review gate, not a cache key: re-pin a module only after reviewing its source
 change for new direct or dynamic GeometryModel calls that _MODEL_CALLER_EDGES
 (or the role edges) do not declare.
 
-    PYTHONPATH=src py -3.14 tools/planning_source_pins.py            # check, exit 1 on drift
-    PYTHONPATH=src py -3.14 tools/planning_source_pins.py --repin anygeometry.material_arrangement
+    py -3.14 tools/planning_source_pins.py            # check, exit 1 on drift
+    py -3.14 tools/planning_source_pins.py --repin anygeometry.material_arrangement
+
+Digests are of the files under this checkout's src/, whatever PYTHONPATH says.
 
 --repin rewrites only the named modules' digests, in the common table and in
 every role table that pins them, keeping the manifest's bytes otherwise intact.
@@ -17,7 +19,6 @@ every role table that pins them, keeping the manifest's bytes otherwise intact.
 import argparse
 import ast
 import hashlib
-import importlib
 from pathlib import Path
 import re
 import sys
@@ -43,8 +44,21 @@ def _rows(tables):
         yield from ((role, module, digest) for module, digest in pins.items())
 
 
+def _source(module):
+    """The pinned module's file in THIS checkout (src/), never whichever copy is importable."""
+    parts = module.split('.')
+    base = MANIFEST.parents[1].joinpath(*parts)
+    path = base / '__init__.py' if base.is_dir() else base.with_suffix('.py')
+    if not path.is_file():
+        raise SystemExit('pinned module has no source in this checkout: ' + module)
+    loaded = sys.modules.get(module)
+    if loaded is not None and Path(loaded.__file__).resolve() != path.resolve():
+        raise SystemExit(f'{module} is imported from {loaded.__file__}, not this checkout')
+    return path
+
+
 def _digest(module):
-    return hashlib.sha256(Path(importlib.import_module(module).__file__).read_bytes()).hexdigest()
+    return hashlib.sha256(_source(module).read_bytes()).hexdigest()
 
 
 def main(argv=None):
