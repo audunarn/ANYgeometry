@@ -345,13 +345,15 @@ def _cap_pieces(angles, z=0.):
 def test_a_cap_traversed_three_times_over_a_stretch_is_not_a_rectangle(split):
     """Bottom cap 0 -> 2 -> p -> 2 -> tau, p = tau(1+4t): [2, tau] is traversed three times. Unsplit it was False;
     with a vertex x = tau(1+t/2) on both legs between 2 and p the last pieces wrap to the low chart copy and the
-    coverage scan answered True (also on 368d73b). The pieces' total length exceeds the cap side: False."""
+    coverage scan answered True (also on 368d73b). Owner decision C-cap (2026-12-09): a split full-turn cap is a
+    typed refusal (False with the one-cover rule before C-cap)."""
     t = 1e-10
     p, x = math.tau*(1+4*t), math.tau*(1+t/2)
     angles = (0., 2., x, p, x, 2., math.tau) if split else (0., 2., p, 2., math.tau)
     _, up, top, down = _rectangle(0., math.tau).boundaries[0]
     domain = MaterialDomain(7, _rectangle(0., math.tau).support, ((*_cap_pieces(angles), up, top, down),))
-    assert _rectangular_cylinder(domain, t) is False
+    with pytest.raises(TrimMembershipRefusal, match="full turn cap is split"):
+        _rectangular_cylinder(domain, t)
 
 
 @pytest.mark.parametrize("sweep", [1., math.pi])
@@ -416,8 +418,13 @@ def _off_centre_full_turn(sweep, split, reverse_pieces=False, t=1e-12, radius=.0
 def test_split_off_centre_caps_keep_their_actual_azimuths(sweep, split):
     """Codex (introduced by the one-cover rule): an arc whose ends lift to different chart copies was re-anchored by
     its parameter sweep instead of a whole period; off centre that moved an end ~1.8 t below the side start and the
-    start check rejected the valid split cap. The copy shift is a whole period of the actual lifted azimuth."""
-    assert _rectangular_cylinder(_off_centre_full_turn(sweep, split), 1e-12) is True
+    start check rejected the valid split cap. Owner decision C-cap (2026-12-09): the split form refuses; the single
+    arc is a rectangle."""
+    if split:
+        with pytest.raises(TrimMembershipRefusal, match="full turn cap is split"):
+            _rectangular_cylinder(_off_centre_full_turn(sweep, split), 1e-12)
+    else:
+        assert _rectangular_cylinder(_off_centre_full_turn(sweep, split), 1e-12) is True
 
 
 def _cap_side(stations, sweep=math.pi, radius=2., height=1.):
@@ -443,3 +450,25 @@ def test_gaps_within_the_tolerance_do_not_hide_a_retrace():
     g = .75*t
     stations = [(0., .25), (.25, .25-1.5*t), (.25-1.5*t, .5), (.5+g, .625), (.625+g, .75), (.75+g, 1.)]
     assert _rectangular_cylinder(_cap_side(stations), t) is False
+
+
+def _ruling_side(pieces, t):
+    """A partial rectangle (sweep 1, height 1) whose u = 1 ruling is the given axial pieces."""
+    domain = _rectangle(0., 1., 2., 1.)
+    bottom, up, top, down = domain.boundaries[0]
+    x, y = up.curve.start[:2]
+    rulings = [ArrangementPath(LinePath((x, y, a), (x, y, b))) for a, b in pieces]
+    return _rectangular_cylinder(MaterialDomain(7, domain.support, ((bottom, *rulings, top, down),)), t)
+
+
+def test_a_leading_gap_is_counted_once():
+    """Codex review round 2: pieces [.75t, .5], [.5-.5t, 1] miss .75t and repeat .5t, both within t: True (the
+    leading gap was counted in the repeated measure too and rejected it)."""
+    t = 2.**-20
+    assert _ruling_side([(.75*t, .5), (.5-.5*t, 1.)], t) is True
+
+
+def test_a_piece_below_the_side_start_does_not_hide_a_repeat():
+    """Codex review round 2: [-.75t, -.5t], [0, .35], [.35-.625t, .7], [.7-.625t, 1] repeat 1.25t: False."""
+    t = 2.**-20
+    assert _ruling_side([(-.75*t, -.5*t), (0., .35), (.35-.625*t, .7), (.7-.625*t, 1.)], t) is False

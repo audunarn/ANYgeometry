@@ -1573,8 +1573,7 @@ def _rectangular_cylinder(domain, tolerance):
         return False
 
     full_turn = abs(support.sweep_angle) == math.tau
-    if support.sweep_angle:
-        # One full turn in chart units, 2*pi/|sweep| (not 1 for a binary64 tau): chart copies are this far apart.
+    if full_turn:
         from .exact_predicates import Canonical
         pi = Canonical(1).pi()
         sweep = abs(exact(support.sweep_angle))
@@ -1668,15 +1667,8 @@ def _rectangular_cylinder(domain, tolerance):
                     low, high = min(first.lo, second.lo), max(first.hi, second.hi)
                     return -slack <= low and high <= 1+slack
 
-                # The copies differ by a whole number of periods of the ACTUAL lifted azimuths (Codex review of the
-                # one-cover rule: shifting by the parameter sweep moved an off-centre cap's end by its azimuth error,
-                # below the side start). ``shift`` must be certified within 3/|sweep| of a nonzero multiple of it.
-                turns = round((shift.lo+shift.hi)/(period.lo+period.hi))
-                moved = Box(min(turns*period.lo, turns*period.hi), max(turns*period.lo, turns*period.hi))
-                if turns == 0 or not (-half_period < shift.lo-moved.hi and shift.hi-moved.lo < half_period):
-                    refuse("the ends of an arc are lifted onto different chart copies")
-                from_start = (start[0], Box(end[0].lo-moved.hi, end[0].hi-moved.lo))
-                from_end = (Box(start[0].lo+moved.lo, start[0].hi+moved.hi), end[0])
+                from_start = (start[0], Box(start[0].lo+delta, start[0].hi+delta))
+                from_end = (Box(end[0].lo-delta, end[0].hi-delta), end[0])
                 fits = [anchored for anchored in (from_start, from_end) if spans(*anchored)]
                 if len(fits) != 1:
                     refuse("the ends of an arc are lifted onto different chart copies")
@@ -1708,6 +1700,11 @@ def _rectangular_cylinder(domain, tolerance):
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
     chains = list(covered.values())
     if full_turn:
+        if len(covered[2]) > 1 or len(covered[3]) > 1:
+            # Owner decision C-cap (2026-12-09): a full turn cap must be ONE arc piece; a split cap is a typed
+            # refusal (tolerance measures on a side that wraps through the period are not stable under splitting,
+            # Codex review of the one-cover rule, round 2).
+            refuse("a full turn cap is split into several pieces")
         # The seam rulings (all in covered[0]) traverse the one seam line twice, once per rectangle side: every
         # point of [0, 1] must be covered EXACTLY twice (overlaps within the tolerance aside); fewer is a gap, more
         # is a retrace or an excursion past a cap (Codex, A5 round 1). Decided by multiplicity, not by building
@@ -1739,34 +1736,39 @@ def _rectangular_cylinder(domain, tolerance):
         chains = [covered[2], covered[3]]
     for intervals in chains:
         right = gaps = Box(exact(0), exact(0))
-        for lower, upper in sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi)):
+        for index, (lower, upper) in enumerate(sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi))):
             if lower.lo > right.hi+bound:
                 return False
             if lower.hi > right.lo+bound:
                 refuse("a coverage gap is not decided within the tolerance")
-            # The missing measure is summed over the junctions (Codex review of the one-cover rule: gaps each within
-            # the tolerance hid a retrace from the length test below).
-            gaps = Box(gaps.lo+max(lower.lo-right.hi, 0), gaps.hi+max(lower.hi-right.lo, 0))
-            right = Box(max(right.lo, upper.lo), max(right.hi, upper.hi))
-        if gaps.lo > bound:
-            return False
-        if gaps.hi > bound:
-            refuse("the missing measure of a rectangle side is not decided within the tolerance")
+            if index:
+                # Internal gaps are summed (Codex review of the one-cover rule: gaps each within the tolerance hid
+                # a retrace from the length test below). The leading and trailing parts are added further down.
+                gaps = Box(gaps.lo+max(lower.lo-right.hi, 0), gaps.hi+max(lower.hi-right.lo, 0))
+                right = Box(max(right.lo, upper.lo), max(right.hi, upper.hi))
+            else:
+                # The reach starts at the first piece, not at 0: a piece below 0 must not hide the gap after it.
+                right = upper
         closed = within(right, 1)
         if closed is None:
             refuse("the coverage end is not decided within the tolerance")
         if not closed:
             return False
-        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and its pieces'
-        # total length may exceed the covered measure (span minus the summed gaps) by at most the tolerance. A
-        # retrace, a wrap past the period or an excursion beyond a side end adds length however the pieces are
-        # split; per-junction overlap tests do not see it.
+        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and end at 1 within
+        # the tolerance; the measure of [0, 1] it misses (leading part, internal gaps, trailing part) and the
+        # measure it covers more than once (total length minus the covered measure) are each at most the
+        # tolerance. A retrace, a wrap or an excursion beyond a side end adds length however the pieces are split.
         lowest = Box(min(lower.lo for lower, _ in intervals), min(lower.hi for lower, _ in intervals))
         begins = within(lowest, 0)
         if begins is None:
             refuse("the coverage start is not decided within the tolerance")
         if not begins:
             return False
+        missing = Box(max(lowest.lo, 0)+gaps.lo+max(1-right.hi, 0), max(lowest.hi, 0)+gaps.hi+max(1-right.lo, 0))
+        if missing.lo > bound:
+            return False
+        if missing.hi > bound:
+            refuse("the missing measure of a rectangle side is not decided within the tolerance")
         total = Box(sum(upper.lo-lower.hi for lower, upper in intervals),
                     sum(upper.hi-lower.lo for lower, upper in intervals))
         excess = Box(total.lo-(right.hi-lowest.lo)+gaps.lo, total.hi-(right.lo-lowest.hi)+gaps.hi)
