@@ -1,0 +1,74 @@
+"""R4 default route, inventory ``_child_support``: rectangular-child decisions use exact station boxes.
+
+The float rows of ``MaterialDomain.uv`` snap angles within 64 eps; a tolerance below the snap was decided by
+the snap. The values of the child stay the float rows; the decisions come from the stored chart.
+"""
+from __future__ import annotations
+
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from anygeometry import batch_intersections
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.surfaces import Cylinder
+
+
+def _fixture(start, sweep, radius, height, slip=0.):
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, start, sweep)
+
+    def point(fraction, z, extra=0.):
+        angle = start+fraction*sweep+extra
+        return radius*math.cos(angle), radius*math.sin(angle), z
+
+    def arc(z):
+        u = (radius*math.cos(start), radius*math.sin(start), 0.)
+        v = (-radius*math.sin(start), radius*math.cos(start), 0.)
+        return EllipticArc((0., 0., z), u, v, 0., sweep)
+
+    curves = [arc(0.), LinePath(point(1, 0.), point(1, height)), arc(height).subcurve(1., 0.),
+              LinePath(point(0, height, slip), point(0, 0.))]
+    uses = [SimpleNamespace(edge=index, forward=True) for index in range(4)]
+    model = SimpleNamespace(
+        edges={index: SimpleNamespace(curve=curve) for index, curve in enumerate(curves)},
+        oriented_start_vertex=lambda use: use.edge, vertex_position=lambda vertex: curves[vertex].evaluate(0.),
+        _detect_corners=lambda outer: (0, 1, 2, 3))
+    return support, model, tuple(uses), curves
+
+
+def _child(monkeypatch, tolerance, *geometry, slip=0.):
+    support, model, uses, curves = _fixture(*geometry, slip)
+    monkeypatch.setattr(batch_intersections, "freeze_edge", lambda _model, edge: curves[edge])
+    face = SimpleNamespace(id=9, surface=support, parameterization=None)
+    return support, batch_intersections._child_support(model, face, uses, (), tolerance)
+
+
+@pytest.mark.parametrize("start", [0., .3, 5.9])
+def test_ordinary_tolerance_still_rebases_the_child(monkeypatch, start):
+    support, (outer, child, _, _) = _child(monkeypatch, 1e-9, start, 1., 2., 3.)
+    assert child is not support and isinstance(child, Cylinder)
+
+
+def test_a_tolerance_below_the_angle_snap_is_not_decided_by_the_snap(monkeypatch):
+    """The side line's top end is 1e-17 rad off the chart start; the float chart snapped it onto the start
+    (rectangular), the exact chart says the line is not along an axis within 1e-19."""
+    support, (outer, child, _, _) = _child(monkeypatch, 1e-19, 0., 1., 1., 1., slip=1e-17)
+    assert child is support
+
+
+def test_an_undecided_station_comparison_is_a_typed_refusal(monkeypatch):
+    from anygeometry import r4_angular_loop
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    real = r4_angular_loop.station_uv
+
+    def widened(chart, curve, parameter):
+        return tuple(Box(box.lo-1e-12, box.hi+1e-12) for box in real(chart, curve, parameter))
+
+    monkeypatch.setattr(r4_angular_loop, "station_uv", widened)
+    with pytest.raises(TrimMembershipRefusal):
+        _child(monkeypatch, 1e-15, 0.3, 1., 2., 3.)

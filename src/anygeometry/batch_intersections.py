@@ -1581,6 +1581,10 @@ def _rectangular_cylinder(domain, tolerance):
             if np.linalg.norm(radial) > tolerance or max(abs(np.linalg.norm(vector)-support.radius)
                 for vector in (curve.u_vector, curve.v_vector)) > tolerance:
                 return False
+            # A circle: the two basis vectors are perpendicular (a skew pair of radius-length vectors is an
+            # ellipse that leaves the cylinder between its ends). The copy test below relies on this.
+            if abs(float(np.asarray(curve.u_vector) @ np.asarray(curve.v_vector))) > tolerance*support.radius:
+                return False
             coordinate, varying = 1, 0
         else:
             return False
@@ -1603,9 +1607,10 @@ def _rectangular_cylinder(domain, tolerance):
                 refuse("the arc orientation is not exact")
             delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
             shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
-            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units; an off-centre arc
-            # within the shape tolerance (radius >= 16 tolerance, enforced here) moves the azimuth advance by at
-            # most about 0.13 rad, i.e. 0.13/|sweep| units: the half period 3/|sweep| separates the two.
+            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units; a circular arc
+            # (perpendicular basis, radii and centre within the shape tolerance, radius >= 16 tolerance, enforced
+            # here) moves the azimuth advance from the parameter sweep by under 0.3 rad (centre, radii and skew each
+            # contribute under 0.13), i.e. 0.3/|sweep| units: the half period 3/|sweep| separates the two.
             if 16*bound > exact(support.radius):
                 refuse("the tolerance is too coarse for the arc's azimuth to be defined")
             half_period = Fraction(3)/abs(exact(support.sweep_angle))
@@ -3202,6 +3207,91 @@ def _snapped_chart_bounds(lower, upper, lengths, tolerance):
     return lower,upper
 
 
+def _exact_child_rectangle(domain, native_tolerance, support, tolerance):
+    """Decide the rectangular-child tests of ``_child_support`` on exact station boxes.
+
+    Returns ``(rectangular, extent_exceeds_tolerance, lowest_corner_index)``; raises ``TrimMembershipRefusal``
+    where a comparison cannot be decided (a decided False is returned as such).
+    """
+    from .exact_predicates import exact
+    from .r4_angular_loop import station_uv
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    bound = exact(native_tolerance)
+
+    def refuse(reason):
+        raise TrimMembershipRefusal(domain.face_id, "child_support", reason)
+
+    chart = domain._stored_angular_chart()
+    paths = domain.boundaries[0]
+    stations = [(station_uv(chart, path.curve, 0.), station_uv(chart, path.curve, 1.)) for path in paths]
+    rows = [pair[0] for pair in stations]
+
+    def distance(first, second):
+        """Box of |first-second|."""
+        low, high = first.lo-second.hi, first.hi-second.lo
+        if low <= 0 <= high:
+            return 0, max(-low, high)
+        return (low, high) if low > 0 else (-high, -low)
+
+    def within(first, second):
+        """True / False / None for |first-second| <= bound over the boxes."""
+        low, high = distance(first, second)
+        return True if high <= bound else (False if low > bound else None)
+
+    def any_of(verdicts):
+        return True if True in verdicts else (None if None in verdicts else False)
+
+    def all_of(verdicts):
+        return False if False in verdicts else (None if None in verdicts else True)
+
+    def extreme(coordinate, pick):
+        """Box of the true minimum / maximum of the coordinate over the rows."""
+        boxes = [row[coordinate] for row in rows]
+        return type(boxes[0])(pick(box.lo for box in boxes), pick(box.hi for box in boxes))
+
+    lower = [extreme(k, min) for k in (0, 1)]
+    upper = [extreme(k, max) for k in (0, 1)]
+    # per row: on a u side or on a v side
+    per_row = [any_of([any_of([within(row[0], lower[0]), within(row[0], upper[0])]),
+                       any_of([within(row[1], lower[1]), within(row[1], upper[1])])]) for row in rows]
+    flags = [all_of(per_row)]
+    for path, (first, last) in zip(paths, stations):
+        if isinstance(path.curve, LinePath):
+            flags.append(within(first[0], last[0]))
+        elif isinstance(path.curve, EllipticArc):
+            shape = (abs(float(np.asarray(path.curve.u_vector) @ support.axis)) <= tolerance
+                     and abs(float(np.asarray(path.curve.v_vector) @ support.axis)) <= tolerance)
+            flags.append(all_of([within(first[1], last[1]), shape]))
+        else:
+            flags.append(False)
+    rectangular = all_of(flags)
+    if rectangular is None:
+        refuse("a rectangular-child comparison is not decided on the station charts")
+    if not rectangular:
+        return False, False, None
+    tall = []
+    for k in (0, 1):
+        gap_low, gap_high = upper[k].lo-lower[k].hi, upper[k].hi-lower[k].lo
+        tall.append(True if gap_low > bound else (False if gap_high <= bound else None))
+    tall = all_of(tall)
+    if tall is None:
+        refuse("the extent of a rectangular child is not decided against the tolerance")
+    if not tall:
+        return True, False, None
+    candidates = [i for i, row in enumerate(rows) if within(row[1], lower[1]) is not False]
+    decided = [i for i in candidates if within(rows[i][1], lower[1]) is True]
+    if len(decided) != len(candidates) or not decided:
+        refuse("the lowest axial level of a rectangular child is not decided")
+    best = decided[0]
+    for i in decided[1:]:
+        if rows[i][0].hi < rows[best][0].lo:
+            best = i
+        elif not rows[best][0].hi < rows[i][0].lo:
+            refuse("the lowest angular corner of a rectangular child is not decided")
+    return True, True, best
+
+
 def _child_support(model, face, outer, holes, tolerance):
     """Rebase a proven rectangular support; general trims stay native charts.
 
@@ -3225,25 +3315,11 @@ def _child_support(model, face, outer, holes, tolerance):
         lower,upper=np.min(rows,axis=0),np.max(rows,axis=0)
         widest=max(support.radius_start,support.radius_end) if isinstance(support,Cone) else support.radius
         native_tolerance=tolerance/min(widest*abs(support.sweep_angle),support.height)
-        rectangular=all((abs(row[0]-lower[0])<=native_tolerance or abs(row[0]-upper[0])<=native_tolerance)
-                        or (abs(row[1]-lower[1])<=native_tolerance or abs(row[1]-upper[1])<=native_tolerance)
-                        for row in rows)
-        for path in domain.boundaries[0]:
-            first,last=domain.uv(path.curve,0.),domain.uv(path.curve,1.)
-            if isinstance(path.curve,LinePath):
-                rectangular &= abs(first[0]-last[0]) <= native_tolerance
-            elif isinstance(path.curve,EllipticArc):
-                rectangular &= (abs(first[1]-last[1])<=native_tolerance
-                    and abs(float(np.asarray(path.curve.u_vector) @ support.axis))<=tolerance
-                    and abs(float(np.asarray(path.curve.v_vector) @ support.axis))<=tolerance)
-            else:
-                rectangular=False
-        if rectangular and np.all(upper-lower>native_tolerance):
-            index=min(range(len(rows)),key=lambda i:(rows[i][1],rows[i][0]))
-            # Numerical equality on the lower axial level is qualified in
-            # physical tolerance before selecting the lowest angular corner.
-            index=min((i for i,row in enumerate(rows) if abs(row[1]-lower[1])<=native_tolerance),
-                      key=lambda i:rows[i][0])
+        # The float rows stay the VALUES of the child; every decision (rectangular sides, a non-degenerate
+        # extent, the lowest corner) is taken on the exact station boxes of the same stored chart, with a typed
+        # refusal where a comparison is undecided (R4 default route, inventory _child_support).
+        rectangular,tall,index=_exact_child_rectangle(domain,native_tolerance,support,tolerance)
+        if rectangular and tall:
             outer=outer[index:]+outer[:index]
             # A bound physically within tolerance of the parent's own bound is that bound: the float
             # local_uv of an unmoved boundary can differ from 0 or 1 by a few ulps between

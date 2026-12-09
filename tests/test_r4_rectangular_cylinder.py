@@ -113,3 +113,24 @@ def test_a_tolerance_coarser_than_the_arc_radius_is_a_refusal_not_a_guess():
     domain = MaterialDomain(5, support, ((ArrangementPath(arc), *sides),))
     with pytest.raises(TrimMembershipRefusal):
         _rectangular_cylinder(domain, 1e-7)
+
+
+def test_a_skew_cap_ellipse_is_not_a_circle():
+    """Codex re-review #4 (medium): basis vectors (1, e, 0) and (1, -e, 0) have radius-length norms but are not
+    perpendicular; the arc leaves the cylinder (midpoint radius sqrt 2). It must not be admitted as a cap."""
+    e = 1e-4
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., -math.atan(e), 2*math.atan(e))
+    norm = math.sqrt(1+e*e)
+    u, v = (1./norm, e/norm, 0.), (1./norm, -e/norm, 0.)
+
+    def arc(z):
+        return EllipticArc((0., 0., z), u, v, 0., math.pi/2)
+
+    def line(angle, z0, z1):
+        return LinePath((math.cos(angle), math.sin(angle), z0), (math.cos(angle), math.sin(angle), z1))
+
+    edge = math.atan(e)
+    loop = (ArrangementPath(arc(0.)), ArrangementPath(line(edge, 0., 1.)),
+            ArrangementPath(arc(1.).subcurve(1., 0.)), ArrangementPath(line(-edge, 1., 0.)))
+    assert _rectangular_cylinder(MaterialDomain(5, support, (loop,)), 1e-7) is False
+
