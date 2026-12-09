@@ -1543,6 +1543,7 @@ def _rectangular_cylinder(domain, tolerance):
         return False
     support = domain.support
     covered = {side: [] for side in range(4)}
+    anchored = set()   # cap sides holding a piece whose ends lift to different chart copies (decision 24)
     from fractions import Fraction
     from .exact_predicates import Box, exact, exact_cross, exact_dot, exact_vector
     from .r4_angular_loop import station_uv
@@ -1635,6 +1636,7 @@ def _rectangular_cylinder(domain, tolerance):
         # first so a definite rejection stays a rejection.
         chart = domain._stored_angular_chart()
         start, end = (station_uv(chart, curve, t) for t in (0., 1.))
+        copy_anchored = False
         if coordinate == 1:
             # An arc's two ends are lifted separately; both must be on the arc's own chart copy: the
             # difference of the lifted u equals the arc's signed sweep over the support's sweep.
@@ -1673,6 +1675,7 @@ def _rectangular_cylinder(domain, tolerance):
                 if len(fits) != 1:
                     refuse("the ends of an arc are lifted onto different chart copies")
                 start, end = (fits[0][0], start[1]), (fits[0][1], end[1])
+                copy_anchored = True
         ends = (start[coordinate], end[coordinate])
         if full_turn and coordinate == 0:
             # A full turn identifies its chart sides: the ruling's ends are put on the seam BEFORE any side is
@@ -1695,9 +1698,19 @@ def _rectangular_cylinder(domain, tolerance):
             side = 2*coordinate+1
         else:
             return False
+        if copy_anchored:
+            anchored.add(side)
         first, second = start[varying], end[varying]
         covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+    if not full_turn and any(len(covered[side]) > 1 for side in anchored):
+        # Owner decision 24 (C-cap extension, 2026-12-09): a cap side of several pieces in which a piece's ends lift
+        # to different chart copies is a typed refusal. Such a piece is anchored by its parameter sweep, which is
+        # off by the arc's azimuth error; in a split side that error entered the summed gap and repeat measures and
+        # made the verdict depend on how the cap is split (Codex review of C-cap, round 2); a full turn refuses any
+        # split cap below (decision C-cap). Single-arc caps keep the
+        # anchoring with per-end checks; pieces lifted on one copy have exact azimuths and are unchanged.
+        refuse("a split cap has a piece lifted onto two chart copies")
     chains = list(covered.values())
     if full_turn:
         if len(covered[2]) > 1 or len(covered[3]) > 1:

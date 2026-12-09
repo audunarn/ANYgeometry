@@ -480,7 +480,8 @@ def test_side_ends_are_judged_per_end_not_summed(sign, split):
     """Codex review of C-cap: t = 2**-20, r = 1/8, sweep +-(tau - 2t), bottom cap centre moved by (0, -.65 t S r, 0):
     the cap covers about [-.65t, 1-.65t], each end within t. Delta anchoring puts the split form's first end at about
     +.65t; summing leading and trailing shortfalls (1.3t) rejected it. Side ends are checked per end; only internal
-    gaps are summed."""
+    gaps are summed. Owner decision 24 (2026-12-09): the split form has a piece lifted onto two chart copies and is a
+    typed refusal; the single arc keeps True."""
     t, r = 2.**-20, 1/8
     sweep = sign*(math.tau-2*t)
     support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), r, 1., 0., sweep)
@@ -493,4 +494,59 @@ def test_side_ends_are_judged_per_end_not_summed(sign, split):
     bottom = [ArrangementPath(EllipticArc(centre, (r, 0., 0.), (0., r, 0.), a, b-a)) for a, b in zip(cuts, cuts[1:])]
     top = ArrangementPath(EllipticArc((0., 0., 1.), (r, 0., 0.), (0., r, 0.), 0., sweep).subcurve(1., 0.))
     loop = (*bottom, ArrangementPath(LinePath(at(1., 0.), at(1., 1.))), top, ArrangementPath(LinePath(at(0., 1.), at(0., 0.))))
-    assert _rectangular_cylinder(MaterialDomain(15, support, (loop,)), t) is True
+    if split:
+        with pytest.raises(TrimMembershipRefusal, match="piece lifted onto two chart copies"):
+            _rectangular_cylinder(MaterialDomain(15, support, (loop,)), t)
+    else:
+        assert _rectangular_cylinder(MaterialDomain(15, support, (loop,)), t) is True
+
+
+# --- Owner decision 24 (C-cap extension, 2026-12-09): Codex review of C-cap, round 2.
+
+def _copy_split():
+    return pytest.raises(TrimMembershipRefusal, match="piece lifted onto two chart copies")
+
+
+def _nearly_full_partial(sign, pieces, t=2.**-20, r=.125, off=.65):
+    """Codex round-2 family: sweep sign*(tau - 2t), radius 1/8, height 1, bottom cap centre (0, -sign*off*t*S*r, 0),
+    bottom pieces given as (start, end) parameter angles (multiplied by sign)."""
+    S = math.tau-2*t
+    domain = _rectangle(0., sign*S, r, 1.)
+    _, up, top, down = domain.boundaries[0]
+    centre = (0., -sign*off*t*S*r, 0.)
+    bottom = [ArrangementPath(EllipticArc(centre, (r, 0., 0.), (0., r, 0.), sign*a, sign*(b-a))) for a, b in pieces]
+    return MaterialDomain(15, domain.support, ((*bottom, up, top, down),))
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("split", [False, True])
+def test_a_split_cap_with_a_piece_on_two_chart_copies_refuses_phantom_gap(sign, split):
+    """Codex C-cap round 2, finding 1: pieces (.70tW -> .80tW), (0 -> 4.5), (4.5 + .75tW -> W); the (0 -> 4.5) piece
+    starts below the chart start (lifted on the high copy). Splitting it at 3.0 made delta anchoring add a 0.493t
+    phantom gap (True -> False). Decision 24: a cap side of several pieces with any copy-anchored piece refuses."""
+    t = 2.**-20
+    W = math.tau-2*t
+    middle = [(0., 3.), (3., 4.5)] if split else [(0., 4.5)]
+    pieces = [(.70*t*W, .80*t*W), *middle, (4.5+.75*t*W, W)]
+    with _copy_split():
+        _rectangular_cylinder(_nearly_full_partial(sign, pieces), t)
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("split", [False, True])
+def test_a_split_cap_with_a_piece_on_two_chart_copies_refuses_hidden_repeat(sign, split):
+    """Codex C-cap round 2, finding 2 (pre-existing vs f075941): out-and-back 1.05tW -> 1.64tW -> 1.05tW, then the long
+    arc (1.5t -> W) split at 3.0: the anchored start hid a 1.18t repeat (False -> True). Decision 24: refusal."""
+    t = 2.**-20
+    W = math.tau-2*t
+    a, z = 1.05*t*W, 1.64*t*W
+    tail = [(1.5*t, 3.), (3., W)] if split else [(1.5*t, W)]
+    with _copy_split():
+        _rectangular_cylinder(_nearly_full_partial(sign, [(a, z), (z, a), *tail]), t)
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_a_single_arc_cap_on_two_chart_copies_keeps_its_verdict(sign):
+    """Decision 24 leaves single-arc caps unchanged (delta anchoring, per-end checks)."""
+    t = 2.**-20
+    assert _rectangular_cylinder(_nearly_full_partial(sign, [(0., math.tau-2*t)]), t) is True
