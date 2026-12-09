@@ -150,7 +150,10 @@ def test_angular_hole_owner_refuses_competing_positive_cycles():
     hole = tuple(ArrangementPath(path.curve.subcurve(1, 0))
                  for path in reversed(_rectangle(support, .25, .75, .25, .75)))
     domain = MaterialDomain(1, support, (outer, hole))
-    cycles = [(((0, True),), outer, 1.), (((1, True),), outer, 2.), (((2, True),), hole, -.25)]
+    # Chains name each loop's edges (the hole probe's clearance proof reads them); both
+    # positive cycles run over the same four edges.
+    edges = tuple((e, True) for e in range(4))
+    cycles = [(edges, outer, 1.), (edges, outer, 2.), (tuple((e, True) for e in range(4, 8)), hole, -.25)]
     with pytest.raises(TrimMembershipRefusal, match="no unique certified material owner"):
         _float_material_cells(domain, cycles, 1e-9, 1e-8)
 
