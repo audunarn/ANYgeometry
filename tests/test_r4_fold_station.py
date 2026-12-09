@@ -493,3 +493,51 @@ def test_linear_end_with_an_overflowing_float_discriminant_refuses_typed(end):
     curve = QuadricIntersectionCurve(_UNIT, _general((0, 0, 0, 0, 0, 0, 0, 0, big), (0, 0, 0), -big), 0.0, 0.25, -1, "linear")
     for order in (False, True):
         assert _first_level(station_from_definition, curve, F(end), second_order=order) is None
+
+
+def test_angular_loop_closure_sees_the_published_gap_at_a_rounded_fold():
+    """Codex r5 HIGH: the B2 branches meet exactly at the fold (z = -eps), but the scalar
+    evaluator publishes z = 0 for branch +1 and -eps for -1, a 9.3e-10 gap. Ranges now include
+    the published endpoints, so a 1e-12 band refuses the closure; a 1e-9 band still closes."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    eps = 2.0**-30
+    support = _general((2, 0, 0, 0, 0, 0, 0, 0, 1), (-1, -0.5, eps), eps*eps)
+    up = QuadricIntersectionCurve(_UNIT, support, 0.0, 0.25, 1, "left_square")
+    down = QuadricIntersectionCurve(_UNIT, support, 0.25, -0.25, -1, "right_square")
+    assert float(up.evaluate(0.0)[2]) - float(down.evaluate(1.0)[2]) == eps
+    chart = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, 0, 1)
+    loop = tuple(ArrangementPath(c) for c in (up, LinePath(tuple(up.evaluate(1.0)), tuple(down.evaluate(0.0))), down))
+    with pytest.raises(Exception, match="angular_loop_closure"):
+        AngularLoop.bind(StoredChart.bind(1, chart), loop).classify((.125, .5), 1e-12)
+    assert AngularLoop.bind(StoredChart.bind(1, chart), loop).classify((.125, .5), 1e-9) == "Interior"
+
+
+def test_station_certificate_covers_the_scalar_output_and_batch_use_needs_bit_identity():
+    """Codex r5 HIGH: a transformed curve evaluated in a 64-row batch may round differently from
+    the scalar call. Certificates cover the scalar output (owner decision 2026-12-09); a batch
+    value is admitted at a station only when it is the scalar value bit for bit."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import require_scalar_identity, station_from_definition
+
+    support = _general((1, 0, 0, 0, 1, 0, 0, 0, 1), (-.5, 0, 0), -1.0)     # z^2 = cos(theta) on the cylinder
+    matrix = ((5, 7, 11, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))
+    curve = QuadricIntersectionCurve(_UNIT, support, 0.0, .5, 1, "linear").transformed(matrix)
+    t = .375
+    point, tangent, acceleration = station_from_definition(Canonical(4), curve, F(t), second_order=True)
+    for boxes, published in ((point, curve.evaluate(t)), (tangent, curve.derivative(t)),
+                             (acceleration, curve.second_derivative(t))):
+        assert all(box.lo <= F(float(value)) <= box.hi for box, value in zip(boxes, published))
+    require_scalar_identity(curve, t, curve.evaluate(t))
+    batch = curve.evaluate(np.full(64, t))[0]
+    if batch.tobytes() == np.asarray(curve.evaluate(t)).tobytes():
+        require_scalar_identity(curve, t, batch)         # this platform's batch kernel agrees
+    else:
+        with pytest.raises(_BudgetExhausted):
+            require_scalar_identity(curve, t, batch)
+    with pytest.raises(_BudgetExhausted):
+        require_scalar_identity(curve, t, np.nextafter(curve.evaluate(t), np.inf))

@@ -147,9 +147,11 @@ def linear_branch_enclosure(engine, curve, parameter):
             if a.lo <= 0 <= a.hi:
                 raise _BudgetExhausted()
             root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
-            return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+            point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+            return _published_range(curve, parameter, point)
     root, _ = _regular_root(engine, curve, *abc)
-    return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+    point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+    return _published_range(curve, parameter, point)
 
 
 # --- Anchored fold charts -------------------------------------------------
@@ -554,12 +556,14 @@ def _double_contact_station(engine, curve, parameter, origin, rows, quadric, sta
 def station_from_definition(engine, curve, parameter, *, second_order=False):
     """Point, parameter derivative (and second derivative) enclosures at ``parameter``.
 
-    Owner decision 13 (2026-12-09): a certificate encloses the published binary64 output as
-    well as the exact curve. At a binary64 parameter each component is the hull of the exact
-    enclosure and the evaluator's own outputs there (``evaluate`` on its scalar and array
-    paths, ``derivative``, ``second_derivative``); where they differ, consumers see the
-    difference and decide or refuse on it. A parameter that is not a binary64 number has no
-    published output, so its certificate is the exact one.
+    Owner decision 13 (2026-12-09, narrowed the same day): a certificate encloses the scalar
+    evaluator's binary64 output as well as the exact curve. At a binary64 parameter each
+    component is the hull of the exact enclosure and the evaluator's scalar-argument outputs
+    there (``evaluate(t)``, ``derivative(t)``, ``second_derivative(t)``); where they differ,
+    consumers see the difference and decide or refuse on it. Batch (array) evaluation is not
+    covered: a consumer that uses a batch output at a certified station must show it
+    bit-identical to the scalar one with ``require_scalar_identity``. A parameter that is not a
+    binary64 number has no published output, so its certificate is the exact one.
     """
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
@@ -577,8 +581,7 @@ def _published_hull(curve, parameter, jet):
 
     try:
         with np.errstate(all="ignore"):
-            outputs = [(curve.evaluate(parameter), curve.evaluate(np.array([parameter]))[0]),
-                       (curve.derivative(parameter),)]
+            outputs = [(curve.evaluate(parameter),), (curve.derivative(parameter),)]
             if len(jet) == 3:
                 outputs.append((curve.second_derivative(parameter),))
     except (ArithmeticError, ValueError, GeometryError):
@@ -598,6 +601,47 @@ def _published_hull(curve, parameter, jet):
         result.append(tuple(hulled))
     return tuple(result)
 
+
+
+def require_scalar_identity(curve, parameter, batch_point):
+    """Refuse unless a batch-evaluated point at a certified station is the scalar output bit for bit.
+
+    Certificates cover ``curve.evaluate(t)`` on its scalar path only (owner decision
+    2026-12-09); array evaluation may round differently (affine products, numpy kernels).
+    """
+    import numpy as np
+
+    scalar = np.asarray(curve.evaluate(float(parameter)), dtype=float)
+    batch = np.asarray(batch_point, dtype=float)
+    if scalar.shape != batch.shape or scalar.tobytes() != batch.tobytes():
+        raise _BudgetExhausted()
+
+
+def _published_range(curve, parameter, enclosure):
+    """Extend a range enclosure over ``parameter`` (a Box) by the scalar published points at
+    its binary64 ends, so closure and clearance decisions also hold there (decision 13)."""
+    import math
+
+    import numpy as np
+
+    ends = {value for value in (parameter.lo, parameter.hi) if exact(float(value)) == value}
+    if not ends:
+        return enclosure
+    lows, highs = [box.lo for box in enclosure], [box.hi for box in enclosure]
+    for end in ends:
+        try:
+            with np.errstate(all="ignore"):
+                point = curve.evaluate(float(end))
+        except (ArithmeticError, ValueError, GeometryError):
+            raise _BudgetExhausted() from None
+        for index, value in enumerate(point):
+            value = float(value)
+            if not math.isfinite(value):
+                raise _BudgetExhausted()
+            value = exact(value)
+            lows[index], highs[index] = min(lows[index], value), max(highs[index], value)
+    return tuple(box if (lo, hi) == (box.lo, box.hi) else Box(lo, hi)
+                 for box, lo, hi in zip(enclosure, lows, highs, strict=True))
 
 def _exact_station(engine, curve, parameter, second_order):
     if curve.parameterization != "linear" and not build_hp(curve.first, curve.second)[0].is_zero():
@@ -785,4 +829,5 @@ def fold_branch_enclosure(engine, curve, parameter):
         root = _published_root(engine, curve, _published_sign(b_poly, b), a, b, c, radical)[2]
     sine, cosine = harmonics[1]
     p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
-    return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+    point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+    return _published_range(curve, parameter, point)
