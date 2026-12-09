@@ -3214,7 +3214,6 @@ def _exact_child_rectangle(domain, native_tolerance, support, tolerance):
     where a comparison cannot be decided (a decided False is returned as such).
     """
     from .exact_predicates import exact
-    from .r4_angular_loop import station_uv
     from .r4_trim_membership import TrimMembershipRefusal
 
     bound = exact(native_tolerance)
@@ -3222,8 +3221,15 @@ def _exact_child_rectangle(domain, native_tolerance, support, tolerance):
     def refuse(reason):
         raise TrimMembershipRefusal(domain.face_id, "child_support", reason)
 
-    chart = domain._stored_angular_chart()
     paths = domain.boundaries[0]
+    if not all(isinstance(path.curve, (LinePath, EllipticArc)) for path in paths):
+        return False, False, None        # decided by the curve types alone, before any station is bound
+    chart = domain._stored_angular_chart()
+    if abs(support.sweep_angle) == math.tau:
+        # The retained float values of a full turn use the curve-aware periodic lift: decide on the same copy.
+        from .r4_default_ordering import periodic_coordinates as station_uv
+    else:
+        from .r4_angular_loop import station_uv
     stations = [(station_uv(chart, path.curve, 0.), station_uv(chart, path.curve, 1.)) for path in paths]
     rows = [pair[0] for pair in stations]
 
@@ -3283,12 +3289,12 @@ def _exact_child_rectangle(domain, native_tolerance, support, tolerance):
     decided = [i for i in candidates if within(rows[i][1], lower[1]) is True]
     if len(decided) != len(candidates) or not decided:
         refuse("the lowest axial level of a rectangular child is not decided")
-    best = decided[0]
-    for i in decided[1:]:
-        if rows[i][0].hi < rows[best][0].lo:
-            best = i
-        elif not rows[best][0].hi < rows[i][0].lo:
-            refuse("the lowest angular corner of a rectangular child is not decided")
+    # The lowest corner is the row whose angular box is not provably above another candidate's; a tie between
+    # rows that cannot be told apart is a refusal (rows provably above the minimum do not matter).
+    possible = [i for i in decided if not any(rows[j][0].hi < rows[i][0].lo for j in decided)]
+    if len(possible) != 1 and not all(rows[i][0].lo == rows[i][0].hi == rows[possible[0]][0].lo for i in possible):
+        refuse("the lowest angular corner of a rectangular child is not decided")
+    best = possible[0]
     return True, True, best
 
 
