@@ -3132,7 +3132,11 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
             support = domain.support
             for point in sorted(endpoints, key=lambda value: tuple(value)):
                 u, _v = support.local_uv(point)
-                seam = LinePath(tuple(support.evaluate(u, -1)), tuple(support.evaluate(u, 2)))
+                # A pointed cone's ruling ends at its apex: start (or end) the seam
+                # there exactly instead of clipping a rounded point out of the far nappe.
+                low = 0 if type(support) is Cone and support.radius_start == 0 else -1
+                high = 1 if type(support) is Cone and support.radius_end == 0 else 2
+                seam = LinePath(tuple(support.evaluate(u, low)), tuple(support.evaluate(u, high)))
                 paths.extend(ArrangementPath(curve, decomposition=True)
                              for curve in _clip(domain, seam, tolerance, check))
 
