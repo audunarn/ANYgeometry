@@ -264,7 +264,10 @@ def _closure(loop):
 def _float_spans(loop):
     if not all(span.kind in _WITNESS_KINDS for span in loop.spans):
         return None
-    return tuple(_float_span(span) for span in loop.spans)
+    try:
+        return tuple(_float_span(span) for span in loop.spans)
+    except Exception:  # noqa: BLE001 - e.g. overflow: no short cut; classify decides as before (Codex r7)
+        return None
 
 def _float_span(span):
     if span.kind == "ellipse":

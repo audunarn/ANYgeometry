@@ -496,3 +496,29 @@ def test_boundary_witness_short_cut_never_changes_the_angular_loop_answer(sweep,
         assert r4_query_trim._loop_state(outer, uv, 1e-8, trim._memo) == expected, point
         if witnessed:
             assert expected == "Boundary", point
+
+def test_boundary_witness_float_setup_failure_falls_back_to_classify(monkeypatch):
+    # Codex r7 (medium): the float guess is set up from the exact coefficients;
+    # a conversion failure there (overflow on extreme inputs) must leave the
+    # decision to AngularLoop.classify, never turn its answer into a refusal.
+    from anygeometry import Cylinder, GeometryModel, r4_query_trim
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, math.pi)
+    a, b, c, d, e, f = model.add_points([(math.cos(t), math.sin(t), z) for z in (0., 1.)
+                                         for t in (0., math.pi / 4, math.pi / 2)])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support)
+
+    def no_certificate(model, face_id, **_kwargs):
+        raise TrimMembershipRefusal(face_id, "test", "angular-loop route")
+
+    def overflow(_span):
+        raise OverflowError("int too large to convert to float")
+
+    monkeypatch.setattr(r4_query_trim, "certificate_for", no_certificate)
+    monkeypatch.setattr(r4_query_trim, "_float_span", overflow)
+    trim = r4_query_trim.QueryTrim(model, face)
+    assert trim.state((1., 1e-12, .5), 1e-8) == "Boundary"
