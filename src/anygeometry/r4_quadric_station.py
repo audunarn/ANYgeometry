@@ -128,6 +128,7 @@ def _transform(engine, curve, point, *, translate):
 def linear_branch_enclosure(engine, curve, parameter):
     if curve.parameterization != "linear" or not 0 <= parameter.lo <= parameter.hi <= 1:
         raise _BudgetExhausted()
+    parameter = Box(exact(parameter.lo), exact(parameter.hi))
     origin, rows, quadric = _definition(curve)
     start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
     middle = start+sweep*(parameter.lo+parameter.hi)/2
@@ -148,10 +149,10 @@ def linear_branch_enclosure(engine, curve, parameter):
                 raise _BudgetExhausted()
             root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
             point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
-            return _published_range(curve, parameter, point)
+            return _published_range(engine, curve, parameter, point)
     root, _ = _regular_root(engine, curve, *abc)
     point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
-    return _published_range(curve, parameter, point)
+    return _published_range(engine, curve, parameter, point)
 
 
 # --- Anchored fold charts -------------------------------------------------
@@ -608,40 +609,50 @@ def require_scalar_identity(curve, parameter, batch_point):
 
     Certificates cover ``curve.evaluate(t)`` on its scalar path only (owner decision
     2026-12-09); array evaluation may round differently (affine products, numpy kernels).
+    The station must be a binary64 parameter in [0, 1] (elsewhere the certificate is exact
+    only and no published point belongs to it) and both points finite; an evaluator failure
+    is a typed refusal.
     """
-    import numpy as np
-
-    scalar = np.asarray(curve.evaluate(float(parameter)), dtype=float)
-    batch = np.asarray(batch_point, dtype=float)
-    if scalar.shape != batch.shape or scalar.tobytes() != batch.tobytes():
-        raise _BudgetExhausted()
-
-
-def _published_range(curve, parameter, enclosure):
-    """Extend a range enclosure over ``parameter`` (a Box) by the scalar published points at
-    its binary64 ends, so closure and clearance decisions also hold there (decision 13)."""
     import math
 
     import numpy as np
 
-    ends = {value for value in (parameter.lo, parameter.hi) if exact(float(value)) == value}
-    if not ends:
+    try:
+        value = exact(parameter)
+    except (TypeError, ValueError, ArithmeticError, GeometryError):
+        raise _BudgetExhausted() from None
+    if not 0 <= value <= 1 or exact(float(value)) != value:
+        raise _BudgetExhausted()
+    try:
+        with np.errstate(all="ignore"):
+            scalar = np.asarray(curve.evaluate(float(value)), dtype=float)
+            batch = np.asarray(batch_point)
+    except (ArithmeticError, ValueError, TypeError, GeometryError):
+        raise _BudgetExhausted() from None
+    if batch.dtype != np.float64:
+        raise _BudgetExhausted()            # a witness that is not binary64 is never converted
+    if scalar.shape != batch.shape or not all(math.isfinite(v) for v in scalar.ravel()):
+        raise _BudgetExhausted()
+    if scalar.tobytes() != batch.tobytes():
+        raise _BudgetExhausted()
+
+
+def _published_range(engine, curve, parameter, enclosure):
+    """Extend a range enclosure over ``parameter`` (a Box) by every scalar published point
+    ``curve.evaluate(t)`` at a binary64 ``t`` inside it (owner decisions 13 and 19), so pruning,
+    closure and clearance decisions hold for the published curve as well as the exact one.
+
+    The bound comes from the platform model stated in ``r4_published_span`` (binary64
+    round-to-nearest, correctly rounded sqrt, libm sin/cos within ``LIBM_ULPS`` ulp).
+    """
+    from .r4_published_span import published_range
+
+    published = published_range(engine, curve, parameter)
+    if published is None:
         return enclosure
-    lows, highs = [box.lo for box in enclosure], [box.hi for box in enclosure]
-    for end in ends:
-        try:
-            with np.errstate(all="ignore"):
-                point = curve.evaluate(float(end))
-        except (ArithmeticError, ValueError, GeometryError):
-            raise _BudgetExhausted() from None
-        for index, value in enumerate(point):
-            value = float(value)
-            if not math.isfinite(value):
-                raise _BudgetExhausted()
-            value = exact(value)
-            lows[index], highs[index] = min(lows[index], value), max(highs[index], value)
-    return tuple(box if (lo, hi) == (box.lo, box.hi) else Box(lo, hi)
-                 for box, lo, hi in zip(enclosure, lows, highs, strict=True))
+    return tuple(box if (min(box.lo, out.lo), max(box.hi, out.hi)) == (box.lo, box.hi)
+                 else Box(min(box.lo, out.lo), max(box.hi, out.hi))
+                 for box, out in zip(enclosure, published, strict=True))
 
 def _exact_station(engine, curve, parameter, second_order):
     if curve.parameterization != "linear" and not build_hp(curve.first, curve.second)[0].is_zero():
@@ -830,4 +841,4 @@ def fold_branch_enclosure(engine, curve, parameter):
     sine, cosine = harmonics[1]
     p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
     point = _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
-    return _published_range(curve, parameter, point)
+    return _published_range(engine, curve, parameter, point)

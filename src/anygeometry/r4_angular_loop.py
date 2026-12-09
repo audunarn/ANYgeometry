@@ -51,6 +51,18 @@ def _lift(engine, chart, point):
     return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
 
 
+def _radial_error(engine, chart, point):
+    """World distance bound between chart-local points and the patch points of their lifts."""
+    x, y, z = point
+    r0, r1 = _radii(chart.support)
+    radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/chart.height))
+    if radius.lo < 0:
+        raise _BudgetExhausted()            # beyond an apex the patch point is not radial
+    rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+    residual = engine.sub(rho, radius)
+    return max(abs(residual.lo), abs(residual.hi))*engine.sqrt(1+_metric_error(chart.support)).hi
+
+
 def _period(engine, chart):
     """Chart-coordinate shift of one full turn, 2*pi/sweep (not 1 for a binary64 sweep)."""
     pi = engine.pi()
@@ -157,6 +169,22 @@ class _Span:
         if self.copy:
             u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
         return u, v
+
+    def uv_radial(self, engine, t):
+        """``uv`` and a bound on the world distance from each enclosed point to its patch point.
+
+        The lift keeps the angle and height of a point and drops its radius. A quadric span
+        encloses the scalar published output (owner decisions 13 and 19), which can lie off the
+        support; the dropped radial part is returned so that closure, clearance and boundary
+        decisions see it (Codex round 6, HIGH 2). Other spans return 0.
+        """
+        if self.kind != "quadric":
+            return self.uv(engine, t), 0
+        point = self._point(engine, t)
+        u, v = self._lifted(engine, point)
+        if self.copy:
+            u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
+        return (u, v), _radial_error(engine, self.chart, point)
 
     def _lifted(self, engine, point):
         if self.reference is None:
@@ -341,7 +369,7 @@ class AngularLoop:
         if tolerance < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
         try:
-            return self._classify(engine, uv, tolerance*tolerance, check)
+            return self._classify(engine, uv, tolerance, check)
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
@@ -363,8 +391,9 @@ class AngularLoop:
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
-    def _classify(self, engine, uv, tolerance_squared, check):
+    def _classify(self, engine, uv, tolerance, check):
         chart = self.chart
+        tolerance_squared = tolerance*tolerance
         relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
         pi = engine.pi()
         full_turn = abs(chart.sweep) >= exact(tau)
@@ -383,25 +412,30 @@ class AngularLoop:
             # needs one representative and is replaced by the angular hull test.
             cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in spans)
-        connectors = tuple((_hull(last, first), last, first)
-                           for (_, last), (first, _) in zip(partitions, partitions[1:]+partitions[:1], strict=True))
-        for box, last, first in connectors:
-            if last == first and all(value.lo == value.hi for value in last):
+        # Each end: (uv, radial error), see ``_Span.uv_radial``.
+        partitions = tuple((span.uv_radial(engine, engine.box(0)), span.uv_radial(engine, engine.box(1)))
+                           for span in spans)
+        connectors = tuple((_hull(last, first), last, first, last_error, first_error)
+                           for ((_, (last, last_error)), ((first, first_error), _))
+                           in zip(partitions, partitions[1:]+partitions[:1], strict=True))
+        for box, last, first, last_error, first_error in connectors:
+            margin = tolerance-last_error-first_error
+            if last == first and all(value.lo == value.hi for value in last) and margin == tolerance:
                 continue
             gap = _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, box))
-            if (1+self.metric_error)*gap.hi > tolerance_squared:
+            if margin < 0 or (1+self.metric_error)*gap.hi > margin*margin:
                 chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
-        if any(self._on_boundary(engine, uv, target, end, tolerance_squared)
-               for ends in partitions for end in ends):
+        if any(self._on_boundary(engine, uv, target, end, tolerance, error)
+               for ends in partitions for end, error in ends):
             return "Boundary"
         polygon = []
         uncertain = False
         visited = 0
-        hull = [connector[0] for connector, _, _ in connectors]
-        for span, (first, last), (connector, _, following) in zip(spans, partitions, connectors, strict=True):
+        hull = [connector[0][0] for connector in connectors]
+        for span, ((first, first_error), (last, last_error)), (connector, _, following, _, following_error) in zip(
+                spans, partitions, connectors, strict=True):
             polygon.append(tuple(_midpoint(b) for b in first))
-            todo = [(Fraction(0), Fraction(1), first, last, 0)]
+            todo = [(Fraction(0), Fraction(1), first, last, first_error, last_error, 0)]
             while todo:
                 if check is not None:
                     check()
@@ -412,26 +446,32 @@ class AngularLoop:
                     # Enclosures already formed stay valid; the visit bound
                     # above, not one engine's operation count, bounds the walk.
                     engine = Canonical(engine.level)
-                lower, upper, left, right, depth = todo.pop()
+                lower, upper, left, right, left_error, right_error, depth = todo.pop()
                 try:
-                    box = _hull(span.uv(engine, engine.box(lower, upper)), left, right)
-                    if self._clear(engine, uv, box, tolerance_squared):
+                    box, error = span.uv_radial(engine, engine.box(lower, upper))
+                    box = _hull(box, left, right)
+                    if self._clear(engine, uv, box, tolerance, max(error, left_error, right_error)):
                         polygon.append(tuple(_midpoint(b) for b in right))
                         hull.append(box[0])
                         continue
                 except _BudgetExhausted:
                     pass
                 middle = (lower+upper)/2
-                station = span.uv(engine, engine.box(middle))
-                if self._on_boundary(engine, uv, target, station, tolerance_squared):
+                station, station_error = span.uv_radial(engine, engine.box(middle))
+                # A quadric station off the binary64 grid encloses the exact curve only: no
+                # published point witnesses it, so it may split the span but not certify a
+                # boundary (owner decision 13; Codex round 7).
+                witnessed = span.kind != "quadric" or exact(float(middle)) == middle
+                if witnessed and self._on_boundary(engine, uv, target, station, tolerance, station_error):
                     return "Boundary"
                 if depth == 54:
                     uncertain = True
                     continue
-                todo.append((middle, upper, station, right, depth+1))
-                todo.append((lower, middle, left, station, depth+1))
-            if not self._clear(engine, uv, connector, tolerance_squared):
-                if any(self._on_boundary(engine, uv, target, end, tolerance_squared) for end in (last, following)):
+                todo.append((middle, upper, station, right, station_error, right_error, depth+1))
+                todo.append((lower, middle, left, station, left_error, station_error, depth+1))
+            if not self._clear(engine, uv, connector, tolerance, last_error+following_error):
+                if any(self._on_boundary(engine, uv, target, end, tolerance, error)
+                       for end, error in ((last, last_error), (following, following_error))):
                     return "Boundary"
                 uncertain = True
         if uncertain:
@@ -478,7 +518,13 @@ class AngularLoop:
             return "Exterior"
         raise _BudgetExhausted()
 
-    def _clear(self, engine, uv, enclosure, tolerance_squared):
+    def _clear(self, engine, uv, enclosure, tolerance, radial_error=0):
+        """Whether every point the enclosure stands for lies beyond the band about the query.
+
+        ``radial_error`` bounds the distance from those points to the patch points of their
+        lifts, so the patch distance must exceed the band by it.
+        """
+        tolerance_squared = (tolerance+radial_error)**2
         if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
             return False
         chart = self.chart
@@ -521,11 +567,14 @@ class AngularLoop:
         distance = interval._square(axial).lo+interval._square(radial).lo+angular
         return (1-self.metric_error)*distance > tolerance_squared
 
-    def _on_boundary(self, engine, query, target, uv, tolerance_squared):
+    def _on_boundary(self, engine, query, target, uv, tolerance, radial_error=0):
+        margin = tolerance-radial_error
+        if margin < 0:
+            return False
         if query == uv and all(value.lo == value.hi for value in query):
             return True
         distance = _squared(engine, target, _local_patch(engine, self.chart, uv))
-        return (1+self.metric_error)*distance.hi <= tolerance_squared
+        return (1+self.metric_error)*distance.hi <= margin*margin
 
 
 @dataclass(frozen=True, slots=True)
