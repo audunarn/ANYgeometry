@@ -733,3 +733,62 @@ def test_singleton_points_do_not_alias_signed_zero_starts(monkeypatch):
     ellipse_published_range(Canonical(1), plus, zero)
     box = ellipse_published_range(Canonical(1), minus, zero)
     assert box[1].lo <= Fraction(-2.0**-1074)
+
+
+# --- Codex round 11 (review of 1783b48) ------------------------------------------------------
+
+def test_a_retained_classifier_refuses_once_its_storage_changed():
+    # Codex r11 HIGH 1: the classifier object itself, not only a rebind, must not answer from
+    # the storage it saw at bind.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    classifier = _closed(chart, _vertical_loop(edge))
+    assert classifier.classify((.5, .125), 1e-9) == "Interior"
+    edge.start[2] += 2.0
+    edge.end[2] += 2.0
+    with pytest.raises(TrimMembershipRefusal, match="changed after the bind"):
+        classifier.classify((.5, .125), 1e-9)
+
+
+def test_bezier_controls_in_a_custom_container_refuse():
+    # Codex r11 HIGH 2: a list subclass hands numpy other controls (__array__) than iteration.
+    import numpy as np
+    from anygeometry.arrangement_geometry import BezierPath
+
+    class Controls(list):
+        def __array__(self, dtype=None, copy=None):
+            return np.asarray([[1.0, 0.0, 3.0], [1.0, 0.0, 2.0]], dtype=dtype)
+
+    curve = BezierPath(Controls([(1.0, 0.0, 1.0), (1.0, 0.0, 0.0)]))
+    assert float(curve.evaluate(.5)[2]) == 2.5
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    with pytest.raises(TrimMembershipRefusal, match="stored as binary64"):
+        _closed(chart, _vertical_loop(curve)).classify((1/3, .125), 1e-9)
+
+
+def test_a_station_at_zero_covers_the_negative_zero_publication(monkeypatch):
+    # Codex r11 HIGH 3: the exact parameter 0 has lost the caller's sign; an evaluator may
+    # publish -0.0 elsewhere (here inside, under the chord) while +0.0 and the exact station
+    # are outside.
+    import math as _math
+    from anygeometry.material_arrangement import MaterialDomain
+
+    p = 2.0**-20
+    support = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, -1, 2)
+    bottom = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), -.5, 1)
+    a, b = _point(bottom, 0.0), _point(bottom, 1.0)
+    up, down = (b[0], b[1], p/2), (a[0], a[1], p/2)
+    loop = (bottom, LinePath(b, up), LinePath(up, down), LinePath(down, a))
+    domain = MaterialDomain(1, support, (tuple(ArrangementPath(c) for c in loop),))
+    query = LinePath((1.0, 0.0, p), (1.0, 0.0, 1.0))
+    original = LinePath.evaluate
+
+    def evaluate(self, parameters):
+        if self is query and type(parameters) is float and parameters == 0 and _math.copysign(1, parameters) < 0:
+            return original(self, parameters)-(0.0, 0.0, p)
+        return original(self, parameters)
+
+    monkeypatch.setattr(LinePath, "evaluate", evaluate)
+    assert float(query.evaluate(-0.0)[2]) == 0.0 and float(query.evaluate(0.0)[2]) == p
+    with pytest.raises(TrimMembershipRefusal):
+        domain.contains(query, 0.0, 2*p)

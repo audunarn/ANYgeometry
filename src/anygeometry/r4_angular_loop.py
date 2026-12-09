@@ -482,12 +482,16 @@ def _gap_lift(engine, chart, start, theta):
 
 def _snapshot(loop):
     """The curves of ``loop`` with bitwise snapshots of their storage, or ``None`` (not cacheable)."""
+    curves = tuple(path.curve for path in loop)
+    keys = _snapshot_keys(curves)
+    return None if keys is None else (curves, keys)
+
+
+def _snapshot_keys(curves):
     from .r4_published_span import stored_geometry
 
-    curves, keys = [], []
-    for path in loop:
-        curve = path.curve
-        curves.append(curve)
+    keys = []
+    for curve in curves:
         if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc):
             try:
                 keys.append(stored_geometry(curve))
@@ -495,7 +499,7 @@ def _snapshot(loop):
                 return None
         else:
             keys.append(None)       # the other curve types normalise to immutable storage
-    return tuple(curves), tuple(keys)
+    return tuple(keys)
 
 
 def _cylinder_branch(chart, curve):
@@ -555,6 +559,7 @@ class AngularLoop:
                 and entry[2][1] == snapshot[1]):
             return entry[3]
         bound = cls._bind(chart, loop)
+        bound._memo["snapshot"] = snapshot
         if snapshot is not None:
             if len(_BOUND) >= 512:
                 _BOUND.clear()
@@ -590,6 +595,10 @@ class AngularLoop:
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None):
+        snapshot = self._memo.get("snapshot", False)
+        if snapshot is not False and (snapshot is None or _snapshot_keys(snapshot[0]) != snapshot[1]):
+            # Spans, ends and seam boxes describe the storage seen at bind (Codex r11 HIGH 1).
+            self.chart.refuse("angular_loop_source", "loop storage changed after the bind")
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
@@ -986,7 +995,9 @@ def _publication_error(engine, chart, curve, parameter):
     """World distance bound between the published ``curve.evaluate(t)`` and the exact station.
 
     A query station's certificate covers its published point too (owner decision 13); a
-    parameter that is not binary64 has no published point and no error."""
+    parameter that is not binary64 has no published point and no error. At zero both signed
+    zeros are evaluated, since the exact parameter no longer carries the caller's sign and an
+    evaluator may publish them apart (Codex r11 HIGH 3); ``local`` is the hull of both."""
     import math
 
     import numpy as np
@@ -995,14 +1006,17 @@ def _publication_error(engine, chart, curve, parameter):
 
     if exact(float(parameter)) != parameter:
         return 0, None
-    try:
-        with np.errstate(all="ignore"):
-            published = tuple(float(v) for v in curve.evaluate(float(parameter)))
-    except (ArithmeticError, ValueError, TypeError, GeometryError):
-        raise _BudgetExhausted() from None
-    if len(published) != 3 or not all(math.isfinite(v) for v in published):
-        raise _BudgetExhausted()
-    local = tuple(engine.box(v) for v in _coordinates(published, chart.origin, chart.frame))
+    points = []
+    for t in ((0.0, -0.0) if parameter == 0 else (float(parameter),)):
+        try:
+            with np.errstate(all="ignore"):
+                published = tuple(float(v) for v in curve.evaluate(t))
+        except (ArithmeticError, ValueError, TypeError, GeometryError):
+            raise _BudgetExhausted() from None
+        if len(published) != 3 or not all(math.isfinite(v) for v in published):
+            raise _BudgetExhausted()
+        points.append(tuple(engine.box(v) for v in _coordinates(published, chart.origin, chart.frame)))
+    local = _hull(*points)
     distance = _squared(engine, local, _station_point(engine, chart, curve, parameter)).hi
     error = _metric_error(chart.support)
     if error >= 1:

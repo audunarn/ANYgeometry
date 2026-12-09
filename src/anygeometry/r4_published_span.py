@@ -412,6 +412,10 @@ def stored_geometry(curve):
         rows = (curve.start, curve.end)
     elif kind is BezierPath:
         rows = curve.controls
+        # Exact container types: a subclass may present other values to numpy (``__array__``)
+        # than to iteration (Codex r11 HIGH 2).
+        if type(rows) not in (tuple, list, np.ndarray):
+            raise _BudgetExhausted()
         try:
             array = np.asarray(rows)
         except (TypeError, ValueError):
