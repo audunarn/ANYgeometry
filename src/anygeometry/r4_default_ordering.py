@@ -6,6 +6,7 @@ from math import tau
 
 from . import r4_cylinder_ordering as order
 from .arrangement_geometry import LinePath
+from .branch_curves import BezierQuadricCurve
 from .exact_curves import EllipticArc
 from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
 from .line_ranges import LineRange
@@ -121,16 +122,85 @@ def _ray_phase(engine, ray, reference):
 
 
 def _arc_phase(chart, curve):
+    """Exact phase of an arc whose transverse projection is a circle about the axis, else None."""
     center = _coordinates(curve.center, chart.origin, chart.frame)
     a, b = (tuple(exact_dot(vector, row) for row in chart.frame[:2])
             for vector in (curve.u_vector, curve.v_vector))
     determinant = a[0]*b[1] - a[1]*b[0]
     if (any(center[:2]) or not determinant or exact_dot(a, b)
             or exact_dot(a, a) != exact_dot(b, b)):
-        chart.refuse("seam_lift", "arc has no certified circular transverse source chart")
+        return None
     orientation = 1 if determinant > 0 else -1
     start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
     return a, orientation*start, orientation*sweep
+
+
+# Pieces a finite source curve may be cut into before its turn is refused.
+_TURN_PIECES = 256
+
+
+def _ellipse_source(chart, curve):
+    """Chart-local enclosure of a finite source ellipse over a parameter interval."""
+    from .r4_angular_loop import _trig
+
+    center = _coordinates(curve.center, chart.origin, chart.frame)
+    a, b = (tuple(exact_dot(vector, row) for row in chart.frame)
+            for vector in (curve.u_vector, curve.v_vector))
+    start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+
+    def enclose(engine, lower, upper):
+        angle = order._add(engine.box(start), order._scale(order.Box(lower, upper), sweep))
+        sine, cosine = _trig(engine, angle)
+        return tuple(order._add(engine.box(c), order._add(order._scale(cosine, p), order._scale(sine, q)))
+                     for c, p, q in zip(center, a, b, strict=True))
+    return enclose
+
+
+def _branch_source(chart, curve):
+    """Chart-local enclosure of a stored polynomial branch over a parameter interval."""
+    from .r4_branch_station import branch_jet
+    from .r4_trim_membership import _local_point
+
+    def enclose(engine, lower, upper):
+        point, = branch_jet(engine, curve, order.Box(lower, upper), order=0)
+        return _local_point(chart, point)
+    return enclose
+
+
+def _excludes_axis(point):
+    return any(value.lo > 0 or value.hi < 0 for value in point[:2])
+
+
+def _source_turn(engine, chart, enclose, lower, upper):
+    """Continuous azimuth change of the finite source curve from ``lower`` to ``upper``.
+
+    Each accepted piece has a transverse enclosure that excludes the axis, so the
+    piece lies in an open half-plane through the axis and its azimuth change is the
+    principal angle between its end rays. A piece that cannot be separated from the
+    axis is split; a curve through the axis therefore exhausts the piece budget.
+    """
+    if lower == upper:
+        return order._ZERO
+    if upper < lower:
+        turn = _source_turn(engine, chart, enclose, upper, lower)
+        return order.Box(-turn.hi, -turn.lo)
+    total = order._ZERO
+    todo = [(lower, upper)]
+    pieces = 0
+    while todo:
+        first, last = todo.pop()
+        pieces += 1
+        if pieces > _TURN_PIECES:
+            chart.refuse("seam_lift", "source curve meets the azimuth axis or its turn is ambiguous")
+        if not _excludes_axis(enclose(engine, first, last)):
+            middle = (first+last)/2
+            todo.extend(((middle, last), (first, middle)))
+            continue
+        (px, py, _), (qx, qy, _) = (enclose(engine, t, t) for t in (first, last))
+        along = order._add(order._product(px, qx), order._product(py, qy))
+        across = order._sub(order._product(px, qy), order._product(py, qx))
+        total = order._add(total, engine.atan2(across, along))
+    return total
 
 
 def _line_phase(chart, curve, parameter):
@@ -152,11 +222,21 @@ def periodic_coordinates(chart, curve, parameter):
         chart.refuse("seam_lift", "missing finite station or full-turn chart")
     start = exact(chart.support.start_angle)
     direction = 1 if chart.sweep > 0 else -1
-    is_arc = type(curve) is EllipticArc
-    if is_arc:
-        ray, phase, rate = _arc_phase(chart, curve)
+    is_arc = False
+    enclose = None
+    if type(curve) is EllipticArc:
+        circle = _arc_phase(chart, curve)
+        if circle is None:
+            # The finite source ellipse is not an exact circle about the axis:
+            # lift it by its certified continuous azimuth instead.
+            enclose = _ellipse_source(chart, curve)
+        else:
+            is_arc = True
+            ray, phase, rate = circle
     elif type(curve) in (LinePath, LineRange):
         ray, anchor, z = _line_phase(chart, curve, parameter)
+    elif type(curve) is BezierQuadricCurve:
+        enclose = _branch_source(chart, curve)
     else:
         chart.refuse("seam_lift", f"unbound periodic source {type(curve).__name__}")
 
@@ -170,6 +250,14 @@ def periodic_coordinates(chart, curve, parameter):
                 station = engine.add(base, rate*parameter)
                 point, _, _ = order._world_jet(engine, chart, curve, parameter)
                 height = point[2]
+            elif enclose is not None:
+                half = exact(.5)
+                ray = enclose(engine, half, half)
+                if not _excludes_axis(ray):
+                    raise _BudgetExhausted()
+                middle = _ray_phase(engine, ray[:2], start)
+                station = engine.add(middle, _source_turn(engine, chart, enclose, half, parameter))
+                height = enclose(engine, parameter, parameter)[2]
             else:
                 middle = _ray_phase(engine, tuple(engine.box(v) for v in anchor), start)
                 along = exact_dot(anchor, ray)

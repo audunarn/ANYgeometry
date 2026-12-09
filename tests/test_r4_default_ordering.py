@@ -1,4 +1,4 @@
-from math import pi, tau
+from math import atan2, pi, tau
 
 import pytest
 
@@ -37,13 +37,63 @@ def test_full_turn_arc_crossing_seam_uses_one_lift():
     assert last-first == pytest.approx(.75/tau)
 
 
-def test_full_turn_rejects_unbound_arc_and_axis_crossing():
+def test_full_turn_rejects_axis_crossing_line():
     domain = MaterialDomain(1, cylinder(), ())
-    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, pi/4)
-    with pytest.raises(TrimMembershipRefusal, match="circular transverse"):
-        domain.uv(arc, 0)
     with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
         domain.uv(LinePath((1, 0, 0), (-1, 0, 1)), 0)
+
+
+def _azimuth(arc, t):
+    x, y, _ = arc.evaluate(t)
+    return atan2(y, x) % tau / tau
+
+
+def test_full_turn_lifts_an_off_axis_ellipse_by_its_continuous_azimuth():
+    # Regression (R4 seam lift): an arc that is not an exact circle about the
+    # axis was refused as "no certified circular transverse source chart".
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, pi/4)
+    for t in (0, .5, 1):
+        assert tuple(domain.uv(arc, t)) == pytest.approx((_azimuth(arc, t), .25), abs=1e-15)
+
+
+def test_rotated_hub_cap_seam_arc_lifts_to_one_chart_copy():
+    # The hub faces 3/4 cap arc: transverse center offset 8.47e-17 and unequal
+    # squared radial lengths (6 against 5.999999999999999).
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 6, 14, 0, tau)
+    domain = MaterialDomain(3, support, ())
+    arc = EllipticArc((0, 8.47255289054177e-17, 7), (6, 0, 0), (0, 5.999999999999999, 0), 0, pi)
+    first, middle, last = (tuple(domain.uv(arc, t)) for t in (0, .5, 1))
+    assert 0 <= first[0] < 1e-15
+    assert middle == pytest.approx((.25, .5), abs=1e-15)
+    assert last == pytest.approx((.5, .5), abs=1e-15)
+    reversed_arc = arc.subcurve(1, 0)
+    assert domain.uv(reversed_arc, 0)[0] == pytest.approx(.5, abs=1e-15)
+    assert 0 <= domain.uv(reversed_arc, 1)[0] < 1e-15
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_off_axis_ellipse_crossing_the_seam_keeps_one_continuous_lift(sign):
+    domain = MaterialDomain(1, cylinder(sign*tau), ())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), -sign*.5, sign*.75)
+    first, last = domain.uv(arc, 0)[0], domain.uv(arc, 1)[0]
+    assert first > .9 and last > 1
+    assert last-first == pytest.approx((sign*(_azimuth(arc, 1)-_azimuth(arc, 0))) % 1, abs=1e-15)
+
+
+def test_off_axis_full_turn_ellipse_winds_once_about_the_axis():
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, .125, .5), (1, 0, 0), (0, .75, 0), 0, tau)
+    first, last = domain.uv(arc, 0)[0], domain.uv(arc, 1)[0]
+    assert last-first == pytest.approx(1, abs=1e-15)
+
+
+def test_ellipse_through_the_axis_is_refused():
+    domain = MaterialDomain(1, cylinder(), ())
+    # The station at parameter 0 is exactly the axis point (-1+1, 0).
+    arc = EllipticArc((-1, 0, .25), (1, 0, 0), (0, 1, 0), 0, 1)
+    with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
+        domain.uv(arc, 0)
 
 
 def test_periodic_cone_line_inherits_outgoing_ray_at_apex():
