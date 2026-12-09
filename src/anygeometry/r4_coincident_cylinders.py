@@ -78,9 +78,13 @@ def _in_frame(first, second):
             sorted(z0+orientation*z for z in second.heights))
 
 
-def _bound_certificate(domain, model):
+def _bound_certificate(domain, model, bind_missing=False):
     prior = domain._r4_trim_certificate()
     face = model.faces[domain.face_id]
+    if prior is None and bind_missing:
+        # Default-route domains are built without the experimental contexts and carry no binding; the source
+        # face is re-read here and every identity check below still applies to it.
+        prior = certificate_for(model, domain.face_id)
     if (prior is None or isinstance(prior,OrthogonalCylinderTrim) or oblique_trim_bound(prior)
             or domain.support is not face.surface or len(domain.boundaries) != 1
             or tuple(p.source_edge for p in domain.boundaries[0]) != tuple(p.edge for p in face.loop)):
@@ -226,14 +230,14 @@ def _rectangle_extent(a, b, tol, refuse):
 
 
 def certified_rectangle_paths(first_domain, second_domain, model, tolerance, *,
-                              check, source_contacts=False, point_contacts=None):
+                              check, source_contacts=False, point_contacts=None, bind_missing=False):
     """Emit only common verdicts of the projected and exact authored boundaries."""
     from .intersections import _sheet_ids_for_face
     domains = sorted((first_domain, second_domain), key=lambda domain: domain.face_id)
     if any(isinstance(domain._r4_trim_certificate(),OrthogonalCylinderTrim) for domain in domains):
         from .r4_retained_caps import retained_cylinder_adjacency
         return retained_cylinder_adjacency(model,domains,tolerance)
-    a, b = (_bound_certificate(domain, model) for domain in domains)
+    a, b = (_bound_certificate(domain, model, bind_missing) for domain in domains)
     def refuse(reason):
         raise TrimMembershipRefusal(a.face_id, "coincident_rectangle", f"faces {a.face_id}, {b.face_id}: {reason}")
     if not exact_coincident_supports(a.support, b.support):

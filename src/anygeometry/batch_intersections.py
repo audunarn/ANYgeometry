@@ -37,7 +37,9 @@ from enum import Enum
 from itertools import combinations
 import math
 import os
-from contextlib import nullcontext
+import contextvars
+from contextlib import ExitStack, contextmanager, nullcontext
+from dataclasses import is_dataclass
 from uuid import UUID
 
 import numpy as np
@@ -1582,6 +1584,76 @@ def _rectangular_cylinder(domain, tolerance):
     return True
 
 
+def _same_path_curve(first, second):
+    if type(first) is not type(second):
+        return False
+    if is_dataclass(first):
+        return all(np.array_equal(np.asarray(getattr(first, f.name)), np.asarray(getattr(second, f.name)))
+                   for f in fields(first))
+    return first == second
+
+
+def _authored_rectangles(model, *domains):
+    """True when every domain is exactly one authored cylinder rectangle the certified route can bind:
+    its boundary paths are the face loop's own frozen edges and the face binds to a plain CylinderTrim."""
+    from .r4_trim_membership import (CylinderTrim, TrimMembershipRefusal, certificate_for,
+                                     experimental_trim_membership, oblique_trim_bound)
+    try:
+        with experimental_trim_membership():
+            for domain in domains:
+                face = model.faces[domain.face_id]
+                if (domain.support is not face.surface or len(domain.boundaries) != 1
+                        or len(domain.boundaries[0]) != len(face.loop)):
+                    return False
+                for path, use in zip(domain.boundaries[0], face.loop, strict=True):
+                    curve = freeze_edge(model, use.edge)
+                    if not use.forward:
+                        curve = curve.subcurve(1., 0.)
+                    if path.source_edge != use.edge or not _same_path_curve(path.curve, curve):
+                        return False
+                certificate = certificate_for(model, domain.face_id)
+                if type(certificate) is not CylinderTrim or oblique_trim_bound(certificate):
+                    return False
+            return True
+    except (TrimMembershipRefusal, KeyError, GeometryError):
+        return False
+
+
+def _certified_empty_or(legacy, first, second, model, tolerance, check):
+    """E9 (narrow, owner decision 2026-12-09): the tolerance route's answer for two exactly coincident authored
+    cylinder rectangles is kept unless the certified route proves there is no contact at all. The certified
+    route's contact objects (cap splits, ruling splits, rational caps, corner contacts) are not consumable on
+    the default pipeline: those pairs keep the tolerance answer (open limit until the cap-event default)."""
+    from .r4_coincident_cylinders import certified_rectangle_paths, exact_coincident_supports
+    from .r4_trim_membership import TrimMembershipRefusal
+    if not legacy or not exact_coincident_supports(first.support, second.support):
+        return legacy
+    if not _authored_rectangles(model, first, second):
+        return legacy
+    outer = contextvars.copy_context()
+    points = []
+    try:
+        with _certified_rectangle_contexts():
+            certified = certified_rectangle_paths(first, second, model, tolerance,
+                check=lambda: outer.run(check), point_contacts=points, bind_missing=True)
+    except (TrimMembershipRefusal, GeometryError):
+        return legacy
+    return () if certified == () and not points else legacy
+
+
+@contextmanager
+def _certified_rectangle_contexts():
+    """The certified route runs with its trim and angular contexts; restore the caller's afterwards."""
+    from .r4_angular_patch import angular_patch_enabled, experimental_angular_patch
+    from .r4_trim_membership import experimental_trim_membership, trim_membership_enabled
+    with ExitStack() as stack:
+        if not trim_membership_enabled():
+            stack.enter_context(experimental_trim_membership())
+        if not angular_patch_enabled():
+            stack.enter_context(experimental_angular_patch())
+        yield
+
+
 def _coincident_cylinder_rectangles(first, second, model, tolerance):
     """Exact angular/axial interval intersection, including periodic seams."""
     a, b = first.support, second.support
@@ -2391,7 +2463,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                                             f"faces {pair}: support coincidence is tolerance-only")
             _mark_coincident(_shadow)
             if _rectangular_cylinder(first, tolerance) and _rectangular_cylinder(second, tolerance):
-                return _coincident_cylinder_rectangles(first, second, model, tolerance)
+                legacy = _coincident_cylinder_rectangles(first, second, model, tolerance)
+                return _certified_empty_or(legacy, first, second, model, tolerance, check)
             return _coplanar_traces(first, second, tolerance, check, model)
         paths = (*result.curves, *(LinePath(start, end) for start, end in result.segments))
     if _shadow is not None:
