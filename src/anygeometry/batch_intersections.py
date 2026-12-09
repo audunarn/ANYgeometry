@@ -1564,6 +1564,14 @@ def _rectangular_cylinder(domain, tolerance):
         verdicts = [within(box, centre) for box in boxes]
         return False if False in verdicts else (True if all(verdicts) else None)
 
+    def squared(vector):
+        return exact_dot(vector, vector)
+
+    axis = exact_vector(support.axis)
+    axis_squared = squared(axis)
+    if not axis_squared:
+        return False
+
     full_turn = abs(support.sweep_angle) == math.tau
     if full_turn:
         from .exact_predicates import Canonical
@@ -1595,24 +1603,29 @@ def _rectangular_cylinder(domain, tolerance):
 
     for path in domain.boundaries[0]:
         curve = path.curve
+        # Shape checks in exact rationals of the stored binary64 data (Codex review of decision C: the float norms
+        # decided sub-ulp tolerances by rounding, both ways). The axis is taken as the stored vector's direction.
         if isinstance(curve, LinePath):
-            direction = np.asarray(curve.end)-curve.start
-            if np.linalg.norm(_cross3(direction, support.axis)) > tolerance:
+            direction = [a-b for a, b in zip(exact_vector(curve.end), exact_vector(curve.start))]
+            if squared(exact_cross(direction, axis)) > bound**2*axis_squared:
                 return False
             coordinate, varying = 0, 1
         elif isinstance(curve, EllipticArc):
-            normal = _cross3(curve.u_vector, curve.v_vector)
-            normal /= np.linalg.norm(normal)
-            if np.linalg.norm(_cross3(normal, support.axis)) > tolerance:
+            u_vector, v_vector = exact_vector(curve.u_vector), exact_vector(curve.v_vector)
+            normal = exact_cross(u_vector, v_vector)
+            normal_squared = squared(normal)
+            if not normal_squared or squared(exact_cross(normal, axis)) > bound**2*normal_squared*axis_squared:
                 return False
-            center = np.asarray(curve.center)-support.origin
-            radial = center-float(center @ support.axis)*support.axis
-            if np.linalg.norm(radial) > tolerance or max(abs(np.linalg.norm(vector)-support.radius)
-                for vector in (curve.u_vector, curve.v_vector)) > tolerance:
+            center = [a-b for a, b in zip(exact_vector(curve.center), exact_vector(support.origin))]
+            radial_squared = squared(center)-exact_dot(center, axis)**2/axis_squared
+            radius = exact(support.radius)
+            low = max(radius-bound, Fraction(0))**2
+            if radial_squared > bound**2 or any(not low <= squared(vector) <= (radius+bound)**2
+                                                for vector in (u_vector, v_vector)):
                 return False
             # A circle: the two basis vectors are perpendicular (a skew pair of radius-length vectors is an
             # ellipse that leaves the cylinder between its ends). The copy test below relies on this.
-            if abs(float(np.asarray(curve.u_vector) @ np.asarray(curve.v_vector))) > tolerance*support.radius:
+            if abs(exact_dot(u_vector, v_vector)) > bound*radius:
                 return False
             coordinate, varying = 1, 0
         else:

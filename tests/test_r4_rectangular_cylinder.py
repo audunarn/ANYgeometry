@@ -370,3 +370,21 @@ def test_a_split_cap_without_retrace_is_still_a_rectangle():
     angles = (0., .25, .5, .75, 1.)
     assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((*_cap_pieces(angles), up, top, down),)),
                                  1e-9) is True
+
+
+# --- Codex review of decision C, pre-existing finding 2: the shape checks were float norms at sub-ulp tolerances.
+
+@pytest.mark.parametrize("sweep", [math.tau, 1.])
+def test_the_cap_radius_check_is_exact_not_rounded(sweep):
+    """_rectangle(2.5, *): the stored cap basis has exact radius error 9.67e-17 (float norm 1.9999999999999998, so the
+    float check rejected it at 2e-16). _rectangle(2.0, *): exact error 4.21e-17, but the float norm rounds to 2.0 (the
+    float check accepted it at 3e-17)."""
+    from fractions import Fraction
+
+    def radius_error(start):
+        u = _rectangle(start, sweep).boundaries[0][0].curve.u_vector
+        return abs(sum(Fraction(x)**2 for x in u) - 4)/4      # |r^2 - R^2|/(2R) ~ |r - R|
+
+    assert radius_error(2.5) < Fraction(2e-16) and radius_error(2.0) > Fraction(3e-17)
+    assert _rectangular_cylinder(_rectangle(2.5, sweep), 2e-16) is True
+    assert _rectangular_cylinder(_rectangle(2.0, sweep), 3e-17) is False
