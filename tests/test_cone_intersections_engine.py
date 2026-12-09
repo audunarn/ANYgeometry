@@ -16,7 +16,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import (ConnectionIntent, apply_intersections, from_dict, plan_intersections,
+from anygeometry import (ConnectionIntent, GeometryError, apply_intersections, from_dict, plan_intersections,
                          query_trimmed_surface_charts, to_dict)
 from anygeometry.generators import cone, cylinder
 from anygeometry.quadric_algebra import QuadricSupport
@@ -270,11 +270,15 @@ def test_a_cone_tip_on_a_cylinder_wall(axis_degrees):
     cone_faces = set(model.faces)
     model.insert_model(cylinder(2., 6., origin=(0., 0., -3.), circumferential_segments=12))
     faces = sorted(cone_faces) + sorted(set(model.faces) - cone_faces)
-    before = _total_area(model)
-    _run(model, faces)
-    joints = _check_model(model, before)
-    assert joints >= 6 and _edge_kinds(model)["QuadricIntersectionCurve"] >= 6
-    assert from_dict(to_dict(model)).validate_topology() == ()
+    # Owner decision 2026-12-09 ("accept refusal"): the facet whose branch ends at the float angle
+    # 3*pi/2 ends 2.6e-16 off the apex, at a regular cone point; only the arrangement's tolerance
+    # vertex identity puts it in the apex junction with the exact apex rulings. Main joins them by
+    # that tolerance; R4 does not decide by a tolerance, so the junction is a typed refusal and the
+    # model is left unchanged. (The facet whose branch ends exactly at the apex is certified.)
+    checksum = to_dict(model)["checksum"]["value"]
+    with pytest.raises(GeometryError, match="cone_ordering: junction mixes regular and collapsed chart endpoints"):
+        _run(model, faces)
+    assert to_dict(model)["checksum"]["value"] == checksum
 
 
 def test_two_pointed_cones_with_a_common_apex_meet_along_common_generators():
