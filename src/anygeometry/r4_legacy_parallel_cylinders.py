@@ -71,6 +71,8 @@ def _rational_root(value):
 
 def _in_window(engine, cylinder, base, step, g):
     """Whether the azimuth of the radial offset ``base + sqrt(g) step`` lies in the closed stored window."""
+    if cylinder.closed:
+        return True                      # a closed turn (|sweep| == fl(2 pi)) is the whole circle
     y_sign = _signed_root_sign(exact_dot(base, cylinder.w), exact_dot(step, cylinder.w), g)
     x_sign = _signed_root_sign(exact_dot(base, cylinder.p1), exact_dot(step, cylinder.p1), g)
     lower, upper = sorted((cylinder.start, cylinder.start+cylinder.sweep))

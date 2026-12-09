@@ -64,10 +64,20 @@ def test_angle_rounding_of_a_far_start_cannot_retrace():
 
 
 def test_plane_chart_fallback_does_not_drop_a_real_seam_gap():
-    # Codex E6 r1 F3: the fallback treats a sweep within 1e-12 of 2 pi as closed and joins across the gap.
+    # Codex E6 r1 F3: the fallback treats a sweep within 1e-12 of 2 pi as closed and joins across the gap; the
+    # slice 1b certificate finds the published curve crossing the exact seam gap.
     cylinder = Cylinder((44., 0., 0.), (1e-8, 0., 1.), X, 5., 4., math.acos((1-2e-8)/5), math.tau-5e-13)
-    with pytest.raises(LegacyPlaneCylinderRefusal, match="plane_chart_seam_drop"):
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_outside_patch"):
         plane_cylinder_support(Plane((45., -10., 0.), (0., 1., 0.), Z), cylinder, tolerance=1e-10)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_closed_turn_elliptic_section_starting_on_a_cap_event(sweep):
+    # |sweep| == fl(2 pi) is the closed turn: its end is the start point (a cap event at angle 0), not an angle
+    # 2.4e-16 short of it (base read the window literally and refused).
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 0., sweep)
+    result = plane_cylinder_support(Plane((0., 0., 0.), X, (0., 1., 1.)), cylinder)
+    assert len(result.curves) == 1 and not result.points
 
 
 def test_collapsed_ruling_is_not_a_segment():
@@ -84,3 +94,25 @@ def test_distinct_rulings_cannot_share_a_published_endpoint():
     cylinder = Cylinder((0., y, y), (0., 3., 4.), X, 5., 5., -1., 2.)
     with pytest.raises(LegacyPlaneCylinderRefusal, match="published_rulings_collapse"):
         plane_cylinder_support(plane, cylinder, tolerance=1.5e-7)
+
+
+@pytest.mark.parametrize("d,sweep", [(-2.**-77, math.tau), (2.**-77, -math.tau)])
+def test_closed_turn_keeps_a_root_next_to_the_zero_root(d, sweep):
+    # Codex E6 1b r1 F3: cos t + d sin t = 1 has the root 0 and a distinct root 2^-76 rad from the seam; the
+    # closed-turn lift may drop only the zero root's own copy.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 0., sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="ruling_count .published 1, exact 2"):
+        plane_cylinder_support(Plane((1., 0., 0.), (-d, 1., 0.), Z), cylinder)
+    tall = Cylinder((0., 0., 0.), Z, X, 1., 3., 0., sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="event_correspondence"):
+        plane_cylinder_support(Plane((0., 0., 1.), (1., 0., -1.), (0., 1., -d)), tall)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_closed_turn_point_published_at_both_seam_ends_refuses(sweep):
+    # Codex E6 1b r1 F5: the exact section is the single point (1, 0, 0); the legacy producer emits it at both
+    # ends of the closed turn (two published points for one exact point), so the certificate refuses.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 3., 0., sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="isolated_point"):
+        plane_cylinder_support(Plane((0., 0., -1.), (1., 0., 1.), (0., 1., 0.)), cylinder)
+

@@ -1,0 +1,106 @@
+"""R4 E6 slice 1b: the plane-chart fallback's records are certified against the exact round section or refused
+(owner decision 33)."""
+import math
+
+import pytest
+
+from anygeometry.analytic_supports import plane_cylinder_support
+from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
+from anygeometry.surfaces import Cylinder, Plane
+
+X, Z = (1., 0., 0.), (0., 0., 1.)
+# x = 45 against a radius-5 cylinder at x = 44 whose axis is tilted 1e-8: the elliptic route is not admitted.
+PLANE = Plane((45., -10., 0.), (0., 1., 0.), Z)
+TILTED = (1e-8, 0., 1.)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_closed_turn_keeps_the_two_fallback_curves(sweep):
+    # Codex E6 r2 F3 at |sweep| == fl(2 pi): a closed turn, so dropping the seam is no gap; two components.
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 4., math.acos((1-2e-8)/5), sweep)
+    result = plane_cylinder_support(PLANE, cylinder, tolerance=1e-10)
+    assert len(result.curves) == 2 and not result.points
+
+
+def test_near_full_seam_gap_off_the_section_is_certified():
+    # The fallback drops the seam of a sweep within 1e-12 of 2 pi; here the exact 5e-13 rad seam gap lies at angle 0,
+    # off the section (x = 49 there), so the topology is unchanged and the records are kept (base refused).
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 4., 0., math.tau-5e-13)
+    result = plane_cylinder_support(PLANE, cylinder, tolerance=1e-10)
+    assert len(result.curves) == 2 and not result.points
+
+
+def test_short_piece_is_not_published_as_a_point():
+    # Codex E6 r2 #3: an exact positive-length arc shorter than the tolerance; the fallback publishes one point.
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 8e-7, 1., 1.)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_gap"):
+        plane_cylinder_support(PLANE, cylinder, tolerance=1e-6)
+
+
+def test_partial_window_keeps_the_fallback_records():
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 4., -2., 4.)
+    result = plane_cylinder_support(PLANE, cylinder, tolerance=1e-10)
+    assert len(result.curves) == 2 and not result.points
+
+
+Y = (0., 1., 0.)
+
+
+@pytest.mark.parametrize("start,sweep", [(-1., 2.), (1., -2.), (.1, -math.tau)])
+def test_shared_fold_cannot_bridge_an_exact_cap_gap(start, sweep):
+    # Codex E6 1b r1 F1: the exact height at angle 0 is negative, so the section has two components; the fallback
+    # joins two charts at their shared fold end, which lies in the gap.
+    plane = Plane((math.nextafter(1., 0.), 0., 0.), Y, Z)
+    cylinder = Cylinder((0., 0., 0.), (2.**-26, 0., 1.), X, 1., 4., start, sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_junction"):
+        plane_cylinder_support(plane, cylinder, tolerance=1e-7)
+
+
+def test_dropped_interior_piece_is_not_a_junction():
+    # Codex E6 1b r1 F2: one exact cap-to-cap arc; the fallback drops a 2e-7 m piece between two distinct cuts.
+    cylinder = Cylinder((44., 0., 0.), (1e-8, 1e-5, 1.), X, 5., 4., 4.511031059594559, -3.3)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_gap"):
+        plane_cylinder_support(PLANE, cylinder, tolerance=1e-6)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_fold_exactly_on_the_closed_seam_is_certified(sweep):
+    # Codex E6 1b r1 F4: psi is exactly 0, so the fold of x = 1 is the start point of the closed turn.
+    cylinder = Cylinder((0., 0., 0.), (1e-8, 0., 1.), X, 1., 4., 0., sweep)
+    result = plane_cylinder_support(Plane((1., 0., 0.), Y, Z), cylinder, tolerance=1e-7)
+    assert len(result.curves) == 2 and not result.points
+
+
+def _certify_records(curves, points=()):
+    from anygeometry.analytic_supports import SupportIntersection
+    from anygeometry.r4_legacy_plane_cylinder import certify_plane_chart
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 4., -2., 4.)
+    certify_plane_chart(PLANE, cylinder, SupportIntersection(curves=tuple(curves), points=tuple(points)), 1e-6,
+                        lambda: None)
+
+
+def _fallback_curves():
+    from anygeometry.plane_ruled_support import plane_ruled_cylinder_support
+    cylinder = Cylinder((44., 0., 0.), TILTED, X, 5., 4., -2., 4.)
+    return list(plane_ruled_cylinder_support(PLANE, cylinder, tolerance=1e-6).curves)
+
+
+def test_nested_chart_is_an_overlap():
+    # Codex E6 1b r1 F2 (certificate only): a short same-branch chart inside a retained one covers it twice.
+    curves = _fallback_curves()
+    _certify_records(curves)
+    host = next(curve for curve in curves if curve.parameterization == "linear")
+    middle = host.start+.5*host.sweep
+    nested = host._derived(middle, 1e-8, "linear")
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_overlap"):
+        _certify_records(curves+[nested])
+
+
+def test_split_at_one_binary64_chart_value_is_a_junction():
+    # Codex E6 1b r1 F6: two halves sharing the exact same chart value are one exact point (equal identity keys).
+    curves = _fallback_curves()
+    host = next(curve for curve in curves if curve.parameterization == "linear")
+    middle = host.start+.5*host.sweep
+    halves = [host._derived(host.start, middle-host.start, "linear"),
+              host._derived(middle, host.start+host.sweep-middle, "linear")]
+    _certify_records([curve for curve in curves if curve is not host]+halves)
