@@ -26,30 +26,84 @@ import sys
 
 MANIFEST = Path(__file__).resolve().parents[1] / 'src' / 'anygeometry' / '_planning_manifest.py'
 TABLES = ('_MODEL_CALLER_SOURCE_PINS', '_ROLE_MODEL_CALLER_SOURCE_PINS')
-# Whole-file digests written inline in the manifest (role 'guard'):
-# 1. "if data[0] != '<hex>':" followed by one of these refusals;
-# 2. R4 context rows "(r4_module, '_NAME', 'reader', inactive, '<hex>')";
-# 3. dormant R4 entry rows "'anygeometry.module': ('<hex>', (...))".
+# Whole-file digests written inline in the manifest (role 'guard'), found from the
+# manifest's syntax tree, never by text patterns:
+# 1. "if data[0] != <hex>:" whose body raises one of the refusals below;
+# 2. every row of the R4 context loop in _bind_inactive_r4_context, whose first
+#    element is resolved through that function's own "from . import" bindings;
+# 3. every row of the dormant-entry table "registered" in _bind_dormant_r4_entry.
+# A row of 2 or 3 that does not have the expected shape is an error.
 GUARDS = {'anygeometry.interior_edges': 'serial interior document guard source changed',
           'anygeometry.r3_source_stations': 'unqualified R3 source-station reader source'}
-_CONTEXT_ROW = re.compile(rb"\((\w+), '\w+', '\w+', \w+,\s*'([0-9a-f]{64})'\)")
-_ENTRY_ROW = re.compile(rb"'(anygeometry\.\w+)': \(\s*'([0-9a-f]{64})',")
+_HEX = re.compile(r'[0-9a-f]{64}')
+
+
+def _span(lines, node):
+    """Byte span of a one-line string constant's digest (inside its quotes)."""
+    if node.lineno != node.end_lineno:
+        raise SystemExit(f'pin literal spans lines at {node.lineno}')
+    start = sum(len(line) for line in lines[:node.lineno - 1]) + node.col_offset + 1
+    return start, start + 64
+
+
+def _digest_node(node, where):
+    if type(node) is not ast.Constant or type(node.value) is not str or not _HEX.fullmatch(node.value):
+        raise SystemExit('unparsed pin row: ' + where)
+    return node
+
+
+def _function(tree, name):
+    found = [node for node in tree.body if type(node) is ast.FunctionDef and node.name == name]
+    if len(found) != 1:
+        raise SystemExit('manifest function not found exactly once: ' + name)
+    return found[0]
 
 
 def _guards(raw):
     """[(module, span, digest)] for every inline whole-file pin."""
+    tree = ast.parse(raw)
+    lines = raw.splitlines(keepends=True)
     found = []
     for module, refusal in GUARDS.items():
-        pattern = (rb"if data\[0\] != '([0-9a-f]{64})':\r?\n\s*raise QualificationDecline\('"
-                   + re.escape(refusal.encode()) + rb"'\)")
-        matches = list(re.finditer(pattern, raw))
-        if len(matches) != 1:
+        hits = []
+        for node in ast.walk(tree):
+            if (type(node) is ast.If and type(node.test) is ast.Compare and len(node.test.comparators) == 1
+                    and type(node.test.ops[0]) is ast.NotEq and len(node.body) == 1
+                    and type(node.body[0]) is ast.Raise and refusal in ast.unparse(node.body[0])):
+                hits.append(_digest_node(node.test.comparators[0], module))
+        if len(hits) != 1:
             raise SystemExit('guard pin not found exactly once: ' + module)
-        found.append((module, matches[0].span(1), matches[0].group(1).decode()))
-    for match in _CONTEXT_ROW.finditer(raw):
-        found.append(('anygeometry.' + match.group(1).decode(), match.span(2), match.group(2).decode()))
-    for match in _ENTRY_ROW.finditer(raw):
-        found.append((match.group(1).decode(), match.span(2), match.group(2).decode()))
+        found.append((module, _span(lines, hits[0]), hits[0].value))
+    context = _function(tree, '_bind_inactive_r4_context')
+    imported = {alias.asname or alias.name: 'anygeometry.' + alias.name
+                for node in ast.walk(context) if type(node) is ast.ImportFrom
+                and node.level == 1 and node.module is None for alias in node.names}
+    loops = [node for node in ast.walk(context) if type(node) is ast.For and type(node.iter) is ast.Tuple]
+    if len(loops) != 1:
+        raise SystemExit('R4 context row loop not found exactly once')
+    for row in loops[0].iter.elts:
+        where = 'R4 context row ' + ast.unparse(row)[:60]
+        if type(row) is not ast.Tuple or len(row.elts) != 5 or type(row.elts[0]) is not ast.Name:
+            raise SystemExit('unparsed pin row: ' + where)
+        if row.elts[0].id not in imported:
+            raise SystemExit('R4 context row module is not a relative import: ' + where)
+        node = _digest_node(row.elts[4], where)
+        found.append((imported[row.elts[0].id], _span(lines, node), node.value))
+    entry = _function(tree, '_bind_dormant_r4_entry')
+    tables = [node.value for node in entry.body if type(node) is ast.Assign
+              and [getattr(t, 'id', None) for t in node.targets] == ['registered']]
+    if len(tables) != 1 or type(tables[0]) is not ast.Dict:
+        raise SystemExit('dormant R4 entry table not found exactly once')
+    for key, value in zip(tables[0].keys, tables[0].values):
+        where = 'dormant R4 entry ' + ast.unparse(key)[:60] if key is not None else 'dormant R4 entry **'
+        if (type(key) is not ast.Constant or type(key.value) is not str or not key.value.startswith('anygeometry.')
+                or type(value) is not ast.Tuple or len(value.elts) != 2):
+            raise SystemExit('unparsed pin row: ' + where)
+        node = _digest_node(value.elts[0], where)
+        found.append((key.value, _span(lines, node), node.value))
+    for _, (start, end), digest in found:
+        if raw[start:end].decode() != digest:
+            raise SystemExit('pin literal offset mismatch: ' + digest[:16])
     return found
 
 
