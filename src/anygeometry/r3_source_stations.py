@@ -1,4 +1,5 @@
 """Opt-in C1/C2 comparisons on source stations, before output coordinate rounding."""
+from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass,replace

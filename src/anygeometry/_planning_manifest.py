@@ -611,7 +611,7 @@ def _bind_inactive_r3_context(checks, evidence=None):
     if type(reader) is not types.FunctionType or reader.__globals__ is not vars(owner):
         raise QualificationDecline('unqualified R3 source-station reader')
     data = evidence.source(owner, reader.__code__.co_filename, syntax=False)
-    if data[0] != '6518f7b42a1fdda8bd351ef6aca448ccc0cff1bc96a77f57fa0e6bbc3f2c873d':
+    if data[0] != 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337':
         raise QualificationDecline('unqualified R3 source-station reader source')
     _source_bound_body(reader, owner, 'enabled', data[3], fingerprint=evidence.digest)
     checks.binding(name + '.enabled', vars(owner), 'enabled')
