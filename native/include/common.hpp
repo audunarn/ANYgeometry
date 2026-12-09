@@ -1,7 +1,7 @@
 // Shared helpers for the optional compiled core of ANYgeometry.
 //
-// Built against the CPython stable ABI (Py_LIMITED_API 3.11): one abi3 wheel
-// per platform serves every CPython >= 3.11. Data crosses the boundary only as
+// Built against the CPython stable ABI (Py_LIMITED_API 3.14): one abi3 wheel
+// per platform serves every CPython >= 3.14. Data crosses the boundary only as
 // C-contiguous float64 buffers prepared and allocated by anygeometry.backend;
 // the core holds no global mutable state.
 #pragma once

@@ -20,6 +20,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - run: python -m pip install ".[dev,planar,sketch]"
       - run: python -m pytest -q tests/test_panel_pressure_projection.py tests/test_floating_overlap.py

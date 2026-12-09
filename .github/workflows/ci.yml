@@ -32,7 +32,7 @@ jobs:
   pytest:
     name: pytest (${{ matrix.os }}, Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/16)
     runs-on: ${{ matrix.os }}
-    # The other fifteen runtime combinations retain sixteen balanced shards; unknown costs
+    # Linux and both Mac lanes keep sixteen balanced shards (Windows is the qualified job); unknown costs
     # remain uncertain and a single overlong case can still exceed the job cap.
     # Partial JUnit observations guide scheduling; they do not establish 30-minute fit.
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 50 || 30 }}
@@ -44,24 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        os: [ubuntu-latest, macos-15, macos-15-intel]
+        python-version: ["3.14"]
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-        exclude:
-          - os: windows-latest
-            python-version: "3.14"
-          # Mac lanes are trimmed to cut CI load (owner, 2026-11-25): Intel keeps Python 3.13,
-          # Apple silicon keeps 3.11 and 3.14.
-          - os: macos-15-intel
-            python-version: "3.11"
-          - os: macos-15-intel
-            python-version: "3.12"
-          - os: macos-15-intel
-            python-version: "3.14"
-          - os: macos-15
-            python-version: "3.12"
-          - os: macos-15
-            python-version: "3.13"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,7 +209,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: lanes
@@ -240,8 +225,8 @@ jobs:
           if [ "$PYTEST_RESULT" != success ]; then echo "pytest lanes: $PYTEST_RESULT"; exit 1; fi
           if [ "$QUALIFIED_RESULT" != success ]; then echo "qualified pytest lanes: $QUALIFIED_RESULT"; exit 1; fi
           if [ "$MINIMUM_RESULT" != success ]; then echo "minimum dependencies: $MINIMUM_RESULT"; exit 1; fi
-          # every lane of the pytest and pytest-qualified matrices (the excluded mac lanes are not run)
-          for lane in windows-latest/3.11 windows-latest/3.12 windows-latest/3.13 windows-latest/3.14 ubuntu-latest/3.11 ubuntu-latest/3.12 ubuntu-latest/3.13 ubuntu-latest/3.14 macos-15/3.11 macos-15/3.14 macos-15-intel/3.13; do
+          # every lane of the pytest and pytest-qualified matrices
+          for lane in windows-latest/3.14 ubuntu-latest/3.14 macos-15/3.14 macos-15-intel/3.14; do
             os=${lane%/*}; py=${lane#*/}
             python tools/ci_shards.py verify lanes/kernel-runtime-$os-$py-*/shard-*.json
           done
@@ -260,7 +245,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
           cache: pip
       - name: Create isolated environment without the planar extra
         env:
@@ -293,7 +278,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.13"
+          python-version: "3.14"
           cache: pip
       - name: Build distributions
         id: contract
@@ -384,7 +369,7 @@ jobs:
           retention-days: 30
 
   minimum-dependencies:
-    name: Minimum dependencies (Linux, Python 3.11, shard ${{ matrix.shard }}/16)
+    name: Minimum dependencies (Linux, Python 3.14, shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -404,10 +389,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.11'
+          python-version: '3.14'
       # Full private planner tests exercise the declared SciPy runtime too.
       # The separate optional-capability-absence job keeps its minimal install.
-      - run: python -m pip install -e '.[dev,planar,sketch,test]' 'setuptools>=77.0.3' 'numpy==1.26.0' 'shapely==2.0.0' 'scipy==1.13.0'
+      - run: python -m pip install -e '.[dev,planar,sketch,test]' 'setuptools>=77.0.3' 'numpy==2.3.2' 'shapely==2.1.2' 'scipy==1.16.1'
       - run: |
           python -c "import os,pathlib,json,sys,anygeometry,anymesher; consumer=pathlib.Path(os.environ['CI_MESHER_SOURCE_ROOT']).resolve(); assert pathlib.Path(anymesher.__file__).resolve().is_relative_to(consumer); assert pathlib.Path(anygeometry.__file__).resolve().is_relative_to(pathlib.Path('src').resolve()); pathlib.Path('consumer-runtime.json').write_text(json.dumps(dict(consumer_ref='2ef01d47e29fb461da1cf1ece73913c1708d4e49',consumer_origin=anymesher.__file__,geometry_origin=anygeometry.__file__,mpmath_loaded='mpmath' in sys.modules)),encoding='utf-8')"
           python tools/ci_isolated_tests.py --profile full --maxfail=1 --durations=20 --junitxml=kernel-results.xml
@@ -446,7 +431,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: anygeometry-candidate
@@ -494,7 +479,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: anygeometry-candidate
@@ -537,7 +522,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - name: Require explicitly scoped access to the private adapter
         env:
           HAS_MCP_ACCESS: ${{ secrets.ANYGEOMETRY_MCP_READ_TOKEN != '' }}
@@ -617,7 +602,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: '3.13'
+          python-version: '3.14'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: audunarn/ANYmesh

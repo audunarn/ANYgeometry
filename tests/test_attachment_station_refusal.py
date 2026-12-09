@@ -114,7 +114,8 @@ def test_pairwise_member_in_the_plate_inside_the_frame_is_unchanged():
     member = model.add_member((model.add_line(*model.add_points(((2., 2., 0.), (8., 2., 0.)))),))
     application = _imprint(model, member, face)
     attachment = next(model.attachments[item.id] for item in application.relations if item.kind == "attachment")
-    assert [(r.start, r.end) for r in attachment.target_parameters] == pytest.approx([(.2, .8), (.2, .2)])
+    assert [v for r in attachment.target_parameters for v in (r.start, r.end)] == pytest.approx(
+        [.2, .8, .2, .2], rel=0, abs=1e-12)
 
 
 def test_station_just_outside_the_frame_within_tolerance_is_not_refused():
@@ -140,7 +141,8 @@ def test_pairwise_arc_station_on_a_parameterized_plane_is_not_refused():
     member = model.add_member((model.add_arc(start, via, end),))
     application = _imprint(model, member, face)
     attachment = next(model.attachments[item.id] for item in application.relations if item.kind == "attachment")
-    assert [(r.start, r.end) for r in attachment.target_parameters] == pytest.approx([(.45, .45), (.4, .4)])
+    assert [v for r in attachment.target_parameters for v in (r.start, r.end)] == pytest.approx(
+        [.45, .45, .4, .4], rel=0, abs=1e-12)
 
 
 # Documented known gaps (owner, 2026-12-05: "cover ordinary faces only"). A face with a separate

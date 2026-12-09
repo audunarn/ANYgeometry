@@ -12,6 +12,12 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import ci_isolated_tests as ci
 
 
+@pytest.fixture(autouse=True)
+def _caller_shard_grouping_not_inherited(monkeypatch):
+    """The real driver removes this before its test children; a caller's shell must not leak into mini drivers."""
+    monkeypatch.delenv('ANYGEOMETRY_SHARD_GROUPING',raising=False)
+
+
 def put(root,name,text):
     path=root/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text,encoding='utf-8')
     return path

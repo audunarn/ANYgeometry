@@ -53,7 +53,7 @@ is cancelled or is unexpectedly skipped. Documentation-only changes run change
 classification and whitespace checks, then the aggregate gate.
 
 For a prose-only follow-up inside a runtime PR, CI can reuse a complete successful
-development run. It checks the same PR/base, all thirteen successful jobs and the Git
+development run. It checks the same PR/base, every job of `integration.yml` and the Git
 delta from the recorded run head to the actual checkout (including the base merge).
 Any source, test, workflow, packaging or packaged-license change prevents reuse.
 Skipped, failed, missing or inaccessible evidence never qualifies. The lookup is
@@ -61,6 +61,8 @@ bounded to five recent successful runs; no usable evidence means ordinary checks
 The retained plan identifies the reused run, source SHA and exact prose delta.
 This applies only to development evidence; scientific/release qualification is
 not reused or granted by this mechanism.
+The lookup is inactive at present: `integration.yml` passes an empty base, and
+pull-request runs of the Development workflow do not run the integration jobs.
 
 There are thirteen expanded automatic jobs for runtime changes (six kernel shards).
 The shards cut wall time; acceptance criteria are unchanged.
@@ -146,3 +148,10 @@ CI does not have. They are environmental, not product failures; any other failur
   `test_native_curved_planar_material_scope.py::test_runtime`,
   `test_native_material_reference_scope.py::test_source_runtime`,
   `test_preparation_epoch.py::test_runtime`.
+
+On a busy machine (observed 2026-12-08 with two full suites and another test job running)
+these multi-process planning tests have failed
+(`assert 'serial' == 'parallel'`, `DID NOT RAISE PlannerCancelled`):
+`test_planning_cancellation_process.py` (three cases), `test_planning_memory_process.py::test_two_worker_geometry_under_explicit_tree_cap[False]`,
+`test_planning_r8_integration.py::test_public_eight_worker_canary_matches_serial[True]`.
+All five passed when rerun alone. The cause of the serial fallback was not established.

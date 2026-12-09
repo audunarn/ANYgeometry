@@ -94,8 +94,7 @@ See [owner handoffs](OWNER_HANDOFFS.md) for pending cross-repository decisions.
 ## Reproducing the installed-package checks
 
 Build once with `python -m build`, then use the same candidate wheel for every
-platform. The runner requires Python 3.13 for the declared installed-package
-matrix; additional local interpreter runs are recorded separately.
+platform. The declared installed-package matrix runs on Python 3.14; additional local interpreter runs are recorded separately.
 
 ```text
 python tools/check_compatibility.py wheel --candidate <wheel> --output <new-external-directory>
