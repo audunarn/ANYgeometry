@@ -47,3 +47,41 @@ def test_a_hole_that_contains_the_probe_is_not_material():
     edges, chain = _cycle(domain)
     holed = MaterialDomain(7, domain.support, (outer, outer))
     assert _float_cycle(holed, edges, chain, 1e-9, 1e-12) is None
+
+
+def _seam_cycle(start, sweep):
+    import math as _m
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.surfaces import Cylinder
+    from test_r4_child_support_stations import _patch
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., start, sweep)
+    outer = _patch(support, 2.5, _m.pi-1e-10, 0., 1.)
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+    domain = MaterialDomain(1, support, (tuple(ArrangementPath(curve) for curve in outer),))
+    curves = _patch(support, 2.8, _m.pi, .2, .8)
+    curves[1] = LinePath((-1., 0., .2), (-1., 0., .8))        # the ruling on the seam at angle pi
+    edges = {index: SimpleNamespace(curve=curve) for index, curve in enumerate(curves)}
+    return domain, edges, [(index, True) for index in (1, 2, 3, 0)]
+
+
+def test_a_full_turn_cycle_starting_on_the_seam_ruling_is_decided():
+    """Seam2's lift: the midpoint of a ruling on the seam has no unique centred lift; the full-turn probe uses
+    the curve-aware lift (refused with ``angular_loop_station`` before)."""
+    domain, edges, chain = _seam_cycle(-math.pi, math.tau)
+    assert _float_cycle(domain, edges, chain, 1e-9, 1e-10) is not None
+
+
+def test_a_partial_sweep_or_other_curve_type_still_uses_the_centred_station(monkeypatch):
+    """The periodic lift is only for a stored full turn and line / arc curves."""
+    from anygeometry import r4_default_ordering as ordering
+    called = []
+    real = ordering.periodic_coordinates
+    monkeypatch.setattr(ordering, "periodic_coordinates", lambda *args: called.append(args) or real(*args))
+    domain = _rectangle(.3, 1., 2., 3.)                    # a partial sweep
+    edges, chain = _cycle(domain)
+    assert _float_cycle(domain, edges, chain, 1e-9, 1e-12) is not None
+    assert called == []
+    full = _rectangle(.3, math.tau, 2., 3.)
+    edges, chain = _cycle(full)
+    assert _float_cycle(full, edges, chain, 1e-9, 1e-12) is not None
+    assert called
