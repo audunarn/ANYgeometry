@@ -1,6 +1,7 @@
 """Certified source lifts and junction order for default angular arrangements."""
 
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import cmp_to_key
 from math import tau
 
@@ -171,13 +172,22 @@ def _excludes_axis(point):
     return any(value.lo > 0 or value.hi < 0 for value in point[:2])
 
 
+class _TurnBudget(_BudgetExhausted):
+    """The piece budget ran out at this precision level."""
+
+
+# Largest accepted width of a lifted chart coordinate from a source enclosure.
+_LIFT_WIDTH = Fraction(1, 2**60)
+
+
 def _source_turn(engine, chart, enclose, lower, upper):
     """Continuous azimuth change of the finite source curve from ``lower`` to ``upper``.
 
     Each accepted piece has a transverse enclosure that excludes the axis, so the
     piece lies in an open half-plane through the axis and its azimuth change is the
     principal angle between its end rays. A piece that cannot be separated from the
-    axis is split; a curve through the axis therefore exhausts the piece budget.
+    axis, or whose enclosure or angle is not evaluable at this level, is split; a
+    curve through the axis therefore exhausts the piece budget at every level.
     """
     if lower == upper:
         return order._ZERO
@@ -191,16 +201,23 @@ def _source_turn(engine, chart, enclose, lower, upper):
         first, last = todo.pop()
         pieces += 1
         if pieces > _TURN_PIECES:
-            chart.refuse("seam_lift", "source curve meets the azimuth axis or its turn is ambiguous")
-        if not _excludes_axis(enclose(engine, first, last)):
+            raise _TurnBudget()
+        try:
+            if not _excludes_axis(enclose(engine, first, last)):
+                raise _BudgetExhausted()
+            (px, py, _), (qx, qy, _) = (enclose(engine, t, t) for t in (first, last))
+            along = order._add(order._product(px, qx), order._product(py, qy))
+            across = order._sub(order._product(px, qy), order._product(py, qx))
+            total = order._add(total, engine.atan2(across, along))
+        except _BudgetExhausted:
             middle = (first+last)/2
             todo.extend(((middle, last), (first, middle)))
-            continue
-        (px, py, _), (qx, qy, _) = (enclose(engine, t, t) for t in (first, last))
-        along = order._add(order._product(px, qx), order._product(py, qy))
-        across = order._sub(order._product(px, qy), order._product(py, qx))
-        total = order._add(total, engine.atan2(across, along))
     return total
+
+
+def _resolved(coordinate):
+    """A lifted coordinate narrow enough that its float midpoint is within 2**-61 of it."""
+    return coordinate.hi-coordinate.lo <= _LIFT_WIDTH
 
 
 def _line_phase(chart, curve, parameter):
@@ -240,6 +257,7 @@ def periodic_coordinates(chart, curve, parameter):
     else:
         chart.refuse("seam_lift", f"unbound periodic source {type(curve).__name__}")
 
+    exhausted = unresolved = False
     for level in range(L_MAX+1):
         engine = Canonical(level)
         try:
@@ -268,9 +286,18 @@ def periodic_coordinates(chart, curve, parameter):
             turn = winding.lo // 1
             if winding.hi // 1 == turn:
                 lifted = engine.sub(station, engine.mul(direction*turn, period))
-                return engine.div(lifted, chart.sweep), engine.div(height, chart.height)
+                coordinates = engine.div(lifted, chart.sweep), engine.div(height, chart.height)
+                if enclose is None or _resolved(coordinates[0]):
+                    return coordinates
+                unresolved = True
+        except _TurnBudget:
+            exhausted = True
         except _BudgetExhausted:
             continue
+    if exhausted:
+        chart.refuse("seam_lift", "source curve meets the azimuth axis or its turn is ambiguous")
+    if unresolved:
+        chart.refuse("seam_lift", "source station does not resolve its seam side")
     chart.refuse("seam_lift", "source midpoint does not select a unique chart copy")
 
 

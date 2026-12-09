@@ -201,3 +201,47 @@ def test_proved_default_cone_cycle_walk_skips_rounded_order(monkeypatch):
     result = arrange_material(domain, (_generator(domain.support, .3), _ring(domain.support, .6)),
                               tolerance=model.tolerance.length, area_tolerance=1e-8)
     assert len(result.cells) == 4
+
+
+def test_near_axis_ellipse_station_resolves_its_seam_side():
+    # Codex review of 2043da9: the station box at low precision spanned the
+    # seam and its midpoint fell on the wrong side.
+    domain = MaterialDomain(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 2.3, tau), ())
+    arc = EllipticArc((-1, 0, .25), (1, 0, 0), (0, 2**-41, 1), 2**-40, 1)
+    assert domain.uv(arc, 0)[0] == pytest.approx(0.008943630888640756, abs=1e-15)
+
+
+def test_turn_budget_is_retried_at_a_finer_level():
+    # Transverse projection (sin(2**-100+t), 0) stays on the positive x ray.
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((0, 0, 0), (0, 0, 1), (1, 0, 0), 2**-100, 1)
+    assert tuple(domain.uv(arc, 0)) == (0, 1)
+    assert domain.uv(arc, 1)[0] == 0
+
+
+def _branch():
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.quadric_algebra import QuadricSupport
+
+    first = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 1.),
+                            linear=(-.5, 0., 0.), constant=0.)
+    return BezierQuadricCurve(first, second, 0., 1., parameterization="both_sine")
+
+
+def test_periodic_bezier_quadric_branch_lifts_across_its_fold_join():
+    curve = _branch()
+    origin = (.5, -1, 0)
+    domain = MaterialDomain(1, Cylinder(origin, (0, 0, 1), (1, 0, 0), 1, 1, 0, tau), ())
+    for t in (0, .25, .5, .75, 1):
+        x, y, z = curve.evaluate(t)
+        expected = atan2(y-origin[1], x-origin[0]) % tau / tau
+        assert tuple(domain.uv(curve, t)) == pytest.approx((expected, z), abs=1e-15)
+
+
+def test_periodic_bezier_quadric_branch_through_the_axis_is_refused():
+    curve = _branch()
+    domain = MaterialDomain(1, Cylinder((.25, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau), ())
+    with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
+        domain.uv(curve, 0)
