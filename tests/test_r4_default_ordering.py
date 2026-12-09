@@ -1,4 +1,4 @@
-from math import pi, tau
+from math import atan2, pi, tau
 
 import pytest
 
@@ -37,13 +37,63 @@ def test_full_turn_arc_crossing_seam_uses_one_lift():
     assert last-first == pytest.approx(.75/tau)
 
 
-def test_full_turn_rejects_unbound_arc_and_axis_crossing():
+def test_full_turn_rejects_axis_crossing_line():
     domain = MaterialDomain(1, cylinder(), ())
-    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, pi/4)
-    with pytest.raises(TrimMembershipRefusal, match="circular transverse"):
-        domain.uv(arc, 0)
     with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
         domain.uv(LinePath((1, 0, 0), (-1, 0, 1)), 0)
+
+
+def _azimuth(arc, t):
+    x, y, _ = arc.evaluate(t)
+    return atan2(y, x) % tau / tau
+
+
+def test_full_turn_lifts_an_off_axis_ellipse_by_its_continuous_azimuth():
+    # Regression (R4 seam lift): an arc that is not an exact circle about the
+    # axis was refused as "no certified circular transverse source chart".
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, pi/4)
+    for t in (0, .5, 1):
+        assert tuple(domain.uv(arc, t)) == pytest.approx((_azimuth(arc, t), .25), abs=1e-15)
+
+
+def test_rotated_hub_cap_seam_arc_lifts_to_one_chart_copy():
+    # The hub faces 3/4 cap arc: transverse center offset 8.47e-17 and unequal
+    # squared radial lengths (6 against 5.999999999999999).
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 6, 14, 0, tau)
+    domain = MaterialDomain(3, support, ())
+    arc = EllipticArc((0, 8.47255289054177e-17, 7), (6, 0, 0), (0, 5.999999999999999, 0), 0, pi)
+    first, middle, last = (tuple(domain.uv(arc, t)) for t in (0, .5, 1))
+    assert 0 <= first[0] < 1e-15
+    assert middle == pytest.approx((.25, .5), abs=1e-15)
+    assert last == pytest.approx((.5, .5), abs=1e-15)
+    reversed_arc = arc.subcurve(1, 0)
+    assert domain.uv(reversed_arc, 0)[0] == pytest.approx(.5, abs=1e-15)
+    assert 0 <= domain.uv(reversed_arc, 1)[0] < 1e-15
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_off_axis_ellipse_crossing_the_seam_keeps_one_continuous_lift(sign):
+    domain = MaterialDomain(1, cylinder(sign*tau), ())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), -sign*.5, sign*.75)
+    first, last = domain.uv(arc, 0)[0], domain.uv(arc, 1)[0]
+    assert first > .9 and last > 1
+    assert last-first == pytest.approx((sign*(_azimuth(arc, 1)-_azimuth(arc, 0))) % 1, abs=1e-15)
+
+
+def test_off_axis_full_turn_ellipse_winds_once_about_the_axis():
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, .125, .5), (1, 0, 0), (0, .75, 0), 0, tau)
+    first, last = domain.uv(arc, 0)[0], domain.uv(arc, 1)[0]
+    assert last-first == pytest.approx(1, abs=1e-15)
+
+
+def test_ellipse_through_the_axis_is_refused():
+    domain = MaterialDomain(1, cylinder(), ())
+    # The station at parameter 0 is exactly the axis point (-1+1, 0).
+    arc = EllipticArc((-1, 0, .25), (1, 0, 0), (0, 1, 0), 0, 1)
+    with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
+        domain.uv(arc, 0)
 
 
 def test_periodic_cone_line_inherits_outgoing_ray_at_apex():
@@ -151,3 +201,172 @@ def test_proved_default_cone_cycle_walk_skips_rounded_order(monkeypatch):
     result = arrange_material(domain, (_generator(domain.support, .3), _ring(domain.support, .6)),
                               tolerance=model.tolerance.length, area_tolerance=1e-8)
     assert len(result.cells) == 4
+
+
+def test_near_axis_ellipse_station_resolves_its_seam_side():
+    # Codex review of 2043da9: the station box at low precision spanned the
+    # seam and its midpoint fell on the wrong side.
+    domain = MaterialDomain(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 2.3, tau), ())
+    arc = EllipticArc((-1, 0, .25), (1, 0, 0), (0, 2**-41, 1), 2**-40, 1)
+    assert domain.uv(arc, 0)[0] == pytest.approx(0.008943630888640756, abs=1e-15)
+
+
+def test_turn_budget_is_retried_at_a_finer_level():
+    # Transverse projection (sin(2**-100+t), 0) stays on the positive x ray.
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((0, 0, 0), (0, 0, 1), (1, 0, 0), 2**-100, 1)
+    assert tuple(domain.uv(arc, 0)) == (0, 1)
+    assert domain.uv(arc, 1)[0] == 0
+
+
+def _branch():
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.quadric_algebra import QuadricSupport
+
+    first = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 1.),
+                            linear=(-.5, 0., 0.), constant=0.)
+    return BezierQuadricCurve(first, second, 0., 1., parameterization="both_sine")
+
+
+def test_periodic_bezier_quadric_branch_lifts_across_its_fold_join():
+    curve = _branch()
+    origin = (.5, -1, 0)
+    domain = MaterialDomain(1, Cylinder(origin, (0, 0, 1), (1, 0, 0), 1, 1, 0, tau), ())
+    for t in (0, .25, .5, .75, 1):
+        x, y, z = curve.evaluate(t)
+        expected = atan2(y-origin[1], x-origin[0]) % tau / tau
+        assert tuple(domain.uv(curve, t)) == pytest.approx((expected, z), abs=1e-15)
+
+
+def test_periodic_bezier_quadric_branch_through_the_axis_is_refused():
+    curve = _branch()
+    domain = MaterialDomain(1, Cylinder((.25, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau), ())
+    with pytest.raises(TrimMembershipRefusal, match="azimuth axis"):
+        domain.uv(curve, 0)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_station_next_to_the_seam_keeps_its_certified_side(side):
+    # Codex review round 2: a narrow box straddling the seam returned u == 0
+    # for stations on opposite sides of it.
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, side*2**-110, .25), (1, 0, 0), (0, 1, 0), 0, .25)
+    u = domain.uv(arc, 0)[0]
+    assert side*u > 0 and abs(u) < 1e-33
+
+
+def test_station_exactly_on_the_seam_ray_is_on_the_seam():
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, .25)
+    assert domain.uv(arc, 0)[0] == 0
+
+
+def _synthetic_circle(fails):
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, _BudgetExhausted
+
+    # Exact rational points of the unit circle, t -> ((1-s**2)/(1+s**2), 2s/(1+s**2)), s = t.
+    def point(t):
+        return Fraction(1-t*t)/(1+t*t), Fraction(2*t)/(1+t*t)
+
+    def enclose(engine, lower, upper):
+        if fails(lower, upper):
+            raise _BudgetExhausted()
+        (ax, ay), (bx, by) = point(lower), point(upper)
+        return Box(min(ax, bx), max(ax, bx)), Box(min(ay, by), max(ay, by)), Box(0, 0)
+    return enclose
+
+
+def test_unevaluable_wide_enclosure_is_split():
+    # Codex review round 2 (low): splitting on an unevaluable enclosure was untested.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_default_ordering import StoredChart, _source_turn
+
+    chart = StoredChart.bind(1, cylinder())
+    enclose = _synthetic_circle(lambda lower, upper: upper-lower > Fraction(1, 4))
+    engine = Canonical(1)
+    turn = _source_turn(engine, chart, enclose, Fraction(0), Fraction(1))
+    quarter = engine.div(engine.pi(), 2)
+    assert turn.lo <= quarter.hi and quarter.lo <= turn.hi and turn.hi-turn.lo < 1e-20
+
+
+def test_unevaluable_endpoint_goes_to_the_next_level_without_splitting():
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical, _BudgetExhausted
+    from anygeometry.r4_default_ordering import StoredChart, _TurnBudget, _source_turn
+
+    chart = StoredChart.bind(1, cylinder())
+    calls = []
+
+    def fails(lower, upper):
+        calls.append((lower, upper))
+        return lower == upper == 0
+    with pytest.raises(_BudgetExhausted) as raised:
+        _source_turn(Canonical(1), chart, _synthetic_circle(fails), Fraction(0), Fraction(1))
+    assert not isinstance(raised.value, _TurnBudget)
+    assert calls.count((0, 0)) == 1
+
+
+def test_refusal_names_the_finest_level_outcome():
+    # Codex review round 2: a turn-budget failure at a coarse level masked the
+    # finest level, which certifies the turn but not a 2**-60 coordinate.
+    domain = MaterialDomain(1, cylinder(), ())
+    e = 2**-155
+    arc = EllipticArc((0, -e, 0), (0, 0, 1), (1, 2, 0), e, 1)
+    with pytest.raises(TrimMembershipRefusal, match="within 2"):
+        domain.uv(arc, 0)
+
+
+def test_station_on_the_second_seam_copy_takes_the_true_seam_coordinate():
+    # Codex review round 3 (high): the seam of a binary64 full turn is at
+    # 2*pi/sweep, not 1. The arc runs backwards from the +x ray, so its station
+    # at t = 0 is on the seam at the end of the chart copy its midpoint selects.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical, exact
+    from anygeometry.r4_default_ordering import StoredChart, periodic_coordinates
+
+    chart = StoredChart.bind(1, cylinder())
+    arc = EllipticArc((.25, 0, .25), (1, 0, 0), (0, 1, 0), 0, -.25)
+    u, _ = periodic_coordinates(chart, arc, Fraction(0))
+    pi = Canonical(4).pi()
+    seam = (2*pi.lo/exact(tau), 2*pi.hi/exact(tau))
+    assert seam[0] > 1
+    assert u.lo <= seam[1] and seam[0] <= u.hi and u.hi-u.lo < Fraction(1, 2**60)
+
+
+@pytest.mark.parametrize("offset", [2**-60, 2**-51])
+def test_station_just_below_the_true_seam_is_refused(offset):
+    # Codex review round 3 (high): a station 2**-60 below the seam at 2*pi lies
+    # above u = 1 but below the seam; one 2**-51 below has a float midpoint of
+    # 1.0. Neither float keeps the side, so both are refused.
+    domain = MaterialDomain(1, cylinder(), ())
+    arc = EllipticArc((.25, -offset, .25), (1, 0, 0), (0, 1, 0), 0, -.25)
+    with pytest.raises(TrimMembershipRefusal, match="within 2"):
+        domain.uv(arc, 0)
+
+
+def test_endpoint_is_probed_before_the_pieces():
+    # Codex review round 3 (medium): an enclosure that is never evaluable from
+    # t = 0 spent the piece budget without probing the end station.
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical, _BudgetExhausted
+    from anygeometry.r4_default_ordering import StoredChart, _TurnBudget, _source_turn
+
+    chart = StoredChart.bind(1, cylinder())
+    calls = []
+
+    def fails(lower, upper):
+        calls.append((lower, upper))
+        return lower == 0
+    with pytest.raises(_BudgetExhausted) as raised:
+        _source_turn(Canonical(1), chart, _synthetic_circle(fails), Fraction(0), Fraction(1))
+    assert not isinstance(raised.value, _TurnBudget)
+    assert calls == [(0, 0)]

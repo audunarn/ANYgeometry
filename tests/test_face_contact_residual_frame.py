@@ -17,6 +17,7 @@ from anygeometry import GeometryModel, to_dict
 from anygeometry.batch_intersections import apply_intersections, plan_intersections
 from anygeometry.errors import GeometryError
 from anygeometry.generators import cylinder
+from anygeometry.r4_support_events import R4SupportRefusal
 from anygeometry.structural import AttachmentKind, ConnectionIntent
 from anygeometry.surfaces import CoonsSurface, Cylinder
 
@@ -109,6 +110,12 @@ def test_parameterized_face_contact_off_its_support_is_refused():
     about 1.2e-9 from the first support, beyond the 1e-9 contact tolerance.
     A topology Coons parameterization interpolates the boundary and so contains
     the station by construction; the contact must still be refused.
+
+    Changed stage (owner decision 2026-12-09, "Accept planning refusal"): the
+    support axes are 2 + 0.8e-9 apart for radius sum 2, an external gap of
+    8.0e-10 inside the 1e-9 pair tolerance and not proved coincident, so the
+    R4 support events refuse at planning. Main planned the contact and refused
+    it at apply ("canonical face contact exceeds its qualified tolerance").
     """
     model = cylinder(1., 1., origin=(1.2e-9, 0., 0.), circumferential_segments=4)
     first = set(model.faces)
@@ -121,11 +128,11 @@ def test_parameterized_face_contact_off_its_support_is_refused():
         model.set_face_surface(face_id, support)
         model.set_face_parameterization(face_id, CoonsSurface())
     assert model.validate_topology() == ()
-    plan = plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
-    assert plan.face_contacts
-    assert all(contact.world_tolerance == 1e-9 for contact in plan.face_contacts)
-    with pytest.raises(GeometryError, match='canonical face contact exceeds its qualified tolerance'):
-        apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match='external cylinder gap reaches the pair tolerance') as refusal:
+        plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+    assert isinstance(refusal.value.__cause__, R4SupportRefusal)
+    assert to_dict(model) == before
     assert not _face_contact_attachments(model)
 
 

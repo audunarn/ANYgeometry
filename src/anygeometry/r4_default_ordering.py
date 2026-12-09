@@ -1,11 +1,13 @@
 """Certified source lifts and junction order for default angular arrangements."""
 
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import cmp_to_key
 from math import tau
 
 from . import r4_cylinder_ordering as order
 from .arrangement_geometry import LinePath
+from .branch_curves import BezierQuadricCurve
 from .exact_curves import EllipticArc
 from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
 from .line_ranges import LineRange
@@ -121,16 +123,150 @@ def _ray_phase(engine, ray, reference):
 
 
 def _arc_phase(chart, curve):
+    """Exact phase of an arc whose transverse projection is a circle about the axis, else None."""
     center = _coordinates(curve.center, chart.origin, chart.frame)
     a, b = (tuple(exact_dot(vector, row) for row in chart.frame[:2])
             for vector in (curve.u_vector, curve.v_vector))
     determinant = a[0]*b[1] - a[1]*b[0]
     if (any(center[:2]) or not determinant or exact_dot(a, b)
             or exact_dot(a, a) != exact_dot(b, b)):
-        chart.refuse("seam_lift", "arc has no certified circular transverse source chart")
+        return None
     orientation = 1 if determinant > 0 else -1
     start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
     return a, orientation*start, orientation*sweep
+
+
+# Pieces a finite source curve may be cut into before its turn is refused.
+_TURN_PIECES = 256
+
+
+def _ellipse_source(chart, curve):
+    """Chart-local enclosure of a finite source ellipse over a parameter interval."""
+    from .r4_angular_loop import _trig
+
+    center = _coordinates(curve.center, chart.origin, chart.frame)
+    a, b = (tuple(exact_dot(vector, row) for row in chart.frame)
+            for vector in (curve.u_vector, curve.v_vector))
+    start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+
+    def enclose(engine, lower, upper):
+        angle = order._add(engine.box(start), order._scale(order.Box(lower, upper), sweep))
+        sine, cosine = _trig(engine, angle)
+        return tuple(order._add(engine.box(c), order._add(order._scale(cosine, p), order._scale(sine, q)))
+                     for c, p, q in zip(center, a, b, strict=True))
+
+    def on_seam_ray(engine, parameter):
+        """Whether the station is proved to lie on the exact +x ray of the local frame."""
+        if not (center[1] or a[1] or b[1]):
+            # The transverse ordinate vanishes identically.
+            return enclose(engine, parameter, parameter)[0].lo > 0
+        if start+parameter*sweep:
+            return False
+        # Only the zero angle has an exact rational sine and cosine.
+        return center[1]+a[1] == 0 and center[0]+a[0] > 0
+    return enclose, on_seam_ray
+
+
+def _branch_source(chart, curve):
+    """Chart-local enclosure of a stored polynomial branch over a parameter interval."""
+    from .r4_branch_station import branch_jet
+    from .r4_trim_membership import _local_point
+
+    def enclose(engine, lower, upper):
+        point, = branch_jet(engine, curve, order.Box(lower, upper), order=0)
+        return _local_point(chart, point)
+    return enclose, lambda engine, parameter: False
+
+
+def _excludes_axis(point):
+    return any(value.lo > 0 or value.hi < 0 for value in point[:2])
+
+
+class _TurnBudget(_BudgetExhausted):
+    """The piece budget ran out at this precision level."""
+
+
+# Largest accepted width of a lifted chart coordinate from a source enclosure.
+_LIFT_WIDTH = Fraction(1, 2**60)
+
+
+def _source_turn(engine, chart, enclose, lower, upper):
+    """Continuous azimuth change of the finite source curve from ``lower`` to ``upper``.
+
+    Each accepted piece has a transverse enclosure that excludes the axis, so the
+    piece lies in an open half-plane through the axis and its azimuth change is the
+    principal angle between its end rays. A piece that cannot be separated from the
+    axis, or whose enclosure or angle is not evaluable at this level, is split; a
+    curve through the axis therefore exhausts the piece budget at every level.
+    """
+    if lower == upper:
+        return order._ZERO
+    if upper < lower:
+        turn = _source_turn(engine, chart, enclose, upper, lower)
+        return order.Box(-turn.hi, -turn.lo)
+    # The end stations are probed first: one that is not evaluable at this
+    # level goes to the next level rather than through the piece budget.
+    for end in (lower, upper):
+        enclose(engine, end, end)
+    total = order._ZERO
+    todo = [(lower, upper)]
+    pieces = 0
+    while todo:
+        first, last = todo.pop()
+        pieces += 1
+        if pieces > _TURN_PIECES:
+            raise _TurnBudget()
+        try:
+            separated = _excludes_axis(enclose(engine, first, last))
+        except _BudgetExhausted:
+            separated = False
+        if separated:
+            # An endpoint that is not evaluable at this level stays so after a
+            # split; it goes to the next level instead.
+            (px, py, _), (qx, qy, _) = (enclose(engine, t, t) for t in (first, last))
+            along = order._add(order._product(px, qx), order._product(py, qy))
+            across = order._sub(order._product(px, qy), order._product(py, qx))
+            try:
+                total = order._add(total, engine.atan2(across, along))
+                continue
+            except _BudgetExhausted:
+                pass
+        middle = (first+last)/2
+        todo.extend(((middle, last), (first, middle)))
+    return total
+
+
+def _resolved(engine, chart, lifted, period, on_seam_ray, parameter):
+    """The certified chart coordinate, or None while its seam side or width is open.
+
+    ``lifted`` is the station's angle from the chart start; the chart seams are
+    the whole turns ``k*period`` (period 2*pi), at coordinates ``k*period/sweep``,
+    which for a binary64 sweep are not the integers. A lifted angle that meets a
+    seam is accepted only when the station is proved to lie on the seam ray: the
+    seam is the exact +x ray of the local frame (start angle zero) and the source
+    proves the station on that ray; the coordinate is then that seam's. Otherwise
+    the angle must exclude every seam, the coordinate be at most 2**-60 wide, and
+    its float midpoint lie strictly between the floats of the neighbouring seams,
+    so the float keeps the side.
+    """
+    turns = engine.div(lifted, period)
+    lowest, highest = -((-turns.lo) // 1), turns.hi // 1
+    if lowest <= highest:
+        if lowest == highest and not exact(chart.support.start_angle) and on_seam_ray(engine, parameter):
+            if not lowest:
+                return order.Box(Fraction(0), Fraction(0))
+            return engine.div(engine.mul(lowest, period), chart.sweep)
+        return None
+    coordinate = engine.div(lifted, chart.sweep)
+    if coordinate.hi-coordinate.lo > _LIFT_WIDTH:
+        return None
+    seams = sorted(float(_midpoint_of(engine.div(engine.mul(k, period), chart.sweep))) for k in (highest, highest+1))
+    middle = float((coordinate.lo+coordinate.hi)/2)
+    return coordinate if seams[0] < middle < seams[1] else None
+
+
+def _midpoint_of(box):
+    return (box.lo+box.hi)/2
 
 
 def _line_phase(chart, curve, parameter):
@@ -152,14 +288,25 @@ def periodic_coordinates(chart, curve, parameter):
         chart.refuse("seam_lift", "missing finite station or full-turn chart")
     start = exact(chart.support.start_angle)
     direction = 1 if chart.sweep > 0 else -1
-    is_arc = type(curve) is EllipticArc
-    if is_arc:
-        ray, phase, rate = _arc_phase(chart, curve)
+    is_arc = False
+    enclose = None
+    if type(curve) is EllipticArc:
+        circle = _arc_phase(chart, curve)
+        if circle is None:
+            # The finite source ellipse is not an exact circle about the axis:
+            # lift it by its certified continuous azimuth instead.
+            enclose, on_seam_ray = _ellipse_source(chart, curve)
+        else:
+            is_arc = True
+            ray, phase, rate = circle
     elif type(curve) in (LinePath, LineRange):
         ray, anchor, z = _line_phase(chart, curve, parameter)
+    elif type(curve) is BezierQuadricCurve:
+        enclose, on_seam_ray = _branch_source(chart, curve)
     else:
         chart.refuse("seam_lift", f"unbound periodic source {type(curve).__name__}")
 
+    failure = "copy"
     for level in range(L_MAX+1):
         engine = Canonical(level)
         try:
@@ -170,6 +317,14 @@ def periodic_coordinates(chart, curve, parameter):
                 station = engine.add(base, rate*parameter)
                 point, _, _ = order._world_jet(engine, chart, curve, parameter)
                 height = point[2]
+            elif enclose is not None:
+                half = exact(.5)
+                ray = enclose(engine, half, half)
+                if not _excludes_axis(ray):
+                    raise _BudgetExhausted()
+                middle = _ray_phase(engine, ray[:2], start)
+                station = engine.add(middle, _source_turn(engine, chart, enclose, half, parameter))
+                height = enclose(engine, parameter, parameter)[2]
             else:
                 middle = _ray_phase(engine, tuple(engine.box(v) for v in anchor), start)
                 along = exact_dot(anchor, ray)
@@ -180,10 +335,24 @@ def periodic_coordinates(chart, curve, parameter):
             turn = winding.lo // 1
             if winding.hi // 1 == turn:
                 lifted = engine.sub(station, engine.mul(direction*turn, period))
-                return engine.div(lifted, chart.sweep), engine.div(height, chart.height)
+                coordinates = engine.div(lifted, chart.sweep), engine.div(height, chart.height)
+                if enclose is None:
+                    return coordinates
+                resolved = _resolved(engine, chart, lifted, period, on_seam_ray, parameter)
+                if resolved is not None:
+                    return resolved, coordinates[1]
+                failure = "side"
+            else:
+                failure = "copy"
+        except _TurnBudget:
+            failure = "turn"
         except _BudgetExhausted:
-            continue
-    chart.refuse("seam_lift", "source midpoint does not select a unique chart copy")
+            failure = "copy"
+    # The finest level's outcome names the refusal.
+    chart.refuse("seam_lift", {
+        "turn": "source curve meets the azimuth axis or its turn is ambiguous",
+        "side": "source station is not resolved to one side of the seam within 2**-60",
+        "copy": "source midpoint does not select a unique chart copy"}[failure])
 
 
 def require_plane_seam(plane, cylinder, tolerance, entities):

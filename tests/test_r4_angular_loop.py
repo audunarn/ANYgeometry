@@ -212,3 +212,145 @@ def test_standalone_refuses_a_multiple_turn_chart():
             ArrangementPath(LinePath((1, 0, 1), (1, 0, 0))))
     with pytest.raises(AngularPatchRefusal, match="unbound_full_or_multiple_turn"):
         MaterialDomain(1, support, (loop,)).contains_uv((.5, .5), 1e-9)
+
+
+def _pointed_sector():
+    from math import cos, sin
+
+    from anygeometry import Cone
+
+    support = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, 1, 1, 0, 1)
+    corner = (cos(1), sin(1), 1)
+    loop = (ArrangementPath(LinePath((0, 0, 0), (1, 0, 1))),
+            ArrangementPath(EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), 0, 1)),
+            ArrangementPath(LinePath(corner, (0, 0, 0))))
+    return MaterialDomain(1, support, (loop,))
+
+
+def test_station_exactly_at_a_collapsed_apex_is_on_the_boundary():
+    # Regression (R4 class F): an exact apex station had no angular lift.
+    domain = _pointed_sector()
+    apex = LinePath((0, 0, 0), (0, 0, 0))
+    assert domain.contains(apex, 0, 1e-9)
+    assert not domain.contains(apex, 0, 1e-9, boundary=False)
+
+
+def test_station_beyond_the_apex_projects_to_its_own_side():
+    # Regression (R4 classes F/H): a station on the far nappe lifted to a
+    # negative chart radius and was refused.
+    from math import cos, sin
+
+    domain = _pointed_sector()
+    near = (-1e-17*cos(.5), -1e-17*sin(.5), -1e-17)
+    far = (-.5*cos(.5), -.5*sin(.5), -.5)
+    assert domain.contains(LinePath(near, near), 0, 1e-9)
+    assert not domain.contains(LinePath(far, far), 0, 1e-9)
+
+
+def test_station_behind_the_axis_of_a_sector_chart_is_exterior():
+    # Regression (R4 class F, k6): the station sits exactly at the angular cut
+    # opposite the chart centre.
+    from math import cos, sin
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.5, 1)
+    a, b = (cos(-.5), sin(-.5)), (cos(.5), sin(.5))
+    loop = tuple(ArrangementPath(curve) for curve in (
+        EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), -.5, 1), LinePath((*b, 0), (*b, 1)),
+        EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), .5, -1), LinePath((*a, 1), (*a, 0))))
+    domain = MaterialDomain(1, support, (loop,))
+    assert domain.contains(LinePath((1, 0, .5), (1, 0, .5)), 0, 1e-9)
+    for behind in ((-1, 0, .5), (-1e-12, 0, .5)):
+        assert not domain.contains(LinePath(behind, behind), 0, 1e-9)
+
+
+def _half_cylinder(start):
+    from math import tau
+
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 7, 16.5, start, tau)
+    top = 12.041451884327381
+    loop = tuple(ArrangementPath(c) for c in (
+        EllipticArc((0, 0, 7), (7, 0, 0), (0, 7, 0), 0, pi), LinePath((-7, 0, 7), (-7, 0, top)),
+        EllipticArc((0, 0, top), (7, 0, 0), (0, 7, 7-top), pi, -pi), LinePath((7, 0, top), (7, 0, 7))))
+    return AngularLoop.bind(StoredChart.bind(1, support), loop)
+
+
+@pytest.mark.parametrize("start", [0, -1, 2, 3, pi/2])
+def test_full_turn_loop_is_chained_through_the_chart_seam(start):
+    # Regression (R4 hub loop closure): a loop crossing or ending on the seam
+    # of a full-turn chart had no lift there and was refused.
+    from math import tau
+
+    loop = _half_cylinder(start)
+    for angle, z, state in ((1.0, 7.5, "Interior"), (4.0, 7.5, "Exterior"), (1.0, 13.0, "Exterior")):
+        u = (angle-start)/tau
+        for copy in (-1, 0, 1):
+            assert loop.classify(((u % 1)+copy, z/16.5), 1e-9) == state
+
+
+def test_full_turn_query_just_outside_the_band_is_decided():
+    # Regression: the angular lower bound sin(x/2) >= x/pi left a zone between
+    # 0.64 and 1 band widths that could be neither cleared nor put on the boundary.
+    from math import tau
+
+    loop = _half_cylinder(2)
+    for offset, state in ((1.2e-9, "Exterior"), (-1.2e-9, "Interior"), (.5e-9, "Boundary")):
+        angle = -offset/7
+        assert loop.classify((((angle-2)/tau) % 1, 9/16.5), 1e-9) == state
+
+
+def test_full_turn_loop_that_winds_around_the_chart_is_refused():
+    from math import tau
+
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau)
+    loop = (ArrangementPath(EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, 0), 0, pi)),
+            ArrangementPath(EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, 0), pi, pi)))
+    with pytest.raises(TrimMembershipRefusal, match="winds around"):
+        AngularLoop.bind(StoredChart.bind(1, support), loop).classify((.25, .25), 1e-9)
+
+
+def test_full_turn_copies_are_one_true_turn_apart():
+    # Codex review round 4 (high): chart copies were shifted by 1 in u, but a
+    # binary64 full turn repeats every 2*pi/sweep. This query is 1.000000877e-9
+    # from the boundary and inside the loop.
+    from fractions import Fraction
+
+    loop = _half_cylinder(pi/2)
+    assert loop.classify((0.7500000000227365, Fraction(6, 11)), 1e-9) == "Interior"
+
+
+def _wide_cone_sector(scale, height, low, high, start=-.5, sweep=1):
+    from math import cos, sin
+
+    from anygeometry import Cone
+
+    support = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, scale*height, height, start, sweep)
+    a, b = (low*cos(.25), low*sin(.25), low/scale), (high*cos(.25), high*sin(.25), high/scale)
+    loop = (ArrangementPath(LinePath((low, 0, low/scale), (high, 0, high/scale))),
+            ArrangementPath(EllipticArc((0, 0, high/scale), (high, 0, 0), (0, high, 0), 0, .25)),
+            ArrangementPath(LinePath(b, a)))
+    if low:
+        loop += (ArrangementPath(EllipticArc((0, 0, low/scale), (low, 0, 0), (0, low, 0), .25, -.25)),)
+    return MaterialDomain(1, support, (loop,))
+
+
+def test_exact_station_behind_the_axis_beyond_the_apex_projects_to_its_own_side():
+    # Codex review round 4 (high): the cut fallback skipped the far-nappe half
+    # turn and put this station at (+.5, 0, -.25), within .5 of the trim.
+    domain = _wide_cone_sector(2, 1, 0, 2)
+    station = (-.5, 0, -.25)
+    assert not domain.contains(LinePath(station, station), 0, .5)
+
+
+def test_station_whose_side_of_the_apex_is_open_is_refused():
+    # Codex review round 4 (high): a chart radius enclosure across zero kept the
+    # unrotated angle and answered Boundary; the true projection is exterior.
+    domain = _wide_cone_sector(2**112, 1, 1, 5, 0, 1)
+    station = EllipticArc((-2, 0, 0), (1, 0, 0), (0, 0, -1), 0, 1)
+    with pytest.raises(TrimMembershipRefusal, match="no unique angular lift"):
+        domain.contains(station, 2**-111, 2.25)
