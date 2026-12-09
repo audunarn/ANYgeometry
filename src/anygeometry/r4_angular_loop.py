@@ -642,26 +642,42 @@ def _periodic_probe_station(chart, curve):
         return None
 
 
+def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
+    endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
+    (du, dv), _ = endpoint.jet(engine)
+    r0, r1 = _radii(chart.support)
+    radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
+    angular = interval._product(radius, interval._scale(dv, chart.sweep))
+    slant_squared = chart.height**2+(r1-r0)**2
+    normal_length = engine.sqrt(interval._add(interval._square(angular),
+                                               interval._scale(interval._square(du), slant_squared)))
+    step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
+    shift = interval._product(step, dv)
+    if quarter_turn:
+        # The periodic lift is only the station's own side while the probe
+        # turns by less than a quarter turn about the axis.
+        turn = interval._scale(shift, chart.sweep)
+        if not max(abs(turn.lo), abs(turn.hi)) < engine.pi().lo/2:
+            raise _BudgetExhausted()
+    return interval._sub(uv[0], shift), interval._add(uv[1], interval._product(step, du))
+
+
 def left_probe(chart, curve, tolerance):
     engine = Canonical(1)
     try:
+        uv = station_uv(chart, curve, Fraction(1, 2))
+    except TrimMembershipRefusal:
+        # Only after the centred lift refused; any failure keeps its refusal.
+        uv = _periodic_probe_station(chart, curve)
+        if uv is None:
+            raise
         try:
-            uv = station_uv(chart, curve, Fraction(1, 2))
-        except TrimMembershipRefusal:
-            # Only after the centred lift refused; any failure keeps its refusal.
-            uv = _periodic_probe_station(chart, curve)
-            if uv is None:
-                raise
-        endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
-        (du, dv), _ = endpoint.jet(engine)
-        r0, r1 = _radii(chart.support)
-        radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
-        angular = interval._product(radius, interval._scale(dv, chart.sweep))
-        slant_squared = chart.height**2+(r1-r0)**2
-        normal_length = engine.sqrt(interval._add(interval._square(angular),
-                                                   interval._scale(interval._square(du), slant_squared)))
-        step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
-        return interval._sub(uv[0], interval._product(step, dv)), interval._add(uv[1], interval._product(step, du))
+            return _probe_step(engine, chart, curve, tolerance, uv, True)
+        except (_BudgetExhausted, TrimMembershipRefusal):
+            pass
+        raise
+    try:
+        return _probe_step(engine, chart, curve, tolerance, uv, False)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 

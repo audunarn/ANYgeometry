@@ -399,3 +399,25 @@ def test_left_probe_keeps_the_refusal_for_a_ruling_beyond_a_full_turn_cone_apex(
         left_probe(chart, LinePath((0., 0., 0.), (-1., 0., -1.)), 1e-9)
     left = left_probe(chart, LinePath((0., 0., 0.), (-1., 0., 1.)), 1e-9)    # regular nappe: lifted
     assert all(value.lo <= value.hi for value in left)
+
+
+def test_left_probe_fallback_refuses_a_step_that_turns_near_the_apex():
+    """Codex r3 (medium): on a full-turn cone with its apex at v = 1, a seam ruling whose midpoint
+    radius is 8 tolerances lifts periodically, but the 32-tolerance normal step turns the probe by
+    about 4 radians, far onto the other side; the fallback keeps the station refusal."""
+    import math
+    from anygeometry import Cone
+    from anygeometry.r4_angular_loop import left_probe
+    support = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 0., 1., -math.pi, math.tau)
+    chart = MaterialDomain(1, support, ())._stored_angular_chart()
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
+        left_probe(chart, LinePath((-1.6e-8, 0., 1-1.6e-8), (0., 0., 1.)), 1e-9)
+
+
+def test_left_probe_fallback_keeps_the_station_refusal_when_the_step_fails():
+    """Codex r3 (low): a short radial line on the seam lifts periodically but has no chart
+    tangent; the probe keeps the original station refusal, not angular_cell_ownership."""
+    from anygeometry.r4_angular_loop import left_probe
+    chart, _ = _full_turn_seam_patch()
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
+        left_probe(chart, LinePath((-1-1e-10, 0., .5), (-1+1e-10, 0., .5)), 1e-9)
