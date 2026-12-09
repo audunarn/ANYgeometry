@@ -112,6 +112,12 @@ def test_where_the_cut_meets_the_patch_the_turn_is_exact_or_refused():
             (0.9553364891256088, 0.29552020666133066, 0.5))
 
 
+def _bits(values):
+    import struct
+
+    return [struct.pack("<d", float(value)) for value in values]
+
+
 def _main_local_uv(support, point):
     offset = np.array(point, dtype=float) - support.origin
     axial = float(offset @ support.axis)
@@ -134,7 +140,7 @@ def test_ordinary_outputs_are_bit_identical_to_main():
         for _ in range(400):
             u, v = rng.uniform(-0.3, 1.3, 2)
             point = support.evaluate(u, v) + rng.standard_normal(3) * 1e-3
-            assert support.local_uv(point) == _main_local_uv(support, point)
+            assert _bits(support.local_uv(point)) == _bits(_main_local_uv(support, point))
 
 
 def test_apex_and_axis_points_are_not_refused():
@@ -220,17 +226,34 @@ def test_a_reduction_that_cannot_identify_the_lift_refuses():
         support.local_uv((1.0, 0.0, 0.5))
 
 
-@pytest.mark.parametrize("sweep", [7.0, -7.0, 13.0])
-def test_a_chart_of_more_than_one_turn_refuses(sweep):
+@pytest.mark.parametrize("sweep", [2 * math.pi, -2 * math.pi, math.nextafter(2 * math.pi, 7.0), 7.0, -7.0, 13.0])
+def test_a_chart_of_a_turn_or_more_reports_mains_lift(sweep):
+    # Any lift inside such a chart is a coordinate of the point; patch decisions on charts of more
+    # than a turn are refused by angular_patch_contains, a full turn's domain lifts along its curves.
     support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, sweep)
-    with pytest.raises(AngularWindowRefusal, match="more than one turn"):
-        support.local_uv((1.0, 0.1, 0.0))
+    for point in ((1.0, -1e-17, 0.0), (1.0, 0.1, 0.0), (-1.0, 1e-17, 0.5)):
+        assert _bits(support.local_uv(point)) == _bits(_main_local_uv(support, point))
 
 
-@pytest.mark.parametrize("sweep", [2 * math.pi, -2 * math.pi, math.nextafter(2 * math.pi, 7.0)])
-def test_the_stored_full_turn_is_the_periodic_sentinel(sweep):
+@pytest.mark.parametrize("sweep", [math.nextafter(2 * math.pi, 7.0), 7.0, -7.0])
+def test_patch_decisions_on_charts_of_more_than_a_turn_are_refused(sweep):
+    from anygeometry.r4_angular_patch import angular_patch_contains
+
     support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, sweep)
-    assert support.local_uv((1.0, -1e-17, 0.0)) == _main_local_uv(support, (1.0, -1e-17, 0.0))
+    with pytest.raises(Exception, match="turn"):
+        angular_patch_contains(support, (1.0, 0.1, 0.0), 1e-9)
+
+
+def test_a_full_turn_whose_reduction_cannot_identify_the_lift_refuses():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 1e18, 2 * math.pi)
+    with pytest.raises(AngularWindowRefusal, match="reduction"):
+        support.local_uv((math.cos(-3.0), math.sin(-3.0), 0.0))
+
+
+def test_a_full_turn_non_finite_coordinate_refuses():
+    support = Cylinder((-1e308, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 2 * math.pi)
+    with pytest.raises(AngularWindowRefusal, match="not finite"):
+        support.local_uv((1e308, 0.0, 0.0))
 
 
 def test_the_tie_holds_far_along_the_axis():
@@ -266,9 +289,48 @@ def test_a_tiny_radial_offset_is_decided_without_exhausting_the_enclosure():
 
 
 def test_signed_zero_outputs_are_main_bits():
-    import struct
+    negative = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, -1.0, 0.0, -1.0)
+    seen = set()
+    for support in (negative, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 1.0)):
+        for point in ((1.0, 0.0, 0.0), (1.0, -0.0, -0.0), (1.0, 0.0, -0.0)):
+            ours = support.local_uv(point)
+            assert _bits(ours) == _bits(_main_local_uv(support, point))
+            seen.update(math.copysign(1.0, value) for value in ours)
+    assert seen == {-1.0, 1.0}          # a negative zero is exercised
 
-    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 1.0)
-    for point in ((1.0, 0.0, 0.0), (1.0, -0.0, -0.0), (1.0, 0.0, -0.0)):
-        ours, main = support.local_uv(point), _main_local_uv(support, point)
-        assert [struct.pack("<d", value) for value in ours] == [struct.pack("<d", value) for value in main]
+
+def test_apex_coordinate_that_is_not_finite_refuses():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, 1, math.ulp(0.0), 0, 1)
+    with pytest.raises(AngularWindowRefusal, match="not finite"):
+        MaterialDomain(1, cone, ()).uv(LinePath((0, 0, 1), (1, 0, 1)), 0.0)
+
+
+def test_integer_direction_is_certified_like_its_float_image():
+    s = math.nextafter(2 * math.pi, 0.0)
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, -s + 2.0**-50, s)
+    for direction in (np.array([1, 0, -2**63], dtype=np.int64), np.array([1.0, 0.0, -2.0**63])):
+        with pytest.raises(AngularWindowRefusal):
+            angular_direction_on_sweep(cone, direction)
+
+
+def test_an_undecided_enclosure_refines_instead_of_refusing():
+    s = math.nextafter(2 * math.pi, 0.0)
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, -s, s)
+    point = (1.0, 2.0**-130, 0.5)
+    assert _bits(support.local_uv(point)) == _bits(_main_local_uv(support, point))
+
+
+def test_apex_keeps_a_cone_subclass_own_local_uv():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    class Quarter(Cone):
+        def local_uv(self, point):
+            return super().local_uv(point)[0], .25
+
+    cone = Quarter((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
+    uv = MaterialDomain(1, cone, ()).uv(LinePath(cone.evaluate(.5, 1), cone.evaluate(.5, 0)), 0.0)
+    assert uv[0] == pytest.approx(.5) and uv[1] == .25

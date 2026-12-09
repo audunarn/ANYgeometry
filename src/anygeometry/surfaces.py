@@ -698,17 +698,28 @@ decision 19). Platform-tested against mpmath by ``tests/test_r4_angular_window.p
 _EPS = float(np.finfo(float).eps)
 _UNDERFLOW = 2.0**-1040     # absolute allowance for every gradual-underflow rounding of a bound below
 _LIFT_ARITHMETIC = 2.0**-20  # the exact fallback refuses when main's reduction alone may err by more
-_FULL_TURN_SLACK = 2.0**-44  # a sweep this close above the stored 2 pi is the full-turn chart (rounding)
 
 
-def _periodic_sweep(sweep) -> bool:
-    """A full-turn chart: ``|sweep|`` from the stored ``2 pi`` up to ``2 pi + _FULL_TURN_SLACK``.
+def _arithmetic_error(angle, start, sweep) -> float:
+    """Bound on main's reduction error in ``_angle_on_sweep`` beyond the direction (see ``_certify_turn``)."""
+    return (ATAN2_ULPS * 2.0**-51 + 2.0**-48 * (abs(angle) + abs(start) + abs(sweep) + 8.0)
+            + 64.0 * _EPS * max(1.0, abs(angle), abs(start), abs(sweep)))
 
-    Its seam has two coordinates of the same point, both in the chart; callers lift them. Below is a
-    partial chart (turn certified); above, a chart of more than one turn (refused: two lifts of a
-    point lie in the patch over a whole arc).
+
+def _certify_lift(start, sweep, angle, outputs) -> None:
+    """A chart of a full turn or more (``|sweep| >= 2 pi``): main's value must be a finite lift.
+
+    Every lift of the azimuth inside such a chart is a coordinate of the same point (a full turn's
+    seam has two; a chart of more than one turn has two over a whole arc). Choosing between them is a
+    coordinate convention: patch decisions on such charts are refused by ``angular_patch_contains``
+    (``unbound_full_or_multiple_turn``) and a full turn's material domain lifts along its curves
+    (``periodic_coordinates``). Refused: a non-finite coordinate, or a reduction whose error alone may
+    exceed ``_LIFT_ARITHMETIC`` (a huge ``|start|``: the value need not be a lift of the point at all).
     """
-    return 2.0 * math.pi <= abs(sweep) <= 2.0 * math.pi + _FULL_TURN_SLACK
+    if not all(math.isfinite(value) for value in outputs):
+        raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
+    if not _arithmetic_error(angle, start, sweep) <= _LIFT_ARITHMETIC:
+        raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
 
 
 class AngularWindowRefusal(GeometryError):
@@ -716,7 +727,8 @@ class AngularWindowRefusal(GeometryError):
 
     ``Cylinder.local_uv`` / ``Cone.local_uv`` report the azimuth of a partial chart in the window
     ``start + sweep/2 +- pi`` (``_angle_on_sweep``). Refused: a turn that is neither certified nor a
-    tie at the cut (owner decision A), a multi-turn chart, a non-finite chart coordinate.
+    tie at the cut (owner decision A), a non-finite chart coordinate, a reduction (huge ``|start|``)
+    that cannot identify the lift.
     """
 
     predicate = "angular_window"
@@ -733,8 +745,8 @@ def _angular_local_uv(support, point, *, certify=True) -> tuple[float, float]:
     The values are main's: ``arctan2`` of the rounded radial coordinates, wrapped by
     ``_angle_on_sweep``; every support attribute is read once and the same snapshot feeds the value
     and its certificate. Values a whole turn apart are the same point, so the only decision is the
-    turn. A full turn (``_periodic_sweep``) has two coordinates of the seam point and callers lift them (A3, ``periodic_coordinates``). For a partial chart the turn is certified by
-    ``_certify_turn``; a chart of more than one turn has no unique lift and refuses.
+    turn. For a partial chart (``|sweep| < 2 pi``) the turn is certified by ``_certify_turn``; for a
+    full turn or more, ``_certify_lift`` (any finite lift is the chart's coordinate of the point).
     """
     vector = _vector3(point, "point")
     origin, axis = support.origin, support.axis
@@ -748,7 +760,9 @@ def _angular_local_uv(support, point, *, certify=True) -> tuple[float, float]:
     angle = float(np.arctan2(y, x))
     delta = _angle_on_sweep(angle, start, sweep)
     u, v = delta / sweep, axial / support.height
-    if certify and not _periodic_sweep(sweep):
+    if certify and not abs(sweep) < 2.0 * math.pi:
+        _certify_lift(float(start), float(sweep), angle, (u, v))
+    elif certify:
         frame = max(1.0, _l1(axis), _l1(radial_direction), _l1(circumferential))
         # Four rounded stages of at most three terms (offset, axial dot, radial, dot): below
         # 48 u A K**3 when no result underflows; 128 u = 2**-46 leaves slack for the (1 + u) factors,
@@ -782,14 +796,16 @@ def angular_direction_on_sweep(support, direction) -> float:
     at most ``2**-50 |d|_1 K`` rounding each (``gamma_3`` with slack) plus ``_UNDERFLOW``; the turn is
     certified by ``_certify_turn`` with truth the exact dots of the same stored doubles.
     """
-    direction = np.asarray(direction)
+    direction = np.asarray(direction, dtype=float)   # main's dot promotes to float64 the same way
     radial_direction, circumferential = support.radial_direction, support.circumferential_direction
     start, sweep = support.start_angle, support.sweep_angle
     x = float(direction @ radial_direction)
     y = float(direction @ circumferential)
     angle = math.atan2(y, x)
     delta = _angle_on_sweep(angle, start, sweep)
-    if not _periodic_sweep(sweep):
+    if not abs(sweep) < 2.0 * math.pi:
+        _certify_lift(float(start), float(sweep), angle, (delta / sweep,))
+    else:
         frame = max(1.0, _l1(radial_direction), _l1(circumferential))
         error = 2.0**-50 * float(np.sum(np.abs(direction))) * frame + _UNDERFLOW
 
@@ -812,8 +828,8 @@ def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) ->
     ``(X, Y)`` turned to the chart centre ``m = start + sweep/2``, ``theta`` in ``(-pi, pi]``. Certified
     means ``|delta - delta*| < pi``: the reported value is on the exact lift's turn.
 
-    Preconditions: a partial chart (``|sweep| < 2 pi``; more than a turn has two lifts in the patch and
-    refuses) and finite outputs (an exact orientation never authorizes a non-finite coordinate).
+    Preconditions: a partial chart (``|sweep| < 2 pi``; see ``_certify_lift`` otherwise) and finite
+    outputs (an exact orientation never authorizes a non-finite coordinate).
 
     Float filter, only when ``x``, ``y``, ``rho = hypot(x, y)`` and ``error`` are finite, ``rho > 0``
     and ``6 error <= rho``. The caller bounds ``|x - X|, |y - Y| <= error``; then the direction error
@@ -836,16 +852,16 @@ def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) ->
     ``|start|``). On the axis (``X = Y = 0``) every azimuth is the same point. Otherwise ``(X, Y)`` is
     scaled by a power of two and ``theta`` enclosed by ``Canonical.atan2``; accepted when ``delta`` is
     within ``pi`` of every ``delta*`` in the enclosure, or (option A) when it is within ``pi`` of the
-    other turn ``delta* +- 2 pi`` and both turns lie strictly outside the patch. A point on the cut
-    itself (no enclosure of ``theta``) is accepted as the tie when ``g`` is proved positive.
+    other turn ``delta* +- 2 pi`` and both turns lie strictly outside the patch. Where ``atan2`` has no
+    enclosure (``across`` touches zero with ``along < 0``: at the cut) the offset from the cut is at most
+    ``r = max|across| / -along.hi``; accepted as the tie when ``r < g`` (both turns outside) and
+    ``delta`` is within ``pi/2`` of one of the cut's turns ``sweep/2 +- pi``. A failure to prove
+    ``outside`` only refines; it never ends the search.
     """
-    if not abs(sweep) < 2.0 * math.pi:
-        raise AngularWindowRefusal("angular_window: a chart of more than one turn has no unique lift")
     if not all(math.isfinite(value) for value in outputs):
         raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
     side = delta - 0.5 * sweep
-    arithmetic = (ATAN2_ULPS * 2.0**-51 + 2.0**-48 * (abs(angle) + abs(start) + abs(sweep) + 8.0)
-                  + 64.0 * _EPS * max(1.0, abs(angle), abs(start), abs(sweep)))
+    arithmetic = _arithmetic_error(angle, start, sweep)
     rho = math.hypot(x, y)
     if math.isfinite(x) and math.isfinite(y) and math.isfinite(rho) and math.isfinite(error) \
             and 0.0 < rho and 6.0 * error <= rho:
@@ -884,8 +900,13 @@ def _exact_turn(start, sweep, x, y, delta) -> None:
             try:
                 theta = engine.atan2(across, along)
             except _NotEvaluable:
-                if along.hi < 0 and gap.lo > 0:
-                    return              # on the cut: the tie (option A)
+                if along.hi < 0:
+                    offset = max(abs(across.lo), abs(across.hi)) / -along.hi   # >= tan of the offset
+                    turned = value - half
+                    near = min(max(abs(turned - pi.lo), abs(turned - pi.hi)),
+                               max(abs(turned + pi.lo), abs(turned + pi.hi)))
+                    if offset < gap.lo and 2 * near < pi.lo:
+                        return          # at the cut: both turns outside, the tie (option A)
                 continue
             lift = engine.add(theta, engine.box(half))
             if value - lift.lo < pi.lo and lift.hi - value < pi.lo:
@@ -894,9 +915,6 @@ def _exact_turn(start, sweep, x, y, delta) -> None:
             outside = (lift.hi < low or lift.lo > high) and (turn.hi < low or turn.lo > high)
             if outside and value - turn.lo < pi.lo and turn.hi - value < pi.lo:
                 return                  # the other turn of a point outside the patch (option A)
-            if value - lift.hi >= pi.hi or lift.lo - value >= pi.hi:
-                if not outside:
-                    break               # decided: main's value is a turn away inside the patch
         except _BudgetExhausted:
             continue
     raise AngularWindowRefusal("angular_window: the reported turn of the azimuth is not certified")
