@@ -146,3 +146,59 @@ def test_lone_isolated_point_of_a_closed_turn_is_certified(sweep):
     cylinder = Cylinder((0., 0., 0.), Z, X, 1., 4., 0., sweep)
     result = plane_cylinder_support(Plane((1., 0., 0.), Y, (1e-8, 0., 1.)), cylinder, tolerance=1e-7)
     assert not result.curves and len(result.points) == 1
+
+
+def test_published_point_on_a_chart_across_a_short_gap_is_refused():
+    # Codex E6 1b r3 #2 (certificate only), owner decision 42: the exact isolated point (1, 0, 0) and the exact run
+    # after it are 6e-8 m apart, within the 1e-6 tolerance; the published point is a point of the published chart.
+    from anygeometry.analytic_supports import SupportIntersection
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_plane_cylinder import certify_plane_chart
+    import numpy as np
+    d = 2.**-25
+    plane = Plane((1., 0., 0.), (1., 0., -1.), (1., 1., -1-d))
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 0., 1.)
+    support = PlaneRuledSupport(plane.origin, (1., 0., -1.), (1., 1., -1-d), -2., 4.)
+    start, end = .5-d, (1+math.cos(1)-math.sin(1))/4
+    chart = BezierQuadricCurve._make(support, QuadricSupport.from_surface(cylinder), start, end-start, 1, "linear")
+    point = tuple(float(v) for v in chart.evaluate(np.asarray([-d/(end-start)]))[0])
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="features_not_separated"):
+        certify_plane_chart(plane, cylinder, SupportIntersection(curves=(chart,), points=(point,)), 1e-6,
+                            lambda: None)
+
+
+def test_exact_chart_cuts_on_cap_events_are_certified():
+    # Codex E6 1b r3 #4: the fallback's chart cuts 0.25 and 0.75 are exactly the cap events (one exact point).
+    cylinder = Cylinder((0., 0., 0.), Z, X, math.nextafter(98., 0.), 2., -2., 4.)
+    result = plane_cylinder_support(Plane((0., 0., 0.), Y, (2.**-61, 0., 1.)), cylinder, tolerance=1e-7)
+    assert len(result.curves) == 2 and not result.points
+
+
+@pytest.mark.parametrize("point", [(3, 4), (3, -4), (-3, 4), (-3, -4), (4, 3), (-4, -3)])
+def test_exact_cap_identity_picks_the_branch_of_the_arc_key_angle(point):
+    # r3 #4 fix, distinct chart and cap lines: the rational point (X, Y) = (3/5, 4/5) etc. of the unit section circle
+    # is the chart point of exactly one branch, the one whose key angle psi + b side gamma is the point's angle.
+    from fractions import Fraction
+    from anygeometry import r4_legacy_plane_cylinder as module
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    d = 2.**-25
+    plane = Plane((1., 0., 0.), (1., 0., -1.), (1., 1., -1-d))
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 0., 1.)
+    round_, n, c0, slope = module._source(plane, cylinder)
+    chart_map = module._ChartMap(plane, cylinder, round_, n, c0, slope,
+                                 PlaneRuledSupport(plane.origin, (1., 0., -1.), (1., 1., -1-d), -2., 4.))
+    _rho2, y, x = round_.harmonic(n)
+    px, py = Fraction(point[0], 5), Fraction(point[1], 5)
+    assert chart_map.pt*y-chart_map.qt*x
+    tau = (chart_map.pt*px+chart_map.qt*py-chart_map.shift)/chart_map.length
+    c1 = x*px+y*py
+    matches = [b for b in (1, -1) if chart_map.on_cap(b, tau, x, y, c1)]
+    assert len(matches) == 1
+    u = float(chart_map.u(tau))
+    psi = math.atan2(float(chart_map.qt), float(chart_map.pt))
+    gamma = math.atan2(math.sqrt(float(chart_map.r2)-u*u), u)
+    angle = psi+matches[0]*chart_map.side*gamma
+    assert abs(math.remainder(angle-math.atan2(point[1], point[0]), math.tau)) < 1e-9
+    assert not chart_map.on_cap(matches[0], tau, x, y, c1+Fraction(1, 2**80))

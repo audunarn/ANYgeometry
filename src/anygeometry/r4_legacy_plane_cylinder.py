@@ -263,6 +263,7 @@ class _ChartMap:
             raise LegacyPlaneCylinderRefusal("plane_chart_degenerate")
         self.side = 1 if side > 0 else -1
         self.pt, self.qt = pt, qt
+        self.ps, self.qs = ps, qs
         # U(tau) = tau length + t0 + lam1.base - (lam1.o - c0 lam1.a / s)
         self.shift = (_exact_fraction(Fraction(support.t0)) + exact_dot(lam1, exact_vector(support.base))
                       - exact_dot(lam1, round_.o)+c0*lat/slope)
@@ -273,6 +274,28 @@ class _ChartMap:
 
     def u(self, tau):
         return tau*self.length+self.shift
+
+    def on_cap(self, branch, tau, x, y, c1):
+        """Whether the regular chart point ``(branch, tau)`` lies exactly on the cap line ``x X + y Y = c1``.
+
+        In ``X = K cos t``, ``Y = K sin t / |a|`` (``X^2 + |a|^2 Y^2 = K^2``) the chart point is on the line
+        ``Pt X + Qt Y = U(tau)`` and the cap events on ``x X + y Y = c1`` (``c1 = -slope level - c0``, the height
+        equation of :func:`_height`). Distinct lines meet in one rational point: it is the chart point when it is on
+        the ellipse and on the branch's side of the chord midpoint ``M = U (Pt, Qt / aa) / (Pt^2 + Qt^2 / aa)`` (the
+        ruling coordinate ``Ps X + Qs Y`` larger exactly on branch ``+1``). Equal lines: every chart point is on the cap.
+        """
+        u, pt, qt = self.u(tau), self.pt, self.qt
+        det = pt*y-qt*x
+        if not det:
+            return pt*c1 == x*u and qt*c1 == y*u
+        px, py = (u*y-qt*c1)/det, (pt*c1-x*u)/det
+        aa = self.round.aa
+        if px*px+aa*py*py != self.k2:
+            return False
+        norm = pt*pt+qt*qt/aa
+        mx, my = u*pt/norm, u*qt/aa/norm
+        side = self.ps*(px-mx)+self.qs*(py-my)
+        return side != 0 and (side > 0) == (branch > 0)
 
     def gamma(self, engine, tau, fold):
         """``gamma`` of the chart point ``tau`` (a Fraction); at a fold end the exact fold nearer ``tau``."""
@@ -292,6 +315,42 @@ class _ChartMap:
 
 def _height_class(engine, round_, n, slope, c0, angle):
     return _classify(_height(engine, round_, n, slope, c0, angle), round_.lower, round_.upper)
+
+
+def _require_separation(engine, radius, tolerance, gaps):
+    """Owner decision 42 (require separation): distinct exact features are farther apart than the tolerance.
+
+    ``gaps``: the angular gaps (boxes, radians) between consecutive features of the section in cyclic angle order,
+    the window seam included; a feature is a material run or an exact isolated point, widened by the exact angles of
+    the published records attributed to it. Two points of the section at circular angle distance ``d <= pi`` are
+    at least their horizontal chord ``2 r sin(d / 2)`` apart, and any two points of distinct features (or of one
+    feature across its seam gap) are at circular distance at least the smallest gap they cross, so a horizontal
+    chord ``2 r sin(min(g, pi) / 2) > tolerance`` for every gap separates them. A single feature crosses its own
+    gap only when the gap is shorter than pi. The criterion is sufficient, not necessary (height is ignored): its
+    failure is a typed refusal, never an acceptance.
+    """
+    pi = engine.pi()
+    limit = tolerance*tolerance
+    full = 4*radius*radius
+
+    def chord2(angle, upper):
+        if angle <= 0:
+            return Fraction(0)
+        if angle >= (pi.lo if upper else pi.hi):
+            return full
+        sine = _sincos(engine, engine.box(angle/2))[0]
+        bound = sine.hi if upper else sine.lo
+        return full*bound*bound if bound > 0 else Fraction(0)
+
+    for gap in gaps:
+        if len(gaps) == 1 and gap.lo >= pi.hi:
+            continue
+        if chord2(gap.lo, False) > limit:
+            continue
+        if chord2(gap.hi, True) <= limit:
+            raise LegacyPlaneCylinderRefusal("features_not_separated",
+                                             "distinct exact features (or published records) within the tolerance")
+        raise _Undecided("separation")
 
 
 def certify_plane_chart(plane, cylinder, result, tolerance, check):
@@ -505,8 +564,16 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                     raise _Undecided("arc end at the closed seam")
             marks.append((a, 2, tuple(ka[:5]), "S", j))
             marks.append((b, 0, tuple(kb[:5]), "F", j))
-        for i, (angle, _level) in enumerate(events):
+        cut_ends = [(m[0], m[2]) for m in marks if m[2][0] == "cut"]
+        for i, (angle, level) in enumerate(events):
             key = ("zero",) if angle.lo == angle.hi == 0 else None
+            if key is None and level is not None:
+                # A regular chart end exactly on this cap event (exact identity, same lift): one exact point.
+                c1 = -slope*level-c0
+                same = {k for box, k in cut_ends if box.lo <= angle.hi and angle.lo <= box.hi
+                        and next(c for c in maps.values() if id(c) == k[1]).on_cap(k[2], k[3], x, y, c1)}
+                if len(same) == 1:
+                    key = same.pop()
             if class_before(i) != class_after(i):
                 marks.append((angle, 1, key, "E", i))
             elif on_patch[i] and not class_before(i):
@@ -527,6 +594,7 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
         else:
             current = False
         junctions = set()
+        gaps = []                          # (left mark, right mark, across the seam): no material, no record
         if closed and not marks and current:
             raise LegacyPlaneCylinderRefusal("published_gap", "a closed material section without records")
 
@@ -568,6 +636,8 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
             else:
                 depth -= 1
             nxt = sequence[position+1] if position+1 < len(sequence) else None
+            if (current, depth) == (False, 0) and (nxt is not None or closed):
+                gaps.append((mark, nxt if nxt is not None else mark, nxt is None or position == len(marks)-1))
             if nxt is None:
                 if (current, depth) not in ((True, 1), (False, 0)) if closed else (depth or current):
                     raise LegacyPlaneCylinderRefusal("published_outside_patch")
@@ -604,6 +674,11 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                 raise LegacyPlaneCylinderRefusal(reason, f"segment {pair} class {current} depth {depth}")
             if pair in (("F", "S"), ("S", "F")):
                 junctions.add(frozenset(((kind, mark[4]), (nxt[3], nxt[4]))))
+        if marks and not closed:
+            gaps.append((marks[-1], marks[0], True))   # the window seam: outside the window there is no patch
+        _require_separation(engine, round_.r, tolerance,
+                            [Box(right[0].lo-left[0].hi+(tau.lo if wrap else 0),
+                                 right[0].hi-left[0].lo+(tau.hi if wrap else 0)) for left, right, wrap in gaps])
         # -- isolated exact points
         isolated = [points[i] for i in range(len(events))
                     if on_patch[i] and not class_before(i) and not class_after(i)]
@@ -700,9 +775,9 @@ def certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, 
                     for angle, level in distinct]
         if round_.closed:
             on_patch[-1] = on_patch[0]
-        return points, classes, on_patch
+        return points, classes, on_patch, [angle for angle, _ in distinct]
 
-    points, classes, on_patch = levels(structure, LegacyPlaneCylinderRefusal("event_isolation"))
+    points, classes, on_patch, angles = levels(structure, LegacyPlaneCylinderRefusal("event_isolation"))
     limit = (tolerance/2)**2
     # Monotone correspondence: a cut either stands for the next exact event in traversal order or only
     # subdivides the current exact interval. Two distinct exact events close in space (the two ends of a closed
@@ -757,3 +832,50 @@ def certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, 
             adjacent = bool(classes) and (classes[0] or classes[-1])
         if bool(emitted[j]) != (on_patch[k] and not adjacent):
             raise LegacyPlaneCylinderRefusal("isolated_point")
+    # -- owner decision 42: features (material runs widened by their published cut angles, isolated points) in
+    # traversal distance from the start, then their cyclic gaps.
+    sign = 1 if round_.sweep > 0 else -1
+
+    def distance(box):
+        lo, hi = sorted(((box.lo-round_.start)*sign, (box.hi-round_.start)*sign))
+        return Box(lo, hi)
+
+    features, run = [], None
+    for k, material in enumerate(classes):
+        if material:
+            if run is None:
+                run = [distance(angles[k]), None]
+            run[1] = distance(angles[k+1])
+            for j, owned in enumerate(owner):
+                if owned == k and inside[j] is not None:
+                    for cut in (events[j], events[j+1]):
+                        d = exact(cut)
+                        d = Box((d-round_.start)*sign, (d-round_.start)*sign)
+                        run = [Box(min(run[0].lo, d.lo), min(run[0].hi, d.hi)),
+                               Box(max(run[1].lo, d.lo), max(run[1].hi, d.hi))]
+            continue
+        if run is not None:
+            features.append(run)
+            run = None
+    if run is not None:
+        features.append(run)
+    for k in range(len(points)):
+        if round_.closed and k == len(points)-1:
+            break                          # the start point again
+        adjacent = (k > 0 and classes[k-1]) or (k < len(classes) and classes[k])
+        if round_.closed and k == 0:
+            adjacent = bool(classes) and (classes[0] or classes[-1])
+        if on_patch[k] and not adjacent:
+            features.append([distance(angles[k])]*2)
+    features.sort(key=lambda feature: feature[0].lo)
+    seam_material = round_.closed and bool(classes) and classes[0] and classes[-1]
+
+    def separation(engine):
+        check()
+        tau = engine.mul(engine.pi(), 2)
+        gaps = [Box(b[0].lo-a[1].hi, b[0].hi-a[1].lo) for a, b in zip(features, features[1:])]
+        if features and not seam_material:
+            gaps.append(Box(features[0][0].lo+tau.lo-features[-1][1].hi, features[0][0].hi+tau.hi-features[-1][1].lo))
+        _require_separation(engine, round_.r, tolerance, gaps)
+
+    levels(separation, LegacyPlaneCylinderRefusal("feature_separation"))

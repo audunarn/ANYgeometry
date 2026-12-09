@@ -93,11 +93,14 @@ def test_no_join_across_a_rounding_ambiguous_angular_bound():
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.0, 1e5, start, 0.5)
     normal = np.array([1., 0., 1e-11]) / np.linalg.norm([1., 0., 1e-11])
     plane = Plane((math.cos(start) + 5e-7, 0., 0.), (0., 1., 0.), tuple(np.cross(normal, [0., 1., 0.])))
+    # Owner decision 41 (R4 E6 slice 1b): the split fallback records lie 8.2e-7 m outside the exact window; the
+    # certificate refuses them (main published them).
+    from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
     with collect_runtime_diagnostics() as counters:
-        result = plane_cylinder_support(plane, cylinder, tolerance=1e-8)
+        with pytest.raises(LegacyPlaneCylinderRefusal, match="published_outside_patch"):
+            plane_cylinder_support(plane, cylinder, tolerance=1e-8)
     assert counters["plane_cylinder_plane_chart_routes"] == 1
     assert counters.get("plane_chart_interior_events_joined", 0) == 0
-    assert len(result.curves) == 2
 
 
 def test_no_join_from_an_unguarded_event_point():
@@ -108,8 +111,11 @@ def test_no_join_from_an_unguarded_event_point():
     start = -1e12
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.0, 1e5, start, 0.5)
     plane = Plane((math.cos(start) + 1e-5, 3800000., 0.), (0., 1., 0.), (-2e-10, -76., 1.))
+    # Owner decision 41 (R4 E6 slice 1b): the split fallback records lie 1.6e-5 m outside the exact window; the
+    # certificate refuses them (main published them).
+    from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
     with collect_runtime_diagnostics() as counters:
-        result = plane_cylinder_support(plane, cylinder, tolerance=8e-7)
+        with pytest.raises(LegacyPlaneCylinderRefusal, match="published_outside_patch"):
+            plane_cylinder_support(plane, cylinder, tolerance=8e-7)
     assert counters["plane_cylinder_plane_chart_routes"] == 1
     assert counters.get("plane_chart_interior_events_joined", 0) == 0
-    assert len(result.curves) == 2

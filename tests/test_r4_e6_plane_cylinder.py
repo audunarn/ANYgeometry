@@ -132,3 +132,12 @@ def test_closed_turn_counts_an_exact_zero_root_once(sweep):
     result = plane_cylinder_support(Plane((0., 0., 1.), (1., 0., -1.), (0., 1., 0.)), cylinder, tolerance=1e-10)
     assert len(result.curves) == 2
 
+
+
+@pytest.mark.parametrize("start,sweep", [(1e-6, math.tau-3e-6), (math.tau-2e-6, -(math.tau-3e-6))])
+def test_arc_ends_across_an_unseparated_seam_gap_refuse(start, sweep):
+    # Codex E6 1b r3 #1, owner decision 42: at radius 1e-12 the exact 3e-6 rad seam gap is 3e-18 m wide, within the
+    # 2e-13 tolerance; the published arc's end lands on its own interior across the gap.
+    cylinder = Cylinder((0., 1., 0.), (0., 0., 1.), (1., 0., 0.), 1e-12, 2., start, sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="features_not_separated"):
+        plane_cylinder_support(Plane((0., 1., 1.), (1., 0., 0.), (0., 1., 0.)), cylinder, tolerance=2e-13)
