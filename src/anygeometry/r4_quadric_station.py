@@ -266,9 +266,16 @@ def _fold_chart(engine, curve, parameter, start, sweep):
     return anchor, side, engine.mul(side*sweep, engine.square(f)), f, slope, bend
 
 
-def _published_sign(b_poly, b):
-    """sign(b) as the evaluator takes it (b >= 0 is +1), proved from an enclosure, or refuse."""
-    if all(c == 0 and s == 0 for c, s in b_poly.values()) or b.lo >= 0:
+def _published_sign(b_poly, b, *, strict=False):
+    """sign(b) as the evaluator takes it (b >= 0 is +1), proved from an enclosure, or refuse.
+
+    ``strict`` (for jets): the sign must hold on a neighbourhood, so b = 0 is refused unless
+    b vanishes identically; where b changes sign the published root switches between c/q and
+    q/a, which need not meet.
+    """
+    if all(c == 0 and s == 0 for c, s in b_poly.values()):
+        return 1
+    if b.lo > 0 or (b.lo >= 0 and not strict):
         return 1
     if b.hi < 0:
         return -1
@@ -311,7 +318,7 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     # r' = Delta_theta theta'/(2r) with the f of theta' and r cancelled exactly.
     radical_rate = engine.div(engine.mul(sigma, engine.mul(ddelta, slope)), root_g)
     c = _tp_evaluate(engine, c_poly, harmonics)
-    sign = _published_sign(b_poly, b)
+    sign = _published_sign(b_poly, b, strict=True)
     q, small, root = _published_root(engine, curve, sign, a, b, c, radical)
     dc = _tp_evaluate(engine, _tp_derivative(c_poly), harmonics)
     a_rate, b_rate, c_rate = (engine.mul(x, theta_rate) for x in (da, db, dc))

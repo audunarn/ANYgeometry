@@ -289,3 +289,15 @@ def test_zero_harmonics_do_not_exhaust_a_regular_quadric_station():
                                      parameterization="left_square")
     assert _first_level(station_from_definition, curve, F(9, 10)) is not None
     assert _first_level(fold_branch_enclosure, curve, Box(F(9, 10), F(901, 1000))) is not None
+
+
+def test_quadric_jet_refuses_where_b_changes_sign():
+    """Codex round 2: at b = 0 the published root switches between c/q and q/a (they need not meet)."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    other = Cylinder(origin=(1, 0, 0), axis=(0, 0.6, 0.8), radius=0.5, height=4.0, radial_direction=(1, 0, 0))
+    curve = QuadricIntersectionCurve(_UNIT, other, -1.0471975511965859, 1.861684535460597, 1, "left_square")
+    assert _first_level(station_from_definition, curve, F(3, 4)) is None
+    assert _first_level(station_from_definition, curve, F(3, 4), second_order=True) is None
+
