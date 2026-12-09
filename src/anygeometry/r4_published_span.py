@@ -613,13 +613,348 @@ def ellipse_deviation(curve):
     return tuple(terms)
 
 
+# --- CylinderIntersectionCurve (owner decisions 13, 19, 26, 46) -------------------------------
+#
+# Platform model, continued (items 1-4 above apply; these extend them for the numpy evaluator):
+# 5. A float64 ``@`` (``dot``/``matmul``, which may run in BLAS) and ``np.sum`` of n terms round
+#    each product and each partial sum at most once, in any order and possibly fused (FMA): the
+#    result is within ``g_n * sum |x_i y_i| + n 2**-1074`` of the exact sum, ``g_n = n u/(1 - n u)``,
+#    ``u = 2**-53`` (any summation order; Higham, Accuracy and Stability, section 3.1). A term
+#    with an exact zero factor is exactly zero and drops out; a single remaining term is one
+#    rounded (or fused, the same value) product.
+# 6. ``x**2`` on a float (CPython or numpy scalar ``pow``) is within ``LIBM_ULPS`` ulp of the
+#    exact square (a correctly rounded square is within half an ulp).
+# 7. Recomputing the same float64 expression on the same operands gives the same float: the
+#    evaluator's per-pair constants (``_branch_constants``, ``_node_treatment``) and ``reach``
+#    are used as the floats they are, and a single-parameter box is the evaluator's own output.
+#
+# Supported range (decision 46): a ``CylinderIntersectionCurve`` of the exact type whose stored
+# support fields and angles are binary64 (or ints of at most 2**52) of magnitude at most 2**1020,
+# any parameterization, branch, transform and node treatment the constructor accepts. Outside
+# it, or where an enclosure overflows, divides by a box holding zero or enumerates too many
+# angle reductions, the bound refuses (``_BudgetExhausted``). Boxes are valid for any width;
+# their width shrinks with the parameter box except next to a discriminant zero, where the
+# square root amplifies (as the evaluator's own rounding does).
+
+_U = Fraction(1, 2**53)
+
+
+def _frac(x):
+    return Fraction(x[0]), Fraction(x[1])
+
+
+def _dot(xs, ys):
+    """Box of a float64 ``@`` (or ``np.sum`` with ``ys`` ones) of the boxes ``xs`` and ``ys`` (item 5)."""
+    terms = [(x, y) for x, y in zip(xs, ys, strict=True)
+             if not (x[0] == x[1] == 0 or y[0] == y[1] == 0)]
+    if not terms:
+        return _const(0.0)
+    if len(terms) == 1:
+        return _mul(*terms[0])
+    lo = hi = magnitude = Fraction(0)
+    for x, y in terms:
+        corners = [a*b for a in _frac(x) for b in _frac(y)]
+        lo += min(corners)
+        hi += max(corners)
+        magnitude += max(abs(v) for v in corners)
+    n = len(terms)
+    error = n*_U/(1-n*_U)*magnitude+n*Fraction(_TINY)
+    return _box(_down(lo-error), _up(hi+error))
+
+
+def _sum(xs):
+    """Box of ``np.sum`` over the float boxes ``xs`` (item 5: any order, each addition rounded once)."""
+    return _dot(xs, [_const(1.0)]*len(xs))
+
+
+def _pow2(x):
+    """Box of ``x**2`` for a float in ``x`` (item 6)."""
+    lo, hi = _frac(x)
+    low = Fraction(0) if lo <= 0 <= hi else min(lo*lo, hi*hi)
+    high = max(lo*lo, hi*hi)
+    error = LIBM_ULPS*(_ULP*high+Fraction(_TINY))
+    return _box(max(0.0, _down(low-error)), _up(high+error))
+
+
+def _ksq(k, x):
+    """Box of ``fl(fl(k*h)*h)`` for one float ``h`` in ``x``: sign-split, so the two factors agree."""
+    return _hull(*(_mul(_mul(k, part), part) for part in _parts(x)))
+
+
+def _abs(x):
+    if x[0] >= 0:
+        return x
+    if x[1] <= 0:
+        return _neg(x)
+    return _box(0.0, max(-x[0], x[1]), x[2])
+
+
+def _trig(engine, x):
+    """``(np.sin(x), np.cos(x))`` over the float box ``x`` (item 4)."""
+    return _trig_bound(engine, x, NUMPY_ULPS)
+
+
+#: An angle box reaching beyond this refuses node reduction (it keeps the reduction error tiny).
+_NODE_ANGLE_LIMIT = 2.0**30
+#: At most this many reduction turns are enumerated; beyond, the reduced angle is only bounded.
+_TURNS = 4
+
+
+def _float_reduction(psi):
+    """``psi - 2*math.pi*np.round(psi/(2*math.pi))`` over the float box ``psi`` (``_node_psi``)."""
+    period = _const(2*math.pi)
+    q = _div(psi, period)
+    first, last = round(q[0]), round(q[1])
+    if last-first >= _TURNS:
+        return [_box(-3.2, 3.2)]           # |psi| <= 2**31: |reduced| <= pi(1 + 2**-20) < 3.2
+    p = Fraction(period[0])
+    out = []
+    for k in range(first, last+1):
+        # fl(psi/p) in [k - .5, k + .5] needs psi/p within those ends widened by an ulp.
+        low, high = Fraction(2*k-1, 2), Fraction(2*k+1, 2)
+        low, high = p*(low-2*_U*abs(low)-Fraction(_TINY)), p*(high+2*_U*abs(high)+Fraction(_TINY))
+        part = (max(psi[0], _down(low)), min(psi[1], _up(high)))
+        if part[0] <= part[1]:
+            out.append(_sub(_box(*part), _mul(period, _const(float(k)))))
+    return out
+
+
+def _exact_reduction(angle, node_angle):
+    """``float(d - round(d/2pi)*2pi)``, ``d = angle - node_angle`` exactly (``_node_psi``'s far path)."""
+    from .exact_curves import _TWO_PI
+
+    low, high = Fraction(angle[0])-Fraction(node_angle), Fraction(angle[1])-Fraction(node_angle)
+    first, last = round(low/_TWO_PI), round(high/_TWO_PI)
+    if last-first >= _TURNS:
+        return [_box(-3.2, 3.2)]
+    out = []
+    for k in range(first, last+1):
+        lo, hi = max(low, (k-Fraction(1, 2))*_TWO_PI), min(high, (k+Fraction(1, 2))*_TWO_PI)
+        if lo <= hi:
+            out.append(_box(_nearest(lo-k*_TWO_PI), _nearest(hi-k*_TWO_PI)))
+    return out
+
+
+def _node_psi_box(angle, node_angle):
+    """Boxes covering ``_node_psi(angle, node_angle)`` for every float in the box ``angle``."""
+    from .exact_curves import _FLOAT_REDUCTION_LIMIT
+
+    if not (abs(angle[0]) <= _NODE_ANGLE_LIMIT and abs(angle[1]) <= _NODE_ANGLE_LIMIT):
+        raise _BudgetExhausted()
+    limit = _FLOAT_REDUCTION_LIMIT
+    out = []
+    near = (max(angle[0], -limit), min(angle[1], limit)) if abs(node_angle) <= limit else None
+    if near is not None and near[0] <= near[1]:
+        out += _float_reduction(_sub(_box(*near), _const(node_angle)))
+    far = [angle] if near is None else [
+        piece for piece in ((angle[0], min(angle[1], math.nextafter(-limit, -math.inf))),
+                            (max(angle[0], math.nextafter(limit, math.inf)), angle[1]))
+        if piece[0] <= piece[1]]
+    for piece in far:
+        out += _exact_reduction(piece, node_angle)
+    if not out:
+        raise _BudgetExhausted()
+    return out
+
+
+class _Pair:
+    """The float constants of one curve's evaluator (item 7), read once per call."""
+
+    def __init__(self, engine, curve):
+        from .exact_curves import _branch_constants, _node_treatment
+
+        self.engine = engine
+        for value in (curve.start_angle, curve.sweep_angle, *(v for row in curve.transform for v in row)):
+            _binary64(value)
+        k = _branch_constants(curve)
+        self.e1, self.e2, self.w, self.other = (
+            [_const(float(v)) for v in array] for array in (k.e1, k.e2, k.w, k.other_axis))
+        self.a = float(k.a)
+        self.n0, self.nc, self.ns, self.m = float(k.n0), float(k.nc), float(k.ns), float(k.magnitude)
+        self.remainder = float(k.remainder)
+        first, second = curve.first, curve.second
+        self.origin1 = [_const(_binary64(v)) for v in first.origin]
+        self.origin2 = [_const(_binary64(v)) for v in second.origin]
+        self.axis1 = [_const(_binary64(v)) for v in first.axis]
+        self.r1 = _const(_binary64(first.radius))
+        _binary64(second.radius)
+        self.r2sq = _const(float(second.radius**2))
+        self.nodes = _node_treatment(curve)
+        self.reach = (math.sqrt(float(k.cross @ k.cross))*second.radius) if self.nodes else None
+
+
+def _rotated(pair, trig):
+    """``(cosine, sine)`` of ``_root_at_angles`` / ``_node_half``: ``(nc c + ns s)/m``, ``(nc s - ns c)/m``."""
+    s, c = trig
+    nc, ns, m = _const(pair.nc), _const(pair.ns), _const(pair.m)
+    return (_div(_add(_mul(nc, c), _mul(ns, s)), m), _div(_sub(_mul(nc, s), _mul(ns, c)), m))
+
+
+def _node_half_box(pair, node, angle, trig):
+    """Box of ``_node_half(curve, node, angle)[0]`` over the float box ``angle``."""
+    cosine, sine = _rotated(pair, trig)
+    tau = _const(float(node.tau))
+    cos_psi, sin_psi = _mul(tau, cosine), _mul(tau, sine)
+    halves = []
+    for psi in _node_psi_box(angle, node.angle):
+        for part in _parts(psi):
+            if part[0] == part[1] == 0:
+                halves.append(_const(0.0))
+                continue
+            if cos_psi[1] >= 0:             # near: copysign(|sin psi| / (2 c), psi)
+                # c = sqrt(max(.5*(1 + cos psi), .5)): max and the correctly rounded sqrt are monotone.
+                x = _mul(_const(.5), _add(_const(1.0), cos_psi))
+                c_near = _box(math.sqrt(max(x[0], .5)), math.sqrt(max(x[1], .5)))
+                magnitude = _div(_abs(sin_psi), _mul(_const(2.0), c_near))
+                halves.append(magnitude if part[0] > 0 else _neg(magnitude))
+            if cos_psi[0] < 0:              # far: sin(psi / 2)
+                halves.append(_trig(pair.engine, _mul(_const(.5), part))[0])
+    return _hull(*halves)
+
+
+def _node_disc_box(pair, angle, trig):
+    """Box of ``_node_discriminant(curve, nodes, angle)``."""
+    s, c = trig
+    by_sign = {node.sign: node for node in pair.nodes}
+    factors = []
+    for sign in (1, -1):
+        node = by_sign.get(sign)
+        if node is None:
+            constant = _const(pair.n0-sign*pair.reach)
+            factors.append(_add(_add(constant, _mul(_const(pair.nc), c)), _mul(_const(pair.ns), s)))
+        else:
+            k = _const(float(-2*node.tau*pair.m))
+            factors.append(_ksq(k, _node_half_box(pair, node, angle, trig)))
+    return _mul(_mul(_const(-4.0), factors[0]), factors[1])
+
+
+def _cylinder_point(engine, curve, pair, t, left):
+    """Boxes of ``evaluate(t)`` for the floats ``t`` of a box inside (0, 1) on one chart side."""
+    mode = curve.parameterization
+    one, start, sweep = _const(1.0), _const(curve.start_angle), _const(curve.sweep_angle)
+    quarter = _mul(_const(.5*math.pi), t)
+    if mode == "left_square":
+        value = _square(t)
+    elif mode == "right_square":
+        value = _sub(one, _pow2(_sub(one, t)))
+    elif mode == "both_sine":
+        value = _pow2(_trig(engine, quarter)[0])
+    else:
+        value = t
+    angle = _add(start, _mul(sweep, value))
+    trig = _trig(engine, angle)
+    nc, ns, n0 = _const(pair.nc), _const(pair.ns), _const(pair.n0)
+    disc = None
+    if mode != "linear":
+        end = curve.start_angle+curve.sweep_angle
+        anchor = start if left else _const(end)
+        if mode == "left_square":
+            delta = _mul(_mul(sweep, t), t)
+        elif mode == "right_square":
+            rest = _sub(one, t)
+            delta = _mul(_mul(_neg(sweep), rest), rest)
+        else:
+            sine, cosine = _trig(engine, quarter)
+            delta = _mul(sweep, _pow2(sine)) if left else _mul(_neg(sweep), _pow2(cosine))
+        half = _mul(_const(.5), delta)
+        middle = _add(anchor, half)
+        sh, ch = _trig(engine, half)
+        sm, cm = _trig(engine, middle)
+        across = _add(_mul(_neg(nc), sm), _mul(ns, cm))
+        plain = _mul(_mul(_mul(_const(-16.0), sh), across),
+                     _add(n0, _mul(_add(_mul(nc, cm), _mul(ns, sm)), ch)))
+        if not pair.nodes:
+            disc = plain
+        else:
+            sa, ca = _trig(engine, anchor)
+            fold = _add(_add(n0, _mul(nc, ca)), _mul(ns, sa))
+            signs = ([1] if fold[1] >= 0 else [])+([-1] if fold[0] < 0 else [])
+            choices = []
+            for anchor_sign in signs:
+                partner = None
+                for node in pair.nodes:              # the evaluator's loop: the last match wins
+                    if anchor_sign == -node.sign:
+                        partner = _ksq(_const(float(-2*node.tau*pair.m)), _node_half_box(pair, node, angle, trig))
+                if partner is None:
+                    choices.append(plain)
+                else:
+                    anchored = _mul(_mul(_const(2.0), sh), across)
+                    choices.append(_mul(_mul(_const(-4.0), anchored), partner))
+            disc = _hull(*choices)
+    s, c = trig
+    base = [_add(o, _mul(pair.r1, _add(_mul(c, e1), _mul(s, e2))))
+            for o, e1, e2 in zip(pair.origin1, pair.e1, pair.e2, strict=True)]
+    offset = [_sub(x, o) for x, o in zip(base, pair.origin2, strict=True)]
+    along = _dot(offset, pair.other)
+    q = [_sub(x, _mul(along, v)) for x, v in zip(offset, pair.other, strict=True)]
+    b = _mul(_const(2.0), _dot(q, pair.w))
+    if disc is None:
+        if pair.nodes:
+            disc = _node_disc_box(pair, angle, trig)
+        else:
+            if pair.m:
+                cosine, sine = _rotated(pair, trig)
+            else:
+                cosine = sine = _const(0.0)
+            inner = _sub(_add(_const(pair.remainder), _ksq(_const(pair.m**2), sine)),
+                         _mul(_const(2*pair.n0*pair.m), cosine))
+            disc = _mul(_const(4.0), inner)
+    root = _hull(*_sqrt_parts(disc))
+    z = _div(_add(_neg(b), _mul(_const(float(curve.branch)), root)), _const(2*pair.a))
+    points = [_add(x, _mul(z, v)) for x, v in zip(base, pair.axis1, strict=True)]
+    rows = [[_const(_binary64(v)) for v in row] for row in curve.transform[:3]]
+    return [_add(_dot(points, row[:3]), row[3]) for row in rows]
+
+
+def _cylinder_singleton(curve, t):
+    from .errors import GeometryError
+
+    try:
+        return _singleton_points(curve, t)
+    except GeometryError:
+        raise _BudgetExhausted() from None
+
+
 def cylinder_published_range(engine, curve, parameter):
     """Boxes of ``CylinderIntersectionCurve.evaluate(t)`` over every binary64 ``t`` in the exact
     box ``parameter`` (in [0, 1]); ``None`` when ``parameter`` holds no binary64 ``t``.
 
     Contract (owner decisions 13, 19, 26): the three world-coordinate boxes enclose the
     evaluator's published output for all four modes and the node charts, under the platform
-    model above. Raises ``_BudgetExhausted`` where that cannot be certified. STUB: not yet
-    implemented; it always raises (callers must treat that as a refusal).
+    model above (items 1-7). An interior box mirrors ``_root``/``_root_at_angles`` operation by
+    operation (every ``np.where`` side the boxes allow, the halves of a ``both_sine`` chart
+    apart); ``t = 0``, ``t = 1`` and single-float boxes are the evaluator's own output (its
+    endpoint snapping is not mirrored). The supported range is stated above. Raises
+    ``_BudgetExhausted`` where that cannot be certified.
     """
-    raise _BudgetExhausted()
+    from .exact_curves import CylinderIntersectionCurve
+
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    if type(curve) is not CylinderIntersectionCurve:
+        raise _BudgetExhausted()
+    lo, hi = ends
+    try:
+        if lo == hi:
+            return _cylinder_singleton(curve, lo)
+        pair = _Pair(engine, curve)
+        boxes = []
+        for t in (lo, hi):
+            if t in (0.0, 1.0):
+                singleton = _cylinder_singleton(curve, t)
+                boxes.append([(float(b.lo), float(b.hi), -1074) for b in singleton])
+        inner = (max(lo, _TINY), min(hi, math.nextafter(1.0, 0.0)))
+        if inner[0] <= inner[1]:
+            if curve.parameterization == "both_sine":
+                sides = [((inner[0], min(inner[1], .5)), True),
+                         ((max(inner[0], math.nextafter(.5, 1.0)), inner[1]), False)]
+            else:
+                sides = [(inner, curve.parameterization != "right_square")]
+            for (a, b), left in sides:
+                if a <= b:
+                    boxes.append(_cylinder_point(engine, curve, pair, _box(a, b), left))
+    except (ArithmeticError, ValueError, TypeError):
+        raise _BudgetExhausted() from None
+    return tuple(Box(Fraction(min(b[i][0] for b in boxes)), Fraction(max(b[i][1] for b in boxes)))
+                 for i in range(3))

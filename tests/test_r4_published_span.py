@@ -872,3 +872,165 @@ def test_span_memo_keeps_float_and_rational_boxes_apart():
     span = _Span.bind(chart, curve)
     span._points(Canonical(1), Box(.1, .1))
     assert span._points(Canonical(1), rational) == fresh
+
+
+# --- CylinderIntersectionCurve published range (owner decisions 13, 19, 26, 46) -------------
+
+def _cylinder_curves():
+    """Charts of every mode and branch, transformed ones, node-treated linear charts and node pairs'
+    fold charts (the internal tangent pair of test_hub_tangency)."""
+    import math
+
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.exact_curves import CylinderIntersectionCurve, _node_treatment
+
+    fold = math.asin(.6)
+    first = Cylinder(origin=(0, 0, -2), axis=(0, 0, 1), radius=1.0, height=4.0, radial_direction=(1, 0, 0))
+    second = Cylinder(origin=(-2, 0, 0), axis=(1, 0, 0), radius=.6, height=4.0, radial_direction=(0, 1, 0))
+    move = ((0.0, -1.0, 0.0, 3.5), (1.0, 0.0, 0.0, -.25), (0.0, 0.0, 1.0, 1e3), (0, 0, 0, 1))
+    skew = ((.8, -.6, .1, 1e-3), (.6, .8, -.2, 7.0), (.05, .1, 1.0, -2.5), (0, 0, 0, 1))
+    curves = []
+    for mode, start, sweep in (("right_square", 0.0, fold), ("left_square", fold, -fold), ("both_sine", -fold, 2*fold),
+                               ("right_square", .3, fold-.3), ("linear", -.5, 1.0)):
+        for branch in (1, -1):
+            curve = CylinderIntersectionCurve(first, second, start, sweep, branch, parameterization=mode)
+            curves += [curve, curve.transformed(move), curve.transformed(skew)]
+    tilted = Cylinder(origin=(-3, .2, .1), axis=(.95, .3, .1), radius=.45, height=6.0, radial_direction=(0, 0, 1))
+    pipe = Cylinder(origin=(5., -1., 2.), axis=(0, .6, .8), radius=1.3, height=9.0, radial_direction=(1, 0, 0))
+    wide = Cylinder(origin=(.5, -9., .3), axis=(.2, 1, -.1), radius=2.5, height=20.0, radial_direction=(0, 0, 1))
+    for other in (tilted, wide):
+        curves += [c for c in cylinder_cylinder_support(pipe if other is wide else first, other, tolerance=1e-9).curves
+                   if isinstance(c, CylinderIntersectionCurve)]
+    # A certified node pair (two unit pipes, x and y axes): linear charts carry node treatment.
+    unit_x = Cylinder((-4., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 8., 0., 2*math.pi)
+    unit_y = Cylinder((0., -4., 0.), (0., 1., 0.), (0., 0., 1.), 1., 8.)
+    for start, sweep in ((0., .5), (.1, 1.), (2.9, .2415926535897931), (0., math.pi)):
+        for branch in (1, -1):
+            curve = CylinderIntersectionCurve(unit_x, unit_y, start, sweep, branch)
+            assert _node_treatment(curve)
+            curves.append(curve)
+    turn = 0.35180855140225564
+    axis = (math.cos(turn), math.sin(turn), 0.)
+    for radial_z, start, end in ((-1., 0., 2*math.pi), (1., 0., 2*math.pi), (-1., 6.5*math.pi, 7.8*math.pi)):
+        big = Cylinder((-30., 0., 0.), (1., 0., 0.), (0., 0., radial_z), 13., 60., start, end-start)
+        small = Cylinder((-30.*axis[0], -30.*axis[1], 6.), axis, (0., 0., 1.), 7., 60.)
+        try:
+            support = cylinder_cylinder_support(big, small, tolerance=1e-9)
+        except ValueError:
+            continue           # beyond four turns this pair's simple folds refuse typed (test_hub_tangency)
+        curves += [c for c in support.curves if isinstance(c, CylinderIntersectionCurve)]
+    # Fold charts of the same pair (radial_z = -1): simple folds of sign -1 at 1.4938 and 4.7894; the
+    # charts anchored a sqrt(eps) beside the node (3.14159267) are admitted with node treatment too.
+    big = Cylinder((-30., 0., 0.), (1., 0., 0.), (0., 0., -1.), 13., 60., 0., 2*math.pi)
+    small = Cylinder((-30.*axis[0], -30.*axis[1], 6.), axis, (0., 0., 1.), 7., 60.)
+    for mode, start, sweep in (("left_square", 1.493797186138073, .3), ("right_square", 1.793797186138073, -.3),
+                               ("left_square", 4.7893881210415135, -.3), ("right_square", 4.489388121041514, .3),
+                               ("both_sine", 1.493797186138073, .6), ("left_square", 3.1415926746632175, .3),
+                               ("right_square", 2.841592632516369, .3)):
+        for branch in (1, -1):
+            curve = CylinderIntersectionCurve(big, small, start, sweep, branch, mode)
+            assert _node_treatment(curve)
+            curves.append(curve)
+    return curves
+
+
+_CYLINDER_BOXES = ((0.0, 1.0), (0.0, 2.0**-30), (2.0**-1000, 2.0**-900), (.25, .75), (.4999, .5001), (.5, .5),
+                   (.1, .1000001), (1-2.0**-40, 1.0), (.3, .3+2.0**-45), (0.0, 0.0), (1.0, 1.0))
+
+
+def test_cylinder_published_range_encloses_scalar_and_batch_outputs():
+    import math
+    import random
+
+    import numpy as np
+
+    from anygeometry.exact_curves import _node_treatment
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    rng = random.Random(7)
+    curves = _cylinder_curves()
+    modes = {c.parameterization for c in curves}
+    assert modes == {"linear", "left_square", "right_square", "both_sine"}
+    assert any(_node_treatment(c) and c.parameterization != "linear" for c in curves)
+    checked = certified = refused = 0
+    for curve in curves:
+        for lo, hi in _CYLINDER_BOXES:
+            try:
+                boxes = cylinder_published_range(Canonical(1), curve, Box(Fraction(lo), Fraction(hi)))
+            except _BudgetExhausted:
+                refused += 1
+                continue
+            certified += 1
+            samples = [lo, hi, (lo+hi)/2, math.nextafter(lo, 1.0), math.nextafter(hi, 0.0)]
+            samples += [rng.uniform(lo, hi) for _ in range(60)]
+            samples = [t for t in samples if lo <= t <= hi]
+            points = []
+            for t in samples:
+                try:
+                    points.append(curve.evaluate(t))
+                except ValueError:
+                    continue
+            # The contract is the scalar output (decision 18); interior boxes mirror order-free bounds,
+            # so they also hold the batch (SIMD) output there. Singletons and t = 0, 1 are scalar only.
+            interior = [t for t in samples if 0 < t < 1] if lo < hi else []
+            try:
+                points += list(curve.evaluate(np.asarray(interior))) if interior else []
+            except ValueError:
+                pass
+            for point in points:
+                for value, box in zip(point, boxes, strict=True):
+                    assert box.lo <= Fraction(float(value)) <= box.hi, (curve, lo, hi, point, boxes)
+                checked += 1
+    assert certified >= .9*(certified+refused), (certified, refused)
+    assert checked > 20000
+
+
+def test_cylinder_published_range_is_tight_on_narrow_boxes():
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    for curve in _cylinder_curves():
+        for t in (.1, .37, .5, .81):
+            try:
+                curve.evaluate(t), curve.evaluate(t+2.0**-40)
+            except ValueError:
+                continue        # no published output (a both_sine half not ending at a fold): loose is fine
+            lo, hi = t, t+2.0**-40
+            boxes = cylinder_published_range(Canonical(1), curve, Box(Fraction(lo), Fraction(hi)))
+            scale = 1+max(abs(float(v)) for v in curve.evaluate(t))
+            assert max(float(b.hi-b.lo) for b in boxes) <= 1e-6*scale, (curve, t, boxes)
+
+
+def test_cylinder_published_range_is_empty_without_a_binary64_parameter_and_refuses_other_types():
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    curve = _cylinder_curves()[0]
+    third = Fraction(1, 3)
+    assert cylinder_published_range(Canonical(1), curve, Box(third, third)) is None
+    with pytest.raises(_BudgetExhausted):
+        cylinder_published_range(Canonical(1), LinePath((0, 0, 0), (1, 0, 0)), Box(Fraction(0), Fraction(1)))
+
+
+def test_platform_dot_and_square_are_within_the_stated_model():
+    """Items 5 and 6: float64 ``@``/``np.sum`` within the any-order bound; ``x**2`` within ``LIBM_ULPS``."""
+    import random
+
+    import numpy as np
+
+    from anygeometry.r4_published_span import LIBM_ULPS
+
+    rng = random.Random(11)
+    u = Fraction(1, 2**53)
+    for _ in range(20000):
+        x = np.asarray([rng.uniform(-1, 1)*2.0**rng.randint(-60, 60) for _ in range(3)])
+        y = np.asarray([rng.uniform(-1, 1)*2.0**rng.randint(-60, 60) for _ in range(3)])
+        exact = sum(Fraction(float(a))*Fraction(float(b)) for a, b in zip(x, y))
+        bound = 3*u/(1-3*u)*sum(abs(Fraction(float(a))*Fraction(float(b))) for a, b in zip(x, y))+3*Fraction(1, 2**1074)
+        assert abs(Fraction(float(x @ y))-exact) <= bound
+        assert abs(Fraction(float(np.sum(x*x)))-sum(Fraction(float(a*a)) for a in x)) <= bound+sum(
+            abs(Fraction(float(a*a))) for a in x)*3*u
+        v = float(x[0])
+        for square in (v**2, np.float64(v)**2):
+            assert abs(Fraction(float(square))-Fraction(v)**2) <= LIBM_ULPS*(abs(Fraction(v)**2)/2**52+Fraction(1, 2**1074))
