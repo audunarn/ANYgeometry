@@ -2,20 +2,16 @@
 from fractions import Fraction
 
 from .curves import Arc, Straight
-from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
 from .line_ranges import LineRange
 from .nurbs import NurbsCurve
 from .rational_conic_span import RationalConicSpan
 from . import r4_trim_membership as trim
-from .r4_trim_membership import trim_membership_enabled
 
 
 def certificate_for_arc_rectangle(model, face_id, support, loop):
     """Distinguish a partitioned rectangle from other authored orthogonal loops."""
-    if not trim_membership_enabled():
-        raise GeometryError("partitioned Arc cap binding requires active R4 trim membership")
     origin = exact_vector(support.origin)
     radial,axis = exact_vector(support.radial_direction),exact_vector(support.axis)
     frame = radial,exact_cross(axis,radial),axis
@@ -35,8 +31,6 @@ def certificate_for_arc_rectangle(model, face_id, support, loop):
 
 
 def certificate(model, face_id, support, loop):
-    if not trim_membership_enabled():
-        raise GeometryError("partitioned cap binding requires active R4 trim membership")
     from .curved_intersections import _exact_circumcircle
 
     def refuse(reason):

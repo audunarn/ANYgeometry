@@ -226,3 +226,37 @@ def test_qualified_transport_refuses_a_valid_interior_graph_document_and_serial_
     loaded = from_dict(document)
     assert loaded.interior_edges[edge] == record
     assert to_dict(loaded)["checksum"] == document["checksum"]
+
+
+def test_scoped_host_plans_exact_geometry_without_constructing_topology_route(monkeypatch):
+    from anygeometry import _planning_document_scope as scope, batch_intersections, to_dict
+    from anygeometry._planning_qualification import QualificationDecline
+    from test_plan_adoption import _plates
+
+    model, faces = _plates()
+    policy = batch_intersections.IntersectionBatchPolicy(planning_mode="exact", seam_policy="ring_split")
+    expected = batch_intersections._plan_intersections(model, faces, policy=policy, _seam_policy="ring_split")
+    assert expected.arrangements
+    before = to_dict(model)
+
+    def fail_if_called(*args, **kwargs):
+        pytest.fail("the qualified host entered the topology-certified planner")
+
+    monkeypatch.setattr(batch_intersections, "_TopologyRoute", fail_if_called)
+    observed = scope._plan_intersections(model, faces, policy=policy, _seam_policy="ring_split")
+    assert observed.content_checksum == expected.content_checksum
+    assert observed.policy == expected.policy
+    with pytest.raises(QualificationDecline, match="requires exact planning"):
+        scope._plan_intersections(model, faces, policy=policy, _planning_mode="topology_certified")
+    assert to_dict(model) == before
+
+
+def test_retained_host_manifest_rejects_replaced_exact_helper(monkeypatch):
+    from anygeometry import _planning_manifest as manifest, batch_intersections
+    from anygeometry._planning_executor import PlannerSourceChanged
+
+    captured = manifest.capture_loaded_manifest()
+    captured.verify()
+    monkeypatch.setattr(batch_intersections, "_plan_exact_intersections", lambda *args, **kwargs: None)
+    with pytest.raises(PlannerSourceChanged, match="_plan_exact_intersections"):
+        captured.verify()

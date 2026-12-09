@@ -82,6 +82,7 @@ class CapTraceEvent:
     curve_error: F
     curve_digest: str
     curve: EllipticArc = field(repr=False, compare=False, metadata={"definition": False})
+    joined_from: "CapTraceEvent | None" = field(default=None, kw_only=True)
 
     @property
     def height(self):
@@ -434,6 +435,21 @@ def validate_event(event, certificate, curve, tolerance, check):
         raise R4SupportRefusal("cap event equation or native interval is inconsistent with its source")
     if type(event.level) is not int or not 0 <= event.level <= L_MAX or event.decision_tolerance < 0:
         raise R4SupportRefusal("cap event has no canonical refinement level")
+    if event.joined_from is not None:
+        from .r4_stored_ruling_join import joined_event
+
+        original = event.joined_from
+        if type(original) is not CapTraceEvent or original.joined_from is not None:
+            raise R4SupportRefusal("joined cap lacks a detached original native event")
+        validate_event(original, certificate, original.curve, tolerance, check)
+        reverse = event.curve.sweep_angle < 0
+        worlds = event.source_vertices[::-1] if reverse else event.source_vertices
+        expected = joined_event(original, certificate, worlds, check)
+        if reverse:
+            expected = expected.reversed()
+        if event != expected or event.curve_error + certificate.boundary_error > exact(tolerance):
+            raise R4SupportRefusal("joined cap differs from the source-qualified ruling event")
+        return event
     engine = Canonical(event.level)
     center = tuple(o+event.height*a for o,a in zip(certificate.origin,axis,strict=True))
     tolerance = exact(tolerance)

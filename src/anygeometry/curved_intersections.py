@@ -1694,8 +1694,13 @@ def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact
     """A finite curve/face query on source-bound cylinder and cone trims."""
     from .r4_trim_membership import certificate_for, classify_point, trim_membership_enabled
 
-    surface = model.faces[face.id].surface
-    if not trim_membership_enabled() or type(surface) not in (Cylinder, Cone):
+    target = model.faces[face.id]
+    surface = target.surface
+    source = model.edges[edge.id]
+    curve_type = type(source.curve)
+    experimental = trim_membership_enabled()
+    if (type(surface) not in (Cylinder, Cone)
+            or (not experimental and (type(surface) is not Cylinder or curve_type is not Spline))):
         return None
 
     from ._r4_curve_face import (
@@ -1710,8 +1715,6 @@ def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact
     from .rational_conic_span import RationalConicSpan
     from .quadric_curves import QuadricIntersectionCurve
 
-    source = model.edges[edge.id]
-    curve_type = type(source.curve)
     algorithm = {
         Spline: BEZIER_CYLINDER_TRIM_ALGORITHM, RationalConicSpan: CONIC_CYLINDER_TRIM_ALGORITHM,
         Arc: ARC_CYLINDER_TRIM_ALGORITHM, NurbsCurve: NURBS_CYLINDER_TRIM_ALGORITHM,
@@ -1730,6 +1733,11 @@ def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact
         return False
 
     try:
+        if not experimental and target.parameterization is not None and target.parameterization is not surface:
+            from .r4_angular_patch import same_native_cylinder_chart
+
+            if not same_native_cylinder_chart(surface, target.parameterization):
+                raise CurveFaceRootRefusal("separate face parameterization has no certified trim binding")
         if curve_type is QuadricIntersectionCurve:
             from .r4_cone_interior import saved_graph_interval
             saved = saved_graph_interval(model,source,face.id,tolerance,spend)
@@ -1915,16 +1923,20 @@ def qualified_curve_face(
     face_bounds = _Bounds(np.asarray(face_bounds_raw[:3]), np.asarray(face_bounds_raw[3:]))
     extent = feature_extent(np.vstack((edge_bounds.lower, edge_bounds.upper, face_bounds.lower, face_bounds.upper)))
     tolerance = model.tolerance.effective_surface_residual(extent)
-    certified_trim = _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints)
-    if certified_trim is not None:
-        return certified_trim
-    if edge_bounds.distance(face_bounds) > tolerance:
+    from .r4_trim_membership import trim_membership_enabled
+
+    separation = edge_bounds.distance(face_bounds)
+    if trim_membership_enabled() or not separation > tolerance:
+        certified_trim = _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints)
+        if certified_trim is not None:
+            return certified_trim
+    if separation > tolerance:
         return _result(
             edge, face, IntersectionKind.DISJOINT,
             tolerance=tolerance,
             algorithm="curve_surface_bounds",
             diagnostics=("curve_outside_face_bounds",),
-            separation=edge_bounds.distance(face_bounds),
+            separation=separation,
         )
     curve = model.edges[edge.id].curve
     from .nurbs import CurveOnSurface, NurbsCurve
@@ -2973,12 +2985,20 @@ def qualified_face_face(
     from .r4_trim_membership import certificate_for, trim_membership_enabled
 
     active_trim = trim_membership_enabled()
-    r4_cylinders = (active_trim and angular_patch_enabled()
-                    and type(model.faces[first.id].surface) is type(model.faces[second.id].surface) is Cylinder)
-    if r4_cylinders:
+    active_angular = angular_patch_enabled()
+    cylinders = type(model.faces[first.id].surface) is type(model.faces[second.id].surface) is Cylinder
+    r4_cylinders = cylinders and active_trim and active_angular
+    default_cylinders = cylinders and not active_trim and not active_angular
+    if r4_cylinders or default_cylinders:
         from .r4_parallel_crossing import query_parallel_crossing
 
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
+    if default_cylinders:
+        # Surface bounds and sampled traces can miss a singleton cap contact.
+        crossing = query_parallel_crossing(model, first, second, policy, axial_ends_only=True)
+        if crossing is not None:
+            return crossing
+
     first_raw = model.conservative_face_bounds(first.id)
     second_raw = model.conservative_face_bounds(second.id)
     if first_raw is None or second_raw is None:

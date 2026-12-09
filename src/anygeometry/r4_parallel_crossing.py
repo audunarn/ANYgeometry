@@ -19,7 +19,7 @@ class _ParallelSeparation:
     diagnostic: str
 
 
-def _source_intervals(model, faces, check, *, pair_tolerance, for_query=False):
+def _source_intervals(model, faces, check, *, pair_tolerance, for_query=False, axial_ends_only=False):
     from .r4_cylinder_tangent_point import (
         _cylinder_generator_intervals, _intersect_generator, require_exact_generator_trims,
     )
@@ -36,6 +36,19 @@ def _source_intervals(model, faces, check, *, pair_tolerance, for_query=False):
     distance_squared = exact_dot(radial,radial)
     r,s = exact(first.radius),exact(second.radius)
     inner_squared,outer_squared = (r-s)**2,(r+s)**2
+    transverse = inner_squared < distance_squared < outer_squared
+    if axial_ends_only:
+        if not transverse:
+            return None
+        native_heights = tuple(sorted((0, exact(surface.height))) for surface in (first, second))
+        left_low, left_high = native_heights[0]
+        right_low, right_high = sorted(axial + sense*h for h in native_heights[1])
+        if min(left_high, right_high) > max(left_low, right_low):
+            return None
+        from .r4_angular_patch import certified_support_patch_frame
+        frames = (certified_support_patch_frame(surface) for surface in (first, second))
+        if any(frame != inverse for frame, inverse in frames):
+            return None
     if for_query and (distance_squared < inner_squared or distance_squared > outer_squared):
         check()
         tolerance = exact(pair_tolerance())
@@ -43,7 +56,6 @@ def _source_intervals(model, faces, check, *, pair_tolerance, for_query=False):
         diagnostic = ("parallel_cylinder_external_radial_separation" if gap.external
                       else "parallel_cylinder_nested_radial_separation")
         return _ParallelSeparation(gap.lower_bound(tolerance),diagnostic)
-    transverse = inner_squared < distance_squared < outer_squared
     tangent = distance_squared > 0 and distance_squared in (inner_squared,outer_squared)
     if not transverse and not (for_query and tangent):
         return None
@@ -51,6 +63,13 @@ def _source_intervals(model, faces, check, *, pair_tolerance, for_query=False):
     trims = tuple(certificate_for(model,face,material_holes=True) for face in faces)
     if any(type(trim) not in (CylinderTrim,OrthogonalCylinderTrim) for trim in trims):
         return None
+    if axial_ends_only:
+        for trim, (native_low, native_high) in zip(trims, native_heights, strict=True):
+            if trim.heights[0] < native_low or trim.heights[1] > native_high:
+                raise TrimMembershipRefusal(
+                    trim.face_id, "parallel_crossing_source",
+                    "authored axial bounds leave finite cylinder support",
+                )
     left,right = trims
     low,high = sorted(axial+sense*t for t in right.heights)
     low,high = max(left.heights[0],low),min(left.heights[1],high)
@@ -142,8 +161,8 @@ def plan_parallel_crossing(model, faces, tolerance, check):
         tuple(sorted(source_edges)),tolerance,tuple(dividers))
 
 
-def query_parallel_crossing(model, first, second, policy):
-    if not trim_membership_enabled():
+def query_parallel_crossing(model, first, second, policy, *, axial_ends_only=False):
+    if not axial_ends_only and not trim_membership_enabled():
         raise GeometryError("parallel crossing requires active R4 trim membership")
     from .arrangement_geometry import LinePath
     from .attachment_stations import certified_angular_attachment_station
@@ -177,7 +196,10 @@ def query_parallel_crossing(model, first, second, policy):
 
     components = []
     try:
-        records = _source_intervals(model,faces,check,pair_tolerance=read_tolerance,for_query=True)
+        records = _source_intervals(
+            model, faces, check, pair_tolerance=read_tolerance, for_query=True,
+            axial_ends_only=axial_ends_only,
+        )
         if records is None:
             return None
         if isinstance(records,_ParallelSeparation):

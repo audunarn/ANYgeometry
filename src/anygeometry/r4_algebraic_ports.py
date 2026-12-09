@@ -113,6 +113,10 @@ def binding_for_port(model, trim, other, gate, station, check):
             if type(edge.curve) is not Straight or a[2] == b[2] or exact_ray(*a[:2]) != trim.sides[gate-2]:
                 continue
             carrier = LineRange(*points)
+        # An overlapping parameter enclosure on the other support cannot
+        # identify a point on an authored carrier that leaves its own support.
+        if any(_implicit_polynomial(carrier, trim)):
+            raise R4SupportRefusal("skew port carrier leaves its exact owning cylinder")
         root = match_station(carrier,station,other,check)
         if root is not None and 0 < root.lower <= root.upper < 1:
             choices.append(AlgebraicCut(edge.id,carrier,root))

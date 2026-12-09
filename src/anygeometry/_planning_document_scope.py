@@ -33,7 +33,10 @@ def from_dict(document):
     return _run_without_interior(deserialize,document)
 
 
-def _plan_intersections(model, operands, **options):
-    from .batch_intersections import _plan_intersections as plan
+def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _seam_policy="baseline", _stages=None):
+    if type(_planning_mode) is not str or _planning_mode != "exact":
+        raise QualificationDecline("qualified host preparation requires exact planning")
+    from .batch_intersections import _plan_exact_intersections as plan
 
-    return _run_without_interior(plan,model,operands,**options)
+    return _run_without_interior(plan, model, operands, policy=policy,
+                                 _seam_policy=_seam_policy, _stages=_stages)

@@ -680,6 +680,27 @@ def _world_jet(engine, ordering, curve, parameter):
         point, first, second = exact_station_jet(curve,parameter)
         return (tuple(engine.box(value) for value in _coordinates(point,trim.origin,trim.frame)),
                 *(tuple(engine.box(exact_dot(row,basis)) for basis in trim.frame) for row in (first,second)))
+    from .exact_curves import CylinderIntersectionCurve
+    if type(curve) is CylinderIntersectionCurve and curve.parameterization == "linear":
+        from .r4_cylinder_branch import station_jet
+        from .r4_trim_membership import _linear, _local_point
+
+        point, first, second = station_jet(engine, curve, parameter, order=2)
+        return (_local_point(trim, point),
+                *(tuple(_linear(vector, basis) for basis in trim.frame) for vector in (first, second)))
+    from .branch_curves import BezierQuadricCurve
+    from .quadric_curves import QuadricIntersectionCurve
+    if type(curve) in (BezierQuadricCurve, QuadricIntersectionCurve):
+        from .r4_branch_station import branch_jet
+        from .r4_quadric_station import station_from_definition
+        from .r4_trim_membership import _linear, _local_point
+
+        if type(curve) is QuadricIntersectionCurve:
+            point, first, second = station_from_definition(engine, curve, parameter, second_order=True)
+        else:
+            point, first, second = branch_jet(engine, curve, parameter)
+        return (_local_point(trim, point),
+                *(tuple(_linear(vector, basis) for basis in trim.frame) for vector in (first, second)))
     ordering.refuse("station_curve", f"unbound cylinder ordering station type {type(curve).__name__}")
 
 

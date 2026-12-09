@@ -115,7 +115,8 @@ def _partial_contacts(model, plate, cylinder, events, check):
     contacts = tuple(_partial_contact(model,plate,cylinder,trim,event,check) for event in events)
     if len(contacts)>1:
         points = tuple(point for event in events for point in event.source_vertices)
-        if any(item.partitions_plate for item,_ in contacts) or len(set(points))!=len(points):
+        if (any(item.partitions_plate for item,_ in contacts) or any(point is None for point in points)
+                or len(set(points))!=len(points)):
             raise R4SupportRefusal("multiple partial plate arcs require distinct open cuts on both owners")
     return contacts
 
@@ -130,10 +131,13 @@ def _partial_contact(model, plate, cylinder, trim, event, check):
     if kinds not in ({"authored_plate_side"}, {"authored_plate_side", "authored_ruling"}):
         raise R4SupportRefusal("partial plate joint needs two authored boundary stations")
     points = event.source_vertices
-    if any(point is None or any(Fraction(float(value)) != value for value in point) for point in points):
-        raise R4SupportRefusal("partial plate joint needs exact representable endpoints")
+    if any(point is not None and any(Fraction(float(value))!=value for value in point) for point in points):
+        raise R4SupportRefusal("partial plate joint needs representable rational endpoint witnesses")
+    if None in points and (points.count(None)!=1 or kinds!={"authored_plate_side","authored_ruling"}):
+        raise R4SupportRefusal("algebraic partial plate joint needs one authored ruling and one plate port")
     stations = _stations(model, cylinder, event, check, partial=True)
     plate_stations = []
+    exact_curve = None
     for endpoint in event.endpoints:
         if type(endpoint) is not PlateCapEndpoint:
             plate_stations.append(None)
@@ -144,6 +148,14 @@ def _partial_contact(model, plate, cylinder, trim, event, check):
                 or sum(use.edge == bound.edge for use in model.faces[plate.face_id].loop) != 1):
             raise R4SupportRefusal("partial plate endpoint lacks its original straight plate side")
         start, end = (tuple(map(Fraction, model.vertex_position(vertex))) for vertex in (edge.start, edge.end))
+        if endpoint.authored_vertex is None:
+            from .line_ranges import LineRange
+            from .r4_algebraic_plate import algebraic_plate_span
+
+            center = tuple(a+event.height*b for a,b in zip(trim.origin,trim.frame[2],strict=True))
+            cut,exact_curve = algebraic_plate_span(LineRange(start,end),event,trim.frame[2],center,trim.radius,check)
+            plate_stations.append(cut)
+            continue
         parameter = bound.parameter.lo
         if bound.parameter.hi != parameter or {start, end} != {bound.start, bound.end}:
             raise R4SupportRefusal("partial plate endpoint differs from its source side")
@@ -153,7 +165,8 @@ def _partial_contact(model, plate, cylinder, trim, event, check):
         if not 0 < parameter < 1 or point != endpoint.authored_vertex:
             raise R4SupportRefusal("partial plate endpoint does not replay on its source side")
         plate_stations.append(RulingStation(bound.edge, parameter, point, start, end))
-    exact_curve = exact_section_curve(trim, event, points)
+    if exact_curve is None:
+        exact_curve = exact_section_curve(trim,event,points)
     item = InteriorContact(event, stations, False, tuple(plate_stations))
     if item.partitions_plate:
         _plate_partition_midpoint(item)
@@ -172,6 +185,16 @@ def _plate_partition_midpoint(item):
     if any(Fraction(float(value)) != value for value in world):
         raise R4SupportRefusal("same-side plate cell needs an exact representable chord midpoint")
     return RulingStation(first.edge_id, parameter, world, start, end)
+
+
+def _apply_algebraic_plate_port(model, station, curve, end, tolerance, edge_preimage_draft):
+    if not trim_membership_enabled():
+        raise GeometryError("algebraic plate port application requires active R4 trim membership")
+    from .r4_algebraic_ports import split_carrier
+
+    vertex = model.add_point(*curve.evaluate(end))
+    split_carrier(model,station.edge_id,(station,),(vertex,),tolerance,edge_preimage_draft)
+    return vertex
 
 
 def _extract_partial_contacts(model, plate, domains, traces, points, check):
@@ -280,6 +303,12 @@ def extract_interior_contacts(model, domains, traces, points, check):
     return tuple(contacts)
 
 
+def prepare_interior_application(model, contacts, arrangements, check):
+    if not trim_membership_enabled():
+        raise GeometryError("interior contact application requires active R4 trim membership")
+    return InteriorApplication(model,contacts,arrangements,check)
+
+
 class InteriorApplication:
     def __init__(self, model, contacts, arrangements, check):
         from .interior_edges import cap_edge_provenance, section_group_digest
@@ -321,7 +350,8 @@ class InteriorApplication:
                                             section_group=digest)
                 self.partial[(*pair,item.event.curve_digest)] = curve,proof
                 for station in stations:
-                    self._bind_station(station)
+                    if type(station) is RulingStation:
+                        self._bind_station(station)
                 if item.partitions_plate:
                     midpoint = _plate_partition_midpoint(item)
                     if midpoint is not None:
@@ -380,16 +410,23 @@ class InteriorApplication:
         station = self.halfedge_stations.get((face,path,end))
         return None if station is None else float(station.parameter)
 
-    def add_curve(self, model, item):
+    def add_curve(self, model, item, edge_preimage_draft=None):
         from ._r4_curve_face import world_witness
         event = item.event
         key = event.face_id, event.plane_face_id
         if item.plate_stations:
             curve,_ = self.partial[(*key,event.curve_digest)]
             stations = tuple(a or b for a, b in zip(item.stations, item.plate_stations, strict=True))
-            if not all(station in self.vertices for station in stations):
-                raise R4SupportRefusal("partial plate joint is missing an authored boundary vertex")
-            return model.add_curve(*(self.vertices[station] for station in stations),curve)
+            ends = []
+            for index,station in enumerate(stations):
+                if type(station) is RulingStation:
+                    if station not in self.vertices:
+                        raise R4SupportRefusal("partial plate joint is missing an authored boundary vertex")
+                    ends.append(self.vertices[station])
+                else:
+                    ends.append(_apply_algebraic_plate_port(model,station,curve,index,event.decision_tolerance,
+                                                           edge_preimage_draft))
+            return model.add_curve(*ends,curve)
         ends = []
         for station, endpoint in zip(item.stations, event.endpoints, strict=True):
             if station is None:
@@ -415,14 +452,14 @@ class InteriorApplication:
             raise R4SupportRefusal("mixed cap boundary has an unbound orientation or subdivision")
         return self.edges.get(key) or self.add_curve(model,item)
 
-    def finish(self, model, check):
+    def finish(self, model, check, edge_preimage_draft=None):
         result = set()
         for item in self.contacts:
             check()
             event = item.event
             key = event.face_id,event.plane_face_id
             if item.plate_stations:
-                edge = self.add_curve(model,item)
+                edge = self.add_curve(model,item,edge_preimage_draft)
                 _,proof = self.partial[(*key,event.curve_digest)]
                 owners = (event.face_id,)
                 if item.partitions_plate:

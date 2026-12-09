@@ -236,3 +236,52 @@ def test_parallel_crossing_retains_shared_joint_and_owner_only_seams(interior,ex
         assert {handle.id for handle in reapplied.joint_edges} == joints
         assert reapplied.reused and to_dict(loaded) == saved
     assert to_dict(from_dict(saved)) == saved
+
+
+def test_default_batch_refuses_parallel_axial_gap_without_mutation():
+    gap = 2.**-40
+    model, _, sheets = _fixture((0, 1), (1+gap, 2+gap))
+    before = to_dict(model)
+    for order in (sheets, sheets[::-1]):
+        with pytest.raises(GeometryError, match="axial cylinder gap reaches the pair tolerance"):
+            plan_intersections(model, order, policy="connect")
+    assert to_dict(model) == before
+
+
+@pytest.mark.parametrize(
+    ("gap", "kind", "diagnostic"),
+    [(0., IntersectionKind.TOUCH_POINT, None),
+     (2.**-40, IntersectionKind.UNCLASSIFIED, "axial cylinder gap reaches the pair tolerance"),
+     (2.**-22, IntersectionKind.DISJOINT, "parallel_cylinder_axial_separation"),
+     (-.25, IntersectionKind.CROSS, "certified_curved_face_components")],
+)
+def test_default_query_parallel_axial_ends(gap, kind, diagnostic):
+    policy = TolerancePolicy(length=2.**-34, surface_residual=2.**-44, relative_length=2.**-55)
+    model, faces, _ = _fixture((0, 1), (1+gap, 2+gap), tolerance=policy)
+    before = to_dict(model)
+    for order in (faces, faces[::-1]):
+        result = query_intersection(model, *order)
+        assert result.kind is kind
+        if diagnostic is not None:
+            assert diagnostic in result.diagnostics
+        if gap == 0:
+            contact, = result.components
+            assert contact.witnesses == ((3., 4., 1.),)
+            assert contact.first_parameter is not None and contact.second_parameter is not None
+        elif kind is IntersectionKind.DISJOINT:
+            assert result.certificate.separation_bound == gap
+    assert to_dict(model) == before
+
+
+def test_default_parallel_query_refuses_an_axial_contact_outside_native_support():
+    model, faces, _ = _fixture((0, 1), (1, 2))
+    first = faces[0].id
+    model.set_face_surface(first, replace(model.faces[first].surface, height=.5))
+    before = to_dict(model)
+    for order in (faces, faces[::-1]):
+        result = query_intersection(model, *order)
+        assert result.kind is IntersectionKind.UNCLASSIFIED
+        assert any("authored axial bounds leave finite cylinder support" in item
+                   for item in result.diagnostics)
+        assert not result.components
+    assert to_dict(model) == before

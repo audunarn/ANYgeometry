@@ -26,6 +26,7 @@ def test_exact_finite_generators_opposite_axes_and_offset_origin():
     with experimental_angular_patch():
         result = support(a,b,0)
     assert result.segments == (((3.,-4.,2.), (3.,-4.,3.)), ((3.,4.,2.), (3.,4.,3.)))
+    assert support(a,b,0) == result
 
 
 def test_irrational_original_stations_before_angular_clipping():
@@ -156,6 +157,69 @@ def test_cancellation_before_classifying_or_emitting():
         cylinder_cylinder_support(cylinder(0), cylinder(6), cancellation_check=lambda: True)
 
 
-def test_default_retains_legacy_concentric_tolerance_rule():
-    a,b = cylinder(0), cylinder(0,radius=5.125)
-    assert cylinder_cylinder_support(a,b,tolerance=.125).coincident
+def test_default_refuses_tolerance_only_concentric_coincidence():
+    a, b = cylinder(0), cylinder(0, radius=5.125)
+    with pytest.raises(R4SupportRefusal, match="tolerance-only"):
+        support(a, b, .125)
+
+
+def test_default_distinguishes_parallel_radial_gap_tangency_and_two_generators():
+    gap = 2**-40
+    a = cylinder(0, radius=1, start=-1, sweep=2)
+
+    def second(x):
+        return cylinder(x, radius=1, radial=(-1, 0, 0), start=-1, sweep=2)
+
+    for first, other in ((a, second(2+gap)), (second(2+gap), a)):
+        with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
+            cylinder_cylinder_support(first, other, tolerance=1e-9)
+    assert support(a, second(2+gap), gap/2).segments == ()
+    assert support(a, second(2), 1e-9).segments == (((1., 0., 0.), (1., 0., 3.)),)
+    lower, upper = support(a, second(2-gap), 1e-9).segments
+    assert lower[0][1] < 0 < upper[0][1]
+
+
+def test_default_parallel_gap_under_a_quarter_turn():
+    gap = 2**-40
+    a = cylinder(0, radius=1, radial=(0, 1, 0), start=-1, sweep=2)
+    b = Cylinder((0, 2+gap, 0), (0, 0, 1), (0, -1, 0), 1, 3, -1, 2)
+    with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
+        support(a, b, 1e-9)
+
+
+@pytest.mark.parametrize("axial_sign", [1, -1])
+def test_default_affine_parallel_candidate_cannot_contradict_radial_separation(axial_sign):
+    gap = 2**-40
+    a = cylinder(0, radius=1, radial=(3, 4, 0), start=-1, sweep=2)
+
+    def second(x):
+        return cylinder(x, z=0 if axial_sign == 1 else 3, axis=(0, 0, axial_sign),
+                        radius=1, radial=(-3, -4, 0), start=-1, sweep=2)
+
+    for first, other in ((a, second(2+gap)), (second(2+gap), a)):
+        with pytest.raises(R4SupportRefusal, match="certified radial separation"):
+            cylinder_cylinder_support(first, other, tolerance=1e-9)
+    assert not cylinder_cylinder_support(a, second(2+gap), tolerance=gap/2).segments
+    assert len(cylinder_cylinder_support(a, second(2-gap), tolerance=1e-9).segments) == 2
+
+
+def test_default_distinguishes_parallel_axial_gap_contact_and_overlap():
+    gap = 2**-40
+    a = cylinder(0)
+    with pytest.raises(R4SupportRefusal, match="axial cylinder gap"):
+        support(a, cylinder(6, z=3+gap), 1e-9)
+    assert support(a, cylinder(6, z=3), 1e-9).points == ((3., -4., 3.), (3., 4., 3.))
+    with pytest.raises(R4SupportRefusal, match="positive axial overlap"):
+        support(a, cylinder(6, z=3-gap), 1e-9)
+
+
+def test_default_parallel_cancellation():
+    with pytest.raises(GeometryError, match="cancelled"):
+        cylinder_cylinder_support(cylinder(0), cylinder(6), cancellation_check=lambda: True)
+
+
+def test_default_refuses_nonparallel_axes_even_if_cross_norm_underflows():
+    a = cylinder(0)
+    b = cylinder(0, axis=(1e-200, 0, 1), radial=(0, 1, 0))
+    with pytest.raises(R4SupportRefusal, match="nonparallel cylinder pair"):
+        support(a, b)

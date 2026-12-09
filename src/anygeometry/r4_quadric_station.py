@@ -1,7 +1,7 @@
 """Enclosed stations and tangent vectors of stored quadric branch charts."""
 
 from .errors import GeometryError
-from .exact_predicates import _BudgetExhausted, exact, exact_vector
+from .exact_predicates import Box, _BudgetExhausted, exact, exact_vector
 from .quadric_algebra import build_hp
 from .r4_oblique_cone_section import section_sincos
 from .r4_trim_membership import trim_membership_enabled
@@ -106,10 +106,7 @@ def quadric_station(engine, curve, parameter):
     return station_from_definition(engine,curve,parameter)
 
 
-def station_from_definition(engine, curve, parameter):
-    parameter = exact(parameter)
-    if not 0 <= parameter <= 1:
-        raise GeometryError("quadric station lies outside its finite curve")
+def _definition(curve):
     first,second = curve.first,curve.second
     origin = exact_vector(first.origin)
     rows = first.exact_rows()[:2]
@@ -118,6 +115,35 @@ def station_from_definition(engine, curve, parameter):
         raise GeometryError("stored quadric form is not symmetric")
     if curve.plan().second.exact_relative(origin) != quadric:
         raise GeometryError("legacy alignment changes the stored quadric support")
+    return origin, rows, quadric
+
+
+def _transform(engine, curve, point, *, translate):
+    rows = tuple(exact_vector(row) for row in curve.transform[:3])
+    return tuple(engine.add(row[3] if translate else 0, _dot(engine, row[:3], point)) for row in rows)
+
+
+def linear_branch_enclosure(engine, curve, parameter):
+    if curve.parameterization != "linear" or not 0 <= parameter.lo <= parameter.hi <= 1:
+        raise _BudgetExhausted()
+    origin, rows, quadric = _definition(curve)
+    start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
+    middle = start+sweep*(parameter.lo+parameter.hi)/2
+    radius = abs(sweep)*(parameter.hi-parameter.lo)/2
+    sine, cosine = (Box(max(-1, value.lo-radius), min(1, value.hi+radius))
+                    for value in section_sincos(engine, middle))
+    p, d, _, _, abc, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    root, _ = _regular_root(engine, curve, *abc)
+    return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
+
+
+def station_from_definition(engine, curve, parameter, *, second_order=False):
+    parameter = exact(parameter)
+    if not 0 <= parameter <= 1:
+        raise GeometryError("quadric station lies outside its finite curve")
+    if second_order and curve.parameterization != "linear":
+        raise _BudgetExhausted()
+    origin, rows, quadric = _definition(curve)
     start,sweep = map(exact,(curve.start_angle,curve.sweep_angle))
     theta,rate,anchors = _chart(engine,curve,parameter,start,sweep)
     end_speed = None
@@ -138,10 +164,23 @@ def station_from_definition(engine, curve, parameter):
         root,denominator = _regular_root(engine,curve,a,b,c)
         numerator = engine.add(engine.add(engine.mul(da,engine.square(root)),engine.mul(db,root)),dc)
         root_rate = engine.div(engine.neg(numerator),denominator)
-        velocity = tuple(engine.mul(rate,value)
-                         for value in _add(engine,_add(engine,dp,dd,root),d,root_rate))
+        tangent = _add(engine, _add(engine, dp, dd, root), d, root_rate)
+        velocity = tuple(engine.mul(rate, value) for value in tangent)
 
-    point = _add(engine,origin,_add(engine,p,d,root))
-    transform = tuple(exact_vector(row) for row in curve.transform[:3])
-    return (tuple(engine.add(row[3],_dot(engine,row[:3],point)) for row in transform),
-            tuple(_dot(engine,row[:3],velocity) for row in transform))
+    relative = _add(engine, p, d, root)
+    point = _add(engine, origin, relative)
+    jet = (_transform(engine, curve, point, translate=True), _transform(engine, curve, velocity, translate=False))
+    if not second_order:
+        return jet
+    # For F(P(theta)+s(theta)D(theta)) = 0, differentiate a second
+    # time and solve the linear equation in s''. P and D are harmonics.
+    p2 = _add(engine, rows[0][0], p, -1)
+    d2 = _add(engine, rows[1][0], d, -1)
+    base_second = _add(engine, _add(engine, p2, d2, root), dd, engine.mul(2, root_rate))
+    matrix, linear, _ = quadric
+    normal = _add(engine, tuple(_dot(engine, row, relative) for row in matrix), linear)
+    scaled_tangent = tuple(_dot(engine, row, tangent) for row in matrix)
+    residual = engine.add(_dot(engine, tangent, scaled_tangent), _dot(engine, base_second, normal))
+    root_second = engine.div(engine.mul(-2, residual), denominator)
+    acceleration = tuple(engine.mul(sweep*sweep, v) for v in _add(engine, base_second, d, root_second))
+    return (*jet, _transform(engine, curve, acceleration, translate=False))

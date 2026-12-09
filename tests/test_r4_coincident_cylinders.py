@@ -199,6 +199,43 @@ def test_same_sheet_shared_source_ruling_survives_radial_trim_error():
         assert fixture.paths(a,b) == fixture.paths(b,a) == ()
 
 
+@pytest.mark.parametrize("scale", (1.0, 1.0 + 2**-34))
+def test_same_sheet_corner_in_connected_fan_reuses_after_reload(scale):
+    fixture = Sectors()
+    first, second = (tuple((scale*x, scale*y) for x, y in arc) for arc in (QUARTER, NEXT))
+    faces = tuple(fixture.face(sector, heights) for heights in ((0,2), (2,4)) for sector in (first, second))
+    fixture.model.add_sheet(faces)
+    with experimental_angular_patch(), experimental_trim_membership():
+        restored = from_dict(to_dict(fixture.model))
+        before = to_dict(restored)
+        for operands in ((faces[0], faces[3]), faces):
+            plan = plan_intersections(restored, operands, policy="connect")
+            assert not plan.face_contacts and not plan.arrangements
+            assert apply_intersections(restored, plan, policy="connect").reused
+            assert to_dict(restored) == before
+
+
+@pytest.mark.parametrize("share_vertex", (True, False))
+def test_same_sheet_isolated_corner_refuses_without_a_connected_fan(share_vertex):
+    fixture = Sectors()
+    a = fixture.face(QUARTER)
+    # Connect around the back of the cylinder, leaving two separate
+    # neighborhoods at the point under test.
+    third = ((-5,0), (-4,-3), (0,-5))
+    fourth = ((0,-5), (3,-4), (5,0))
+    bridge = (fixture.face(fourth), fixture.face(third), fixture.face(third, (2,4)))
+    if not share_vertex:
+        del fixture.vertices[0,5,2]
+    b = fixture.face(NEXT, (2,4))
+    fixture.model.add_sheet((a,*bridge,b))
+    with experimental_angular_patch(), experimental_trim_membership():
+        before = to_dict(fixture.model)
+        message = "connected authored corner" if share_vertex else "exact shared source vertex"
+        with pytest.raises(GeometryError, match=message):
+            plan_intersections(fixture.model, (a,b), policy="connect")
+        assert to_dict(fixture.model) == before
+
+
 def test_same_sheet_shared_cap_suppressed_and_cross_sheet_arc_reuses_source():
     fixture = Sectors()
     a, b = fixture.face(QUARTER), fixture.face(QUARTER, (2,4))

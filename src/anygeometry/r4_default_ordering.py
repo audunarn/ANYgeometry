@@ -1,0 +1,218 @@
+"""Certified source lifts and junction order for default angular arrangements."""
+
+from dataclasses import dataclass
+from functools import cmp_to_key
+from math import tau
+
+from . import r4_cylinder_ordering as order
+from .arrangement_geometry import LinePath
+from .exact_curves import EllipticArc
+from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
+from .line_ranges import LineRange
+from .surfaces import Cone
+from .r4_angular_patch import certified_support_patch_frame
+from .r4_trim_membership import TrimMembershipRefusal, _coordinates
+
+
+@dataclass(frozen=True, slots=True)
+class StoredChart:
+    face_id: int
+    support: object
+    origin: tuple
+    frame: tuple
+
+    @classmethod
+    def bind(cls, face_id, support):
+        _, inverse = certified_support_patch_frame(support, entities=(face_id,))
+        return cls(face_id, support, exact_vector(support.origin), inverse)
+
+    @property
+    def sweep(self):
+        return exact(self.support.sweep_angle)
+
+    @property
+    def height(self):
+        return exact(self.support.height)
+
+    @property
+    def trim(self):
+        return self
+
+    def refuse(self, predicate, reason):
+        raise TrimMembershipRefusal(self.face_id, predicate, reason)
+
+
+def order_outgoing(chart, edges, outgoing, check):
+    """Use the existing graph's incidence and certify its cyclic order."""
+    for entries in outgoing:
+        if len(entries) <= 2:
+            continue
+        check()
+        endpoints = {
+            (index, forward): order.Endpoint(chart, edges[index].curve, exact(0 if forward else 1),
+                                             1 if forward else -1)
+            for _, _, index, forward in entries
+        }
+
+        if type(chart.support) is Cone:
+            apex = {key: _apex_endpoint(endpoint) for key, endpoint in endpoints.items()}
+            if any(apex.values()):
+                if not all(apex.values()):
+                    chart.refuse("cone_ordering", "junction mixes regular and collapsed chart endpoints")
+                entries.sort(key=cmp_to_key(lambda a, b: _compare_apex(endpoints[a[2:]], endpoints[b[2:]])))
+                continue
+        entries.sort(key=cmp_to_key(lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]])))
+
+
+def _apex_endpoint(endpoint):
+    chart = endpoint.ordering
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            (x, y, z), _, _ = order._world_jet(engine, chart, endpoint.curve, endpoint.parameter)
+            support = chart.support
+            radius = order._add(engine.box(exact(support.radius_start)),
+                                order._scale(z, (exact(support.radius_end)-exact(support.radius_start))/chart.height))
+            separate_axis = x.lo > 0 or x.hi < 0 or y.lo > 0 or y.hi < 0
+            if radius.lo > 0 and separate_axis:
+                return False
+            if x.lo == x.hi == y.lo == y.hi == radius.lo == radius.hi == 0:
+                return True
+            if radius.hi < 0:
+                break
+        except _BudgetExhausted:
+            continue
+    chart.refuse("cone_ordering", "endpoint has no proved regular or collapsed cone chart")
+
+
+def _apex_coordinate(engine, endpoint):
+    chart = endpoint.ordering
+    if abs(chart.sweep) == exact(tau):
+        return periodic_coordinates(chart, endpoint.curve, endpoint.parameter)[0]
+    _, velocity, _ = order._world_jet(engine, chart, endpoint.curve, endpoint.parameter)
+    ray = tuple(order._scale(value, endpoint.oriented) for value in velocity[:2])
+    center = exact(chart.support.start_angle) + chart.sweep/2
+    angle = _ray_phase(engine, ray, center)
+    return order._add(engine.box(exact(.5)), order._scale(angle, 1/chart.sweep))
+
+
+def _compare_apex(first, second):
+    # At the collapsed endpoint the chart's counterclockwise embedding is
+    # the descending order of the limiting angular coordinates.
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            difference = order._sub(_apex_coordinate(engine, second), _apex_coordinate(engine, first))
+            sign = order._sign(difference)
+            if sign:
+                return sign
+        except _BudgetExhausted:
+            continue
+    first.ordering.refuse("cone_ordering", "outgoing apex azimuths cannot be separated")
+
+
+def _ray_phase(engine, ray, reference):
+    """Enclose a ray angle relative to a given reference."""
+    x, y = ray
+    sine, cosine = order._sincos(engine, reference)
+    along = order._add(order._product(x, cosine), order._product(y, sine))
+    across = order._sub(order._product(y, cosine), order._product(x, sine))
+    return engine.atan2(across, along)
+
+
+def _arc_phase(chart, curve):
+    center = _coordinates(curve.center, chart.origin, chart.frame)
+    a, b = (tuple(exact_dot(vector, row) for row in chart.frame[:2])
+            for vector in (curve.u_vector, curve.v_vector))
+    determinant = a[0]*b[1] - a[1]*b[0]
+    if (any(center[:2]) or not determinant or exact_dot(a, b)
+            or exact_dot(a, a) != exact_dot(b, b)):
+        chart.refuse("seam_lift", "arc has no certified circular transverse source chart")
+    orientation = 1 if determinant > 0 else -1
+    start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+    return a, orientation*start, orientation*sweep
+
+
+def _line_phase(chart, curve, parameter):
+    endpoints = (curve.exact_point(0), curve.exact_point(1)) if type(curve) is LineRange else (curve.start, curve.end)
+    (ax, ay, az), (bx, by, bz) = (_coordinates(p, chart.origin, chart.frame) for p in endpoints)
+    dot = ax*bx + ay*by
+    if ax*by == ay*bx and dot <= 0 and ((ax or ay) and (bx or by) or not (ax or ay or bx or by)):
+        chart.refuse("seam_lift", "line crosses or lies on the azimuth axis")
+    x, y, z = (ax+(bx-ax)*parameter, ay+(by-ay)*parameter, az+(bz-az)*parameter)
+    middle = ((ax+bx)/2, (ay+by)/2)
+    # A line endpoint on the axis inherits the limiting ray of the segment.
+    return (x, y) if x or y else middle, middle, z
+
+
+def periodic_coordinates(chart, curve, parameter):
+    """Lift a finite source station to the chart copy occupied by the curve."""
+    parameter = exact(parameter)
+    if not 0 <= parameter <= 1 or abs(chart.sweep) != exact(tau):
+        chart.refuse("seam_lift", "missing finite station or full-turn chart")
+    start = exact(chart.support.start_angle)
+    direction = 1 if chart.sweep > 0 else -1
+    is_arc = type(curve) is EllipticArc
+    if is_arc:
+        ray, phase, rate = _arc_phase(chart, curve)
+    elif type(curve) in (LinePath, LineRange):
+        ray, anchor, z = _line_phase(chart, curve, parameter)
+    else:
+        chart.refuse("seam_lift", f"unbound periodic source {type(curve).__name__}")
+
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            period = engine.mul(2, engine.pi())
+            if is_arc:
+                base = engine.add(_ray_phase(engine, tuple(engine.box(v) for v in ray), start), phase)
+                middle = engine.add(base, rate/2)
+                station = engine.add(base, rate*parameter)
+                point, _, _ = order._world_jet(engine, chart, curve, parameter)
+                height = point[2]
+            else:
+                middle = _ray_phase(engine, tuple(engine.box(v) for v in anchor), start)
+                along = exact_dot(anchor, ray)
+                across = anchor[0]*ray[1] - anchor[1]*ray[0]
+                station = engine.add(middle, engine.atan2(across, along))
+                height = engine.box(z)
+            winding = engine.div(engine.mul(direction, middle), period)
+            turn = winding.lo // 1
+            if winding.hi // 1 == turn:
+                lifted = engine.sub(station, engine.mul(direction*turn, period))
+                return engine.div(lifted, chart.sweep), engine.div(height, chart.height)
+        except _BudgetExhausted:
+            continue
+    chart.refuse("seam_lift", "source midpoint does not select a unique chart copy")
+
+
+def require_plane_seam(plane, cylinder, tolerance, entities):
+    """Refuse a candidate seam ruling whose planar incidence is uncertified."""
+    from .exact_predicates import exact_cross
+    from .r4_angular_patch import AngularPatchRefusal
+
+    normal = exact_cross(exact_vector(plane.u_vector), exact_vector(plane.v_vector))
+    normal_squared = exact_dot(normal, normal)
+    limit_squared = exact(tolerance)**2 * normal_squared
+    axial = exact_dot(cylinder.axis, normal)*exact(cylinder.height)
+    if axial**2 > 4*limit_squared:
+        return
+    offset = tuple(a-b for a, b in zip(exact_vector(cylinder.origin), exact_vector(plane.origin), strict=True))
+    constant = exact_dot(offset, normal)
+    radial = exact_dot(cylinder.radial_direction, normal)*exact(cylinder.radius)
+    transverse = exact_dot(cylinder.circumferential_direction, normal)*exact(cylinder.radius)
+    start = exact(cylinder.start_angle)
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        sine, cosine = order._sincos(engine, start)
+        first = order._add(engine.box(constant),
+                           order._add(order._scale(cosine, radial), order._scale(sine, transverse)))
+        last = order._add(first, engine.box(axial))
+        if any(box.lo > 0 and box.lo**2 > limit_squared or
+               box.hi < 0 and box.hi**2 > limit_squared for box in (first, last)):
+            return
+        if first.lo == first.hi == last.lo == last.hi == 0:
+            return
+        if all(max(box.lo**2, box.hi**2) <= limit_squared for box in (first, last)):
+            break
+    raise AngularPatchRefusal("uncertified_seam_ruling", entities)

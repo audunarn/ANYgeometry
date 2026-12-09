@@ -7636,7 +7636,7 @@ class GeometryModel:
                 certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
                     return project(certificate, target, self.tolerance.length)
-        trim_loops = self.face_trim_loops_uv(face_id)
+        trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             projected, uv, distances = self._project_builtin_face_many(
                 face_id, evaluable, target.reshape(1, 3), trim_loops
@@ -7819,13 +7819,25 @@ class GeometryModel:
         face_id: int,
         surface: Plane | Cylinder | Cone,
         targets: np.ndarray,
-        trim_loops: Tuple[np.ndarray, ...],
+        trim_loops: Tuple[np.ndarray, ...] | None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Batch built-in projection with scalar work only for trim boundaries."""
+        """Admit built-in candidates against their material trims."""
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
-        inside_trim = self._points_in_face_trim(uv, trim_loops)
+        if trim_loops is None:
+            from .material_arrangement import MaterialDomain
+            from .r4_trim_membership import TrimMembershipRefusal
+
+            domain = MaterialDomain.from_model(self, face_id)
+            if domain.support is not surface:
+                raise TrimMembershipRefusal(face_id, "projection_chart", "projection and material charts are not identical")
+            # A foot in the boundary band goes to the bounded edge search.
+            # The band alone cannot certify the foot's material side.
+            inside_trim = np.asarray([domain.contains_uv(candidate, self.tolerance.length, boundary=False)
+                                      for candidate in uv], dtype=bool)
+        else:
+            inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
         for index in boundary_indices:
             boundary = self._closest_face_boundary_point(face_id, targets[index])
@@ -7931,7 +7943,7 @@ class GeometryModel:
                 if certificate is not None:
                     rows = [project(certificate, point, self.tolerance.length) for point in points]
                     return tuple(np.asarray(column) for column in zip(*rows))
-        trim_loops = self.face_trim_loops_uv(face_id)
+        trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             # Exact analytical projection does not need an iterative seed. A
             # supplied seed is still validated above, but cannot alter the
@@ -7988,12 +8000,36 @@ class GeometryModel:
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
         if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder):
-            from .r4_trim_membership import trim_membership_enabled
+            from .r4_trim_membership import (
+                ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
+            )
             if trim_membership_enabled():
                 from .r4_cone_trim import model_certificate, native_chart_contains
                 certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
                     return native_chart_contains(certificate, uv, self.tolerance.length)
+            elif (type(evaluable) in (Cylinder, Cone) and evaluable is face.surface
+                    and not face.holes and len(face.loop) == 4):
+                # Default admission is limited to a proven native rectangular
+                # chart. The source-binding attempt does not classify a query.
+                try:
+                    certificate = certificate_for(self, face_id)
+                except TrimMembershipRefusal:
+                    certificate = None
+                if type(certificate) in (CylinderTrim, ConeTrim):
+                    from .r4_cone_trim import native_chart_contains
+
+                    if not np.all(np.isfinite(candidate)):
+                        return False
+                    return native_chart_contains(certificate, uv, self.tolerance.length)
+        if type(evaluable) in (Cylinder, Cone) and evaluable is face.surface:
+            from .material_arrangement import MaterialDomain
+
+            if not np.all(np.isfinite(candidate)):
+                return False
+            domain = MaterialDomain.from_model(self, face_id)
+            tolerance = self.tolerance.length
+            return domain.contains_uv(candidate, tolerance)
         return self._face_contains_uv_polygons(
             candidate, self.face_trim_loops_uv(face_id)
         )

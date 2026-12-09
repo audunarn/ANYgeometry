@@ -92,6 +92,32 @@ def require_parallel_axes(first, second):
         raise R4SupportRefusal("nonparallel cylinder pair lacks jointly isolated fold, seam and cap events")
 
 
+def refuse_separated_affine_pair(first, second, first_frame, second_frame):
+    # The transverse center offset gives a normal orthogonal to both exact
+    # axes. Their parallelism is required by the caller.
+    axis = first_frame[2]
+    offset = _sub(exact_vector(second.origin), exact_vector(first.origin))
+    axis_squared, along = exact_dot(axis, axis), exact_dot(offset, axis)
+    normal = tuple(axis_squared*d - along*a for d, a in zip(offset, axis, strict=True))
+    separation = exact_dot(normal, offset)
+    if separation <= 0:
+        return
+
+    def extent_squared(surface, frame):
+        radial, transverse, _ = frame
+        return exact(surface.radius)**2 * (
+            exact_dot(normal, radial)**2 + exact_dot(normal, transverse)**2
+        )
+
+    first_extent = extent_squared(first, first_frame)
+    second_extent = extent_squared(second, second_frame)
+    margin = separation**2 - first_extent - second_extent
+    # This tests separation > sqrt(first_extent) + sqrt(second_extent)
+    # without evaluating square roots or treating exact contact as a gap.
+    if margin > 0 and margin**2 > 4*first_extent*second_extent:
+        raise R4SupportRefusal("affine parallel cylinder segment contradicts certified radial separation")
+
+
 @dataclass(frozen=True, slots=True)
 class ParallelRadialGap:
     distance_squared: Fraction

@@ -488,7 +488,7 @@ def test_public_cylinder_projection_refuses_distinct_equal_minima():
         model.project_to_face(face_id, (-1., -1., 1.))
 
 
-def test_default_disabled_and_context_restored(monkeypatch):
+def test_default_membership_and_experimental_context_restored(monkeypatch):
     model, face_id = _sector()
     original = MaterialDomain.uv
     calls = []
@@ -498,9 +498,9 @@ def test_default_disabled_and_context_restored(monkeypatch):
         return original(self, curve, parameter)
 
     monkeypatch.setattr(MaterialDomain, "uv", record)
-    legacy = MaterialDomain.from_model(model, face_id)
-    assert legacy.contains(_station((3, 4, 1)), 0, .125)
-    assert calls
+    default_domain = MaterialDomain.from_model(model, face_id)
+    assert default_domain.contains(_station((3, 4, 1)), 0, .125)
+    assert not calls
     calls.clear()
     with experimental_trim_membership() as coverage:
         domain = MaterialDomain.from_model(model, face_id)
@@ -509,7 +509,7 @@ def test_default_disabled_and_context_restored(monkeypatch):
         assert coverage["decision:station:Interior"] == 1
     assert not trim_membership_enabled()
     assert domain.contains(_station((3, 4, 1)), 0, .125)
-    assert calls
+    assert not calls
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -653,3 +653,74 @@ def test_early_station_bounds_enclose_canonical_distance(reverse):
                 assert classify_point(certificate, (x, y, z), Fraction(1, 8)).state == early.state
                 cover.add(early.state)
         assert cover == {"Interior", "Exterior", "Boundary", "fallback"}
+
+
+@pytest.mark.parametrize("y, expected", [
+    (.125, "cross"), (0, "touch_point"), (.125, "disjoint"),
+])
+def test_default_spline_cylinder_query_uses_certified_trim_in_both_orders(y, expected, monkeypatch):
+    from anygeometry import curved_intersections
+
+    model, face_id = _sector()
+    x = {"cross": (-6., 0., 6.), "touch_point": (4., 5., 6.), "disjoint": (-6., -2.5, 1.)}[expected]
+    start, control, end = model.add_points((u, y, 1.) for u in x)
+    edge = model.handle("edge", model.add_spline(start, (control,), end))
+    face = model.handle("face", face_id)
+    before = to_dict(model)
+
+    def sampled(*args, **kwargs):
+        pytest.fail("the default spline/cylinder query reached sampled qualification")
+
+    monkeypatch.setattr(curved_intersections, "_curve_surface_samples", sampled)
+    monkeypatch.setattr(curved_intersections, "_support_trim_loops", sampled)
+    assert not trim_membership_enabled()
+    forward = query_intersection(model, edge, face)
+    reverse = query_intersection(model, face, edge)
+    assert forward.kind.value == reverse.kind.value == expected
+    assert len(forward.components) == (0 if expected == "disjoint" else 1)
+    assert forward.certificate.algorithm == reverse.certificate.algorithm == "r4_certified_bezier_cylinder_trim"
+    assert tuple(component.witnesses for component in forward.components) == tuple(
+        component.witnesses for component in reverse.components)
+    for first, second in zip(forward.components, reverse.components, strict=True):
+        assert first.first_parameter == second.second_parameter
+        assert first.second_parameter == second.first_parameter
+    assert to_dict(model) == before
+
+
+def test_default_spline_cylinder_query_refuses_an_unbound_degree(monkeypatch):
+    from anygeometry import curved_intersections
+
+    model, face_id = _sector()
+    a, b, c, d, e = model.add_points(((4., .125, 1.), (4.5, .125, 1.), (5., .125, 1.),
+                                    (5.5, .125, 1.), (6., .125, 1.)))
+    edge = model.handle("edge", model.add_spline(a, (b, c, d), e))
+    face = model.handle("face", face_id)
+
+    def sampled(*args, **kwargs):
+        pytest.fail("a refused polynomial query fell through to sample-based qualification")
+
+    monkeypatch.setattr(curved_intersections, "_curve_surface_samples", sampled)
+    for operands in ((edge, face), (face, edge)):
+        result = query_intersection(model, *operands)
+        assert result.kind.value == "unclassified"
+        assert not result.components
+        assert any("degree at most three" in value for value in result.diagnostics)
+
+
+def test_default_spline_cylinder_query_keeps_bounded_disjoint_shortcut(monkeypatch):
+    from anygeometry import curved_intersections
+
+    model, face_id = _sector()
+    a, b, c, d, e = model.add_points(((4., -2., 1.), (4.5, -2., 1.), (5., -2., 1.),
+                                    (5.5, -2., 1.), (6., -2., 1.)))
+    edge = model.handle("edge", model.add_spline(a, (b, c, d), e))
+    face = model.handle("face", face_id)
+
+    def solve(*args, **kwargs):
+        pytest.fail("a separated bounds pair reached the surface root solver")
+
+    monkeypatch.setattr(curved_intersections, "_r4_certified_curve_face", solve)
+    result = query_intersection(model, edge, face)
+    assert result.kind.value == "disjoint"
+    assert result.diagnostics == ("curve_outside_face_bounds",)
+    assert result.certificate.separation_bound > result.tolerance_used

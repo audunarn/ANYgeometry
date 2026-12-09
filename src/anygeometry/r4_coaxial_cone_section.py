@@ -6,7 +6,7 @@ from ._r4_curve_face import world_witness
 from .analytic_supports import SupportIntersection
 from .definition_binding import definition_checksum
 from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
-from .r4_angular_patch import _certified_axes, require_single_turn
+from .r4_angular_patch import certified_support_patch_frame, require_single_turn
 from .r4_oblique_cone_section import section_sincos
 from .r4_plane_cylinder import _rounded_arc
 from .r4_support_events import R4SupportRefusal
@@ -40,15 +40,7 @@ def _compare(engine, left, right):
     raise R4SupportRefusal("coaxial angular endpoints do not separate")
 
 
-def _angular_overlap(first, second, frame, other, sign, entities, check):
-    radial,transverse,_ = frame
-    qx,qy = exact_dot(radial,other[0]),exact_dot(transverse,other[0])
-    # An exact dyadic unit ray in an exact dyadic plane has cardinal
-    # coordinates: x²+y²=1 forces any common power-of-two denominator to cancel.
-    quarters = {(1,0):0,(0,1):1,(-1,0):2,(0,-1):3}
-    if (qx,qy) not in quarters:
-        raise R4SupportRefusal("coaxial supports lack a certified relative frame")
-    phase = quarters[qx,qy]
+def _angular_overlap(first, second, phase, sign, entities, check):
     a,sweep = map(exact,(first.start_angle,first.sweep_angle))
     b,other_sweep = map(exact,(second.start_angle,second.sweep_angle))
     for width in (sweep,other_sweep):
@@ -128,9 +120,19 @@ def coaxial_section(first, second, tolerance, check):
         entities = entities[::-1]
         origin,axis = other_origin,other_axis
         offset = tuple(-value for value in offset)
-    frame,other = _certified_axes(first,entities),_certified_axes(second,entities)
-    sign = exact_dot(axis,other[2])
-    along = exact_dot(axis,offset)
+    frame, inverse = certified_support_patch_frame(first, entities=entities)
+    other, _ = certified_support_patch_frame(second, entities=entities)
+    sign = 1 if other[2] == axis else -1
+    phases = []
+    if other[2] == tuple(sign*a for a in axis):
+        for quarter in range(4):
+            radial, transverse = _rotated(*frame[:2], quarter)
+            if other[:2] == (radial, tuple(sign*v for v in transverse)):
+                phases.append(quarter)
+    if len(phases) != 1:
+        raise R4SupportRefusal("coaxial support patches lack an exact common affine frame")
+    phase, = phases
+    along = exact_dot(inverse[2],offset)
     r1,k1,h1 = _profile(first)
     r2,k2,h2 = _profile(second)
     a,b = sorted((0,h1))
@@ -156,7 +158,7 @@ def coaxial_section(first, second, tolerance, check):
         if low == high and not radii[0]:
             point = _world(origin,frame,low,0,(0,0),tolerance)
             return SupportIntersection(points=(point,))
-        overlap = _angular_overlap(first,second,frame,other,sign,entities,check)
+        overlap = _angular_overlap(first,second,phase,sign,entities,check)
         if low < high and any(a != b for a,b in overlap):
             return SupportIntersection(coincident=True)
         arcs,points,segments,owned = [],[],[],set()

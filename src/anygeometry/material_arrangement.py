@@ -35,6 +35,9 @@ from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
 from . import r4_cylinder_ordering as _r4_order
+from . import r4_default_ordering as _r4_default_order
+from .r4_native_partial_trim import NativePartialLoop
+from . import r4_angular_loop
 
 _EPS = float(np.finfo(float).eps)
 
@@ -283,6 +286,10 @@ class MaterialDomain:
     boundaries: tuple[tuple[ArrangementPath, ...], ...]
     _r4_binding: tuple[_r4_trim.CylinderTrim | _r4_trim.ConeTrim, tuple, _r4_order.CylinderOrdering | None] | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    _default_partial_trim: tuple | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    _angular_chart_cache: _r4_default_order.StoredChart | None = field(
+        default=None, init=False, hash=False, compare=False, repr=False, metadata={"definition": False})
     # Instance-lifetime reuse of the support's exact chart (see _exact_chart).
     _exact_chart_cache: tuple | None = field(default=None, init=False, hash=False,
                                              compare=False, repr=False, metadata={"definition": False})
@@ -634,7 +641,39 @@ class MaterialDomain:
             boundaries.append(tuple(paths))
         boundaries = tuple(boundaries)
         binding = (certificate, boundaries, ordering) if certificate is not None else None
-        return cls(face_id, support, boundaries, _r4_binding=binding)
+        partial = (None, boundaries) if type(support) in (Cylinder, Cone) and abs(support.sweep_angle) < math.tau else None
+        if partial is not None and (face.parameterization is None or face.parameterization is support):
+            candidate = certificate
+            if not _r4_trim.trim_membership_enabled():
+                try:
+                    candidate = _r4_trim.certificate_for(model, face_id, material_holes=True)
+                except _r4_trim.TrimMembershipRefusal:
+                    candidate = None
+            if isinstance(candidate, (_r4_trim.CylinderTrim, _r4_trim.ConeTrim)):
+                partial = candidate, boundaries
+            elif not face.holes:
+                try:
+                    chart = _r4_default_order.StoredChart.bind(face_id, support)
+                    starts = tuple(model.oriented_start_vertex(use) for use in face.loop)
+                    ends = tuple(model.oriented_end_vertex(use) for use in face.loop)
+                    if ends != starts[1:]+starts[:1]:
+                        chart.refuse("partial_trim_source", "native corner incidence is open")
+                    positions = tuple(model.vertex_position(vertex) for vertex in starts)
+                    partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
+                except _r4_trim.TrimMembershipRefusal:
+                    pass
+            if partial[0] is None:
+                chart = _r4_default_order.StoredChart.bind(face_id, support)
+                try:
+                    for loop in (face.loop, *face.holes):
+                        if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
+                               for a, b in zip(loop, loop[1:]+loop[:1], strict=True)):
+                            chart.refuse("angular_loop_closure", "authored boundary does not close by vertex identity")
+                    classifiers = tuple(r4_angular_loop.AngularLoop.bind(chart, loop) for loop in boundaries)
+                    partial = r4_angular_loop.AuthoredAngularLoops(chart, boundaries, classifiers), boundaries
+                except _r4_trim.TrimMembershipRefusal:
+                    pass
+        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial)
 
     def _r4_trim_certificate(self, *, require_cylinder=False):
         if _r4_trim.trim_membership_enabled() and self._r4_binding is not None:
@@ -690,6 +729,13 @@ class MaterialDomain:
             uv[0] += round((middle-uv[0])/period)*period
         return uv
 
+    def _stored_angular_chart(self):
+        bound = self._angular_chart_cache
+        if bound is None:
+            bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
+            object.__setattr__(self, "_angular_chart_cache", bound)
+        return bound
+
     def uv(self, curve, parameter):
         if _r4_trim.trim_membership_enabled() and (isinstance(self.support, Cone) or
                 (self._r4_binding is not None and (
@@ -706,6 +752,9 @@ class MaterialDomain:
             return nurbs_domain.uv(self, curve, parameter)
         if isinstance(self.support, ExtrudedSurface):
             return self._extruded_uv(curve, parameter)
+        if isinstance(self.support, (Cylinder, Cone)) and abs(self.support.sweep_angle) == math.tau:
+            boxes = _r4_default_order.periodic_coordinates(self._stored_angular_chart(), curve, parameter)
+            return np.asarray([float((box.lo+box.hi)/2) for box in boxes])
         point = curve.evaluate(parameter)
         uv = np.asarray(self.support.local_uv(point))
         if self.at_apex(point):
@@ -715,13 +764,6 @@ class MaterialDomain:
             angle = math.atan2(float(direction @ support.circumferential_direction),
                                float(direction @ support.radial_direction))
             uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
-        if isinstance(self.support, (Cylinder, Cone)):
-            # Native seam events split curves before arrangement. Select the
-            # endpoint's side using the interior chart, not a display path.
-            middle = np.asarray(self.support.local_uv(curve.evaluate(.5)))
-            period = math.tau/self.support.sweep_angle
-            if abs(abs(self.support.sweep_angle)-math.tau) <= 1e-12:
-                uv[0] += round((middle[0]-uv[0])/period)*period
         return uv
 
     def tangent(self, curve, parameter):
@@ -823,8 +865,33 @@ class MaterialDomain:
             return None
         return self._exact_chart().uv(position)
 
+    def _partial_trim_certificate(self):
+        if self._default_partial_trim is None:
+            return None
+        certificate, boundaries = self._default_partial_trim
+        if certificate is None:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "partial_trim_source",
+                                                "partial material loop lacks an admitted source certificate")
+        if certificate.support is not self.support or certificate.face_id != self.face_id or boundaries is not self.boundaries:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "domain_binding", "support, face or boundary identity changed")
+        return certificate
+
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
         certificate = self._r4_trim_certificate(require_cylinder=True)
+        if certificate is None and any(loop is source for source in self.boundaries):
+            certificate = self._partial_trim_certificate()
+            if isinstance(certificate, _r4_trim.CylinderTrim):
+                from .r4_cone_trim import _in_native_winding
+                from .exact_predicates import exact
+
+                swept_length = certificate.radius*abs(exact(self.support.sweep_angle))
+                if not _in_native_winding(exact(uv[0]), swept_length, tolerance):
+                    return False
+        if isinstance(certificate, NativePartialLoop):
+            return certificate.contains(tolerance, uv=uv, boundary=boundary)
+        if isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
+            result = certificate.classify(loop, uv, tolerance)
+            return result == "Interior" or (result == "Boundary" and boundary)
         if type(certificate) is _r4_trim.CylinderTrim:
             from .r4_cone_trim import classify_chart
 
@@ -848,6 +915,9 @@ class MaterialDomain:
                 raise _r4_trim.TrimMembershipRefusal(self.face_id, "cone_loop", "generated loop lacks an authored certificate")
             result = classify_chart(certificate, uv, tolerance)
             return result.state == "Interior" or (result.state == "Boundary" and boundary)
+        if type(self.support) in (Cylinder, Cone):
+            result = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop).classify(uv, tolerance)
+            return result == "Interior" or (result == "Boundary" and boundary)
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -995,17 +1065,28 @@ class MaterialDomain:
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
         certificate = self._r4_trim_certificate(require_cylinder=True)
-        if certificate is not None:
+        if certificate is None and isinstance(self.support, (Cylinder, Cone)):
+            from .r4_angular_patch import require_trim_decision_frame
+
+            require_trim_decision_frame(self.support, self.face_id)
+            certificate = self._partial_trim_certificate()
+        if isinstance(certificate, NativePartialLoop):
+            return certificate.contains(tolerance, curve=curve, parameter=parameter, boundary=boundary)
+        if certificate is not None and not isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
             result = _r4_trim.classify_station(certificate, curve, parameter, tolerance)
             return result.state == "Interior" or (result.state == "Boundary" and boundary)
-        if isinstance(self.support, (Cylinder, Cone)):
-            from .r4_angular_patch import require_trim_decision_frame
-            require_trim_decision_frame(self.support, self.face_id)
+        if type(self.support) is Cylinder and type(curve) is CylinderIntersectionCurve:
+            return r4_angular_loop.contains_cylinder_station(self, curve, parameter, tolerance, boundary=boundary)
         uv = None
-        if self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
+        if type(self.support) in (Cylinder, Cone):
+            uv = r4_angular_loop.station_uv(self._stored_angular_chart(), curve, parameter)
+        elif self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
             uv = self._exact_station_uv(curve, parameter)          # exact station (robust-predicate R1b/R1c)
         if uv is None:
             uv = self.uv(curve, parameter)
+        return self.contains_uv(uv, tolerance, boundary=boundary)
+
+    def contains_uv(self, uv, tolerance, *, boundary=True):
         return (self.contains_loop(self.boundaries[0], uv, tolerance, boundary=boundary)
                 and not any(self.contains_loop(loop, uv, tolerance, boundary=not boundary)
                             for loop in self.boundaries[1:]))
@@ -3299,14 +3380,22 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
-    entries = (cylinder_entries if ordering is not None else
-               [_outgoing_entries(domain, chart_exact, edge_segments, index, path) for index, path in enumerate(edges)])
+    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone)
+    if ordering is not None:
+        entries = cylinder_entries
+    elif default_angular_order:
+        entries = [((None, None, i, True), (None, None, i, False)) for i in range(len(edges))]
+    else:
+        entries = [_outgoing_entries(domain, chart_exact, edge_segments, index, path)
+                   for index, path in enumerate(edges)]
     outgoing = [[] for _ in vertices]
     for (start, end), (first_entry, second_entry) in zip(endpoints_by_edge, entries):
         outgoing[start].append(first_entry); outgoing[end].append(second_entry)
     chart = ExactPlane.from_plane(domain.support) if exact else None
     if ordering is not None:
         _r4_order.order_outgoing(ordering, outgoing, check)
+    elif default_angular_order:
+        _r4_default_order.order_outgoing(domain._stored_angular_chart(), edges, outgoing, check)
     else:
         for values in outgoing:
             _order_outgoing(values, exact, chart, edge_segments)
@@ -3338,7 +3427,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                                           tolerance, native_area_tolerance, check)
         return MaterialArrangement(domain.face_id, tuple(edges), cells, retained, tolerance,
                                    native_area_tolerance, domain.support, -1 if outer_area < 0 else 1)
-    cells, retained, outer_area, original = _float_material_cells(domain, cycles, tolerance, native_area_tolerance)
+    cells, retained, outer_area, original = _float_material_cells(
+        domain, cycles, tolerance, native_area_tolerance, check=check)
     if not cells or not abs(original-retained) <= native_area_tolerance:     # a NaN area refuses
         failure = GeometryError("arrangement failed material conservation")
         if exact and not deferred and edge_segments and max_predicates is None:
@@ -3492,22 +3582,29 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     return (chain, loop, area) if material else None
 
 
-def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, areas=None):
+def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, areas=None, *, check=None):
     """Cells (hole ownership), retained and original area of the float route; ``areas`` reuses the domain's."""
     positive = [item for item in cycles if item[2] > 0]
     holes = [[] for _ in positive]
+    angular_chart = domain._stored_angular_chart() if type(domain.support) in (Cylinder, Cone) else None
     for chain, loop, area in cycles:
         if area >= 0:
             continue
-        if _r4_trim.trim_membership_enabled() and domain._r4_trim_certificate() is not None:
-            _r4_trim.record_trim_coverage("outside_scope:generated_hole_owner_loop")
         curve = loop[0].curve
-        point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
-        containers = [i for i, (_chain, outer, _area) in enumerate(positive)
-                      if domain.contains_loop(outer, point, tolerance, boundary=False)]
-        if not containers:
-            raise GeometryError("arrangement hole has no material owner")
-        owner = min(containers, key=lambda i: positive[i][2])
+        if angular_chart is not None:
+            point = r4_angular_loop.left_probe(angular_chart, curve, tolerance)
+            states = [r4_angular_loop.AngularLoop.bind(angular_chart, outer).classify(point, tolerance, check=check)
+                      for _, outer, _ in positive]
+            if states.count("Interior") != 1 or "Boundary" in states:
+                angular_chart.refuse("angular_cell_ownership", "hole probe has no unique certified material owner")
+            owner = states.index("Interior")
+        else:
+            point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
+            containers = [i for i, (_chain, outer, _area) in enumerate(positive)
+                          if domain.contains_loop(outer, point, tolerance, boundary=False)]
+            if not containers:
+                raise GeometryError("arrangement hole has no material owner")
+            owner = min(containers, key=lambda i: positive[i][2])
         holes[owner].append(chain)
     cells = tuple(ArrangementCell(chain, tuple(holes[index]))
                   for index, (chain, _loop, _area) in enumerate(positive))

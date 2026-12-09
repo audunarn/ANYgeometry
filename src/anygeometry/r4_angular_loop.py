@@ -1,0 +1,389 @@
+"""Certified membership of closed angular paths without an authored trim certificate."""
+
+from dataclasses import dataclass, replace
+from fractions import Fraction
+
+from . import r4_cylinder_ordering as interval
+from .arrangement_geometry import BezierPath, LinePath
+from .branch_curves import BezierQuadricCurve
+from .exact_curves import CylinderIntersectionCurve, EllipticArc
+from .exact_predicates import Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
+from .line_ranges import LineRange
+from .quadric_curves import IDENTITY, QuadricIntersectionCurve
+from .r4_angular_patch import require_single_turn
+from .r4_native_partial_trim import _squared
+from .r4_oblique_cone_section import section_sincos
+from .r4_trim_membership import _coordinates, _curve_station, _local_point
+from .surfaces import Cylinder
+
+
+def _hull(*points):
+    return tuple(Box(min(v.lo for v in values), max(v.hi for v in values))
+                 for values in zip(*points, strict=True))
+
+
+def _midpoint(box):
+    return (box.lo+box.hi)/2
+
+
+def _trig(engine, angle):
+    """Lipschitz enclosure valid across trigonometric reduction cuts."""
+    middle = _midpoint(angle)
+    width = (angle.hi-angle.lo)/2
+    return tuple(Box(max(-1, value.lo-width), min(1, value.hi+width))
+                 for value in (section_sincos(engine, middle) if middle else (engine.box(0), engine.box(1))))
+
+
+def _lift(engine, chart, point):
+    x, y, z = point
+    center = exact(chart.support.start_angle)+chart.sweep/2
+    sine, cosine = interval._sincos(engine, center)
+    along = interval._add(interval._product(x, cosine), interval._product(y, sine))
+    across = interval._sub(interval._product(y, cosine), interval._product(x, sine))
+    if along.lo <= 0 and across.lo <= 0 <= across.hi:
+        raise _BudgetExhausted()
+    phase = engine.atan2(across, along)
+    return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
+
+
+def _radii(support):
+    if type(support) is Cylinder:
+        return exact(support.radius), exact(support.radius)
+    return exact(support.radius_start), exact(support.radius_end)
+
+
+def _metric_error(support):
+    frame = support.radial_direction, support.circumferential_direction, support.axis
+    return max(sum(abs(exact_dot(a, b)-(i == j)) for j, b in enumerate(frame))
+               for i, a in enumerate(frame))
+
+
+@dataclass(frozen=True, slots=True)
+class _Span:
+    chart: object
+    coefficients: tuple
+    kind: str
+    fold_side: int | None = None
+
+    @classmethod
+    def bind(cls, chart, curve):
+        if type(curve) in (LinePath, LineRange, BezierPath):
+            if type(curve) is LineRange:
+                controls = tuple(curve.exact_point(t) for t in (0, 1))
+            else:
+                controls = (curve.start, curve.end) if type(curve) is LinePath else curve.controls
+            local = tuple(_coordinates(p, chart.origin, chart.frame) for p in controls)
+            return cls(chart, local, "polynomial")
+        if type(curve) is EllipticArc:
+            center = _coordinates(curve.center, chart.origin, chart.frame)
+            u, v = (tuple(exact_dot(vector, basis) for basis in chart.frame)
+                    for vector in (curve.u_vector, curve.v_vector))
+            return cls(chart, (center, u, v, exact(curve.start_angle), exact(curve.sweep_angle)), "ellipse")
+        if type(curve) is CylinderIntersectionCurve:
+            return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
+        if type(curve) is BezierQuadricCurve:
+            return cls(chart, (curve,), "bezier_quadric")
+        if type(curve) is QuadricIntersectionCurve and curve.parameterization == "linear":
+            return cls(chart, (curve,), "quadric")
+        chart.refuse("angular_loop_source", f"unbound boundary curve {type(curve).__name__}")
+
+    def uv(self, engine, t):
+        chart = self.chart
+        if self.kind == "bezier_quadric":
+            from .r4_branch_station import branch_jet
+
+            if self.fold_side is not None:
+                t = Box((self.fold_side+t.lo)/2, (self.fold_side+t.hi)/2)
+            point, = branch_jet(engine, self.coefficients[0], t, order=0, fold_side=self.fold_side)
+            return _lift(engine, chart, _local_point(chart, point))
+        if self.kind == "quadric":
+            from .r4_quadric_station import linear_branch_enclosure
+
+            point = linear_branch_enclosure(engine, self.coefficients[0], t)
+            return _lift(engine, chart, _local_point(chart, point))
+        if self.kind == "cylinder_branch":
+            return self.cylinder_uv(engine, t)[0]
+        if self.kind == "ellipse":
+            center, u, v, angle, sweep = self.coefficients
+            sine, cosine = _trig(engine, interval._add(engine.box(angle), interval._scale(t, sweep)))
+            point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
+                          for c, a, b in zip(center, u, v, strict=True))
+            return _lift(engine, chart, point)
+        controls = self.coefficients
+        if len(controls) == 2:
+            first, last = controls
+            point = tuple(interval._add(engine.box(a), interval._scale(t, b-a)) for a, b in zip(first, last, strict=True))
+            if first[0]*last[1] == first[1]*last[0] and exact_dot(first[:2], last[:2]) >= 0:
+                ray = first if any(first[:2]) else last
+                for end, touches in ((first, t.lo == 0), (last, t.hi == 1)):
+                    if touches and not any(end[:2]):
+                        r0, r1 = _radii(chart.support)
+                        if r0+(r1-r0)*end[2]/chart.height:
+                            chart.refuse("angular_loop_lift", "boundary meets an axis without a native apex")
+                if any(ray[:2]):
+                    return _lift(engine, chart, (engine.box(ray[0]), engine.box(ray[1]), point[2]))
+            return _lift(engine, chart, point)
+        nets = tuple(tuple(engine.box(value) for value in row) for row in controls)
+        while len(nets) > 1:
+            nets = tuple(tuple(interval._add(x, interval._product(t, interval._sub(y, x)))
+                               for x, y in zip(a, b, strict=True)) for a, b in zip(nets, nets[1:]))
+        return _lift(engine, chart, nets[0])
+
+    def cylinder_uv(self, engine, t, *, measure_projection=False):
+        from .r4_cylinder_branch import axial_range, world_range
+
+        chart = self.chart
+        angle, sweep, bound, branch, native_angle = self.coefficients
+        theta = interval._add(engine.box(angle), interval._scale(t, sweep))
+        if not native_angle:
+            local = _local_point(chart, world_range(engine, bound, branch, theta))
+            error = 0
+            if measure_projection:
+                x, y, _ = local
+                radius = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                residual = engine.sub(radius, exact(chart.support.radius))
+                scale = engine.sqrt(1+_metric_error(chart.support))
+                error = max(abs(residual.lo), abs(residual.hi))*scale.hi
+            return _lift(engine, chart, local), error
+        native_start = exact(chart.support.start_angle)
+        center = native_start+chart.sweep/2
+        if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
+            raise _BudgetExhausted()
+        return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
+                 interval._scale(axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+
+
+def _cylinder_branch(chart, curve):
+    """Bind one stored carrier. Only the first carrier supplies the source angle."""
+    from .r4_cylinder_branch import definition
+
+    surface = chart.support
+    if type(surface) is not Cylinder or curve.transform != IDENTITY or curve.parameterization != "linear":
+        chart.refuse("angular_loop_source", "cylinder branch has no bound linear native chart")
+    first, second = (exact(source.radius) == exact(surface.radius)
+                     and all(exact_vector(getattr(source, field)) == exact_vector(getattr(surface, field))
+                             for field in ("origin", "axis", "radial_direction"))
+                     for source in (curve.first, curve.second))
+    if not (first or second):
+        chart.refuse("angular_loop_source", "cylinder branch lacks an identical native carrier")
+    radial, transverse, axis = (exact_vector(row) for row in
+                                (surface.radial_direction, surface.circumferential_direction, surface.axis))
+    native_angle = first and exact_cross(axis, radial) == transverse
+    return exact(curve.start_angle), exact(curve.sweep_angle), definition(curve), curve.branch, native_angle
+
+
+def _local_patch(engine, chart, uv):
+    u, v = uv
+    start = exact(chart.support.start_angle)
+    r0, r1 = _radii(chart.support)
+    sine, cosine = _trig(engine, interval._add(engine.box(start), interval._scale(u, chart.sweep)))
+    radius = interval._add(engine.box(r0), interval._scale(v, r1-r0))
+    if radius.lo < 0:
+        raise _BudgetExhausted()
+    return interval._product(radius, cosine), interval._product(radius, sine), interval._scale(v, chart.height)
+
+
+@dataclass(frozen=True, slots=True)
+class AngularLoop:
+    chart: object
+    spans: tuple
+    metric_error: Fraction
+
+    @classmethod
+    def bind(cls, chart, loop):
+        require_single_turn(chart.sweep, (chart.face_id,))
+        error = _metric_error(chart.support)
+        if len(loop) < 2 or error >= 1:
+            chart.refuse("angular_loop_source", "closed angular chart and positive metric needed")
+        spans = []
+        for path in loop:
+            span = _Span.bind(chart, path.curve)
+            if type(path.curve) is BezierQuadricCurve and path.curve.parameterization == "both_sine":
+                # The two fold corrections can give distinct one-sided
+                # witnesses at the join. Treat them as separate spans so the
+                # closure proof covers the gap and its winding contribution.
+                spans.extend(replace(span, fold_side=side) for side in (0, 1))
+            else:
+                spans.append(span)
+        return cls(chart, tuple(spans), error)
+
+    def classify(self, uv, tolerance, *, check=None):
+        engine = Canonical(1)
+        uv = tuple(engine.box(v) for v in uv)
+        chart = self.chart
+        tolerance = exact(tolerance)
+        if tolerance < 0:
+            chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+        try:
+            return self._classify(engine, uv, tolerance*tolerance, check)
+        except _BudgetExhausted:
+            chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
+
+    def _classify(self, engine, uv, tolerance_squared, check):
+        chart = self.chart
+        relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
+        pi = engine.pi()
+        if relative.lo > pi.hi or relative.hi < -pi.hi:
+            return "Exterior"
+        if max(abs(relative.lo), abs(relative.hi)) >= pi.lo:
+            raise _BudgetExhausted()
+        target = _local_patch(engine, chart, uv)
+        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in self.spans)
+        connectors = tuple((_hull(last, first), last, first)
+                           for (_, last), (first, _) in zip(partitions, partitions[1:]+partitions[:1], strict=True))
+        for box, last, first in connectors:
+            if last == first and all(value.lo == value.hi for value in last):
+                continue
+            gap = _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, box))
+            if (1+self.metric_error)*gap.hi > tolerance_squared:
+                chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
+        if any(self._on_boundary(engine, uv, target, end, tolerance_squared)
+               for ends in partitions for end in ends):
+            return "Boundary"
+        polygon = []
+        uncertain = False
+        visited = 0
+        for span, (first, last), (connector, _, following) in zip(self.spans, partitions, connectors, strict=True):
+            polygon.append(tuple(_midpoint(b) for b in first))
+            todo = [(Fraction(0), Fraction(1), first, last, 0)]
+            while todo:
+                if check is not None:
+                    check()
+                visited += 1
+                if visited > 4096:
+                    raise _BudgetExhausted()
+                lower, upper, left, right, depth = todo.pop()
+                try:
+                    box = _hull(span.uv(engine, engine.box(lower, upper)), left, right)
+                    if self._clear(engine, uv, box, tolerance_squared):
+                        polygon.append(tuple(_midpoint(b) for b in right))
+                        continue
+                except _BudgetExhausted:
+                    pass
+                middle = (lower+upper)/2
+                station = span.uv(engine, engine.box(middle))
+                if self._on_boundary(engine, uv, target, station, tolerance_squared):
+                    return "Boundary"
+                if depth == 54:
+                    uncertain = True
+                    continue
+                todo.append((middle, upper, station, right, depth+1))
+                todo.append((lower, middle, left, station, depth+1))
+            if not self._clear(engine, uv, connector, tolerance_squared):
+                if any(self._on_boundary(engine, uv, target, end, tolerance_squared) for end in (last, following)):
+                    return "Boundary"
+                uncertain = True
+        if uncertain:
+            raise _BudgetExhausted()
+        from .exact_predicates import point_in_polygon
+
+        verdict = point_in_polygon(tuple(_midpoint(b) for b in uv), polygon)
+        if verdict is Outcome.EQUAL:
+            raise _BudgetExhausted()
+        return "Interior" if verdict is Outcome.ABOVE else "Exterior"
+
+    def _clear(self, engine, uv, enclosure, tolerance_squared):
+        if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
+            return False
+        chart = self.chart
+        r0, r1 = _radii(chart.support)
+        first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
+        second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
+        if first_radius.lo < 0 or second_radius.lo < 0:
+            return False
+        axial = interval._scale(interval._sub(uv[1], enclosure[1]), chart.height)
+        radial = interval._sub(first_radius, second_radius)
+        angle = interval._scale(interval._sub(uv[0], enclosure[0]), chart.sweep)
+        unwrapped = interval._square(angle)
+        if unwrapped.lo > 0:
+            near = min(abs(angle.lo), abs(angle.hi))
+            far = max(abs(angle.lo), abs(angle.hi))
+            pi = engine.pi()
+            # The nearest wrapped angle is at most pi. The sine of its half
+            # is bounded below by that wrapped angle divided by pi.
+            wrapped = min(near, max(0, 2*pi.lo-far))
+            angular = 4*first_radius.lo*second_radius.lo*(wrapped/pi.hi)**2
+        else:
+            angular = 0
+        distance = interval._square(axial).lo+interval._square(radial).lo+angular
+        return (1-self.metric_error)*distance > tolerance_squared
+
+    def _on_boundary(self, engine, query, target, uv, tolerance_squared):
+        if query == uv and all(value.lo == value.hi for value in query):
+            return True
+        distance = _squared(engine, target, _local_patch(engine, self.chart, uv))
+        return (1+self.metric_error)*distance.hi <= tolerance_squared
+
+
+@dataclass(frozen=True, slots=True)
+class AuthoredAngularLoops:
+    chart: object
+    boundaries: tuple
+    classifiers: tuple
+
+    @property
+    def support(self):
+        return self.chart.support
+
+    @property
+    def face_id(self):
+        return self.chart.face_id
+
+    def classify(self, loop, uv, tolerance):
+        for source, classifier in zip(self.boundaries, self.classifiers, strict=True):
+            if loop is source:
+                return classifier.classify(uv, tolerance)
+        self.chart.refuse("angular_loop_source", "authored certificate does not bind the query loop")
+
+
+def station_uv(chart, curve, parameter):
+    engine = Canonical(1)
+    parameter = exact(parameter)
+    if not 0 <= parameter <= 1:
+        chart.refuse("angular_loop_station", "station lies outside the finite curve")
+    try:
+        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve):
+            return _Span.bind(chart, curve).uv(engine, engine.box(parameter))
+        point, _ = _curve_station(engine, chart, curve, parameter)
+        return _lift(engine, chart, _local_point(chart, point))
+    except _BudgetExhausted:
+        chart.refuse("angular_loop_station", "station has no unique angular lift")
+
+
+def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
+    """Require the projected membership to survive the radial projection error."""
+    chart = domain._stored_angular_chart()
+    engine = Canonical(1)
+    parameter, tolerance = exact(parameter), exact(tolerance)
+    if not 0 <= parameter <= 1 or tolerance < 0:
+        chart.refuse("angular_loop_station", "invalid finite station or membership band")
+    try:
+        uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
+                                                        measure_projection=True)
+    except _BudgetExhausted:
+        chart.refuse("angular_loop_station", "station has no unique angular lift")
+    if error > tolerance:
+        chart.refuse("angular_loop_station", "radial projection exceeds the membership band")
+    inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
+    if error and domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner:
+        chart.refuse("angular_loop_station", "radial projection leaves membership unresolved")
+    return inner
+
+
+def left_probe(chart, curve, tolerance):
+    engine = Canonical(1)
+    try:
+        uv = station_uv(chart, curve, Fraction(1, 2))
+        endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
+        (du, dv), _ = endpoint.jet(engine)
+        r0, r1 = _radii(chart.support)
+        radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
+        angular = interval._product(radius, interval._scale(dv, chart.sweep))
+        slant_squared = chart.height**2+(r1-r0)**2
+        normal_length = engine.sqrt(interval._add(interval._square(angular),
+                                                   interval._scale(interval._square(du), slant_squared)))
+        step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
+        return interval._sub(uv[0], interval._product(step, dv)), interval._add(uv[1], interval._product(step, du))
+    except _BudgetExhausted:
+        chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
+

@@ -2198,6 +2198,12 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     ``_WitnessRefusal``, and the route is not consulted again. Where no witness is attempted, or the recomputed gate
     does not reach main's refusal, main's refusal propagates (the same exception object)."""
     try:
+        if not cap_events and {type(first.support), type(second.support)} == {Plane, Cylinder}:
+            from .r4_default_ordering import require_plane_seam
+
+            plane, cylinder = (first, second) if type(first.support) is Plane else (second, first)
+            require_plane_seam(plane.support, cylinder.support, model.tolerance.length,
+                               tuple(sorted((first.face_id, second.face_id))))
         if cap_events and route is not None and {type(first.support),type(second.support)} == {Plane,Cylinder}:
             from .r4_generated_event import axis_normal_source
             plane, cylinder = (first,second) if type(first.support) is Plane else (second,first)
@@ -2529,23 +2535,40 @@ def plan_intersections(model, operands, *, policy, _parallel_control=None):
     return plan
 
 
+def _preparation_policy(policy, seam_policy):
+    policy = _policy(policy)
+    if type(seam_policy) is not str or seam_policy not in SEAM_POLICIES:
+        raise GeometryError(f"intersection seam policy {seam_policy!r} is not supported")
+    if policy.seam_policy is not None:
+        # State E stores the seam axis only in route fields.
+        policy = replace(policy, seam_policy=None)
+    return policy
+
+
 def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _certificate_policy=None,
                         _seam_policy="baseline", _stages=None, _replay_poll=None):
-    from .intersections import _normalize_operand
-    policy = _policy(policy)
-    if type(_seam_policy) is not str or _seam_policy not in SEAM_POLICIES:
-        raise GeometryError(f"intersection seam policy {_seam_policy!r} is not supported")
-    if policy.seam_policy is not None:
-        # The seam axis is carried by the route fields only, never by the stored policy (state E plans
-        # stay byte-identical; RS-0).
-        policy = replace(policy, seam_policy=None)
+    policy = _preparation_policy(policy, _seam_policy)
     route = None
     if _planning_mode == "topology_certified":
         route = _TopologyRoute(model, _certificate_policy)
         route.started()
     elif _planning_mode != "exact":
         raise GeometryError(f"intersection planning mode {_planning_mode!r} is not supported")
-    elif policy.planning_mode is not None:
+    return _prepare_intersections(model, operands, policy=policy, route=route,
+                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll)
+
+
+def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
+    policy = _preparation_policy(policy, _seam_policy)
+    return _prepare_intersections(model, operands, policy=policy, route=None,
+                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=None)
+
+
+def _prepare_intersections(model, operands, *, policy, route,
+                           _seam_policy, _stages, _replay_poll):
+    from .intersections import _normalize_operand
+
+    if route is None and policy.planning_mode is not None:
         # State E carries no route field anywhere, including the stored policy.
         policy = replace(policy, planning_mode=None)
     if policy.intent not in (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT, ConnectionIntent.REUSE_EXISTING):
@@ -2686,6 +2709,11 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import trim_membership_enabled
     cap_events_enabled = angular_patch_enabled() and trim_membership_enabled()
+    from . import r4_stored_ruling_join as stored_ruling_join
+
+    join_rulings = stored_ruling_join.enabled()
+    if join_rulings and (not cap_events_enabled or not r3_source_stations.enabled() or _stages is not None):
+        raise GeometryError("stored ruling join needs the serial R3 and R4 certified routes")
     existing_pairs = {}
     existing_cap_edges = set()
     coincident_contacts = []
@@ -2812,10 +2840,13 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
         for face_id in domains:
             if model.interior_edges_for_face(face_id) and (traces[face_id] or points[face_id]):
                 raise GeometryError("new traces on an interior-edge owner need certified remapping of existing contacts")
-        from .r4_interior_batch import extract_interior_contacts
-        interior_contacts = extract_interior_contacts(model, domains, traces, points, check)
-        from .r4_cone_interior import extract_cone_interior_contacts
-        cone_interior_contacts = extract_cone_interior_contacts(model,domains,traces,points,check)
+        if join_rulings:
+            stored_ruling_join.bind_cap_paths(model, domains, traces, points, check)
+        else:
+            from .r4_interior_batch import extract_interior_contacts
+            interior_contacts = extract_interior_contacts(model, domains, traces, points, check)
+            from .r4_cone_interior import extract_cone_interior_contacts
+            cone_interior_contacts = extract_cone_interior_contacts(model,domains,traces,points,check)
     arrangements = []
     # RS-0 (Codex RS R1 P3): the default call is unchanged; the keyword only for a non-baseline policy
     seam_options = {} if _seam_policy == "baseline" else {"seam_policy": _seam_policy}
@@ -3282,8 +3313,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             from .r4_interior_batch import validate_reuse
             validate_reuse(model, plan, check)
         if plan.interior_contacts:
-            from .r4_interior_batch import InteriorApplication
-            interior = InteriorApplication(model, plan.interior_contacts, plan.arrangements, check)
+            from .r4_interior_batch import prepare_interior_application
+            interior = prepare_interior_application(model, plan.interior_contacts, plan.arrangements, check)
         contact_ranges = {
             (member, parameter): next(model.member_edge_uses[use_id].parent_range
                 for use_id in model.members[member].edge_use_ids
@@ -3328,6 +3359,17 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         section_bindings = {**retained_sections,**{source.section.key:source.section for source in oblique_sources.values()}}
         exact_splits = {}
         section_vertices = {}
+        from .r4_stored_ruling_join import split_bindings
+
+        joined_rulings, joined_station_owners = split_bindings(model, plan.arrangements, check)
+        joined_vertices = {}
+        for edge_id, stations in joined_rulings.items():
+            if edge_id in fractions:
+                raise GeometryError("stored ruling join has a competing edge split")
+            owner = min(model.faces_using_edge(edge_id))
+            originals[edge_id] = freeze_edge(model, edge_id)
+            fractions[edge_id] = set(stations)
+            exact_splits[edge_id] = (owner, {p: (item.world, item) for p, item in stations.items()})
         for (face_id,_,_),source in section_bindings.items():
             for world,vertex in source.vertices:
                 if section_vertices.setdefault((face_id,world),vertex)!=vertex:
@@ -3356,7 +3398,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                         raise GeometryError("retained strip cap has a competing split route")
                     continue
                 if edge_id in exact_splits:
-                    if arrangement.face_id!=exact_splits[edge_id][0]:
+                    allowed = (model.faces_using_edge(edge_id) if edge_id in joined_rulings
+                               else (exact_splits[edge_id][0],))
+                    if arrangement.face_id not in allowed:
                         raise GeometryError("certified section edge also belongs to another planned arrangement")
                     continue
                 if edge_id in retained_rulings:
@@ -3428,6 +3472,10 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                         raise GeometryError("certified split did not preserve its exact authored endpoint")
                     section_vertices[exact_splits[edge_id][0],world] = _vertex
                     section_descendants.setdefault(edge_id,set()).add(left)
+                    if edge_id in joined_rulings:
+                        for face_id in joined_station_owners[station]:
+                            if joined_vertices.setdefault((face_id, world), _vertex) != _vertex:
+                                raise GeometryError("stored ruling stations share competing authored vertices")
                 if interior is not None and fraction in interior.by_ruling.get(edge_id, {}):
                     interior.vertices[interior.by_ruling[edge_id][fraction]] = _vertex
                 if _edge_preimage_draft is not None:
@@ -3461,6 +3509,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             for identifier in used_vertices}
         exact_incidence = {}
         protected_source_vertices = set(section_vertices.values())
+        protected_source_vertices.update(joined_vertices.values())
         protected_source_vertices.update(v for contact in (*ruling_splits,*embedded_tangents)
                                          for v in contact.source_vertices)
         if tangent_points:
@@ -3634,6 +3683,12 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             sources = {("face", owner) for owner in (face_id, *path.owners)}
             sources.update(("member", member) for member in path.member_ids)
             attached = tuple(exact_incidence.get((face_id,path_index,t)) for t in (0,1))
+            joined_cap = type(path.event) is CapTraceEvent and path.event.joined_from is not None
+            if joined_cap:
+                try:
+                    attached = tuple(joined_vertices[face_id, world] for world in path.event.source_vertices)
+                except KeyError as error:
+                    raise GeometryError("joined cap has no exact authored vertex on an owning face") from error
             if exact_identity:
                 if face_id in strip_sources:
                     pair=strip_sources[face_id].path_endpoints[path_index]
@@ -3678,7 +3733,12 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             elif isinstance(curve, EllipticArc) and (
                 abs(np.linalg.norm(curve.u_vector)-np.linalg.norm(curve.v_vector)) <= tolerance
                 and abs(float(np.asarray(curve.u_vector) @ curve.v_vector)) <= tolerance):
-                via = model.add_point(*curve.evaluate(.5)); model.mark_construction_vertices((via,))
+                if joined_cap:
+                    midpoint = r3.output(r3.Station.on_curve(curve, Fraction(1, 2)), tolerance)
+                else:
+                    midpoint = curve.evaluate(.5)
+                via = model.add_point(*midpoint)
+                model.mark_construction_vertices((via,))
                 edge_id = model.add_arc(start, via, end)
             else:
                 edge_id = model.add_curve(start, end, curve)
@@ -3805,7 +3865,7 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         if any(set(owners)!={pair[0],pair[1]} for pair,owners in notched_caps.items()):
             raise GeometryError("notched cap section lacks one of its two material owners")
         if interior is not None:
-            joint_ids.update(interior.finish(model, check))
+            joint_ids.update(interior.finish(model, check, _edge_preimage_draft))
         member_contacts=[]
         for contact in plan.contacts:
             check()

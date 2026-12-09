@@ -510,11 +510,21 @@ def _curve_station(engine, certificate, curve, parameter):
         from .r4_nurbs_curve import exact_station_jet
 
         return tuple(tuple(engine.box(x) for x in row) for row in exact_station_jet(curve,parameter)[:2])
+    from .exact_curves import CylinderIntersectionCurve
+    if type(curve) is CylinderIntersectionCurve and curve.parameterization == "linear":
+        from .r4_cylinder_branch import station_jet
+
+        return station_jet(engine, curve, parameter)
+    from .branch_curves import BezierQuadricCurve
+    if type(curve) is BezierQuadricCurve:
+        from .r4_branch_station import branch_jet
+
+        return branch_jet(engine, curve, parameter, order=1)
     from .quadric_curves import QuadricIntersectionCurve
     if type(curve) is QuadricIntersectionCurve:
-        from .r4_quadric_station import quadric_station
+        from .r4_quadric_station import station_from_definition
 
-        return quadric_station(engine,curve,parameter)
+        return station_from_definition(engine, curve, parameter)
     raise TrimMembershipRefusal(certificate.face_id, "station_curve", f"unbound station type {type(curve).__name__}")
 
 

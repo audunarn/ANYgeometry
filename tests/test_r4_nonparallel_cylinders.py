@@ -227,3 +227,33 @@ def test_unequal_skew_radii_preserve_the_fold_on_one_owners_ruling():
     assert branch.end.fold and branch.end.root.lower == branch.end.root.upper == Fraction(1,2)
     assert component.witnesses[-1] == (3.,4.,0.)
     assert component.witnesses[0] == pytest.approx((sqrt(24),1.,3.))
+
+
+def test_generated_skew_port_requires_its_own_support_incidence():
+    from dataclasses import replace
+    from fractions import Fraction
+
+    from anygeometry.r4_algebraic_ports import binding_for_port
+    from anygeometry.r4_nonparallel_cylinders import trace_intersection
+    from anygeometry.r4_support_events import R4SupportRefusal
+    from anygeometry.r4_trim_membership import certificate_for
+    from test_plan_adoption import _cylinders
+
+    model, _ = _cylinders()
+    before = to_dict(model)
+    trims = tuple(certificate_for(model, face) for face in (1, 5))
+    assert all(trim.boundary_error > 0 for trim in trims)
+    # Enumerate projected candidate stations independently of strict edit admission.
+    projected = tuple(replace(trim, boundary_error=Fraction(0)) for trim in trims)
+    check = lambda: None
+    branches, isolated = trace_intersection(*projected, 1e-9, check)
+    branch, = branches
+    assert not isolated
+    assert not branch.start.fold and branch.end.fold
+    assert branch.start.boundary_gates(check) == ((1, 3),)
+    assert branch.end.boundary_gates(check) == ((1, 2),)
+    with pytest.raises(R4SupportRefusal, match="carrier leaves its exact owning cylinder"):
+        binding_for_port(model, trims[1], trims[0], 3, branch.start, check)
+    binding = binding_for_port(model, trims[1], trims[0], 2, branch.end, check)
+    assert binding.edge_id in {use.edge for use in model.faces[trims[1].face_id].loop}
+    assert to_dict(model) == before

@@ -130,6 +130,45 @@ def _shared_boundary_covers(model, a, b, shared, low, high, sheets):
     return start == end
 
 
+def _has_connected_sheet_corner(model, faces, vertex, sheets, check):
+    """Prove the vertex link is a single fan on each common Sheet."""
+    for sheet in sorted(sheets):
+        neighbors, counts = {}, {}
+        for edge in model.edges_using_vertex(vertex):
+            check()
+            rows = []
+            for key in model.coedges_using_edge(edge):
+                coedge = model.coedges[key]
+                use = model.face_uses[coedge.face_use_id]
+                if use.sheet_id == sheet:
+                    rows.append((use.id, int(use.orientation) * int(coedge.orientation)))
+                    counts[use.id] = counts.get(use.id, 0) + 1
+                    neighbors.setdefault(use.id, set())
+            if len(rows) > 2:
+                return False
+            if len(rows) == 2:
+                (a, forward), (b, backward) = rows
+                if a == b or forward == backward or b in neighbors[a]:
+                    return False
+                neighbors[a].add(b)
+                neighbors[b].add(a)
+        incident_faces = {model.face_uses[use].face_id for use in neighbors}
+        if (not set(faces) <= incident_faces or len(incident_faces) != len(neighbors)
+                or any(count != 2 for count in counts.values())):
+            return False
+        pending = [min(neighbors)]
+        visited = set()
+        while pending:
+            check()
+            use = pending.pop()
+            if use not in visited:
+                visited.add(use)
+                pending.extend(neighbors[use] - visited)
+        if visited != neighbors.keys():
+            return False
+    return True
+
+
 def _ruling_endpoints(first, ray, low, high):
     # For a zero-error source ruling the cylinder radial displacement is
     # rational. Emit only when both endpoints are exact in the record's doubles.
@@ -210,17 +249,22 @@ def certified_rectangle_paths(first_domain, second_domain, model, tolerance, *,
     common_sheets = set(_sheet_ids_for_face(model, a.face_id)) & set(_sheet_ids_for_face(model, b.face_id))
     faces = (a.face_id, b.face_id)
     if len(shared) == 1 and high == low:
-        if common_sheets:
-            refuse("same-sheet isolated contact lacks a topology policy")
         vertices = [{model.oriented_start_vertex(use) for use in model.faces[face].loop} for face in faces]
         ray = next(iter(shared))
         matches = []
-        for vertex in vertices[0] & vertices[1]:
+        for vertex in sorted(vertices[0] & vertices[1]):
             x, y, z = _coordinates(model.vertex_position(vertex), a.origin, a.frame)
-            if z == low and (x or y) and exact_ray(x, y) == ray and x*x+y*y == a.radius*a.radius:
+            if (z == low and (x or y) and exact_ray(x, y) == ray
+                    and (common_sheets or x*x+y*y == a.radius*a.radius)):
                 matches.append(vertex)
         if len(matches) != 1:
             refuse("isolated contact lacks one exact shared source vertex")
+        if common_sheets:
+            # The finite rectangles meet at their common authored corner.
+            # Only a connected sheet link makes this existing topology.
+            if not _has_connected_sheet_corner(model, faces, matches[0], common_sheets, check):
+                refuse("same-sheet isolated contact lacks a connected authored corner")
+            return ()
         if source_contacts:
             return (CoincidentBoundaryContact(faces, "vertex", matches[0], float(tol)),)
         if point_contacts is not None:

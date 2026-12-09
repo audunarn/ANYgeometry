@@ -27,12 +27,18 @@ class RulingAnchor:
 
 
 @dataclass(frozen=True, slots=True)
+class AlgebraicPlateAnchor:
+    edge_id: int
+    station_binding: str
+
+
+@dataclass(frozen=True, slots=True)
 class CapStation:
     native_parameter: F | None
     ray: tuple[F, F] | None
     authored_point: tuple[F, F, F] | None
     ruling: RulingAnchor | None
-    plate_side: RulingAnchor | None = None
+    plate_side: RulingAnchor | AlgebraicPlateAnchor | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +89,8 @@ class InteriorEdge:
 
 
 def station_key(proof, station):
+    if type(station.plate_side) is AlgebraicPlateAnchor:
+        return "algebraic_plate_side", station.plate_side.edge_id, station.plate_side.station_binding
     if station.plate_side is not None:
         return "plate_side", station.plate_side.edge_id, station.plate_side.parameter
     if station.ray is None:
@@ -111,9 +119,17 @@ def cap_edge_provenance(event, support, ruling_stations, plate_stations=(None,No
     stations = []
     for endpoint,ruling,plate_side in zip(event.endpoints,ruling_stations,plate_stations,strict=True):
         if plate_side is not None:
-            if ruling is not None or endpoint.kind!="authored_plate_side" or plate_side.world!=endpoint.authored_vertex:
+            if ruling is not None or endpoint.kind!="authored_plate_side":
                 raise GeometryError("interior cap endpoint lacks its certified plate-side identity")
-            anchor = RulingAnchor(plate_side.edge_id,plate_side.parameter,plate_side.start_world,plate_side.end_world)
+            if endpoint.authored_vertex is None:
+                from .r4_algebraic_ports import AlgebraicCut
+                if type(plate_side) is not AlgebraicCut:
+                    raise GeometryError("interior cap endpoint lacks its isolated algebraic plate station")
+                anchor = AlgebraicPlateAnchor(plate_side.edge_id,definition_checksum((plate_side.carrier,plate_side.station)))
+            else:
+                if plate_side.world!=endpoint.authored_vertex:
+                    raise GeometryError("interior cap endpoint lacks its certified plate-side identity")
+                anchor = RulingAnchor(plate_side.edge_id,plate_side.parameter,plate_side.start_world,plate_side.end_world)
             stations.append(CapStation(None,None,endpoint.authored_vertex,None,anchor))
             continue
         if endpoint.ray is None:
@@ -500,7 +516,8 @@ def _owner_binding(model, face_id, edge_id, proof, worlds):
             if face.holes:
                 raise GeometryError("partial interior cap needs a plate without holes")
             _check_boundary_port(model,face,edge_id,proof,plate=True)
-            _contains_partial_plate(model,face.loop,model.edges[edge_id].curve,center,n,proof.endpoint_stations)
+            if not any(type(station.plate_side) is AlgebraicPlateAnchor for station in proof.endpoint_stations):
+                _contains_partial_plate(model,face.loop,model.edges[edge_id].curve,center,n,proof.endpoint_stations)
         else:
             _contains_disk(model, face, center, n, radius)
     else:
@@ -635,8 +652,12 @@ def bind_interior_edge(model, edge_id, face_ids, proof):
         if type(proof) is SkewEdgeProvenance:
             return bind_skew_edge(model,edge,owners,points,proof)
         raise GeometryError("unrecognized interior edge provenance")
-    worlds = _verify_curve(proof, edge.curve, points)
+    if (type(proof.endpoint_stations) is not tuple or len(proof.endpoint_stations)!=2
+            or any(type(station) is not CapStation for station in proof.endpoint_stations)):
+        raise GeometryError("interior edge requires two typed finite stations")
     plate_ports = sum(station.plate_side is not None for station in proof.endpoint_stations)
+    algebraic = tuple(i for i,station in enumerate(proof.endpoint_stations)
+                      if type(station.plate_side) is AlgebraicPlateAnchor)
     if proof.section_group is not None:
         _digest(proof.section_group)
         if plate_ports!=1:
@@ -646,6 +667,26 @@ def bind_interior_edge(model, edge_id, face_ids, proof):
             raise GeometryError("partial interior cap needs both its cylinder and plate owners")
     elif plate_ports==2 and owners!=(proof.cylinder_face_id,):
         raise GeometryError("partitioned plate section needs its original interior cylinder owner")
+    if algebraic:
+        from .r4_algebraic_plate import verify_algebraic_plate_joint
+
+        if (len(algebraic)!=1 or plate_ports!=1 or proof.section_group is not None
+                or owners!=tuple(sorted((proof.cylinder_face_id,proof.plane_face_id)))):
+            raise GeometryError("algebraic plate joint needs its one original ruling and plate port")
+        port, = algebraic
+        station,ruling = proof.endpoint_stations[port],proof.endpoint_stations[1-port]
+        _id(station.plate_side.edge_id)
+        _digest(station.plate_side.station_binding)
+        if (any(value is not None for value in
+                (station.native_parameter,station.ray,station.authored_point,station.ruling))
+                or ruling.ruling is None or ruling.authored_point!=points[1-port]):
+            raise GeometryError("algebraic plate joint has inconsistent finite endpoint stations")
+        worlds = verify_algebraic_plate_joint(model,edge,proof,port)
+        if (any(value not in box for value,box in zip(points[1-port],worlds[1-port],strict=True))
+                or exact_vector(edge.curve.evaluate(port))!=points[port]):
+            raise GeometryError("algebraic plate joint lost its certified endpoint witnesses")
+    else:
+        worlds = _verify_curve(proof,edge.curve,points)
     radius, height = exact_vector(proof.cylinder[3:5])
     # The cap event uses at most the owning cylinder's effective length.
     # Its diameter in each transverse axis and axial extent bound that reach.
@@ -654,7 +695,7 @@ def bind_interior_edge(model, edge_id, face_ids, proof):
         raise GeometryError("interior edge source tolerance exceeds the model's finite cylinder allowance")
     for station in proof.endpoint_stations:
         for anchor in (station.ruling,station.plate_side):
-            if anchor is not None:
+            if type(anchor) is RulingAnchor:
                 _ruling_lineage(model,anchor)
     bindings = tuple(_owner_binding(model, owner, edge_id, proof, worlds) for owner in owners)
     if plate_ports==2:
@@ -731,6 +772,8 @@ def interior_edge_document(record):
         return [list(vector) for vector in values]
 
     def anchor_document(anchor):
+        if type(anchor) is AlgebraicPlateAnchor:
+            return {"edge_id": anchor.edge_id, "station_binding": anchor.station_binding}
         return {
             "edge_id": anchor.edge_id, "parameter": str(anchor.parameter),
             "start": [str(x) for x in anchor.start], "end": [str(x) for x in anchor.end],
@@ -820,6 +863,12 @@ def _decode_interior_edge(raw):
                             tuple(map(_rational, _list(raw_anchor["start"], 3))),
                             tuple(map(_rational, _list(raw_anchor["end"], 3))))
 
+    def decode_plate_side(raw_anchor):
+        if type(raw_anchor) is dict and "station_binding" in raw_anchor:
+            _fields(raw_anchor, "edge_id station_binding")
+            return AlgebraicPlateAnchor(_id(raw_anchor["edge_id"]),_digest(raw_anchor["station_binding"]))
+        return decode_anchor(raw_anchor)
+
     _fields(raw, "edge_id face_ids vertex_ids vertex_points owner_bindings curve_binding provenance")
     if type(raw["provenance"]) is dict and raw["provenance"].get("type") == "cone_cylinder_graph":
         source = _fields(raw["provenance"],"type cone_faces cap_edges tolerance endpoint_keys")
@@ -875,7 +924,7 @@ def _decode_interior_edge(raw):
                                     None if ray is None else tuple(map(_rational, _list(ray, 2))),
                                     None if point is None else tuple(map(_rational, _list(point, 3))),
                                     None if raw_anchor is None else decode_anchor(raw_anchor),
-                                    decode_anchor(station["plate_side"]) if has_plate_side else None))
+                                    decode_plate_side(station["plate_side"]) if has_plate_side else None))
     proof = CapEdgeProvenance(_id(payload["cylinder_face_id"]), _id(payload["plane_face_id"]), source, plane,
                              _rational(payload["tolerance"]), payload["level"], tuple(endpoints),
                              _digest(payload["section_group"]) if has_group else None)

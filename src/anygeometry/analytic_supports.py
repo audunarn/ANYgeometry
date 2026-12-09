@@ -52,12 +52,7 @@ def _ordered(values, cylinder, tolerance):
 
 
 def _inside(cylinder, point, tolerance):
-    if angular_patch_enabled():
-        return angular_patch_contains(cylinder, point, tolerance)
-    u, v = cylinder.local_uv(point)
-    angular = tolerance/max(cylinder.radius*abs(cylinder.sweep_angle), tolerance)
-    axial = tolerance/max(abs(cylinder.height), tolerance)
-    return -angular <= u <= 1+angular and -axial <= v <= 1+axial
+    return angular_patch_contains(cylinder, point, tolerance)
 
 
 def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_check=None, face_pair=None):
@@ -374,13 +369,13 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     """All analytic nonparallel branches, or parallel generators/coincidence."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
+    def check():
+        if cancellation_check is not None and cancellation_check():
+            raise GeometryError("R4 cylinder/cylinder support intersection cancelled")
+
     if angular_patch_enabled():
         from .exact_predicates import exact_cross, exact_vector
         from .r4_parallel_cylinders import parallel_cylinder_geometry
-
-        def check():
-            if cancellation_check is not None and cancellation_check():
-                raise GeometryError("R4 cylinder/cylinder support intersection cancelled")
 
         if any(exact_cross(exact_vector(first.axis),exact_vector(second.axis))):
             from .r4_native_cylinders import native_nonparallel_geometry
@@ -389,7 +384,26 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     cross = np.cross(first.axis, second.axis)
     magnitude = float(np.linalg.norm(cross))
     if magnitude == 0:
-        return _parallel(first, second, tolerance)
+        from .r4_angular_patch import certified_support_patch_frame
+        from .r4_parallel_cylinders import (
+            parallel_cylinder_geometry,
+            refuse_separated_affine_pair,
+            require_parallel_axes,
+        )
+
+        check()
+        require_parallel_axes(first, second)
+        frames = [certified_support_patch_frame(surface) for surface in (first, second)]
+        # The frame holds basis columns and the inverse holds rows. Their
+        # tuples agree for an orthonormal basis.
+        if all(frame == inverse for frame, inverse in frames):
+            return parallel_cylinder_geometry(first, second, tolerance, check)
+        result = _parallel(first, second, tolerance)
+        if result.segments or result.points or result.coincident:
+            check()
+            first_frame, second_frame = (frame for frame, _ in frames)
+            refuse_separated_affine_pair(first, second, first_frame, second_frame)
+        return result
     e1, e2 = first.radial_direction, first.circumferential_direction
     # D/4 = |a1 x a2|^2*r2^2 - ((base-o2).(a1 x a2))^2.
     n0 = float((first.origin-second.origin) @ cross)

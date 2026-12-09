@@ -20,12 +20,17 @@ import threading
 import numpy as np
 
 from .analytic_supports import SupportIntersection
+from .definition_binding import definition_checksum
 from .errors import GeometryError
 from .exact_curves import EllipticArc
+from .exact_predicates import exact, exact_vector
 from .extrusions import BezierDirectrix, EllipseDirectrix
 from .quadric_algebra import QuadricSupport, RuledSupport, TWO_PI, circle_angles, get_plan, ruled_support
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
-from .r4_angular_patch import angular_patch_contains, angular_patch_enabled, both_patch_candidates
+from .r4_angular_patch import (
+    AngularPatchRefusal, angular_patch_contains, angular_patch_enabled, angular_section_contains, both_patch_candidates,
+    require_single_turn, support_patch_coordinates,
+)
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
 _EPS = float(np.finfo(float).eps)
@@ -92,7 +97,7 @@ def _extruded_uv_many(surface, points):
 
 def _inside_patch(surface, point, tolerance):
     """Whether ``point`` (on the support) lies in the surface's native rectangle."""
-    if angular_patch_enabled() and isinstance(surface, (Cylinder, Cone)):
+    if isinstance(surface, (Cylinder, Cone)):
         return angular_patch_contains(surface, point, tolerance)
     if isinstance(surface, Plane):
         return True
@@ -100,18 +105,16 @@ def _inside_patch(surface, point, tolerance):
         u, v = _extruded_uv_many(surface, point)[0]
         angular, axial = _extruded_slack(surface, tolerance)
         return -angular <= u <= 1 + angular and -axial <= v <= 1 + axial
-    u, v = surface.local_uv(point)
-    angular = tolerance / max(_max_radius(surface) * abs(surface.sweep_angle), tolerance)
-    axial = tolerance / max(abs(surface.height), tolerance)
-    return -angular <= u <= 1 + angular and -axial <= v <= 1 + axial
+    raise GeometryError("unsupported native support patch")
 
 
 def _inside_patch_many(surface, points, tolerance):
-    """Vectorized :func:`_inside_patch` (the same angle-on-sweep rule as ``Cylinder.local_uv``)."""
-    if angular_patch_enabled() and isinstance(surface, (Cylinder, Cone)):
+    """Classify batches with the same native predicate as the scalar entry."""
+    if isinstance(surface, (Cylinder, Cone)):
         # A mixed int/float input must retain each stored scalar value.
         # NumPy's usual common dtype may round an integer before certification.
-        rows = np.atleast_2d(np.asarray(points, dtype=object))
+        values = np.asarray(points, dtype=object)
+        rows = np.atleast_2d(values) if values.size else ()
         return np.asarray([angular_patch_contains(surface, point, tolerance) for point in rows], dtype=bool)
     points = np.atleast_2d(points)
     if isinstance(surface, Plane):
@@ -120,25 +123,7 @@ def _inside_patch_many(surface, points, tolerance):
         uv = _extruded_uv_many(surface, points)
         angular, axial = _extruded_slack(surface, tolerance)
         return ((uv[:, 0] >= -angular) & (uv[:, 0] <= 1 + angular) & (uv[:, 1] >= -axial) & (uv[:, 1] <= 1 + axial))
-    rel = points - np.asarray(surface.origin)
-    axis = np.asarray(surface.axis)
-    axial = rel @ axis
-    radial = rel - axial[:, None] * axis
-    angle = np.arctan2(radial @ np.asarray(surface.circumferential_direction), radial @ np.asarray(surface.radial_direction))
-    sweep = float(surface.sweep_angle)
-    raw = angle - float(surface.start_angle)
-    wrap_tol = 64.0 * _EPS * np.maximum(1.0, np.maximum(np.abs(angle), abs(float(surface.start_angle))))
-    if sweep > 0.0:
-        delta = np.mod(raw, TWO_PI)
-        delta = np.where(np.abs(delta - TWO_PI) <= wrap_tol, 0.0, delta)
-    else:
-        delta = -np.mod(-raw, TWO_PI)
-        delta = np.where(np.abs(delta + TWO_PI) <= wrap_tol, 0.0, delta)
-    delta = np.where(np.abs(raw) <= wrap_tol, 0.0, delta)
-    u, v = delta / sweep, axial / float(surface.height)
-    angular = tolerance / max(_max_radius(surface) * abs(sweep), tolerance)
-    axial_tol = tolerance / max(abs(float(surface.height)), tolerance)
-    return (u >= -angular) & (u <= 1 + angular) & (v >= -axial_tol) & (v <= 1 + axial_tol)
+    raise GeometryError("unsupported native support patch")
 
 
 def _branch_points(plan, angles, branch):
@@ -259,7 +244,10 @@ def charts_support(first_surface, second_surface, *, tolerance=1e-10, cancellati
             if roots:
                 candidate_events.extend((a, "plane", plane) for a in _in_range(roots, lo, hi, tol))
     fs = plan.floats()
-    branches = () if plan.linear and plan.hp[1].is_zero() else (1,) if plan.linear else (-1, 1)   # A = B = 0: generators only
+    # With the cone chart based at its apex, A*s² = 0 has only the
+    # collapsed apex and the common generators where A also vanishes.
+    collapsed_cone = first.is_cone and plan.hp[1].is_zero() and plan.hp[2].is_zero()
+    branches = () if collapsed_cone or (plan.linear and plan.hp[1].is_zero()) else (1,) if plan.linear else (-1, 1)
     second = plan.second
     curves = []
     for branch in branches:
@@ -317,7 +305,7 @@ def charts_support(first_surface, second_surface, *, tolerance=1e-10, cancellati
                 continue
             curves.append(curve)
     points = []
-    for angle in (*fold_angles, *node_angles):
+    for angle in (() if collapsed_cone else (*fold_angles, *node_angles)):
         a, b, _c = fs.abc_scalar(float(angle))
         if plan.linear or a == 0:
             continue
@@ -378,6 +366,28 @@ def _generator_segments(first_surface, second_surface, plan, angle, tolerance):
     return [(tuple(start + a * direction), tuple(start + b * direction)) for a, b in stretches]
 
 
+def _finite_cone_apex(surface):
+    if not isinstance(surface, Cone):
+        return None
+    if surface.radius_start == 0:
+        return exact_vector(surface.origin)
+    if surface.radius_end == 0:
+        return tuple(o + exact(surface.height) * a for o, a in zip(
+            exact_vector(surface.origin), exact_vector(surface.axis), strict=True))
+    return None
+
+
+def _contains_apex_contact(surface, point, tolerance):
+    if _finite_cone_apex(surface) == point:
+        # The collapsed endpoint is in the patch for every admitted
+        # azimuth. Its exact source identity supplies the station.
+        entities = (definition_checksum(surface),)
+        support_patch_coordinates(surface, point, entities=entities)
+        require_single_turn(exact(surface.sweep_angle), entities)
+        return True
+    return _inside_patch(surface, point, tolerance)
+
+
 def _apex_contacts(first_surface, second_surface, tolerance):
     """Apexes of the two supports that lie on the other support, inside both patches.
 
@@ -386,14 +396,14 @@ def _apex_contacts(first_surface, second_surface, tolerance):
     """
     contacts = []
     for cone, other in ((first_surface, second_surface), (second_surface, first_surface)):
-        if not isinstance(cone, Cone):
+        source = _finite_cone_apex(cone)
+        if source is None:
             continue
-        slope = (float(cone.radius_end) - float(cone.radius_start)) / float(cone.height)
-        apex = np.asarray(cone.origin) - (float(cone.radius_start) / slope) * np.asarray(cone.axis)
+        apex = np.asarray(source, dtype=float)
         quadric = QuadricSupport.from_surface(other)
         scale = float(quadric.gradient_norm(apex)) + tolerance
         if (abs(float(quadric.value(apex))) <= tolerance * scale
-                and both_patch_candidates(_inside_patch, cone, other, apex, tolerance)):
+                and both_patch_candidates(_contains_apex_contact, cone, other, source, tolerance)):
             contacts.append(tuple(float(v) for v in apex))
     return contacts
 
@@ -455,6 +465,8 @@ def _plane_through_apex(plane, cone, plan, tolerance, check):
         ring = np.asarray(first.origin) + first.radius * (c * np.asarray(first.radial_direction)
                                                           + s * np.asarray(first.circumferential_direction))
         start_point, end_point = ring + z_lo * direction, ring + z_hi * direction
+        if not angular_section_contains(cone, (start_point + end_point) / 2, tolerance, tol):
+            continue
         if np.linalg.norm(end_point - start_point) <= tolerance:
             continue
         if any(np.linalg.norm(np.asarray(a) - start_point) <= tolerance and np.linalg.norm(np.asarray(b) - end_point) <= tolerance
@@ -463,9 +475,9 @@ def _plane_through_apex(plane, cone, plan, tolerance, check):
         segments.append((tuple(start_point), tuple(end_point)))
     points = []
     if not segments:
-        apex = np.asarray(first.origin) - float(first.radius / first.slope) * np.asarray(first.axis)
-        if z_lo - tolerance <= float((apex - np.asarray(first.origin)) @ np.asarray(first.axis)) <= z_hi + tolerance:
-            points.append(tuple(apex))
+        apex = _finite_cone_apex(cone)
+        if apex is not None and _contains_apex_contact(cone, apex, tolerance):
+            points.append(tuple(map(float, apex)))
     return SupportIntersection(segments=tuple(segments), points=tuple(points))
 
 
@@ -527,7 +539,6 @@ def _plane_cone_ellipse(plane, cone, plan, tolerance, check):
     if len(merged) == 1:
         merged = [merged[0], (merged[0] + math.pi) % TWO_PI]
         merged.sort()
-    z_lo, z_hi = _axial_range(cone)
     curves = []
     for index, begin in enumerate(merged):
         end = merged[(index + 1) % len(merged)]
@@ -536,14 +547,8 @@ def _plane_cone_ellipse(plane, cone, plan, tolerance, check):
             continue
         mid = begin + .5 * length
         point = center + u_vec * math.cos(mid) + v_vec * math.sin(mid)
-        axial = float((point - origin) @ axis)
-        if not (z_lo - tolerance <= axial <= z_hi + tolerance):
+        if not angular_section_contains(cone, point, tolerance, tol):
             continue
-        if not full_turn:
-            theta = float(first.angle_of(point))
-            if not any(lo - tol <= theta + TWO_PI * k <= hi + tol
-                       for k in range(math.ceil((lo - tol - theta) / TWO_PI), math.floor((hi + tol - theta) / TWO_PI) + 1)):
-                continue
         curves.append(EllipticArc(tuple(center), tuple(u_vec), tuple(v_vec), begin, length))
     return SupportIntersection(curves=tuple(curves))
 
@@ -574,8 +579,8 @@ def _ring_radius(surface):
     return float(surface.radius_start) if isinstance(surface, Cone) else float(surface.radius)
 
 
-def _coaxial_rings(a, b, relation, tolerance):
-    """Rings where two coaxial ruled supports meet (``a`` is a Cone), as arcs over ``a``'s angular range."""
+def _coaxial_rings(a, b, relation, tolerance, check):
+    """Use the exact common patch when the paired supports have an isolated ring."""
     sigma, along = relation
     ka, kb = _slope(a), _slope(b)
     ra, rb = _ring_radius(a), _ring_radius(b)
@@ -584,20 +589,13 @@ def _coaxial_rings(a, b, relation, tolerance):
     scale = max(1.0, ra, rb)
     if abs(denominator) <= 64 * _EPS * max(1.0, abs(ka), abs(kb)):
         return SupportIntersection(coincident=abs(constant) <= tolerance)
-    z = -constant / denominator
-    radius = ra + ka * z
-    if radius <= tolerance:
-        return SupportIntersection()
-    za_lo, za_hi = _axial_range(a)
-    zb = sigma * (z - along)
-    zb_lo, zb_hi = _axial_range(b)
-    if not (za_lo - tolerance <= z <= za_hi + tolerance and zb_lo - tolerance <= zb <= zb_hi + tolerance):
-        return SupportIntersection()
-    center = np.asarray(a.origin) + z * np.asarray(a.axis)
-    arc = EllipticArc(tuple(center), tuple(radius * np.asarray(a.radial_direction)),
-                      tuple(radius * np.asarray(a.circumferential_direction)),
-                      float(a.start_angle), float(a.sweep_angle))
-    return SupportIntersection(curves=(arc,))
+    from .r4_coaxial_cone_section import coaxial_section
+
+    section = coaxial_section(a, b, tolerance, check)
+    if section is None:
+        entities = tuple(sorted((definition_checksum(a), definition_checksum(b))))
+        raise AngularPatchRefusal("uncertified_coaxial_support", entities)
+    return section
 
 
 _FIRST_CHOICE = {}
@@ -668,6 +666,6 @@ def cone_support(a, b, *, tolerance=1e-10, cancellation_check=None):
     else:
         relation = _coaxial(RuledSupport.from_surface(a), RuledSupport.from_surface(b), tolerance)
         if relation is not None:
-            return _coaxial_rings(a, b, relation, tolerance)
+            return _coaxial_rings(a, b, relation, tolerance, lambda: _poll(cancellation_check))
     first, second = (a, b) if _prefer_first(a, b) else (b, a)
     return charts_support(first, second, tolerance=tolerance, cancellation_check=cancellation_check)

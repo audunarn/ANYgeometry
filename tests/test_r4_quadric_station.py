@@ -87,3 +87,43 @@ def test_material_station_uses_the_generated_cone_branch():
         certificate = certificate_for(model,face)
         assert classify_station(certificate,curve,0.5,2.**-40).state == "Interior"
         assert classify_station(certificate,curve,0.,2.**-40).state == "Boundary"
+
+
+def test_second_order_quadratic_station_for_cylinder_and_offset_sphere(monkeypatch):
+    from anygeometry.r4_quadric_station import linear_branch_enclosure, station_from_definition
+
+    first = RuledSupport((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.)
+    # On the cylinder the equation reduces to z**2 = cos(theta).
+    second = QuadricSupport("general", matrix=(1., 0., 0., 0., 1., 0., 0., 0., 1.),
+                            linear=(-.5, 0., 0.), constant=-1.)
+    curve = QuadricIntersectionCurve(first, second, 0., .5)
+
+    def rounded(*args):
+        pytest.fail("quadric jet used rounded point or derivative evaluation")
+
+    monkeypatch.setattr(QuadricIntersectionCurve, "evaluate", rounded)
+    monkeypatch.setattr(QuadricIntersectionCurve, "second_derivative", rounded)
+    point, tangent, acceleration = station_from_definition(Canonical(1), curve, 0, second_order=True)
+    _contained((1., 0., 1.), point)
+    _contained((0., .5, 0.), tangent)
+    _contained((-.25, 0., -.125), acceleration)
+
+    lower, upper = Fraction(1, 8), Fraction(1, 4)
+    engine = Canonical(1)
+    enclosure = linear_branch_enclosure(engine, curve, engine.box(lower, upper))
+    for parameter in (lower, upper):
+        station, _ = station_from_definition(engine, curve, parameter)
+        assert all(whole.lo <= part.lo <= part.hi <= whole.hi
+                   for whole, part in zip(enclosure, station, strict=True))
+
+
+def test_second_order_linear_station_uses_the_changing_ruling_root():
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    first = RuledSupport((0, 0, 0), (0, 0, 1), (1, 0, 0), 2.)
+    second = QuadricSupport("plane", (0, 0, 1), (-1, -2, 1))
+    curve = QuadricIntersectionCurve(first, second, 0., .5)
+    point, tangent, acceleration = station_from_definition(Canonical(1), curve, 0, second_order=True)
+    _contained((2., 0., 3.), point)
+    _contained((0., 1., 2.), tangent)
+    _contained((-.5, 0., -.5), acceleration)

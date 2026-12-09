@@ -1,4 +1,4 @@
-"""Experimental coordinate membership for angular support-root candidates (A2/A4).
+"""Certified coordinate membership for angular support-root candidates (A2/A4).
 
 The caller owns support incidence and provenance of the world coordinate. The
 candidate slack here is the native-chart rule of the analytic/quadric callers.
@@ -7,6 +7,7 @@ This predicate does not classify material loops or measure a face boundary band.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from fractions import Fraction
 
 from .definition_binding import definition_checksum, definition_value
 from .errors import GeometryError
@@ -15,6 +16,13 @@ from .surfaces import Cone, Cylinder
 
 
 _ENABLED = ContextVar("r4_experimental_angular_patch", default=False)
+_UNIT_ROUNDOFF = Fraction(1, 2**53)
+_HALF_MIN_SUBNORMAL = Fraction(1, 2**1075)
+# A three-component normalization or projection has at most seven rounded
+# scalar operations along a component path. Check the stored residual even
+# when cancellation in the original projection may have amplified it.
+_FRAME_RESIDUAL = 7 * _UNIT_ROUNDOFF / (1 - 7 * _UNIT_ROUNDOFF)
+_SQUARED_NORM_RESIDUAL = (1 + _FRAME_RESIDUAL)**2 - 1
 
 
 def angular_patch_enabled():
@@ -57,16 +65,30 @@ def same_native_cylinder_chart(surface, chart):
     return exact_vector(chart.circumferential_direction) == exact_vector(surface.circumferential_direction) == transverse
 
 
-def _certified_axes(surface, entities):
+def _stored_axes(surface, entities):
     if not isinstance(surface, (Cylinder, Cone)):
         raise AngularPatchRefusal("unsupported_angular_support", entities)
-    axis = exact_vector(surface.axis)
-    radial = exact_vector(surface.radial_direction)
-    transverse = exact_vector(surface.circumferential_direction)
-    if (_dot(axis, axis) != 1 or _dot(radial, radial) != 1 or _dot(axis, radial) != 0
-            or transverse != _cross(axis, radial)):
+    try:
+        frame = (exact_vector(surface.radial_direction), exact_vector(surface.circumferential_direction),
+                 exact_vector(surface.axis))
+    except (GeometryError, TypeError) as error:
+        raise AngularPatchRefusal("uncertified_stored_frame", entities) from error
+    if any(len(row) != 3 for row in frame):
         raise AngularPatchRefusal("uncertified_stored_frame", entities)
-    return radial, transverse, axis
+    return frame
+
+
+def _exact_rotation(frame):
+    radial, transverse, axis = frame
+    return (_dot(axis, axis) == 1 and _dot(radial, radial) == 1 and _dot(axis, radial) == 0
+            and transverse == _cross(axis, radial))
+
+
+def _certified_axes(surface, entities):
+    frame = _stored_axes(surface, entities)
+    if not _exact_rotation(frame):
+        raise AngularPatchRefusal("uncertified_stored_frame", entities)
+    return frame
 
 
 def require_trim_decision_frame(surface, face_id):
@@ -80,6 +102,46 @@ def patch_frame_coordinates(surface, point, *, entities=()):
     radial, transverse, axis = _certified_axes(surface, entities)
     offset = tuple(p-o for p, o in zip(exact_vector(point), exact_vector(surface.origin), strict=True))
     return _dot(offset, radial), _dot(offset, transverse), _dot(offset, axis)
+
+
+def _stored_cross_agrees(axis, radial, transverse):
+    # Each stored cross component comes from two products and a subtraction.
+    # Include subnormal rounding in the bound for each floating operation.
+    for i, j, k in ((0,1,2), (1,2,0), (2,0,1)):
+        first, second = axis[j]*radial[k], axis[k]*radial[j]
+        product_error = _UNIT_ROUNDOFF*(abs(first) + abs(second)) + 2*_HALF_MIN_SUBNORMAL
+        component = first - second
+        error = product_error + _UNIT_ROUNDOFF*(abs(component) + product_error) + _HALF_MIN_SUBNORMAL
+        if abs(transverse[i] - component) > error:
+            return False
+    return True
+
+
+def certified_support_patch_frame(surface, *, entities=()):
+    """Return the certified stored affine frame and its rational inverse."""
+    frame = _stored_axes(surface, entities)
+    if _exact_rotation(frame):
+        inverse = frame
+    else:
+        radial, transverse, axis = frame
+        if (abs(_dot(axis, axis) - 1) > _SQUARED_NORM_RESIDUAL
+                or abs(_dot(radial, radial) - 1) > _SQUARED_NORM_RESIDUAL
+                or abs(_dot(axis, radial)) > _FRAME_RESIDUAL
+                or not _stored_cross_agrees(axis, radial, transverse)):
+            raise AngularPatchRefusal("uncertified_stored_frame", entities)
+        cofactors = (_cross(transverse, axis), _cross(axis, radial), _cross(radial, transverse))
+        determinant = _dot(radial, cofactors[0])
+        if determinant <= 0:
+            raise AngularPatchRefusal("uncertified_stored_frame", entities)
+        inverse = tuple(tuple(value/determinant for value in row) for row in cofactors)
+    return frame, inverse
+
+
+def support_patch_coordinates(surface, point, *, entities=()):
+    """Invert the exact affine frame used by the stored support patch."""
+    _, inverse = certified_support_patch_frame(surface, entities=entities)
+    offset = tuple(p-o for p, o in zip(exact_vector(point), exact_vector(surface.origin), strict=True))
+    return tuple(_dot(offset, row) for row in inverse)
 
 
 def _positive_radius(surface, x, y, z, entities):
@@ -168,42 +230,52 @@ def _angular_contains(start, sweep, slack, x, y, entities):
     return _enclosed_angular_contains(start, sweep, slack, lambda _engine: (x/scale, y/scale), entities)
 
 
-def angular_patch_contains(surface, point, tolerance):
+def angular_patch_contains(surface, point, tolerance, *, parameter_space=False):
     """Inclusive native angular/axial candidate containment at a stored coordinate.
 
     The original support height, signed sweep, start and maximum end radius
-    define the scale. The positive transverse radius admits an azimuth;
+    define the scale. With parameter_space, tolerance is already measured
+    in unit chart coordinates. The positive transverse radius admits an azimuth;
     uncertified frames and sweeps spanning the true period refuse before any exclusion.
     """
-    point = exact_vector(point)
     tolerance = exact(tolerance)
-    entities = (definition_checksum(surface), definition_checksum((point, tolerance)))
-    x, y, z = patch_frame_coordinates(surface, point, entities=entities)
-    if tolerance < 0:
-        raise AngularPatchRefusal("negative_candidate_tolerance", entities)
     sweep = exact(surface.sweep_angle)
     height = exact(surface.height)
-    require_single_turn(sweep,entities)
-    axial_slack = abs(height)*tolerance/max(abs(height), tolerance)
-    lower, upper = sorted((0, height))
-    axial_margin = min(z-lower, upper-z)+axial_slack
-    axial = certified_compare("r4.patch.axial_margin", axial_margin, 0, entities=entities)
-    if axial is Outcome.BELOW:
-        return False
-    _positive_radius(surface, x, y, z, entities)
     if isinstance(surface, Cone):
         first, last = exact(surface.radius_start), exact(surface.radius_end)
         radius = max(first, last)
     else:
         radius = exact(surface.radius)
-    angular_slack = abs(sweep)*tolerance/max(radius*abs(sweep), tolerance)
+    axial_parameter_slack = tolerance if parameter_space else tolerance/max(abs(height), tolerance)
+    angular_parameter_slack = tolerance if parameter_space else tolerance/max(radius*abs(sweep), tolerance)
+    return _patch_contains(surface, point, abs(height)*axial_parameter_slack, abs(sweep)*angular_parameter_slack,
+                           (tolerance, "parameter") if parameter_space else (tolerance,))
+
+
+def angular_section_contains(surface, point, axial_slack, angular_slack):
+    """Qualify a section witness with its axial distance and angular slack in radians."""
+    axial, angular = exact(axial_slack), exact(angular_slack)
+    return _patch_contains(surface, point, axial, angular, (axial, angular, "section"))
+
+
+def _patch_contains(surface, point, axial_slack, angular_slack, operands):
+    point = exact_vector(point)
+    entities = (definition_checksum(surface), definition_checksum((point, *operands)))
+    x, y, z = support_patch_coordinates(surface, point, entities=entities)
+    if axial_slack < 0 or angular_slack < 0:
+        raise AngularPatchRefusal("negative_candidate_tolerance", entities)
+    sweep = exact(surface.sweep_angle)
+    require_single_turn(sweep, entities)
+    lower, upper = sorted((0, exact(surface.height)))
+    axial_margin = min(z-lower, upper-z)+axial_slack
+    if certified_compare("r4.patch.axial_margin", axial_margin, 0, entities=entities) is Outcome.BELOW:
+        return False
+    _positive_radius(surface, x, y, z, entities)
     return _angular_contains(exact(surface.start_angle), sweep, angular_slack, x, y, entities)
 
 
 def both_patch_candidates(test, first, second, point, tolerance):
-    """In the experiment, inspect both required patches in stable operand order."""
-    if not angular_patch_enabled():
-        return test(first, point, tolerance) and test(second, point, tolerance)
+    """Inspect both required patches in stable operand order."""
     a, b = sorted((first, second), key=definition_checksum)
     admitted_a = test(a, point, tolerance)
     admitted_b = test(b, point, tolerance)

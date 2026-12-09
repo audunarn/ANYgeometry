@@ -3212,6 +3212,18 @@ def _query_face_face(
             cap = _query_r4_cap(geometry, first, second, second.id, first.id, qualification)
         if cap is not None:
             return cap
+    from .r4_default_ordering import require_plane_seam
+    from .r4_angular_patch import AngularPatchRefusal
+
+    planes = ((first_plane, second_surface), (second_plane, first_surface))
+    try:
+        for plane, angular in planes:
+            if plane is not None and type(angular) is Cylinder:
+                require_plane_seam(plane, angular, geometry.tolerance.length,
+                                   tuple(sorted((first.id, second.id))))
+    except AngularPatchRefusal as error:
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=("r4_support_precondition", str(error)))
     if first_plane is not None and second_surface is not None:
         boundary = _query_planar_support_boundary_curve(
             geometry,

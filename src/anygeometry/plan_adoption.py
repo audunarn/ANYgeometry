@@ -170,7 +170,7 @@ _INIT_FALSE = {'BezierQuadricCurve': {'_inversions': 'memo'}}
 _SOURCE_PLAN_FIELDS = ('interior_contacts', 'cone_interior_contacts', 'existing_cap_edges',
                        'coincident_contacts', 'skew_contacts')
 _CAP_EVENT_FIELDS = ('source', 'face_id', 'plane_face_id', 'endpoints', 'level', 'decision_tolerance',
-                     'curve_error', 'curve_digest', 'curve')
+                     'curve_error', 'curve_digest', 'curve', 'joined_from')
 _CAP_ENDPOINT_FIELDS = ('kind', 'ray', 'native_parameter', 'source_parameter', 'angle', 'world',
                         'authored_vertex', 'membership', 'station_key')
 _R4_RECORD_FIELDS = (
