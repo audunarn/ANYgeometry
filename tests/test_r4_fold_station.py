@@ -70,6 +70,8 @@ def test_cylinder_fold_station_encloses_the_anchored_branch(kind, start, sweep, 
     assert abs(float(curve.evaluate(0.5)[2]) - float(_anchored(curve, mp.mpf(1)/2)[2])) < 1e-9
     h = mp.mpf(10)**-12
     for t in _STATIONS:
+        if kind == "both_sine" and t == F(1, 2):
+            continue   # the halves' seam refuses (test_both_sine_seam_refuses...)
         point, velocity, acceleration = _jet(curve, t, 2)
         x = _mp(t)
         if 0 < x < 1:
@@ -166,3 +168,124 @@ def test_quadric_fold_station_agrees_with_the_published_branch():         # FAIL
             for t in np.linspace(float(lo), float(hi), 9):
                 for box, value in zip(boxes, np.asarray(curve.evaluate(t), dtype=float).reshape(-1)):
                     assert float(box.lo)-1e-12 <= value <= float(box.hi)+1e-12
+
+
+# --- Codex round 1 regressions (each FAILS on 87f42b4) --------------------------------------
+
+def _cylinder(origin, radius, axis=(1, 0, 0), radial=(0, 1, 0)):
+    return Cylinder(origin=origin, axis=axis, radius=radius, height=4.0, radial_direction=radial)
+
+
+_UNIT = _cylinder((0, 0, 0), 1.0, axis=(0, 0, 1), radial=(1, 0, 0))
+
+
+def _first_level(function, curve, parameter, **options):
+    for level in range(L_MAX+1):
+        try:
+            return function(Canonical(level), curve, parameter, **options)
+        except _BudgetExhausted:
+            continue
+    return None
+
+
+def test_quadric_small_root_is_the_published_c_over_q():
+    """The evaluator takes the small root as c/q with the anchored radical, which is not the root of
+    the anchored quadratic. Near the fold of this offset pair they differ by ~1e-7."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
+
+    z0 = -1e-10
+    curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, z0), 0.6), 0.0, _FOLD, 1, "right_square")
+    anchor, sweep, offset = _mp(F(_FOLD)), _mp(F(_FOLD)), _mp(F(z0))
+
+    def published(t):
+        # Ruling z = s on the unit cylinder: s^2 - 2 z0 s + z0^2 + sin^2 - 0.36 = 0 (a = 1, b = -2 z0 > 0).
+        theta = anchor-sweep*(1-t)**2
+        b, c = -2*offset, offset**2+mp.sin(theta)**2-_mp(F(0.6))**2
+        radical = mp.sqrt(4*(mp.sin(anchor)**2-mp.sin(theta)**2))
+        return c/(-(b+radical)/2)
+
+    assert abs(published(_mp(F(3, 4)))-float(curve.evaluate(0.75)[2])) < 1e-12   # formula check
+    gap = published(mp.mpf(1))-(offset)
+    assert abs(gap) > 1e-8   # c/q is not the anchored quadratic's root here
+    for t in (F(1), F(1)-F(1, 10**12), F(3, 4)):
+        jet = _first_level(station_from_definition, curve, t, second_order=True)
+        assert jet is not None
+        assert _contains(jet[0][2], published(_mp(t)), mp.mpf(10)**-40), t
+    ranges = _first_level(fold_branch_enclosure, curve, Box(F(15, 16), F(1)))
+    assert ranges is not None and _contains(ranges[2], published(mp.mpf(1)), mp.mpf(10)**-40)
+
+
+def test_both_sine_right_end_velocity_uses_the_exact_anchor():
+    """delta = 0 at the right end must stay rational: a binary64 midpoint loses the exact anchor."""
+    from anygeometry.r4_fold_station import fold_station_jet
+
+    y, r = 0.4, 0.55
+    start = math.asin(y-r)
+    sweep = math.asin(y+r)-start
+    curve = CylinderIntersectionCurve(_UNIT, _cylinder((-2, y, 0), r), start, sweep, 1, parameterization="both_sine")
+    mp.mp.dps = 90
+    anchor = _mp(F(start)+F(sweep))
+    expected = -mp.pi/2*mp.sqrt(2*_mp(F(sweep))*(mp.sin(anchor)-mp.mpf(y))*mp.cos(anchor))
+    mp.mp.dps = 60
+    velocity = fold_station_jet(Canonical(1), curve, F(1))[1][2]
+    assert _mp(velocity.lo) <= expected <= _mp(velocity.hi)
+
+
+@pytest.mark.parametrize("cls", ("cylinder", "quadric"))
+def test_both_sine_seam_refuses_station_and_ranges_starting_there(cls):
+    """The halves subtract different stored anchors; t = 1/2 has no certified jet or one-sided range."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_fold_station import fold_ranges, fold_station_jet
+    from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
+
+    start, end = math.asin(-0.4), math.asin(0.8)
+    other = _cylinder((-2, 0.2, 0), 0.6)
+    if cls == "cylinder":
+        curve = CylinderIntersectionCurve(_UNIT, other, start, end-start, 1, parameterization="both_sine")
+        station, ranges, options = fold_station_jet, fold_ranges, {"order": 2}
+    else:
+        curve = QuadricIntersectionCurve(_UNIT, other, start, end-start, 1, "both_sine")
+        station, ranges, options = station_from_definition, fold_branch_enclosure, {"second_order": True}
+    assert _first_level(station, curve, F(1, 2), **options) is None
+    assert _first_level(ranges, curve, Box(F(1, 2), F(1, 2)+F(1, 10**22))) is None
+    # Negative controls: the halves on either side still enclose.
+    assert _first_level(station, curve, F(1, 4), **options) is not None
+    assert _first_level(ranges, curve, Box(F(1, 4), F(1, 2))) is not None
+    assert _first_level(ranges, curve, Box(F(1, 2)+F(1, 10**22), F(3, 4))) is not None
+
+
+def test_cylinder_chart_whose_anchor_the_evaluator_rejects_refuses():
+    from anygeometry.errors import GeometryError
+    from anygeometry.r4_fold_station import fold_ranges, fold_station_jet
+
+    curve = CylinderIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 0.6), 0.3, -0.3, 1, parameterization="left_square")
+    with pytest.raises(GeometryError, match="not a discriminant transition"):
+        curve.evaluate(0.5)
+    assert _first_level(fold_station_jet, curve, F(1, 2)) is None
+    assert _first_level(fold_ranges, curve, Box(F(1, 4), F(3, 4))) is None
+
+
+def test_cylinder_free_end_snapped_by_the_evaluator_refuses():
+    from anygeometry.exact_curves import _node_treatment
+    from anygeometry.r4_fold_station import fold_ranges, fold_station_jet
+
+    r = 0.8000000000000002
+    start = math.asin(0.2-r)
+    curve = CylinderIntersectionCurve(_UNIT, _cylinder((-2, 0.2, 0), r), start, math.pi/2-start, 1,
+                                      parameterization="left_square")
+    assert not _node_treatment(curve) and float(curve.evaluate(1.0)[2]) == 0.0
+    assert _first_level(fold_station_jet, curve, F(1), order=2) is None
+    assert _first_level(fold_ranges, curve, Box(F(7, 8), F(1))) is None
+    # Away from the snapped end the anchored chart still encloses.
+    assert _first_level(fold_station_jet, curve, F(1, 2), order=2) is not None
+
+
+def test_zero_harmonics_do_not_exhaust_a_regular_quadric_station():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import fold_branch_enclosure, station_from_definition
+
+    curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 0.99), -math.asin(0.99), 2.4, -1,
+                                     parameterization="left_square")
+    assert _first_level(station_from_definition, curve, F(9, 10)) is not None
+    assert _first_level(fold_branch_enclosure, curve, Box(F(9, 10), F(901, 1000))) is not None

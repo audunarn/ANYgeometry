@@ -68,14 +68,37 @@ def _chart(engine, curve, parameter, start, sweep):
         anchor, side = (start, 1) if parameter == 0 else (start+sweep, -1)
         rate = engine.div(engine.pi(), 2)
         # f = sin(pi t/2) has f'' = 0 at t = 0; f = cos(pi t/2) has f'' = 0 at t = 1.
-        return anchor, side, 0, engine.box(0), rate if side == 1 else engine.neg(rate), engine.box(0)
+        return anchor, side, Fraction(0), engine.box(0), rate if side == 1 else engine.neg(rate), engine.box(0)
+    if parameter == Fraction(1, 2):
+        # The halves subtract different stored anchors: the published curve may jump here.
+        raise _BudgetExhausted()
     half_pi = engine.div(engine.pi(), 2)
     sine, cosine = section_sincos(engine, engine.mul(parameter, half_pi))
     quarter = engine.square(half_pi)
-    if parameter <= Fraction(1, 2):
+    if parameter < Fraction(1, 2):
         return start, 1, None, sine, engine.mul(half_pi, cosine), engine.neg(engine.mul(quarter, sine))
     return (start+sweep, -1, None, cosine, engine.neg(engine.mul(half_pi, sine)),
             engine.neg(engine.mul(quarter, cosine)))
+
+
+def _published(curve, low, high):
+    """Refuse charts whose float evaluator rejects its anchors or snaps the free end in [low, high].
+
+    The evaluator checks each stored anchor against its arithmetic envelope and replaces a free
+    end that passes its double-transition test by -b/(2a). Neither is the anchored expression
+    enclosed here, so such charts (or parameter sets touching the snapped end) refuse.
+    """
+    import numpy as np
+
+    from .errors import GeometryError
+
+    try:
+        root = curve._root(np.array([0.0, 1.0]))[5]
+    except GeometryError:
+        raise _BudgetExhausted() from None
+    free = {"left_square": 1, "right_square": 0}.get(curve.parameterization)
+    if free is not None and low <= free <= high and root[free] == 0.0:
+        raise _BudgetExhausted()
 
 
 def fold_station_jet(engine, curve, parameter, *, order=1):
@@ -90,6 +113,7 @@ def fold_station_jet(engine, curve, parameter, *, order=1):
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
         raise _BudgetExhausted()
+    _published(curve, parameter, parameter)
     bound = definition(_LinearView(curve))
     (origin, u, v, axis), center, normal, _reach, factor = bound
     n0, nc, ns = normal
@@ -187,7 +211,11 @@ def sinc_box(engine, x):
     # sin(x)/x is even and strictly decreasing in |x| on [0, pi] (3 < pi).
     low = Fraction(0) if x.lo <= 0 <= x.hi else min(abs(x.lo), abs(x.hi))
     if bound > 3:
-        raise _BudgetExhausted()
+        # |sin x| <= 1 and sin(x)/x > -0.2173 everywhere; crude, but an enclosure.
+        floor = Fraction(-22, 100)
+        if not low:
+            return Box(floor, Fraction(1))
+        return Box(max(floor, -1/low), min(Fraction(1), 1/low))
     small, large = _sinc(engine, bound), _sinc(engine, low) if low else engine.box(1)
     return Box(small.lo, large.hi)
 
@@ -208,7 +236,9 @@ def _fold_factor_range(engine, curve, parameter):
         return start, sweep, parameter
     if kind == "right_square":
         return start+sweep, -sweep, Box(1-parameter.hi, 1-parameter.lo)
-    if parameter.lo < Fraction(1, 2) < parameter.hi:
+    # The evaluator uses the start anchor for t <= 1/2 and the end anchor after it; a set
+    # holding 1/2 and a larger parameter mixes the halves, which need not meet.
+    if parameter.lo <= Fraction(1, 2) < parameter.hi:
         raise _BudgetExhausted()
     left = parameter.hi <= Fraction(1, 2)
     half_pi = engine.div(engine.pi(), 2)
@@ -228,6 +258,7 @@ def fold_ranges(engine, curve, parameter):
     parameter = Box(exact(parameter.lo), exact(parameter.hi))
     if not 0 <= parameter.lo <= parameter.hi <= 1:
         raise _BudgetExhausted()
+    _published(curve, parameter.lo, parameter.hi)
     (origin, u, v, axis), center, normal, _reach, factor = definition(_LinearView(curve))
     n0, nc, ns = normal
     anchor, sigma, f = _fold_factor_range(engine, curve, parameter)
