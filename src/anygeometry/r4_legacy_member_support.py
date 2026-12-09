@@ -17,9 +17,10 @@ cylinder:
   correspondence with runs of consecutive exact distinct roots of the support
   equation, covering every root not certainly outside ``[0, 1]`` (a run of
   several roots is a contact cluster that main rounded into one station, such
-  as a line passing 1e-16 from a cone apex); a root
-  certainly below 0 (above 1) may only be matched by the station 0 (1), which
-  is main's clamp to the end.  Each published station ``p`` and its root
+  as a line passing 1e-16 from a cone apex; the bound below then holds for every
+  curve point from the run's first to its last root, so no excursion is
+  hidden); a root not above 0 (not below 1) may only be matched by the station 0
+  (1), which is main's clamp to the end.  Each published station ``p`` and its root
   ``rho`` satisfy ``|C(p)_published - C(rho)|_1 <= tol + ROUNDING_ULPS*u*scale``,
   holds for every root of the station's run, where ``C(p)_published`` is the float evaluation of the curve at ``p`` (the
   world point the member route publishes) and ``scale`` is the larger of the
@@ -206,16 +207,27 @@ def _match(published, roots, tolerance, radius, residual, check):
 
     cache = {}
 
+    def within(station, box):
+        distance, magnitude = residual(station, box)
+        return distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude)
+
     def fits(i, j):
         if (i, j) not in cache:
             check()
             station, root = published[i], roots[j]
-            if (root.hi < 0 and station != 0) or (root.lo > 1 and station != 1):
+            # a root that is not above 0 (below 1) is only main's clamp onto the end station
+            if (root.hi <= 0 and station != 0) or (root.lo >= 1 and station != 1):
                 cache[i, j] = False
             else:
-                distance, magnitude = residual(station, root)
-                cache[i, j] = distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude)
+                cache[i, j] = within(station, root)
         return cache[i, j]
+
+    def run_fits(i, j, k):
+        # the whole curve between the first and last root of a run stays within the bound
+        if k == j:
+            return True
+        check()
+        return within(published[i], Box(roots[j].lo, roots[k].hi))
 
     reachable = {(len(published), len(roots))}
     for j in range(len(roots)-1, -1, -1):
@@ -226,10 +238,11 @@ def _match(published, roots, tolerance, radius, residual, check):
             if (i, j+1) in reachable and optional(roots[j]):
                 reachable.add((i, j))
                 continue
-            # one station may stand for a run of consecutive roots, each within its bound
+            # one station may stand for a run of consecutive roots: every curve point from
+            # the first to the last root of the run lies within the station's bound
             k = j
             while k < len(roots) and fits(i, k):
-                if (i+1, k+1) in reachable:
+                if (i+1, k+1) in reachable and run_fits(i, j, k):
                     reachable.add((i, j))
                     break
                 k += 1
@@ -421,8 +434,6 @@ class _CheckRaised(Exception):
 
 def _proved(body, check):
     """Run a proof; caller cancellations pass through, every other failure is the typed refusal."""
-    from .errors import GeometryError
-
     def guarded():
         try:
             check()
@@ -431,10 +442,15 @@ def _proved(body, check):
     try:
         return body(guarded)
     except _CheckRaised as raised:
-        raise raised.error from None
+        error = raised.error
+        context = error.__context__
+        try:
+            raise error
+        finally:
+            error.__context__ = context
     except R4MemberSupportRefusal:
         raise
-    except (GeometryError, ArithmeticError, ValueError, TypeError) as error:
+    except Exception as error:
         raise R4MemberSupportRefusal(
             f"member support: proof failed ({type(error).__name__}: {error})") from error
 

@@ -224,3 +224,42 @@ def test_codex_r1_answers_that_are_kept():
     apex = QuadricSupport("cone", (0., 2., 0.), (1., 0., 0.), 0., 1/3)
     line = LinePath((1.2246467991473532e-16, 2., -3.), (1.2246467991473532e-16, 2., 3.))
     assert quadric_roots(line, apex, 1e-9) == (.5,)
+
+
+# -- Codex round 2 repros ---------------------------------------------------------------------------
+
+def test_codex_r2_a_cluster_may_not_hide_an_excursion():
+    # two crossings 0.89 apart both fit the station's bound, but the arc leaves the band by ~0.5 between them
+    r = 1.-2**-35
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), r, 2.)
+    s = (math.acos((1.-1024.5)/1024.)+math.acos((r-1024.5)/1024.))/2
+    with pytest.raises(R4MemberSupportRefusal):
+        roots(A(1024.5, 1024., 2**-20, s, .07), support, 1e-6)
+
+
+def test_codex_r2_a_root_box_ending_at_zero_only_matches_the_clamp_station():
+    with pytest.raises(R4MemberSupportRefusal):
+        roots(EllipticArc((2.**-140, 0, 0), (1, 0, 0), (.1, 1, 0), 0., .2), C, 1e-10)
+
+
+def test_codex_r2_unproved_tuples_are_remembered_for_none_only_callers():
+    from anygeometry import quadric_events
+    q = general(linear=(.5, 0., 0.), constant=-.2)
+    curve = B([-1., 0., 2.])
+    quadric_events._MEMO.clear()
+    first = quadric_events.curve_quadric_roots(curve, q, tolerance=0., certify_roots=False)
+    second = quadric_events.curve_quadric_roots(curve, q, tolerance=0., certify_roots=False,
+                                                cancellation_check=lambda: True)
+    assert first == second and first is not None
+
+
+def test_codex_r2_cancellation_keeps_its_cause():
+    from anygeometry.errors import GeometryError
+    from anygeometry.r4_legacy_member_support import _proved
+    cause = ValueError("why")
+
+    def stop():
+        raise GeometryError("cancel") from cause
+    with pytest.raises(GeometryError, match="cancel") as caught:
+        _proved(lambda poll: poll(), stop)
+    assert caught.value.__cause__ is cause and type(caught.value) is GeometryError

@@ -84,10 +84,24 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     """
     quadric = QuadricSupport.from_surface(quadric)
     if not certify_roots:
+        key = (curve, quadric, tolerance)
         try:
-            return _MEMO[(curve, quadric, tolerance)]
-        except (KeyError, TypeError):
+            return _MEMO[key]
+        except KeyError:
+            try:
+                return _MEMO[("unproved", key)]
+            except KeyError:
+                pass
+        except TypeError:
             return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False)
+        result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False)
+        with _MEMO_LOCK:
+            # a proved None is the certified answer; main's unproved tuple is kept under
+            # its own key, never read by a certified query
+            if len(_MEMO) >= _MEMO_SIZE:
+                _MEMO.pop(next(iter(_MEMO)), None)
+            _MEMO[key if result is None else ("unproved", key)] = result
+        return result
     try:
         key = (curve, quadric, tolerance)
         hash(key)
