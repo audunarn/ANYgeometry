@@ -3474,7 +3474,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
             exact_chains.append(chain)
             return
         item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
-                                               boundaries=probe_bounds)
+                                               boundaries=probe_bounds, check=check)
         if item is not None:
             cycles.append(item)
     # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
@@ -3656,11 +3656,12 @@ def _chain_loop(edges, chain):
                  for e, direction in chain)
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None):
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
     """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
 
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
-    only this cycle's pieces and the other edges' spans are used."""
+    only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
+    polled by the probe's clearance walk and classifiers."""
     loop = _chain_loop(edges, chain)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
@@ -3678,7 +3679,8 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         # then halved), so the probe lies in this cycle's face or across the source edge. Crossing the source
         # edge (a domain boundary piece) can flip materialness, so the probe must also lie on the cycle's own side:
         # inside its own loop for a positive cycle, outside it for a negative one; otherwise the step does not
-        # decide.
+        # decide. A cleared probe within a boundary's tolerance band (Boundary) does not decide either: the next,
+        # shorter step is tried (Codex task-4 round 1).
         chart = domain._stored_angular_chart()
         bind = r4_angular_loop.AngularLoop.bind
         own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
@@ -3686,13 +3688,19 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         own_side = "Interior" if area > 0 else "Exterior"
 
         def decide(point):
-            if own.classify(point, tolerance) != own_side:
+            if own.classify(point, tolerance, check=check) != own_side:
                 return None
-            return (outer.classify(point, tolerance) == "Interior"
-                    and all(hole.classify(point, tolerance) == "Exterior" for hole in holes))
+            states = [outer.classify(point, tolerance, check=check)]
+            states.extend(hole.classify(point, tolerance, check=check) for hole in holes)
+            if states[0] == "Exterior" or "Interior" in states[1:]:
+                return False
+            if states[0] == "Interior" and all(state == "Exterior" for state in states[1:]):
+                return True
+            return None
         if boundaries is None:
-            boundaries = _ArrangementProbeBounds(domain, edges, [chain])
-        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide)
+            boundaries = _ArrangementProbeBounds(domain, edges, [chain], check)
+        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
+                                                        check=check)
         return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
@@ -4159,7 +4167,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     if not any(index in moved for index, _direction in chain):
                         item = old
                     else:
-                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance)
+                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance,
+                                            check=check)
                         if (item is None) != (old is None) or (item is not None and (item[2] > 0) != (old[2] > 0)):
                             same[0] = False
                     if item is not None:

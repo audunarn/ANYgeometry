@@ -50,12 +50,14 @@ def test_a_hole_that_contains_the_probe_is_not_material():
 
 
 
-@pytest.mark.parametrize("band", [(.02, .04), (1., 1.2)])
+@pytest.mark.parametrize("band", [(.02, .04), (1., 1.2), (.0165, .024)])
 def test_the_left_probe_step_is_proved_clear_of_every_arrangement_edge(band):
     """Owner decision 15 on the default route (probe session, open item 1): a hole 20..40 tolerances above the
     bottom edge of a cylinder rectangle (tolerance 1e-3). The unchecked 32-tolerance probe of the outer cycle landed
     inside the hole: the outer face was not material and the hole had no owner (typed refusal). The step is now
-    proved clear of every arrangement edge (16 tolerances here): one cell owning the hole, as for a hole far away."""
+    proved clear of every arrangement edge (16 tolerances here): one cell owning the hole, as for a hole far away.
+    Band (.0165, .024), Codex task-4 round 1: the cleared 16-tolerance probe lies .0005 below the hole, in its
+    tolerance band (Boundary); that is not decisive, so the 8-tolerance step decides."""
     from anygeometry.arrangement_geometry import LinePath
     from anygeometry.exact_curves import EllipticArc
     from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
@@ -75,3 +77,22 @@ def test_the_left_probe_step_is_proved_clear_of_every_arrangement_edge(band):
     holed = MaterialDomain(7, domain.support, (domain.boundaries[0], hole))
     arranged = arrange_material(holed, (), tolerance=1e-3, area_tolerance=1e-8)
     assert [len(cell.holes) for cell in arranged.cells] == [1]
+
+
+def test_the_probe_clearance_polls_cancellation(monkeypatch):
+    """Codex task-4 round 1: the clearance walk of the certified left probe ran without the arrangement's
+    cancellation and predicate check; cancellation made pending at the first clearance piece was never polled."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.material_arrangement import arrange_material
+    from anygeometry.errors import GeometryError
+
+    pending = [False]
+    original = r4_angular_loop._piece_clear
+
+    def piece_clear(*args):
+        pending[0] = True
+        return original(*args)
+    monkeypatch.setattr(r4_angular_loop, "_piece_clear", piece_clear)
+    with pytest.raises(GeometryError, match="cancelled"):
+        arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
+                         cancellation_check=lambda: pending[0])
