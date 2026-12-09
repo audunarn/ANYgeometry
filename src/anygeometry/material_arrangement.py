@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, angular_direction_on_sweep, point_turn_uncertified  # noqa: F401
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_vector, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -715,8 +715,10 @@ class MaterialDomain:
         if not isinstance(support, Cone):
             return False
         try:
-            offset = np.asarray(point)-support.origin
-            radial = offset-float(offset @ support.axis)*np.asarray(support.axis)
+            origin = _chart_vector(support.origin, "origin")     # float64, before any arithmetic
+            axis = _chart_vector(support.axis, "axis")
+            offset = np.asarray(point)-origin
+            radial = offset-float(offset @ axis)*axis
             return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
         except FloatingPointError as error:     # strict np.errstate settings: a typed refusal
             raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the apex test ({error})") from error
@@ -769,8 +771,12 @@ class MaterialDomain:
         if uv.dtype != np.float64:       # the assignment below would round the certified azimuth
             raise AngularWindowRefusal(f"angular_window: local_uv did not return float64 coordinates ({uv.dtype})")
         # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
-        direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
-        uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle
+        derivative = curve.derivative(parameter)
+        if type(derivative) is np.ndarray and derivative.dtype.kind == "i":
+            derivative = derivative.tolist()     # a curve on integer points: each must convert exactly
+        direction = _chart_vector(derivative, "direction")*(-1. if parameter >= .5 else 1.)
+        delta, sweep = _angular_direction(self.support, direction)
+        uv[0] = delta/sweep
         if not np.all(np.isfinite(uv)):
             raise AngularWindowRefusal("angular_window: the apex chart coordinate is not finite")
         return uv

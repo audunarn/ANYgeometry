@@ -522,3 +522,71 @@ def test_a_huge_subclass_frame_does_not_leak_an_overflow_error():
     support = Scaled((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2.0)
     point = (0.6, 0.8, 0.5)
     assert _bits(support.local_uv(point)) == _bits(_main_local_uv(support, point))
+
+
+def _apex_case(end=(1.0, 1.0, 0.0), derivative=None, kind=Cone):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    class Line(LinePath):
+        def derivative(self, parameter):
+            return super().derivative(parameter) if derivative is None else derivative
+
+    cone = kind((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 7.0)
+    return cone, MaterialDomain(1, cone, ()), Line((0.0, 0.0, 1.0), end)
+
+
+class _HostileArray(np.ndarray):
+    @property
+    def dtype(self):
+        raise TypeError("hostile")
+
+
+def test_the_apex_direction_is_refused_before_any_arithmetic():
+    values = (np.array([2**53 + 1, 1, -1], dtype=np.int64), np.array([True, True, False]),
+              np.array([1.0, 1.0, -1.0], dtype=">f8"),
+              np.array([0x7C01, 0x3C00, 0xBC00], dtype=np.uint16).view(np.float16),
+              np.array([1.0, 1.0, -1.0]).view(_HostileArray))
+    for value in values:
+        _, domain, line = _apex_case(derivative=value)
+        with np.errstate(all="raise"), pytest.raises(AngularWindowRefusal, match="float64"):
+            domain.uv(line, 0.0)
+
+
+def test_the_apex_accepts_an_exact_integer_derivative():
+    _, domain, line = _apex_case()
+    expected = domain.uv(line, 0.0)
+    _, domain, line = _apex_case(derivative=np.array([1, 1, -1], dtype=np.int64))
+    assert _bits(domain.uv(line, 0.0)) == _bits(expected)
+
+
+def test_the_apex_test_refuses_a_non_float64_frame():
+    for name in ("origin", "axis"):
+        cone, domain, line = _apex_case()
+        object.__setattr__(cone, name, np.array(["a", "b", "c"], dtype=object))
+        with pytest.raises(AngularWindowRefusal, match="float64"):
+            domain.uv(line, 0.0)
+
+
+def test_the_apex_azimuth_is_divided_by_the_certified_sweep():
+    class Changing(Cone):
+        reads = None
+
+        @property
+        def sweep_angle(self):
+            if self.reads is None:
+                return self.__dict__["_sweep"]
+            self.reads.append(None)
+            return 7.0 if len(self.reads) <= 3 else -1.0
+
+        @sweep_angle.setter
+        def sweep_angle(self, value):
+            self.__dict__["_sweep"] = value
+
+    cone, domain, line = _apex_case(end=(math.cos(4.0), math.sin(4.0), 0.0), kind=Changing)
+    object.__setattr__(cone, "reads", [])
+    try:
+        uv = domain.uv(line, 0.0)
+    except AngularWindowRefusal:
+        return
+    assert uv[0] == pytest.approx(4.0 / 7.0) or uv[0] == pytest.approx((4.0 - 2 * math.pi) / -1.0)

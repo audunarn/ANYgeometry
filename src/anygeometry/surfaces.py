@@ -749,7 +749,7 @@ def _chart_vector(value, name) -> np.ndarray:
         return value
     if type(value) in (tuple, list) and len(value) == 3:
         return np.array([_chart_scalar(item, name) for item in value], dtype=float)
-    described = f"{value.dtype} {value.shape}" if isinstance(value, np.ndarray) else type(value).__name__
+    described = f"{value.dtype} {value.shape}" if type(value) is np.ndarray else type(value).__name__
     raise AngularWindowRefusal(f"angular_window: {name} is not a float64 3-vector ({described})")
 
 
@@ -837,6 +837,11 @@ def _exact_dot(a, b):
 
 
 def angular_direction_on_sweep(support, direction) -> float:
+    """The certified azimuth of ``direction`` in radians from the chart start (``_angular_direction``)."""
+    return _angular_direction(support, direction)[0]
+
+
+def _angular_direction(support, direction) -> tuple[float, float]:
     """``_angle_on_sweep`` of the azimuth of ``direction`` (a cone apex's chart limit), certified.
 
     Bit-identical to main's ``atan2(d . c, d . r)`` wrapped by ``_angle_on_sweep``. The direction and the
@@ -844,7 +849,8 @@ def angular_direction_on_sweep(support, direction) -> float:
     ``2**-50 |d|_1 K`` rounding each (``gamma_3`` with slack) plus ``_UNDERFLOW``; certified by
     ``_certify_azimuth`` with truth the exact dots of the same stored doubles. A direction without
     azimuth (exact ``X = Y = 0``: a zero derivative, or one along the axis) is refused; so is a NumPy
-    floating-point error.
+    floating-point error. Returns ``(delta, sweep)``: a caller forming ``u`` divides by the same
+    ``sweep`` that was certified.
     """
     try:
         direction = _chart_vector(direction, "direction")
@@ -869,7 +875,7 @@ def angular_direction_on_sweep(support, direction) -> float:
                 _exact_dot(values, [exact(value) for value in circumferential.tolist()]))
 
     _certify_azimuth(start, sweep, x, y, error, angle, delta, (delta / sweep,), exact_xy, point=False)
-    return delta
+    return delta, sweep
 
 
 def _certify_azimuth(start, sweep, x, y, error, angle, delta, outputs, exact_xy, *, point) -> None:
