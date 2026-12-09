@@ -78,3 +78,23 @@ def test_a_definite_shape_rejection_is_not_turned_into_a_station_refusal():
     tilted = Arc((0., 0., 0.), (2., 0., 0.), (0., 2., 1.), 0., 1.)
     loop = (ArrangementPath(tilted), *rest)
     assert _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), 1e-9) is False
+
+
+def test_an_off_centre_cap_arc_within_the_shape_tolerance_keeps_the_verdict():
+    """Codex review of the A5 fixes: caps shifted 5e-8 off the axis (inside tolerance 1e-7) change the azimuth
+    advance by far less than a period, so no chart copy is changed and the rectangle is still admitted."""
+    start, sweep, shift = .2, 1., 5e-8
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., start, sweep)
+
+    def point(fraction, z):
+        angle = start+fraction*sweep
+        return math.cos(angle), math.sin(angle), z
+
+    def arc(z):
+        u, v = (math.cos(start), math.sin(start), 0.), (-math.sin(start), math.cos(start), 0.)
+        towards = start+.5*sweep
+        return EllipticArc((shift*math.cos(towards), shift*math.sin(towards), z), u, v, 0., sweep)
+
+    loop = (ArrangementPath(arc(0.)), ArrangementPath(LinePath(point(1, 0.), point(1, 1.))),
+            ArrangementPath(arc(1.).subcurve(1., 0.)), ArrangementPath(LinePath(point(0, 1.), point(0, 0.))))
+    assert _rectangular_cylinder(MaterialDomain(5, support, (loop,)), 1e-7) is True

@@ -1603,11 +1603,14 @@ def _rectangular_cylinder(domain, tolerance):
                 refuse("the arc orientation is not exact")
             delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
             shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
-            if not (-Fraction(1, 10**9) <= shift.lo and shift.hi <= Fraction(1, 10**9)):
+            # A copy mismatch shifts by a whole period (>= 1 chart unit); an off-centre arc within the shape tolerance only shifts by a fraction of the tolerance.
+            if not (-Fraction(1, 2) < shift.lo and shift.hi < Fraction(1, 2)):
                 # Different copies: anchor the arc at either end; exactly one anchoring must lie in the chart.
+                slack = Fraction(1, 10**9)+bound
+
                 def spans(first, second):
                     low, high = min(first.lo, second.lo), max(first.hi, second.hi)
-                    return -Fraction(1, 10**9) <= low and high <= 1+Fraction(1, 10**9)
+                    return -slack <= low and high <= 1+slack
 
                 from_start = (start[0], Box(start[0].lo+delta, start[0].hi+delta))
                 from_end = (Box(end[0].lo-delta, end[0].hi-delta), end[0])
