@@ -295,6 +295,15 @@ def _published_sign(b_poly, b, *, strict=False):
     raise _BudgetExhausted()
 
 
+def _exact_fold_anchor(delta_poly, anchor):
+    """True when Delta(anchor) = 0 exactly; decided only at anchor 0, where every harmonic is exact.
+
+    Then c/q equals the anchored quadratic's root (c_a = c), so both published branches are the
+    single continuous root (-b + branch r)/(2a), whatever the sign of b, and q may vanish.
+    """
+    return anchor == 0 and sum(c for c, _s in delta_poly.values()) == 0
+
+
 def _published_root(engine, curve, sign, a, b, c, radical):
     """The evaluator's root: q = -(b + sign r)/2, then q/a (large) or c/q (small).
 
@@ -331,8 +340,13 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     # r' = Delta_theta theta'/(2r) with the f of theta' and r cancelled exactly.
     radical_rate = engine.div(engine.mul(sigma, engine.mul(ddelta, slope)), root_g)
     c = _tp_evaluate(engine, c_poly, harmonics)
-    sign = _published_sign(b_poly, b, strict=True)
-    q, small, root = _published_root(engine, curve, sign, a, b, c, radical)
+    if _exact_fold_anchor(delta_poly, anchor):
+        sign, small = -curve.branch, False
+        q = engine.neg(engine.div(engine.add(b, engine.mul(sign, radical)), 2))
+        root = engine.div(q, a)
+    else:
+        sign = _published_sign(b_poly, b, strict=True)
+        q, small, root = _published_root(engine, curve, sign, a, b, c, radical)
     dc = _tp_evaluate(engine, _tp_derivative(c_poly), harmonics)
     a_rate, b_rate, c_rate = (engine.mul(x, theta_rate) for x in (da, db, dc))
     q_rate = engine.neg(engine.div(engine.add(b_rate, engine.mul(sign, radical_rate)), 2))
@@ -638,7 +652,10 @@ def fold_branch_enclosure(engine, curve, parameter):
         raise _BudgetExhausted()
     radical = engine.mul(f, engine.sqrt(g))
     c = _tp_evaluate(engine, c_poly, harmonics)
-    root = _published_root(engine, curve, _published_sign(b_poly, b), a, b, c, radical)[2]
+    if _exact_fold_anchor(delta_poly, anchor):
+        root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
+    else:
+        root = _published_root(engine, curve, _published_sign(b_poly, b), a, b, c, radical)[2]
     sine, cosine = harmonics[1]
     p, d, _, _, _, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
     return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
