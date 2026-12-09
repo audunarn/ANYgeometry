@@ -418,6 +418,7 @@ class Event:
     tags: dict
     angle: Box
     chart: tuple
+    node: bool = field(default=False)
 
     def kinds(self):
         return frozenset().union(*self.tags.values())
@@ -426,6 +427,10 @@ class Event:
 @dataclass
 class Verdict:
     """The exact intersection along the first cylinder's window.
+
+    ``Event.node``: the event is a double (or higher) root of the fold function, a tangential contact of the two
+    branches (exact gcd with its derivative); ``rotation``: the chart rotation ``tau0`` the boxes refer to;
+    ``double_folds``: the number of fold signs with an exact double fold on the full circle (``_check_folds``).
 
     ``events`` ordered along the window from its start (a closed turn starts at the stored start, a harmless cut);
     ``material[i]``: ``{branch: bool}`` on the open piece after ``events[i]`` (for a closed turn the last piece wraps to
@@ -440,6 +445,8 @@ class Verdict:
     closed_turn: bool
     level: int = field(default=0)
     descending: bool = field(default=False)
+    rotation: Fraction = field(default=_ZERO)
+    double_folds: int = field(default=0)
 
 
 def _closed_turn(cylinder):
@@ -615,6 +622,7 @@ class _Root:
     box: Box
     tags: dict
     exact: list
+    node: bool = False
 
 
 def _gcd_root_in(engine, F, p, q, inside, check):
@@ -640,6 +648,7 @@ def _chart_roots(engine, src, chart, boxes, check):
     """All roots in one chart as merged :class:`_Root` records, sorted and pairwise disjoint."""
     e, F = engine, src.F
     roots = []
+    multiple = None
     for kind, poly, tag, tag_sign, ray in chart.functions():
         if not poly:
             raise NonparallelCylinderCertificateRefusal("identically_zero_event_function", kind)
@@ -652,8 +661,13 @@ def _chart_roots(engine, src, chart, boxes, check):
         tag_boxes = _pboxes(e, F, tag) if tag is not None else None
         for lo, hi in _isolate(e, fb, check):
             box = Box(lo, hi)
+            node = False
             if kind == "fold":
                 branches = frozenset((1, -1))
+                if multiple is None:
+                    multiple = _pgcd(F, poly, _pderiv(F, poly))
+                # A root shared with the derivative is a double fold (tangential contact, a node), decided exactly.
+                node = len(multiple) >= 2 and _gcd_root_in(e, F, free, multiple, box, check)
             elif tag is None:
                 # A ruling in the plane: both branch points cross it where the branches exist.
                 branches = frozenset((1, -1)) if _branches_exist(e, src, chart, boxes, box, free, check) else frozenset()
@@ -662,7 +676,7 @@ def _chart_roots(engine, src, chart, boxes, check):
             if ray is not None:
                 branches = frozenset(b for b in branches if _ray_side(e, src, boxes, box, b, ray, F))
             if branches:
-                roots.append(_Root(chart.q, box, {b: frozenset((kind,)) for b in branches}, [free]))
+                roots.append(_Root(chart.q, box, {b: frozenset((kind,)) for b in branches}, [free], node))
     for kind, poly, tag, tag_sign, ray in _transcendental_planes(e, src, boxes):
         if not (_sign(_horner(e, poly, _ZERO)) and _sign(_horner(e, poly, _ONE))):
             raise _ChartBoundary()
@@ -703,7 +717,7 @@ def _merge(engine, F, roots, check):
             tags = dict(last.tags)
             for b, kinds in root.tags.items():
                 tags[b] = tags.get(b, frozenset()) | kinds
-            out[-1] = _Root(last.q, inside, tags, last.exact+root.exact)
+            out[-1] = _Root(last.q, inside, tags, last.exact+root.exact, last.node or root.node)
         else:
             out.append(root)
     return out
@@ -848,7 +862,7 @@ def _assemble(engine, src, tau0, check):
     roots = []
     for chart, box in zip(charts, boxes):
         roots.extend(_chart_roots(e, src, chart, box, check))
-    _check_folds(src, roots)
+    double_folds = _check_folds(src, roots)
     # First-window ends (a closed turn keeps its stored start as a harmless cut).
     lower, upper = src.window1
     upper_kind = "window1_start" if src.lower_kind == "window1_end" else "window1_end"
@@ -866,7 +880,7 @@ def _assemble(engine, src, tau0, check):
         merged = dict(root.tags)
         for b in (1, -1):
             merged[b] = merged.get(b, frozenset()) | frozenset((kind,))
-        roots[hit[0]] = _Root(q, box, merged, root.exact)
+        roots[hit[0]] = _Root(q, box, merged, root.exact, root.node)
     roots.sort(key=lambda r: (r.q, r.box.lo))
     is_start = lambda r: any(src.lower_kind in kinds for kinds in r.tags.values())
     is_end = lambda r: (not src.closed) and any(upper_kind in kinds for kinds in r.tags.values())
@@ -887,7 +901,7 @@ def _assemble(engine, src, tau0, check):
         else:
             k = turns if (r.q, r.box.lo) >= (first.q, first.box.lo) else turns+1
             angle = e.add(_angle_of(e, tau0, r.q, r.box), e.mul(k, full))
-        events.append(Event(dict(r.tags), angle, (r.q, r.box)))
+        events.append(Event(dict(r.tags), angle, (r.q, r.box), r.node))
     gaps = list(zip(cyclic, cyclic[1:]))
     if src.closed:
         gaps.append((cyclic[-1], cyclic[0]))
@@ -922,7 +936,8 @@ def _assemble(engine, src, tau0, check):
                 continue
             if _membership(e, src, boxes[q], box, branch, kinds):
                 isolated.append((index, branch))
-    return Verdict(events, material, isolated, src.closed, level=e.level, descending=src.descending)
+    return Verdict(events, material, isolated, src.closed, level=e.level, descending=src.descending, rotation=tau0,
+                   double_folds=double_folds)
 
 
 def _strictly_between(a, station, b, origin, wraps):
@@ -954,13 +969,18 @@ def _check_folds(src, roots):
     """Cross-check the fold positions against the exact count from ``alpha + beta sqrt(mm)``."""
     from .r4_legacy_parallel_cylinders import _signed_root_sign
     r1, r2, c, mm = src.c1.r, src.c2.r, src.c, src.mm
-    expected = 0
+    expected = doubles = 0
     for sigma in (1, -1):
         s = _signed_root_sign((r2*r2-r1*r1)*mm+c*c, -2*sigma*r2*c, mm)
         expected += 2 if s < 0 else 1 if s == 0 else 0
+        doubles += s == 0
     found = sum(1 for r in roots if any("fold" in kinds for kinds in r.tags.values()))
     if found != expected:
         raise NonparallelCylinderCertificateRefusal("fold_count_mismatch", f"{found} != {expected}")
+    nodes = sum(1 for r in roots if r.node)
+    if nodes != doubles:
+        raise NonparallelCylinderCertificateRefusal("node_count_mismatch", f"{nodes} != {doubles}")
+    return doubles
 
 
 def exact_nonparallel_verdict(first, second, check=lambda: None):
@@ -979,3 +999,263 @@ def exact_nonparallel_verdict(first, second, check=lambda: None):
         except (_Undecided, _BudgetExhausted) as error:
             reason = str(error) or type(error).__name__
     raise NonparallelCylinderCertificateRefusal("undecided_at_every_level", reason)
+
+
+# --- slice 3b: correspondence certificate of the legacy records -----------------------------------------------------
+
+#: Ulp-scale seam between two published arcs that share one legacy cut (coordinator row "E6 Q2": accepted as
+#: publication error with a stated bound): the second arc starts at the legacy cut ``e``, the first ends at
+#: ``start + fl(e - start)``; both are within a few ulps of ``e``.
+_SEAM_ULPS = 16
+_EPS = Fraction(1, 1 << 52)
+
+
+def _stored_key(cylinder):
+    """The stored doubles the round support, its frame check and the legacy producer read (memo key)."""
+    vectors = (cylinder.origin, cylinder.axis, cylinder.radial_direction, cylinder.circumferential_direction)
+    return (tuple(tuple(map(float, v)) for v in vectors)
+            + (float(cylinder.radius), float(cylinder.height), float(cylinder.start_angle), float(cylinder.sweep_angle)))
+
+
+@dataclass
+class _Prepared:
+    """A verdict with each event's branch point enclosures (``points[i][branch]``: three Boxes, or None where the
+    branch does not exist; ``uncertain[i]``: branches whose existence at a non-fold event is not decided) and the
+    window's upper end for a closed turn (``lower + 2 pi``)."""
+    verdict: Verdict
+    points: list
+    uncertain: list
+    wrap: Box | None
+
+
+_MEMO = {}
+_MEMO_SIZE = 512
+
+
+def _prepared(first, second, check):
+    """Verdict and event points of a stored pair, memoised on the stored doubles (pure in them); typed refusals are
+    memoised too, cancellations are not."""
+    key = (_stored_key(first), _stored_key(second))
+    hit = _MEMO.get(key)
+    if hit is None:
+        try:
+            hit = _prepare(first, second, check)
+        except RoundCylinderRefusal as refusal:
+            hit = refusal
+        except (_Undecided, _BudgetExhausted) as error:
+            hit = NonparallelCylinderCertificateRefusal("event_points_undecided", str(error) or type(error).__name__)
+        if len(_MEMO) >= _MEMO_SIZE:
+            _MEMO.pop(next(iter(_MEMO)))
+        _MEMO[key] = hit
+    if isinstance(hit, RoundCylinderRefusal):
+        raise hit
+    return hit
+
+
+def _prepare(first, second, check):
+    verdict = exact_nonparallel_verdict(first, second, check)
+    src = _Source(RoundCylinder(first), RoundCylinder(second))
+    e = Canonical(verdict.level)
+    charts = {}
+    points, uncertain = [], []
+    for event in verdict.events:
+        q, box = event.chart
+        if q not in charts:
+            charts[q] = _Boxes(e, src.chart(verdict.rotation, q))
+        boxes = charts[q]
+        at, unsure = {}, set()
+        fold = "fold" in event.kinds()
+        for branch in (1, -1):
+            if fold:
+                # At a fold D = 0 exactly: z S = -B / (2 mm), no square root of a box straddling zero.
+                zs = e.div(e.neg(_horner(e, boxes.b, box)), 2*src.mm)
+            else:
+                S = _horner(e, boxes.S, box)
+                nm = _horner(e, boxes.nm, box)
+                s = _sign(e.sub(e.mul(src.c2.r*src.c2.r*src.mm, e.mul(S, S)), e.mul(nm, nm)))
+                if s < 0:
+                    at[branch] = None
+                    continue
+                if not s:
+                    unsure.add(branch)
+                zs, _ = _branch_z(e, src, boxes, box, branch)
+            at[branch] = _point(e, src, boxes, box, zs)
+        points.append(at)
+        uncertain.append(unsure)
+    wrap = e.add(src.window1[0], e.mul(e.pi(), 2)) if verdict.closed_turn else None
+    return _Prepared(verdict, points, uncertain, wrap)
+
+
+def _point(engine, src, boxes, box, zs):
+    """Enclosure of ``Y = o2 + num / S + z a1`` over a ``tau`` box (``zs = z S``)."""
+    e = engine
+    S = _horner(e, boxes.S, box)
+    z = e.div(zs, S)
+    return tuple(e.add(e.add(o, e.div(_horner(e, p, box), S)), e.mul(z, a))
+                 for o, p, a in zip(src.c2.o, boxes.num, src.c1.a, strict=True))
+
+
+def _distance_squared(point, box):
+    """Exact ``(lower, upper)`` bounds of the squared distance from a float point to a 3D box."""
+    lower = upper = Fraction(0)
+    for value, side in zip(point, box, strict=True):
+        x = exact(float(value))
+        near = max(Fraction(0), side.lo-x, x-side.hi)
+        far = max(abs(x-side.lo), abs(x-side.hi))
+        lower += near*near
+        upper += far*far
+    return lower, upper
+
+
+def _matches(point, candidates, limit):
+    """Indices of ``candidates`` (``(index, box, unsure)``) within ``sqrt(limit)`` of ``point``, decided; refusal when
+    a distance is not decided or a candidate's existence is not."""
+    out = []
+    for index, box, unsure in candidates:
+        lower, upper = _distance_squared(point, box)
+        if lower > limit:
+            continue
+        if upper > limit or unsure:
+            raise NonparallelCylinderCertificateRefusal("end_match_undecided", f"event {index}")
+        out.append(index)
+    return out
+
+
+def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=None):
+    """Prove the legacy nonparallel :class:`SupportIntersection` against the exact round verdict (slice 3b), or
+    refuse with :class:`NonparallelCylinderCertificateRefusal`.
+
+    Proved, per branch of the exact verdict (owner decision B: round supports; the tolerance bounds publication
+    error only):
+
+    1. every published curve end is within ``tolerance / 2`` of exactly one exact event point of its branch
+       (matched), or lies at an angle strictly inside one exact piece (a harmless subdivision); two exact features
+       within reach of one end refuse (decision 42);
+    2. each curve covers only pieces where its branch is material and crosses no fold; curves of one branch do not
+       overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
+       E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events;
+    3. published points correspond one to one to the exact isolated contacts (within ``tolerance / 2``); legacy
+       omissions refuse (owner Q2: no ordinary main-passing test reaches one);
+    4. square/sine anchors lie at exact simple folds; legacy node treatment exists exactly when the exact verdict
+       has double folds (``nodes``: the legacy ``_certified_nodes``).
+
+    The interior positional bound of each curve is slice 3c.
+    """
+    prepared = _prepared(first, second, check)
+    verdict = prepared.verdict
+    limit = (exact(tolerance)/2)**2
+    if nodes is not None and len(nodes) != verdict.double_folds:
+        raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {len(nodes)}, exact {verdict.double_folds}")
+    events, material = verdict.events, verdict.material
+    n, pieces = len(events), len(material)
+    closed = verdict.closed_turn
+    angles = [event.angle for event in events]+([prepared.wrap] if closed else [])
+    by_branch = {1: [], -1: []}
+    for curve in result.curves:
+        by_branch[curve.branch].append(curve)
+    for branch, curves in by_branch.items():
+        check()
+        # A branch whose discriminant sign is not decided at an event exists there when a piece next to the event is
+        # material on it (the material set's closure lies in D >= 0); otherwise a match to it refuses.
+        adjacent = [any(material[k % pieces][branch] for k in (i-1, i) if 0 <= k < pieces or closed)
+                    for i in range(n)]
+        candidates = [(i, prepared.points[i][branch], branch in prepared.uncertain[i] and not adjacent[i])
+                      for i in range(n) if prepared.points[i][branch] is not None]
+        spans = []
+        for curve in curves:
+            start = exact(curve.start_angle)
+            ends = []
+            for t, angle in ((0., start), (1., start+exact(curve.sweep_angle))):
+                ends.append((angle, t, _locate(curve.evaluate(t), angle, candidates, limit, angles, pieces)))
+            ends.sort(key=lambda item: item[0])
+            (_, lo_t, lo), (_, hi_t, hi) = ends
+            clusters = {}
+            for side, position in (("lo", lo), ("hi", hi)):
+                if position[1] == 0:
+                    found = position[0]
+                    if closed and side == "hi":
+                        found = sorted(pieces if i == 0 else i for i in found)    # the stored start after the turn
+                    clusters[side] = _cluster(found, material, branch)
+            if "lo" in clusters:
+                lo = (clusters["lo"][-1], 0, Fraction(0))       # the cluster's side facing the curve
+            if "hi" in clusters:
+                hi = (clusters["hi"][0], 0, Fraction(0))
+            if not lo < hi:
+                raise NonparallelCylinderCertificateRefusal("curve_order", f"branch {branch}")
+            first_piece, last_piece = lo[0], hi[0]-1 if hi[1] == 0 else hi[0]
+            if not all(material[k][branch] for k in range(first_piece, last_piece+1)):
+                raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
+            if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
+                raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
+            anchors = {"left_square": (0.,), "right_square": (1.,), "both_sine": (0., 1.)}.get(curve.parameterization, ())
+            for t, side in ((lo_t, "lo"), (hi_t, "hi")):
+                if t in anchors:
+                    near = [events[i % n] for i in clusters.get(side, ())]
+                    if not any("fold" in event.tags.get(branch, ()) for event in near) or any(e.node for e in near):
+                        raise NonparallelCylinderCertificateRefusal("anchor_not_at_simple_fold", curve.parameterization)
+            spans.append((lo, hi))
+        spans.sort()
+        cursor = (0, 0, Fraction(0))
+        for lo, hi in spans:
+            _joint(cursor, lo, material, branch)
+            cursor = hi
+        _joint(cursor, (pieces, 0, Fraction(0)), material, branch)
+    _isolated(prepared, result.points, limit)
+
+
+def _locate(point, angle, candidates, limit, angles, pieces):
+    """Position of a curve end: ``(matched event indices, 0, 0)``, or ``(piece, 1, angle)`` strictly inside a piece."""
+    found = sorted(set(_matches(point, candidates, limit)))
+    if found:
+        return tuple(found), 0, Fraction(0)
+    for k in range(pieces):
+        if angles[k].hi < angle < angles[k+1].lo:
+            return k, 1, angle
+    raise NonparallelCylinderCertificateRefusal("cut_not_inside_a_piece")
+
+
+def _cluster(found, material, branch):
+    """Matched events of one curve end: consecutive events whose inner pieces are empty on the branch.
+
+    Distinct exact features within reach of one published end (for example a fold and a second-window end at the
+    stored ``fl(pi / 2)``, apart by ``1e-16``) are one cut of the published record when nothing material lies between
+    them on its branch: the end is then within reach of the material piece's own boundary event and no material is
+    omitted or added beyond the reach. Otherwise the features are not separated (decision 42) and refuse."""
+    if any(b-a != 1 for a, b in zip(found, found[1:])) or any(
+            material[k][branch] for k in range(found[0], found[-1])):
+        raise NonparallelCylinderCertificateRefusal("features_not_separated", f"events {list(found)}")
+    return found
+
+
+def _joint(previous, following, material, branch):
+    """Check the stretch between one span's end and the next span's start (or a window end)."""
+    if previous == following:
+        return
+    if previous[1] == following[1] == 1 and previous[0] == following[0]:
+        seam = _SEAM_ULPS*_EPS*max(1, abs(previous[2]), abs(following[2]))
+        if abs(previous[2]-following[2]) <= seam:
+            return
+        raise NonparallelCylinderCertificateRefusal("seam", f"branch {branch}")
+    if previous > following:
+        raise NonparallelCylinderCertificateRefusal("curves_overlap", f"branch {branch}")
+    if previous[1] or following[1]:
+        raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
+    if any(material[k][branch] for k in range(previous[0], following[0])):
+        raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
+
+
+def _isolated(prepared, published, limit):
+    """Published points <-> exact isolated contacts, one to one within reach."""
+    # The verdict proved each isolated contact a point of its branch (membership), so it exists.
+    exact_points = [(k, prepared.points[i][branch], False) for k, (i, branch) in enumerate(prepared.verdict.isolated)]
+    if any(box is None for _, box, _ in exact_points):
+        raise NonparallelCylinderCertificateRefusal("isolated_contact_point")
+    if len(published) != len(exact_points):
+        raise NonparallelCylinderCertificateRefusal(
+            "isolated_correspondence", f"published {len(published)}, exact {len(exact_points)}")
+    used = set()
+    for point in published:
+        found = _matches(point, exact_points, limit)
+        if len(found) != 1 or found[0] in used:
+            raise NonparallelCylinderCertificateRefusal("isolated_correspondence")
+        used.add(found[0])

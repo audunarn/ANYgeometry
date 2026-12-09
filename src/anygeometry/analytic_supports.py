@@ -489,7 +489,12 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
             np.linalg.norm(point-curve.evaluate(t)) <= tolerance
             for curve in curves for t in (0., 1.)):
             points.append(tuple(point))
-    return SupportIntersection(curves=tuple(curves), points=tuple(points))
+    result = SupportIntersection(curves=tuple(curves), points=tuple(points))
+    # R4 E6 slice 3b: the records are proved against the exact verdict of the round supports (owner decision B), or
+    # the pair refuses (NonparallelCylinderCertificateRefusal).
+    from .r4_legacy_nonparallel_cylinders import certify_nonparallel_pair
+    certify_nonparallel_pair(first, second, result, tolerance, check, nodes=nodes)
+    return result
 
 
 def _parallel(first, second, tolerance, candidates=None):
