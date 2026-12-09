@@ -629,3 +629,31 @@ def test_a_ruling_bent_off_the_support_is_not_a_rectangle_however_it_is_split(sw
     points = [(1+8*t*min(z, 1-z), 0., z) for z in heights]
     down = [ArrangementPath(LinePath(a, b)) for a, b in zip(points, points[1:])]
     assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((bottom, up, top, *down),)), t) is False
+
+
+# --- Codex review of decision 24, finding 2 (pre-existing): a single arc's delta anchoring moves its anchored end by
+# the arc's azimuth error; near the side-end threshold that flipped the verdict. The end checks must agree for the
+# delta anchoring and for the arc's own azimuth (period shift), else a typed refusal.
+
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("centre, start, expected", [
+    (.5, -7.629400747054479e-06, True),        # own start .999997 t before the chart start, anchored .999995 t
+    (.5, -7.629424398267749e-06, None),        # own 1.0000001 t (beyond), anchored .9999976 t: was True
+    (.5, -7.62944652359629e-06, False),        # own 1.000003 t, anchored 1.0000005 t
+    (-.5, -7.629342539568188e-06, True),       # own .999997 t, anchored .9999995 t
+    (-.5, -7.629364664727929e-06, None),       # own .9999999 t (within), anchored 1.0000024 t: was False
+    (-.5, -7.6293661906010145e-06, False),     # own 1.0000001 t, anchored 1.0000026 t
+])
+def test_a_copy_anchored_arc_end_is_checked_with_its_own_azimuth(sign, centre, start, expected):
+    t = 2.**-20
+    W = math.tau-10*t
+    r = 1/8
+    domain = _rectangle(0., sign*W, r, 1.)
+    end = W*(1-.5*t)
+    arc = EllipticArc((centre*t, 0., 0.), (r, 0., 0.), (0., r, 0.), sign*start, sign*(end-start))
+    domain = _with_bottom(domain, arc)
+    if expected is None:
+        with pytest.raises(TrimMembershipRefusal, match="coverage start is not decided"):
+            _rectangular_cylinder(domain, t)
+    else:
+        assert _rectangular_cylinder(domain, t) is expected

@@ -1544,6 +1544,7 @@ def _rectangular_cylinder(domain, tolerance):
     support = domain.support
     covered = {side: [] for side in range(4)}
     anchored = set()   # cap sides holding a piece whose ends lift to different chart copies (decision 24)
+    period_ends = {}   # side -> (lower, upper) of a copy-anchored arc with its own ends' azimuths (period shift)
     from fractions import Fraction
     from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
     from .r4_angular_loop import station_uv
@@ -1757,6 +1758,24 @@ def _rectangular_cylinder(domain, tolerance):
                 fits = [anchored for anchored in (from_start, from_end) if spans(*anchored)]
                 if len(fits) != 1:
                     refuse("the ends of an arc are lifted onto different chart copies")
+                # The anchored end is moved by the arc's parameter sweep, which differs from its own azimuth by
+                # the arc's azimuth error (Codex review of decision 24: that error flipped a single arc's end check
+                # either way). The same end shifted by a whole period P = 2 pi/|sweep| keeps its own azimuth; the
+                # side end checks below must agree for both (owner decision C-cap keeps the delta anchoring for the
+                # coverage; a disagreement is a typed refusal).
+                pi = Canonical(1).pi()
+                period = Box(2*pi.lo/abs(exact(support.sweep_angle)), 2*pi.hi/abs(exact(support.sweep_angle)))
+
+                def by_period(original, target):
+                    shifts = (Box(original.lo-period.hi, original.hi-period.lo),
+                              Box(original.lo+period.lo, original.hi+period.hi))
+                    middle = (target.lo+target.hi)/2
+                    return min(shifts, key=lambda box: abs((box.lo+box.hi)/2-middle))
+
+                if fits[0] is from_start:
+                    own = (start[0], by_period(end[0], from_start[1]))
+                else:
+                    own = (by_period(start[0], from_end[0]), end[0])
                 start, end = (fits[0][0], start[1]), (fits[0][1], end[1])
                 copy_anchored = True
         if full_turn and coordinate == 0:
@@ -1794,6 +1813,8 @@ def _rectangular_cylinder(domain, tolerance):
             return False
         if copy_anchored:
             anchored.add(side)
+            period_ends.setdefault(side, []).append((Box(min(own[0].lo, own[1].lo), min(own[0].hi, own[1].hi)),
+                                                     Box(max(own[0].lo, own[1].lo), max(own[0].hi, own[1].hi))))
         first, second = start[varying], end[varying]
         covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
@@ -1857,6 +1878,8 @@ def _rectangular_cylinder(domain, tolerance):
                 # The reach starts at the first piece, not at 0: a piece below 0 must not hide the gap after it.
                 right = upper
         closed = within(right, 1, side)
+        if side in period_ends and len(intervals) == 1 and within(period_ends[side][0][1], 1, side) != closed:
+            closed = None
         if closed is None:
             refuse("the coverage end is not decided within the tolerance")
         if not closed:
@@ -1869,6 +1892,8 @@ def _rectangular_cylinder(domain, tolerance):
         # move by the arc's azimuth error, and a summed shortfall rejected a valid split cap).
         lowest = Box(min(lower.lo for lower, _ in intervals), min(lower.hi for lower, _ in intervals))
         begins = within(lowest, 0, side)
+        if side in period_ends and len(intervals) == 1 and within(period_ends[side][0][0], 0, side) != begins:
+            begins = None
         if begins is None:
             refuse("the coverage start is not decided within the tolerance")
         if not begins:
