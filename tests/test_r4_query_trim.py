@@ -196,10 +196,10 @@ def test_trace_witness_on_the_axis_has_no_unique_angle_and_is_refused():
 
     model, cylinder, _plane = _plane_across_full_turn_cylinder()
     trim = r4_query_trim.QueryTrim(model, cylinder.id)
-    with pytest.raises(TrimMembershipRefusal, match="no unique angular lift"):
+    with pytest.raises(TrimMembershipRefusal, match="no unique radial projection"):
         engine._inside_material_face(model, cylinder.id, None, None, trim, np.asarray((0., 0., .5)), 1e-8, project=True)
-    witness = trim.support_witness(np.asarray((0., .5, .5)))
-    assert np.allclose(witness, (0., 1., .5))
+    assert trim.contains_trace(np.asarray((0., .5, .5)), 1e-8)
+    assert not trim.contains_trace(np.asarray((0., .5, 1.5)), 1e-8)
 
 
 def test_band_gap_inside_is_certified_but_its_state_is_not():
@@ -225,3 +225,66 @@ def test_offset_square_root_bounds_are_exact_for_underflowing_squares():
         lo, hi = _sqrt_bounds(value)
         assert lo * lo <= value <= hi * hi
         assert hi - lo <= hi * Fraction(1, 2 ** 59)
+
+
+@pytest.mark.parametrize("stored_start", ["reduced", "unreduced"])
+def test_trace_witness_does_not_snap_an_exterior_point_onto_the_seam(stored_start):
+    # Codex r3: a full-turn cylinder whose stored start angle is 2e6 (same ray
+    # as its reduced value). A point 2e-8 before the trim's first ruling is
+    # outside at tolerance 1e-8 on both representations.
+    from math import atan2, cos, sin, tau
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+    from anygeometry import r4_query_trim
+
+    start = atan2(sin(2e6), cos(2e6))
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, start if stored_start == "reduced" else 2e6, tau)
+    a, b, c, d, e, f = model.add_points([(cos(start + t), sin(start + t), z) for z in (0., 1.) for t in (0., .3, .6)])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support)
+    trim = r4_query_trim.QueryTrim(model, face)
+    theta = start - 2e-8
+    assert not trim.contains_trace(np.asarray((cos(theta), sin(theta), .5)), 1e-8)
+    assert trim.contains_trace(np.asarray((.9 * cos(start + .3), .9 * sin(start + .3), .5)), 1e-8)
+
+
+@pytest.mark.parametrize("slope, point", [(1, (6e-9, 0., -6e-9)), (8, (1.6e-8, 0., -2e-9))])
+def test_trace_witness_beyond_a_cone_apex_stays_on_its_own_side(slope, point):
+    # Codex r3: the midpoint already lies on the extended support beyond the
+    # apex, within tolerance of the ruling; its own projection is itself.
+    from math import pi
+    from anygeometry import Cone, GeometryModel
+    from anygeometry.entities import OrientedEdge
+    from anygeometry import r4_query_trim
+
+    model = GeometryModel()
+    tip, a, b, c = model.add_points(((0, 0, 0), (slope, 0, 1), (.6 * slope, .8 * slope, 1), (0, slope, 1)))
+    edges = (model.add_line(tip, a), model.add_arc(a, b, c), model.add_line(c, tip))
+    face = model.add_face_from_loop(tuple(OrientedEdge(edge, True) for edge in edges),
+                                    surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, slope, 1, 0, pi / 2))
+    trim = r4_query_trim.QueryTrim(model, face)
+    assert trim.state(point, 1e-8) == "Boundary"
+    assert trim.contains_trace(np.asarray(point), 1e-8)
+    assert engine._inside_material_face(model, face, None, None, trim, np.asarray(point), 1e-8, project=True)
+
+
+def test_band_is_measured_to_the_trim_projected_onto_the_support():
+    # Owner decision 2026-12-09 (A, "projected trim"): the face material is a
+    # region on the support. The authored loop sits 8e-9 off a unit full-turn
+    # support; the line is 8e-9 past the projected ruling (1.13e-8 from the
+    # authored one) at tolerance 1e-8, so it is on the closed boundary.
+    from math import tau
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    r = 1 + 8e-9
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau)
+    a, b, c, d, e, f = model.add_points([(x, y, z) for z in (0, 1) for x, y in ((r, 0), (0, r), (-r, 0))])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    edge = model.handle("edge", model.add_line(*model.add_points(((1., -8e-9, .2), (1., -8e-9, .8)))))
+    assert query_intersection(model, edge, face).kind is IntersectionKind.CONTAINED

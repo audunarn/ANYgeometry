@@ -15,7 +15,10 @@ point instead, with no uv projection:
 3. a typed refusal (``TrimMembershipRefusal``).
 
 States are ``Interior``, ``Exterior`` and ``Boundary`` (within the tolerance of
-a trim boundary).
+a trim boundary). Owner decisions 2026-12-09: Boundary is inside the closed
+material (A, "edge = inside"); the band is measured to the trim projected onto
+the support, not to the authored 3D edges (A, "projected trim": the face
+material is a region on the support, as in AngularLoop and MaterialDomain).
 """
 
 from __future__ import annotations
@@ -79,29 +82,63 @@ class QueryTrim:
         """Certified closed-material membership (Boundary is inside, owner decision 2026-12-09)."""
         return self._guarded(point, tolerance)[0] != "Exterior"
 
-    def support_witness(self, point):
-        """The support point at the certified unique angular lift of a world ``point``.
+    def contains_trace(self, point, tolerance):
+        """Closed-material membership of the radial projection S of a world ``point``.
 
-        Used for a trace chord midpoint: the closed-form support inversion,
-        refused where the point has no unique angle (on the axis or apex).
+        Used for a trace chord midpoint, which lies off the support by the
+        chord sag: the witness is S itself (the support point at the point's
+        angle and height, on its side of a collapsed apex), built exactly as a
+        rational box, never by a float inversion or a uv average. A point with
+        no unique radial projection (on the axis) is refused.
         """
         try:
-            from .r4_angular_loop import _lift
-            from .r4_default_ordering import StoredChart
-            from .r4_trim_membership import _local_point
-
-            chart = StoredChart.bind(self.face_id, self.model.faces[self.face_id].surface)
-            boxes = tuple(Box(exact(float(x)), exact(float(x))) for x in point)
-            try:
-                _lift(Canonical(1), chart, _local_point(chart, boxes))
-            except _BudgetExhausted:
-                chart.refuse("query_trim_witness", "trace witness has no unique angular lift")
-            u, v = self.model.face_support_local_uv(self.face_id, point)
-            return self.model.face_support_point(self.face_id, u, v)
+            return self._contains_trace(point, tolerance)
         except TrimMembershipRefusal:
             raise
         except (GeometryError, ValueError, TypeError, OverflowError, ZeroDivisionError) as error:
             raise TrimMembershipRefusal(self.face_id, "query_trim_witness", str(error)) from error
+
+    def _contains_trace(self, point, tolerance):
+        from .r4_angular_loop import _radii
+        from .r4_default_ordering import StoredChart
+        from .r4_trim_membership import _linear, _local_point
+
+        self._bind()
+        if self._refusal is not None:
+            raise self._refusal
+        support = self.model.faces[self.face_id].surface
+        chart = self._loops[0] if self._loops is not None else StoredChart.bind(self.face_id, support)
+        boxes = tuple(Box(exact(float(x)), exact(float(x))) for x in point)
+        local = _local_point(chart, boxes)
+        if any(box.lo != box.hi for box in local):
+            chart.refuse("query_trim_witness", "trace witness has no exact local coordinates")
+        x, y, z = (box.lo for box in local)
+        if x == 0 and y == 0:
+            chart.refuse("query_trim_witness", "trace witness on the axis has no unique radial projection")
+        if self._certificate is None:
+            # The angular loops classify the patch point at the lifted angle
+            # and height: S itself, with no offset.
+            from .r4_angular_loop import _beyond_apex, _lift
+
+            engine = Canonical(1)
+            try:
+                uv = _beyond_apex(engine, chart, _lift(engine, chart, local))
+            except _BudgetExhausted:
+                chart.refuse("angular_loop_station", "trace witness has no unique angular lift")
+            _outer_chart, outer, holes = self._loops
+            return _combine(outer, holes, uv, exact(tolerance)) != "Exterior"
+        r0, r1 = _radii(support)
+        radius = abs(r0 + (r1 - r0) * z / chart.height)
+        rho_lo, rho_hi = _sqrt_bounds(x * x + y * y)
+        scale = Box(radius / rho_hi, radius / rho_lo)
+        local_s = (_scaled(x, scale), _scaled(y, scale), Box(z, z))
+        radial, transverse, axis = _frame_columns(chart, all_columns=True)
+        world = []
+        for i in range(3):
+            # P - origin = x radial + y transverse + z axis (stored frame columns).
+            part = _linear(local_s, (radial[i], transverse[i], axis[i]))
+            world.append(Box(chart.origin[i] + part.lo, chart.origin[i] + part.hi))
+        return classify_point(self._certificate, tuple(world), tolerance).state != "Exterior"
 
     def _guarded(self, point, tolerance):
         try:
@@ -121,8 +158,10 @@ class QueryTrim:
         chart, outer, holes = self._loops
         tolerance = exact(tolerance)
         uv, offset = _lift_point(chart, point)
-        # The loops classify the patch point S at the lifted chart coordinates;
-        # the query point P is |P - S| <= offset from it. Interior/Exterior with
+        # The loops classify the patch point S at the lifted chart coordinates
+        # against the trim projected onto the support (owner decision: the band
+        # is measured to the projected trim); the query point P is
+        # |P - S| <= offset from it. Interior/Exterior with
         # the band widened by the offset, or Boundary with it narrowed, hold
         # for P itself (closed material, owner decision 2026-12-09).
         wide = _combine(outer, holes, uv, tolerance + offset)
@@ -207,11 +246,16 @@ def _offset_bound(chart, local, radii):
     return _sqrt_bounds(gap * gap * k_squared)[1]
 
 
-def _frame_columns(chart):
+def _frame_columns(chart, *, all_columns=False):
     from .r4_angular_patch import certified_support_patch_frame
 
     frame, _inverse = certified_support_patch_frame(chart.support, entities=(chart.face_id,))
-    return frame[0], frame[1]
+    return tuple(frame) if all_columns else (frame[0], frame[1])
+
+
+def _scaled(value, scale):
+    ends = sorted((value * scale.lo, value * scale.hi))
+    return Box(ends[0], ends[1])
 
 
 def _sqrt_bounds(value):

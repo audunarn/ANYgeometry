@@ -1509,17 +1509,16 @@ def _inside_material_face(model, face_id, uv, loops, query_trim, world_point, to
     """Closed trim membership: certified from a world point on Cylinder/Cone faces.
 
     A point within ``tolerance`` of a trim boundary is in the closed material
-    (owner decision 2026-12-09). With ``project`` the world point (a trace
-    chord midpoint) is first mapped to the face's support by the closed-form
-    support inversion, never by a seeded projection or a uv average, so the
-    witness does not depend on the chart copy of either endpoint; a midpoint
-    with no unique angle (on the axis) is refused. A TrimMembershipRefusal
+    (owner decision 2026-12-09). With ``project`` the world point is a trace
+    chord midpoint and the witness is its exact radial projection onto the
+    support (QueryTrim.contains_trace), never a seeded projection, a float
+    inversion or a uv average, so no chart copy changes the decision. A TrimMembershipRefusal
     propagates to the caller, which reports it.
     """
     if query_trim is None:
         return _inside_face(model, face_id, uv, loops)
     if project:
-        world_point = query_trim.support_witness(world_point)
+        return query_trim.contains_trace(world_point, tolerance)
     return query_trim.contains(world_point, tolerance)
 
 
