@@ -149,7 +149,14 @@ def bezier_contact_split_parameter(event, descendant, previous):
     return float(parameter)
 
 
-def _support_roots(curve, support, tolerance, check):
+def _support_roots(curve, support, tolerance, check, *, certify_roots=True):
+    """Main's support answer: ``None`` (curve on the support) or contact stations.
+
+    On a cylinder the answer is main's float result, proved by
+    ``r4_legacy_member_support`` or refused (R4 item E2). ``certify_roots=False``
+    is for callers that only test for ``None``; a tuple is then main's float
+    tuple, unchecked, which those callers reject.
+    """
     from .nurbs import NurbsSurface, CurveOnSurface, _IDENTITY
     from .support_curves import PlaneNurbsCurve
     if isinstance(support, NurbsSurface):
@@ -196,6 +203,16 @@ def _support_roots(curve, support, tolerance, check):
         if type(curve) is BezierPath:
             return polynomial_support_roots(curve.controls, support, tolerance, check)
         raise GeometryError("R4 cylinder member path has no certified support events")
+    published = _legacy_cylinder_roots(curve, support, tolerance, check)
+    if isinstance(support, Cylinder):
+        from .r4_legacy_member_support import certify_cylinder_support
+        return certify_cylinder_support(curve, support, tolerance, published, check,
+                                        certify_roots=certify_roots)
+    return published
+
+
+def _legacy_cylinder_roots(curve, support, tolerance, check):
+    """Main's float cylinder predicate, kept bit-identical; proved by the caller."""
     project = np.eye(3)-np.outer(support.axis, support.axis)
     implicit_tolerance = tolerance*(2*support.radius+tolerance)
     if isinstance(curve, EllipticArc):

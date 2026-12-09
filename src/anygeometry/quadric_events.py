@@ -100,6 +100,23 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
 
 def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
     from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+    if isinstance(curve, (LinePath, EllipticArc, BezierPath)):
+        # R4 E2: main's float answer is kept and proved (or refused) against the exact equation.
+        from .r4_legacy_member_support import certify_quadric_support
+
+        def check():
+            if cancellation_check is not None and cancellation_check():
+                raise GeometryError("curve/quadric predicate cancelled")
+        published, coefficients, origin = _legacy_curve_quadric_roots(curve, quadric, tolerance,
+                                                                      cancellation_check)
+        return certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check)
+    return _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
+
+
+def _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
+    """Main's predicate; for a line, arc or Bezier also its exact equation and expansion point."""
+    from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import CylinderIntersectionCurve, EllipticArc
     if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
         return curve.roots_on(quadric, tolerance=tolerance, cancellation_check=cancellation_check)
@@ -115,8 +132,8 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
         md = [sum(m[i][j] * d[j] for j in range(3)) for i in range(3)]
         coefficients = (c, 2 * sum(l[i] * d[i] for i in range(3)), sum(d[i] * md[i] for i in range(3)))
         if all(v == 0 for v in coefficients) or _lies_on(curve, quadric, coefficients, tolerance):
-            return None
-        return _quadratic_roots(*coefficients)
+            return None, coefficients, start
+        return _quadratic_roots(*coefficients), coefficients, start
     if isinstance(curve, EllipticArc):
         center = tuple(float(v) for v in curve.center)
         m, l, c = quadric.exact_relative(center)
@@ -130,10 +147,10 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
         coefficients = (c + (uu + vv) / 2, 2 * sum(l[i] * u[i] for i in range(3)),
                         2 * sum(l[i] * v[i] for i in range(3)), (uu - vv) / 2, uv)
         if all(x == 0 for x in coefficients) or _lies_on(curve, quadric, coefficients, tolerance):
-            return None
+            return None, coefficients, center
         angles = trigonometric_roots(coefficients, start=curve.start_angle, sweep=curve.sweep_angle,
                                      tolerance=4 * _EPS, cancellation_check=cancellation_check)
-        return _clip_unit((a - curve.start_angle) / curve.sweep_angle for a in angles)
+        return _clip_unit((a - curve.start_angle) / curve.sweep_angle for a in angles), coefficients, center
     if isinstance(curve, BezierPath):
         controls = np.asarray(curve.controls, dtype=float)
         origin = tuple(float(v) for v in controls[0])
@@ -158,9 +175,9 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
             for index, value in enumerate(powers[i]):
                 total[index] += 2 * l[i] * value
         if all(x == 0 for x in total) or _lies_on(curve, quadric, total, tolerance):
-            return None
+            return None, total, origin
         roots = isolate_real_roots(total, tolerance=4 * _EPS, cancellation_check=cancellation_check)
-        return _clip_unit(r.witness for r in roots if -32 * _EPS <= r.witness <= 1 + 32 * _EPS)
+        return _clip_unit(r.witness for r in roots if -32 * _EPS <= r.witness <= 1 + 32 * _EPS), total, origin
     raise GeometryError("curve/quadric predicate is unsupported for this curve family")
 
 
