@@ -18,6 +18,10 @@ from .r4_trim_membership import _coordinates, _curve_station, _local_point
 from .surfaces import Cylinder
 
 
+# Operations after which the membership walk continues on a fresh engine.
+_RENEW_OPERATIONS = 100_000
+
+
 def _hull(*points):
     return tuple(Box(min(v.lo for v in values), max(v.hi for v in values))
                  for values in zip(*points, strict=True))
@@ -47,6 +51,19 @@ def _lift(engine, chart, point):
     return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
 
 
+def _principal(engine, chart, x, y):
+    """Angle relative to the chart centre, taking the cut representative near +pi."""
+    center = exact(chart.support.start_angle)+chart.sweep/2
+    sine, cosine = interval._sincos(engine, center)
+    along = interval._add(interval._product(x, cosine), interval._product(y, sine))
+    across = interval._sub(interval._product(y, cosine), interval._product(x, sine))
+    if not (along.lo <= 0 and across.lo <= 0 <= across.hi):
+        return engine.atan2(across, along)
+    if along.hi < 0:
+        return engine.add(engine.pi(), engine.atan(engine.div(across, along)))
+    raise _BudgetExhausted()
+
+
 def _radii(support):
     if type(support) is Cylinder:
         return exact(support.radius), exact(support.radius)
@@ -65,6 +82,11 @@ class _Span:
     coefficients: tuple
     kind: str
     fold_side: int | None = None
+    # Full-turn charts: the span's midpoint ray and its angle, so the span lifts
+    # continuously through the chart seam, and the integer chart copy chained
+    # from the previous span.
+    reference: tuple | None = None
+    copy: int = 0
 
     @classmethod
     def bind(cls, chart, curve):
@@ -89,6 +111,30 @@ class _Span:
         chart.refuse("angular_loop_source", f"unbound boundary curve {type(curve).__name__}")
 
     def uv(self, engine, t):
+        if self.kind == "cylinder_branch":
+            u, v = self.cylinder_uv(engine, t)[0]
+        else:
+            u, v = self._lifted(engine, self._point(engine, t))
+        if self.copy:
+            u = interval._add(u, engine.box(self.copy))
+        return u, v
+
+    def _lifted(self, engine, point):
+        if self.reference is None:
+            return _lift(engine, self.chart, point)
+        x, y, z = point
+        (mx, my), phase = self.reference
+        along = interval._add(interval._product(x, mx), interval._product(y, my))
+        across = interval._sub(interval._product(mx, y), interval._product(my, x))
+        if along.lo <= 0 and across.lo <= 0 <= across.hi:
+            raise _BudgetExhausted()
+        phase = interval._add(phase, engine.atan2(across, along))
+        chart = self.chart
+        return (interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)),
+                interval._scale(z, 1/chart.height))
+
+    def _point(self, engine, t):
+        """Chart-local enclosure of the span over ``t`` (a lifted ray stands in on an axis ray)."""
         chart = self.chart
         if self.kind == "bezier_quadric":
             from .r4_branch_station import branch_jet
@@ -96,20 +142,18 @@ class _Span:
             if self.fold_side is not None:
                 t = Box((self.fold_side+t.lo)/2, (self.fold_side+t.hi)/2)
             point, = branch_jet(engine, self.coefficients[0], t, order=0, fold_side=self.fold_side)
-            return _lift(engine, chart, _local_point(chart, point))
+            return _local_point(chart, point)
         if self.kind == "quadric":
             from .r4_quadric_station import linear_branch_enclosure
 
             point = linear_branch_enclosure(engine, self.coefficients[0], t)
-            return _lift(engine, chart, _local_point(chart, point))
-        if self.kind == "cylinder_branch":
-            return self.cylinder_uv(engine, t)[0]
+            return _local_point(chart, point)
         if self.kind == "ellipse":
             center, u, v, angle, sweep = self.coefficients
             sine, cosine = _trig(engine, interval._add(engine.box(angle), interval._scale(t, sweep)))
             point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
                           for c, a, b in zip(center, u, v, strict=True))
-            return _lift(engine, chart, point)
+            return point
         controls = self.coefficients
         if len(controls) == 2:
             first, last = controls
@@ -122,13 +166,13 @@ class _Span:
                         if r0+(r1-r0)*end[2]/chart.height:
                             chart.refuse("angular_loop_lift", "boundary meets an axis without a native apex")
                 if any(ray[:2]):
-                    return _lift(engine, chart, (engine.box(ray[0]), engine.box(ray[1]), point[2]))
-            return _lift(engine, chart, point)
+                    return engine.box(ray[0]), engine.box(ray[1]), point[2]
+            return point
         nets = tuple(tuple(engine.box(value) for value in row) for row in controls)
         while len(nets) > 1:
             nets = tuple(tuple(interval._add(x, interval._product(t, interval._sub(y, x)))
                                for x, y in zip(a, b, strict=True)) for a, b in zip(nets, nets[1:]))
-        return _lift(engine, chart, nets[0])
+        return nets[0]
 
     def cylinder_uv(self, engine, t, *, measure_projection=False):
         from .r4_cylinder_branch import axial_range, world_range
@@ -220,21 +264,52 @@ class AngularLoop:
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
+    def _seam_spans(self, engine):
+        """Spans of a full-turn chart lifted through its seam onto one chain of chart copies."""
+        half, ends = engine.box(Fraction(1, 2)), (engine.box(0), engine.box(1))
+        quarter = Fraction(1, 4)
+        spans = []
+        for span in self.spans:
+            if span.kind != "cylinder_branch":
+                x, y, _ = span._point(engine, half)
+                span = replace(span, reference=((x, y), _principal(engine, self.chart, x, y)))
+            if spans:
+                previous = spans[-1].uv(engine, ends[1])[0]
+                gap = interval._sub(previous, span.uv(engine, ends[0])[0])
+                copy = round(_midpoint(gap))
+                if not (gap.lo-copy > -quarter and gap.hi-copy < quarter):
+                    raise _BudgetExhausted()
+                span = replace(span, copy=copy)
+            spans.append(span)
+        closing = interval._sub(spans[-1].uv(engine, ends[1])[0], spans[0].uv(engine, ends[0])[0])
+        turns = round(_midpoint(closing))
+        if not (closing.lo-turns > -quarter and closing.hi-turns < quarter):
+            raise _BudgetExhausted()
+        if turns:
+            self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
+        return tuple(spans)
+
     def _classify(self, engine, uv, tolerance_squared, check):
         chart = self.chart
         relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
         pi = engine.pi()
-        if relative.lo > pi.hi or relative.hi < -pi.hi:
-            return "Exterior"
-        # A query at the angular cut opposite the chart centre has two chart
-        # representatives. Its patch point is still exact, so the boundary
-        # band and the walk below are metric; only the final polygon side
-        # needs one representative and is replaced by the angular hull test.
-        cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
-        if cut and abs(chart.sweep) >= exact(tau):
-            raise _BudgetExhausted()
+        full_turn = abs(chart.sweep) >= exact(tau)
+        spans = self.spans
+        if full_turn:
+            # Every angle has a representative in each chart copy; the spans
+            # are chained through the seam and the query is tested in each copy.
+            cut = False
+            spans = self._seam_spans(engine)
+        else:
+            if relative.lo > pi.hi or relative.hi < -pi.hi:
+                return "Exterior"
+            # A query at the angular cut opposite the chart centre has two chart
+            # representatives. Its patch point is still exact, so the boundary
+            # band and the walk below are metric; only the final polygon side
+            # needs one representative and is replaced by the angular hull test.
+            cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in self.spans)
+        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in spans)
         connectors = tuple((_hull(last, first), last, first)
                            for (_, last), (first, _) in zip(partitions, partitions[1:]+partitions[:1], strict=True))
         for box, last, first in connectors:
@@ -250,7 +325,7 @@ class AngularLoop:
         uncertain = False
         visited = 0
         hull = [connector[0] for connector, _, _ in connectors]
-        for span, (first, last), (connector, _, following) in zip(self.spans, partitions, connectors, strict=True):
+        for span, (first, last), (connector, _, following) in zip(spans, partitions, connectors, strict=True):
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, 0)]
             while todo:
@@ -259,6 +334,10 @@ class AngularLoop:
                 visited += 1
                 if visited > 4096:
                     raise _BudgetExhausted()
+                if engine.operations > _RENEW_OPERATIONS:
+                    # Enclosures already formed stay valid; the visit bound
+                    # above, not one engine's operation count, bounds the walk.
+                    engine = Canonical(engine.level)
                 lower, upper, left, right, depth = todo.pop()
                 try:
                     box = _hull(span.uv(engine, engine.box(lower, upper)), left, right)
@@ -287,10 +366,23 @@ class AngularLoop:
             return self._exterior_across_cut(relative, hull, pi)
         from .exact_predicates import point_in_polygon
 
-        verdict = point_in_polygon(tuple(_midpoint(b) for b in uv), polygon)
-        if verdict is Outcome.EQUAL:
+        query = tuple(_midpoint(b) for b in uv)
+        copies = (0,)
+        if full_turn:
+            # Accepted boxes are metric-clear of the patch point, so no copy of
+            # the query lies in them and each copy has an exact polygon side.
+            lowest = min(vertex[0] for vertex in polygon)
+            highest = max(vertex[0] for vertex in polygon)
+            copies = range(int((lowest-query[0])//1), int((highest-query[0])//1)+1)
+        inside = 0
+        for copy in copies:
+            verdict = point_in_polygon((query[0]+copy, query[1]), polygon)
+            if verdict is Outcome.EQUAL:
+                raise _BudgetExhausted()
+            inside += verdict is Outcome.ABOVE
+        if inside > 1:
             raise _BudgetExhausted()
-        return "Interior" if verdict is Outcome.ABOVE else "Exterior"
+        return "Interior" if inside else "Exterior"
 
     def _exterior_across_cut(self, relative, hull, pi):
         """Exterior when every boundary lift stays clear of the query's angles.
@@ -331,15 +423,23 @@ class AngularLoop:
             first_radius = Box(-first_radius.hi, -first_radius.lo)
             angle = interval._add(angle, engine.pi())
         radial = interval._sub(first_radius, second_radius)
+        pi = engine.pi()
+        turns = round(_midpoint(angle)/(2*_midpoint(pi)))
+        if turns:
+            # The query and the box lie in different chart copies: compare
+            # their angles in the same copy.
+            angle = interval._sub(angle, interval._scale(Box(2*pi.lo, 2*pi.hi), turns))
         unwrapped = interval._square(angle)
         if unwrapped.lo > 0:
             near = min(abs(angle.lo), abs(angle.hi))
             far = max(abs(angle.lo), abs(angle.hi))
-            pi = engine.pi()
             # The nearest wrapped angle is at most pi. The sine of its half
-            # is bounded below by that wrapped angle divided by pi.
+            # is bounded below by that wrapped angle divided by pi, and by
+            # y - y**3/6 with y half the angle (both hold on [0, pi/2]).
             wrapped = min(near, max(0, 2*pi.lo-far))
-            angular = 4*first_radius.lo*second_radius.lo*(wrapped/pi.hi)**2
+            half = wrapped/2
+            sine = max(wrapped/pi.hi, half-half**3/6)
+            angular = 4*first_radius.lo*second_radius.lo*sine**2
         else:
             angular = 0
         distance = interval._square(axial).lo+interval._square(radial).lo+angular

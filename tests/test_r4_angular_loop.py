@@ -261,3 +261,54 @@ def test_station_behind_the_axis_of_a_sector_chart_is_exterior():
     assert domain.contains(LinePath((1, 0, .5), (1, 0, .5)), 0, 1e-9)
     for behind in ((-1, 0, .5), (-1e-12, 0, .5)):
         assert not domain.contains(LinePath(behind, behind), 0, 1e-9)
+
+
+def _half_cylinder(start):
+    from math import tau
+
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 7, 16.5, start, tau)
+    top = 12.041451884327381
+    loop = tuple(ArrangementPath(c) for c in (
+        EllipticArc((0, 0, 7), (7, 0, 0), (0, 7, 0), 0, pi), LinePath((-7, 0, 7), (-7, 0, top)),
+        EllipticArc((0, 0, top), (7, 0, 0), (0, 7, 7-top), pi, -pi), LinePath((7, 0, top), (7, 0, 7))))
+    return AngularLoop.bind(StoredChart.bind(1, support), loop)
+
+
+@pytest.mark.parametrize("start", [0, -1, 2, 3, pi/2])
+def test_full_turn_loop_is_chained_through_the_chart_seam(start):
+    # Regression (R4 hub loop closure): a loop crossing or ending on the seam
+    # of a full-turn chart had no lift there and was refused.
+    from math import tau
+
+    loop = _half_cylinder(start)
+    for angle, z, state in ((1.0, 7.5, "Interior"), (4.0, 7.5, "Exterior"), (1.0, 13.0, "Exterior")):
+        u = (angle-start)/tau
+        for copy in (-1, 0, 1):
+            assert loop.classify(((u % 1)+copy, z/16.5), 1e-9) == state
+
+
+def test_full_turn_query_just_outside_the_band_is_decided():
+    # Regression: the angular lower bound sin(x/2) >= x/pi left a zone between
+    # 0.64 and 1 band widths that could be neither cleared nor put on the boundary.
+    from math import tau
+
+    loop = _half_cylinder(2)
+    for offset, state in ((1.2e-9, "Exterior"), (-1.2e-9, "Interior"), (.5e-9, "Boundary")):
+        angle = -offset/7
+        assert loop.classify((((angle-2)/tau) % 1, 9/16.5), 1e-9) == state
+
+
+def test_full_turn_loop_that_winds_around_the_chart_is_refused():
+    from math import tau
+
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau)
+    loop = (ArrangementPath(EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, 0), 0, pi)),
+            ArrangementPath(EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, 0), pi, pi)))
+    with pytest.raises(TrimMembershipRefusal, match="winds around"):
+        AngularLoop.bind(StoredChart.bind(1, support), loop).classify((.25, .25), 1e-9)
