@@ -42,6 +42,7 @@ from .predicates import (
 )
 from .surfaces import CoonsSurface, Cone, Cylinder, Plane, RuledSurface, _surface_derivatives_many
 from .tolerance import feature_extent
+from .r4_trim_membership import TrimMembershipRefusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -1497,6 +1498,37 @@ def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, .
     return not any(_point_in_polygon(uv, hole) for hole in polygons[1:])
 
 
+def _query_trim(model, face_id: int):
+    """Certified membership binding for a Cylinder/Cone face (R4 E4), else None."""
+    from .r4_query_trim import QueryTrim, applies
+
+    return QueryTrim(model, face_id) if applies(model, face_id) else None
+
+
+def _inside_material_face(model, face_id, uv, loops, query_trim, world_point, tolerance) -> bool:
+    """Closed trim membership: certified from a world point on Cylinder/Cone faces.
+
+    A point within ``tolerance`` of a trim boundary is in the closed material
+    (owner decision 2026-12-09). ``world_point`` None uses the face's own
+    support point at ``uv``. A TrimMembershipRefusal propagates to the caller,
+    which reports it.
+    """
+    if query_trim is None:
+        return _inside_face(model, face_id, uv, loops)
+    if world_point is None:
+        world_point = model.face_support_point(face_id, float(uv[0]), float(uv[1]))
+    return query_trim.state(world_point, tolerance) != "Exterior"
+
+
+def _query_trim_refused(first, second, tolerance, algorithm, error):
+    return _result(
+        first, second, IntersectionKind.UNCLASSIFIED,
+        tolerance=tolerance,
+        algorithm=algorithm,
+        diagnostics=(f"r4_query_trim_refused:{error}",),
+    )
+
+
 def _curve_surface_samples(model, edge_id: int, face_id: int, count: int, chart: _PlaneChart | None = None):
     parameters = np.linspace(0.0, 1.0, count)
     points = _edge_points(model, edge_id, parameters)
@@ -1959,6 +1991,7 @@ def qualified_curve_face(
     try:
         chart = _plane_chart(model, face.id)
         trim_loops = _support_trim_loops(model, face.id)
+        query_trim = _query_trim(model, face.id)
         samples = (
             []
             if exact_on_support
@@ -2015,7 +2048,13 @@ def qualified_curve_face(
                 _projected, middle_uv, residual, _normal = _support_projection(
                     model, face.id, middle_point, (), chart
                 )
-            if not _inside_face(model, face.id, middle_uv, trim_loops):
+            try:
+                inside = _inside_material_face(
+                    model, face.id, middle_uv, trim_loops, query_trim, middle_point, tolerance
+                )
+            except TrimMembershipRefusal as error:
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", error)
+            if not inside:
                 continue
             parameters = (lower, upper)
             points = _edge_points(model, edge.id, parameters)
@@ -2100,7 +2139,15 @@ def qualified_curve_face(
     candidates.sort(key=lambda item: item[0])
     unique = []
     for candidate in candidates:
-        if candidate[3] > tolerance or not _inside_face(model, face.id, candidate[2], trim_loops):
+        if candidate[3] > tolerance:
+            continue
+        try:
+            inside = _inside_material_face(
+                model, face.id, candidate[2], trim_loops, query_trim, candidate[1], tolerance
+            )
+        except TrimMembershipRefusal as error:
+            return _query_trim_refused(edge, face, tolerance, "curve_surface_subdivision", error)
+        if not inside:
             continue
         if unique and abs(candidate[0] - unique[-1][0]) <= parameter_tolerance:
             if candidate[3] < unique[-1][3]:
@@ -3196,6 +3243,8 @@ def qualified_face_face(
         )
     first_trim = _support_trim_loops(model, first.id)
     second_trim = _support_trim_loops(model, second.id)
+    first_query_trim = _query_trim(model, first.id)
+    second_query_trim = _query_trim(model, second.id)
     segments = []
     edge_indices = ((0, 1), (1, 2), (2, 3), (3, 0))
     for row in range(count - 1):
@@ -3240,7 +3289,15 @@ def qualified_face_face(
             if len(deduplicated) == 2:
                 midpoint_first = 0.5 * (deduplicated[0][1] + deduplicated[1][1])
                 midpoint_second = 0.5 * (deduplicated[0][2] + deduplicated[1][2])
-                if _inside_face(model, first.id, midpoint_first, first_trim) and _inside_face(model, second.id, midpoint_second, second_trim):
+                try:
+                    inside = _inside_material_face(
+                        model, first.id, midpoint_first, first_trim, first_query_trim, None, tolerance
+                    ) and _inside_material_face(
+                        model, second.id, midpoint_second, second_trim, second_query_trim, None, tolerance
+                    )
+                except TrimMembershipRefusal as error:
+                    return _query_trim_refused(first, second, tolerance, "surface_surface_subdivision", error)
+                if inside:
                     segments.append((deduplicated[0], deduplicated[1]))
             elif len(deduplicated) == 4:
                 remaining = list(deduplicated)
@@ -3248,6 +3305,22 @@ def qualified_face_face(
                     start = remaining.pop(0)
                     nearest = min(range(len(remaining)), key=lambda index: float(np.linalg.norm(start[0] - remaining[index][0])))
                     end = remaining.pop(nearest)
+                    if first_query_trim is not None or second_query_trim is not None:
+                        # A saddle cell pairs its crossings by distance; on a
+                        # Cylinder/Cone face each pair still needs the
+                        # certified membership the two-crossing cells get.
+                        try:
+                            inside = _inside_material_face(
+                                model, first.id, 0.5 * (start[1] + end[1]), first_trim, first_query_trim,
+                                None, tolerance,
+                            ) and _inside_material_face(
+                                model, second.id, 0.5 * (start[2] + end[2]), second_trim, second_query_trim,
+                                None, tolerance,
+                            )
+                        except TrimMembershipRefusal as error:
+                            return _query_trim_refused(first, second, tolerance, "surface_surface_subdivision", error)
+                        if not inside:
+                            continue
                     segments.append((start, end))
             if len(segments) > policy.max_trace_segments:
                 return _result(
