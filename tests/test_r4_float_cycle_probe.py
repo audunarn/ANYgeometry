@@ -48,3 +48,30 @@ def test_a_hole_that_contains_the_probe_is_not_material():
     holed = MaterialDomain(7, domain.support, (outer, outer))
     assert _float_cycle(holed, edges, chain, 1e-9, 1e-12) is None
 
+
+
+@pytest.mark.parametrize("band", [(.02, .04), (1., 1.2)])
+def test_the_left_probe_step_is_proved_clear_of_every_arrangement_edge(band):
+    """Owner decision 15 on the default route (probe session, open item 1): a hole 20..40 tolerances above the
+    bottom edge of a cylinder rectangle (tolerance 1e-3). The unchecked 32-tolerance probe of the outer cycle landed
+    inside the hole: the outer face was not material and the hole had no owner (typed refusal). The step is now
+    proved clear of every arrangement edge (16 tolerances here): one cell owning the hole, as for a hole far away."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+
+    z0, z1 = band
+    domain = _rectangle(.3, 1., 2., 3.)
+    a, b = .7, .9
+
+    def at(angle, z):
+        return 2.*math.cos(angle), 2.*math.sin(angle), z
+
+    def arc(z):
+        return EllipticArc((0., 0., z), (2., 0., 0.), (0., 2., 0.), a, b-a)
+
+    hole = (ArrangementPath(LinePath(at(a, z0), at(a, z1))), ArrangementPath(arc(z1)),
+            ArrangementPath(LinePath(at(b, z1), at(b, z0))), ArrangementPath(arc(z0).subcurve(1., 0.)))
+    holed = MaterialDomain(7, domain.support, (domain.boundaries[0], hole))
+    arranged = arrange_material(holed, (), tolerance=1e-3, area_tolerance=1e-8)
+    assert [len(cell.holes) for cell in arranged.cells] == [1]

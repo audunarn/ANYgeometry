@@ -3473,10 +3473,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         if exact_cells:
             exact_chains.append(chain)
             return
-        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance)
+        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
+                                               boundaries=probe_bounds)
         if item is not None:
             cycles.append(item)
-    _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit)
+    # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
+    # must clear every arrangement edge (_float_cycle), bound once and only when that route is taken.
+    walked = []
+    _walk_cycles(edges, endpoints_by_edge, outgoing, check, walked.append)
+    probe_bounds = _ArrangementProbeBounds(domain, edges, walked, check)
+    for chain in walked:
+        visit(chain)
 
     if exact_cells and deferred:
         cells, retained, outer_area = _certified_planar_cells(
@@ -3624,10 +3631,37 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
             visit(tuple(chain))
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
-    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material)."""
-    loop = tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+class _ArrangementProbeBounds:
+    """Clearance pieces of every arrangement edge for ``certified_left_probe``, bound on first use: the spans and
+    connectors of every walked half-edge cycle, and the spans of edges in no walked cycle."""
+
+    def __init__(self, domain, edges, chains, check=None):
+        self.domain, self.edges, self.chains, self.check, self.pieces = domain, edges, tuple(chains), check, None
+
+    def __call__(self):
+        if self.pieces is None:
+            chart = self.domain._stored_angular_chart()
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
+            seen = {e for chain in self.chains for e, _ in chain}
+            for index in range(len(self.edges)):
+                if index not in seen:
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+            self.pieces = tuple(pieces)
+        return self.pieces
+
+
+def _chain_loop(edges, chain):
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
                  for e, direction in chain)
+
+
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None):
+    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
+
+    ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
+    only this cycle's pieces and the other edges' spans are used."""
+    loop = _chain_loop(edges, chain)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
@@ -3638,13 +3672,27 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
         return (chain, loop, area) if result.state == "Interior" else None
     if (type(domain.support) in (Cylinder, Cone) and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
-        # The left probe is an exact station box (the same 32 tolerance step as the float probe) classified by the
-        # exact angular loops; the float chart tangent and midpoint are not decisions of this route.
+        # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
+        # and midpoint are not decisions of this route. Owner decision 15 (probe session, open item 1): the step
+        # is proved clear of every arrangement edge except the source edge (certified_left_probe: 32 tolerances,
+        # then halved), so the probe lies in this cycle's face or across the source edge. Crossing the source
+        # edge (a domain boundary piece) can flip materialness, so the probe must also lie on the cycle's own side:
+        # inside its own loop for a positive cycle, outside it for a negative one; otherwise the step does not
+        # decide.
         chart = domain._stored_angular_chart()
-        point = r4_angular_loop.left_probe(chart, curve, tolerance)
-        material = (r4_angular_loop.AngularLoop.bind(chart, domain.boundaries[0]).classify(point, tolerance) == "Interior"
-                    and all(r4_angular_loop.AngularLoop.bind(chart, hole).classify(point, tolerance) == "Exterior"
-                            for hole in domain.boundaries[1:]))
+        bind = r4_angular_loop.AngularLoop.bind
+        own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
+                                                                                  domain.boundaries[1:]]
+        own_side = "Interior" if area > 0 else "Exterior"
+
+        def decide(point):
+            if own.classify(point, tolerance) != own_side:
+                return None
+            return (outer.classify(point, tolerance) == "Interior"
+                    and all(hole.classify(point, tolerance) == "Exterior" for hole in holes))
+        if boundaries is None:
+            boundaries = _ArrangementProbeBounds(domain, edges, [chain])
+        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide)
         return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
