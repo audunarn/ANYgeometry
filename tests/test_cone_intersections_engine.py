@@ -276,9 +276,32 @@ def test_a_cone_tip_on_a_cylinder_wall(axis_degrees):
     # that tolerance; R4 does not decide by a tolerance, so the junction is a typed refusal and the
     # model is left unchanged. (The facet whose branch ends exactly at the apex is certified.)
     checksum = to_dict(model)["checksum"]["value"]
-    with pytest.raises(GeometryError, match="cone_ordering: junction mixes regular and collapsed chart endpoints"):
+    with pytest.raises(GeometryError,
+                       match="refused on face 5: cone_ordering: junction mixes regular and collapsed chart endpoints"):
         _run(model, faces)
     assert to_dict(model)["checksum"]["value"] == checksum
+
+
+@pytest.mark.parametrize("tilt_degrees", (0., 30.))
+def test_a_decomposition_seam_keeps_an_apex_at_the_top_exactly(tilt_degrees):
+    """Codex seam2 r6: with the apex at v = 1 (radius_end == 0) and a height whose apex z = 2**-52
+    is exact, clipping re-evaluated the seam's end and rounded the apex to z = 0, refusing in
+    cone_ordering. The seam now starts at the apex, so the result is the one of an exact unit
+    height. (Top-apex facets cut by an interior-ended trace still refuse with an unresolved
+    bridge; that is an open item, pinned here only as 'same as the exact height'.)"""
+    def outcome(height):
+        model = cone(1.5, 0., height, origin=(0., 0., -1.), circumferential_segments=8)
+        faces = sorted(model.faces)
+        t = math.radians(tilt_degrees)
+        faces.append(_plate(model, (.8, 0., -1+height/2), np.array([0., math.sin(t), math.cos(t)]), .4))
+        try:
+            _run(model, faces)
+        except GeometryError as error:
+            return str(error)
+        return len(model.faces)
+    rounded = outcome(1+2.**-52)
+    assert "cone_ordering" not in str(rounded)
+    assert rounded == outcome(1.)
 
 
 def test_two_pointed_cones_with_a_common_apex_meet_along_common_generators():
