@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from math import tau
 
 from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
@@ -177,9 +178,9 @@ def _local_patch(engine, chart, uv):
     start = exact(chart.support.start_angle)
     r0, r1 = _radii(chart.support)
     sine, cosine = _trig(engine, interval._add(engine.box(start), interval._scale(u, chart.sweep)))
+    # A negative radius is the point of the double cone beyond a collapsed
+    # apex: the same exact formula, on the opposite nappe.
     radius = interval._add(engine.box(r0), interval._scale(v, r1-r0))
-    if radius.lo < 0:
-        raise _BudgetExhausted()
     return interval._product(radius, cosine), interval._product(radius, sine), interval._scale(v, chart.height)
 
 
@@ -225,7 +226,12 @@ class AngularLoop:
         pi = engine.pi()
         if relative.lo > pi.hi or relative.hi < -pi.hi:
             return "Exterior"
-        if max(abs(relative.lo), abs(relative.hi)) >= pi.lo:
+        # A query at the angular cut opposite the chart centre has two chart
+        # representatives. Its patch point is still exact, so the boundary
+        # band and the walk below are metric; only the final polygon side
+        # needs one representative and is replaced by the angular hull test.
+        cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
+        if cut and abs(chart.sweep) >= exact(tau):
             raise _BudgetExhausted()
         target = _local_patch(engine, chart, uv)
         partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in self.spans)
@@ -243,6 +249,7 @@ class AngularLoop:
         polygon = []
         uncertain = False
         visited = 0
+        hull = [connector[0] for connector, _, _ in connectors]
         for span, (first, last), (connector, _, following) in zip(self.spans, partitions, connectors, strict=True):
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, 0)]
@@ -257,6 +264,7 @@ class AngularLoop:
                     box = _hull(span.uv(engine, engine.box(lower, upper)), left, right)
                     if self._clear(engine, uv, box, tolerance_squared):
                         polygon.append(tuple(_midpoint(b) for b in right))
+                        hull.append(box[0])
                         continue
                 except _BudgetExhausted:
                     pass
@@ -275,12 +283,32 @@ class AngularLoop:
                 uncertain = True
         if uncertain:
             raise _BudgetExhausted()
+        if cut:
+            return self._exterior_across_cut(relative, hull, pi)
         from .exact_predicates import point_in_polygon
 
         verdict = point_in_polygon(tuple(_midpoint(b) for b in uv), polygon)
         if verdict is Outcome.EQUAL:
             raise _BudgetExhausted()
         return "Interior" if verdict is Outcome.ABOVE else "Exterior"
+
+    def _exterior_across_cut(self, relative, hull, pi):
+        """Exterior when every boundary lift stays clear of the query's angles.
+
+        The boundary lifts are principal angles in (-pi, pi), so the region they
+        bound lies in their angular hull. The query's angles, reduced to the same
+        range, lie within ``reach`` of the cut at +-pi.
+        """
+        sweep = self.chart.sweep
+        lowest = min(interval._scale(interval._sub(box, Box(Fraction(1, 2), Fraction(1, 2))), sweep).lo for box in hull)
+        highest = max(interval._scale(interval._sub(box, Box(Fraction(1, 2), Fraction(1, 2))), sweep).hi for box in hull)
+        if relative.hi >= pi.lo:
+            reach = max(relative.hi-pi.lo, pi.hi-relative.lo)
+        else:
+            reach = max(-pi.lo-relative.lo, relative.hi+pi.hi)
+        if highest < pi.lo-reach and lowest > reach-pi.lo:
+            return "Exterior"
+        raise _BudgetExhausted()
 
     def _clear(self, engine, uv, enclosure, tolerance_squared):
         if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
@@ -289,11 +317,20 @@ class AngularLoop:
         r0, r1 = _radii(chart.support)
         first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
         second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
-        if first_radius.lo < 0 or second_radius.lo < 0:
+        if second_radius.lo < 0:
             return False
         axial = interval._scale(interval._sub(uv[1], enclosure[1]), chart.height)
-        radial = interval._sub(first_radius, second_radius)
         angle = interval._scale(interval._sub(uv[0], enclosure[0]), chart.sweep)
+        if first_radius.lo < 0 <= first_radius.hi:
+            # The query patch point lies within max(|radius|) of the axis.
+            radial = max(0, second_radius.lo-max(-first_radius.lo, first_radius.hi))
+            distance = interval._square(axial).lo+radial*radial
+            return (1-self.metric_error)*distance > tolerance_squared
+        if first_radius.hi < 0:
+            # Beyond the apex: radius |r| at the opposite angle.
+            first_radius = Box(-first_radius.hi, -first_radius.lo)
+            angle = interval._add(angle, engine.pi())
+        radial = interval._sub(first_radius, second_radius)
         unwrapped = interval._square(angle)
         if unwrapped.lo > 0:
             near = min(abs(angle.lo), abs(angle.hi))
@@ -336,6 +373,61 @@ class AuthoredAngularLoops:
         self.chart.refuse("angular_loop_source", "authored certificate does not bind the query loop")
 
 
+def _exact_line_station(chart, curve, parameter):
+    if type(curve) is LineRange:
+        first, last = (curve.exact_point(t) for t in (0, 1))
+    elif type(curve) is LinePath:
+        first, last = curve.start, curve.end
+    else:
+        return None
+    first, last = (_coordinates(p, chart.origin, chart.frame) for p in (first, last))
+    return tuple(a+(b-a)*parameter for a, b in zip(first, last, strict=True))
+
+
+def _singular_station_uv(engine, chart, point):
+    """Chart coordinates of an exact station that has no principal angular lift.
+
+    A station exactly at a collapsed cone apex maps to the whole chart segment of
+    that height; a station strictly behind the axis of a sector chart takes the
+    representative through the angular cut opposite the chart centre. Membership
+    of both is decided by ``AngularLoop.classify`` from the patch metric alone.
+    """
+    if abs(chart.sweep) >= exact(tau):
+        return None
+    x, y, z = point
+    height = z/chart.height
+    if not x and not y:
+        r0, r1 = _radii(chart.support)
+        if r0+(r1-r0)*height:
+            return None
+        return Box(Fraction(0), Fraction(1)), engine.box(height)
+    center = exact(chart.support.start_angle)+chart.sweep/2
+    sine, cosine = interval._sincos(engine, center)
+    along = interval._add(interval._scale(cosine, x), interval._scale(sine, y))
+    if along.hi >= 0:
+        return None
+    across = interval._sub(interval._scale(cosine, y), interval._scale(sine, x))
+    phase = engine.add(engine.pi(), engine.atan(engine.div(across, along)))
+    return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), engine.box(height)
+
+
+def _beyond_apex(engine, chart, uv):
+    """Chart coordinates whose patch point is the radial projection of the station.
+
+    A station beyond a collapsed cone apex lifts to a height with negative
+    chart radius. That patch point lies at the opposite angle, so the angle is
+    turned by pi to keep the projection on the station's own side of the axis.
+    """
+    u, v = uv
+    r0, r1 = _radii(chart.support)
+    radius = interval._add(engine.box(r0), interval._scale(v, r1-r0))
+    if radius.hi >= 0:
+        return uv
+    relative = interval._scale(interval._sub(u, engine.box(Fraction(1, 2))), chart.sweep)
+    turn = engine.pi() if relative.hi <= 0 else engine.neg(engine.pi())
+    return interval._add(u, interval._scale(turn, 1/chart.sweep)), v
+
+
 def station_uv(chart, curve, parameter):
     engine = Canonical(1)
     parameter = exact(parameter)
@@ -343,10 +435,20 @@ def station_uv(chart, curve, parameter):
         chart.refuse("angular_loop_station", "station lies outside the finite curve")
     try:
         if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve):
-            return _Span.bind(chart, curve).uv(engine, engine.box(parameter))
-        point, _ = _curve_station(engine, chart, curve, parameter)
-        return _lift(engine, chart, _local_point(chart, point))
+            uv = _Span.bind(chart, curve).uv(engine, engine.box(parameter))
+        else:
+            point, _ = _curve_station(engine, chart, curve, parameter)
+            uv = _lift(engine, chart, _local_point(chart, point))
+        return _beyond_apex(engine, chart, uv)
     except _BudgetExhausted:
+        point = _exact_line_station(chart, curve, parameter)
+        if point is not None:
+            try:
+                uv = _singular_station_uv(engine, chart, point)
+            except _BudgetExhausted:
+                uv = None
+            if uv is not None:
+                return uv
         chart.refuse("angular_loop_station", "station has no unique angular lift")
 
 

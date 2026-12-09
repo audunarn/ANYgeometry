@@ -212,3 +212,52 @@ def test_standalone_refuses_a_multiple_turn_chart():
             ArrangementPath(LinePath((1, 0, 1), (1, 0, 0))))
     with pytest.raises(AngularPatchRefusal, match="unbound_full_or_multiple_turn"):
         MaterialDomain(1, support, (loop,)).contains_uv((.5, .5), 1e-9)
+
+
+def _pointed_sector():
+    from math import cos, sin
+
+    from anygeometry import Cone
+
+    support = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0, 1, 1, 0, 1)
+    corner = (cos(1), sin(1), 1)
+    loop = (ArrangementPath(LinePath((0, 0, 0), (1, 0, 1))),
+            ArrangementPath(EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), 0, 1)),
+            ArrangementPath(LinePath(corner, (0, 0, 0))))
+    return MaterialDomain(1, support, (loop,))
+
+
+def test_station_exactly_at_a_collapsed_apex_is_on_the_boundary():
+    # Regression (R4 class F): an exact apex station had no angular lift.
+    domain = _pointed_sector()
+    apex = LinePath((0, 0, 0), (0, 0, 0))
+    assert domain.contains(apex, 0, 1e-9)
+    assert not domain.contains(apex, 0, 1e-9, boundary=False)
+
+
+def test_station_beyond_the_apex_projects_to_its_own_side():
+    # Regression (R4 classes F/H): a station on the far nappe lifted to a
+    # negative chart radius and was refused.
+    from math import cos, sin
+
+    domain = _pointed_sector()
+    near = (-1e-17*cos(.5), -1e-17*sin(.5), -1e-17)
+    far = (-.5*cos(.5), -.5*sin(.5), -.5)
+    assert domain.contains(LinePath(near, near), 0, 1e-9)
+    assert not domain.contains(LinePath(far, far), 0, 1e-9)
+
+
+def test_station_behind_the_axis_of_a_sector_chart_is_exterior():
+    # Regression (R4 class F, k6): the station sits exactly at the angular cut
+    # opposite the chart centre.
+    from math import cos, sin
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.5, 1)
+    a, b = (cos(-.5), sin(-.5)), (cos(.5), sin(.5))
+    loop = tuple(ArrangementPath(curve) for curve in (
+        EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), -.5, 1), LinePath((*b, 0), (*b, 1)),
+        EllipticArc((0, 0, 1), (1, 0, 0), (0, 1, 0), .5, -1), LinePath((*a, 1), (*a, 0))))
+    domain = MaterialDomain(1, support, (loop,))
+    assert domain.contains(LinePath((1, 0, .5), (1, 0, .5)), 0, 1e-9)
+    for behind in ((-1, 0, .5), (-1e-12, 0, .5)):
+        assert not domain.contains(LinePath(behind, behind), 0, 1e-9)
