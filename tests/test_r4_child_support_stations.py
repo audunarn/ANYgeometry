@@ -118,3 +118,25 @@ def test_a_full_turn_child_ending_at_the_seam_keeps_the_float_value_chart(monkey
     curves = _patch(support, math.pi-.5, math.pi, 0., 1.)
     order, child = _run(monkeypatch, support, curves, 1e-9)
     assert order == [0, 1, 2, 3] and child.start_angle == pytest.approx(math.pi-.5) and child.sweep_angle == pytest.approx(.5)
+
+
+def test_two_lowest_corner_rows_that_cannot_be_told_apart_are_a_refusal(monkeypatch):
+    """Owner decision 2026-12-09 (changed result vs main): a lowest ruling split inside the tolerance gives two
+    bottom rows at the same azimuth whose boxes are not singletons; main picks the first, the exact route
+    refuses because the start corner is not decided."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2., 10., 0., math.pi)
+    # the LEFT ruling (angle 0) is split: its two ends are bottom candidates with the same azimuth
+    radius = support.radius
+    def point(angle, z):
+        return radius*math.cos(angle), radius*math.sin(angle), z
+    u, v = (radius, 0., 0.), (0., radius, 0.)
+    def arc(z):
+        return EllipticArc((0., 0., z), u, v, 0., math.pi)
+    curves = [arc(1.), LinePath(point(math.pi, 1.), point(math.pi, 9.)), arc(9.).subcurve(1., 0.),
+              LinePath(point(0., 9.), point(0., 1.+1e-10)), LinePath(point(0., 1.+1e-10), point(0., 1.))]
+    # start at the split ruling's lower part: rows (0, bottom+1e-10) and (0, bottom) tie in azimuth
+    curves = curves[3:]+curves[:3]
+    with pytest.raises(TrimMembershipRefusal):
+        _run(monkeypatch, support, curves, 1e-9)
