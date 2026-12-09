@@ -377,12 +377,35 @@ def _polynomial_sum(length, *terms):
     return result
 
 
-def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check):
+def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check, *, authored=None):
     return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
-                                                    origin, guarded), check)
+                                                    origin, guarded, authored), check)
 
 
-def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin, check):
+def authored_cone_relative(quadric, authored, frame_origin):
+    """Exact ``(M, l, c)`` about ``frame_origin`` of the authored cone (R4 decision 40).
+
+    ``authored`` is ``(radius_start, radius_end, height)``: the slope is the
+    exact ``(r1 - r0)/h`` of the stored doubles, not main's rounded
+    ``fl((r1 - r0)/h)``. Origin and axis are the stored ones, the axis read
+    as unit exactly as main's cone form reads it (``Q(w) = w.w - (1 + k^2)
+    (a.w)^2 - 2 r0 k a.w - r0^2``).
+    """
+    r0, r1, height = (Fraction(value) for value in authored)
+    if height <= 0:
+        _refuse("a cone needs a positive height")
+    k = (r1-r0)/height
+    a = exact_vector(quadric.axis)
+    d = tuple(Fraction(f)-Fraction(o) for f, o in zip(frame_origin, quadric.origin, strict=True))
+    m = tuple(tuple(Fraction(int(i == j))-(1+k*k)*a[i]*a[j] for j in range(3)) for i in range(3))
+    l_own = tuple(-r0*k*c for c in a)
+    md = tuple(sum(m[i][j]*d[j] for j in range(3)) for i in range(3))
+    linear = tuple(md[i]+l_own[i] for i in range(3))
+    constant = sum(d[i]*md[i] for i in range(3))+2*sum(l_own[i]*d[i] for i in range(3))-r0*r0
+    return m, linear, constant
+
+
+def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin, check, authored=None):
     """Prove main's ``curve_quadric_roots`` answer for a line, Bezier path or elliptic arc.
 
     ``coefficients`` is main's exact support equation of the curve (power basis
@@ -390,6 +413,8 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
     float point main expanded the quadric about. ``None`` is proved as main's
     first-order band ``|Q(C)| <= tol*|grad Q(C)|`` at every curve point (main
     tested nine samples); stations as in ``certify_cylinder_support``.
+    With ``authored`` cone data the proof is against the authored cone, not
+    the rounded ``quadric`` main computed with (R4 decision 40).
     """
     from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import EllipticArc
@@ -398,7 +423,15 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
     tol = Fraction(tolerance)
     if tol < 0:
         _refuse("negative tolerance")
-    matrix, linear, _constant = quadric.exact_relative(origin)
+    if authored is not None:
+        from .quadric_events import exact_curve_equation
+
+        def exact_relative(frame_origin):
+            return authored_cone_relative(quadric, authored, frame_origin)
+        coefficients, origin = exact_curve_equation(curve, exact_relative)
+        matrix, linear, _constant = exact_relative(origin)
+    else:
+        matrix, linear, _constant = quadric.exact_relative(origin)
     if any(matrix[i][j] != matrix[j][i] for i in range(3) for j in range(i)):
         _refuse("a quadric with a nonsymmetric matrix has no certified expansion")
     if isinstance(curve, EllipticArc):

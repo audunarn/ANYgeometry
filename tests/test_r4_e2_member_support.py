@@ -276,3 +276,30 @@ def test_codex_r3_a_failed_span_enclosure_does_not_abort_the_matching():
     a = .7071067811865474
     curve = EllipticArc((0, 0, 0), (a, 1.225, 0), (a, -1.225, 0), .5, .5)
     assert roots(curve, C, 1e-7) == _legacy_cylinder_roots(curve, C, 1e-7, lambda: None)
+
+
+# -- R4 decision 40: the cone is the authored radii/height, not the rounded slope -------------------
+
+THIRD_CONE = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0., 1., 3.)         # exact slope 1/3, stored fl(1/3)
+ROUNDED_CONE = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0., 1/3, 1.)      # exact slope fl(1/3): same QuadricSupport
+RULING = LinePath((1/3, 0, 1), (2/3, 0, 2))                             # on the rounded cone, 2^-54/3 off the authored
+
+
+@pytest.mark.parametrize("tolerance", [0., 1e-17])
+def test_decision_40_whole_curve_answer_is_proved_on_the_authored_cone(tolerance):
+    with pytest.raises(R4MemberSupportRefusal):
+        roots(RULING, THIRD_CONE, tolerance)
+
+
+def test_decision_40_the_authored_cone_keeps_main_within_tolerance():
+    assert roots(RULING, THIRD_CONE, 1e-15) is None
+    assert roots(RULING, ROUNDED_CONE, 0.) is None
+
+
+def test_decision_40_the_memo_separates_cones_that_share_a_rounded_slope():
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_events import curve_quadric_roots
+    assert QuadricSupport.from_surface(THIRD_CONE) == QuadricSupport.from_surface(ROUNDED_CONE)
+    assert curve_quadric_roots(RULING, ROUNDED_CONE, tolerance=0.) is None
+    with pytest.raises(R4MemberSupportRefusal):
+        curve_quadric_roots(RULING, THIRD_CONE, tolerance=0.)
