@@ -1376,6 +1376,10 @@ from .nurbs import CurveOnSurface, NurbsCurve  # noqa: E402
 from .support_curves import PlaneNurbsCurve  # noqa: E402
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve  # noqa: E402
 from .line_ranges import LineRange  # noqa: E402
+from .rational_conic_span import RationalConicSpan  # noqa: E402
+from .retained_cylinder_branch import RetainedCylinderBranch  # noqa: E402
+from .algebraic_trim_span import AlgebraicTrimSpan  # noqa: E402
 
 EXACT_CURVES = (EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve, BezierQuadricCurve, NurbsCurve,
-                CurveOnSurface, PlaneNurbsCurve, NurbsSurfaceIntersectionCurve, LineRange)
+                CurveOnSurface, PlaneNurbsCurve, NurbsSurfaceIntersectionCurve, LineRange, RationalConicSpan,
+                RetainedCylinderBranch, AlgebraicTrimSpan)

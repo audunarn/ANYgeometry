@@ -271,6 +271,14 @@ def _material(model, face_id: int):
 
 
 def _strictly_inside(domain, point: np.ndarray, tolerance: float) -> bool:
+    if isinstance(domain.support, Cylinder):
+        certificate = domain._r4_trim_certificate(require_cylinder=True)
+        if certificate is not None:
+            from .r4_cone_trim import project
+            from .r4_trim_membership import classify_point
+
+            return (classify_point(certificate, point, tolerance).state == "Interior"
+                    and project(certificate, point, tolerance, incidence=True) is not None)
     uv = np.asarray(domain.support.local_uv(point), dtype=float)
     if np.linalg.norm(np.asarray(domain.support.evaluate(*uv)) - point) > tolerance:
         return False

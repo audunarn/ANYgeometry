@@ -8,6 +8,7 @@ import hmac
 import json
 from copy import deepcopy
 from dataclasses import fields
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping
 from uuid import UUID
@@ -21,6 +22,9 @@ _qualified_documents = WeakKeyDictionary()
 
 from .curves import Arc, Spline, Straight
 from .line_ranges import LineRange
+from .rational_conic_span import RationalConicSpan
+from .retained_cylinder_branch import RetainedCylinderBranch, branch_document, branch_from_document
+from .algebraic_trim_span import AlgebraicTrimSpan, span_document, span_from_document
 from .nurbs_intersection_curve import (NurbsSurfaceIntersectionCurve,intersection_curve_record,
                                       intersection_curve_from_record)
 from .exact_curves import EllipticArc, CylinderIntersectionCurve
@@ -84,7 +88,18 @@ _NURBS_VERSION = 7
 # schema 8 alone does not imply either optional domain is present.
 _SOLID_VERSION = 8
 _LINE_RANGE_VERSION = 8
+_INTERIOR_EDGE_VERSION = 9
+_RATIONAL_CONIC_VERSION = 10
+_RETAINED_CYLINDER_VERSION = 11
+_ALGEBRAIC_TRIM_VERSION = 12
+_CONE_GRAPH_VERSION = 13
+_TANGENT_GENERATOR_VERSION = 14
 _RECORD_VERSIONS = {
+    "cone_cylinder_graph": _CONE_GRAPH_VERSION,
+    "tangent_generator": _TANGENT_GENERATOR_VERSION,
+    "algebraic_trim_span": _ALGEBRAIC_TRIM_VERSION,
+    "retained_cylinder_branch": _RETAINED_CYLINDER_VERSION,
+    "rational_conic_span": _RATIONAL_CONIC_VERSION,
     "line_range": _LINE_RANGE_VERSION,
     "extruded": _QUADRIC_VERSION,
     "quadric_intersection": _QUADRIC_VERSION,
@@ -106,6 +121,8 @@ def required_version(record: object) -> int:
         if isinstance(value, Mapping):
             if value.get("schema") == SCHEMA and value.get("solid_regions"):
                 version = max(version, _SOLID_VERSION)
+            if value.get("schema") == SCHEMA and value.get("interior_edges"):
+                version = max(version, _INTERIOR_EDGE_VERSION)
             kind = value.get("type")
             if isinstance(kind, str):
                 version = max(version, _RECORD_VERSIONS.get(kind, VERSION))
@@ -683,7 +700,7 @@ def _incidence_binding(geometry):
             for name in ('_face_structural_uses', '_edge_member_uses', '_edge_coedges',
                          '_target_attachments', '_source_attachments', '_member_attachments',
                          '_sheet_attachments', '_member_junctions', '_sheet_junctions',
-                         '_attachment_junctions', '_orientation_members'))
+                         '_attachment_junctions', '_orientation_members', '_interior_face_edges'))
     except (TypeError, ValueError, AttributeError) as error:
         raise GeometryError("query reverse incidence binding is malformed") from error
 
@@ -776,6 +793,14 @@ def _serialized_model_state(
         elif isinstance(edge.curve, LineRange):
             curve = {'type': 'line_range', 'a': list(edge.curve.a), 'b': list(edge.curve.b),
                      'domain': [list(pair) for pair in edge.curve.exact_domain]}
+        elif isinstance(edge.curve, AlgebraicTrimSpan):
+            curve = span_document(edge.curve)
+        elif isinstance(edge.curve, RetainedCylinderBranch):
+            curve = branch_document(edge.curve)
+        elif isinstance(edge.curve, RationalConicSpan):
+            curve = {"type": "rational_conic_span", **{
+                name: [[value.numerator, value.denominator] for value in getattr(edge.curve, name)]
+                for name in ("center", "radial", "tangent", "domain")}}
         elif isinstance(edge.curve, Arc):
             curve = {"type": "arc", "via_vertex": edge.curve.via_vertex}
         elif isinstance(edge.curve, Spline):
@@ -816,7 +841,14 @@ def _serialized_model_state(
                           for surface in (face.surface, face.parameterization)))
     document: dict[str, object] = {
         "schema": SCHEMA,
-        "version": (_SOLID_VERSION if geometry.solid_regions
+        "version": (_ALGEBRAIC_TRIM_VERSION if any(isinstance(edge.curve, AlgebraicTrimSpan)
+                                                  for edge in geometry.edges.values())
+                    else _RETAINED_CYLINDER_VERSION if any(isinstance(edge.curve, RetainedCylinderBranch)
+                                                     for edge in geometry.edges.values())
+                    else _RATIONAL_CONIC_VERSION if any(isinstance(edge.curve, RationalConicSpan)
+                                                  for edge in geometry.edges.values())
+                    else _INTERIOR_EDGE_VERSION if geometry.interior_edges
+                    else _SOLID_VERSION if geometry.solid_regions
                     else _LINE_RANGE_VERSION if any(isinstance(edge.curve, LineRange) for edge in geometry.edges.values())
                     else _NURBS_VERSION if needs_nurbs else _QUADRIC_VERSION if needs_quadric else VERSION),
         "model_id": model_id,
@@ -888,6 +920,10 @@ def _serialized_model_state(
     if geometry.solid_regions:
         from .solid_regions import region_document
         document["solid_regions"] = [region_document(r) for r in sorted(geometry.solid_regions.values(), key=lambda r:r.region_id)]
+    if geometry.interior_edges:
+        from .interior_edges import interior_edge_document
+        document["interior_edges"] = [interior_edge_document(geometry.interior_edges[i]) for i in sorted(geometry.interior_edges)]
+        document["version"] = max(document["version"],required_version(document["interior_edges"]))
     document["checksum"] = _checksum(document)
     return document
 
@@ -1688,7 +1724,6 @@ def _decode_geometry_records(
             if schema_version < _LINE_RANGE_VERSION:
                 raise GeometryError('retained line ranges require schema 8')
             _exact_fields(curve_data, required={'type', 'a', 'b', 'domain'}, name='line range')
-            from fractions import Fraction
             domain = curve_data['domain']
             if (not isinstance(domain, (list, tuple)) or len(domain) != 2
                     or any(not isinstance(pair, (list, tuple)) or len(pair) != 2
@@ -1697,6 +1732,26 @@ def _decode_geometry_records(
             curve = LineRange(_finite_array(curve_data['a'], (3,), 'line carrier a'),
                               _finite_array(curve_data['b'], (3,), 'line carrier b'),
                               tuple(Fraction(*pair) for pair in domain))
+        elif curve_kind == "algebraic_trim_span":
+            if schema_version < _ALGEBRAIC_TRIM_VERSION:
+                raise GeometryError("algebraic trim spans require schema 12")
+            curve = span_from_document(curve_data)
+        elif curve_kind == "retained_cylinder_branch":
+            if schema_version < _RETAINED_CYLINDER_VERSION:
+                raise GeometryError("retained cylinder branches require schema 11")
+            curve = branch_from_document(curve_data)
+        elif curve_kind == "rational_conic_span":
+            if schema_version < _RATIONAL_CONIC_VERSION:
+                raise GeometryError("rational conic spans require schema 10")
+            names = ("center", "radial", "tangent", "domain")
+            _exact_fields(curve_data, required={"type", *names}, name="rational conic span")
+            def fractions(name):
+                value = _list(curve_data[name], f"conic {name}")
+                if any(not isinstance(pair, (list, tuple)) or len(pair) != 2
+                       or any(type(n) is not int for n in pair) or pair[1] <= 0 for pair in value):
+                    raise GeometryError(f"conic {name} must contain exact integer fraction pairs")
+                return tuple(Fraction(*pair) for pair in value)
+            curve = RationalConicSpan(*(fractions(name) for name in names))
         elif curve_kind == "arc":
             if strict:
                 _exact_fields(
@@ -1950,7 +2005,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
         raise GeometryError("not an ANYgeometry document")
     version = _integer(document.get("version", 1), "version")
     if version not in (1, 2, 3, 4, VERSION, _QUADRIC_VERSION, _NURBS_VERSION,
-                       _LINE_RANGE_VERSION, _SOLID_VERSION):
+                       _LINE_RANGE_VERSION, _SOLID_VERSION, _INTERIOR_EDGE_VERSION, _RATIONAL_CONIC_VERSION,
+                       _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION):
         raise GeometryError(f"unsupported ANYgeometry version {version}")
     strict_document = version >= 3
     # Schemas 4 and 5 share identity, tolerance and additive semantic fields.
@@ -1960,8 +2016,10 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
     if current:
         _exact_fields(
             document,
-            required=_CURRENT_REQUIRED_FIELDS,
-            optional=_CURRENT_OPTIONAL_FIELDS | ({"solid_regions"} if version >= _SOLID_VERSION else set()),
+            required=_CURRENT_REQUIRED_FIELDS | ({"interior_edges"}
+                if version in (_INTERIOR_EDGE_VERSION,_CONE_GRAPH_VERSION,_TANGENT_GENERATOR_VERSION) else set()),
+            optional=(_CURRENT_OPTIONAL_FIELDS | ({"solid_regions"} if version >= _SOLID_VERSION else set())
+                      | ({"interior_edges"} if version >= _RATIONAL_CONIC_VERSION else set())),
             name=f"schema-{version} geometry document",
         )
     elif version == 3:
@@ -2067,6 +2125,11 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
         if "solid_regions" in document:
             from .solid_regions import decode_regions
             decode_regions(geometry, document["solid_regions"])
+        if "interior_edges" in document:
+            from .interior_edges import decode_interior_edges
+            if required_version(document["interior_edges"]) > version:
+                raise GeometryError("interior edge definition exceeds the document version")
+            decode_interior_edges(geometry, document["interior_edges"])
         _restore_counters(document, geometry, strict=strict_document)
         _decode_semantics(document, geometry, strict=strict_document)
         if current:

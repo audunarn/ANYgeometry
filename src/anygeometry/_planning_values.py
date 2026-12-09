@@ -74,6 +74,13 @@ def record_manifest(value,fresh,*,_audits=None):
     return manifest
 
 
+def _wire_fields(cls):
+    # The legacy stage protocol has no representation for bound R4 events.
+    # Preserve the original wire layout only for an absent event.
+    return tuple(f for f in fields(cls) if f.init and not
+                 (cls is ArrangementPath and f.name == 'event' and f.default is None and f.kw_only))
+
+
 def encode_value(value,*,limit=100000,codec=None,payload_limit=4_000_000):
     _value_codec(codec)
     packet=_encode_value(value,limit=limit)
@@ -109,7 +116,9 @@ def _encode_value(value,*,limit,_audits=None):
                     raise QualificationDecline('stage distinct-array alias')
                 arrays.append(v)
                 return ['array',ordinal,v.dtype.str,list(v.shape),v.tobytes().hex(),bool(v.flags.writeable)]
-            declaration=fields(v)
+            if t is ArrangementPath and v.event is not None:
+                raise QualificationDecline('unqualified stage arrangement path event')
+            declaration=_wire_fields(t)
             args=[[f.name,encode(getattr(v,f.name))] for f in declaration if f.init]
             # All nested values qualified before executing the exact constructor.
             fresh=t(**{f.name:getattr(v,f.name) for f in declaration if f.init})
@@ -181,9 +190,9 @@ def decode_stage_values(packets,*,limit=100000,payload_limit=4_000_000,codec=Non
     except Exception as exc:raise QualificationDecline('stage decode transaction refused: '+type(exc).__name__) from exc
 
 
-# Field order is copied from the owned source declarations, not a wire table.
-# Its runtime agreement and loaded binding are checked by the package manifest.
-_V2_RECORD_FIELDS=(
+# Check complete source constructors and the legacy transport contract separately.
+# The optional local event has no representation in either stage packet format.
+_V2_WIRE_FIELDS=(
     ('Plane',('origin','u_vector','v_vector')),
     ('Cylinder',('origin','axis','radial_direction','radius','height','start_angle','sweep_angle')),
     ('LinePath',('start','end')),
@@ -197,6 +206,10 @@ _V2_RECORD_FIELDS=(
     ('BezierQuadricCurve',('first','second','start','sweep','branch','parameterization','transform')),
     ('QuadricSupport',('kind','origin','axis','radius','slope','matrix','linear','constant','u_vector','v_vector')),
     ('PlaneRuledSupport',('base','directrix_vector','ruling','t0','length')))
+_V2_RECORD_FIELDS = tuple(
+    (name, names + ('event',) if name == 'ArrangementPath' else names)
+    for name, names in _V2_WIRE_FIELDS
+)
 _V2_SCALAR_DTYPES=('<f8','<i8','|b1')
 
 
@@ -213,9 +226,13 @@ def _value_codec(codec):
 
 def value_codec_contract():
     _value_codec('v2')
-    if tuple((cls.__name__,tuple(f.name for f in fields(cls) if f.init)) for cls in registry())!=_V2_RECORD_FIELDS:
+    source_fields = tuple((cls.__name__, tuple(f.name for f in fields(cls) if f.init))
+                          for cls in registry())
+    if source_fields != _V2_RECORD_FIELDS:
         raise QualificationDecline('stage v2 owned record schema changed')
-    return dict(version='v2',schema_sha256=hashlib.sha256(_wire_json((_V2_RECORD_FIELDS,_V2_SCALAR_DTYPES,
+    if tuple((cls.__name__,tuple(f.name for f in _wire_fields(cls))) for cls in registry())!=_V2_WIRE_FIELDS:
+        raise QualificationDecline('stage v2 owned record schema changed')
+    return dict(version='v2',schema_sha256=hashlib.sha256(_wire_json((_V2_WIRE_FIELDS,_V2_SCALAR_DTYPES,
         'v2-refined-primitive-tags-1-5-6-7-8-9-10-11')).encode()).hexdigest())
 
 
@@ -323,8 +340,8 @@ def _v2_transform(packet,*,expanding,limit,payload_limit):
                 return ['dict',p[1],rows]
             if tag==9 and len(p)==5 and type(p[2]) is list and all(type(n) is int and n>=0 for n in p[2]) and type(p[4]) is bool:
                 return ['array',p[1],'<f8',list(p[2]),_v2_bytes(p[3],expanding=True,payload_limit=payload_limit),p[4]]
-            if tag==10 and len(p) in (4,5) and type(p[2]) is int and 0<=p[2]<len(_V2_RECORD_FIELDS) and type(p[3]) is list:
-                name,names=_V2_RECORD_FIELDS[p[2]]
+            if tag==10 and len(p) in (4,5) and type(p[2]) is int and 0<=p[2]<len(_V2_WIRE_FIELDS) and type(p[3]) is list:
+                name,names=_V2_WIRE_FIELDS[p[2]]
                 if len(p[3])!=len(names):raise QualificationDecline('stage v2 record arity')
                 derived=[] if len(p)==4 else _v2_derived(p[4])
                 if len(p)==5 and not derived:raise QualificationDecline('stage v2 explicit empty manifest')
@@ -351,9 +368,9 @@ def _v2_transform(packet,*,expanding,limit,payload_limit):
             if tag=='array' and len(p)==6 and p[2]=='<f8' and type(p[2]) is str and type(p[3]) is list and all(type(n) is int and n>=0 for n in p[3]) and type(p[5]) is bool:
                 return [9,p[1],list(p[3]),_v2_bytes(p[4],expanding=False,payload_limit=payload_limit),p[5]]
             if tag=='record' and len(p)==5 and type(p[2]) is str and type(p[3]) is list:
-                index=next((i for i,(name,names) in enumerate(_V2_RECORD_FIELDS) if name==p[2]),None)
+                index=next((i for i,(name,names) in enumerate(_V2_WIRE_FIELDS) if name==p[2]),None)
                 if index is None:raise QualificationDecline('stage expanded registry type')
-                names=_V2_RECORD_FIELDS[index][1]
+                names=_V2_WIRE_FIELDS[index][1]
                 if any(type(row) is not list or len(row)!=2 or type(row[0]) is not str for row in p[3]) or tuple(row[0] for row in p[3])!=names:
                     raise QualificationDecline('stage expanded record fields')
                 result=[10,p[1],index,[visit(row[1]) for row in p[3]]];derived=_v2_derived(p[4])
@@ -436,7 +453,7 @@ def _decode_value(packet,*,limit,_audits=None):
             if not np.all(np.isfinite(value)):raise QualificationDecline('stage nonfinite array')
             value.flags.writeable=p[5]
         elif tag=='record' and len(p)==5 and type(p[2]) is str and p[2] in classes:
-            t=classes[p[2]];names=[f.name for f in fields(t) if f.init]
+            t=classes[p[2]];names=[f.name for f in _wire_fields(t)]
             if type(p[3]) is not list or [row[0] for row in p[3]]!=names:raise QualificationDecline('stage record fields')
             value=t(**{key:decode(item) for key,item in p[3]})
             if type(p[4]) is not list:raise QualificationDecline('stage derived manifest')

@@ -61,7 +61,7 @@ def prepare(*,production=False):
         raise q.QualificationDecline('planner prewarm canary mismatch')
     # Warm the transport/task path too, before ledger closure freezes imports.
     from anygeometry._planning_canaries import _fixture
-    from anygeometry.serialization import to_dict, from_dict
+    from anygeometry._planning_document_scope import to_dict, from_dict
     model, _ = _fixture()
     from anygeometry._planning_executor import freeze_model
     packet = freeze_model(from_dict(to_dict(model)))

@@ -539,7 +539,7 @@ def check_types(value, pin, *, limit=100000):
                 state = declarative_state(item)
                 model_extension_record(item,limit=limit)
                 _check_model_record_state(state,limit=limit)
-                from .serialization import to_dict
+                from ._planning_document_scope import to_dict
                 pending.append(to_dict(item))
                 continue
             from dataclasses import fields, is_dataclass

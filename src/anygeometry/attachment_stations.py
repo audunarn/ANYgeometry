@@ -82,3 +82,113 @@ def require_route_station(model, face_id, point, stored_uv, tolerance, *, member
     if distance > tolerance:
         raise AttachmentStationMismatch(face_id, np.asarray(point, dtype=float), stored_point,
                                         distance, tolerance, member_id)
+
+
+
+def _has_native_angular_chart(face):
+    surface, chart = face.surface, face.parameterization
+    if chart is None or chart is surface:
+        return True
+    from .r4_angular_patch import same_native_cylinder_chart
+
+    return same_native_cylinder_chart(surface, chart)
+
+
+def certified_angular_attachment_station(model, face_id, point, tolerance):
+    """Lift an authored member joint and bound the decoded target residual."""
+    from .r4_cylinder_projection import chart_witness
+    from .r4_trim_membership import TrimMembershipRefusal, certificate_for, classify_point
+
+    face = model.faces[face_id]
+    certificate = certificate_for(model, face_id, material_holes=True)
+    if certificate is None or certificate.support is not face.surface or not _has_native_angular_chart(face):
+        raise TrimMembershipRefusal(face_id, "attachment_station", "target has no bound authored chart")
+    if classify_point(certificate, point, tolerance).state == "Exterior":
+        raise TrimMembershipRefusal(face_id, "attachment_station", "joint is outside authored target material")
+
+    uv = tuple(min(1., max(0., value)) for value in chart_witness(certificate, point))
+    return uv, _certified_angular_target_residual(model, face_id, point, uv, tolerance)
+
+
+def _certified_angular_target_residual(model, face_id, point, uv, tolerance):
+    """Enclose the bound native support and its evaluated target station."""
+    from math import inf, nextafter
+
+    from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_vector
+    from .r4_trim_membership import TrimMembershipRefusal
+    from .surfaces import Cylinder
+
+    surface = model.faces[face_id].surface
+    target = exact_vector(point)
+    decoded = exact_vector(model.face_point(face_id, *uv))
+    decoded_squared = sum((x-y)**2 for x,y in zip(decoded, target, strict=True))
+    u, v = map(exact, uv)
+    angle = exact(surface.start_angle) + u*exact(surface.sweep_angle)
+    height = v*exact(surface.height)
+    radius = (exact(surface.radius) if type(surface) is Cylinder
+              else (1-v)*exact(surface.radius_start) + v*exact(surface.radius_end))
+    engine = Canonical(L_MAX)
+    try:
+        sine, cosine = engine.sincos(angle) if angle else (engine.box(0), engine.box(1))
+        squared = engine.box(0)
+        for origin, axis, radial, circumferential, expected in zip(
+            exact_vector(surface.origin), exact_vector(surface.axis),
+            exact_vector(surface.radial_direction), exact_vector(surface.circumferential_direction),
+            target, strict=True,
+        ):
+            offset = engine.add(engine.mul(radial, cosine), engine.mul(circumferential, sine))
+            delta = engine.add(origin + height*axis - expected, engine.mul(radius, offset))
+            squared = engine.add(squared, engine.square(delta))
+        upper = max(squared.hi, decoded_squared)
+        if upper > exact(tolerance)**2:
+            raise TrimMembershipRefusal(face_id, "attachment_station", "stored target exceeds contact tolerance")
+        residual = float(engine.sqrt(upper).hi)
+        if exact(residual)**2 < upper:
+            residual = nextafter(residual, inf)
+        return min(residual, tolerance)
+    except _BudgetExhausted as error:
+        raise TrimMembershipRefusal(face_id, "attachment_station",
+                                    "stored target residual could not be enclosed") from error
+
+
+def certified_tangent_attachment_station(model, face_id, point, tolerance):
+    """Bind a point attachment to its authored plane or angular chart."""
+    from math import inf, nextafter
+
+    from .exact_predicates import correctly_rounded_sqrt, exact, exact_squared_distance, exact_vector
+    from .planar_exact import ExactPlane
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    face = model.faces[face_id]
+    if type(face.surface) is not Plane:
+        return certified_angular_attachment_station(model,face_id,point,tolerance)
+    if face.parameterization is not None and face.parameterization is not face.surface:
+        raise TrimMembershipRefusal(face_id,"attachment_station","planar point has no bound native chart")
+    chart = ExactPlane.from_plane(face.surface)
+    target = exact_vector(point)
+    uv = tuple(float(min(1,max(0,value))) for value in chart.uv(target))
+    squared = max(exact_squared_distance(chart.world(*uv),target),
+                  exact_squared_distance(exact_vector(model.face_point(face_id,*uv)),target))
+    if squared > exact(tolerance)**2:
+        raise TrimMembershipRefusal(face_id,"attachment_station","stored planar point exceeds contact tolerance")
+    residual = correctly_rounded_sqrt(squared)
+    if exact(residual)**2 < squared:
+        residual = nextafter(residual,inf)
+    return uv,min(residual,tolerance)
+
+
+def has_qualified_vertex_attachment(model, vertex, face, params, residual, tolerance):
+    """Reuse a live point declaration when the newly proved chart still fits its bound."""
+    from .structural import AttachmentEvidence, AttachmentKind, ConnectionIntent, ParameterRange
+
+    for key in model._target_attachments.get(("face",face),()):
+        attachment = model.attachments[key]
+        if (attachment.kind is AttachmentKind.VERTEX_ON_FACE
+                and attachment.source_kind=="vertex" and attachment.source_id==vertex
+                and attachment.connection_intent is ConnectionIntent.CONNECT
+                and attachment.evidence is AttachmentEvidence.EXACT
+                and attachment.member_range==ParameterRange(0.,0.) and attachment.target_parameters==params
+                and attachment.provenance.get("contract")=="ANYGEOMETRY_ANALYTIC_FACE_POINT_JOINT_V1"
+                and residual<=attachment.max_residual<=min(tolerance,attachment.tolerance_used)):
+            return True
+    return False

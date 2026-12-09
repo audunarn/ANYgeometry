@@ -106,7 +106,7 @@ def run(model,serial,parallel,*,policy,mode,eligible=True,preparation=None,seria
     if not eligible or mode!='exact' or policy.max_predicates is not None or policy.max_candidate_pairs is not None:
         return serial()
     from ._planning_manifest import capture_loaded_manifest,prepare_interfaces
-    from .serialization import to_dict
+    from ._planning_document_scope import to_dict
     from ._planning_model_state import production_snapshot
     started=time.perf_counter();bridge=None;lease=None;manifest=None;source=None;packet=None;parallel_active=True;infrastructure=None
     decline_variable=_INITIAL_DECLINE;decline_state=None

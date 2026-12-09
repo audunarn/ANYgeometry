@@ -1,7 +1,7 @@
 """Read-only member-axis events in the shared material arrangement engine."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from fractions import Fraction
 import math
 import numpy as np
@@ -14,8 +14,9 @@ from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
 from .material_arrangement import ArrangementPath, ArrangementPoint, _clip
+from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
-from .surfaces import Cone, ExtrudedSurface, Plane
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,118 @@ class MemberPointContact:
     member_parameters: tuple[tuple[int, float], ...]
     edge_ids: tuple[int, ...]
     world_tolerance: float
+
+
+@dataclass(frozen=True, slots=True)
+class MemberRootEvent:
+    """Immutable source operands for one finite member/cylinder contact."""
+    edge_id: int
+    member_ids: tuple[int, ...]
+    curve: LinePath | BezierPath | EllipticArc
+    trim: object
+    root: object
+    state: str
+    tolerance: float
+    arc_vertices: tuple | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemberRootPoint(ArrangementPoint):
+    event: MemberRootEvent = dataclass_field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class MemberRootContact(MemberPointContact):
+    event: MemberRootEvent = dataclass_field(kw_only=True)
+
+
+def member_endpoint_visit(use, use_index, edge_endpoint):
+    """Identify a vertex visit in the oriented member's stored stations."""
+    local = edge_endpoint if use.orientation is Orientation.FORWARD else 1-edge_endpoint
+    station = use.parent_range.end if local else use.parent_range.start
+    return use.member_id,use_index+local,station
+
+
+def _member_root_endpoint_key(model, contact, visit_orders):
+    event = contact.event
+    root = event.root
+    endpoint = root.parameter.lo
+    if endpoint != root.parameter.hi or endpoint not in (0,1):
+        return None
+    edge = model.edges[event.edge_id]
+    vertex = edge.end if endpoint else edge.start
+    position = tuple(model.vertex_position(vertex))
+    if (position != contact.position or any(box.lo != Fraction(value) or box.hi != Fraction(value)
+                                          for box,value in zip(root.point,position,strict=True))):
+        return None
+    visits = []
+    for use_id in model._edge_member_uses.get(edge.id,()):
+        use = model.member_edge_uses[use_id]
+        if use.member_id not in event.member_ids:
+            continue
+        if use.member_id not in visit_orders:
+            visit_orders[use.member_id] = {item:index for index,item in
+                                          enumerate(model.members[use.member_id].edge_use_ids)}
+        visits.append(member_endpoint_visit(use,visit_orders[use.member_id][use_id],int(endpoint)))
+    return contact.face_id,vertex,tuple(sorted(visits)),event.state
+
+
+def require_member_junction_incidence(ordering, points, check):
+    """Check the source before the certified cylinder embedding consumes a point."""
+    from ._r4_curve_face import cylinder_line_roots, root_witness, ruled_bezier_roots
+    from .r4_trim_membership import classify_point
+    for point in points:
+        check()
+        if type(point) is not MemberRootPoint:
+            ordering.refuse("junction_incidence", "generated point lacks certified cylinder incidence")
+        event = point.event
+        if event.trim is not ordering.trim or point.member_ids != event.member_ids:
+            ordering.refuse("junction_incidence", "generated member point has a different source")
+        if type(event.curve) is LinePath:
+            roots = cylinder_line_roots(event.curve.start, event.curve.end, ordering.trim.support)
+        elif type(event.curve) is BezierPath:
+            roots = ruled_bezier_roots(event.curve.controls, ordering.trim.support, lambda: check() or False)
+        elif type(event.curve) is EllipticArc:
+            from .r4_support_events import arc_member_roots
+            roots = arc_member_roots(event.curve, ordering.trim.support, event.tolerance, check,
+                                     arc_vertices=event.arc_vertices)
+        else:
+            ordering.refuse("junction_incidence", "generated member point has no certified source curve")
+        if roots is None or event.root not in roots:
+            ordering.refuse("junction_incidence", "generated member point has a different source")
+        station, world, _ = root_witness(event.root,event.tolerance)
+        if (world != point.position or classify_point(ordering.trim,event.root.point,event.tolerance).state
+                != event.state or event.state not in ("Interior","Boundary")):
+            ordering.refuse("junction_incidence", "generated member point disagrees with its source")
+        if (event.root.parameter.lo != event.root.parameter.hi
+                or Fraction(station) != event.root.parameter.lo
+                or any(box.lo != box.hi or Fraction(value) != box.lo
+                       for value,box in zip(world,event.root.point,strict=True))):
+            ordering.refuse("junction_incidence", "member root has no exact binary64 station or world point")
+
+
+
+
+def bezier_contact_split_parameter(event, descendant, previous):
+    """Transport a certified member station into its exact right descendant."""
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    fraction = event.root.parameter.lo
+    previous = Fraction(previous)
+    parameter = (fraction - previous) / (1 - previous)
+    levels = [tuple(tuple(map(Fraction, point)) for point in event.curve.controls)]
+    while len(levels[-1]) > 1:
+        levels.append(tuple(
+            tuple((1-previous)*a + previous*b for a,b in zip(first, second, strict=True))
+            for first,second in zip(levels[-1], levels[-1][1:])
+        ))
+    controls = tuple(level[-1] for level in reversed(levels))
+    if (type(descendant) is not BezierPath or controls != descendant.controls
+            or fraction != event.root.parameter.hi
+            or not 0 < parameter < 1 or Fraction(float(parameter)) != parameter):
+        raise TrimMembershipRefusal(event.trim.face_id, "junction_incidence",
+                                    "member split has no exact descendant station")
+    return float(parameter)
 
 
 def _support_roots(curve, support, tolerance, check):
@@ -73,6 +186,16 @@ def _support_roots(curve, support, tolerance, check):
         from .cylinder_curve_events import cylinder_roots
         return cylinder_roots(curve, support, tolerance=tolerance,
                               cancellation_check=lambda: (check() or False))
+    from .r4_angular_patch import angular_patch_enabled
+    if type(support) is Cylinder and angular_patch_enabled():
+        from .r4_support_events import arc_support_roots, polynomial_support_roots
+        if type(curve) is EllipticArc:
+            return arc_support_roots(curve, support, tolerance, check)
+        if type(curve) is LinePath:
+            return polynomial_support_roots((curve.start, curve.end), support, tolerance, check)
+        if type(curve) is BezierPath:
+            return polynomial_support_roots(curve.controls, support, tolerance, check)
+        raise GeometryError("R4 cylinder member path has no certified support events")
     project = np.eye(3)-np.outer(support.axis, support.axis)
     implicit_tolerance = tolerance*(2*support.radius+tolerance)
     if isinstance(curve, EllipticArc):
@@ -124,6 +247,42 @@ def _support_roots(curve, support, tolerance, check):
         if -32*np.finfo(float).eps <= root.witness <= 1+32*np.finfo(float).eps)
 
 
+def _authored_member_arc_vertices(model, edge_id):
+    from .curves import Arc
+
+    if not trim_membership_enabled():
+        raise GeometryError("authored member arc binding requires active R4 trim membership")
+    edge = model.edges[edge_id]
+    if type(edge.curve) is Arc:
+        return tuple(tuple(model.vertex_position(vertex)) for vertex in
+                     (edge.start, edge.curve.via_vertex, edge.end))
+    return None
+
+
+def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    active = angular_patch_enabled() and trim_membership_enabled()
+    if active and type(domain.support) in (Cylinder, Cone) and type(curve) is EllipticArc:
+        from .r4_support_events import arc_member_face_hits
+        return arc_member_face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices)
+    if active and type(domain.support) is Cone and type(curve) in (LinePath, BezierPath):
+        from .r4_support_events import cone_polynomial_member_face_hits
+        return cone_polynomial_member_face_hits(curve, domain, tolerance, check)
+    if active and type(domain.support) is Cylinder:
+        if type(curve) is LinePath:
+            from .r4_support_events import line_member_face_hits
+            return line_member_face_hits(curve, domain, tolerance, check, include_root=True)
+        if type(curve) is BezierPath:
+            from .r4_support_events import bezier_member_face_hits
+            return bezier_member_face_hits(curve, domain, tolerance, check)
+    roots = _support_roots(curve, domain.support, tolerance, check)
+    if roots is None:
+        return None
+    return ((parameter, tuple(curve.evaluate(parameter))) for parameter in roots
+            if domain.contains(curve, parameter, tolerance))
+
+
 def _member_parameters(model, edge_id, parameter, selected):
     values = []
     for use_id in model._edge_member_uses.get(edge_id, ()):
@@ -137,8 +296,11 @@ def _member_parameters(model, edge_id, parameter, selected):
 
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None):
+                             domain_bounds=None, paired_endpoint_roots=None):
     """Collect all original axis/axis and axis/material events before editing."""
+    from .r4_angular_patch import angular_patch_enabled
+
+    bind_arcs = include_axis_face and angular_patch_enabled() and trim_membership_enabled()
     edge_ids = sorted({use.edge_id for use in model.member_edge_uses.values() if use.member_id in selected})
     curves = {edge_id: freeze_edge(model, edge_id) for edge_id in edge_ids}
     bounds = {edge_id: curve.bounds() for edge_id, curve in curves.items()}
@@ -146,6 +308,9 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                   for edge_id, (lo, hi) in bounds.items()}
     split = {edge_id: {0., 1.} for edge_id in edge_ids}
     contacts = []
+    shared_endpoint_contacts = {}
+    paired_endpoint_index = None
+    visit_orders = {}
     if domain_bounds is None:
         domain_bounds = {}
         for face_id, domain in domains.items():
@@ -155,6 +320,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     for edge_id, curve in curves.items():
         members = tuple(sorted(set(member for member, _value in _member_parameters(model, edge_id, 0., selected))))
         lo1, hi1 = bounds[edge_id]
+        arc_vertices = (_authored_member_arc_vertices(model, edge_id)
+                        if bind_arcs and type(curve) is EllipticArc else None)
         for face_id, domain in domains.items():
             if not include_axis_face:
                 break
@@ -168,21 +335,54 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             # Exact shared axis topology is already an explicit connection.
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
                 continue
-            roots = _support_roots(curve, domain.support, tolerance, check)
-            if roots is None:
+            hits = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices)
+            if hits is None:
                 for part in _clip(domain, curve, tolerance, check):
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
                     for t in (0.,1.):
                         split[edge_id].update(point_parameters(curve,part.evaluate(t),tolerance=tolerance))
                 continue
-            for parameter in roots:
-                if not domain.contains(curve, parameter, tolerance):
-                    continue
-                position = tuple(curve.evaluate(parameter))
+            for hit in hits:
+                parameter, position = hit[:2]
                 parameters = _member_parameters(model, edge_id, parameter, selected)
                 split[edge_id].add(parameter)
-                contacts.append(MemberPointContact(face_id,position,parameters,(edge_id,),tolerance))
-                points[face_id].append(ArrangementPoint(position,members))
+                if len(hit) == 2:
+                    contacts.append(MemberPointContact(face_id,position,parameters,(edge_id,),tolerance))
+                    points[face_id].append(ArrangementPoint(position,members))
+                else:
+                    root, state = hit[2:]
+                    if root.parameter.lo == root.parameter.hi:
+                        exact_parameters = {}
+                        for use_id in model._edge_member_uses.get(edge_id, ()):
+                            use = model.member_edge_uses[use_id]
+                            if use.member_id not in members:
+                                continue
+                            t = root.parameter.lo if use.orientation is Orientation.FORWARD else 1-root.parameter.lo
+                            lo, hi = Fraction(use.parent_range.start), Fraction(use.parent_range.end)
+                            exact_parameters.setdefault(use.member_id,set()).add(lo+t*(hi-lo))
+                        if any(Fraction(value) not in exact_parameters[member] for member,value in parameters):
+                            from .r4_trim_membership import TrimMembershipRefusal
+                            raise TrimMembershipRefusal(face_id,"junction_incidence",
+                                "exact member parent station has no binary64 representation")
+                    event = MemberRootEvent(edge_id,members,curve,domain._r4_trim_certificate(),
+                                            root,state,tolerance,arc_vertices=arc_vertices)
+                    contact = MemberRootContact(face_id,position,parameters,(edge_id,),tolerance,event=event)
+                    point = MemberRootPoint(position,members,event=event)
+                    key = _member_root_endpoint_key(model,contact,visit_orders)
+                    if key is not None:
+                        prior = shared_endpoint_contacts.get(key)
+                        if prior is not None:
+                            contact_index,point_index = prior
+                            if (paired_endpoint_roots is not None and len(edge_ids) == 2 and key[2]
+                                    and contacts[contact_index].event.edge_id != edge_id):
+                                paired_endpoint_index = contact_index
+                            if tolerance < contacts[contact_index].world_tolerance:
+                                contacts[contact_index] = contact
+                                points[face_id][point_index] = point
+                            continue
+                        shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
+                    contacts.append(contact)
+                    points[face_id].append(point)
     for index, first_id in enumerate(edge_ids):
         if not include_axis_axis:
             break
@@ -214,4 +414,12 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     axes = tuple(MemberAxisArrangement(edge_id,
         tuple(sorted(set(member for member,_value in _member_parameters(model,edge_id,0.,selected)))),
         curves[edge_id],tuple(sorted(split[edge_id])),tolerances[edge_id]) for edge_id in edge_ids)
+    if paired_endpoint_index is not None and all(split[edge] == {0.,1.} for edge in edge_ids):
+        root = contacts[paired_endpoint_index]
+        # The curve-pair pass may also report this exact authored endpoint.
+        if all(other is root or (
+                type(other) is MemberPointContact and other.face_id is None
+                and other.edge_ids == tuple(edge_ids) and other.position == root.position
+                and other.member_parameters == root.member_parameters) for other in contacts):
+            paired_endpoint_roots.append(root)
     return axes, tuple(contacts)
