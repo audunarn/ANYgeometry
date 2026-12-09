@@ -221,3 +221,13 @@ def test_repeated_certification_of_a_cached_pair_stays_typed():
     # Codex 3b r1 (medium): a cached engine's budget ran out after ~1280 calls (untyped _BudgetExhausted).
     for _ in range(1500):
         cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-9)
+
+
+def test_a_single_match_far_from_the_end_angle_refuses():
+    # Codex 3b r2 (high): the published end at angle ~-a lies within reach in 3D of the second-window event at ~+a only;
+    # between them the curve rises 0.0078 above the cap (reach 0.00195).
+    a = 7*2.**-13
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**16-1/128, -10*a, 18*a)
+    second = Cylinder((0., 0., 0.), (2.**-16, 0., 1.), (0., 1., 0.), 2., 2.**19, 0., math.pi/2-a/2)
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        cylinder_cylinder_support(first, second, tolerance=2.**-8)

@@ -1243,6 +1243,10 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                         # start (a match within reach pins the angle to within reach of the start or of the wrap).
                         found = sorted(pieces if i == 0 else i for i in found)
                     clusters[side] = _cluster(found, material, branch, omissible)
+                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit):
+                        # Codex 3b r2: a 3D match says nothing about the end's own angle; the stretch from it to the
+                        # matched events must lie within reach, or the curve may cross pieces it never shows.
+                        raise NonparallelCylinderCertificateRefusal("end_angle_not_at_event", f"branch {branch}")
             if "lo" in clusters:
                 lo = (clusters["lo"][-1], 0, Fraction(0))       # the cluster's side facing the curve
             if "hi" in clusters:
@@ -1288,6 +1292,55 @@ def _within_reach(prepared, branch, first, last, limit):
     return _hull_within_reach(prepared, branch, q, Box(lower.lo, upper.hi), limit)
 
 
+def _end_side_ok(prepared, branch, side, angle, found, angles, limit):
+    """Whether a matched published end's own angle is consistent with its matched events (Codex 3b r2).
+
+    An end whose angle lies on the curve's side of the facing event (or within it) adds nothing the coverage check
+    does not see. An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
+    to the event too: it must not reach past the next event (that piece would escape every check), and the stretch
+    must lie on a piece material on the branch, or past a simple fold of the branch (the branch does not exist
+    there: the fold's other side carries the covered material piece), or within reach in space."""
+    events = prepared.verdict.events
+    n = len(events)
+    if side == "lo":
+        facing, outer = found[-1], found[0]
+        if not angle < angles[facing].lo:
+            return True
+        outside, piece = outer == 0, outer-1
+        if not outside and not angles[outer-1].hi < angle:
+            return False
+    else:
+        facing, outer = found[0], found[-1]
+        if not angle > angles[facing].hi:
+            return True
+        outside, piece = outer+1 >= len(angles), outer
+        if not outside and not angle < angles[outer+1].lo:
+            return False
+    if not outside and prepared.verdict.material[piece % len(prepared.verdict.material)][branch]:
+        return True                                     # the stretch lies on material of the branch
+    if not outside and any("fold" in events[i % n].tags.get(branch, ()) and not events[i % n].node for i in found):
+        return True
+    return _end_within_reach(prepared, branch, angle, found, limit)
+
+
+def _end_within_reach(prepared, branch, angle, found, limit):
+    """Whether the branch arc from a published end's angle to every matched event (``found``; ``n`` is the stored
+    start after a closed turn) lies within reach: one chart, enclosure diameter <= ``sqrt(limit)``."""
+    events = prepared.verdict.events
+    e = Canonical(prepared.verdict.level)
+    try:
+        q, box = _position(e, prepared.verdict.rotation, angle)
+    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+        return False
+    lower, upper = box.lo, box.hi
+    for i in found:
+        q2, event = events[i % len(events)].chart
+        if q2 != q:
+            return False
+        lower, upper = min(lower, event.lo), max(upper, event.hi)
+    return _hull_within_reach(prepared, branch, q, Box(lower, upper), limit)
+
+
 def _arc_within_reach(prepared, branch, x, y, limit):
     """Whether the branch arc between the first-cylinder angles ``x`` and ``y`` (either order) lies within reach."""
     e = Canonical(prepared.verdict.level)
@@ -1303,17 +1356,40 @@ def _arc_within_reach(prepared, branch, x, y, limit):
 def _hull_within_reach(prepared, branch, q, hull, limit):
     """Whether the branch points over the ``tau`` box ``hull`` of chart ``q`` have an enclosure of diameter at most
     ``sqrt(limit)`` (the discriminant is clipped at zero: real branch points are enclosed; an empty branch refuses).
-    A fresh engine per call (Codex 3b r1: a cached engine's budget is spent by repeated calls)."""
-    e = Canonical(prepared.verdict.level)
-    boxes = prepared.charts.get(q)
-    if boxes is None:
-        boxes = _Boxes(e, prepared.src.chart(prepared.verdict.rotation, q))
-    try:
-        zs, _ = _branch_z(e, prepared.src, boxes, hull, branch)
-        point = _point(e, prepared.src, boxes, hull, zs)
-    except (_Undecided, _BudgetExhausted):
-        return False
-    return sum((side.hi-side.lo)**2 for side in point) <= limit
+    A fresh engine per call (Codex 3b r1: a cached engine's budget is spent by repeated calls); higher levels are
+    tried when the enclosure is too wide (near a fold or node the square root amplifies the interval error)."""
+    src = prepared.src
+    chart = src.chart(prepared.verdict.rotation, q)
+    for level in range(prepared.verdict.level, L_MAX+1):
+        e = Canonical(level)
+        try:
+            boxes = _Boxes(e, chart)
+            zs = _branch_z_taylor(e, src, boxes, _pboxes(e, src.F, chart.fold), hull, branch)
+            point = _point(e, src, boxes, hull, zs)
+        except (_Undecided, _BudgetExhausted):
+            continue
+        if sum((side.hi-side.lo)**2 for side in point) <= limit:
+            return True
+    return False
+
+
+def _branch_z_taylor(engine, src, boxes, fold, hull, branch):
+    """Enclosure of ``z S`` on a branch over a narrow ``tau`` box, with the discriminant ``q = -fold`` enclosed by its
+    second-order Taylor form at the midpoint (the plain form cancels: ``r2^2 mm S^2`` and ``nm^2`` are each O(1));
+    ``q`` is clipped at zero (real branch points only)."""
+    e = engine
+    mid = Box((hull.lo+hull.hi)/2, (hull.lo+hull.hi)/2)
+    d = Box(hull.lo-mid.lo, hull.hi-mid.lo)
+    d1 = _bderiv(e, fold)
+    taylor = e.add(e.add(_horner(e, fold, mid), e.mul(_horner(e, d1, mid), d)),
+                   e.mul(e.mul(_horner(e, _bderiv(e, d1), hull), e.mul(d, d)), Fraction(1, 2)))
+    plain = _horner(e, fold, hull)
+    upper, lower = min(-taylor.lo, -plain.lo), max(-taylor.hi, -plain.hi)      # q = -fold, both forms enclose it
+    if upper < 0:
+        raise _Undecided("no branch")
+    root = e.mul(2, e.mul(e.sqrt(src.aa2), e.sqrt(Box(max(lower, _ZERO), upper))))
+    b = _horner(e, boxes.b, hull)
+    return e.div(e.add(e.neg(b), e.mul(branch, root)), 2*src.mm)
 
 
 def _locate(point, angle, candidates, limit, angles, pieces):
