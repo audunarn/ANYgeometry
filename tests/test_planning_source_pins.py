@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 from pathlib import Path
 import re
@@ -107,7 +108,7 @@ def test_a_digest_the_tool_cannot_attribute_is_an_error(copy, line, name):
 def test_a_new_digest_in_a_file_without_source_pins_is_an_error(copy):
     path = copy.MANIFEST.parent / '_planning_child.py'
     path.write_bytes(path.read_bytes() + b"_X = '" + b'a' * 64 + b"'\r\n")
-    with pytest.raises(SystemExit, match='expected 2'):
+    with pytest.raises(SystemExit, match='differ from the 2'):
         copy.main([])
 
 
@@ -139,3 +140,62 @@ def test_repin_writes_nothing_when_the_check_fails(copy):
     with pytest.raises(SystemExit, match='names no source'):
         copy.main(['--repin', 'anygeometry.r3_source_stations'])
     assert copy.MANIFEST.read_bytes() == before
+
+
+def test_a_pin_comment_cannot_redirect_a_pin(copy):
+    _edit(copy.MANIFEST, b'# pin: anygeometry._planning_document_scope', b'# pin: anygeometry._planning_executor')
+    before = copy.MANIFEST.read_bytes()
+    with pytest.raises(SystemExit, match='comments changed'):
+        copy.main(['--repin', 'anygeometry._planning_executor'])
+    assert copy.MANIFEST.read_bytes() == before
+
+
+def _dependencies(tool):
+    return tool.MANIFEST.parent / 'nurbs_surface_intersection' / '_dependencies.py'
+
+
+def _errors_digest(tool):
+    return re.search(rb'"errors.py","([0-9a-f]{64})"', _dependencies(tool).read_bytes()).group(1)
+
+
+@pytest.mark.parametrize('written', ['split', 'bytes', 'moved'])
+def test_a_dependency_pin_written_another_way_is_an_error(copy, written):
+    digest = _errors_digest(copy)
+    if written == 'split':
+        _edit(_dependencies(copy), b'"' + digest + b'"', b'"' + digest[:32] + b'"+"' + digest[32:] + b'"')
+    elif written == 'bytes':
+        _edit(_dependencies(copy), b'"' + digest + b'"', b'b"' + digest + b'"')
+    else:
+        _edit(_dependencies(copy), b'"' + digest + b'"', b'None')
+        (_dependencies(copy).parent / 'errors.sha256').write_bytes(digest)
+    with pytest.raises(SystemExit):
+        copy.main([])
+
+
+def test_a_dependency_file_name_is_hashed_as_that_file(copy):
+    package = copy.MANIFEST.parent / 'errors'
+    package.mkdir()
+    (package / '__init__.py').write_bytes(b'# not what the dependency check reads\r\n')
+    copy.main([])
+    assert copy._digest('anygeometry/nurbs_surface_intersection/_dependencies.py',
+                        'anygeometry.errors', {}) == _errors_digest(copy).decode()
+
+
+def test_repin_writes_nothing_when_it_would_drift_another_pin(copy):
+    # Pin the manifest from the dependency table in place of errors.py, then re-pin inside the manifest.
+    current = hashlib.sha256(copy.MANIFEST.read_bytes().replace(b'\r\n', b'\n')).hexdigest().encode()
+    _edit(_dependencies(copy), b'"errors.py","' + _errors_digest(copy), b'"_planning_manifest.py","' + current)
+    _touch(copy, 'r3_source_stations')
+    before = copy.MANIFEST.read_bytes()
+    with pytest.raises(SystemExit, match='would drift'):
+        copy.main(['--repin', 'anygeometry.r3_source_stations'])
+    assert copy.MANIFEST.read_bytes() == before
+
+
+def test_a_replaced_unchecked_digest_is_an_error(copy):
+    path = copy.MANIFEST.parent / '_planning_profiles.py'
+    data = path.read_bytes()
+    digest = re.search(rb'[0-9a-f]{64}', data).group()
+    path.write_bytes(data.replace(digest, b'a' * 64))
+    with pytest.raises(SystemExit, match='differ from the 9'):
+        copy.main([])

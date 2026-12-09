@@ -15,7 +15,8 @@ The check fails closed. Every 64-hex digest under src/ must name its source:
 either as a table row ('anygeometry.x': 'hex', 'anygeometry.x': ('hex', ...),
 ("x.py", "hex")) or, for the only digest on its line, by a trailing comment
 "# pin: anygeometry.x". A digest that names no source is an error, unless its
-file is listed in NOT_SOURCE_PINS with exactly that many digests.
+file is listed in NOT_CHECKED with exactly those digests. The pins per file and
+the comments are listed below too, so a pin cannot silently vanish or move.
 
 --repin replaces only the named modules' digests, keeps all other bytes, and
 writes nothing unless the rewritten files pass the check for those modules.
@@ -30,14 +31,25 @@ import re
 import sys
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
-# Files whose digests are not pins of this checkout's sources: (number of digests, why).
-NOT_SOURCE_PINS = {
-    'anygeometry/_planning_child.py': (2, 'canary result digests'),
-    'anygeometry/_planning_codec_registry.py': (3, 'runtime, header and profile identities'),
-    'anygeometry/_planning_numpy_context.py': (2, 'installed NumPy source and binary'),
-    'anygeometry/_planning_profiles.py': (9, 'obsolete diagnostic profile, kept stale on purpose'),
+# The inventory is exact: a pin added, removed, moved or no longer written as one
+# literal is an error until this list is reviewed with it.
+SOURCE_PINS = {
+    'anygeometry/_planning_manifest.py': 65,
+    'anygeometry/nurbs_surface_intersection/_dependencies.py': 5,
 }
-# Holders whose runtime check hashes the pinned file with CRLF read as LF.
+# The "# pin:" comments, in file order; a comment cannot redirect a pin by itself.
+MARKED = {'anygeometry/_planning_manifest.py': (
+    'r4_angular_patch', 'r4_trim_membership', '_planning_document_scope', '_planning_executor',
+    '_planning_stages', '_planning_qualification', 'interior_edges', 'r3_source_stations')}
+# Files whose digests this tool does not compare:
+# (number, fingerprint of the digests in order, why).
+NOT_CHECKED = {
+    'anygeometry/_planning_child.py': (2, 'f7915d518f2c1cff', 'canary result digests'),
+    'anygeometry/_planning_codec_registry.py': (3, 'f07cd9c8819114d1', 'runtime, header and profile identities'),
+    'anygeometry/_planning_numpy_context.py': (2, '1dc31e50ee6bd2b7', 'installed NumPy source and binary'),
+    'anygeometry/_planning_profiles.py': (9, '7f5e0c1ee69c0f70', 'retired diagnostic profile, kept stale on purpose'),
+}
+# Holders whose runtime check reads "x.py" itself, with CRLF read as LF.
 LF_HOLDERS = {'anygeometry/nurbs_surface_intersection/_dependencies.py'}
 _DIGEST = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
 _KEY = re.compile(r'''['"](anygeometry(?:\.\w+)*|\w+\.py)['"]\s*[:,]\s*\(?\s*[rRbBuU]{0,2}['"]{1,3}\Z''')
@@ -54,13 +66,12 @@ def _literals(holder, data):
     matches = list(_DIGEST.finditer(text))
     values = Counter()
     for node in ast.walk(tree):
-        if type(node) is ast.Constant and type(node.value) in (str, bytes):
-            value = node.value if type(node.value) is str else node.value.decode('latin-1')
-            values.update(_DIGEST.findall(value))
+        if type(node) is ast.Constant and type(node.value) is str:
+            values.update(_DIGEST.findall(node.value))
     written = Counter(match.group() for match in matches)
     if values != written:
         odd = (values - written) + (written - values)
-        raise SystemExit(f'{holder}: digest split, escaped or outside a literal: '
+        raise SystemExit(f'{holder}: digest split, escaped, bytes or outside a str literal: '
                          + ', '.join(sorted(digest[:16] for digest in odd)))
     return text, matches
 
@@ -89,27 +100,44 @@ def _pins(holder, text, matches):
     return found
 
 
+def _fingerprint(matches):
+    return hashlib.sha256(','.join(match.group() for match in matches).encode()).hexdigest()[:16]
+
+
 def _scan():
     """{holder: (text, [(module, match)])} for every file under SRC that holds source pins."""
-    holders, exempt = {}, {}
-    for path in sorted(SRC.rglob('*.py')):
+    holders, unchecked = {}, {}
+    for path in sorted(SRC.rglob('*')):
+        if not path.is_file() or path.suffix in ('.pyc', '.pyd', '.so'):
+            continue
         data = path.read_bytes()
         holder = path.relative_to(SRC).as_posix()
+        if path.suffix != '.py':
+            if _DIGEST.search(data.decode('latin-1')):
+                raise SystemExit(f'{holder}: digest in a file that is not Python')
+            continue
         text, matches = _literals(holder, data)
-        if holder in NOT_SOURCE_PINS:
-            exempt[holder] = len(matches)
+        if holder in NOT_CHECKED:
+            unchecked[holder] = (len(matches), _fingerprint(matches))
         elif matches:
             holders[holder] = (text, _pins(holder, text, matches))
-    for holder, (count, why) in NOT_SOURCE_PINS.items():
-        if exempt.get(holder, 0) != count:
-            raise SystemExit(f'{holder}: {exempt.get(holder, 0)} digests, expected {count} ({why})')
+    for holder, (count, fingerprint, why) in NOT_CHECKED.items():
+        if unchecked.get(holder) != (count, fingerprint):
+            raise SystemExit(f'{holder}: digests differ from the {count} listed as unchecked ({why})')
+    found = {holder: len(pins) for holder, (_, pins) in holders.items()}
+    if found != SOURCE_PINS:
+        raise SystemExit(f'pin inventory changed: found {found}, expected {SOURCE_PINS}')
+    for holder, (text, _) in holders.items():
+        marks = tuple(re.findall(r'#[ \t]*pin:[ \t]*anygeometry\.(\S+)', text))
+        if marks != MARKED.get(holder, ()):
+            raise SystemExit(f'{holder}: "# pin:" comments changed: {marks}')
     return holders
 
 
-def _source(module):
+def _source(module, literal=False):
     """The pinned module's file in THIS checkout (src/), never whichever copy is importable."""
     base = SRC.joinpath(*module.split('.'))
-    path = base / '__init__.py' if base.is_dir() else base.with_suffix('.py')
+    path = base / '__init__.py' if base.is_dir() and not literal else base.with_suffix('.py')
     if not path.is_file():
         raise SystemExit('pinned module has no source in this checkout: ' + module)
     loaded = sys.modules.get(module)
@@ -119,7 +147,7 @@ def _source(module):
 
 
 def _digest(holder, module, pending):
-    path = _source(module)
+    path = _source(module, holder in LF_HOLDERS)
     data = pending.get(path.relative_to(SRC).as_posix())
     if data is None:
         data = path.read_bytes()
@@ -156,7 +184,7 @@ def main(argv=None):
         print(f'{holder}:{number} {module}: pinned {match.group()[:16]} current {current[:16]}')
     if not args.repin:
         print(f'{count} pins, {len(drift)} drifted; '
-              f'{sum(n for n, _ in NOT_SOURCE_PINS.values())} digests listed as not source pins')
+              'not checked: ' + ', '.join(f'{n} {why}' for n, _, why in NOT_CHECKED.values()))
         return 1 if drift else 0
     pending = {}
     for holder, (text, _) in holders.items():
@@ -175,6 +203,10 @@ def main(argv=None):
     stale = sorted({module for _, module, _, _ in remaining if module in args.repin})
     if stale:
         raise SystemExit('nothing written; still drifted after re-pin: ' + ', '.join(stale))
+    before = Counter((holder, module) for holder, module, _, _ in drift)
+    broken = Counter((holder, module) for holder, module, _, _ in remaining) - before
+    if broken:
+        raise SystemExit('nothing written; re-pin would drift: ' + ', '.join(sorted(m for _, m in broken)))
     for holder, data in pending.items():
         (SRC / holder).write_bytes(data)
     print(f'{len(remaining)} pins still drifted'
