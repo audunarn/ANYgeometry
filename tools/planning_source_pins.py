@@ -12,8 +12,9 @@ change for new direct or dynamic GeometryModel calls that _MODEL_CALLER_EDGES
 
 Digests are of the files under this checkout's src/, whatever PYTHONPATH says.
 
---repin rewrites only the named modules' digests, in the common table and in
-every role table that pins them, keeping the manifest's bytes otherwise intact.
+--repin rewrites only the named modules' digests, in the common table, in
+every role table that pins them and in the inline guard digests (GUARDS),
+keeping the manifest's bytes otherwise intact.
 """
 
 import argparse
@@ -25,6 +26,21 @@ import sys
 
 MANIFEST = Path(__file__).resolve().parents[1] / 'src' / 'anygeometry' / '_planning_manifest.py'
 TABLES = ('_MODEL_CALLER_SOURCE_PINS', '_ROLE_MODEL_CALLER_SOURCE_PINS')
+# Whole-file digests written inline before a guard's refusal (role 'guard').
+GUARDS = {'anygeometry.interior_edges': 'serial interior document guard source changed',
+          'anygeometry.r3_source_stations': 'unqualified R3 source-station reader source'}
+
+
+def _guards(raw):
+    found = {}
+    for module, refusal in GUARDS.items():
+        pattern = (rb"if data\[0\] != '([0-9a-f]{64})':\r?\n\s*raise QualificationDecline\('"
+                   + re.escape(refusal.encode()) + rb"'\)")
+        matches = list(re.finditer(pattern, raw))
+        if len(matches) != 1:
+            raise SystemExit('guard pin not found exactly once: ' + module)
+        found[module] = (matches[0].span(1), matches[0].group(1).decode())
+    return found
 
 
 def _tables(raw):
@@ -42,6 +58,11 @@ def _rows(tables):
     yield from (('common', module, digest) for module, digest in common.items())
     for role, pins in tables['_ROLE_MODEL_CALLER_SOURCE_PINS'][1].items():
         yield from ((role, module, digest) for module, digest in pins.items())
+
+
+def _all_rows(raw):
+    yield from _rows(_tables(raw))
+    yield from (('guard', module, digest) for module, (_, digest) in _guards(raw).items())
 
 
 def _source(module):
@@ -68,7 +89,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     raw = MANIFEST.read_bytes()
     tables = _tables(raw)
-    rows = list(_rows(tables))
+    rows = list(_all_rows(raw))
     known = {module for _, module, _ in rows}
     unknown = sorted(set(args.repin) - known)
     if unknown:
@@ -86,7 +107,7 @@ def main(argv=None):
         (start, end), _ = tables[name]
         text = raw[start:end]
         for role, module, pinned in drift:
-            if module not in args.repin or (name == TABLES[0]) != (role == 'common'):
+            if module not in args.repin or role == 'guard' or (name == TABLES[0]) != (role == 'common'):
                 continue
             old = f"'{module}': '{pinned}'".encode()
             new = f"'{module}': '{current[module]}'".encode()
@@ -103,8 +124,11 @@ def main(argv=None):
                     raise SystemExit(f'ambiguous pin text: {module}')
                 text = text.replace(old, new)
         raw = raw[:start] + text + raw[end:]
+    for module, ((start, end), pinned) in _guards(raw).items():
+        if module in args.repin and pinned != current[module]:
+            raw = raw[:start] + current[module].encode() + raw[end:]  # same length: spans stay valid
     MANIFEST.write_bytes(raw)
-    remaining = [(r, m) for r, m, p in _rows(_tables(raw)) if current[m] != p]
+    remaining = [(r, m) for r, m, p in _all_rows(raw) if current[m] != p]
     print(f'{len(remaining)} pins still drifted' + (': ' + ', '.join(f'{r}:{m}' for r, m in remaining)
                                                     if remaining else ''))
     return 1 if remaining else 0
