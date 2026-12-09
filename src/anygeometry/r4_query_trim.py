@@ -72,7 +72,7 @@ class QueryTrim:
         Refuses where the point is certainly in the closed material but
         Interior and Boundary cannot be told apart (see ``contains``).
         """
-        state, decided = self._guarded(point, tolerance)
+        state, decided = self.verdict(point, tolerance)
         if not decided:
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "Interior and Boundary are undecided within the support offset")
@@ -80,7 +80,7 @@ class QueryTrim:
 
     def contains(self, point, tolerance):
         """Certified closed-material membership (Boundary is inside, owner decision 2026-12-09)."""
-        return self._guarded(point, tolerance)[0] != "Exterior"
+        return self.verdict(point, tolerance)[0] != "Exterior"
 
     def contains_trace(self, point, tolerance):
         """Closed-material membership of the radial projection S of a world ``point``.
@@ -140,7 +140,9 @@ class QueryTrim:
             world.append(Box(chart.origin[i] + part.lo, chart.origin[i] + part.hi))
         return classify_point(self._certificate, tuple(world), tolerance).state != "Exterior"
 
-    def _guarded(self, point, tolerance):
+    def verdict(self, point, tolerance):
+        """(state, decided): decided False means certainly in the closed material,
+        Interior or Boundary undecided. Refusals are TrimMembershipRefusal."""
         try:
             return self._verdict(point, tolerance)
         except TrimMembershipRefusal:

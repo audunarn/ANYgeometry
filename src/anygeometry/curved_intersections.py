@@ -2015,13 +2015,22 @@ def qualified_curve_face(
         samples and max(item[3] for item in samples) <= tolerance
     ):
         breakpoints = [0.0, 1.0]
+        # Trim-edge events are resolved to each relation's own tolerance; on a
+        # Cylinder/Cone face the interval membership below uses the smallest of
+        # them as its band, so a sub-interval without an event stays outside
+        # that band of every trim edge unless it follows one (R4 E4).
+        band = tolerance
+        followed: list[tuple[float, float]] = []
         for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes:
             for oriented in loop:
                 boundary = model.handle("edge", oriented.edge)
                 if boundary == edge:
                     breakpoints.extend((0.0, 1.0))
+                    followed.append((0.0, 1.0))
                     continue
                 relation = qualified_curve_curve(model, edge, boundary, policy)
+                if relation.tolerance_used is not None:
+                    band = min(band, float(relation.tolerance_used))
                 if not relation.classified:
                     return _result(
                         edge, face, IntersectionKind.UNCLASSIFIED,
@@ -2034,6 +2043,11 @@ def qualified_curve_face(
                         breakpoints.append(component.first_parameter[0])
                     if component.first_parameter_range is not None:
                         breakpoints.extend((component.first_parameter_range.start, component.first_parameter_range.end))
+                        followed.append(tuple(sorted((float(component.first_parameter_range.start),
+                                                      float(component.first_parameter_range.end)))))
+        if query_trim is not None and not exact_on_support and max(item[3] for item in samples) > band:
+            return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                face.id, "curve_on_support_band", "support residual exceeds the trim-event tolerance"))
         ordered = sorted(set(float(np.clip(item, 0.0, 1.0)) for item in breakpoints))
         intervals: list[IntersectionComponent] = []
         for lower, upper in zip(ordered, ordered[1:]):
@@ -2051,9 +2065,19 @@ def qualified_curve_face(
                     model, face.id, middle_point, (), chart
                 )
             try:
-                inside = _inside_material_face(
-                    model, face.id, middle_uv, trim_loops, query_trim, middle_point, tolerance
-                )
+                if query_trim is None:
+                    inside = _inside_face(model, face.id, middle_uv, trim_loops)
+                else:
+                    state, decided = query_trim.verdict(middle_point, band)
+                    inside = state != "Exterior"
+                    if inside and not (state == "Interior" and decided) and not any(
+                        start - parameter_tolerance <= lower and upper <= end + parameter_tolerance
+                        for start, end in followed
+                    ):
+                        raise TrimMembershipRefusal(
+                            face.id, "curve_on_support_band",
+                            "interval meets a trim edge's band without a trim-edge event",
+                        )
             except TrimMembershipRefusal as error:
                 return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", error)
             if not inside:

@@ -270,21 +270,75 @@ def test_trace_witness_beyond_a_cone_apex_stays_on_its_own_side(slope, point):
     assert engine._inside_material_face(model, face, None, None, trim, np.asarray(point), 1e-8, project=True)
 
 
-def test_band_is_measured_to_the_trim_projected_onto_the_support():
-    # Owner decision 2026-12-09 (A, "projected trim"): the face material is a
-    # region on the support. The authored loop sits 8e-9 off a unit full-turn
-    # support; the line is 8e-9 past the projected ruling (1.13e-8 from the
-    # authored one) at tolerance 1e-8, so it is on the closed boundary.
+def _full_turn_face_off_the_support(model, r):
     from math import tau
-    from anygeometry import Cylinder, GeometryModel
+    from anygeometry import Cylinder
     from anygeometry.entities import OrientedEdge
 
-    model = GeometryModel()
-    r = 1 + 8e-9
     support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, tau)
     a, b, c, d, e, f = model.add_points([(x, y, z) for z in (0, 1) for x, y in ((r, 0), (0, r), (-r, 0))])
     loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
             (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
-    face = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    return model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+
+
+def test_band_is_measured_to_the_trim_projected_onto_the_support():
+    # Owner decision 2026-12-09 (A, "projected trim"): the face material is a
+    # region on the support, so the point 8e-9 past the projected ruling (1.13e-8
+    # from the authored one, which sits 8e-9 off the support) is on the closed
+    # boundary at tolerance 1e-8.
+    from anygeometry import GeometryModel, r4_query_trim
+
+    model = GeometryModel()
+    face = _full_turn_face_off_the_support(model, 1 + 8e-9)
+    assert r4_query_trim.QueryTrim(model, face.id).state((1., -8e-9, .5), 1e-8) == "Boundary"
+
+
+def test_curve_on_support_band_is_the_trim_event_tolerance():
+    # Owner decision 2026-12-09 (A, "trim-event tolerance"): on the curve-on-
+    # support interval branch the band is the smallest tolerance the trim
+    # relations resolved (1e-9 here), not the query band (1e-8): a line 8e-9
+    # from the ruling meets no trim event, so it is DISJOINT as on main.
+    from anygeometry import GeometryModel
+
+    model = GeometryModel()
+    face = _full_turn_face_off_the_support(model, 1 + 8e-9)
     edge = model.handle("edge", model.add_line(*model.add_points(((1., -8e-9, .2), (1., -8e-9, .8)))))
-    assert query_intersection(model, edge, face).kind is IntersectionKind.CONTAINED
+    assert query_intersection(model, edge, face).kind is IntersectionKind.DISJOINT
+
+
+def test_interval_midpoint_in_the_band_does_not_certify_the_whole_span():
+    # Codex r4: quarter cylinder, line 8e-9 outside the first ruling running past
+    # both caps. Its midpoint is within the query band of the ruling, its ends
+    # are not, and no trim-edge event splits it: never CONTAINED [0, 1].
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    a, b, c, d, e, f = model.add_points([(x, y, z) for z in (0, 1) for x, y in ((1, 0), (.6, .8), (0, 1))])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.handle("face", model.add_face_from_loop(
+        tuple(OrientedEdge(*use) for use in loop), surface=Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, math.pi / 2)))
+    edge = model.handle("edge", model.add_line(*model.add_points(((1., -8e-9, -.5), (1., -8e-9, 1.5)))))
+    assert query_intersection(model, edge, face).kind is IntersectionKind.DISJOINT
+
+
+def test_band_midpoint_without_a_followed_trim_edge_is_refused(monkeypatch):
+    # A span whose midpoint is in the trim-event band must follow a trim edge
+    # (an overlap event); with the events withheld it is a typed refusal.
+    from anygeometry import GeometryModel
+    from anygeometry.curved_intersections import qualified_curve_face
+    from anygeometry.predicates import IntersectionResult
+    from test_r4_curve_face import _face as _quarter_face
+
+    model = GeometryModel()
+    face = _quarter_face(model)
+    ruling = model.faces[face.id].loop[1].edge
+    start, end = model.edges[ruling].start, model.edges[ruling].end
+    twin = model.handle("edge", model.add_line(start, end))
+    monkeypatch.setattr(engine, "qualified_curve_curve",
+                        lambda m, first, second, policy=None: IntersectionResult(IntersectionKind.DISJOINT, tolerance_used=1e-9))
+    result = qualified_curve_face(model, twin, face)
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert any("curve_on_support_band" in item for item in result.diagnostics)
