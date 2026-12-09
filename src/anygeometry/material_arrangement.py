@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_vector, point_turn_uncertified  # noqa: F401
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_scalar, _chart_vector, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -710,16 +710,39 @@ class MaterialDomain:
         return self._r4_binding[2]
 
     def at_apex(self, point):
-        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point."""
+        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point.
+
+        Only a cone with an EXACTLY zero end radius has an apex (``origin`` for ``radius_start == 0``,
+        ``origin + height axis`` for ``radius_end == 0``); a frustum, however strongly tapered, has none,
+        so its stations keep their certified point azimuth. Main's screen (radial distance at most
+        ``1e-9`` of the cone's radius) is kept; a point passing it is the apex when it is the stored
+        apex to that apex's own rounding (``8 eps (|origin| + |height axis|)``, max norms), and a point
+        whose axial station is within main's screen of the apex but is not the apex is refused (a
+        station that close cannot be told from the apex). A point passing the screen at another
+        station is off the cone and is not the apex.
+        """
         support = self.support
         if not isinstance(support, Cone):
             return False
         try:
             origin = _chart_vector(support.origin, "origin")     # float64, before any arithmetic
             axis = _chart_vector(support.axis, "axis")
+            start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
             offset = np.asarray(point)-origin
             radial = offset-float(offset @ axis)*axis
-            return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
+            if not float(np.linalg.norm(radial)) <= 1e-9*max(start, end):
+                return False
+            if start != 0.0 and end != 0.0:
+                return False                    # a frustum has no apex
+            height = _chart_scalar(support.height, "height")
+            apex = origin if start == 0.0 else origin+height*axis
+            gap = np.asarray(point)-apex
+            rounding = 8*_EPS*(float(np.abs(origin).max())+abs(height)*float(np.abs(axis).max()))
+            if float(np.abs(gap).max()) <= rounding:
+                return True
+            if abs(float(gap @ axis)) <= 1e-9*abs(height):
+                raise AngularWindowRefusal("angular_window: a station within the apex screen is not the stored apex")
+            return False
         except FloatingPointError as error:     # strict np.errstate settings: a typed refusal
             raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the apex test ({error})") from error
 
@@ -789,20 +812,24 @@ class MaterialDomain:
             return np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), derivative, rcond=None)[0]
         if isinstance(self.support, ExtrudedSurface):
             return chart_rates(self.support, curve.evaluate(parameter), derivative)[0]
-        point = curve.evaluate(parameter)-self.support.origin
-        x, y = float(point @ self.support.radial_direction), float(point @ self.support.circumferential_direction)
-        dx, dy = float(derivative @ self.support.radial_direction), float(derivative @ self.support.circumferential_direction)
-        if self.at_apex(point+self.support.origin):
+        origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+        derivative = _chart_rate(derivative, "derivative")
+        evaluated = curve.evaluate(parameter)
+        point = evaluated-origin
+        x, y = float(point @ e1), float(point @ e2)
+        dx, dy = float(derivative @ e1), float(derivative @ e2)
+        if self.at_apex(evaluated):
             # 0/0: the azimuth rate at the apex is (x' y'' - y' x'') / (2 (x'^2 + y'^2)) by l'Hopital.
             second = _second_derivative(curve, parameter)
             if second is None or dx*dx+dy*dy == 0:
                 rate = 0.
             else:
-                ddx, ddy = float(second @ self.support.radial_direction), float(second @ self.support.circumferential_direction)
+                second = _chart_rate(second, "second derivative")
+                ddx, ddy = float(second @ e1), float(second @ e2)
                 rate = (dx*ddy-dy*ddx)/(2*(dx*dx+dy*dy))
-            return np.asarray((rate/self.support.sweep_angle, float(derivative @ self.support.axis)/self.support.height))
-        return np.asarray(((x*dy-y*dx)/(x*x+y*y)/self.support.sweep_angle,
-                           float(derivative @ self.support.axis)/self.support.height))
+            return np.asarray((rate/sweep, float(derivative @ axis)/height))
+        return np.asarray(((x*dy-y*dx)/(x*x+y*y)/sweep,
+                           float(derivative @ axis)/height))
 
     def curvature(self, curve, parameter, forward):
         if isinstance(self.support, NurbsSurface):
@@ -817,15 +844,16 @@ class MaterialDomain:
         elif isinstance(self.support, Plane):
             acceleration = np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), second, rcond=None)[0]
         else:
-            point = curve.evaluate(parameter)-self.support.origin
-            first = curve.derivative(parameter)
-            e1, e2 = self.support.radial_direction, self.support.circumferential_direction
+            origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+            first = _chart_rate(curve.derivative(parameter), "derivative")
+            second = _chart_rate(second, "second derivative")
+            point = curve.evaluate(parameter)-origin
             x, y, dx, dy, ddx, ddy = (float(point @ e1), float(point @ e2),
                                      float(first @ e1), float(first @ e2),
                                      float(second @ e1), float(second @ e2))
             r2 = x*x+y*y
-            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/self.support.sweep_angle,
-                                       float(second @ self.support.axis)/self.support.height))
+            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/sweep,
+                                       float(second @ axis)/height))
         tangent = self.tangent(curve, parameter)*(1 if forward else -1)
         return float(tangent[0]*acceleration[1]-tangent[1]*acceleration[0])/float(np.linalg.norm(tangent))**3
 
@@ -1286,6 +1314,24 @@ def _adaptive_gauss(function, tolerance):
     if error > max(tolerance, 2.**-36*sum(item[6] for item in leaves)):
         raise GeometryError("material area integral did not resolve to the requested tolerance")
     return sum(item[4]+item[5] for item in leaves)
+
+
+def _angular_frame(support):
+    """``(origin, axis, radial_direction, circumferential_direction, sweep_angle, height)`` of a Cylinder or
+    Cone chart, each read once and checked float64 (``_chart_vector`` / ``_chart_scalar``) before any
+    arithmetic reads it (owner decision 46); the stored float64 values themselves, so results are main's."""
+    return (_chart_vector(support.origin, "origin"), _chart_vector(support.axis, "axis"),
+            _chart_vector(support.radial_direction, "radial_direction"),
+            _chart_vector(support.circumferential_direction, "circumferential_direction"),
+            _chart_scalar(support.sweep_angle, "sweep_angle"), _chart_scalar(support.height, "height"))
+
+
+def _chart_rate(value, name):
+    """A curve rate (derivative) as a float64 3-vector: an integer array converts value by value (each
+    exactly, else refused), anything else must pass ``_chart_vector``."""
+    if type(value) is np.ndarray and value.dtype.kind == "i":
+        value = value.tolist()
+    return _chart_vector(value, name)
 
 
 def _second_derivative(curve, parameter):

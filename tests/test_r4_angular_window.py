@@ -590,3 +590,67 @@ def test_the_apex_azimuth_is_divided_by_the_certified_sweep():
     except AngularWindowRefusal:
         return
     assert uv[0] == pytest.approx(4.0 / 7.0) or uv[0] == pytest.approx((4.0 - 2 * math.pi) / -1.0)
+
+
+def _tapered(start, end, kind=Cone):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = kind((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), start, end, 1.0, 0.0, 2.0)
+    return cone, MaterialDomain(1, cone, ()), LinePath
+
+
+def test_a_strongly_tapered_frustum_has_no_apex():
+    # Main's apex screen scaled with the LARGER radius: the radius-1 end of a 2**32 : 1 frustum was taken
+    # for an apex and given the direction's azimuth instead of the station's own (0.125).
+    for start, end, v in ((2.0**32, 1.0, 1.0), (1.0, 2.0**32, 0.0)):
+        cone, domain, LinePath = _tapered(start, end)
+        point = cone.evaluate(0.125, v)
+        line = LinePath(tuple(point), tuple(cone.evaluate(0.5, 0.5)))
+        assert not domain.at_apex(point)
+        assert _bits(domain.uv(line, 0.0)) == _bits(np.asarray(cone.local_uv(point)))
+        assert domain.uv(line, 0.0)[0] == 0.125
+        x, y = float(point @ cone.radial_direction), float(point @ cone.circumferential_direction)
+        d = line.derivative(0.0)
+        dx, dy = float(d @ cone.radial_direction), float(d @ cone.circumferential_direction)
+        assert domain.tangent(line, 0.0)[0] == (x * dy - y * dx) / (x * x + y * y) / 2.0
+
+
+def test_a_pointed_cone_station_inside_the_apex_screen_but_off_the_apex_is_refused():
+    for start, end, v in ((1.0, 0.0, 1.0 - 2.0**-40), (0.0, 1.0, 2.0**-40)):
+        cone, domain, LinePath = _tapered(start, end)
+        point = cone.evaluate(0.125, v)
+        line = LinePath(tuple(point), tuple(cone.evaluate(0.5, 0.5)))
+        with pytest.raises(AngularWindowRefusal, match="apex"):
+            domain.uv(line, 0.0)
+        with pytest.raises(AngularWindowRefusal, match="apex"):
+            domain.tangent(line, 0.0)
+        apex = cone.evaluate(0.125, 1.0 if end == 0.0 else 0.0)
+        assert domain.at_apex(apex)
+
+
+def test_tangent_and_curvature_check_the_frame_and_rate_before_arithmetic():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    hostile = np.array(["a", "b", "c"], dtype=object)
+    for kind in (Cylinder, Cone):
+        for name in ("origin", "axis", "sweep_angle", "height"):
+            support = kind((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.0, 1.0, 1.0, 0.0, 2.0) \
+                if kind is Cone else kind((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.0, 1.0, 0.0, 2.0)
+            line = LinePath(tuple(support.evaluate(0.1, 0.2)), tuple(support.evaluate(0.6, 0.7)))
+            object.__setattr__(support, name, hostile if name not in ("sweep_angle", "height") else np.float16(2.0))
+            domain = MaterialDomain(1, support, ())
+            with pytest.raises(AngularWindowRefusal, match="float64"):
+                domain.tangent(line, 0.3)
+            with pytest.raises(AngularWindowRefusal, match="float64"):
+                domain.curvature(line, 0.3, True)
+
+    class Half(LinePath):
+        def derivative(self, parameter):
+            return super().derivative(parameter).astype(np.float16)
+
+    support = Cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.0, 1.0, 0.0, 2.0)
+    line = Half(tuple(support.evaluate(0.1, 0.2)), tuple(support.evaluate(0.6, 0.7)))
+    with pytest.raises(AngularWindowRefusal, match="float64"):
+        MaterialDomain(1, support, ()).tangent(line, 0.3)
