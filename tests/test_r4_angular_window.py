@@ -56,6 +56,16 @@ def _true_relative(start, sweep, x, y):
     return rel - 2 * mpmath.pi * mpmath.floor((rel + mpmath.pi) / (2 * mpmath.pi))
 
 
+def _turn_certified(delta, lift, sweep):
+    """``delta`` is on the exact lift's turn, or (option A) both turns of the point are outside the patch."""
+    low, high = min(0, sweep), max(0, sweep)
+    if abs(mpmath.mpf(delta) - lift) < mpmath.pi:
+        return True
+    other = lift + (2 if delta > lift else -2) * mpmath.pi
+    return (abs(mpmath.mpf(delta) - other) < mpmath.pi and not low <= lift <= high
+            and not low <= other <= high)
+
+
 def test_the_turn_at_the_cut_is_mains_coordinate_convention():
     # Owner decision 2026-12-09 (A). This point's exact azimuth is just past the cut (-pi + 4e-16
     # from the chart centre) while main's rounded angle reports +pi. Both turns lie 3 pi/4 + 1 outside
@@ -95,7 +105,7 @@ def test_where_the_cut_meets_the_patch_the_turn_is_exact_or_refused():
                 refused += 1
                 continue
             decided += 1
-            assert (u * sweep - sweep / 2 > 0) == (truth > 0)
+            assert _turn_certified(u * sweep, truth + mpmath.mpf(sweep) / 2, sweep)
     assert refused and decided
     with pytest.raises(AngularWindowRefusal, match="angular_window"):
         Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2 * math.pi - 4e-15).local_uv(
@@ -158,3 +168,107 @@ def test_apex_direction_azimuth_is_main_value_or_refused_where_the_cut_meets_the
 def test_a_point_at_a_zero_origin_on_the_axis_is_not_a_division_by_zero():
     cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0.0, 1.0, 1.0, 0.0, 1.0)
     assert cone.local_uv((0.0, 0.0, 0.0)) == _main_local_uv(cone, (0.0, 0.0, 0.0))
+
+
+# Codex review round 1 (2026-12-09): the whole class of operand-range, lift and snapshot defects.
+
+def _exact_lift(support, point):
+    """mpmath truth: the exact lift of the azimuth of the same formula on the same stored doubles."""
+    mpmath.mp.prec = 3000
+    mp = [mpmath.mpf(float(v)) for v in point]
+    origin, axis = ([mpmath.mpf(float(v)) for v in vec] for vec in (support.origin, support.axis))
+    radial_direction = [mpmath.mpf(float(v)) for v in support.radial_direction]
+    circumferential = [mpmath.mpf(float(v)) for v in support.circumferential_direction]
+    offset = [p - o for p, o in zip(mp, origin)]
+    along = sum(o * a for o, a in zip(offset, axis))
+    radial = [o - along * a for o, a in zip(offset, axis)]
+    x = sum(r * d for r, d in zip(radial, radial_direction))
+    y = sum(r * c for r, c in zip(radial, circumferential))
+    centre = mpmath.mpf(support.start_angle) + mpmath.mpf(support.sweep_angle) / 2
+    theta = mpmath.atan2(y, x) - centre
+    theta -= 2 * mpmath.pi * mpmath.floor((theta + mpmath.pi) / (2 * mpmath.pi))
+    return theta + mpmath.mpf(support.sweep_angle) / 2
+
+
+def _certified_or_refused(support, point):
+    try:
+        u, _ = support.local_uv(point)
+    except AngularWindowRefusal:
+        return "refused"
+    assert _turn_certified(u * support.sweep_angle, _exact_lift(support, point), support.sweep_angle)
+    return "certified"
+
+
+def test_subnormal_operands_do_not_certify_a_wrong_turn():
+    tiny = math.ulp(0.0)
+    support = Cylinder((0, 0, 0), (0, 0, 1), (.6, .8, 0), 1.0, 1.0, -.82 + math.pi - 3.1, 6.2)
+    assert _certified_or_refused(support, (tiny, 0.0, 0.0)) in ("certified", "refused")
+    assert _certified_or_refused(support, (3 * tiny, -tiny, 0.0)) in ("certified", "refused")
+
+
+def test_overflowing_operands_do_not_certify_a_wrong_turn():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (2.5e-162, 0, 0), 1.0, 1.0, .01 + math.pi - 3.1, 6.2)
+    assert _certified_or_refused(support, (1.65e308, 1e307, 0.0)) in ("certified", "refused")
+    far = Cylinder((-1e308, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2.0)
+    with pytest.raises(AngularWindowRefusal, match="not finite"):
+        far.local_uv((1e308, 0.0, 0.0))
+
+
+def test_a_reduction_that_cannot_identify_the_lift_refuses():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 1e18, 1.0)
+    with pytest.raises(AngularWindowRefusal, match="reduction"):
+        support.local_uv((1.0, 0.0, 0.5))
+
+
+@pytest.mark.parametrize("sweep", [7.0, -7.0, 13.0])
+def test_a_chart_of_more_than_one_turn_refuses(sweep):
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, sweep)
+    with pytest.raises(AngularWindowRefusal, match="more than one turn"):
+        support.local_uv((1.0, 0.1, 0.0))
+
+
+@pytest.mark.parametrize("sweep", [2 * math.pi, -2 * math.pi, math.nextafter(2 * math.pi, 7.0)])
+def test_the_stored_full_turn_is_the_periodic_sentinel(sweep):
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, sweep)
+    assert support.local_uv((1.0, -1e-17, 0.0)) == _main_local_uv(support, (1.0, -1e-17, 0.0))
+
+
+def test_the_tie_holds_far_along_the_axis():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2.0)
+    point = (-0.26749882862458685, -0.9635581854171931, 1e16)
+    assert support.local_uv(point) == _main_local_uv(support, point)
+
+
+def test_production_apex_path_uses_only_the_direction_azimuth():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = Cone((.1, .2, .3), (1, 2, 3), (1, 0, 0), 1, 0, 1, 0, 2)
+    line = LinePath(cone.evaluate(.5, 1), cone.evaluate(.5, 0))
+    uv = MaterialDomain(1, cone, ()).uv(line, 0.0)
+    assert uv[0] == pytest.approx(.5) and uv[1] == pytest.approx(1.0)
+
+
+def test_value_and_certificate_read_one_frame_snapshot():
+    class Flipped(Cylinder):
+        @property
+        def circumferential_direction(self):
+            return -super().circumferential_direction
+
+    support = Flipped((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 1.0)
+    point = support.evaluate(.5, .5)
+    assert support.local_uv(point) == _main_local_uv(support, point)
+
+
+def test_a_tiny_radial_offset_is_decided_without_exhausting_the_enclosure():
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, -0.5, 1.0)
+    assert support.local_uv((1e-100, 0.0, 1.0)) == _main_local_uv(support, (1e-100, 0.0, 1.0))
+
+
+def test_signed_zero_outputs_are_main_bits():
+    import struct
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, 1.0)
+    for point in ((1.0, 0.0, 0.0), (1.0, -0.0, -0.0), (1.0, 0.0, -0.0)):
+        ours, main = support.local_uv(point), _main_local_uv(support, point)
+        assert [struct.pack("<d", value) for value in ours] == [struct.pack("<d", value) for value in main]

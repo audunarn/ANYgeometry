@@ -24,8 +24,10 @@ class _SubCone(Cone):
 
 
 def _rectangle(support, u0, u1, v0, v1):
+    sweep, start = support.sweep_angle, support.start_angle
+
     def arc(v):
-        return EllipticArc((0, 0, v), (1, 0, 0), (0, 1, 0), u0, u1-u0)
+        return EllipticArc((0, 0, v), (1, 0, 0), (0, 1, 0), start+u0*sweep, (u1-u0)*sweep)
 
     a, b, c, d = (support.evaluate(u, v) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1)))
     return tuple(ArrangementPath(curve) for curve in
@@ -58,12 +60,14 @@ def test_exact_cylinder_membership_is_unchanged():
     assert not domain.contains_loop(loop, (.3, 1.02), 1e-9)
 
 
-def test_subclassed_cylinder_arrangement_refuses_the_atan2_order():
+def test_subclassed_cylinder_arrangement_refuses_the_float_routes():
     support = _SubCylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, pi/2)
     loop = _rectangle(support, 0, 1, 0, 1)
     domain = MaterialDomain(1, support, (loop,))
     trace = ArrangementPath(LinePath(support.evaluate(.5, 0), support.evaluate(.5, 1)))
-    with pytest.raises(TrimMembershipRefusal, match="angular_(order|loop)_support"):
+    # The arrangement asks membership (D1) before it orders vertices: that guard refuses first.
+    # (d3db2ac answers with main's float routes; the direct D2 check is the next test.)
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_support"):
         arrange_material(domain, (trace,), tolerance=1e-9)
 
 

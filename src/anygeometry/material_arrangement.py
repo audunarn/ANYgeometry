@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep, angular_direction_on_sweep  # noqa: F401
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep, _angular_local_uv, angular_direction_on_sweep  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -756,11 +756,13 @@ class MaterialDomain:
             boxes = _r4_default_order.periodic_coordinates(self._stored_angular_chart(), curve, parameter)
             return np.asarray([float((box.lo+box.hi)/2) for box in boxes])
         point = curve.evaluate(parameter)
-        uv = np.asarray(self.support.local_uv(point))
-        if self.at_apex(point):
-            # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
-            direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
-            uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle
+        if not self.at_apex(point):
+            return np.asarray(self.support.local_uv(point))
+        # Main's point azimuth at the apex is replaced below, so only its axial value is kept (uncertified u).
+        uv = np.asarray(_angular_local_uv(self.support, point, certify=False))
+        # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
+        direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
+        uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle
         return uv
 
     def tangent(self, curve, parameter):
