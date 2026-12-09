@@ -288,3 +288,86 @@ def test_a_far_run_through_the_chart_cut_is_not_a_chord(pieces):
             own.classify(query, 1e-3)
         with pytest.raises(TrimMembershipRefusal):
             own.classify(query, 1e-3, far_runs=True)
+
+
+def _kept(domain, loop):
+    edges = [SimpleNamespace(curve=path.curve) for path in loop]
+    chain = tuple((index, True) for index in range(len(edges)))
+    try:
+        return _float_cycle(domain, edges, chain, 1e-3, 1e-8) is not None
+    except Exception as refusal:
+        return type(refusal).__name__
+
+
+def _both(loop, chart, query):
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    angular = AngularLoop.bind(chart, loop)
+    verdicts = []
+    for far in (False, True):
+        try:
+            verdicts.append(angular.classify(query, 1e-3, far_runs=far))
+        except Exception as refusal:
+            verdicts.append(type(refusal).__name__)
+    return verdicts
+
+
+def test_a_far_run_does_not_skip_an_open_joint():
+    """Codex focused review of 785ac75, finding 2: the top arc in two subranges with a .0015 gap between them (both
+    ends near one arrangement vertex). The span walk refuses the closure; the far-run chord skipped it and the
+    open cycle was kept. A run now continues only across a joint whose closure is certified exactly."""
+    from anygeometry.material_arrangement import ArrangementPath
+
+    domain = _rectangle(0., 1., 1., 1.)
+    bottom, up, top, down = domain.boundaries[0]
+    loop = (bottom, up, ArrangementPath(top.curve.subcurve(0., .49925)), ArrangementPath(top.curve.subcurve(.50075, 1.)),
+            down)
+    assert _both(loop, domain._stored_angular_chart(), (.5, .1)) == ["TrimMembershipRefusal"]*2
+    assert _kept(domain, loop) is not True
+
+
+def test_connectors_through_the_chart_cut_are_walked():
+    """Codex focused review of 785ac75, finding 1: a unit-cylinder cycle (chart [-.5, .5]) whose distant top goes
+    round through the cut at z = .8 and back at z = 1. Two connectors there cannot be formed (an unbounded piece,
+    never cleared); the axial index dropped them by their spans' v range and the far run decided Interior, so the
+    cycle was kept. A connector has a range only between spans certainly away from the cut."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath
+
+    domain = _rectangle(-.5, 1., 1., 3.)
+
+    def line(angle, z0, z1):
+        return ArrangementPath(LinePath((math.cos(angle), math.sin(angle), z0), (math.cos(angle), math.sin(angle), z1)))
+
+    def arc(z, start, sweep):
+        return ArrangementPath(EllipticArc((0., 0., z), (-1., 0., 0.), (0., -1., 0.), start, sweep))
+    loop = (domain.boundaries[0][0], line(.5, 0, .8), arc(.8, .5-math.pi, math.pi-.5), arc(.8, 0, .1),
+            line(math.pi+.1, .8, 1), arc(1, .1, -.1), arc(1, 0, -math.pi-.5), line(-.5, 1, 0))
+    assert _both(loop, domain._stored_angular_chart(), (.5, .01)) == ["TrimMembershipRefusal"]*2
+    assert _kept(domain, loop) is not True
+
+
+def test_a_cone_cycle_past_its_apex_is_not_a_far_run():
+    """Codex focused review of 785ac75, finding 1 (cone): a cycle running past the apex to z = 1.2. The span walk
+    refuses; the far-run chord decided Interior and the cycle was kept. Far runs are taken on cylinders only."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+    from anygeometry.surfaces import Cone
+
+    def point(angle, z):
+        return (1-z)*math.cos(angle), (1-z)*math.sin(angle), z
+
+    def line(angle, low, high):
+        return ArrangementPath(LinePath(point(angle, low), point(angle, high)))
+
+    def arc(z, start, sweep):
+        return ArrangementPath(EllipticArc((0, 0, z), (1-z, 0, 0), (0, 1-z, 0), start, sweep))
+    bottom = arc(0, 0, 1)
+    domain = MaterialDomain(7, Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 0, 1, 0, 1),
+                            ((bottom, line(1, 0, .8), arc(.8, 1, -1), line(0, .8, 0)),))
+    loop = (bottom, line(1, 0, .5), line(1, .5, 1), line(1, 1, 1.2), arc(1.2, 1, -1), line(0, 1.2, 1), line(0, 1, .5),
+            line(0, .5, 0))
+    assert _both(loop, domain._stored_angular_chart(), (.5, .1)) == ["TrimMembershipRefusal"]*2
+    assert _kept(domain, loop) is not True

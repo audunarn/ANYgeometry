@@ -1,5 +1,6 @@
 """Certified membership of closed angular paths without an authored trim certificate."""
 
+import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import tau
@@ -23,7 +24,7 @@ _RENEW_OPERATIONS = 100_000
 
 
 def _ahead(engine, span, direction):
-    """Whether every point of ``span`` (local frame) lies certainly ahead of the axis along the chart centre's
+    """A positive lower bound of the along-centre component of every point of ``span``, or None. Whether every point of ``span`` (local frame) lies certainly ahead of the axis along the chart centre's
     direction (``direction`` encloses its sine and cosine), so its lift is continuous and never meets the chart
     cut opposite the centre: a far run of such spans is a continuous chart path. Polynomial: its controls (convex
     hull). Ellipse: the value at an anchor angle on a 1/64 grid (one cached sine and cosine per anchor) less the
@@ -37,23 +38,64 @@ def _ahead(engine, span, direction):
         return max(abs(x*cosine.lo+y*sine.lo), abs(x*cosine.hi+y*sine.hi),
                    abs(x*cosine.lo+y*sine.hi), abs(x*cosine.hi+y*sine.lo))
     if span.kind == "polynomial":
-        return min(lowest(control[0], control[1]) for control in span.coefficients) > 0
+        bound = min(lowest(control[0], control[1]) for control in span.coefficients)
+        return bound if bound > 0 else None
     if span.kind == "ellipse":
         center, u, v, start, sweep = span.coefficients
-        ends = (start, start+sweep)
-        anchor = Fraction(round((start+sweep/2)*64), 64)
-        distance = max(abs(end-anchor) for end in ends)
-        try:
-            anchor_sine, anchor_cosine = engine.sincos(engine.box(anchor))
-        except _BudgetExhausted:
-            return False
 
         def projected(x, y):
             return interval._add(interval._scale(cosine, x), interval._scale(sine, y))
-        along = interval._add(projected(center[0], center[1]),
-                              interval._add(interval._product(anchor_cosine, projected(u[0], u[1])),
-                                            interval._product(anchor_sine, projected(v[0], v[1]))))
-        return along.lo-(largest(u[0], u[1])+largest(v[0], v[1]))*distance > 0
+        offset, first, second = projected(center[0], center[1]), projected(u[0], u[1]), projected(v[0], v[1])
+        rate = largest(u[0], u[1])+largest(v[0], v[1])
+        # The parameter range in pieces of at most 1/32, each bounded from its nearest 1/64 grid anchor.
+        low, high = min(start, start+sweep), max(start, start+sweep)
+        pieces = max(1, math.ceil((high-low)*32))
+        if pieces > 512:
+            return None
+        bound = None
+        for index in range(pieces):
+            a, b = low+(high-low)*index/pieces, low+(high-low)*(index+1)/pieces
+            anchor = Fraction(round((a+b)*32), 64)
+            try:
+                anchor_sine, anchor_cosine = engine.sincos(engine.box(anchor))
+            except _BudgetExhausted:
+                return None
+            along = interval._add(offset, interval._add(interval._product(anchor_cosine, first),
+                                                        interval._product(anchor_sine, second)))
+            value = along.lo-rate*max(abs(a-anchor), abs(b-anchor))
+            if value <= 0:
+                return None
+            bound = value if bound is None else min(bound, value)
+        return bound
+    return None
+
+
+def _centre_direction(chart, cache):
+    """``(engine, enclosures of the sine and cosine of the chart centre's angle)``, once per chart, or None."""
+    key = id(chart)
+    if key not in cache:
+        engine = Canonical(1)
+        try:
+            cache[key] = (chart, engine, interval._sincos(engine, exact(chart.support.start_angle)+chart.sweep/2))
+        except _BudgetExhausted:
+            cache[key] = (chart, None, None)
+    _, engine, direction = cache[key]
+    return (engine, direction) if engine is not None else None
+
+
+def _joined(previous, span, low, radius, metric_error, tolerance_squared):
+    """Whether the end of ``previous`` and the start of ``span`` (both ahead of the axis by at least ``low``) have
+    patch points certainly within the tolerance band of each other on a cylinder of ``radius``: equal polynomial
+    end controls, or one ellipse (equal centre and axes) whose parameter gap times its Lipschitz bound (sum of the
+    axis components' magnitudes) is small enough. The radial projection onto the cylinder is radius/low Lipschitz
+    away from the axis. Otherwise not certified (False)."""
+    if previous.kind == span.kind == "polynomial":
+        return previous.coefficients[-1] == span.coefficients[0]
+    if previous.kind == span.kind == "ellipse" and previous.coefficients[:3] == span.coefficients[:3]:
+        center, u, v, start, sweep = previous.coefficients
+        gap = abs(start+sweep-span.coefficients[3])*sum(abs(value) for value in (*u, *v))
+        stretch = max(1, (radius/low)**2)
+        return (1+metric_error)*stretch*gap*gap <= tolerance_squared
     return False
 
 
@@ -342,9 +384,9 @@ class AngularLoop:
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None, far_runs=False):
-        """``far_runs``: runs of spans certainly beyond the query's v range by more than the tolerance are one
-        chord each (``_far_runs``), and the closure of their inner connectors is not validated (a caller whose
-        loop is closed by construction, such as an arrangement cycle; the winding argument needs no closure)."""
+        """``far_runs`` (cylinders): runs of spans certainly beyond the query's v range by more than the tolerance,
+        certainly away from the chart cut, and joined with a closure certified by an exact bound, are one chord each
+        (``_far_runs``); the verdict is the span walk's wherever the walk decides."""
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
@@ -541,33 +583,41 @@ class AngularLoop:
     def _far_runs(self, spans, query, tolerance_squared):
         """Spans grouped into maximal runs of two or more consecutive spans on one side of the query's v range,
         each farther than the tolerance from it (in loop order, not across the loop's start); other spans alone."""
-        height = abs(self.chart.height)
-        factor = 1-self.metric_error
-        engine = Canonical(1)
-        try:
-            direction = interval._sincos(engine, exact(self.chart.support.start_angle)+self.chart.sweep/2)
-        except _BudgetExhausted:
+        chart = self.chart
+        if type(chart.support) is not Cylinder:
             return [[span] for span in spans]
+        height = abs(chart.height)
+        factor = 1-self.metric_error
+        found = _centre_direction(chart, {})
+        if found is None:
+            return [[span] for span in spans]
+        engine, direction = found
+        radius = exact(chart.support.radius)
 
         def side(span):
             bounds = _axial_range(span)
-            if bounds is None or not _ahead(engine, span, direction):
-                return 0
+            ahead = _ahead(engine, span, direction) if bounds is not None else None
+            if ahead is None:
+                return 0, None
             low, high = bounds
             if low > query.hi and factor*((low-query.hi)*height)**2 > tolerance_squared:
-                return 1
+                return 1, ahead
             if high < query.lo and factor*((query.lo-high)*height)**2 > tolerance_squared:
-                return -1
-            return 0
+                return -1, ahead
+            return 0, None
 
-        groups, previous = [], 0
+        groups, previous, previous_ahead = [], 0, None
         for span in spans:
-            current = side(span)
-            if current and current == previous:
+            current, ahead = side(span)
+            # A run continues only across a joint whose closure is certified here: its inner connectors are
+            # not validated by the closure check.
+            if (current and current == previous
+                    and _joined(groups[-1][-1], span, min(ahead, previous_ahead), radius, self.metric_error,
+                                tolerance_squared)):
                 groups[-1].append(span)
             else:
                 groups.append([span])
-            previous = current
+            previous, previous_ahead = current, ahead
         # A one-span group stays walked span by span (unchanged).
         return groups
 
@@ -934,7 +984,7 @@ class ProbePieces(tuple):
         return index
 
 
-def _axial_range(piece):
+def _axial_range(piece, directions=None):
     """Exact range of the chart coordinate v (local axial coordinate over the chart height) of every patch point
     of a clearance piece, or None when it is not bounded here. A span's patch points are its lifted curve points,
     whose v is the curve point's local axial coordinate over the height (affine), so the range of the controls
@@ -943,6 +993,18 @@ def _axial_range(piece):
     if piece is None:
         return None
     if isinstance(piece, _Connector):
+        # Only between two spans whose lifts are certainly continuous and away from the cut: otherwise the
+        # connector may not be formable, and an unbounded piece is never cleared (it is always walked).
+        directions = {} if directions is None else directions
+        found = _centre_direction(piece.chart, directions)
+        if found is None:
+            return None
+        for span in (piece.span, piece.following):
+            key = ("ahead", id(span))
+            if key not in directions:
+                directions[key] = (span, _ahead(found[0], span, found[1]))
+            if directions[key][1] is None:
+                return None
         ranges = [_axial_range(piece.span), _axial_range(piece.following)]
         if None in ranges:
             return None
@@ -972,7 +1034,8 @@ class _AxialIndex:
     tree: a query costs O(log n + k)."""
 
     def __init__(self, pieces):
-        ranges = [(_axial_range(piece), position) for position, piece in enumerate(pieces)]
+        directions = {}
+        ranges = [(_axial_range(piece, directions), position) for position, piece in enumerate(pieces)]
         self.unbounded = [position for bounds, position in ranges if bounds is None]
         entries = sorted((bounds[0], bounds[1], position) for bounds, position in ranges if bounds is not None)
         self.lows = [entry[0] for entry in entries]
