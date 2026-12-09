@@ -273,10 +273,12 @@ def test_full_turn_seam_rulings_that_retrace_a_stretch_refuse():
         _rectangular_cylinder(_full_turn(up, down), 1e-9)
 
 
-def test_a_ruling_between_the_two_seam_rays_at_a_fine_tolerance_refuses():
+def test_a_ruling_between_the_two_seam_rays_at_a_fine_tolerance_is_decided_in_length():
     """u = 1 (angle tau in binary64) and the seam copy u = P = 2 pi / tau are different rays 2.4e-16 rad apart.
     A straight piece from angle tau to angle 0 has interior points about 1e-17 chart units from every copy,
-    more than the tolerance 1e-18: its ends must be compared with ONE ray at a time."""
+    more than the tolerance 1e-18 (a refusal while sides were compared in chart units). Owner decision 22: in length
+    the two seam lines are R * 2.4e-16 = 6e-20 apart and the ruling is within the tolerance of both: the unsplit
+    form is a rectangle; the split form is a seam traversal in several pieces (decision C)."""
     radius = 1/4096
 
     def at(z, angle):
@@ -286,8 +288,8 @@ def test_a_ruling_between_the_two_seam_rays_at_a_fine_tolerance_refuses():
     down = [(at(1., 0.), at(0., 0.))]
     with pytest.raises(TrimMembershipRefusal):  # owner decision C: split and mixed rays refuse (False before C)
         _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 1e-18)
-    with pytest.raises(TrimMembershipRefusal, match="not decided on a rectangle side"):  # unsplit: mixed rays
-        _rectangular_cylinder(_full_turn([(at(0., math.tau), at(1., 0.))], down, radius=radius, height=1.), 1e-18)
+    assert _rectangular_cylinder(_full_turn([(at(0., math.tau), at(1., 0.))], down, radius=radius, height=1.),
+                                 1e-18) is True
 
 
 # --- Codex A5 round 2 (2026-12-09), owner decision C: both repros refuse.
@@ -550,3 +552,80 @@ def test_a_single_arc_cap_on_two_chart_copies_keeps_its_verdict(sign):
     """Decision 24 leaves single-arc caps unchanged (delta anchoring, per-end checks)."""
     t = 2.**-20
     assert _rectangular_cylinder(_nearly_full_partial(sign, [(0., math.tau-2*t)]), t) is True
+
+
+# --- Owner decision 22 (2026-12-09): the combined exact distance to the side decides, not per-component errors.
+
+def _with_bottom(domain, bottom):
+    _, up, top, down = domain.boundaries[0]
+    return MaterialDomain(domain.face_id, domain.support, ((ArrangementPath(bottom), up, top, down),))
+
+
+def test_a_tilted_cap_whose_midpoint_leaves_the_side_is_not_a_rectangle():
+    """Codex (pre-existing): R 64, sweep pi, bottom basis (64, 0, 0), (0, 64, 32t): both ends on the bottom circle,
+    the midpoint 32t above it. The tilt check (sine <= t) and the chart end check passed it: True. Expected False."""
+    t = 2.**-20
+    domain = _rectangle(0., math.pi, 64., 1.)
+    assert _rectangular_cylinder(domain, t) is True
+    tilted = EllipticArc((0., 0., 0.), (64., 0., 0.), (0., 64., 32*t), 0., math.pi)
+    assert _rectangular_cylinder(_with_bottom(domain, tilted), t) is False
+
+
+def test_radius_and_centre_errors_within_the_tolerance_each_add_up():
+    """Codex (pre-existing): radius 64 + .75t and centre .75t off the axis: each within t, but the arc's start is
+    1.5t from the bottom circle. Expected False (was True)."""
+    t = 2.**-20
+    domain = _rectangle(0., math.pi, 64., 1.)
+    r = 64.+.75*t
+    arc = EllipticArc((.75*t, 0., 0.), (r, 0., 0.), (0., r, 0.), 0., math.pi)
+    assert _rectangular_cylinder(_with_bottom(domain, arc), t) is False
+
+
+@pytest.mark.parametrize("height", [3., 1/3])
+def test_a_cap_off_its_side_is_measured_in_length_not_in_chart_units(height):
+    """A bottom cap lying 2t above z = 0: chart v = 2t / height. With height 3 the chart band (t chart units = 3t in
+    length) accepted it; in length it is 2t from the side: False. With height 1/3 it was already False."""
+    t = 2.**-20
+    domain = _rectangle(0., math.pi, 2., height)
+    arc = EllipticArc((0., 0., 2*t), (2., 0., 0.), (0., 2., 0.), 0., math.pi)
+    assert _rectangular_cylinder(_with_bottom(domain, arc), t) is False
+
+
+def test_a_ruling_within_the_tolerance_of_its_side_line_is_a_rectangle_side():
+    """A ruling whose ends are .6t off the side line on opposite sides: every point is within .6t of the line, but
+    the old direction check (1.2t across the axis) rejected it: False -> True (a correction, decision 22)."""
+    t = 2.**-20
+    domain = _rectangle(0., 1., 2., 1.)
+    bottom, up, top, down = domain.boundaries[0]
+    x, y, _ = up.curve.start
+    nx, ny = -math.sin(1.), math.cos(1.)       # circumferential direction at the u = 1 side
+    tilted = LinePath((x+.6*t*nx, y+.6*t*ny, 0.), (x-.6*t*nx, y-.6*t*ny, 1.))
+    loop = (bottom, ArrangementPath(tilted), top, down)
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, (loop,)), t) is True
+
+
+def test_a_full_turn_ruling_between_seam_lines_apart_in_length_still_refuses():
+    """Decision C under decision 22: radius 2, tolerance 1e-17; the seam lines at angles 0 and tau (binary64) are
+    4.9e-16 apart. A ruling from the tau line to the 0 line has each end on one line only: a typed refusal (not
+    False, which would depend on how the boundary is split)."""
+    def at(z, angle):
+        return 2.*math.cos(angle), 2.*math.sin(angle), z
+
+    domain = _full_turn([(at(0., math.tau), at(10., 0.))], [(at(10., 0.), at(0., 0.))])
+    with pytest.raises(TrimMembershipRefusal, match="not decided on a rectangle side"):
+        _rectangular_cylinder(domain, 1e-17)
+
+
+@pytest.mark.parametrize("sweep", [1., -1.])
+@pytest.mark.parametrize("pieces", [2, 16])
+def test_a_ruling_bent_off_the_support_is_not_a_rectangle_however_it_is_split(sweep, pieces):
+    """Codex review of decision 24, finding 1 (pre-existing, high): radius 1, height 1, the u = 0 ruling replaced by
+    (1 + 8t min(z, 1 - z), 0, z): its midpoint is 4t off the support. The direction check bounded each piece's
+    displacement, so 16 pieces passed (True). Decision 22: the ends' distance to the side line decides: False."""
+    t = 2.**-20
+    domain = _rectangle(0., sweep, 1., 1.)
+    bottom, up, top, _ = domain.boundaries[0]
+    heights = [k/pieces for k in range(pieces, -1, -1)]
+    points = [(1+8*t*min(z, 1-z), 0., z) for z in heights]
+    down = [ArrangementPath(LinePath(a, b)) for a, b in zip(points, points[1:])]
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((bottom, up, top, *down),)), t) is False
