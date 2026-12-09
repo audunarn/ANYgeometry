@@ -820,3 +820,21 @@ def test_a_non_finite_start_angle_is_a_typed_refusal():
     loop = (ArrangementPath(LinePath((1., 0., 0.), (1., 0., 1.))),)
     with pytest.raises(TrimMembershipRefusal):
         _rectangular_cylinder(MaterialDomain(7, support, (loop,)), 1e-6)
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+def test_a_straight_chord_within_the_tolerance_of_a_cap_is_not_a_cap(sign):
+    """Codex review of decision 22, round 2 (contract question, decided 2026-12-09 as main): R = H = 1, tolerance
+    1e-6, sweep +-.001, the four chart corners joined by straight segments. Each cap chord lies within 1.25e-7 of
+    its cap circle, but a cap side is an elliptic arc: the chords are judged as rulings only, and the boundary is
+    not a native rectangle (False on main and here)."""
+    sweep = sign*.001
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., sweep)
+
+    def corner(fraction, z):
+        return math.cos(fraction*sweep), math.sin(fraction*sweep), z
+    loop = (ArrangementPath(LinePath(corner(0, 0.), corner(1, 0.))),
+            ArrangementPath(LinePath(corner(1, 0.), corner(1, 1.))),
+            ArrangementPath(LinePath(corner(1, 1.), corner(0, 1.))),
+            ArrangementPath(LinePath(corner(0, 1.), corner(0, 0.))))
+    assert _rectangular_cylinder(MaterialDomain(7, support, (loop,)), 1e-6) is False

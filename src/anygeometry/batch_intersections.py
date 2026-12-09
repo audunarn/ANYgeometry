@@ -1562,6 +1562,9 @@ def _rectangular_cylinder(domain, tolerance):
     # x^2 + y^2 = R^2 there, the caps z = 0 and z = height, the side rulings at the start and end angles) and carried
     # to world length by the stored frame's metric: |F x|^2 lies within (1 -+ metric)|x|^2 (Gershgorin bound of the
     # Gram matrix of the stored radial, transverse and axis vectors; 0 for an exact rotation).
+    # Curve kinds (coordinator decision, 2026-12-09, as main): a cap side is an elliptic arc and a side ruling a
+    # straight line. A straight chord within the tolerance of a cap circle is judged as a ruling only, so it is not
+    # a cap: the boundary is not a native rectangle (False), even where the distance contract alone would admit it.
     frame, inverse = certified_support_patch_frame(support, entities=(domain.face_id,))
     metric = max(sum(abs(exact_dot(a, b)-(i == j)) for j, b in enumerate(frame)) for i, a in enumerate(frame))
     if metric >= Fraction(1, 2):
