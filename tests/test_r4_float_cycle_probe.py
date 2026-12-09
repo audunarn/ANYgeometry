@@ -263,3 +263,28 @@ def test_the_probe_setup_polls_per_step_and_per_piece():
     pieces = _ArrangementProbeBounds(domain, edges, [[(index, True) for index in range(4)]], count)()
     assert len(pieces) == 9
     assert polls[0] >= len(pieces)
+
+
+@pytest.mark.parametrize("pieces", [2, 4])
+def test_a_far_run_through_the_chart_cut_is_not_a_chord(pieces):
+    """Own review of the far-run chord: a run is a continuous chart path only if its lift never meets the cut.
+    The top arc taken the long way round (through the cut opposite the chart centre) in pieces: the span walk
+    refuses, and the chord decided Interior. Spans are joined into a far run only when certainly ahead of the axis
+    along the chart centre's direction, so the run is walked and refuses too."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    domain = _rectangle(.3, 1., 2., 3.)
+    bottom, up, _, down = domain.boundaries[0]
+    u = (2*math.cos(1.3), 2*math.sin(1.3), 0.)
+    v = (-2*math.sin(1.3), 2*math.cos(1.3), 0.)
+    around = EllipticArc((0., 0., 3.), u, v, 0., 2*math.pi-1.)
+    loop = (bottom, up, *(ArrangementPath(around.subcurve(k/pieces, (k+1)/pieces)) for k in range(pieces)), down)
+    own = AngularLoop.bind(domain._stored_angular_chart(), loop)
+    for query in ((.5, .01), (.5, .5)):
+        with pytest.raises(TrimMembershipRefusal):
+            own.classify(query, 1e-3)
+        with pytest.raises(TrimMembershipRefusal):
+            own.classify(query, 1e-3, far_runs=True)

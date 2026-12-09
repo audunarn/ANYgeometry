@@ -22,6 +22,41 @@ from .surfaces import Cylinder
 _RENEW_OPERATIONS = 100_000
 
 
+def _ahead(engine, span, direction):
+    """Whether every point of ``span`` (local frame) lies certainly ahead of the axis along the chart centre's
+    direction (``direction`` encloses its sine and cosine), so its lift is continuous and never meets the chart
+    cut opposite the centre: a far run of such spans is a continuous chart path. Polynomial: its controls (convex
+    hull). Ellipse: the value at an anchor angle on a 1/64 grid (one cached sine and cosine per anchor) less the
+    Lipschitz bound |u.d| + |v.d| times the parameter's largest distance from the anchor. Other kinds: False."""
+    sine, cosine = direction
+
+    def lowest(x, y):
+        return min(x*cosine.lo, x*cosine.hi)+min(y*sine.lo, y*sine.hi)
+
+    def largest(x, y):
+        return max(abs(x*cosine.lo+y*sine.lo), abs(x*cosine.hi+y*sine.hi),
+                   abs(x*cosine.lo+y*sine.hi), abs(x*cosine.hi+y*sine.lo))
+    if span.kind == "polynomial":
+        return min(lowest(control[0], control[1]) for control in span.coefficients) > 0
+    if span.kind == "ellipse":
+        center, u, v, start, sweep = span.coefficients
+        ends = (start, start+sweep)
+        anchor = Fraction(round((start+sweep/2)*64), 64)
+        distance = max(abs(end-anchor) for end in ends)
+        try:
+            anchor_sine, anchor_cosine = engine.sincos(engine.box(anchor))
+        except _BudgetExhausted:
+            return False
+
+        def projected(x, y):
+            return interval._add(interval._scale(cosine, x), interval._scale(sine, y))
+        along = interval._add(projected(center[0], center[1]),
+                              interval._add(interval._product(anchor_cosine, projected(u[0], u[1])),
+                                            interval._product(anchor_sine, projected(v[0], v[1]))))
+        return along.lo-(largest(u[0], u[1])+largest(v[0], v[1]))*distance > 0
+    return False
+
+
 def _beyond(box, query):
     """1 when ``box`` lies certainly above the interval ``query``, -1 when certainly below, else 0."""
     if box.lo > query.hi:
@@ -508,10 +543,15 @@ class AngularLoop:
         each farther than the tolerance from it (in loop order, not across the loop's start); other spans alone."""
         height = abs(self.chart.height)
         factor = 1-self.metric_error
+        engine = Canonical(1)
+        try:
+            direction = interval._sincos(engine, exact(self.chart.support.start_angle)+self.chart.sweep/2)
+        except _BudgetExhausted:
+            return [[span] for span in spans]
 
         def side(span):
             bounds = _axial_range(span)
-            if bounds is None:
+            if bounds is None or not _ahead(engine, span, direction):
                 return 0
             low, high = bounds
             if low > query.hi and factor*((low-query.hi)*height)**2 > tolerance_squared:
