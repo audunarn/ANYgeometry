@@ -151,7 +151,8 @@ def test_junction_switch_uses_its_declared_inactive_value(enabled):
 
 
 @pytest.mark.parametrize('owner', ['anygeometry._planning_document_scope:_NO_INTERIOR',
-                                   'anygeometry.r3_source_stations:_ACTIVE'])
+                                   'anygeometry.r3_source_stations:_ACTIVE',
+                                   'anygeometry.r4_angular_patch:_ENABLED'])
 @pytest.mark.parametrize('state', ['default', 'set-true', 'set-false', 'set-none', 'set-empty', 'default-true'])
 def test_document_scope_admits_only_its_unset_default(state, owner):
     # The qualified-document scope is inactive only at its unset default False.

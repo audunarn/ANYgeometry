@@ -106,10 +106,12 @@ _TRUSTED_IMAGE_STORES = _DECLINED_RUNTIME_PATHS + (
 
 # Default-False scope switches admitted only while unset (the manifest binds the
 # same variables: context_state for the document scope, _bind_inactive_r3_context
-# for source stations). Not a general rule for default-False context variables.
+# for source stations, _bind_inactive_r4_context for the angular patch). Not a
+# general rule for default-False context variables.
 _UNSET_FALSE_SWITCHES = frozenset((
     'anygeometry._planning_document_scope._NO_INTERIOR',
     'anygeometry.r3_source_stations._ACTIVE',
+    'anygeometry.r4_angular_patch._ENABLED',
 ))
 
 
