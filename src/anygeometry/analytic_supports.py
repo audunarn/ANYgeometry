@@ -143,15 +143,16 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     if abs(abs(cylinder.sweep_angle)-math.tau) <= angle_tolerance:
         events.append(cylinder.start_angle+.5*cylinder.sweep_angle)
     events = _ordered(events, cylinder, angle_tolerance)
-    curves, points, inside, emitted = [], [], [], []
+    curves, points, inside, emitted, cut_points = [], [], [], [], []
     for start, end in zip(events, events[1:]):
         curve = EllipticArc(ellipse.center, ellipse.u_vector, ellipse.v_vector, start, end-start)
         kept = _inside(cylinder, curve.evaluate(.5), tolerance)
-        inside.append(kept)
+        inside.append((curve.evaluate(0.), curve.evaluate(1.)) if kept else None)
         if kept:
             curves.append(curve)
     for angle in events:
         point = ellipse.evaluate(min(1., max(0., (angle-cylinder.start_angle)/cylinder.sweep_angle)))
+        cut_points.append(point)
         kept = _inside(cylinder, point, tolerance) and not any(
             np.linalg.norm(point-curve.evaluate(t)) <= tolerance
             for curve in curves for t in (0., 1.))
@@ -160,7 +161,7 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             points.append(tuple(point))
     # R4 E6: the records above are published unchanged only when proved against the exact stored supports.
     from .r4_legacy_plane_cylinder import certify_elliptic
-    certify_elliptic(plane, cylinder, events, inside, emitted, ellipse, tolerance, _checker(cancellation_check))
+    certify_elliptic(plane, cylinder, cut_points, inside, emitted, tolerance, _checker(cancellation_check))
     return SupportIntersection(curves=tuple(curves), points=tuple(points))
 
 
