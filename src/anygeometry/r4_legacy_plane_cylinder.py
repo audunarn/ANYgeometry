@@ -317,6 +317,38 @@ def _height_class(engine, round_, n, slope, c0, angle):
     return _classify(_height(engine, round_, n, slope, c0, angle), round_.lower, round_.upper)
 
 
+_FAR = Fraction(1, 8)
+
+
+def _require_scale(radius, tolerance, extents):
+    """Owner decision 45 ("refuse tiny, keep rest"): a material run whose own far points may lie within the tolerance
+    is refused. Two points of one run at circular angle distance ``d > 1/8`` rad are at least ``2 r sin(1/16)`` apart
+    horizontally, more than ``1.12 tolerance`` when ``r > 9 tolerance``; otherwise a run longer than ``1/8`` rad
+    (``extents``: upper bounds of the runs' angular lengths) refuses. Outside the R4 supported input range (decision
+    46: lengths well above the tolerance), so no ordinary input is affected.
+    """
+    if radius <= 9*tolerance and any(extent > _FAR for extent in extents):
+        raise LegacyPlaneCylinderRefusal("run_below_tolerance_scale",
+                                         "a run's own far points may lie within the tolerance")
+
+
+def _run_extents(widths, classes, cyclic):
+    """Upper bounds of the angular lengths of the maximal material runs (``widths[i]``: upper bound of interval i)."""
+    runs, current = [], None
+    for width, material in zip(widths, classes, strict=True):
+        if material:
+            current = (current or 0)+width
+        elif current is not None:
+            runs.append(current)
+            current = None
+    if current is not None:
+        if cyclic and runs and classes[0]:
+            runs[0] += current
+        else:
+            runs.append(current)
+    return runs
+
+
 def _require_separation(engine, radius, tolerance, gaps):
     """Owner decision 42 (require separation): distinct exact features are farther apart than the tolerance.
 
@@ -464,6 +496,11 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
             classes.append(_height_class(engine, round_, n, slope, c0, middle))
         if closed and not events:
             whole = _height_class(engine, round_, n, slope, c0, engine.box(round_.start))
+            _require_scale(round_.r, tolerance, [tau.hi] if whole else [])
+        else:
+            widths = [(events[i+1][0].hi if i+1 < len(events) else events[0][0].hi+tau.hi)-a.lo
+                      for i, (a, _) in enumerate(events[:len(classes)])]
+            _require_scale(round_.r, tolerance, _run_extents(widths, classes, closed))
 
         def class_before(i):
             if i > 0:
@@ -869,6 +906,8 @@ def certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, 
             features.append([distance(angles[k])]*2)
     features.sort(key=lambda feature: feature[0].lo)
     seam_material = round_.closed and bool(classes) and classes[0] and classes[-1]
+    widths = [b.hi-a.lo for a, b in zip(map(distance, angles), map(distance, angles[1:]))]
+    _require_scale(round_.r, tolerance, _run_extents(widths, classes, round_.closed))
 
     def separation(engine):
         check()

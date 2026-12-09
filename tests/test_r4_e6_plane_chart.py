@@ -202,3 +202,16 @@ def test_exact_cap_identity_picks_the_branch_of_the_arc_key_angle(point):
     angle = psi+matches[0]*chart_map.side*gamma
     assert abs(math.remainder(angle-math.atan2(point[1], point[0]), math.tau)) < 1e-9
     assert not chart_map.on_cap(matches[0], tau, x, y, c1+Fraction(1, 2**80))
+
+
+@pytest.mark.parametrize("start,sweep", [(0., 1.), (0., math.tau), (0., -math.tau)])
+def test_regular_chart_end_on_a_cap_event_at_angle_zero_is_a_known_limit(start, sweep):
+    # Codex E6 1b r4 #3, owner decision 45: KNOWN FAIL-CLOSED LIMIT. The chart begins exactly on the lower cap at
+    # angle 0 (the window end / closed seam); the event's "zero" identity and the chart end's regular identity are
+    # not unified, so the certificate refuses a valid record. No ordinary test reaches it; moving the window accepts.
+    cylinder = Cylinder((0., 0., 0.), Z, (0., -1., 0.), 97.849170460188, 2.0000000004656613, start, sweep)
+    plane = Plane((0., 0., 0.), Y, (2.**-16, 0., 1.))
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="plane_chart_isolation"):
+        plane_cylinder_support(plane, cylinder, tolerance=1e-7)
+    moved = Cylinder((0., 0., 0.), Z, (0., -1., 0.), 97.849170460188, 2.0000000004656613, -.1, 1.1)
+    assert plane_cylinder_support(plane, moved, tolerance=1e-7).curves

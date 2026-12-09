@@ -134,10 +134,29 @@ def test_closed_turn_counts_an_exact_zero_root_once(sweep):
 
 
 
-@pytest.mark.parametrize("start,sweep", [(1e-6, math.tau-3e-6), (math.tau-2e-6, -(math.tau-3e-6))])
-def test_arc_ends_across_an_unseparated_seam_gap_refuse(start, sweep):
-    # Codex E6 1b r3 #1, owner decision 42: at radius 1e-12 the exact 3e-6 rad seam gap is 3e-18 m wide, within the
-    # 2e-13 tolerance; the published arc's end lands on its own interior across the gap.
-    cylinder = Cylinder((0., 1., 0.), (0., 0., 1.), (1., 0., 0.), 1e-12, 2., start, sweep)
+@pytest.mark.parametrize("radius,gap", [(1e-6, 1e-8), (1e-3, 1e-11)])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_arc_ends_across_an_unseparated_seam_gap_refuse(radius, gap, sign):
+    # Codex E6 1b r3 #1, owner decision 42: the exact seam gap's chord (1e-14 m) is within the 2e-13 tolerance, so
+    # the run's two ends are not separated (radius well above the tolerance: not the decision 45 scale refusal).
+    start = gap/2 if sign > 0 else math.tau-gap/2
+    cylinder = Cylinder((0., 1., 0.), (0., 0., 1.), (1., 0., 0.), radius, 2., start, sign*(math.tau-gap))
     with pytest.raises(LegacyPlaneCylinderRefusal, match="features_not_separated"):
         plane_cylinder_support(Plane((0., 1., 1.), (1., 0., 0.), (0., 1., 0.)), cylinder, tolerance=2e-13)
+
+
+@pytest.mark.parametrize("start,sweep", [(-.5, .500002), (1e-6, math.tau-3e-6), (math.tau-2e-6, -(math.tau-3e-6))])
+def test_run_below_the_tolerance_scale_refuses(start, sweep):
+    # Codex E6 1b r3 #1 and r4 #1, owner decision 45: at radius 1e-12 (tolerance 2e-13) a run's own far points lie
+    # within the tolerance (r4 #1: the published end equals an interior evaluation 4e-6 rad away).
+    cylinder = Cylinder((0., 1., 0.), (0., 0., 1.), (1., 0., 0.), 1e-12, 2., start, sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="run_below_tolerance_scale"):
+        plane_cylinder_support(Plane((0., 1., 1.), (1., 0., 0.), (0., 1., 0.)), cylinder, tolerance=2e-13)
+
+
+def test_exact_semicircle_of_a_tiny_cylinder_refuses():
+    # Codex E6 1b r4 #2: one run [0, pi] whose only gap is exactly pi; radius 1e-3 against tolerance 2e-3 is the
+    # decision 45 scale refusal (above 9 tolerances the gap's chord 2 r passes the separation test).
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e-3, .2, 0., math.tau)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="run_below_tolerance_scale"):
+        plane_cylinder_support(Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 100.)), cylinder, tolerance=.002)
