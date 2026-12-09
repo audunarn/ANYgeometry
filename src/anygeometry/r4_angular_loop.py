@@ -376,7 +376,8 @@ def _profile_uv(engine, span, lower, upper=None):
     profiles: the same enclosure, or the same failure (``_BudgetExhausted`` or the refusal), as the walks form."""
     held = _PROFILE_LIFTS.get(id(span.chart))
     if held is None or held[0] is not span.chart:
-        if len(_PROFILE_LIFTS) >= 64 or sum(len(lifts) for _, lifts in _PROFILE_LIFTS.values()) >= _PROFILE_LIFTS_SIZE:
+        # A snapshot of the charts (another thread may add one meanwhile).
+        if len(_PROFILE_LIFTS) >= 64 or sum(len(lifts) for _, lifts in list(_PROFILE_LIFTS.values())) >= _PROFILE_LIFTS_SIZE:
             _PROFILE_LIFTS.clear()
         held = _PROFILE_LIFTS[id(span.chart)] = (span.chart, {})
     lifts = held[1]
@@ -1348,8 +1349,12 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
     was not decisive, else a clearance refusal.
     Exact decisions only: no tolerance decides the clearance.
     """
-    index = boundaries.axial_index if isinstance(boundaries, ProbePieces) else _AxialIndex(
-        [piece for _, piece in boundaries])
+    if isinstance(boundaries, ProbePieces):
+        if check is not None and boundaries.__dict__.get("_check") is None:
+            boundaries.__dict__["_check"] = check     # the index polls per piece as it forms their lifts
+        index = boundaries.axial_index
+    else:
+        index = _AxialIndex([piece for _, piece in boundaries], check)
     clearance = AngularLoop(chart, (), _metric_error(chart.support))
     construction, constructed, cleared, undecided = None, False, False, None
     for steps in _PROBE_STEPS:

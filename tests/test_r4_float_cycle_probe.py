@@ -545,3 +545,22 @@ def test_the_axial_index_polls_cancellation_per_piece():
     before = polls[0]
     assert pieces.axial_index is not None
     assert polls[0]-before >= len(pieces)
+
+
+def test_the_arrangement_probe_index_polls_cancellation_per_piece():
+    """Codex review of db401d3: pieces bound by the arrangement (a ProbePieces without a check) were profiled by
+    the axial index before the first poll. The probe hands its check to the index."""
+    from anygeometry import r4_angular_loop as angular
+
+    domain, loop = _subdivided_top(4)
+    chart = domain._stored_angular_chart()
+    pieces = angular.ProbePieces(angular.probe_boundaries(chart, [(tuple(range(len(loop))), loop)]))
+    polls = [0]
+
+    def cancelled():
+        polls[0] += 1
+        if polls[0] > 1:
+            raise _Cancelled()
+    with pytest.raises(_Cancelled):
+        angular.certified_left_probe(chart, loop[0].curve, pieces, 0, 1e-3, lambda _: True, check=cancelled)
+    assert "_axial_index" not in pieces.__dict__
