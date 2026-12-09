@@ -138,3 +138,11 @@ def test_fold_exactly_at_a_partial_window_end_is_certified():
     cylinder = Cylinder((0., 0., 0.), Z, X, 1., 4., 0., 1.)
     result = plane_cylinder_support(Plane((1., 0., 0.), Y, (-1e-8, 0., 1.)), cylinder, tolerance=1e-7)
     assert len(result.curves) == 1 and not result.points
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_lone_isolated_point_of_a_closed_turn_is_certified(sweep):
+    # Codex E6 1b r3 #3: the only sweep mark of a closed turn closes on itself (no pair to compare).
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 4., 0., sweep)
+    result = plane_cylinder_support(Plane((1., 0., 0.), Y, (1e-8, 0., 1.)), cylinder, tolerance=1e-7)
+    assert not result.curves and len(result.points) == 1

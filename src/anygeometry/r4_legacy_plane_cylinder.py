@@ -552,7 +552,8 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
             return (left[4] != right[4] and kl[0] == kr[0] == "cut" and kl[1:3] == kr[1:3] and kl[4] == kr[4]
                     and kl[5] == kr[5] and close(point_of(left), point_of(right)))
 
-        sequence = marks+[marks[0]] if closed and marks else marks
+        # Cyclic: the last segment runs back to the first mark (a single mark closes on itself: no pair to check).
+        sequence = marks+[marks[0]] if closed and len(marks) > 1 else marks+[None] if closed else marks
         for position, mark in enumerate(sequence):
             if position == len(marks):
                 break
@@ -568,7 +569,7 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                 depth -= 1
             nxt = sequence[position+1] if position+1 < len(sequence) else None
             if nxt is None:
-                if depth or current:
+                if (current, depth) not in ((True, 1), (False, 0)) if closed else (depth or current):
                     raise LegacyPlaneCylinderRefusal("published_outside_patch")
                 break
             if mark[2] is not None and mark[2] == nxt[2]:
