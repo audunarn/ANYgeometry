@@ -350,3 +350,24 @@ def test_a_node_strictly_inside_the_chart_is_refused_for_jets():
     _require_node_at_chart_end(engine, half_pi, F(math.pi/2)+F(1, 10**15), F(1, 2))     # node before start
     _require_node_at_chart_end(engine, half_pi, F(math.pi/2)-F(1, 2), F(1, 2))          # node after the end
     _require_node_at_chart_end(engine, engine.box(0), F(0), F(-1, 2))                   # node on the start
+
+
+def test_node_beyond_a_reversed_chart_end_takes_the_proved_side():
+    """Codex round 3: the side at a chart end comes from where the chart lies, not from the sweep."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    other = Cylinder(origin=(0.5, -2, 0), axis=(0, 1, 0), radius=0.5, height=4.0, radial_direction=(1, 0, 0))
+    curve = QuadricIntersectionCurve(_UNIT, other, 0.0, 0.5, 1, "linear").subcurve(2.0**-81, 2.0**-82)
+    start, sweep = F(curve.start_angle), F(curve.sweep_angle)
+    assert start > 0 and start+sweep > 0 and sweep < 0   # node at 0 lies beyond the end
+    # Exact branch +1: z = sqrt(cos theta (1 - cos theta)), dz/dt = sweep z'(start) < 0.
+    theta = _mp(start)
+    exact = _mp(sweep)*mp.diff(lambda x: mp.sqrt(mp.cos(x)*(1-mp.cos(x))), theta)
+    assert exact < 0
+    for level in range(L_MAX+1):
+        try:
+            velocity = station_from_definition(Canonical(level), curve, F(0))[1][2]
+        except _BudgetExhausted:
+            continue
+        assert _contains(velocity, exact, 0) and velocity.hi <= 0, (level, velocity)

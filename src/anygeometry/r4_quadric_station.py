@@ -431,12 +431,16 @@ def _require_node_at_chart_end(engine, anchor, start, sweep):
 
     A float chart end can fall just before the exact node (fl(pi/2) < pi/2): the published
     sqrt(max(Delta, 0)) then kinks inside the chart, and a jet at the end would have the
-    wrong side. Only a node at or beyond each end, proved, is admitted.
+    wrong side. Only a node at or beyond each end, proved, is admitted. Returns the proved
+    side of the chart, sgn(theta - anchor) on it (the one-sided direction at the node).
     """
     first = engine.sub(engine.box(start), anchor)
     last = engine.sub(engine.box(start+sweep), anchor)
-    if not ((first.lo >= 0 and last.lo >= 0) or (first.hi <= 0 and last.hi <= 0)):
-        raise _BudgetExhausted()
+    if first.lo >= 0 and last.lo >= 0 and max(first.hi, last.hi) > 0:
+        return 1
+    if first.hi <= 0 and last.hi <= 0 and min(first.lo, last.lo) < 0:
+        return -1
+    raise _BudgetExhausted()
 
 
 def _node_radical(engine, theta, anchor, height, delta_poly, side, order):
@@ -446,16 +450,13 @@ def _node_radical(engine, theta, anchor, height, delta_poly, side, order):
     over the hull of anchor and theta (Taylor with Lagrange remainders):
     Delta = delta^2 A, Delta' = delta B, Delta'' = C with A = h + delta T/6,
     B = 2h + delta T/2, C = 2h + delta T. Then r = |delta| sqrt(A), r' = sgn(delta) B/(2 sqrt A),
-    r'' = sgn(delta) (A C - B^2/2)/(2 |delta| A^(3/2)) and
-    A C - B^2/2 = delta h (c + 2a - 2b) + delta^2 (a c - b^2/2), a, b, c in T/6, T/2, T.
-    ``side`` is sgn(delta) where delta may vanish (a chart end); elsewhere it must be proved.
+    r'' = (A C - B^2/2)/(2 |delta| A^(3/2)) with
+    A C - B^2/2 = delta h (c + 2a - 2b) + delta^2 (a c - b^2/2), a, b, c in T/6, T/2, T, so
+    after cancelling delta/|delta|: r'' = sgn(delta) [h (c + 2a - 2b) + delta (a c - b^2/2)]/(2 A^(3/2)).
+    ``side`` is sgn(delta) on the chart, proved by ``_require_node_at_chart_end``.
     """
     delta = engine.sub(theta, anchor)
-    if delta.lo > 0:
-        side = 1
-    elif delta.hi < 0:
-        side = -1
-    elif side is None and order:
+    if (side == 1 and delta.hi < 0) or (side == -1 and delta.lo > 0):
         raise _BudgetExhausted()
     hull = Box(min(anchor.lo, theta.lo), max(anchor.hi, theta.hi))
     third = _tp_evaluate(engine, _tp_derivative(_tp_derivative(_tp_derivative(delta_poly))),
@@ -494,10 +495,7 @@ def _double_contact_station(engine, curve, parameter, origin, rows, quadric, sta
     if node is None:
         return None
     anchor, height, (a_poly, b_poly, _c_poly, delta_poly) = node
-    _require_node_at_chart_end(engine, anchor, start, sweep)
-    side = None
-    if parameter in (0, 1):
-        side = (1 if sweep > 0 else -1)*(1 if parameter == 0 else -1)
+    side = _require_node_at_chart_end(engine, anchor, start, sweep)
     radical = _node_radical(engine, theta, anchor, height, delta_poly, side, 2 if second_order else 1)
     harmonics = _harmonics(engine, theta, max(max(delta_poly), max(a_poly), max(b_poly), 1))
     a, b = (_tp_evaluate(engine, poly, harmonics) for poly in (a_poly, b_poly))
