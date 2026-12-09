@@ -918,6 +918,10 @@ class MaterialDomain:
         if type(self.support) in (Cylinder, Cone):
             result = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop).classify(uv, tolerance)
             return result == "Interior" or (result == "Boundary" and boundary)
+        if isinstance(self.support, (Cylinder, Cone)):
+            # D1: the float ray parity below is not a certified angular decision (a subclassed support).
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_support",
+                                                "float ray parity is not certified on an angular chart")
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -3484,6 +3488,10 @@ def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolera
 
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
     """The outgoing-order entries ``(angle, curvature, edge, forward)`` of edge ``index`` at its start and end."""
+    if isinstance(domain.support, (Cylinder, Cone)):
+        # D2: the atan2 / 64-eps order is not a certified angular decision (a subclassed support).
+        raise _r4_trim.TrimMembershipRefusal(domain.face_id, "angular_order_support",
+                                            "atan2 ordering is not certified on an angular chart")
     result = []
     for forward in (True, False):
         end_parameter = 0. if forward else 1.
