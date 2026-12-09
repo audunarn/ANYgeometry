@@ -194,13 +194,14 @@ def _published_arcs(events, carrier, route_bound, n, a, tolerance):
 
 def guard_plane_chart_route(cylinder):
     """The plane-chart fallback drops both seam planes when ``| |sweep| - 2 pi | <= 1e-12`` (plane_ruled_support.py);
-    that joins a real seam gap unless the stored window is exactly a closed turn, which a stored double never is under
-    the literal reading of the window ends. Refuse that case on the default route instead of publishing across it."""
+    that joins a real seam gap unless the stored window is a closed turn (``|sweep| == fl(2 pi)``, the R4 full-turn
+    convention). Refuse the other cases on the default route instead of publishing across the gap. The fallback's
+    remaining decisions are certified by E6 slice 1b (owner decision 2026-12-09)."""
     import math
     sweep = abs(float(cylinder.sweep_angle))
-    # PENDING OWNER (E6 Q3, plane-chart fallback): decision A (window ends read exactly) makes even a stored sweep
-    # of fl(2 pi) an open window, so this exception bridges a 2.4e-16 rad seam gap; removing it refuses 26 ordinary
-    # tests that take the fallback on full-turn pipes. Kept until the owner decides Q3.
+    # R4 full-turn convention (periodic lift P = 2 pi / |sweep|, as in A5 and the seam modules): a stored sweep
+    # equal to fl(2 pi) is the closed turn, so dropping its seam is no gap. Decision A (window ends read exactly)
+    # concerns the end points of partial sweeps. Any other near-full sweep would bridge a real seam gap.
     if abs(sweep-math.tau) <= 1e-12 and sweep != math.tau:
         raise LegacyPlaneCylinderRefusal("plane_chart_seam_drop",
                                          "the stored angular window is not an exactly closed turn")
