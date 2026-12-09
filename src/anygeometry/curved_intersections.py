@@ -2019,7 +2019,7 @@ def qualified_curve_face(
         # Cylinder/Cone face the interval membership below uses the smallest of
         # them as its band, so a sub-interval without an event stays outside
         # that band of every trim edge unless it follows one (R4 E4).
-        band = tolerance
+        event_bands: list[float] = []
         followed: list[tuple[float, float]] = []
         for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes:
             for oriented in loop:
@@ -2029,8 +2029,9 @@ def qualified_curve_face(
                     followed.append((0.0, 1.0))
                     continue
                 relation = qualified_curve_curve(model, edge, boundary, policy)
-                if relation.tolerance_used is not None:
-                    band = min(band, float(relation.tolerance_used))
+                event_bands.append(
+                    float(relation.tolerance_used) if relation.tolerance_used is not None else tolerance
+                )
                 if not relation.classified:
                     return _result(
                         edge, face, IntersectionKind.UNCLASSIFIED,
@@ -2045,9 +2046,28 @@ def qualified_curve_face(
                         breakpoints.extend((component.first_parameter_range.start, component.first_parameter_range.end))
                         followed.append(tuple(sorted((float(component.first_parameter_range.start),
                                                       float(component.first_parameter_range.end)))))
-        if query_trim is not None and not exact_on_support and max(item[3] for item in samples) > band:
-            return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
-                face.id, "curve_on_support_band", "support residual exceeds the trim-event tolerance"))
+        band = tolerance
+        if query_trim is not None:
+            # Owner decision 2026-12-09 (trim-event tolerance): the band is the
+            # trim events' tolerance, narrowed by exact bounds of how far the
+            # query curve and the authored trim edges lie off the support, so
+            # every approach of the curve to the projected trim within the band
+            # is a trim event (Arc/Straight on a Cylinder; else refused).
+            from .r4_query_trim import radial_deviation_bound
+
+            support = model.faces[face.id].surface
+            trim_edges = tuple(
+                oriented.edge for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes for oriented in loop
+            )
+            deviations = [radial_deviation_bound(model, item, support) for item in (edge.id, *trim_edges)]
+            if any(item is None for item in deviations):
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                    face.id, "curve_on_support_band", "no exact support deviation bound for the curve or a trim edge"))
+            exact_band = Fraction(min(event_bands, default=tolerance)) - deviations[0] - max(deviations[1:], default=0)
+            if exact_band < 0:
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                    face.id, "curve_on_support_band", "curve or trim lies off the support beyond the trim-event band"))
+            band = exact_band
         ordered = sorted(set(float(np.clip(item, 0.0, 1.0)) for item in breakpoints))
         intervals: list[IntersectionComponent] = []
         for lower, upper in zip(ordered, ordered[1:]):

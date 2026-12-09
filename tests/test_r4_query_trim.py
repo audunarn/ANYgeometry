@@ -296,15 +296,76 @@ def test_band_is_measured_to_the_trim_projected_onto_the_support():
 
 def test_curve_on_support_band_is_the_trim_event_tolerance():
     # Owner decision 2026-12-09 (A, "trim-event tolerance"): on the curve-on-
-    # support interval branch the band is the smallest tolerance the trim
-    # relations resolved (1e-9 here), not the query band (1e-8): a line 8e-9
-    # from the ruling meets no trim event, so it is DISJOINT as on main.
+    # support interval branch the band is the trim events' tolerance (1e-9
+    # here), narrowed by exact bounds of how far the curve and the authored
+    # trim lie off the support. This authored loop is 8e-9 off the support,
+    # beyond that band, so the events cannot certify the projected trim and
+    # the line (DISJOINT on main) is a typed refusal (Codex r5).
     from anygeometry import GeometryModel
 
     model = GeometryModel()
     face = _full_turn_face_off_the_support(model, 1 + 8e-9)
     edge = model.handle("edge", model.add_line(*model.add_points(((1., -8e-9, .2), (1., -8e-9, .8)))))
-    assert query_intersection(model, edge, face).kind is IntersectionKind.DISJOINT
+    result = query_intersection(model, edge, face)
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert any("curve_on_support_band" in item for item in result.diagnostics)
+
+
+@pytest.mark.parametrize("low, high", [(-.5, 1.5), (.5, 2.5)])
+def test_authored_trim_off_the_support_cannot_hide_a_projected_crossing(low, high):
+    # Codex r5: the half-cylinder's authored loop is 8e-9 off the support, so
+    # the line crosses the projected caps with no trim event at 1e-9.
+    from anygeometry import GeometryModel
+
+    model = GeometryModel()
+    face = _full_turn_face_off_the_support(model, 1 + 8e-9)
+    edge = model.handle("edge", model.add_line(*model.add_points(((.6, .8, low), (.6, .8, high)))))
+    result = query_intersection(model, edge, face)
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert any("curve_on_support_band" in item for item in result.diagnostics)
+
+
+@pytest.mark.parametrize("segments, half_angle", [(1, 1e-4), (3, 4.6e-5)])
+def test_chord_off_the_support_between_samples_is_refused(segments, half_angle):
+    # Codex r5: a chord whose sampled residuals are within the band but whose
+    # midpoint sags ~5e-9 inside the support; its exact deviation bound
+    # exceeds the 1e-9 event band.
+    from anygeometry import GeometryModel
+    from anygeometry.predicates import IntersectionQualificationPolicy
+    from test_r4_curve_face import _face as _quarter_face
+
+    model = GeometryModel()
+    face = _quarter_face(model)
+    a = .3
+    ends = ((math.cos(a - half_angle), math.sin(a - half_angle), .5), (math.cos(a + half_angle), math.sin(a + half_angle), .5))
+    edge = model.handle("edge", model.add_line(*model.add_points(ends)))
+    result = query_intersection(model, edge, face, qualification=IntersectionQualificationPolicy(max_trace_segments=segments))
+    assert result.kind is not IntersectionKind.CONTAINED
+
+
+@pytest.mark.parametrize("surface_residual", [1e-8, 1e-4])
+def test_trim_event_band_is_not_capped_at_the_query_tolerance(surface_residual):
+    # Codex r5: events resolved at 1e-4 with a 1e-8 query band. A ruling 8e-5
+    # outside the trim's first ruling is within the event band, follows no
+    # trim edge, and so must refuse in both cases.
+    from math import pi, tau, cos, sin
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+    from anygeometry.tolerance import TolerancePolicy
+
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-4, surface_residual=surface_residual))
+    theta = pi / 4
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, theta, tau)
+    a, b, c, d, e, f = model.add_points([(cos(t), sin(t), z) for z in (0., 1.)
+                                         for t in (theta, theta + 5 * pi / 6, theta + 5 * pi / 3)])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    angle = theta - 8e-5
+    edge = model.handle("edge", model.add_line(*model.add_points(((cos(angle), sin(angle), .499), (cos(angle), sin(angle), .501)))))
+    result = query_intersection(model, edge, face)
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert any("curve_on_support_band" in item for item in result.diagnostics)
 
 
 def test_interval_midpoint_in_the_band_does_not_certify_the_whole_span():

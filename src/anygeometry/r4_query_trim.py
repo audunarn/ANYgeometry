@@ -270,3 +270,61 @@ def _sqrt_bounds(value):
     root = math.isqrt(product << (2 * shift))
     scale = value.denominator << shift
     return Fraction(root, scale), Fraction(root + 1, scale)
+
+
+def radial_deviation_bound(model, edge_id, support):
+    """Exact upper bound of |rho - R| over a whole Arc or Straight edge on a Cylinder.
+
+    rho is the world distance from the support axis. None where no bound is
+    available (another curve type or support). Used to make the curve-on-
+    support interval branch's trim events complete for the projected trim.
+    """
+    from .curves import Arc, Straight
+
+    if type(support) is not Cylinder:
+        return None
+    edge = model.edges[edge_id]
+    origin = tuple(exact(float(v)) for v in support.origin)
+    axis = tuple(exact(float(v)) for v in support.axis)
+    axis_sq = _dot(axis, axis)
+    radius = exact(float(support.radius))
+    if axis_sq == 0 or radius <= 0:
+        return None
+
+    def radial_sq(vector):
+        along = _dot(vector, axis)
+        return _dot(vector, vector) - along * along / axis_sq
+
+    if type(edge.curve) is Straight:
+        p0, p1 = (tuple(exact(float(v)) - o for v, o in zip(model.vertex_position(vertex), origin, strict=True))
+                  for vertex in (edge.start, edge.end))
+        d = tuple(q - p for p, q in zip(p0, p1, strict=True))
+        a, b, c = radial_sq(d), 2 * (_dot(p0, d) - _dot(p0, axis) * _dot(d, axis) / axis_sq), radial_sq(p0)
+        values = [c, a + b + c]
+        if a > 0 and 0 < -b / (2 * a) < 1:
+            t = -b / (2 * a)
+            values.append(a * t * t + b * t + c)
+        low, high = min(values), max(values)
+    elif type(edge.curve) is Arc:
+        from .curved_intersections import _exact_circumcircle
+
+        points = tuple(model.vertex_position(v) for v in (edge.start, edge.curve.via_vertex, edge.end))
+        circle = _exact_circumcircle(points)
+        if circle is None:
+            return None
+        center, _radial, circle_sq, normal, normal_sq = circle
+        offset_sq = radial_sq(tuple(c - o for c, o in zip(center, origin, strict=True)))
+        tilt_sq = _dot(normal, axis) ** 2 / (normal_sq * axis_sq)   # (n.a)^2 for unit n, a
+        offset = _sqrt_bounds(max(offset_sq, Fraction(0)))[1]
+        circle_hi = _sqrt_bounds(circle_sq)[1]
+        reach_lo = _sqrt_bounds(circle_sq * tilt_sq)[0]
+        rho_lo, rho_hi = max(Fraction(0), reach_lo - offset), circle_hi + offset
+        return max(rho_hi - radius, radius - rho_lo, Fraction(0))
+    else:
+        return None
+    rho_lo, rho_hi = _sqrt_bounds(max(low, Fraction(0)))[0], _sqrt_bounds(max(high, Fraction(0)))[1]
+    return max(rho_hi - radius, radius - rho_lo, Fraction(0))
+
+
+def _dot(first, second):
+    return sum((a * b for a, b in zip(first, second, strict=True)), Fraction(0))
