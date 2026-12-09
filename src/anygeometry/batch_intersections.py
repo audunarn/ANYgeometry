@@ -1543,9 +1543,31 @@ def _rectangular_cylinder(domain, tolerance):
         return False
     support = domain.support
     covered = {side: [] for side in range(4)}
+    from .exact_predicates import Box, exact
+    from .r4_angular_loop import station_uv
+    from .r4_trim_membership import TrimMembershipRefusal
+
+    bound = exact(tolerance)
+
+    def refuse(reason):
+        raise TrimMembershipRefusal(domain.face_id, "rectangle_side", reason)
+
+    def within(box, centre):
+        """True/False when every/no value of ``box`` lies within ``bound`` of ``centre``; None when undecided."""
+        low, high = box.lo-centre, box.hi-centre
+        if max(abs(low), abs(high)) <= bound:
+            return True
+        return False if (0 if low <= 0 <= high else min(abs(low), abs(high))) > bound else None
+
+    def all_within(boxes, centre):
+        verdicts = [within(box, centre) for box in boxes]
+        return False if False in verdicts else (True if all(verdicts) else None)
+
     for path in domain.boundaries[0]:
         curve = path.curve
-        start, end = domain.uv(curve, 0.), domain.uv(curve, 1.)
+        # The exact station charts of the stored support (a typed refusal where none is certified): the legacy
+        # float chart snaps angles within 64 eps and cuts the circle at a rounded position.
+        start, end = (station_uv(domain._stored_angular_chart(), curve, t) for t in (0., 1.))
         if isinstance(curve, LinePath):
             direction = np.asarray(curve.end)-curve.start
             if np.linalg.norm(_cross3(direction, support.axis)) > tolerance:
@@ -1564,20 +1586,31 @@ def _rectangular_cylinder(domain, tolerance):
             coordinate, varying = 1, 0
         else:
             return False
-        if max(abs(start[coordinate]), abs(end[coordinate])) <= tolerance:
+        ends = (start[coordinate], end[coordinate])
+        low_side, high_side = all_within(ends, 0), all_within(ends, 1)
+        if low_side is None or (low_side is False and high_side is None):
+            refuse("a boundary path is not decided on a rectangle side within the tolerance")
+        if low_side:
             side = 2*coordinate
-        elif max(abs(start[coordinate]-1), abs(end[coordinate]-1)) <= tolerance:
+        elif high_side:
             side = 2*coordinate+1
         else:
             return False
-        covered[side].append(tuple(sorted((start[varying], end[varying]))))
+        first, second = start[varying], end[varying]
+        covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
+                              Box(max(first.lo, second.lo), max(first.hi, second.hi))))
     for intervals in covered.values():
-        right = 0.
-        for start, end in sorted(intervals):
-            if start > right+tolerance:
+        right = Box(exact(0), exact(0))
+        for lower, upper in sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi)):
+            if lower.lo > right.hi+bound:
                 return False
-            right = max(right, end)
-        if abs(right-1) > tolerance:
+            if lower.hi > right.lo+bound:
+                refuse("a coverage gap is not decided within the tolerance")
+            right = Box(max(right.lo, upper.lo), max(right.hi, upper.hi))
+        closed = within(right, 1)
+        if closed is None:
+            refuse("the coverage end is not decided within the tolerance")
+        if not closed:
             return False
     return True
 

@@ -1,0 +1,49 @@
+"""R4 default route, inventory A5: ``_rectangular_cylinder`` decides on exact station charts, not on ``_angle_on_sweep``.
+
+The legacy decision read the float chart ``MaterialDomain.uv`` whose angle snaps to the start within
+64 eps and wraps by rounded ``%``; the side test ``<= tolerance`` was therefore decided by the snap whenever the
+tolerance was below that band. Ordinary tolerances give the same answer as before.
+"""
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.batch_intersections import _rectangular_cylinder
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+from anygeometry.surfaces import Cylinder
+
+
+def _rectangle(start=0.3, sweep=math.pi, radius=2., height=3.):
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, start, sweep)
+
+    def point(fraction, z):
+        angle = start+fraction*sweep
+        return radius*math.cos(angle), radius*math.sin(angle), z
+
+    def arc(z):
+        u = (radius*math.cos(start), radius*math.sin(start), 0.)
+        v = (-radius*math.sin(start), radius*math.cos(start), 0.)
+        return EllipticArc((0., 0., z), u, v, 0., sweep)
+
+    loop = (ArrangementPath(arc(0.)), ArrangementPath(LinePath(point(1, 0.), point(1, height))),
+            ArrangementPath(arc(height).subcurve(1., 0.)), ArrangementPath(LinePath(point(0, height), point(0, 0.))))
+    return MaterialDomain(7, support, (loop,))
+
+
+@pytest.mark.parametrize("start", [0., .3, 1., -2.5, 3.1, 5.9])
+@pytest.mark.parametrize("sweep", [math.pi/2, math.pi, 1., 4., 6.])
+@pytest.mark.parametrize("tolerance", [1e-9, 1e-13])
+def test_ordinary_tolerances_keep_the_rectangle_verdict(start, sweep, tolerance):
+    assert _rectangular_cylinder(_rectangle(start, sweep), tolerance) is True
+
+
+@pytest.mark.parametrize("tolerance", [1e-19, 1e-30])
+def test_a_tolerance_below_the_angle_snap_is_not_decided_by_the_snap(tolerance):
+    """The stored boundary points deviate from the chart sides by about 1e-17 in chart units. The legacy
+    ``_angle_on_sweep`` snap (64 eps ~ 1.4e-14) moved them onto the side and answered True; the exact chart
+    says they are not within the tolerance."""
+    assert _rectangular_cylinder(_rectangle(5.9, 1., 1.), tolerance) is False
