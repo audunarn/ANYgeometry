@@ -642,7 +642,7 @@ def _periodic_probe_station(chart, curve):
         return None
 
 
-def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
+def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32):
     endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
     (du, dv), _ = endpoint.jet(engine)
     r0, r1 = _radii(chart.support)
@@ -651,7 +651,7 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
     slant_squared = chart.height**2+(r1-r0)**2
     normal_length = engine.sqrt(interval._add(interval._square(angular),
                                                interval._scale(interval._square(du), slant_squared)))
-    step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
+    step = interval._divide(engine.box(steps*exact(tolerance)), normal_length)
     shift = interval._product(step, dv)
     height = interval._add(uv[1], interval._product(step, du))
     if quarter_turn:
@@ -665,7 +665,9 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
     return interval._sub(uv[0], shift), height
 
 
-def left_probe(chart, curve, tolerance):
+def _left_probe_segment(chart, curve, tolerance, steps=32):
+    """``(station, probe)``: the chart boxes of the curve's station at 1/2 and of the point
+    ``steps`` tolerances along the left chart normal."""
     engine = Canonical(1)
     try:
         uv = station_uv(chart, curve, Fraction(1, 2))
@@ -675,12 +677,176 @@ def left_probe(chart, curve, tolerance):
         if uv is None:
             raise
         try:
-            return _probe_step(engine, chart, curve, tolerance, uv, True)
+            return uv, _probe_step(engine, chart, curve, tolerance, uv, True, steps)
         except (_BudgetExhausted, TrimMembershipRefusal):
             pass
         raise
     try:
-        return _probe_step(engine, chart, curve, tolerance, uv, False)
+        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 
+
+def left_probe(chart, curve, tolerance):
+    return _left_probe_segment(chart, curve, tolerance)[1]
+
+
+#: Probe steps, in tolerances, tried in turn by ``certified_left_probe``: the
+#: unchanged 32-tolerance step first, then halved down to two tolerances.
+_PROBE_STEPS = (32, 16, 8, 4, 2)
+#: Walk bounds of one clearance proof (segment piece x curve piece visits, depth).
+_CLEARANCE_VISITS = 4096
+_CLEARANCE_DEPTH = 60
+
+
+def _curve_spans(chart, curve):
+    """Spans of one boundary curve, lifted continuously through a full-turn seam."""
+    span = _Span.bind(chart, curve)
+    spans = ([replace(span, fold_side=side) for side in (0, 1)]
+             if type(curve) is BezierQuadricCurve and curve.parameterization == "both_sine" else [span])
+    if abs(chart.sweep) < exact(tau):
+        return spans
+    engine = Canonical(1)
+    lifted = []
+    for span in spans:
+        if span.kind != "cylinder_branch":
+            try:
+                x, y, _ = span._point(engine, engine.box(Fraction(1, 2)))
+                span = replace(span, reference=((x, y), _principal(engine, chart, x, y)))
+            except _BudgetExhausted:
+                pass                                  # the centred lift; a cut piece is never cleared
+        lifted.append(span)
+    return lifted
+
+
+def _loop_pieces(chart, edge_ids, loop, check=None):
+    """Clearance pieces ``(edge id or None, piece)`` of one cycle: its spans, and its connectors.
+
+    A connector is the chart hull of a span's end and the next span's start, as in
+    ``AngularLoop._classify``, which closes these gaps as boundary; on a full-turn
+    chart the next start is moved to the end's chart copy (an unresolved copy is
+    an unbounded piece and is never cleared).
+    """
+    spans = []
+    for edge, path in zip(edge_ids, loop, strict=True):
+        if check is not None:
+            check()
+        spans.extend((edge, span) for span in _curve_spans(chart, path.curve))
+    pieces = list(spans)
+    full_turn = abs(chart.sweep) >= exact(tau)
+    for (edge, span), (next_edge, following) in zip(spans, spans[1:]+spans[:1], strict=True):
+        # The connector between the two fold sides of one both_sine branch is part of that edge
+        # (its station at 1/2 lies on it); every other connector, a closing one included, is checked.
+        owner = edge if edge == next_edge and (span.fold_side, following.fold_side) == (0, 1) else None
+        if check is not None:
+            check()
+        engine = Canonical(1)                         # each connector has its own arithmetic budget
+        try:
+            end = span.uv(engine, engine.box(1))
+            start = following.uv(engine, engine.box(0))
+            if full_turn:
+                turns = _whole_turns(engine, chart, interval._sub(start[0], end[0]))
+                start = (interval._sub(start[0], interval._scale(_period(engine, chart), turns)), start[1])
+            pieces.append((owner, _hull(end, start)))
+        except _BudgetExhausted:
+            pieces.append((owner, None))
+    return pieces
+
+
+def probe_boundaries(chart, cycles, *, check=None):
+    """Clearance pieces of the material cycles ``(edge ids, loop)``, bound once per arrangement;
+    ``check`` (cancellation and predicate budget) is called per edge and per connector."""
+    return tuple(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
+
+
+def _segment_box(engine, start, end, lower, upper):
+    """Enclosure of the chart segment from any point of ``start`` to any point of ``end``
+    over the segment parameters [lower, upper] (the segment is linear in its parameter)."""
+    def at(s):
+        return tuple(interval._add(a, interval._scale(interval._sub(b, a), s)) for a, b in zip(start, end, strict=True))
+    return _hull(at(lower), at(upper))
+
+
+def _piece_clear(clearance, start, end, piece, check):
+    """Whether every patch point of the chart segment start-end is certified at a positive
+    metric distance from every patch point of ``piece`` (a span, or a fixed connector box);
+    False when not proved within the walk bounds of this piece."""
+    if piece is None:
+        return False
+    engine = Canonical(1)
+    fixed = not isinstance(piece, _Span)
+    todo = [(Fraction(0), Fraction(1), Fraction(0), Fraction(1), 0)]
+    visited = 0
+    while todo:
+        if check is not None:
+            check()
+        visited += 1
+        if visited > _CLEARANCE_VISITS:
+            return False
+        if engine.operations > _RENEW_OPERATIONS:
+            engine = Canonical(engine.level)
+        s0, s1, t0, t1, depth = todo.pop()
+        try:
+            box = piece if fixed else _hull(piece.uv(engine, engine.box(t0, t1)), piece.uv(engine, engine.box(t0)),
+                                            piece.uv(engine, engine.box(t1)))
+            if clearance._clear(engine, _segment_box(engine, start, end, s0, s1), box, 0):
+                continue
+        except _BudgetExhausted:
+            pass
+        if depth == _CLEARANCE_DEPTH:
+            return False
+        sm, tm = (s0+s1)/2, (t0+t1)/2
+        halves = ((t0, t1),) if fixed else ((t0, tm), (tm, t1))
+        todo.extend((a, b, c, d, depth+1) for a, b in ((s0, sm), (sm, s1)) for c, d in halves)
+    return True
+
+
+def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *, check=None):
+    """Left probe of ``curve`` at 1/2 whose step is proved to cross no other boundary.
+
+    Owner decision 15 (2026-12-09). ``boundaries`` (``probe_boundaries``) are the
+    pieces of the material cycles whose classification decides ownership;
+    ``source`` is the probed edge's id. A step is kept only when the straight chart segment from
+    the station box to the probe box is certified at a positive patch distance
+    from every span of those cycles except the source edge's, and from every
+    connector the angular winding closes between consecutive spans. The probe
+    then lies in the region left of the station or across the source edge
+    itself, where the caller's classification refuses or is unchanged. Edges of
+    discarded (negligible or non-material) cycles are out of scope: crossing them
+    reaches no region that another kept cycle classifies differently.
+    The unchanged 32-tolerance step is tried first, then halved down to two
+    tolerances. ``decide(probe)`` returns the caller's decision for a cleared
+    probe, or None when it is not decisive at that step (a classifier refusal
+    counts as not decisive); the first decision is returned. A step whose probe
+    cannot be constructed is skipped. When no step decides: the first
+    construction refusal if no probe was constructed, else the first refusal
+    raised by ``decide``, else the caller's ownership refusal if a cleared probe
+    was not decisive, else a clearance refusal.
+    Exact decisions only: no tolerance decides the clearance.
+    """
+    pieces = [piece for edge, piece in boundaries if edge is None or edge != source]
+    clearance = AngularLoop(chart, (), _metric_error(chart.support))
+    construction, constructed, cleared, undecided = None, False, False, None
+    for steps in _PROBE_STEPS:
+        try:
+            station, probe = _left_probe_segment(chart, curve, tolerance, steps)
+        except TrimMembershipRefusal as refusal:
+            construction = construction or refusal
+            continue
+        constructed = True
+        if not all(_piece_clear(clearance, station, probe, piece, check) for piece in pieces):
+            continue
+        cleared = True
+        try:
+            decision = decide(probe)
+        except TrimMembershipRefusal as refusal:
+            decision, undecided = None, undecided or refusal
+        if decision is not None:
+            return decision
+    if not constructed:
+        raise construction
+    if undecided is not None:
+        raise undecided
+    if cleared:
+        chart.refuse("angular_cell_ownership", "hole probe has no unique certified material owner")
+    chart.refuse("angular_cell_ownership", "probe step crosses or cannot clear another boundary")

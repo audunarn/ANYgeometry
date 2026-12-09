@@ -3595,17 +3595,23 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
     positive = [item for item in cycles if item[2] > 0]
     holes = [[] for _ in positive]
     angular_chart = domain._stored_angular_chart() if type(domain.support) in (Cylinder, Cone) else None
+    bounds = None
     for chain, loop, area in cycles:
         if area >= 0:
             continue
         curve = loop[0].curve
         if angular_chart is not None:
-            point = r4_angular_loop.left_probe(angular_chart, curve, tolerance)
-            states = [r4_angular_loop.AngularLoop.bind(angular_chart, outer).classify(point, tolerance, check=check)
-                      for _, outer, _ in positive]
-            if states.count("Interior") != 1 or "Boundary" in states:
-                angular_chart.refuse("angular_cell_ownership", "hole probe has no unique certified material owner")
-            owner = states.index("Interior")
+            # Decision 15: the step must be proved clear of every other boundary of the material cycles.
+            if bounds is None:
+                bounds = r4_angular_loop.probe_boundaries(angular_chart, [(tuple(e for e, _ in c), p) for c, p, _ in cycles],
+                                                          check=check)
+
+            def unique_owner(point):
+                states = [r4_angular_loop.AngularLoop.bind(angular_chart, outer).classify(point, tolerance, check=check)
+                          for _, outer, _ in positive]
+                return states.index("Interior") if states.count("Interior") == 1 and "Boundary" not in states else None
+            owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
+                                                         unique_owner, check=check)
         else:
             point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
             containers = [i for i, (_chain, outer, _area) in enumerate(positive)
