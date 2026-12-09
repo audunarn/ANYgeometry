@@ -388,3 +388,58 @@ def test_the_cap_radius_check_is_exact_not_rounded(sweep):
     assert radius_error(2.5) < Fraction(2e-16) and radius_error(2.0) > Fraction(3e-17)
     assert _rectangular_cylinder(_rectangle(2.5, sweep), 2e-16) is True
     assert _rectangular_cylinder(_rectangle(2.0, sweep), 3e-17) is False
+
+
+# --- Codex review of (1)+(2) (2026-12-09).
+
+def _off_centre_full_turn(sweep, split, reverse_pieces=False, t=1e-12, radius=.05, height=1.):
+    """Caps centred t/2 off the axis, running from a = -sweep*t/4 through a full turn, optionally split at +-pi/2,
+    +-3pi/2 (in the sweep's direction); seam rulings at angle 0."""
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, 0., sweep)
+    a, sign = -sweep*t/4, math.copysign(1., sweep)
+    angles = [a, *(sign*k*math.pi/2 for k in (1, 3) if split), a+sweep]
+
+    def cap(z, back):
+        pieces = [EllipticArc((t/2, 0., z), (radius, 0., 0.), (0., radius, 0.), p, q-p) for p, q in zip(angles, angles[1:])]
+        if back:
+            pieces = [piece.subcurve(1., 0.) for piece in reversed(pieces)]
+        return [ArrangementPath(piece) for piece in pieces]
+
+    seam = lambda z: (radius, 0., z)
+    loop = (*cap(0., False), ArrangementPath(LinePath(seam(0.), seam(height))), *cap(height, True),
+            ArrangementPath(LinePath(seam(height), seam(0.))))
+    return MaterialDomain(13, support, (loop,))
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+@pytest.mark.parametrize("split", [False, True])
+def test_split_off_centre_caps_keep_their_actual_azimuths(sweep, split):
+    """Codex (introduced by the one-cover rule): an arc whose ends lift to different chart copies was re-anchored by
+    its parameter sweep instead of a whole period; off centre that moved an end ~1.8 t below the side start and the
+    start check rejected the valid split cap. The copy shift is a whole period of the actual lifted azimuth."""
+    assert _rectangular_cylinder(_off_centre_full_turn(sweep, split), 1e-12) is True
+
+
+def _cap_side(stations, sweep=math.pi, radius=2., height=1.):
+    """A partial rectangle whose bottom cap is the given chart-fraction pieces (gaps allowed between pieces)."""
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, 0., sweep)
+
+    def at(f, z):
+        return radius*math.cos(f*sweep), radius*math.sin(f*sweep), z
+
+    bottom = [ArrangementPath(EllipticArc((0., 0., 0.), (radius, 0., 0.), (0., radius, 0.), p*sweep, (q-p)*sweep))
+              for p, q in stations]
+    top = ArrangementPath(EllipticArc((0., 0., height), (radius, 0., 0.), (0., radius, 0.), 0., sweep).subcurve(1., 0.))
+    loop = (*bottom, ArrangementPath(LinePath(at(1., 0.), at(1., height))), top,
+            ArrangementPath(LinePath(at(0., height), at(0., 0.))))
+    return MaterialDomain(14, support, (loop,))
+
+
+def test_gaps_within_the_tolerance_do_not_hide_a_retrace():
+    """Codex (pre-existing): 0 -> .25 -> .25-1.5t -> .5, then resuming .75t after .5, .625 and .75: the retrace adds
+    3t of length but the three gaps took 2.25t off the span, so the total-length excess read .75t. Gaps are
+    measured and counted: missing and repeated measure each at most the tolerance."""
+    t = 2.**-20
+    g = .75*t
+    stations = [(0., .25), (.25, .25-1.5*t), (.25-1.5*t, .5), (.5+g, .625), (.625+g, .75), (.75+g, 1.)]
+    assert _rectangular_cylinder(_cap_side(stations), t) is False
