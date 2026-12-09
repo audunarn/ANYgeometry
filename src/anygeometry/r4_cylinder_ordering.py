@@ -688,6 +688,14 @@ def _world_jet(engine, ordering, curve, parameter):
         point, first, second = station_jet(engine, curve, parameter, order=2)
         return (_local_point(trim, point),
                 *(tuple(_linear(vector, basis) for basis in trim.frame) for vector in (first, second)))
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_fold_station import FOLD_PARAMETERIZATIONS, fold_station_jet
+        from .r4_trim_membership import _linear, _local_point
+
+        if curve.parameterization in FOLD_PARAMETERIZATIONS:
+            point, first, second = fold_station_jet(engine, curve, parameter, order=2)
+            return (_local_point(trim, point),
+                    *(tuple(_linear(vector, basis) for basis in trim.frame) for vector in (first, second)))
     from .branch_curves import BezierQuadricCurve
     from .quadric_curves import QuadricIntersectionCurve
     if type(curve) in (BezierQuadricCurve, QuadricIntersectionCurve):

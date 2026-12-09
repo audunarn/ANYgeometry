@@ -145,7 +145,7 @@ class _Span:
             return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
         if type(curve) is BezierQuadricCurve:
             return cls(chart, (curve,), "bezier_quadric")
-        if type(curve) is QuadricIntersectionCurve and curve.parameterization == "linear":
+        if type(curve) is QuadricIntersectionCurve:
             return cls(chart, (curve,), "quadric")
         chart.refuse("angular_loop_source", f"unbound boundary curve {type(curve).__name__}")
 
@@ -183,10 +183,11 @@ class _Span:
             point, = branch_jet(engine, self.coefficients[0], t, order=0, fold_side=self.fold_side)
             return _local_point(chart, point)
         if self.kind == "quadric":
-            from .r4_quadric_station import linear_branch_enclosure
+            from .r4_quadric_station import fold_branch_enclosure, linear_branch_enclosure
 
-            point = linear_branch_enclosure(engine, self.coefficients[0], t)
-            return _local_point(chart, point)
+            curve = self.coefficients[0]
+            enclose = linear_branch_enclosure if curve.parameterization == "linear" else fold_branch_enclosure
+            return _local_point(chart, enclose(engine, curve, t))
         if self.kind == "ellipse":
             center, u, v, angle, sweep = self.coefficients
             sine, cosine = _trig(engine, interval._add(engine.box(angle), interval._scale(t, sweep)))
@@ -218,9 +219,16 @@ class _Span:
 
         chart = self.chart
         angle, sweep, bound, branch, native_angle = self.coefficients
-        theta = interval._add(engine.box(angle), interval._scale(t, sweep))
+        fold = None
+        if type(bound) is not tuple:
+            from .r4_fold_station import fold_ranges
+
+            fold = fold_ranges(engine, bound, t)
+            theta = fold[0]
+        else:
+            theta = interval._add(engine.box(angle), interval._scale(t, sweep))
         if not native_angle:
-            local = _local_point(chart, world_range(engine, bound, branch, theta))
+            local = _local_point(chart, fold[2] if fold else world_range(engine, bound, branch, theta))
             error = 0
             if measure_projection:
                 x, y, _ = local
@@ -234,7 +242,7 @@ class _Span:
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
             raise _BudgetExhausted()
         return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
-                 interval._scale(axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+                 interval._scale(fold[1] if fold else axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
 
 
 def _cylinder_branch(chart, curve):
@@ -242,7 +250,9 @@ def _cylinder_branch(chart, curve):
     from .r4_cylinder_branch import definition
 
     surface = chart.support
-    if type(surface) is not Cylinder or curve.transform != IDENTITY or curve.parameterization != "linear":
+    from .r4_fold_station import FOLD_PARAMETERIZATIONS
+    if (type(surface) is not Cylinder or curve.transform != IDENTITY
+            or curve.parameterization not in ("linear", *FOLD_PARAMETERIZATIONS)):
         chart.refuse("angular_loop_source", "cylinder branch has no bound linear native chart")
     first, second = (exact(source.radius) == exact(surface.radius)
                      and all(exact_vector(getattr(source, field)) == exact_vector(getattr(surface, field))
@@ -253,7 +263,9 @@ def _cylinder_branch(chart, curve):
     radial, transverse, axis = (exact_vector(row) for row in
                                 (surface.radial_direction, surface.circumferential_direction, surface.axis))
     native_angle = first and exact_cross(axis, radial) == transverse
-    return exact(curve.start_angle), exact(curve.sweep_angle), definition(curve), curve.branch, native_angle
+    # A fold chart keeps the curve itself; its certified ranges come from r4_fold_station.
+    bound = definition(curve) if curve.parameterization == "linear" else curve
+    return exact(curve.start_angle), exact(curve.sweep_angle), bound, curve.branch, native_angle
 
 
 def _local_patch(engine, chart, uv):
