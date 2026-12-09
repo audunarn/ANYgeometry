@@ -240,9 +240,39 @@ class _Span:
         native_start = exact(chart.support.start_angle)
         center = native_start+chart.sweep/2
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
-            raise _BudgetExhausted()
+            theta = _gap_lift(engine, chart, native_start, theta)
         return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
                  interval._scale(fold[1] if fold else axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+
+
+def _gap_lift(engine, chart, start, theta):
+    """Read a native station in the seam gap of a full-turn chart on its nearer seam copy.
+
+    Only a chart whose stored sweep is exactly binary64 2 pi (the identity used by
+    ``r4_periodic_chart.full_turn_sector``) qualifies: its native interval misses the
+    2 pi - float(2 pi) sliver at the seam, which is the seam itself, not a hole. A station
+    proved inside that sliver is returned on the copy of the nearer edge (u just above 1
+    or just below 0), decided by a certified comparison; a station not proved inside it, or
+    equally near both edges at this precision, refuses. Any other chart refuses as before.
+    """
+    from math import tau
+
+    if abs(chart.support.sweep_angle) != tau:
+        raise _BudgetExhausted()
+    sweep = chart.sweep
+    period = engine.mul(2, engine.pi())
+    low, high = sorted((start, start+sweep))
+    upper = engine.add(engine.box(low), period)
+    for shift in (engine.box(0), period, engine.neg(period)):
+        value = engine.add(theta, shift)
+        if value.lo > high and value.hi < upper.lo:
+            to_high = engine.sub(value, engine.box(high))
+            to_low = engine.sub(upper, value)
+            near_high = to_high.hi < to_low.lo
+            if not near_high and not to_low.hi < to_high.lo:
+                raise _BudgetExhausted()
+            return value if near_high else engine.sub(value, period)
+    raise _BudgetExhausted()
 
 
 def _cylinder_branch(chart, curve):
