@@ -376,16 +376,18 @@ def test_a_cone_cycle_past_its_apex_is_not_a_far_run():
 def test_a_full_turn_connector_is_always_walked():
     """Codex re-review of 61c50d6, finding 1: on a full-turn chart (radius 5) the connector from (3, -4, 2) to
     (3, 4, 2) cannot be formed (its chart copy is not resolved), but the axial index dropped it by its spans'
-    v range. Full-turn connectors have no axial range: they are walked and never cleared, as before the index."""
+    v range. Full-turn connectors have no axial range: they are walked and never cleared, as before the index.
+    Owner decision 38: a full-turn chart is outside the shortcut envelope."""
     from anygeometry.arrangement_geometry import LinePath
-    from anygeometry.r4_angular_loop import _axial_range, _Connector, _Span
+    from anygeometry.r4_angular_loop import _chart_envelope, _Connector, _index_range, _Span, _span_profile
     from anygeometry.r4_default_ordering import StoredChart
     from anygeometry.surfaces import Cylinder
 
     chart = StoredChart.bind(7, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5, 3, -math.pi, math.tau))
     first = _Span.bind(chart, LinePath((3, -4, 1), (3, -4, 2)))
     second = _Span.bind(chart, LinePath((3, 4, 2), (3, 4, 1)))
-    assert _axial_range(_Connector(chart, first, second)) is None
+    assert _chart_envelope(chart) is None
+    assert _index_range(_Connector(chart, first, second), lambda span: _span_profile(span, None)) is None
 
 
 def test_a_lift_ahead_only_at_a_tiny_scale_is_not_shortcut():
@@ -393,7 +395,7 @@ def test_a_lift_ahead_only_at_a_tiny_scale_is_not_shortcut():
     Their along-centre bound was positive (about 6e-43) but the lift of their joint could not be formed: the span
     walk refuses, the far run and the axial index shortcut it. A bound counts only from a sixteenth of the radius."""
     from anygeometry.exact_curves import EllipticArc
-    from anygeometry.r4_angular_loop import _ahead, _axial_range, _centre_direction, _Connector, _Span
+    from anygeometry.r4_angular_loop import _ahead, _chart_envelope, _Connector, _index_range, _Span, _span_profile
     from anygeometry.r4_default_ordering import StoredChart
     from anygeometry.surfaces import Cylinder
 
@@ -401,9 +403,9 @@ def test_a_lift_ahead_only_at_a_tiny_scale_is_not_shortcut():
     chart = StoredChart.bind(7, Cylinder((-e, 0, 0), (0, 0, 1), (1, 0, 0), 1, 3, -.5, 1))
     first, second = (_Span.bind(chart, EllipticArc((-1, 0, 1), (1, 0, 0), (0, 1, 0), start, sweep))
                      for start, sweep in ((0, e/8), (e/8, -e/8)))
-    engine, direction = _centre_direction(chart, {})
-    assert _ahead(engine, first, direction) is None
-    assert _axial_range(_Connector(chart, first, second)) is None
+    envelope = _chart_envelope(chart)
+    assert _ahead(first, envelope) is None
+    assert _index_range(_Connector(chart, first, second), lambda span: _span_profile(span, envelope)) is None
 
 
 def _unit_chart():
@@ -460,8 +462,9 @@ def test_an_unformable_connector_is_not_indexed_out():
     curves = _cancelling_top(2.**120, 2.**-124)
     indexed, walked = _probe_both(chart, curves, 5, .001)
     assert walked.startswith("refused") and indexed == walked
-    assert angular._clearance_profile(angular._Connector(chart, *(angular._Span.bind(chart, curve)
-                                                                 for curve in curves[3:5])), 0) is None
+    envelope = angular._chart_envelope(chart)
+    assert envelope is not None
+    assert all(angular._span_profile(angular._Span.bind(chart, curve), envelope) is None for curve in curves[3:5])
 
 
 def test_a_far_run_needs_its_inner_end_lifts():
@@ -564,3 +567,135 @@ def test_the_arrangement_probe_index_polls_cancellation_per_piece():
     with pytest.raises(_Cancelled):
         angular.certified_left_probe(chart, loop[0].curve, pieces, 0, 1e-3, lambda _: True, check=cancelled)
     assert "_axial_index" not in pieces.__dict__
+
+
+def _centred_chart():
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.surfaces import Cylinder
+
+    return StoredChart.bind(7, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 3, -.5, 1))
+
+
+def _loop_verdicts(chart, curves, queries, tolerances):
+    """Far-run classifier against the span walk, refusal for refusal."""
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    classifier = AngularLoop.bind(chart, tuple(ArrangementPath(curve) for curve in curves))
+    for query in queries:
+        for tolerance in tolerances:
+            verdicts = [_outcome(lambda: classifier.classify(query, tolerance, far_runs=far)) for far in (False, True)]
+            assert verdicts[1] == verdicts[0], (query, tolerance)
+
+
+@pytest.mark.parametrize("start", [0., 2.**20, 2.**20+1., 2.**104, 2.**104+2.**60])
+def test_the_shortcuts_decide_as_the_full_walks_across_the_start_angle_envelope(start):
+    """Owner decision 38: the shortcuts are taken only for a chart start angle of at most 2**20 (envelope A2, A6:
+    the projection of a lift, used by the boundary and closure checks, never fails there). Near 2**104 the start
+    angle's sine and cosine are wide or not formed and a run start's projection may fail alone; outside the envelope
+    every piece is walked. Differential on both sides of the bound, the cycle's top arc in 7 pieces."""
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import _chart_envelope
+
+    domain = _rectangle(start, 1., 2., 3.)
+    bottom, up, top, down = domain.boundaries[0]
+    curves = (bottom.curve, up.curve, *(top.curve.subcurve(k/7, (k+1)/7) for k in range(7)), down.curve)
+    chart = domain._stored_angular_chart()
+    assert (_chart_envelope(chart) is not None) == (abs(start) <= 2.**20)
+    _loop_verdicts(chart, curves, ((.5, .1), (.5, .5), (.2, .9), (1.2, .5), (.5, 1.)), (1e-3, 1e-12, 1e-30))
+    for source in (0, 1, 3):
+        indexed, walked = _probe_both(chart, curves, source, 1e-3)
+        assert indexed == walked, source
+
+
+@pytest.mark.parametrize("amplitude", [2., 2.**20, 2.**52, 2.**60])
+@pytest.mark.parametrize("sweep", [2.**-10, 2.**-40])
+def test_the_shortcuts_decide_as_the_full_walks_across_the_magnitude_envelope(amplitude, sweep):
+    """Owner decision 38: an ellipse span is shortcut only while its along-centre bound exceeds the width of the
+    walk's boxes (envelope A4), which grows with its coefficients (cancelling amplitudes) and parameter range. The
+    small amplitudes are inside, the large ones outside; differential either way."""
+    from anygeometry import r4_angular_loop as angular
+
+    chart = _unit_chart()
+    curves = _cancelling_top(amplitude, sweep)
+    envelope = angular._chart_envelope(chart)
+    profiled = {angular._span_profile(angular._Span.bind(chart, curve), envelope) is not None for curve in curves[3:5]}
+    if amplitude == 2.:
+        assert profiled == {True}
+    if amplitude >= 2.**52:
+        assert profiled == {False}
+    _loop_verdicts(chart, curves, ((.3, .3), (.5, .1), (.5, .5), (.9, .7)), (1e-3, 1e-9, 1e-30))
+    for source in (0, 1, 5):
+        indexed, walked = _probe_both(chart, curves, source, 1e-3)
+        assert indexed == walked, source
+
+
+def test_a_bezier_cap_is_shortcut_only_where_its_walk_tree_is_formed():
+    """Owner decision 38, polynomial spans (envelope A4): the walk's own chart-local boxes are formed for the index
+    tree, a node counted only where its lift is proved formed. A quadratic cap whose interval box over [0, 1] is not
+    ahead of the axis is still profiled (deeper nodes are) but is not a far-run span; differential either way."""
+    from anygeometry import r4_angular_loop as angular
+    from anygeometry.arrangement_geometry import BezierPath, LinePath
+
+    chart = _centred_chart()
+    near, far = (math.cos(-.4), math.sin(-.4)), (math.cos(.4), math.sin(.4))
+    curves = (LinePath((near[0], near[1], .25), (near[0], near[1], 2.)),
+              BezierPath(((near[0], near[1], 2.), (3., 0., 2.2), (far[0], far[1], 2.))),
+              LinePath((far[0], far[1], 2.), (far[0], far[1], .25)), LinePath((far[0], far[1], .25), (near[0], near[1], .25)))
+    envelope = angular._chart_envelope(chart)
+    profile = angular._span_profile(angular._Span.bind(chart, curves[1]), envelope)
+    assert profile is not None and not profile.single
+    _loop_verdicts(chart, curves, ((.5, .1), (.5, .5), (.2, .4)), (1e-3, 1e-12))
+    for source in range(4):
+        indexed, walked = _probe_both(chart, curves, source, 1e-3)
+        assert indexed == walked, source
+
+
+def test_a_far_run_counts_the_walk_visits():
+    """Owner decision 38 (envelope A8): a far span costs the walk one visit and the walk refuses past 4096 visits.
+    A cycle whose top is 4100 chords: the shortcut skipped the visits and decided; it now counts them and refuses
+    as the walk does. 1500 chords stay decided."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    def chords(pieces):
+        points = [(math.cos(-.4+.8*k/pieces), math.sin(-.4+.8*k/pieces), 2.) for k in range(pieces+1)]
+        top = [LinePath(a, b) for a, b in zip(points, points[1:])]
+        return (LinePath((points[0][0], points[0][1], .25), points[0]), *top,
+                LinePath(points[-1], (points[-1][0], points[-1][1], .25)),
+                LinePath((points[-1][0], points[-1][1], .25), (points[0][0], points[0][1], .25)))
+    chart = _centred_chart()
+    tops = []
+    for pieces in (1500, 4100):
+        classifier = AngularLoop.bind(chart, tuple(ArrangementPath(curve) for curve in chords(pieces)))
+        tops.append(classifier)
+    assert tops[0].classify((.5, .1), 1e-3, far_runs=True) in ("Interior", "Exterior")
+    with pytest.raises(TrimMembershipRefusal):
+        tops[1].classify((.5, .1), 1e-3, far_runs=True)
+
+
+def test_the_envelope_width_bounds_hold():
+    """Owner decision 38, envelope A2 and A3 (platform check of the stated bounds, with a wide margin): level-1
+    sine and cosine enclosures at exact arguments up to 2**22 (also next to odd multiples of pi/4, where the
+    quadrant is ambiguous) are formed with width at most 2**-70 (bound used: 2**-60); arctangent widths are at most
+    twice the input width plus 2**-100 (bound used: 8 times plus 2**-96)."""
+    import random
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_oblique_cone_section import section_sincos
+
+    generator = random.Random(38)
+    for _ in range(300):
+        engine = Canonical(1)
+        angle = generator.choice([generator.uniform(-4, 4), generator.uniform(-2.**22, 2.**22),
+                                  (2*generator.randint(-2**20, 2**20)+1)*math.pi/4])
+        sine, cosine = section_sincos(engine, Fraction(angle))
+        assert max(sine.hi-sine.lo, cosine.hi-cosine.lo) <= Fraction(1, 2**70)
+        assert sine.lo <= math.sin(angle)+1e-9 and math.sin(angle)-1e-9 <= sine.hi
+        low = Fraction(generator.uniform(-60, 60))
+        width = generator.choice([Fraction(0), Fraction(1, 2**100), Fraction(1, 2**70), Fraction(1, 2**30)])
+        result = engine.atan(Box(low, low+width))
+        assert result.hi-result.lo <= 2*width+Fraction(1, 2**100)
