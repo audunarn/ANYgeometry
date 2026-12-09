@@ -1544,7 +1544,7 @@ def _rectangular_cylinder(domain, tolerance):
     support = domain.support
     covered = {side: [] for side in range(4)}
     from fractions import Fraction
-    from .exact_predicates import Box, exact, exact_cross, exact_dot, exact_vector
+    from .exact_predicates import Box, Canonical, exact, exact_cross, exact_dot, exact_vector
     from .r4_angular_loop import station_uv
     from .r4_trim_membership import TrimMembershipRefusal
 
@@ -1594,36 +1594,49 @@ def _rectangular_cylinder(domain, tolerance):
         chart = domain._stored_angular_chart()
         start, end = (station_uv(chart, curve, t) for t in (0., 1.))
         if coordinate == 1:
-            # An arc's two ends are lifted separately; both must be on the arc's own chart copy: the
-            # difference of the lifted u equals the arc's signed sweep over the support's sweep.
-            normal_sign = exact_dot(exact_cross(exact_vector(curve.u_vector), exact_vector(curve.v_vector)),
-                                    exact_vector(support.axis))
-            axis_radial = exact_cross(exact_vector(support.axis), exact_vector(support.radial_direction))
-            handed = exact_dot(axis_radial, exact_vector(support.circumferential_direction))
-            if handed == 0:
-                refuse("the support's angle orientation is not exact")
-            handedness = 1 if handed > 0 else -1
-            if normal_sign == 0 or exact(curve.sweep_angle) == 0:
-                refuse("the arc orientation is not exact")
-            delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
-            shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
-            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units; a circular arc
-            # (perpendicular basis, radii and centre within the shape tolerance, radius >= 16 tolerance, enforced
-            # here) moves the azimuth advance from the parameter sweep by under 0.3 rad (centre, radii and skew each
-            # contribute under 0.13), i.e. 0.3/|sweep| units: the half period 3/|sweep| separates the two.
+            # An arc's ends are lifted separately, each into its own chart copy. The arc's own copy is found by
+            # chaining the lifts of its quarter stations: consecutive stations are at most a quarter of the arc
+            # apart, so each is taken into the copy within half a period of its predecessor (decided exactly on
+            # the boxes; a station on the edge of that decision is a refusal). The arc's total advance is never
+            # compared with its parameter sweep.
             if 16*bound > exact(support.radius):
                 refuse("the tolerance is too coarse for the arc's azimuth to be defined")
-            half_period = Fraction(3)/abs(exact(support.sweep_angle))
-            if not (-half_period < shift.lo and shift.hi < half_period):
-                # Different copies: anchor the arc at either end; exactly one anchoring must lie in the chart.
+            period = Canonical(1).pi()
+            chart_sweep = abs(exact(support.sweep_angle))
+            half = Fraction(1, 2)
+
+            def shifted(box, count):
+                if count == 0:
+                    return box
+                offsets = [count*2*bound_pi/chart_sweep for bound_pi in (period.lo, period.hi)]
+                return Box(box.lo+min(offsets), box.hi+max(offsets))
+
+            def copies_apart(previous, box):
+                """Whole periods by which ``box`` must move to lie within half a period of ``previous``."""
+                gap = Box((previous.lo-box.hi)*chart_sweep, (previous.hi-box.lo)*chart_sweep)
+                low = gap.lo/(2*period.hi) if gap.lo >= 0 else gap.lo/(2*period.lo)
+                high = gap.hi/(2*period.lo) if gap.hi >= 0 else gap.hi/(2*period.hi)
+                nearest = math.floor(low+half)
+                if nearest != math.floor(high+half) or low+half == nearest:
+                    refuse("the ends of an arc are lifted onto different chart copies")
+                return nearest
+
+            previous = start[0]
+            for fraction in (Fraction(1, 4), half, Fraction(3, 4)):
+                station = station_uv(chart, curve, fraction)[0]
+                previous = shifted(station, copies_apart(previous, station))
+            moved = copies_apart(previous, end[0])
+            if moved:
+                # The end lies on another copy than the start: anchor the arc at either end; exactly one
+                # anchoring must lie in the chart.
                 slack = Fraction(1, 10**9)+bound
 
                 def spans(first, second):
                     low, high = min(first.lo, second.lo), max(first.hi, second.hi)
                     return -slack <= low and high <= 1+slack
 
-                from_start = (start[0], Box(start[0].lo+delta, start[0].hi+delta))
-                from_end = (Box(end[0].lo-delta, end[0].hi-delta), end[0])
+                from_start = (start[0], shifted(end[0], moved))
+                from_end = (shifted(start[0], -moved), end[0])
                 fits = [anchored for anchored in (from_start, from_end) if spans(*anchored)]
                 if len(fits) != 1:
                     refuse("the ends of an arc are lifted onto different chart copies")
