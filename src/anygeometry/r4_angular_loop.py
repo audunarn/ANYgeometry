@@ -333,6 +333,12 @@ class AngularLoop:
             cut = False
             spans = self._seam_spans(engine)
         else:
+            # Contract (owner decision 6, 2026-12-09): a chart coordinate whose
+            # angle lies certainly beyond the chart's angular window [-pi, pi]
+            # about the centre is Exterior, decided before any metric check.
+            # There is no tolerance band at the sector cut; a query that only
+            # touches the cut is handled below as a cut representative.
+            # Pinned by test_standalone_winding_uses_source_enclosures.
             if relative.lo > pi.hi or relative.hi < -pi.hi:
                 return "Exterior"
             # A query at the angular cut opposite the chart centre has two chart
