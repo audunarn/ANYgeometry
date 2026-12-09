@@ -323,6 +323,11 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     a_poly, b_poly, c_poly, delta_poly = _fold_polynomials(rows, quadric)
     start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
     anchor, side, delta, f, slope, bend = _fold_chart(engine, curve, parameter, start, sweep)
+    free = {"left_square": 1, "right_square": 0}.get(curve.parameterization)
+    if parameter == free:
+        # Owner decision 12: a kink of the published radical inside the chart (a double zero of
+        # Delta) would make the free-end jet the wrong side's; prove there is none, or refuse.
+        _no_double_zero(engine, delta_poly, min(start, start+sweep), max(start, start+sweep))
     sigma = side*sweep
     theta = engine.add(engine.box(anchor), delta)
     degree = max(delta_poly)
@@ -494,7 +499,8 @@ def _node_radical(engine, theta, anchor, height, delta_poly, side, order):
     return result
 
 
-def _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order):
+def _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order,
+                            require_side=None):
     """Linear-chart station near an exact double zero of the discriminant, or ``None``.
 
     Used only where the regular route cannot prove Delta > 0. The linear chart publishes
@@ -510,6 +516,8 @@ def _double_contact_station(engine, curve, parameter, origin, rows, quadric, sta
         return None
     anchor, height, (a_poly, b_poly, _c_poly, delta_poly) = node
     side = _require_node_at_chart_end(engine, anchor, start, sweep)
+    if require_side is not None and side != require_side:
+        raise _BudgetExhausted()
     radical = _node_radical(engine, theta, anchor, height, delta_poly, side, 2 if second_order else 1)
     harmonics = _harmonics(engine, theta, max(max(delta_poly), max(a_poly), max(b_poly), 1))
     a, b = (_tp_evaluate(engine, poly, harmonics) for poly in (a_poly, b_poly))
@@ -562,17 +570,22 @@ def station_from_definition(engine, curve, parameter, *, second_order=False):
             end_speed = engine.mul(curve.branch*side,engine.mul(easing,engine.sqrt(growth)))
 
     p,d,dp,dd,(a,b,c),(da,db,dc) = _coefficients(engine,rows,quadric,theta)
-    if curve.parameterization == "linear" and _discriminant(engine,a,b,c).lo <= 0:
+    if (curve.parameterization == "linear" and parameter in (0, 1)
+            and not build_hp(curve.first, curve.second)[0].is_zero()):
+        # Owner decision 12 (A): mirror the evaluator's end branch. Its node jet applies the
+        # double-contact limit from the interior side; only an exact node proved at or behind
+        # this end on that side has it as its true one-sided derivative.
+        if not _evaluator_regular_end(engine, curve, int(parameter)):
+            interior = (1 if sweep > 0 else -1)*(1 if parameter == 0 else -1)
+            contact = _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep,
+                                              second_order, require_side=interior)
+            if contact is None:
+                raise _BudgetExhausted()
+            return contact
+    elif curve.parameterization == "linear" and _discriminant(engine,a,b,c).lo <= 0:
         contact = _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order)
         if contact is not None:
             return contact
-    elif (curve.parameterization == "linear" and parameter in (0, 1)
-            and not build_hp(curve.first, curve.second)[0].is_zero()):
-        # A float chart end can lie just before an exact node (fl(pi/2) < pi/2): Delta > 0 is
-        # provable there, but the exact derivative is the pre-kink side, opposite to the curve.
-        node = _node_anchor(engine, rows, quadric, theta)
-        if node is not None:
-            _require_node_at_chart_end(engine, node[0], start, sweep)
     if end_speed is not None:
         root = engine.div(engine.neg(b),engine.mul(2,a))
         velocity = tuple(engine.div(engine.mul(end_speed,value),engine.mul(2,a)) for value in d)
@@ -600,6 +613,59 @@ def station_from_definition(engine, curve, parameter, *, second_order=False):
     root_second = engine.div(engine.mul(-2, residual), denominator)
     acceleration = tuple(engine.mul(sweep*sweep, v) for v in _add(engine, base_second, d, root_second))
     return (*jet, _transform(engine, curve, acceleration, translate=False))
+
+
+def _evaluator_regular_end(engine, curve, end):
+    """True when the evaluator's linear-chart end jet is the regular one, proved; False in its node window.
+
+    ``QuadricIntersectionCurve._end_jet`` switches to the node jet when
+    sqrt(max(Delta, 0)) < 1e-7 sqrt(scale) at the binary64 end angle, with its own float
+    discriminant and scale. Its branch is read from that code itself; a regular end is
+    certified only when the same discriminant (its float coefficients, exact sin/cos of the
+    binary64 end angle) is proved above 1e-14 scale. Nothing here is a tolerance on the curve.
+    """
+    try:
+        published = curve._end_jet(end)
+    except (ArithmeticError, ValueError, GeometryError):
+        raise _BudgetExhausted() from None      # the evaluator publishes no jet here
+    if published is not None:
+        return False
+    fs = curve.plan().floats()
+    angle = exact(float(curve.start_angle if end == 0 else curve.start_angle + curve.sweep_angle))
+    coefficients = tuple(map(exact, fs.disc[0]))
+    value = engine.box(coefficients[0])
+    for k in range(1, 5):
+        sine, cosine = section_sincos(engine, engine.box(k*angle))
+        value = engine.add(value, engine.add(engine.mul(coefficients[2*k-1], cosine),
+                                             engine.mul(coefficients[2*k], sine)))
+    if value.lo <= exact(1e-7)**2*exact(fs.scale):
+        raise _BudgetExhausted()
+    return True
+
+
+def _no_double_zero(engine, delta_poly, lo, hi, *, boxes=512):
+    """Prove Delta and Delta' have no common zero on [lo, hi] (exact ends), or refuse.
+
+    Every piece must exclude 0 from Delta or from Delta' over sin/cos enclosures widened by
+    their Lipschitz bound; pieces that do neither are halved, up to ``boxes`` evaluations.
+    """
+    slope = _tp_derivative(delta_poly)
+    if not slope:
+        raise _BudgetExhausted()
+    degree = max(delta_poly)
+    pending = [(lo, hi)]
+    while pending:
+        boxes -= 1
+        if boxes < 0:
+            raise _BudgetExhausted()
+        low, high = pending.pop()
+        harmonics = _widened_harmonics(engine, Box(low, high), degree)
+        value = _tp_evaluate(engine, delta_poly, harmonics)
+        rate = _tp_evaluate(engine, slope, harmonics)
+        if value.lo > 0 or value.hi < 0 or rate.lo > 0 or rate.hi < 0:
+            continue
+        middle = (low+high)/2
+        pending += [(low, middle), (middle, high)]
 
 
 def _widened_harmonics(engine, theta, degree):

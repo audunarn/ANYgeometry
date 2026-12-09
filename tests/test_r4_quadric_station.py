@@ -6,7 +6,7 @@ from math import pi
 import pytest
 
 from anygeometry import Cone, Cylinder, GeometryError
-from anygeometry.exact_predicates import Canonical, _BudgetExhausted
+from anygeometry.exact_predicates import Canonical, L_MAX, _BudgetExhausted
 from anygeometry.quadric_algebra import QuadricSupport, RuledSupport
 from anygeometry.quadric_curves import QuadricIntersectionCurve
 from anygeometry.quadric_supports import cone_support
@@ -67,8 +67,12 @@ def test_rounded_folds_and_poles_are_not_used_as_certified_stations():
     plane = QuadricSupport("plane",(0,0,0),(0,1,0))
     pole = QuadricIntersectionCurve._make(first,plane,0.,0.25,1,"linear")
     with experimental_trim_membership():
-        with pytest.raises(GeometryError,match="not an exact double root"):
-            quadric_station(Canonical(4),rounded,0.)
+        # Owner decision 14 (2026-12-09): the anchored fold route now refuses this rounded fold
+        # (typed budget refusal: its published small root c/q has q enclosing 0 at the anchor).
+        # Old expectation: pytest.raises(GeometryError, match="not an exact double root").
+        for level in range(L_MAX+1):
+            with pytest.raises(_BudgetExhausted):
+                quadric_station(Canonical(level),rounded,0.)
         with pytest.raises(_BudgetExhausted):
             quadric_station(Canonical(4),pole,0.)
     with pytest.raises(GeometryError,match="require the R4 material context"):

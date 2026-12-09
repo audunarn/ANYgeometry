@@ -389,3 +389,64 @@ def test_regular_route_refuses_a_chart_end_just_before_an_exact_node():
     beyond = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 1.0), math.nextafter(math.pi/2, 4), 0.5, 1, "linear")
     jet = _first_level(station_from_definition, beyond, F(0), second_order=True)
     assert jet is not None and jet[1][2].lo > 0
+
+
+# --- Owner decisions 12 and 13 (2026-12-09): mirror the evaluator's end branch; enclose its output.
+
+def _general(matrix, linear, constant):
+    from anygeometry.quadric_algebra import QuadricSupport
+
+    return QuadricSupport("general", matrix=matrix, linear=linear, constant=constant)
+
+
+_DIAGONAL = _cylinder((0, 0, 0), 1.0, axis=(1, 1, 0), radial=(0, 0, 1))
+
+
+@pytest.mark.parametrize("start,sweep,end", ((3*math.pi/4, 0.5, 0), (3*math.pi/4+0.5, -0.5, 1)))
+def test_linear_end_in_the_evaluator_node_window_refuses_an_unmatched_jet(start, sweep, end):
+    """Codex r4 (a): the exact node at 3 pi/4 is not a multiple of pi/2 and lies just inside the
+    chart. The evaluator switches to its node jet at the end (+0.5 forward), the exact derivative
+    there is the pre-node side (-0.5). The end jet must refuse; the interior still certifies."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    curve = QuadricIntersectionCurve(_UNIT, _DIAGONAL, start, sweep, 1, "linear")
+    assert curve._end_jet(end) is not None
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(end), second_order=order) is None
+    assert _first_level(station_from_definition, curve, F(1, 2), second_order=True) is not None
+
+
+def test_linear_end_in_the_node_window_on_the_wrong_side_of_a_found_node_refuses():
+    """Codex r4 (b): the node pi/2 lies beyond the whole subchart, but the evaluator's node jet at
+    t=0 takes the interior (towards-node) direction and returns +z' where the curve descends."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    parent = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 1.0), math.pi/2-0.5, 0.5, 1, "linear")
+    curve = parent.subcurve(1-2**-45, 1-2**-46)
+    assert float(curve.derivative(0.0)[2]) > 0
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(0), second_order=order) is None
+    # The other end has the node behind it, on the side the evaluator assumes: it certifies, and
+    # with the evaluator's sign (z' < 0 there).
+    jet = _first_level(station_from_definition, curve, F(1), second_order=True)
+    assert jet is not None and jet[1][2].hi < 0 and float(curve.derivative(1.0)[2]) < 0
+
+
+def test_fold_free_end_refuses_with_a_double_zero_of_delta_in_the_chart():
+    """Codex r4 (c): z^2 + y^2 + y = 0 on the unit cylinder has a double zero of Delta at -pi/2,
+    just inside the right_square chart from nextafter(-pi/2, -inf) to the fold at 0."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    start = math.nextafter(-math.pi/2, -math.inf)
+    curve = QuadricIntersectionCurve(_UNIT, _general((0, 0, 0, 0, 1, 0, 0, 0, 1), (0, 0.5, 0), 0.0),
+                                     start, -start, 1, "right_square")
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(0), second_order=order) is None
+    # Control: the same support on a chart without the double zero certifies its free end.
+    clean = QuadricIntersectionCurve(_UNIT, _general((0, 0, 0, 0, 1, 0, 0, 0, 1), (0, 0.5, 0), 0.0),
+                                     -1.0, 1.0, 1, "right_square")
+    assert _first_level(station_from_definition, clean, F(0), second_order=True) is not None
+
