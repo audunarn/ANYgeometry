@@ -173,10 +173,14 @@ def test_document_scope_admits_only_its_unset_default(state):
 
 
 def test_real_document_scope_is_admitted_by_the_worker_ledger_at_rest():
+    # The real variable and its real restoring scope; the module stand-in keeps the
+    # census to this one store (other module members are not this test's subject).
     from anygeometry import _planning_document_scope as scope
+    module = types.ModuleType(scope.__name__)
+    module._NO_INTERIOR = scope._NO_INTERIOR
     objects = {}
-    report = p.inventory((scope,), store_objects=objects)
-    ledger = ledger_api().build_ledger(report, objects, modules=(scope,))
+    report = p.inventory((module,), store_objects=objects)
+    ledger = ledger_api().build_ledger(report, objects, modules=(module,))
     assert 'anygeometry._planning_document_scope._NO_INTERIOR' in objects
     ledger.prepare(owned_worker=True)
     with pytest.raises(q.QualificationDecline, match='active context declines'):
