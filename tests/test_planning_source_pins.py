@@ -224,7 +224,7 @@ def test_repin_writes_nothing_when_it_would_drift_another_pin(copy):
     _edit(_dependencies(copy), b'"errors.py","' + _errors_digest(copy), b'"_planning_manifest.py","' + current)
     holder = 'anygeometry/nurbs_surface_intersection/_dependencies.py'
     copy.SOURCE_PINS = dict(copy.SOURCE_PINS, **{
-        holder: copy.SOURCE_PINS[holder].replace('errors ', '_planning_manifest ')})
+        holder: {'PINS': copy.SOURCE_PINS[holder]['PINS'].replace('errors ', '_planning_manifest ')}})
     _touch(copy, 'r3_source_stations')
     before = copy.MANIFEST.read_bytes()
     with pytest.raises(SystemExit, match='would drift'):
@@ -238,4 +238,35 @@ def test_a_replaced_unchecked_digest_is_an_error(copy):
     digest = re.search(rb'[0-9a-f]{64}', data).group()
     path.write_bytes(data.replace(digest, b'a' * 64))
     with pytest.raises(SystemExit, match='differ from the 9'):
+        copy.main([])
+
+
+@pytest.mark.parametrize('key, into', [
+    ('anygeometry', b'_FILE_SOURCE_PINS = {\r\n'),
+    ('anygeometry.intersections', b"'constructor': {"),
+])
+def test_a_row_moved_to_another_pin_table_is_an_error(copy, key, into):
+    # The same modules stay pinned, but the table the runtime reads loses its check.
+    data = copy.MANIFEST.read_bytes()
+    start = b'_MODEL_CALLER_SOURCE_PINS = {' if key == 'anygeometry' else b"_ROLE_MODEL_CALLER_SOURCE_PINS = {'host': {"
+    row = re.compile(b"'" + key.encode() + rb"': '[0-9a-f]{64}'(, )?").search(data, data.index(b'\n' + start))
+    data = data[:row.start()] + data[row.end():]
+    at = data.index(into) + len(into)
+    copy.MANIFEST.write_bytes(data[:at] + row.group().rstrip(b', ') + b', ' + data[at:])
+    compile(copy.MANIFEST.read_bytes(), 'manifest', 'exec')
+    with pytest.raises(SystemExit, match='pin inventory changed'):
+        copy.main([])
+
+
+def test_a_file_name_key_outside_the_dependency_table_is_an_error(copy):
+    # The runtime looks the row up by module name, so it would decline.
+    _edit(copy.MANIFEST, b"'anygeometry.r3_source_stations': '", b"'r3_source_stations.py': '")
+    with pytest.raises(SystemExit, match='wrong kind of key'):
+        copy.main([])
+
+
+def test_a_module_name_key_in_the_dependency_table_is_an_error(copy):
+    # The runtime reads the key as a file name beside the package.
+    _edit(_dependencies(copy), b'"errors.py"', b'"anygeometry.errors"')
+    with pytest.raises(SystemExit, match='wrong kind of key'):
         copy.main([])

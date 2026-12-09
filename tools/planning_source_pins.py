@@ -15,8 +15,9 @@ The check fails closed. Every 64-hex digest under src/ must name its source:
 as a table row ('anygeometry.x': 'hex', 'anygeometry.x': ('hex', ...),
 ("x.py", "hex")), in a str literal that is exactly the 64 digits. A digest that
 names no source is an error, unless its file is listed in NOT_CHECKED with
-exactly those digests. The modules pinned per file are listed below too, so a
-pin cannot silently vanish or be replaced.
+exactly those digests. The modules pinned per table are listed below too, so a
+pin cannot silently vanish, move or be replaced. "x.py" keys belong to the
+_dependencies.py table, and only they do.
 
 --repin replaces only the named modules' digests, keeps all other bytes, and
 writes nothing unless the rewritten files pass the check for those modules.
@@ -31,26 +32,39 @@ import re
 import sys
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
-# The inventory is exact, by module (anygeometry.NAME, "." is anygeometry itself, *N
-# for N rows): a pin added, removed, replaced or renamed is an error until this
-# list is reviewed with it.
+# The inventory is exact, by pin table (top-level name, [role] for a nested dict) and
+# module (anygeometry.NAME, "." is anygeometry itself): a pin added, removed, moved,
+# replaced or renamed is an error until this list is reviewed with it.
 SOURCE_PINS = {
-    'anygeometry/_planning_manifest.py': (
-        '. _planning_document_scope _planning_executor _planning_qualification '
-        '_planning_stages _translational_pairs arrangement_geometry*2 batch_intersections*2 '
-        'boundary_contacts closure*2 features*2 interior_edges intersections*2 '
-        'material_arrangement member_arrangements model*3 nurbs_section_faces*2 '
-        'nurbs_sweep_chart*3 plane_section_plate*2 r3_source_stations r4_angular_patch '
-        'r4_cap_contact_split r4_child_support r4_coincident_curve r4_coincident_cylinders '
-        'r4_cone_cell_ordering r4_cone_graph_events r4_cone_graph_projection '
-        'r4_cone_graph_trim r4_cone_interior r4_cone_support r4_cylinder_tangent_point '
-        'r4_elliptic_curve r4_generated_event r4_interior_batch r4_nurbs_curve '
-        'r4_oblique_sections r4_oblique_trim r4_orthogonal_cuts r4_orthogonal_trim '
-        'r4_parallel_crossing r4_periodic_chart r4_quadric_station r4_retained_caps '
-        'r4_ruling_contact_split r4_source_route r4_support_events r4_tangent_embedded '
-        'r4_trim_membership*2 section_faces*2 serialization*2 '),
-    'anygeometry/nurbs_surface_intersection/_dependencies.py': (
-        '_cert_exact_runtime errors nurbs plane_nurbs tolerance '),
+    'anygeometry/_planning_manifest.py': {
+        '_MODEL_CALLER_SOURCE_PINS': (
+            '. _translational_pairs arrangement_geometry batch_intersections intersections '
+            'material_arrangement model nurbs_sweep_chart '),
+        '_FILE_SOURCE_PINS': (
+            '_planning_document_scope _planning_executor _planning_qualification '
+            '_planning_stages interior_edges r3_source_stations r4_angular_patch '
+            'r4_trim_membership '),
+        '_ROLE_MODEL_CALLER_SOURCE_PINS[host]': (
+            'arrangement_geometry batch_intersections boundary_contacts closure features '
+            'intersections model nurbs_section_faces nurbs_sweep_chart plane_section_plate '
+            'section_faces serialization '),
+        '_ROLE_MODEL_CALLER_SOURCE_PINS[constructor]': (
+            'closure features model nurbs_section_faces nurbs_sweep_chart plane_section_plate '
+            'section_faces serialization '),
+        '_bind_dormant_r4_entry': (
+            'member_arrangements r4_cap_contact_split r4_child_support r4_coincident_curve '
+            'r4_coincident_cylinders r4_cone_cell_ordering r4_cone_graph_events '
+            'r4_cone_graph_projection r4_cone_graph_trim r4_cone_interior r4_cone_support '
+            'r4_cylinder_tangent_point r4_elliptic_curve r4_generated_event r4_interior_batch '
+            'r4_nurbs_curve r4_oblique_sections r4_oblique_trim r4_orthogonal_cuts '
+            'r4_orthogonal_trim r4_parallel_crossing r4_periodic_chart r4_quadric_station '
+            'r4_retained_caps r4_ruling_contact_split r4_source_route r4_support_events '
+            'r4_tangent_embedded r4_trim_membership '),
+    },
+    'anygeometry/nurbs_surface_intersection/_dependencies.py': {
+        'PINS': (
+            '_cert_exact_runtime errors nurbs plane_nurbs tolerance '),
+    },
 }
 # Files whose digests this tool does not compare:
 # (number, fingerprint of the digests in order, why).
@@ -67,7 +81,7 @@ _KEY = re.compile(r'''['"](anygeometry(?:\.\w+)*|\w+\.py)['"]\s*[:,]\s*\(?\s*[rR
 
 
 def _literals(holder, data):
-    """(text, [match]) for a file; the digests in the text and in the syntax tree must agree."""
+    """(text, [match], tree); the digests in the text and in the syntax tree must agree."""
     try:
         text = data.decode('utf-8')
         tree = ast.parse(data)
@@ -87,7 +101,25 @@ def _literals(holder, data):
         odd = (values - written) + (written - values)
         raise SystemExit(f'{holder}: digest split, escaped, bytes or outside a str literal: '
                          + ', '.join(sorted(digest[:16] for digest in odd)))
-    return text, matches
+    return text, matches, tree
+
+
+def _tables(node, table=''):
+    """[(line, column, table)] for every digest literal in the tree."""
+    if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+        table = table or node.name
+    elif isinstance(node, ast.Assign):
+        table = table or ast.unparse(node.targets[0])
+    if isinstance(node, ast.Constant) and type(node.value) is str and _DIGEST.fullmatch(node.value):
+        return [(node.lineno, node.col_offset, table)]
+    if isinstance(node, ast.Dict):
+        found = []
+        for key, value in zip(node.keys, node.values):
+            name = key.value if isinstance(key, ast.Constant) else None
+            nested = type(name) is str and not name.startswith('anygeometry') and not name.endswith('.py')
+            found += _tables(value, f'{table}[{name}]' if nested else table)
+        return found
+    return [row for child in ast.iter_child_nodes(node) for row in _tables(child, table)]
 
 
 def _module(key):
@@ -102,6 +134,10 @@ def _pins(holder, text, matches):
         if not key:
             number = text.count('\n', 0, match.start()) + 1
             raise SystemExit(f'{holder}:{number}: digest {match.group()[:16]} names no source')
+        # The dependency check reads its key as a file; every other table is keyed by module.
+        if key.group(1).endswith('.py') != (holder in LF_HOLDERS):
+            number = text.count('\n', 0, match.start()) + 1
+            raise SystemExit(f'{holder}:{number}: wrong kind of key for this table: {key.group(1)}')
         found.append((_module(key.group(1)), match))
     return found
 
@@ -112,7 +148,7 @@ def _fingerprint(matches):
 
 def _scan():
     """{holder: (text, [(module, match)])} for every file under SRC that holds source pins."""
-    holders, unchecked = {}, {}
+    holders, unchecked, found = {}, {}, {}
     for path in sorted(SRC.rglob('*')):
         if not path.is_file() or path.suffix in ('.pyc', '.pyd', '.so'):
             continue
@@ -122,32 +158,31 @@ def _scan():
             if _DIGEST.search(data.decode('latin-1')):
                 raise SystemExit(f'{holder}: digest in a file that is not Python')
             continue
-        text, matches = _literals(holder, data)
+        text, matches, tree = _literals(holder, data)
         if holder in NOT_CHECKED:
             unchecked[holder] = (len(matches), _fingerprint(matches))
         elif matches:
             holders[holder] = (text, _pins(holder, text, matches))
+            for (_, _, table), (module, _) in zip(sorted(_tables(tree)), holders[holder][1]):
+                found.setdefault((holder, table), Counter())[module] += 1
     for holder, (count, fingerprint, why) in NOT_CHECKED.items():
         if unchecked.get(holder) != (count, fingerprint):
             raise SystemExit(f'{holder}: digests differ from the {count} listed as unchecked ({why})')
-    found = {holder: Counter(module for module, _ in pins) for holder, (_, pins) in holders.items()}
-    expected = {holder: _inventory(names) for holder, names in SOURCE_PINS.items()}
+    expected = {(holder, table): _inventory(names)
+                for holder, tables in SOURCE_PINS.items() for table, names in tables.items()}
     if found != expected:
-        changed = [f'{holder}: {module} {found.get(holder, {}).get(module, 0)} rows, '
-                   f'listed {expected.get(holder, {}).get(module, 0)}'
-                   for holder in sorted({*found, *expected})
-                   for module in sorted({*found.get(holder, ()), *expected.get(holder, ())})
-                   if found.get(holder, {}).get(module, 0) != expected.get(holder, {}).get(module, 0)]
+        changed = [f'{holder} {table}: {module} {found.get((holder, table), {}).get(module, 0)} rows, '
+                   f'listed {expected.get((holder, table), {}).get(module, 0)}'
+                   for holder, table in sorted({*found, *expected})
+                   for module in sorted({*found.get((holder, table), ()), *expected.get((holder, table), ())})
+                   if found.get((holder, table), {}).get(module, 0)
+                   != expected.get((holder, table), {}).get(module, 0)]
         raise SystemExit('pin inventory changed: ' + '; '.join(changed))
     return holders
 
 
 def _inventory(names):
-    counts = Counter()
-    for word in names.split():
-        name, _, rows = word.partition('*')
-        counts['anygeometry' if name == '.' else 'anygeometry.' + name] += int(rows or 1)
-    return counts
+    return Counter('anygeometry' if name == '.' else 'anygeometry.' + name for name in names.split())
 
 
 def _source(module, literal=False):
@@ -213,7 +248,7 @@ def main(argv=None):
     # Validate the rewritten files before anything is written.
     after = dict(holders)
     for holder, data in pending.items():
-        text, matches = _literals(holder, data)
+        text, matches, _ = _literals(holder, data)
         after[holder] = (text, _pins(holder, text, matches))
     remaining = _drift(after, pending)
     stale = sorted({module for _, module, _, _ in remaining if module in args.repin})
