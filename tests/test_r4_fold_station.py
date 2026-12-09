@@ -301,3 +301,52 @@ def test_quadric_jet_refuses_where_b_changes_sign():
     assert _first_level(station_from_definition, curve, F(3, 4)) is None
     assert _first_level(station_from_definition, curve, F(3, 4), second_order=True) is None
 
+
+# --- class K: linear quadric charts ending on an exact double zero of the discriminant -----
+
+def test_linear_chart_ending_on_an_exact_node_has_one_sided_jets():
+    """pipe0's curve starts at theta = 0 where Delta = Delta' = 0 exactly (FAILS on 87f42b4)."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import linear_branch_enclosure, station_from_definition
+
+    other = _cylinder((-2, 0, 0), 1.0)          # equal radii: Delta = 4 cos^2 theta, nodes at +-pi/2
+    for start, sweep, t in ((math.pi/2+2e-16, 0.5, F(0)), (math.pi/2-0.5-1e-16, 0.5, F(1))):
+        for branch in (-1, 1):
+            curve = QuadricIntersectionCurve(_UNIT, other, start, sweep, branch, "linear")
+            jet = _first_level(station_from_definition, curve, t, second_order=True)
+            assert jet is not None
+            reference = (curve.evaluate(float(t)), curve.derivative(float(t)))
+            for boxes, values in zip(jet, reference):
+                for box, value in zip(boxes, np.asarray(values, dtype=float)):
+                    assert float(box.lo)-1e-12 <= value <= float(box.hi)+1e-12
+            box = Box(F(0), F(1, 8)) if t == 0 else Box(F(7, 8), F(1))
+            assert _first_level(linear_branch_enclosure, curve, box) is not None
+
+
+def test_node_inside_a_linear_chart_or_a_simple_fold_refuses():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    # Node exactly at theta = 0 (Delta = Delta' = 0, Delta'' > 0) for a y-axis cylinder of radius 1/2 at x = 1/2.
+    other = Cylinder(origin=(0.5, -2, 0), axis=(0, 1, 0), radius=0.5, height=4.0, radial_direction=(1, 0, 0))
+    end = QuadricIntersectionCurve(_UNIT, other, 0.0, 0.5, -1, "linear")
+    assert _first_level(station_from_definition, end, F(0), second_order=True) is not None   # control
+    # An interior station exactly on the node has no one-sided jet.
+    inside = QuadricIntersectionCurve(_UNIT, other, -2.0**-60, 0.5, -1, "linear")
+    assert _first_level(station_from_definition, inside, F(1, 2**59), second_order=True) is None
+    # Delta(0) = 0 but Delta'(0) != 0: a simple fold on a linear chart has no finite tangent.
+    fold = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0.5, 0), 0.5), 0.0, 0.5, 1, "linear")
+    assert _first_level(station_from_definition, fold, F(0)) is None
+
+
+def test_a_node_strictly_inside_the_chart_is_refused_for_jets():
+    """fl(pi/2) < pi/2: a chart starting there crosses the node 6e-17 later and kinks inside."""
+    from anygeometry.r4_quadric_station import _require_node_at_chart_end
+
+    engine = Canonical(3)
+    half_pi = engine.div(engine.pi(), 2)
+    with pytest.raises(_BudgetExhausted):
+        _require_node_at_chart_end(engine, half_pi, F(math.pi/2), F(1, 2))
+    _require_node_at_chart_end(engine, half_pi, F(math.pi/2)+F(1, 10**15), F(1, 2))     # node before start
+    _require_node_at_chart_end(engine, half_pi, F(math.pi/2)-F(1, 2), F(1, 2))          # node after the end
+    _require_node_at_chart_end(engine, engine.box(0), F(0), F(-1, 2))                   # node on the start

@@ -135,6 +135,19 @@ def linear_branch_enclosure(engine, curve, parameter):
     sine, cosine = (Box(max(-1, value.lo-radius), min(1, value.hi+radius))
                     for value in section_sincos(engine, middle))
     p, d, _, _, abc, _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    if _discriminant(engine, *abc).lo <= 0 and not build_hp(curve.first, curve.second)[0].is_zero():
+        theta = Box(min(start+sweep*parameter.lo, start+sweep*parameter.hi),
+                    max(start+sweep*parameter.lo, start+sweep*parameter.hi))
+        node = _node_anchor(engine, rows, quadric, theta)
+        if node is not None:
+            anchor, height, (_a, _b, _c, delta_poly) = node
+            # Points only: r = |delta| sqrt(A) is continuous through the node, so no end check.
+            radical = _node_radical(engine, theta, anchor, height, delta_poly, None, 0)[0]
+            a, b, _c = abc
+            if a.lo <= 0 <= a.hi:
+                raise _BudgetExhausted()
+            root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical)), engine.mul(2, a))
+            return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
     root, _ = _regular_root(engine, curve, *abc)
     return _transform(engine, curve, _add(engine, origin, _add(engine, p, d, root)), translate=True)
 
@@ -382,6 +395,138 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     return (*jet, _transform(engine, curve, acceleration, translate=False))
 
 
+_QUARTER = ((Fraction(0), Fraction(1)), (Fraction(1), Fraction(0)), (Fraction(0), Fraction(-1)),
+            (Fraction(-1), Fraction(0)))
+
+
+def _node_anchor(engine, rows, quadric, theta):
+    """An exact double zero of Delta at the multiple of pi/2 nearest ``theta``, or ``None``.
+
+    sin/cos(m k pi/2) are exact, so Delta and its first two derivatives there are exact
+    rationals. The nearest multiple is only a candidate: it is used when Delta = Delta' = 0
+    hold exactly and Delta'' > 0, an identity of the stored definition, not a closeness test.
+    """
+    import math
+
+    polys = _fold_polynomials(rows, quadric)
+    delta_poly = polys[3]
+    k = round(float((theta.lo+theta.hi)/2)/(math.pi/2))
+    harmonics = {m: tuple(engine.box(x) for x in _QUARTER[(m*k) % 4]) for m in range(1, max(delta_poly)+1)}
+    values = []
+    poly = delta_poly
+    for _ in range(3):
+        value = _tp_evaluate(engine, poly, harmonics)
+        if value.lo != value.hi:
+            return None
+        values.append(value.lo)
+        poly = _tp_derivative(poly)
+    if values[0] or values[1] or values[2] <= 0:
+        return None
+    anchor = engine.box(0) if k == 0 else engine.mul(k, engine.div(engine.pi(), 2))
+    return anchor, values[2]/2, polys
+
+
+def _require_node_at_chart_end(engine, anchor, start, sweep):
+    """Refuse unless the exact node is proved not inside the open chart.
+
+    A float chart end can fall just before the exact node (fl(pi/2) < pi/2): the published
+    sqrt(max(Delta, 0)) then kinks inside the chart, and a jet at the end would have the
+    wrong side. Only a node at or beyond each end, proved, is admitted.
+    """
+    first = engine.sub(engine.box(start), anchor)
+    last = engine.sub(engine.box(start+sweep), anchor)
+    if not ((first.lo >= 0 and last.lo >= 0) or (first.hi <= 0 and last.hi <= 0)):
+        raise _BudgetExhausted()
+
+
+def _node_radical(engine, theta, anchor, height, delta_poly, side, order):
+    """Enclose r = sqrt(Delta) and its theta-derivatives near an exact double zero.
+
+    With delta = theta - anchor, h = Delta''(anchor)/2 and T the third derivative of Delta
+    over the hull of anchor and theta (Taylor with Lagrange remainders):
+    Delta = delta^2 A, Delta' = delta B, Delta'' = C with A = h + delta T/6,
+    B = 2h + delta T/2, C = 2h + delta T. Then r = |delta| sqrt(A), r' = sgn(delta) B/(2 sqrt A),
+    r'' = sgn(delta) (A C - B^2/2)/(2 |delta| A^(3/2)) and
+    A C - B^2/2 = delta h (c + 2a - 2b) + delta^2 (a c - b^2/2), a, b, c in T/6, T/2, T.
+    ``side`` is sgn(delta) where delta may vanish (a chart end); elsewhere it must be proved.
+    """
+    delta = engine.sub(theta, anchor)
+    if delta.lo > 0:
+        side = 1
+    elif delta.hi < 0:
+        side = -1
+    elif side is None and order:
+        raise _BudgetExhausted()
+    hull = Box(min(anchor.lo, theta.lo), max(anchor.hi, theta.hi))
+    third = _tp_evaluate(engine, _tp_derivative(_tp_derivative(_tp_derivative(delta_poly))),
+                         _widened_harmonics(engine, hull, max(delta_poly)))
+    a, b, c = engine.div(third, 6), engine.div(third, 2), third
+    area = engine.add(engine.box(height), engine.mul(delta, a))
+    if area.lo <= 0:
+        raise _BudgetExhausted()
+    size = Box(Fraction(0) if delta.lo <= 0 <= delta.hi else min(abs(delta.lo), abs(delta.hi)),
+               max(abs(delta.lo), abs(delta.hi)))
+    root_area = engine.sqrt(area)
+    result = [engine.mul(size, root_area)]
+    if order >= 1:
+        slope = engine.add(engine.box(2*height), engine.mul(delta, b))
+        result.append(engine.mul(side, engine.div(slope, engine.mul(2, root_area))))
+    if order >= 2:
+        first = engine.mul(height, engine.sub(engine.add(c, engine.mul(2, a)), engine.mul(2, b)))
+        second = engine.sub(engine.mul(a, c), engine.div(engine.square(b), 2))
+        numerator = engine.add(first, engine.mul(delta, second))
+        result.append(engine.mul(side, engine.div(numerator, engine.mul(2, engine.mul(area, root_area)))))
+    return result
+
+
+def _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order):
+    """Linear-chart station near an exact double zero of the discriminant, or ``None``.
+
+    Used only where the regular route cannot prove Delta > 0. The linear chart publishes
+    r = sqrt(max(Delta, 0)) and the root s = (-b + branch r)/(2a); jets follow from
+    2 a s + b = branch r. At a chart end on the zero the one-sided derivatives are taken
+    from the chart's interior side.
+    """
+    if build_hp(curve.first, curve.second)[0].is_zero():
+        return None
+    theta = engine.box(start+sweep*parameter)
+    node = _node_anchor(engine, rows, quadric, theta)
+    if node is None:
+        return None
+    anchor, height, (a_poly, b_poly, _c_poly, delta_poly) = node
+    _require_node_at_chart_end(engine, anchor, start, sweep)
+    side = None
+    if parameter in (0, 1):
+        side = (1 if sweep > 0 else -1)*(1 if parameter == 0 else -1)
+    radical = _node_radical(engine, theta, anchor, height, delta_poly, side, 2 if second_order else 1)
+    harmonics = _harmonics(engine, theta, max(max(delta_poly), max(a_poly), max(b_poly), 1))
+    a, b = (_tp_evaluate(engine, poly, harmonics) for poly in (a_poly, b_poly))
+    if a.lo <= 0 <= a.hi:
+        raise _BudgetExhausted()
+    da, db = (_tp_evaluate(engine, _tp_derivative(poly), harmonics) for poly in (a_poly, b_poly))
+    two_a = engine.mul(2, a)
+    root = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, radical[0])), two_a)
+    root_rate = engine.div(engine.sub(engine.sub(engine.mul(curve.branch, radical[1]), db),
+                                      engine.mul(2, engine.mul(da, root))), two_a)
+    sine, cosine = harmonics[1]
+    p, d, dp, dd, _abc, _dabc = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    tangent = _add(engine, _add(engine, dp, dd, root), d, root_rate)
+    velocity = tuple(engine.mul(sweep, value) for value in tangent)
+    point = _add(engine, origin, _add(engine, p, d, root))
+    jet = (_transform(engine, curve, point, translate=True), _transform(engine, curve, velocity, translate=False))
+    if not second_order:
+        return jet
+    dda, ddb = (_tp_evaluate(engine, _tp_derivative(_tp_derivative(poly)), harmonics) for poly in (a_poly, b_poly))
+    root_bend = engine.div(engine.sub(engine.sub(engine.sub(engine.mul(curve.branch, radical[2]), ddb),
+                                                 engine.mul(2, engine.mul(dda, root))),
+                                      engine.mul(4, engine.mul(da, root_rate))), two_a)
+    p2 = _add(engine, rows[0][0], p, -1)
+    d2 = _add(engine, rows[1][0], d, -1)
+    second = _add(engine, _add(engine, _add(engine, p2, d2, root), dd, engine.mul(2, root_rate)), d, root_bend)
+    acceleration = tuple(engine.mul(sweep*sweep, value) for value in second)
+    return (*jet, _transform(engine, curve, acceleration, translate=False))
+
+
 def station_from_definition(engine, curve, parameter, *, second_order=False):
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
@@ -405,6 +550,10 @@ def station_from_definition(engine, curve, parameter, *, second_order=False):
             end_speed = engine.mul(curve.branch*side,engine.mul(easing,engine.sqrt(growth)))
 
     p,d,dp,dd,(a,b,c),(da,db,dc) = _coefficients(engine,rows,quadric,theta)
+    if curve.parameterization == "linear" and _discriminant(engine,a,b,c).lo <= 0:
+        contact = _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order)
+        if contact is not None:
+            return contact
     if end_speed is not None:
         root = engine.div(engine.neg(b),engine.mul(2,a))
         velocity = tuple(engine.div(engine.mul(end_speed,value),engine.mul(2,a)) for value in d)
