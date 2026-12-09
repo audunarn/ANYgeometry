@@ -537,7 +537,8 @@ def test_default_junction_keeps_the_original_refusal_when_the_retry_fails(monkey
 
 
 def test_default_junction_refuses_a_proved_ray_tie_after_the_retry(monkeypatch):
-    rays = [_StubRay(-1, 0), _StubRay(1, 0), _StubRay(2, 0), _StubRay(F(449, 10000), 0, loose=True)]
+    # The exact tie (0, 1) / (0, 2) is away from the loose +x ray, so only the tie can refuse the retry.
+    rays = [_StubRay(-1, 0), _StubRay(0, 1), _StubRay(0, 2), _StubRay(F(449, 10000), 0, loose=True)]
     chart, edges, outgoing = _cylinder_junction(monkeypatch, rays)
     with pytest.raises(TrimMembershipRefusal, match="not separable"):
         order_outgoing(chart, edges, outgoing, lambda: None)
