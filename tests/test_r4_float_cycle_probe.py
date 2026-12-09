@@ -404,3 +404,144 @@ def test_a_lift_ahead_only_at_a_tiny_scale_is_not_shortcut():
     engine, direction = _centre_direction(chart, {})
     assert _ahead(engine, first, direction) is None
     assert _axial_range(_Connector(chart, first, second)) is None
+
+
+def _unit_chart():
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.surfaces import Cylinder
+
+    return StoredChart.bind(7, Cylinder((-1, 0, 0), (0, 0, 1), (1, 0, 0), 1, 3, -.5, 1))
+
+
+def _cancelling_top(amplitude, sweep, gap=0., height=2.):
+    """A unit-cylinder cycle whose top is two ellipse spans out and back over [0, sweep] (centre (-amplitude, 0, z),
+    axes (amplitude, 0, 0) and (0, 1, 0)): large cancelling coefficients for a large amplitude; ``gap`` opens the
+    joint between them."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import EllipticArc
+
+    ellipse = ((-amplitude, 0, height), (amplitude, 0, 0), (0, 1, 0))
+    return (LinePath((0, 0, .25), (0, -.4, .25)), LinePath((0, -.4, .25), (0, -.4, height)),
+            LinePath((0, -.4, height), (0, 0, height)), EllipticArc(*ellipse, 0, sweep),
+            EllipticArc(*ellipse, sweep+gap, -sweep-gap), LinePath((0, 0, height), (0, 0, .25)))
+
+
+def _outcome(call):
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    try:
+        return call()
+    except TrimMembershipRefusal as refusal:
+        return f"refused: {refusal}"
+
+
+def _probe_both(chart, curves, source, tolerance):
+    """``certified_left_probe`` with the axial index and with every piece walked (the clearance walk alone)."""
+    from anygeometry import r4_angular_loop as angular
+    from anygeometry.material_arrangement import ArrangementPath
+
+    loop = tuple(ArrangementPath(curve) for curve in curves)
+    pieces = angular.probe_boundaries(chart, [(tuple(range(len(curves))), loop)])
+    walked = angular.ProbePieces(pieces)
+    walked.__dict__["_axial_index"] = angular._AxialIndex([None]*len(walked))
+    return [_outcome(lambda: angular.certified_left_probe(chart, curves[source], boundaries, source, tolerance,
+                                                          lambda _: "accepted"))
+            for boundaries in (pieces, walked)]
+
+
+def test_an_unformable_connector_is_not_indexed_out():
+    """Codex review of 138261e (HIGH, a): two ellipse spans with cancelling coefficients (amplitude 2**120, sweep
+    2**-124) are ahead of the axis by 15/16 (above the radius/16 floor) but the connector between them cannot be
+    formed. The axial index gave it a range and skipped it, so the probe was accepted; the clearance walk refuses.
+    A piece is indexed out only with the boxes the walk would clear (owner decision 35)."""
+    from anygeometry import r4_angular_loop as angular
+
+    chart = _unit_chart()
+    curves = _cancelling_top(2.**120, 2.**-124)
+    indexed, walked = _probe_both(chart, curves, 5, .001)
+    assert walked.startswith("refused") and indexed == walked
+    assert angular._clearance_profile(angular._Connector(chart, *(angular._Span.bind(chart, curve)
+                                                                 for curve in curves[3:5])), 0) is None
+
+
+def test_a_far_run_needs_its_inner_end_lifts():
+    """Codex review of 138261e (HIGH, b): the same two spans were one far run; its inner end lifts were never formed
+    and the classifier returned Interior where the span walk refuses. A run's spans need walk profiles."""
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    classifier = AngularLoop.bind(_unit_chart(), tuple(ArrangementPath(curve)
+                                                       for curve in _cancelling_top(2.**120, 2.**-124)))
+    verdicts = [_outcome(lambda: classifier.classify((.3, .3), .001, far_runs=far)) for far in (False, True)]
+    assert verdicts[0].startswith("refused") and verdicts[1] == verdicts[0]
+
+
+def test_a_far_run_needs_the_walk_closure_check():
+    """Owner decision 35, the "kept, reported" joint rule of 138261e (a joint with exact closure within the band
+    joined a far run even where the walk's interval closure check refuses) is removed: a far-run joint must also
+    pass the walk's check (``_joint_closes``). Pin only: no cycle was found where 138261e reached that rule (the
+    ahead prefilter rejected every wide-enclosure joint tried); a 1e-30 band is below the lift enclosures."""
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain, loop = _subdivided_top(2)
+
+    own = AngularLoop.bind(domain._stored_angular_chart(), loop)
+    verdicts = [_outcome(lambda: own.classify((.5, .1), 1e-30, far_runs=far)) for far in (False, True)]
+    assert verdicts[1] == verdicts[0]
+
+
+@pytest.mark.parametrize("amplitude", [1., 2.**40, 2.**80, 2.**120])
+@pytest.mark.parametrize("sweep", [2.**-4, 2.**-30, 2.**-64, 2.**-124])
+@pytest.mark.parametrize("gap", [0., 2.**-70])
+def test_the_shortcuts_decide_as_the_full_walks_on_adversarial_cycles(amplitude, sweep, gap):
+    """Owner decision 35: the axial index and the far runs skip only what the full walks certify. Differential on
+    cycles with cancelling ellipse coefficients, tiny sweeps and open joints: the indexed probe equals the probe
+    with every piece walked, and the far-run classifier equals the span walk, refusal for refusal."""
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    chart = _unit_chart()
+    curves = _cancelling_top(amplitude, sweep, gap)
+    for source in (0, 1, 5):
+        for tolerance in (1e-3, 1e-9):
+            indexed, walked = _probe_both(chart, curves, source, tolerance)
+            assert indexed == walked, (source, tolerance)
+    classifier = AngularLoop.bind(chart, tuple(ArrangementPath(curve) for curve in curves))
+    for query in ((.3, .3), (.5, .1), (.5, .5), (.9, .7), (0., .3)):
+        for tolerance in (1e-3, 1e-9, 1e-30):
+            verdicts = [_outcome(lambda: classifier.classify(query, tolerance, far_runs=far)) for far in (False, True)]
+            assert verdicts[1] == verdicts[0], (query, tolerance)
+
+
+@pytest.mark.parametrize("pieces", [2, 7])
+def test_the_shortcuts_decide_as_the_full_walks_on_subdivided_cycles(pieces):
+    """Owner decision 35, ordinary geometry: the subdivided top arc, every source edge, bands down to 1e-30."""
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain, loop = _subdivided_top(pieces)
+    chart = domain._stored_angular_chart()
+    curves = tuple(path.curve for path in loop)
+    for source in range(len(curves)):
+        for tolerance in (1e-3, 1e-12):
+            indexed, walked = _probe_both(chart, curves, source, tolerance)
+            assert indexed == walked, (source, tolerance)
+    own = AngularLoop.bind(chart, loop)
+    for query in ((.5, .1), (.5, .5), (.2, .9), (1.2, .5)):
+        for tolerance in (1e-3, 1e-12, 1e-30):
+            verdicts = [_outcome(lambda: own.classify(query, tolerance, far_runs=far)) for far in (False, True)]
+            assert verdicts[1] == verdicts[0], (query, tolerance)
+
+
+def test_the_axial_index_polls_cancellation_per_piece():
+    """Owner decision 35, cancellation: the axial index forms lifts of every piece once, so it polls per piece."""
+    from anygeometry import r4_angular_loop as angular
+
+    domain, loop = _subdivided_top(4)
+    polls = [0]
+
+    def count():
+        polls[0] += 1
+    pieces = angular.probe_boundaries(domain._stored_angular_chart(), [(tuple(range(len(loop))), loop)], check=count)
+    before = polls[0]
+    assert pieces.axial_index is not None
+    assert polls[0]-before >= len(pieces)

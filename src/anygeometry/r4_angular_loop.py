@@ -1,7 +1,7 @@
 """Certified membership of closed angular paths without an authored trim certificate."""
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import tau
 
@@ -362,11 +362,97 @@ def _local_patch(engine, chart, uv):
     return interval._product(radius, cosine), interval._product(radius, sine), interval._scale(v, chart.height)
 
 
+#: Visits of one span's walk profile; past this the span is walked, not shortcut.
+_PROFILE_VISITS = 64
+#: Lifts formed by the walk and clearance profiles, per chart (held, so its id is not reused while cached) by span
+#: data and parameter range (a level-1 lift is a deterministic function of them, so the walks' own lifts are the
+#: same); cleared when full.
+_PROFILE_LIFTS = {}
+_PROFILE_LIFTS_SIZE = 1 << 16
+
+
+def _profile_uv(engine, span, lower, upper=None):
+    """``span.uv`` over [lower, upper] (a point when ``upper`` is None) on a level-1 engine, shared by the
+    profiles: the same enclosure, or the same failure (``_BudgetExhausted`` or the refusal), as the walks form."""
+    held = _PROFILE_LIFTS.get(id(span.chart))
+    if held is None or held[0] is not span.chart:
+        if len(_PROFILE_LIFTS) >= 64 or sum(len(lifts) for _, lifts in _PROFILE_LIFTS.values()) >= _PROFILE_LIFTS_SIZE:
+            _PROFILE_LIFTS.clear()
+        held = _PROFILE_LIFTS[id(span.chart)] = (span.chart, {})
+    lifts = held[1]
+    key = (span.coefficients, span.kind, span.fold_side, span.reference, span.copy, lower, upper)
+    try:
+        found = lifts.get(key)
+    except TypeError:                                 # unhashable span data: not shared
+        found, key = None, None
+    if found is None:
+        try:
+            found = (True, span.uv(engine, engine.box(lower) if upper is None else engine.box(lower, upper)))
+        except (_BudgetExhausted, TrimMembershipRefusal) as failure:
+            found = (False, failure)
+        if key is not None:
+            lifts[key] = found
+    formed, value = found
+    if not formed:
+        raise value
+    return value
+
+
+def _walk_profile(span):
+    """What the membership walk (``AngularLoop._classify``) forms on ``span``, independent of the query:
+    ``(start box, end box, (lowest v, highest v))`` over the end lifts, every station the walk computes and every
+    box it tests (the hull of the span over a node of its dyadic parameter tree with the node's end stations), down
+    to the first node whose box is formed. None when the walk could not form them: an end, a station or the depth
+    fails (the walk refuses there), or the profile's visits run out. Same arithmetic as the walk (a level-1
+    engine is deterministic), so for a query whose v range lies beyond this v range by more than the band the walk
+    clears exactly these boxes, the connectors between them and every station, and finds none on the boundary."""
+    engine = Canonical(1)
+    try:
+        first, last = _profile_uv(engine, span, Fraction(0)), _profile_uv(engine, span, Fraction(1))
+        boxes, todo, visited = [first, last], [(Fraction(0), Fraction(1), first, last, 0)], 0
+        while todo:
+            visited += 1
+            if visited > _PROFILE_VISITS:
+                return None
+            engine = _renewed(engine)
+            lower, upper, left, right, depth = todo.pop()
+            try:
+                boxes.append(_hull(_profile_uv(engine, span, lower, upper), left, right))
+                continue
+            except _BudgetExhausted:
+                pass
+            if depth == 54:
+                return None
+            middle = (lower+upper)/2
+            station = _profile_uv(engine, span, middle)
+            boxes.append(station)
+            todo.append((middle, upper, station, right, depth+1))
+            todo.append((lower, middle, left, station, depth+1))
+    except (_BudgetExhausted, TrimMembershipRefusal):
+        return None
+    return first, last, (min(box[1].lo for box in boxes), max(box[1].hi for box in boxes))
+
+
+def _joint_gap(chart, last, first):
+    """The walk's closure bound of the connector from end box ``last`` to start box ``first`` (squared patch
+    distance, upper end; to be scaled by 1 + metric error), 0 for one exact point, None when it cannot be formed."""
+    if last == first and all(value.lo == value.hi for value in last):
+        return 0
+    engine = Canonical(1)
+    try:
+        return _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, _hull(last, first))).hi
+    except _BudgetExhausted:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class AngularLoop:
     chart: object
     spans: tuple
     metric_error: Fraction
+    # Query-independent walk profiles of the spans and closure bounds of their joints, formed on first use by
+    # ``_far_runs`` (``_walk_profile``, ``_joint_gap``).
+    profiles: dict = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def bind(cls, chart, loop):
@@ -460,7 +546,7 @@ class AngularLoop:
         # chord keeps the polygon's winding about the query. Partial charts away from the cut only.
         groups = [[span] for span in spans]
         if far_runs and not full_turn and not cut:
-            groups = self._far_runs(spans, uv[1], tolerance_squared)
+            groups = self._far_runs(spans, uv[1], tolerance_squared, check)
         partitions = []
         for group in groups:
             if check is not None:
@@ -583,9 +669,18 @@ class AngularLoop:
                     inside = True
         return "Interior" if inside else "Exterior"
 
-    def _far_runs(self, spans, query, tolerance_squared):
+    def _far_runs(self, spans, query, tolerance_squared, check=None):
         """Spans grouped into maximal runs of two or more consecutive spans on one side of the query's v range,
-        each farther than the tolerance from it (in loop order, not across the loop's start); other spans alone."""
+        each farther than the tolerance from it (in loop order, not across the loop's start); other spans alone.
+
+        A run is a shortcut of the span walk and may skip only what the walk would certify (owner decision 35):
+        every span of it has a walk profile (``_walk_profile``: its end lifts, the stations and the boxes the walk
+        forms on it) whose v range, not only the span's exact one, is beyond the query by more than the band, so the
+        walk clears each of those boxes and the connectors between them, and finds no end or station on the
+        boundary; and every inner joint passes the walk's own closure check (``_joint_gap``). The chord then keeps
+        the walk polygon's winding (all the replaced vertices lie in a half-plane without the query). The bound
+        ahead of the axis (``_ahead``, from a sixteenth of the radius) and the exact joint (``_joined``) are only
+        prefilters. What the run still skips is walk budget: its visits and cancellation polls."""
         chart = self.chart
         if type(chart.support) is not Cylinder:
             return [[span] for span in spans]
@@ -597,12 +692,15 @@ class AngularLoop:
         engine, direction = found
         radius = exact(chart.support.radius)
 
-        def side(span):
+        def side(position, span):
             bounds = _axial_range(span)
             ahead = _ahead(engine, span, direction) if bounds is not None else None
             if ahead is None:
                 return 0, None
-            low, high = bounds
+            profile = self._walk_profile(position, span, check)
+            if profile is None:
+                return 0, None
+            low, high = min(bounds[0], profile[2][0]), max(bounds[1], profile[2][1])
             if low > query.hi and factor*((low-query.hi)*height)**2 > tolerance_squared:
                 return 1, ahead
             if high < query.lo and factor*((query.lo-high)*height)**2 > tolerance_squared:
@@ -610,19 +708,42 @@ class AngularLoop:
             return 0, None
 
         groups, previous, previous_ahead = [], 0, None
-        for span in spans:
-            current, ahead = side(span)
-            # A run continues only across a joint whose closure is certified here: its inner connectors are
-            # not validated by the closure check.
+        for position, span in enumerate(spans):
+            current, ahead = side(position, span)
+            # A run continues only across a joint whose closure is certified exactly (prefilter) and passes the
+            # walk's interval closure check: its inner connectors are not checked by the walk.
             if (current and current == previous
                     and _joined(groups[-1][-1], span, min(ahead, previous_ahead), radius, self.metric_error,
-                                tolerance_squared)):
+                                tolerance_squared)
+                    and self._joint_closes(position, tolerance_squared)):
                 groups[-1].append(span)
             else:
                 groups.append([span])
             previous, previous_ahead = current, ahead
         # A one-span group stays walked span by span (unchanged).
         return groups
+
+    def _walk_profile(self, position, span, check=None):
+        """``_walk_profile`` of the span at ``position``, formed once per loop."""
+        key = ("span", position)
+        if key not in self.profiles:
+            if check is not None:
+                check()
+            self.profiles[key] = _walk_profile(span)
+        return self.profiles[key]
+
+    def _joint_closes(self, position, tolerance_squared):
+        """Whether the joint from span ``position``-1 to span ``position`` passes the walk's closure check (both
+        profiles formed): the band test on the bound formed once per loop (``_joint_gap``)."""
+        key = ("joint", position)
+        if key not in self.profiles:
+            before, after = (self.profiles.get(("span", index)) for index in (position-1, position))
+            gap = None
+            if before is not None and after is not None:
+                gap = _joint_gap(self.chart, before[1], after[0])
+            self.profiles[key] = gap
+        gap = self.profiles[key]
+        return gap is not None and (1+self.metric_error)*gap <= tolerance_squared
 
     def _exterior_across_cut(self, relative, hull, pi):
         """Exterior when every boundary lift stays clear of the query's angles.
@@ -973,17 +1094,21 @@ class _Connector:
 def probe_boundaries(chart, cycles, *, check=None):
     """Clearance pieces of the material cycles ``(edge ids, loop)``, bound once per arrangement;
     ``check`` (cancellation and predicate budget) is called per edge and per connector."""
-    return ProbePieces(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
+    pieces = ProbePieces(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
+    pieces.__dict__["_check"] = check
+    return pieces
 
 
 class ProbePieces(tuple):
-    """Clearance pieces ``(edge id or None, piece)`` with an axial index built once, on first use."""
+    """Clearance pieces ``(edge id or None, piece)`` with an axial index built once, on first use (polling the
+    ``check`` given to ``probe_boundaries`` per piece)."""
 
     @property
     def axial_index(self):
         index = self.__dict__.get("_axial_index")
         if index is None:
-            index = self.__dict__["_axial_index"] = _AxialIndex([piece for _, piece in self])
+            index = self.__dict__["_axial_index"] = _AxialIndex([piece for _, piece in self],
+                                                                self.__dict__.get("_check"))
         return index
 
 
@@ -1032,15 +1157,93 @@ def _axial_range(piece, directions=None):
     return (low, high) if low <= high else (high, low)
 
 
-class _AxialIndex:
-    """Pieces by their exact v range: a query returns, in their original order, the pieces whose range meets the
-    query range, and every piece without a range. A piece whose v range is disjoint from the probe segment's is at
-    a positive axial distance from it, so it is clear without a walk. Sorted by the lower end with a max-of-upper
-    tree: a query costs O(log n + k)."""
+def _clearance_profile(piece, metric_error):
+    """The v range of every box the clearance walk (``_piece_clear``) tests on ``piece``, independent of the probe
+    segment, or None when the walk could not form them: a connector's box (None when it cannot be formed); a span's
+    hull over a node of its dyadic parameter tree with the node's end lifts, down to the first node whose hull is
+    formed, within the walk's visits (a node at depth d is visited once per segment piece, 2**d times) and depth.
+    Also None where the walk's clearance could fail for another reason than the axial gap: a box reaching a
+    negative radius (beyond a cone apex) or a metric error of 1 or more. Same arithmetic as the walk (a level-1
+    engine is deterministic), so a segment whose v range is disjoint from this range is cleared by the walk at
+    exactly these boxes."""
+    if metric_error >= 1:
+        return None
+    if isinstance(piece, _Connector):
+        if not piece._made and abs(piece.chart.sweep) < exact(tau):
+            # The connector's box from the profiles' shared end lifts (the same as ``box`` forms).
+            engine = Canonical(1)
+            try:
+                piece._box = _hull(_profile_uv(engine, piece.span, Fraction(1)),
+                                   _profile_uv(engine, piece.following, Fraction(0)))
+            except _BudgetExhausted:
+                piece._box = None
+            except TrimMembershipRefusal:
+                return None                           # ``box`` raises it
+            piece._made = True
+        box = piece.box()
+        if box is None:
+            return None
+        boxes = [box]
+    else:
+        engine, boxes, todo, visited = Canonical(1), [], [(Fraction(0), Fraction(1), 0)], 0
+        while todo:
+            t0, t1, depth = todo.pop()
+            visited += 1 << depth
+            if visited > _CLEARANCE_VISITS:
+                return None
+            engine = _renewed(engine)
+            try:
+                boxes.append(_hull(_profile_uv(engine, piece, t0, t1), _profile_uv(engine, piece, t0),
+                                   _profile_uv(engine, piece, t1)))
+                continue
+            except _BudgetExhausted:
+                pass
+            except TrimMembershipRefusal:
+                return None                           # the walk raises it
+            if depth == _CLEARANCE_DEPTH:
+                return None
+            middle = (t0+t1)/2
+            todo.extend(((middle, t1, depth+1), (t0, middle, depth+1)))
+    r0, r1 = _radii(piece.chart.support)
+    origin = Box(r0, r0)
+    if any(interval._add(origin, interval._scale(box[1], r1-r0)).lo < 0 for box in boxes):
+        return None
+    return min(box[1].lo for box in boxes), max(box[1].hi for box in boxes)
 
-    def __init__(self, pieces):
-        directions = {}
-        ranges = [(_axial_range(piece, directions), position) for position, piece in enumerate(pieces)]
+
+def _index_range(piece, directions, metric_error):
+    """The axial index range of a piece: its exact v range (``_axial_range``, a prefilter) widened to its
+    clearance profile; None (always walked) without either."""
+    bounds = _axial_range(piece, directions)
+    if bounds is None or not isinstance(piece, (_Span, _Connector)):
+        return bounds
+    profile = _clearance_profile(piece, metric_error)
+    if profile is None:
+        return None
+    return min(bounds[0], profile[0]), max(bounds[1], profile[1])
+
+
+class _AxialIndex:
+    """Pieces by their v range: a query returns, in their original order, the pieces whose range meets the query
+    range, and every piece without a range. The index is a shortcut of the clearance walk and skips only what the
+    walk would certify (owner decision 35): a span's or connector's range covers its exact v range and every box
+    the walk tests on it (``_clearance_profile``), so a piece whose range is disjoint from the probe segment's v
+    range (that of the walk's segment enclosure, ``_segment_box`` over [0, 1], which contains every segment piece
+    the walk forms) is cleared by the walk at its first box per segment piece. What it skips is walk budget only:
+    visits and cancellation polls. Sorted by the lower end with a max-of-upper tree: a query costs O(log n + k)."""
+
+    def __init__(self, pieces, check=None):
+        directions, errors, ranges = {}, {}, []
+        for position, piece in enumerate(pieces):
+            if check is not None:
+                check()
+            error = None
+            if isinstance(piece, (_Span, _Connector)):
+                key = ("metric", id(piece.chart))
+                if key not in errors:
+                    errors[key] = _metric_error(piece.chart.support)
+                error = errors[key]
+            ranges.append((_index_range(piece, directions, error), position))
         self.unbounded = [position for bounds, position in ranges if bounds is None]
         entries = sorted((bounds[0], bounds[1], position) for bounds, position in ranges if bounds is not None)
         self.lows = [entry[0] for entry in entries]
@@ -1158,7 +1361,8 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
             construction = construction or refusal
             continue
         constructed = True
-        span = _hull(station, probe)[1]
+        # The v range of the walk's own segment enclosure (it contains each segment piece the walk forms).
+        span = _segment_box(None, station, probe, Fraction(0), Fraction(1))[1]
         candidates = (boundaries[position] for position in index.query(span.lo, span.hi))
         if not all(_piece_clear(clearance, station, probe, piece, check)
                    for edge, piece in candidates if edge is None or edge != source):
