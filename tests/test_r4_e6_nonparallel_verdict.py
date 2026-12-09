@@ -140,3 +140,15 @@ def test_isolation_bounds_must_be_level_grid_points():
     p = [Box(Fraction(-2-2**83), Fraction(-2-2**83)), Box(Fraction(2**84), Fraction(2**84))]
     with pytest.raises(_Undecided, match="off the level grid"):
         _isolate(engine, p, lambda: None, Fraction(1, 2)+Fraction(1, 2**82), Fraction(1))
+
+
+@pytest.mark.parametrize("sweep", [-math.tau, math.tau])
+def test_a_wide_window_end_position_never_moves_a_station_past_an_event(sweep):
+    # Codex 3a round 2: a stored start of 2^72 rad reduces (level 0) to a chart box reaching past tau = 1; the gap
+    # station then fell beyond the second cap at 1.89 rad and two isolated contacts were invented.
+    start = float.fromhex("0x1.ee28f543313bap+72")
+    first = Cylinder((0., 0., -3.), (0., 0., 1.), (1., 0., 0.), 1., 6., start, sweep)
+    second = Cylinder((-.3125, 0., 0.), (1., 0., 0.), (0., 0., 1.), 2., 3.)
+    verdict = exact_nonparallel_verdict(first, second)
+    assert verdict.material[0] == {1: True, -1: True}
+    assert verdict.isolated == []

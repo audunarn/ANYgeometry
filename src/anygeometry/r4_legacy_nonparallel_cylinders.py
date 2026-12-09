@@ -767,7 +767,12 @@ def _position(engine, tau0, angle):
         raise _ChartBoundary()
     local = e.sub(rel, e.mul(turns, half_pi))
     sine, cosine = _sincos(e, local)
-    return turns % 4, e.div(sine, e.add(1, cosine))
+    box = e.div(sine, e.add(1, cosine))
+    if box.lo < 0 or box.hi >= 1:
+        # Codex 3a round 2: a wide enclosure (large stored angle at a low level) must not leave its chart, or the
+        # gap stations built from it could fall past the next event.
+        raise _Undecided("window end position")
+    return turns % 4, box
 
 
 def _angle_of(engine, tau0, q, box):
@@ -893,6 +898,9 @@ def _assemble(engine, src, tau0, check):
             q, station = a.q, (a.box.hi+b.box.lo)/2
         else:
             q, station = a.q, (a.box.hi+1)/2
+        # The station lies strictly between the two positions (chart order, cyclic for a closed turn).
+        if not (0 <= station < 1) or not _strictly_between(a, (q, station), b, cyclic[0], src.closed and b is cyclic[0]):
+            raise _Undecided("gap station")
         point = Box(station, station)
         material.append({branch: _membership(e, src, boxes[q], point, branch) for branch in (1, -1)})
     isolated = []
@@ -915,6 +923,21 @@ def _assemble(engine, src, tau0, check):
             if _membership(e, src, boxes[q], box, branch, kinds):
                 isolated.append((index, branch))
     return Verdict(events, material, isolated, src.closed, level=e.level, descending=src.descending)
+
+
+def _strictly_between(a, station, b, origin, wraps):
+    """Whether a chart position lies strictly after root ``a`` and strictly before root ``b`` in the cyclic order that
+    starts at ``origin`` (the first root of the window); ``wraps``: ``b`` is ``origin`` reached after a revolution."""
+    q0, t0 = origin.q, origin.box.lo
+
+    def key(q, tau, end=False):
+        turn = (q-q0) % 4
+        if q == q0 and (tau < t0 or end):
+            turn += 4
+        return turn, tau
+
+    q, tau = station
+    return key(a.q, a.box.hi) < key(q, tau) < key(b.q, b.box.lo, wraps)
 
 
 def _branch_absent(engine, src, boxes, box):
