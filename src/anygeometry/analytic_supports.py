@@ -415,13 +415,19 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         frames = [certified_support_patch_frame(surface) for surface in (first, second)]
         # The frame holds basis columns and the inverse holds rows. Their
         # tuples agree for an orthonormal basis.
+        # R4 E6 slice 2: both producers are proved against one exact round verdict (owner decision B and its
+        # consistency condition), or the pair refuses.
+        from .r4_legacy_parallel_cylinders import certify_parallel_pair
         if all(frame == inverse for frame, inverse in frames):
-            return parallel_cylinder_geometry(first, second, tolerance, check)
+            result = parallel_cylinder_geometry(first, second, tolerance, check)
+            certify_parallel_pair(first, second, result, tolerance, check)
+            return result
         result = _parallel(first, second, tolerance)
         if result.segments or result.points or result.coincident:
             check()
             first_frame, second_frame = (frame for frame, _ in frames)
             refuse_separated_affine_pair(first, second, first_frame, second_frame)
+        certify_parallel_pair(first, second, result, tolerance, check)
         return result
     e1, e2 = first.radial_direction, first.circumferential_direction
     # D/4 = |a1 x a2|^2*r2^2 - ((base-o2).(a1 x a2))^2.

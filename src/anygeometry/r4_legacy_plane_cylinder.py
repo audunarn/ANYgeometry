@@ -40,91 +40,15 @@ from fractions import Fraction
 from itertools import permutations
 from math import ceil, floor
 
-from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, _NotEvaluable, exact, exact_cross, exact_dot, exact_vector
-from .r4_angular_patch import certified_support_patch_frame
-from .r4_support_events import R4SupportRefusal
+from .exact_predicates import Box, exact, exact_cross, exact_dot, exact_vector
+from .r4_round_cylinder import (RoundCylinder, RoundCylinderRefusal, _Undecided, _atan2, _sincos, _sub,
+                                distance_squared as _distance_squared, levels)
 
 
-class LegacyPlaneCylinderRefusal(R4SupportRefusal):
+class LegacyPlaneCylinderRefusal(RoundCylinderRefusal):
     """The legacy plane/cylinder records could not be certified against the exact stored supports."""
 
-    def __init__(self, reason, detail=""):
-        self.reason = reason
-        super().__init__(f"plane/cylinder support certificate refused: {reason}" + (f" ({detail})" if detail else ""))
-
-
-class _Undecided(Exception):
-    """Not decided at this canonical level."""
-
-
-def _sub(a, b):
-    return tuple(x-y for x, y in zip(a, b, strict=True))
-
-
-class RoundCylinder:
-    """Exact round support of a stored Cylinder (axis line, radius; the frame fixes only the angle origin)."""
-
-    def __init__(self, cylinder):
-        try:
-            certified_support_patch_frame(cylinder)
-        except Exception as error:      # AngularPatchRefusal and malformed frames
-            raise LegacyPlaneCylinderRefusal("uncertified_stored_frame", str(error)) from None
-        self.o = exact_vector(cylinder.origin)
-        self.a = exact_vector(cylinder.axis)
-        self.aa = exact_dot(self.a, self.a)
-        e1 = exact_vector(cylinder.radial_direction)
-        self.p1 = tuple(x-exact_dot(e1, self.a)/self.aa*y for x, y in zip(e1, self.a, strict=True))
-        self.pp = exact_dot(self.p1, self.p1)
-        if not self.aa or not self.pp:
-            raise LegacyPlaneCylinderRefusal("degenerate_stored_frame")
-        self.w = exact_cross(self.a, self.p1)
-        self.r = exact(cylinder.radius)
-        if self.r <= 0:
-            raise LegacyPlaneCylinderRefusal("nonpositive_radius")
-        self.start, self.sweep = exact(cylinder.start_angle), exact(cylinder.sweep_angle)
-        if not self.sweep:
-            raise LegacyPlaneCylinderRefusal("zero_angular_span")
-        self.lower, self.upper = sorted((Fraction(0), exact(cylinder.height)))
-        self.height = exact(cylinder.height)
-
-    def harmonic(self, n):
-        """``(rho^2, y, x)`` of ``n . (X - o - h a) = rho cos(t - phi)``: ``phi = atan2(y, x |a|)`` (x, y rational)."""
-        x, y = exact_dot(n, self.p1), exact_dot(n, self.w)
-        return self.r*self.r*(x*x/self.pp+y*y/(self.aa*self.pp)), y, x
-
-    def point(self, engine, angle, h):
-        sine, cosine = _sincos(engine, angle)
-        s1 = engine.sqrt(self.pp)
-        s2 = engine.sqrt(self.aa*self.pp)
-        cu, sv = engine.div(engine.mul(self.r, cosine), s1), engine.div(engine.mul(self.r, sine), s2)
-        return tuple(engine.add(engine.add(o, engine.mul(h, a)), engine.add(engine.mul(cu, p), engine.mul(sv, q)))
-                     for o, a, p, q in zip(self.o, self.a, self.p1, self.w, strict=True))
-
-    def parameter(self, box):
-        """Normalised window parameter box of an angle box."""
-        lo, hi = sorted(((box.lo-self.start)/self.sweep, (box.hi-self.start)/self.sweep))
-        return Box(lo, hi)
-
-
-def _sincos(engine, angle):
-    """``(sin, cos)``; a box on an odd multiple of pi/4 (ambiguous reduction at every level) via the half angle."""
-    try:
-        return engine.sincos(angle)
-    except _BudgetExhausted:
-        sine, cosine = engine.sincos(engine.div(angle, 2))
-        return (engine.mul(2, engine.mul(sine, cosine)),
-                engine.sub(engine.mul(cosine, cosine), engine.mul(sine, sine)))
-
-
-def _atan2(engine, y, x):
-    """atan2 on (-pi, pi], also across the negative x axis (there through the opposite vector, mod 2 pi)."""
-    try:
-        return engine.atan2(y, x)
-    except _NotEvaluable:
-        y, x = engine.box(y), engine.box(x)
-        if x.hi < 0:
-            return engine.add(engine.atan2(engine.neg(y), engine.neg(x)), engine.pi())
-        raise
+    subject = "plane/cylinder support certificate"
 
 
 def _events(engine, cylinder, rho2, y, x, c):
@@ -167,12 +91,6 @@ def _events(engine, cylinder, rho2, y, x, c):
     return result
 
 
-def _distance_squared(published, enclosure):
-    """Upper bound of the squared distance from a published float point to every point of an exact enclosure."""
-    return sum(max(abs(exact(v)-box.lo), abs(exact(v)-box.hi))**2
-               for v, box in zip(published, enclosure, strict=True))
-
-
 def _height(engine, cylinder, n, slope, c0, angle):
     """Exact height box of the plane section at an angle box."""
     sine, cosine = _sincos(engine, angle)
@@ -202,16 +120,6 @@ def _source(plane, cylinder):
     return round_, n, c0, slope
 
 
-def _levels(attempt, reason):
-    for level in range(L_MAX+1):
-        engine = Canonical(level)
-        try:
-            return attempt(engine)
-        except (_Undecided, _BudgetExhausted):
-            continue
-    raise LegacyPlaneCylinderRefusal(reason)
-
-
 def certify_parallel(plane, cylinder, segments, tolerance, check):
     """Certify legacy rulings of a plane parallel to the axis (exact determinant zero)."""
     round_, n, c0, slope = _source(plane, cylinder)
@@ -230,7 +138,7 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
             raise _Undecided("ruling width")
         return ends
 
-    exact_rulings = _levels(rulings, "ruling_enclosure")
+    exact_rulings = levels(rulings, LegacyPlaneCylinderRefusal("ruling_enclosure"))
     if len(segments) != len(exact_rulings):
         raise LegacyPlaneCylinderRefusal("ruling_count", f"published {len(segments)}, exact {len(exact_rulings)}")
     limit = tolerance*tolerance
@@ -290,7 +198,7 @@ def certify_elliptic(plane, cylinder, cut_points, inside, emitted, tolerance, ch
                     for angle, level in distinct]
         return points, classes, on_patch
 
-    points, classes, on_patch = _levels(structure, "event_isolation")
+    points, classes, on_patch = levels(structure, LegacyPlaneCylinderRefusal("event_isolation"))
     limit = (tolerance/2)**2
     # Monotone correspondence: a cut either stands for the next exact event in traversal order or only
     # subdivides the current exact interval. Two distinct exact events close in space (the two ends of a closed
