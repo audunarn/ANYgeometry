@@ -24,6 +24,7 @@ material is a region on the support, as in AngularLoop and MaterialDomain).
 from __future__ import annotations
 
 import math
+import weakref
 from fractions import Fraction
 
 from .errors import GeometryError
@@ -465,6 +466,14 @@ def support_deviation_bound(model, edge_id, support):
     radius range follows from the ideal one; |P - S| <= |rho_p - R| k with k
     the frame factor of ``_offset_bound``. An exactly orthonormal stored frame
     gives a zero matrix and k = 1: the ideal bound, unchanged.
+
+    Rounding margin (owner decision 39, stated ulp margin as in decisions
+    19/25): membership does not see the authored edge itself. A trim Arc is
+    bound as its stored, rounded ``EllipticArc`` (``freeze_edge``), and the
+    interval branch classifies the query curve at float evaluations
+    (``sample_arc`` / ``sample_straight``). ``_rounding_margin`` bounds how far
+    either lies from the authored edge; the radial range is widened by it and
+    the bound grows by the patch projection's Lipschitz constant times it.
     """
     from .r4_angular_patch import AngularPatchRefusal, certified_support_patch_frame
 
@@ -472,6 +481,14 @@ def support_deviation_bound(model, edge_id, support):
     if ideal is None:
         return None
     rho_lo, rho_hi, reach_sq, radius = ideal
+    margin = _cached_rounding_margin(model, edge_id)
+    if margin is None:
+        return None
+    if margin:
+        # Every point within ``margin`` of the authored edge: the ideal radius
+        # is 1-Lipschitz in world distance, |w| grows by at most the margin.
+        rho_lo, rho_hi = max(rho_lo - margin, Fraction(0)), rho_hi + margin
+        reach_sq = (_sqrt_bounds(reach_sq)[1] + margin) ** 2
     try:
         frame, inverse = certified_support_patch_frame(support, entities=(edge_id,))
     except AngularPatchRefusal:
@@ -492,7 +509,21 @@ def support_deviation_bound(model, edge_id, support):
     gap = max(rho_hi - radius, radius - rho_lo, Fraction(0))
     a, b = frame[0], frame[1]
     k_squared = max(_dot(a, a), _dot(b, b)) + abs(_dot(a, b))
-    return gap if k_squared == 1 else _sqrt_bounds(gap * gap * k_squared)[1]
+    bound = gap if k_squared == 1 else _sqrt_bounds(gap * gap * k_squared)[1]
+    if not margin:
+        return bound
+    # The patch projection S(P) = origin + F phi(G (P - origin)), with
+    # phi(x, y, z) = (R x / rho, R y / rho, z), is Lipschitz with constant
+    # |F| |G| max(1, R / rho_min) on the margin neighbourhood (Frobenius
+    # norms bound the spectral ones), so a stored or evaluated point within
+    # the margin of the authored edge has its projection within
+    # lipschitz * margin of the authored edge's projection.
+    if rho_lo <= 0:
+        return None
+    f_sq = sum((_dot(column, column) for column in frame), Fraction(0))
+    g_sq = sum((_dot(row, row) for row in inverse), Fraction(0))
+    lipschitz = _sqrt_bounds(f_sq * g_sq)[1] * max(Fraction(1), radius / rho_lo)
+    return bound + lipschitz * margin
 
 
 def _ideal_radial_range(model, edge_id, support):
@@ -544,6 +575,133 @@ def _ideal_radial_range(model, edge_id, support):
         far = _sqrt_bounds(_dot(shift, shift))[1] + circle_hi
         return rho_lo, rho_hi, far * far, radius
     return None
+
+#: Stated float-evaluation bounds (owner decision 39; platform-tested in
+#: tests/test_r4_query_trim.py). ``sample_arc`` computes
+#: c + R (cos(phi) e1 + sin(phi) e2) in binary64 with numpy's cos and sin,
+#: which are assumed within 1 ulp (|error| <= 2^-52 for |value| <= 1); with
+#: |e1_i|, |e2_i| <= 1 + 2^-50 the products, sum, scaling and centre addition
+#: then give |error_i| <= 2^-48 (R + |c_i|). The stated bound doubles it.
+#: ``sample_straight`` computes a + t (b - a), |error_i| <= 2^-51 (|a_i| + |b_i|)
+#: with correctly rounded operations only; stated with a factor 4.
+_ARC_EVALUATION_BOUND = Fraction(1, 2**47)
+_LINE_EVALUATION_BOUND = Fraction(1, 2**49)
+
+
+_MARGIN_CACHE = weakref.WeakKeyDictionary()
+
+
+def _cached_rounding_margin(model, edge_id):
+    """``_rounding_margin`` (None on failure), cached per model and edge. The
+    key holds the curve object and the exact stored vertex positions it is a
+    function of, so a moved vertex or replaced curve misses the cache."""
+    edge = model.edges[edge_id]
+    vertices = (edge.start, edge.end) + ((edge.curve.via_vertex,) if hasattr(edge.curve, "via_vertex") else ())
+    key = (edge.curve, tuple(tuple(float(x) for x in model.vertex_position(v)) for v in vertices))
+    try:
+        cache = _MARGIN_CACHE.setdefault(model, {})
+    except TypeError:
+        cache = {}
+    cached = cache.get(edge_id)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    try:
+        margin = _rounding_margin(model, edge_id)
+    except (GeometryError, ValueError, ZeroDivisionError, OverflowError, _BudgetExhausted):  # _NotEvaluable is a _BudgetExhausted
+        margin = None
+    cache[edge_id] = (key, margin)
+    return margin
+
+
+def _rounding_margin(model, edge_id):
+    """Exact upper bound of the distance from the authored edge of every point
+    membership may use in its place; None where no bound is available.
+
+    Straight: the trim is bound from the exact vertices (no rounding); a query
+    point is ``sample_straight`` at a float parameter (stated bound above).
+
+    Arc: the authored arc is the exact circle through the three stored
+    vertices (``_exact_circumcircle``), centre h, U = a - h,
+    V = n x U / |n|, swept counter-clockwise about n = ab x ac from a through
+    the via point to the end, angle s in (0, 2 pi). A stored arc
+    c' + cos(phi) u' + sin(phi) v', phi = alpha' + tau s', tau in [0, 1],
+    lies within |c' - h| + sqrt(|u' - U|^2 + |v' - V|^2) + R (|alpha'| + |s' - s|)
+    of the authored point at tau s (Cauchy-Schwarz on the axes; the arc is
+    R-Lipschitz in its angle), and that pairing is symmetric. It is applied,
+    in exact rationals, to the stored ``EllipticArc`` of ``freeze_edge`` (trim
+    membership; its reversed use has the same point set) and to the exact
+    ``ArcFrame`` (centre, R e1, R e2, sweep) plus the stated ``sample_arc``
+    evaluation bound (query points). |v' - V|^2 = X - 2 w / |n| with
+    X = |v'|^2 + R^2 and w = v'.(n x U) is evaluated as
+    (X^2 - 4 w^2 / |n|^2) / (X + 2 w / |n|) so it does not cancel; s comes from
+    an exact atan2 enclosure (no platform assumption). A float sweep on the
+    other branch or an end angle within the enclosure of the cut gives a large
+    margin or None, never a smaller one.
+    """
+    from .arrangement_geometry import freeze_edge
+    from .curves import Arc, Straight
+
+    edge = model.edges[edge_id]
+    if type(edge.curve) is Straight:
+        ends = (model.vertex_position(edge.start), model.vertex_position(edge.end))
+        return _LINE_EVALUATION_BOUND * sum((abs(exact(float(a))) + abs(exact(float(b))) for a, b in zip(*ends, strict=True)),
+                                            Fraction(0))
+    if type(edge.curve) is not Arc:
+        return None
+    from .curved_intersections import _exact_circumcircle
+
+    points = tuple(model.vertex_position(v) for v in (edge.start, edge.curve.via_vertex, edge.end))
+    circle = _exact_circumcircle(points)
+    if circle is None:
+        return None
+    center, radial, circle_sq, normal, normal_sq = circle
+    end = tuple(exact(float(x)) - c for x, c in zip(points[2], center, strict=True))
+    turned = _cross(normal, radial)                   # |n| V, exact
+    engine = Canonical(1)
+    norm = engine.sqrt(engine.box(normal_sq))
+    angle = engine.atan2(engine.box(_dot(end, turned)), engine.mul(engine.box(_dot(end, radial)), norm))
+    if angle.hi <= 0:
+        angle = engine.add(angle, engine.mul(engine.pi(), engine.box(2)))
+    if angle.lo <= 0:
+        return None
+    radius_hi = _sqrt_bounds(circle_sq)[1]
+    norm_lo, norm_hi = _sqrt_bounds(normal_sq)
+
+    def margin(c, u, v, alpha, sweep):
+        """The bound above for exact rational c, u, v, alpha, sweep."""
+        dc = tuple(p - q for p, q in zip(c, center, strict=True))
+        shift = _sqrt_bounds(_dot(dc, dc))[1]
+        du = tuple(p - q for p, q in zip(u, radial, strict=True))
+        squared = _dot(v, v) + circle_sq
+        w = _dot(v, turned)
+        if w > 0:
+            dv = (squared * squared - 4 * w * w / normal_sq) / (squared + 2 * w / norm_hi)
+        else:
+            dv = squared - 2 * w / norm_lo
+        axes = _sqrt_bounds(_dot(du, du) + max(dv, Fraction(0)))[1]
+        turn = max(abs(sweep - angle.lo), abs(sweep - angle.hi))
+        return shift + axes + radius_hi * (abs(alpha) + turn)
+
+    def rational(vector):
+        return tuple(exact(float(x)) for x in vector)
+
+    stored = freeze_edge(model, edge_id)
+    kept = margin(rational(stored.center), rational(stored.u_vector), rational(stored.v_vector),
+                  exact(float(stored.start_angle)), exact(float(stored.sweep_angle)))
+    frame = model.arc_frame(edge_id)
+    radius, center_f = exact(float(frame.radius)), rational(frame.center)
+    # sample_arc scales the unit axes after the cos/sin combination: the exact
+    # frame uses the exact products R e1, R e2, the rounding is in the stated bound.
+    e1, e2 = (tuple(radius * x for x in rational(vector)) for vector in (frame.e1, frame.e2))
+    evaluated = margin(center_f, e1, e2, Fraction(0), exact(float(frame.sweep))) + _ARC_EVALUATION_BOUND * sum(
+        (radius + abs(c) for c in center_f), Fraction(0))
+    return max(kept, evaluated)
+
+
+def _cross(first, second):
+    return (first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2],
+            first[0] * second[1] - first[1] * second[0])
+
 
 def _dot(first, second):
     return sum((a * b for a, b in zip(first, second, strict=True)), Fraction(0))

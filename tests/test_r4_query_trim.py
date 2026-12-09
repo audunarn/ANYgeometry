@@ -522,3 +522,106 @@ def test_boundary_witness_float_setup_failure_falls_back_to_classify(monkeypatch
     monkeypatch.setattr(r4_query_trim, "_float_span", overflow)
     trim = r4_query_trim.QueryTrim(model, face)
     assert trim.state((1., 1e-12, .5), 1e-8) == "Boundary"
+
+def _radius_25_arc():
+    # Pythagorean vertices: the authored arc lies exactly on the radius-25
+    # cylinder, but the stored EllipticArc axis u = fl(25 * fl(e1)) misses the
+    # start vertex by 8.9e-16 (Codex r8 high: radius 25, stored start ~1e-16
+    # off, trim-event tolerance 2e-16).
+    from anygeometry import Cylinder, GeometryModel
+
+    model = GeometryModel()
+    a, b, c = model.add_points([(-7., 24., 0.), (-20., 15., 0.), (-24., 7., 0.)])
+    edge = model.add_arc(a, b, c)
+    return model, edge, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 25, 1, 0, math.tau)
+
+
+def test_support_deviation_bound_covers_the_stored_rounded_arc():
+    # Codex r8 (high): support_deviation_bound covered the exact authored arc,
+    # but trim membership binds the stored, rounded EllipticArc (freeze_edge).
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import freeze_edge
+    from anygeometry.r4_query_trim import support_deviation_bound
+
+    model, edge, support = _radius_25_arc()
+    stored = freeze_edge(model, edge)
+    start = tuple(Fraction(c) + Fraction(u) for c, u in zip(stored.center, stored.u_vector))
+    miss_sq = sum((p - Fraction(q)) ** 2 for p, q in zip(start, (-7., 24., 0.)))
+    assert miss_sq > Fraction(1, 10**31)                     # the stored start is ~8.9e-16 off
+    bound = support_deviation_bound(model, edge, support)
+    assert bound is not None and bound * bound >= miss_sq
+
+
+def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform():
+    # Owner decision 39: the stated ulp bounds of r4_query_trim (numpy cos/sin
+    # within 1 ulp; sample_arc / sample_straight evaluation error) are checked
+    # here against exact enclosures, and the exact stored-arc margin is checked
+    # to cover the measured distance of stored and evaluated points from the
+    # authored circle.
+    import random
+    from fractions import Fraction
+    import numpy as np
+    from anygeometry import GeometryModel
+    from anygeometry.arrangement_geometry import freeze_edge
+    from anygeometry.curves import sample_arc, sample_straight
+    from anygeometry.curved_intersections import _exact_circumcircle
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_query_trim import _ARC_EVALUATION_BOUND, _LINE_EVALUATION_BOUND, _rounding_margin, _sqrt_bounds
+
+    rng = random.Random(20261209)
+    engine = Canonical(1)
+    ulp_limit = Fraction(1, 2**52)
+    for _ in range(300):
+        angle = rng.uniform(-2 * math.tau, 2 * math.tau)
+        sine, cosine = engine.sincos(engine.box(angle))
+        for value, box in ((float(np.sin(angle)), sine), (float(np.cos(angle)), cosine)):
+            assert box.lo - ulp_limit <= Fraction(value) <= box.hi + ulp_limit
+
+    def distance_to_circle_lo(point, circle):
+        center, radial, circle_sq, normal, normal_sq = circle
+        w = tuple(Fraction(x) - c for x, c in zip(point, center))
+        along = sum(a * n for a, n in zip(w, normal))
+        in_plane_sq = sum(a * a for a in w) - along * along / normal_sq
+        rho_lo, rho_hi = _sqrt_bounds(in_plane_sq)
+        r_lo, r_hi = _sqrt_bounds(circle_sq)
+        gap = max(r_lo - rho_hi, rho_lo - r_hi, Fraction(0))
+        return gap * gap + along * along / normal_sq          # squared distance lower bound
+
+    checked = 0
+    for _ in range(60):
+        scale = 10.0 ** rng.uniform(-3, 4)
+        offset = [rng.uniform(-1e3, 1e3) for _ in range(3)]
+        points = [tuple(o + scale * rng.uniform(-1, 1) for o in offset) for _ in range(3)]
+        model = GeometryModel()
+        try:
+            edge = model.add_arc(*model.add_points(points))
+            frame = model.arc_frame(edge)
+        except Exception:  # noqa: BLE001 - degenerate draw
+            continue
+        circle = _exact_circumcircle(points)
+        margin = _rounding_margin(model, edge)
+        assert margin is not None
+        stored = freeze_edge(model, edge)
+        for t in (0.0, rng.random(), 1.0):
+            phi = t * frame.sweep
+            evaluated = sample_arc(frame, np.array([t]))[0]
+            stored_point = stored.evaluate(np.array([t]))[0]
+            sine, cosine = engine.sincos(engine.box(phi))
+            radius = Fraction(frame.radius)
+            for i in range(3):
+                parts = [Fraction(frame.center[i]) + radius * Fraction(frame.e1[i]) * c + radius * Fraction(frame.e2[i]) * s
+                         for c in (cosine.lo, cosine.hi) for s in (sine.lo, sine.hi)]
+                error = max(abs(Fraction(evaluated[i]) - p) for p in parts)
+                assert error <= _ARC_EVALUATION_BOUND * (radius + abs(Fraction(frame.center[i])))
+            for point in (evaluated, stored_point):
+                # numpy evaluation of the stored arc adds its own rounding (at most the stated bound)
+                slack = _ARC_EVALUATION_BOUND * sum(radius + abs(Fraction(x)) for x in frame.center)
+                assert distance_to_circle_lo(point, circle) <= (margin + slack) ** 2
+            checked += 1
+        a, b = points[0], points[1]
+        for t in (rng.random(), 0.5):
+            value = sample_straight(np.asarray(a), np.asarray(b), np.array([t]))[0]
+            for i in range(3):
+                exact_value = Fraction(a[i]) + Fraction(t) * (Fraction(b[i]) - Fraction(a[i]))
+                assert abs(Fraction(value[i]) - exact_value) <= _LINE_EVALUATION_BOUND * (abs(Fraction(a[i])) + abs(Fraction(b[i])))
+    assert checked >= 120
