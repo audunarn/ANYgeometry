@@ -1079,7 +1079,7 @@ class MaterialDomain:
             return r4_angular_loop.contains_cylinder_station(self, curve, parameter, tolerance, boundary=boundary)
         uv = None
         if type(self.support) in (Cylinder, Cone):
-            uv = r4_angular_loop.station_uv(self._stored_angular_chart(), curve, parameter)
+            return r4_angular_loop.contains_station(self, curve, parameter, tolerance, boundary=boundary)
         elif self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
             uv = self._exact_station_uv(curve, parameter)          # exact station (robust-predicate R1b/R1c)
         if uv is None:

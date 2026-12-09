@@ -626,10 +626,12 @@ def require_scalar_identity(curve, parameter, batch_point):
     # A binary64 parameter is evaluated as given (a -0.0 stays -0.0); others are exact values.
     tau = float(parameter) if type(parameter) in (float, np.float64) else float(value)
     # The witness must already be binary64 element by element: it is never converted.
-    if isinstance(batch_point, np.ndarray):
+    # Only a float64 array or a list/tuple of binary64 scalars qualifies: buffers such as
+    # array('f') or a memoryview iterate as Python floats but hold another format (Codex r9).
+    if type(batch_point) is np.ndarray:
         if batch_point.dtype != np.float64:
             raise _BudgetExhausted()
-    elif not all(type(v) in (float, np.float64) for v in batch_point):
+    elif type(batch_point) not in (list, tuple) or not all(type(v) in (float, np.float64) for v in batch_point):
         raise _BudgetExhausted()
     try:
         with np.errstate(all="ignore"):

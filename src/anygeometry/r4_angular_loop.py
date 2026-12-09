@@ -1,6 +1,7 @@
 """Certified membership of closed angular paths without an authored trim certificate."""
 
-from dataclasses import dataclass, replace
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import tau
 
@@ -15,11 +16,19 @@ from .r4_angular_patch import require_single_turn
 from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
 from .r4_trim_membership import _coordinates, _curve_station, _local_point
-from .surfaces import Cylinder
+from .surfaces import Cone, Cylinder
 
 
 # Operations after which the membership walk continues on a fresh engine.
 _RENEW_OPERATIONS = 100_000
+
+# A query station's own error (``contains_station``): ``AngularLoop.classify`` then decides
+# Boundary within ``tolerance - error`` and clearance beyond ``tolerance + error``, so its verdict
+# holds for every point within ``error`` of the station, or it refuses.
+_STATION_ERROR = ContextVar("r4_angular_station_error", default=0)
+
+# ``AngularLoop.bind`` results by (id(chart), id(loop)), holding both objects.
+_BOUND = {}
 
 
 def _hull(*points):
@@ -51,15 +60,19 @@ def _lift(engine, chart, point):
     return interval._add(engine.box(Fraction(1, 2)), interval._scale(phase, 1/chart.sweep)), interval._scale(z, 1/chart.height)
 
 
-def _radial_error(engine, chart, point, rho):
-    """World distance bound between chart-local points and the patch points of their lifts."""
+def _radial_error(engine, chart, point, rho, scale=None):
+    """World distance bound between chart-local points and the patch points of their lifts.
+
+    ``scale`` is ``sqrt(1 + metric error)`` rounded up, when the caller has it already."""
     z = point[2]
     r0, r1 = _radii(chart.support)
     radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/chart.height))
     if radius.lo < 0:
         raise _BudgetExhausted()            # beyond an apex the patch point is not radial
     residual = engine.sub(rho, radius)
-    return max(abs(residual.lo), abs(residual.hi))*engine.sqrt(1+_metric_error(chart.support)).hi
+    if scale is None:
+        scale = engine.sqrt(1+_metric_error(chart.support)).hi
+    return max(abs(residual.lo), abs(residual.hi))*scale
 
 
 def _period(engine, chart):
@@ -137,6 +150,14 @@ class _Span:
     # from the previous span.
     reference: tuple | None = None
     copy: int = 0
+    # The source curve of a polynomial or elliptic span, whose evaluator's published output
+    # it encloses (owner decision 26).
+    source: object = None
+    # sqrt(1 + metric error) rounded up, set once per loop (``AngularLoop.bind``).
+    scale: Fraction | None = None
+    # Per chart-local coordinate, the published deviation from the exact curve (``None``:
+    # not computed yet; polynomial and elliptic loop spans get it at bind).
+    widths: tuple | None = None
 
     @classmethod
     def bind(cls, chart, curve):
@@ -146,12 +167,13 @@ class _Span:
             else:
                 controls = (curve.start, curve.end) if type(curve) is LinePath else curve.controls
             local = tuple(_coordinates(p, chart.origin, chart.frame) for p in controls)
-            return cls(chart, local, "polynomial")
+            return cls(chart, local, "polynomial", source=curve)
         if type(curve) is EllipticArc:
             center = _coordinates(curve.center, chart.origin, chart.frame)
             u, v = (tuple(exact_dot(vector, basis) for basis in chart.frame)
                     for vector in (curve.u_vector, curve.v_vector))
-            return cls(chart, (center, u, v, exact(curve.start_angle), exact(curve.sweep_angle)), "ellipse")
+            return cls(chart, (center, u, v, exact(curve.start_angle), exact(curve.sweep_angle)), "ellipse",
+                       source=curve)
         if type(curve) is CylinderIntersectionCurve:
             return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
         if type(curve) is BezierQuadricCurve:
@@ -172,24 +194,72 @@ class _Span:
     def uv_radial(self, engine, t):
         """``uv`` and a bound on the world distance from each enclosed point to its patch point.
 
-        The lift keeps the angle and height of a point and drops its radius. A quadric span
-        encloses the scalar published output (owner decisions 13 and 19), which can lie off the
-        support; the dropped radial part is returned so that closure, clearance and boundary
-        decisions see it (Codex round 6, HIGH 2). Other spans return 0.
+        The lift keeps the angle and height of a point and drops its radius. A span encloses
+        its evaluator's published output (owner decisions 13, 19 and 26), and a chord or a
+        published point can lie off the support; the dropped radial part is returned so that
+        closure, clearance and boundary decisions see it (Codex round 6 HIGH 2, round 8 HIGH 2).
         """
         return self.uv_rho(engine, t)[:2]
 
-    def uv_rho(self, engine, t):
-        """``uv_radial`` and the box of the enclosed points' actual radii (``None``: on the support)."""
-        if self.kind != "quadric":
-            return self.uv(engine, t), 0, None
-        point = self._point(engine, t)
-        u, v = self._lifted(engine, point)
+    def uv_rho(self, engine, t, *, radial=True):
+        """``uv_radial``, the box of the enclosed points' radii (``None``: on the support) and
+        the part of the error that ``rho`` does not cover (a published point off an axis ray).
+
+        ``radial=False`` leaves the radial error out (``None``): the walk measures clearance
+        from ``rho`` itself."""
+        if self.kind == "cylinder_branch":
+            return self.uv(engine, t), 0, None, 0
+        lifted, point, extra, rho = self._points(engine, t)
+        u, v = self._lifted(engine, lifted)
         if self.copy:
             u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
-        x, y, _ = point
-        rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
-        return (u, v), _radial_error(engine, self.chart, point, rho), rho
+        x, y, z = point
+        if rho is None:
+            rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+        if not radial:
+            return (u, v), None, rho, extra or 0
+        if extra is not None:
+            return (u, v), _radial_error(engine, self.chart, point, rho, self.metric_scale(engine))+extra, rho, extra
+        # The box holds the axis and the ray stands in for the angle: a point and its patch
+        # point lie at one height, within rho and |radius| of the axis. Clearance needs no
+        # angle there (the box's least radius is zero).
+        r0, r1 = _radii(self.chart.support)
+        radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/self.chart.height))
+        reach = rho.hi+max(abs(radius.lo), abs(radius.hi))
+        return (u, v), reach*self.metric_scale(engine), rho, 0
+
+    def metric_scale(self, engine):
+        if self.scale is not None:
+            return self.scale
+        return engine.sqrt(1+_metric_error(self.chart.support)).hi
+
+    def _planar(self, engine, deviation):
+        """Bounds, per chart-local coordinate, of a world deviation given per world coordinate."""
+        return tuple(sum(abs(basis[i])*deviation[i] for i in range(3)) for basis in self.chart.frame)
+
+    def published_widths(self, engine):
+        """Chart-local bounds of the source evaluator's deviation from the exact curve."""
+        if self.widths is not None:
+            return self.widths
+        from .r4_published_span import ellipse_deviation, line_deviation
+
+        if type(self.source) is EllipticArc:
+            return self._planar(engine, ellipse_deviation(self.source))
+        return self._planar(engine, line_deviation(self.source))
+
+    def with_widths(self, engine):
+        if self.source is None or (self.kind == "polynomial" and len(self.coefficients) != 2):
+            return self
+        try:
+            return replace(self, widths=self.published_widths(engine))
+        except _BudgetExhausted:
+            return self                     # refused where a deviation is first needed
+
+    def end_point(self, engine, t):
+        """Chart-local box of the points the span stands for at ``t`` (``None``: cylinder branch)."""
+        if self.kind == "cylinder_branch":
+            return None
+        return self._points(engine, t)[1]
 
     def _lifted(self, engine, point):
         if self.reference is None:
@@ -207,6 +277,19 @@ class _Span:
 
     def _point(self, engine, t):
         """Chart-local enclosure of the span over ``t`` (a lifted ray stands in on an axis ray)."""
+        return self._points(engine, t)[0]
+
+    def _points(self, engine, t):
+        """``(lifted, point, extra, rho)``: the enclosure to lift, the enclosure of the points
+        themselves, a world distance bound between each point and a point of ``lifted``'s
+        angle with the same radius and height, and a box of the points' radii (``None``: take
+        it from ``point``).
+
+        ``lifted`` is ``point`` with ``extra`` 0, except on an axis ray, where the exact ray
+        stands in for the angle: ``extra`` is then twice the published deviation from the exact
+        line (a point at distance d from a point on the ray is within 2d of the ray's point at
+        its own radius), or ``None`` when the box holds the axis.
+        """
         chart = self.chart
         if self.kind == "bezier_quadric":
             from .r4_branch_station import branch_jet
@@ -214,23 +297,23 @@ class _Span:
             if self.fold_side is not None:
                 t = Box((self.fold_side+t.lo)/2, (self.fold_side+t.hi)/2)
             point, = branch_jet(engine, self.coefficients[0], t, order=0, fold_side=self.fold_side)
-            return _local_point(chart, point)
+            point = _local_point(chart, point)
+            return point, point, 0, None
         if self.kind == "quadric":
             from .r4_quadric_station import fold_branch_enclosure, linear_branch_enclosure
 
             curve = self.coefficients[0]
             enclose = linear_branch_enclosure if curve.parameterization == "linear" else fold_branch_enclosure
-            return _local_point(chart, enclose(engine, curve, t))
+            point = _local_point(chart, enclose(engine, curve, t))
+            return point, point, 0, None
         if self.kind == "ellipse":
-            center, u, v, angle, sweep = self.coefficients
-            sine, cosine = _trig(engine, interval._add(engine.box(angle), interval._scale(t, sweep)))
-            point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
-                          for c, a, b in zip(center, u, v, strict=True))
-            return point
+            return self._ellipse(engine, t)
         controls = self.coefficients
         if len(controls) == 2:
             first, last = controls
-            point = tuple(interval._add(engine.box(a), interval._scale(t, b-a)) for a, b in zip(first, last, strict=True))
+            point = self._published(engine, t, tuple(
+                interval._add(engine.box(a), interval._scale(t, b-a)) for a, b in zip(first, last, strict=True)))
+            rho = self._segment_rho(engine, t, first, last)
             if first[0]*last[1] == first[1]*last[0] and exact_dot(first[:2], last[:2]) >= 0:
                 ray = first if any(first[:2]) else last
                 for end, touches in ((first, t.lo == 0), (last, t.hi == 1)):
@@ -239,13 +322,94 @@ class _Span:
                         if r0+(r1-r0)*end[2]/chart.height:
                             chart.refuse("angular_loop_lift", "boundary meets an axis without a native apex")
                 if any(ray[:2]):
-                    return engine.box(ray[0]), engine.box(ray[1]), point[2]
-            return point
+                    from .r4_published_span import line_deviation
+
+                    lifted = engine.box(ray[0]), engine.box(ray[1]), point[2]
+                    x, y, _ = point
+                    if self.source is None:
+                        return lifted, point, 0, rho
+                    if x.lo <= 0 <= x.hi and y.lo <= 0 <= y.hi:
+                        return lifted, point, None, rho
+                    # The deviation in the chart's x and y (z is in the box itself).
+                    planar = sum(self.published_widths(engine)[:2])
+                    return lifted, point, 2*planar*self.metric_scale(engine), rho
+            return point, point, 0, rho
         nets = tuple(tuple(engine.box(value) for value in row) for row in controls)
         while len(nets) > 1:
             nets = tuple(tuple(interval._add(x, interval._product(t, interval._sub(y, x)))
                                for x, y in zip(a, b, strict=True)) for a, b in zip(nets, nets[1:]))
-        return nets[0]
+        point = self._published(engine, t, nets[0])
+        return point, point, 0, None
+
+    def _segment_rho(self, engine, t, first, last):
+        """Radii of a two-point span over ``t``: the exact range of the quadratic |a + t d|^2 in the
+        chart's x and y, widened by the published deviation."""
+        a, d = first[:2], (last[0]-first[0], last[1]-first[1])
+        ad, dd = a[0]*d[0]+a[1]*d[1], d[0]*d[0]+d[1]*d[1]
+        candidates = [t.lo, t.hi]
+        if dd and t.lo < -ad/dd < t.hi:
+            candidates.append(-ad/dd)
+        values = [a[0]*a[0]+a[1]*a[1]+2*s*ad+s*s*dd for s in candidates]
+        rho = engine.sqrt(Box(min(values), max(values)))
+        if self.source is None:
+            return rho
+        from .r4_published_span import float_parameters
+
+        if float_parameters(t) is None:
+            return rho
+        width = sum(self.published_widths(engine)[:2])
+        return Box(max(0, rho.lo-width), rho.hi+width)
+
+    def _ellipse(self, engine, t):
+        """The elliptic span over ``t``: exact enclosure, published widening, and its radii from
+        the trigonometric polynomial rho^2 = A + B cos + C sin + D cos 2a + E sin 2a in mean-value
+        form (exact for a circle about the axis)."""
+        from .r4_published_span import ellipse_published_range, float_parameters
+
+        chart = self.chart
+        center, u, v, angle, sweep = self.coefficients
+        middle = angle+sweep*(t.lo+t.hi)/2
+        width = abs(sweep)*(t.hi-t.lo)/2
+        at = section_sincos(engine, middle) if middle else (engine.box(0), engine.box(1))
+        sine, cosine = (Box(max(-1, value.lo-width), min(1, value.hi+width)) for value in at)
+        point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
+                      for c, a, b in zip(center, u, v, strict=True))
+        (cx, cy, _), (ux, uy, _), (vx, vy, _) = center, u, v
+        uu, vv = ux*ux+uy*uy, vx*vx+vy*vy
+        terms = (cx*cx+cy*cy+(uu+vv)/2, 2*(cx*ux+cy*uy), 2*(cx*vx+cy*vy), (uu-vv)/2, ux*vx+uy*vy)
+        s_m, c_m = at
+        double = (interval._sub(interval._square(c_m), interval._square(s_m)),
+                  interval._scale(interval._product(s_m, c_m), 2))
+        value = engine.box(terms[0])
+        for k, trig in zip(terms[1:], (c_m, s_m, *double), strict=True):
+            value = interval._add(value, interval._scale(trig, k))
+        slope = abs(terms[1])+abs(terms[2])+2*abs(terms[3])+2*abs(terms[4])
+        rho = engine.sqrt(Box(max(0, value.lo-slope*width), max(0, value.hi+slope*width)))
+        if self.source is not None:
+            ends = float_parameters(t)
+            if ends is not None and ends[0] == ends[1]:
+                # One binary64 parameter: the published point itself.
+                point = _hull(point, _local_point(chart, ellipse_published_range(engine, self.source, t)))
+                rho = None
+            elif ends is not None:
+                widths = self.published_widths(engine)
+                point = tuple(Box(box.lo-w, box.hi+w) for box, w in zip(point, widths, strict=True))
+                rho = Box(max(0, rho.lo-widths[0]-widths[1]), rho.hi+widths[0]+widths[1])
+        return point, point, 0, rho
+
+    def _published(self, engine, t, point):
+        """Hull a polynomial span's exact enclosure with its evaluator's published output over ``t``."""
+        from . import r4_published_span as published
+
+        curve = self.source
+        if curve is None:
+            return point
+        bound = {LinePath: published.line_published_range, LineRange: published.line_range_published_range,
+                 BezierPath: published.bezier_published_range}[type(curve)]
+        world = bound(curve, t)
+        if world is None:
+            return point
+        return _hull(point, _local_point(self.chart, world))
 
     def cylinder_uv(self, engine, t, *, measure_projection=False):
         from .r4_cylinder_branch import axial_range, world_range
@@ -347,23 +511,40 @@ class AngularLoop:
     chart: object
     spans: tuple
     metric_error: Fraction
+    # Query-independent span ends, computed on first use (deterministic, so a race only repeats work).
+    _memo: dict = field(default_factory=dict, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, chart, loop):
+        """Bind ``loop`` on ``chart``; a repeated bind of the same two objects reuses the result
+        (both are immutable; the identity check rules out a recycled id)."""
+        key = id(chart), id(loop)
+        entry = _BOUND.get(key)
+        if entry is not None and entry[0] is chart and entry[1] is loop:
+            return entry[2]
+        bound = cls._bind(chart, loop)
+        if len(_BOUND) >= 512:
+            _BOUND.clear()
+        _BOUND[key] = chart, loop, bound
+        return bound
+
+    @classmethod
+    def _bind(cls, chart, loop):
         require_single_turn(chart.sweep, (chart.face_id,))
         error = _metric_error(chart.support)
         if len(loop) < 2 or error >= 1:
             chart.refuse("angular_loop_source", "closed angular chart and positive metric needed")
         spans = []
+        engine = Canonical(1)
+        scale = engine.sqrt(1+error).hi
         for path in loop:
-            span = _Span.bind(chart, path.curve)
-            if type(path.curve) is BezierQuadricCurve and path.curve.parameterization == "both_sine":
-                # The two fold corrections can give distinct one-sided
-                # witnesses at the join. Treat them as separate spans so the
-                # closure proof covers the gap and its winding contribution.
-                spans.extend(replace(span, fold_side=side) for side in (0, 1))
-            else:
-                spans.append(span)
+            if type(path.curve) in (CylinderIntersectionCurve, BezierQuadricCurve):
+                # Owner decision 26 asks loop spans to enclose their evaluator's published output;
+                # these two evaluators have no published-output bound yet (no ordinary test reaches
+                # them in a loop), so their loops refuse instead.
+                chart.refuse("angular_loop_source",
+                             f"{type(path.curve).__name__} span has no published-output bound")
+            spans.append(replace(_Span.bind(chart, path.curve), scale=scale).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None):
@@ -371,10 +552,11 @@ class AngularLoop:
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
         tolerance = exact(tolerance)
-        if tolerance < 0:
+        error = _STATION_ERROR.get()
+        if tolerance-error < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
         try:
-            return self._classify(engine, uv, tolerance, check)
+            return self._classify(engine, uv, tolerance-error, check, outer=tolerance+error)
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
@@ -396,9 +578,24 @@ class AngularLoop:
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
-    def _classify(self, engine, uv, tolerance, check):
+    def _ends(self, engine, spans):
+        """Per span, the (uv, radial error) and the point box at its two ends."""
+        result = []
+        for span in spans:
+            ends = []
+            for t in (engine.box(0), engine.box(1)):
+                if span.kind == "cylinder_branch":
+                    ends.append((span.uv_radial(engine, t), None))
+                    continue
+                (uv, error, _rho, _extra) = span.uv_rho(engine, t)
+                ends.append(((uv, error), span.end_point(engine, t)))
+            result.append(tuple(ends))
+        return tuple(result)
+
+    def _classify(self, engine, uv, tolerance, check, *, outer=None):
+        """``tolerance`` decides Boundary; clearance must exceed ``outer`` (default ``tolerance``)."""
         chart = self.chart
-        tolerance_squared = tolerance*tolerance
+        outer = tolerance if outer is None else outer
         relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
         pi = engine.pi()
         full_turn = abs(chart.sweep) >= exact(tau)
@@ -407,7 +604,9 @@ class AngularLoop:
             # Every angle has a representative in each chart copy; the spans
             # are chained through the seam and the query is tested in each copy.
             cut = False
-            spans = self._seam_spans(engine)
+            if "seam" not in self._memo:
+                self._memo["seam"] = self._seam_spans(engine)
+            spans = self._memo["seam"]
         else:
             if relative.lo > pi.hi or relative.hi < -pi.hi:
                 return "Exterior"
@@ -417,16 +616,26 @@ class AngularLoop:
             # needs one representative and is replaced by the angular hull test.
             cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        # Each end: (uv, radial error), see ``_Span.uv_radial``.
-        partitions = tuple((span.uv_radial(engine, engine.box(0)), span.uv_radial(engine, engine.box(1)))
-                           for span in spans)
+        # Each end: (uv, radial error), see ``_Span.uv_radial``, and its point box.
+        if "ends" not in self._memo:
+            self._memo["ends"] = self._ends(engine, spans)
+        ends = self._memo["ends"]
+        partitions = tuple((first, last) for (first, _), (last, _) in ends)
+        points = tuple((first, last) for (_, first), (_, last) in ends)
         connectors = tuple((_hull(last, first), last, first, last_error, first_error)
                            for ((_, (last, last_error)), ((first, first_error), _))
                            in zip(partitions, partitions[1:]+partitions[:1], strict=True))
-        for box, last, first, last_error, first_error in connectors:
+        for (box, last, first, last_error, first_error), (_, last_point), (first_point, _) in zip(
+                connectors, points, points[1:]+points[:1], strict=True):
             margin = tolerance-last_error-first_error
             if last == first and all(value.lo == value.hi for value in last) and margin == tolerance:
                 continue
+            if last_point is not None and first_point is not None:
+                # Both ends are boxes of the points themselves: their world distance is measured
+                # directly, without the patch detour and its radial errors.
+                gap = _squared(engine, last_point, _hull(last_point, first_point))
+                if (1+self.metric_error)*gap.hi <= tolerance*tolerance:
+                    continue
             gap = _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, box))
             if margin < 0 or (1+self.metric_error)*gap.hi > margin*margin:
                 chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
@@ -453,30 +662,37 @@ class AngularLoop:
                     engine = Canonical(engine.level)
                 lower, upper, left, right, left_error, right_error, depth = todo.pop()
                 try:
-                    box, _error, rho = span.uv_rho(engine, engine.box(lower, upper))
+                    box, _error, rho, extra = span.uv_rho(engine, engine.box(lower, upper), radial=False)
                     box = _hull(box, left, right)
                     # The span box's own radii cover every point it stands for (the stations
                     # at its ends included), so clearance is measured off the support exactly.
-                    if self._clear(engine, uv, box, tolerance, radii=rho):
+                    if self._clear(engine, uv, box, outer, extra, radii=rho):
                         polygon.append(tuple(_midpoint(b) for b in right))
                         hull.append(box[0])
                         continue
                 except _BudgetExhausted:
                     pass
                 middle = (lower+upper)/2
-                station, station_error = span.uv_radial(engine, engine.box(middle))
-                # A quadric station off the binary64 grid encloses the exact curve only: no
-                # published point witnesses it, so it may split the span but not certify a
-                # boundary (owner decision 13; Codex round 7).
-                witnessed = span.kind != "quadric" or exact(float(middle)) == middle
+                station, station_error, station_rho, station_extra = span.uv_rho(engine, engine.box(middle))
+                # A station off the binary64 grid encloses the exact curve only: no published
+                # point witnesses it, so it may split the span but not certify a boundary
+                # (owner decisions 13 and 26; Codex rounds 7 and 8).
+                witnessed = exact(float(middle)) == middle
                 if witnessed and self._on_boundary(engine, uv, target, station, tolerance, station_error):
                     return "Boundary"
+                if witnessed and not self._clear(
+                        engine, uv, station, outer, station_error if station_rho is None else station_extra,
+                        radii=station_rho):
+                    # A published point neither within the band nor clear of it: every box that
+                    # holds it stays undecided, so only a refusal (or a Boundary elsewhere) can
+                    # follow. Refuse now instead of walking to the visit bound.
+                    raise _BudgetExhausted()
                 if depth == 54:
                     uncertain = True
                     continue
                 todo.append((middle, upper, station, right, station_error, right_error, depth+1))
                 todo.append((lower, middle, left, station, left_error, station_error, depth+1))
-            if not self._clear(engine, uv, connector, tolerance, last_error+following_error):
+            if not self._clear(engine, uv, connector, outer, last_error+following_error):
                 if any(self._on_boundary(engine, uv, target, end, tolerance, error)
                        for end, error in ((last, last_error), (following, following_error))):
                     return "Boundary"
@@ -537,6 +753,17 @@ class AngularLoop:
         if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
             return False
         chart = self.chart
+        if abs(chart.sweep) >= exact(tau) and not (uv[1].hi < enclosure[1].lo or enclosure[1].hi < uv[1].lo):
+            # Full turn: the walk replaces an accepted box by a chord and every chart copy of the
+            # query takes its side from that polygon, so no copy may lie in the box (Codex r9
+            # HIGH: a distance measured to off-support points does not exclude it).
+            period = _period(engine, chart)
+            step = _midpoint(period)
+            ends = sorted(((enclosure[0].lo-uv[0].hi)/step, (enclosure[0].hi-uv[0].lo)/step))
+            for copy in range(int(ends[0]//1)-1, int(-(-ends[1]//1))+2):
+                shifted = interval._add(uv[0], interval._scale(period, copy))
+                if copy and not (shifted.hi < enclosure[0].lo or enclosure[0].hi < shifted.lo):
+                    return False
         r0, r1 = _radii(chart.support)
         first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
         second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
@@ -676,7 +903,8 @@ def station_uv(chart, curve, parameter):
         chart.refuse("angular_loop_station", "station lies outside the finite curve")
     try:
         if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve):
-            uv = _Span.bind(chart, curve).uv(engine, engine.box(parameter))
+            # The exact station; its published point enters as an error (``contains_station``).
+            uv = replace(_Span.bind(chart, curve), source=None).uv(engine, engine.box(parameter))
         else:
             point, _ = _curve_station(engine, chart, curve, parameter)
             uv = _lift(engine, chart, _local_point(chart, point))
@@ -693,8 +921,98 @@ def station_uv(chart, curve, parameter):
         chart.refuse("angular_loop_station", "station has no unique angular lift")
 
 
+def _station_point(engine, chart, curve, parameter):
+    """Chart-local box of the exact station of ``curve`` at ``parameter``."""
+    t = engine.box(parameter)
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_cylinder_branch import world_range
+
+        angle, sweep, bound, branch, _native = _cylinder_branch(chart, curve)
+        if type(bound) is not tuple:
+            from .r4_fold_station import fold_ranges
+
+            return _local_point(chart, fold_ranges(engine, bound, t)[2])
+        theta = interval._add(engine.box(angle), interval._scale(t, sweep))
+        return _local_point(chart, world_range(engine, bound, branch, theta))
+    if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, BezierQuadricCurve):
+        return replace(_Span.bind(chart, curve), source=None)._points(engine, t)[1]
+    point, _ = _curve_station(engine, chart, curve, parameter)
+    return _local_point(chart, point)
+
+
+def _publication_error(engine, chart, curve, parameter):
+    """World distance bound between the published ``curve.evaluate(t)`` and the exact station.
+
+    A query station's certificate covers its published point too (owner decision 13); a
+    parameter that is not binary64 has no published point and no error."""
+    import math
+
+    import numpy as np
+
+    from .errors import GeometryError
+
+    if exact(float(parameter)) != parameter:
+        return 0
+    try:
+        with np.errstate(all="ignore"):
+            published = tuple(float(v) for v in curve.evaluate(float(parameter)))
+    except (ArithmeticError, ValueError, TypeError, GeometryError):
+        raise _BudgetExhausted() from None
+    if len(published) != 3 or not all(math.isfinite(v) for v in published):
+        raise _BudgetExhausted()
+    local = tuple(engine.box(v) for v in _coordinates(published, chart.origin, chart.frame))
+    distance = _squared(engine, local, _station_point(engine, chart, curve, parameter)).hi
+    error = _metric_error(chart.support)
+    if error >= 1:
+        raise _BudgetExhausted()
+    return engine.sqrt(distance/(1-error)).hi
+
+
+def contains_station(domain, curve, parameter, tolerance, *, boundary):
+    """Membership of a query station whose exact and published points must agree on it."""
+    chart = domain._stored_angular_chart()
+    engine = Canonical(1)
+    parameter, tolerance = exact(parameter), exact(tolerance)
+    if not 0 <= parameter <= 1 or tolerance < 0:
+        chart.refuse("angular_loop_station", "invalid finite station or membership band")
+    uv = station_uv(chart, curve, parameter)
+    try:
+        error = _publication_error(engine, chart, curve, parameter)
+    except _BudgetExhausted:
+        chart.refuse("angular_loop_station", "published station cannot be bounded")
+    return _within_error(domain, chart, uv, error, tolerance, boundary, banded=True)
+
+
+def _within_error(domain, chart, uv, error, tolerance, boundary, what="station error", *, banded=False):
+    if error > tolerance:
+        chart.refuse("angular_loop_station", f"{what} exceeds the membership band")
+    if banded and error and _angular_only(domain):
+        # One walk decides for the whole band (``_STATION_ERROR``).
+        token = _STATION_ERROR.set(error)
+        try:
+            return domain.contains_uv(uv, tolerance, boundary=boundary)
+        except _BudgetExhausted:
+            chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
+        finally:
+            _STATION_ERROR.reset(token)
+    inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
+    if error and domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner:
+        chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
+    return inner
+
+
+def _angular_only(domain):
+    """Whether every loop of ``domain`` is decided by its ``AuthoredAngularLoops`` certificate."""
+    if domain._r4_trim_certificate(require_cylinder=True) is not None:
+        return False
+    partial = domain._partial_trim_certificate()
+    # No certificate: ``MaterialDomain.contains_loop`` binds an ``AngularLoop`` on the stored chart.
+    return isinstance(partial, AuthoredAngularLoops) or (partial is None and type(domain.support) in (Cylinder, Cone))
+
+
 def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
-    """Require the projected membership to survive the radial projection error."""
+    """Require the projected membership to survive the radial projection error and the
+    distance to the published point."""
     chart = domain._stored_angular_chart()
     engine = Canonical(1)
     parameter, tolerance = exact(parameter), exact(tolerance)
@@ -703,14 +1021,10 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     try:
         uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
                                                         measure_projection=True)
+        error += _publication_error(engine, chart, curve, parameter)
     except _BudgetExhausted:
         chart.refuse("angular_loop_station", "station has no unique angular lift")
-    if error > tolerance:
-        chart.refuse("angular_loop_station", "radial projection exceeds the membership band")
-    inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
-    if error and domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner:
-        chart.refuse("angular_loop_station", "radial projection leaves membership unresolved")
-    return inner
+    return _within_error(domain, chart, uv, error, tolerance, boundary, "radial projection")
 
 
 def left_probe(chart, curve, tolerance):

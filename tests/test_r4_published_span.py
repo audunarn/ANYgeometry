@@ -100,6 +100,28 @@ def _libm_arguments():
 import math  # noqa: E402
 
 
+def _within_true_ulps(value, y, ulps):
+    """``|value - y| <= ulps * ulp(y)``, with the smaller binade's ulp when ``y`` is a power of
+    two (the true value may lie just below one the reference rounded onto; Codex r9 LOW)."""
+    from fractions import Fraction
+
+    error = abs(Fraction(value)-y)
+    if not y:
+        return error <= ulps*Fraction(1, 2**1074)
+    exponent = abs(y).numerator.bit_length()-abs(y).denominator.bit_length()
+    if Fraction(2)**exponent >= abs(y):
+        exponent -= 1                                   # now 2**exponent < |y| <= 2**(exponent+1)
+    return error <= ulps*Fraction(2)**max(exponent-52, -1074)
+
+
+def test_the_true_ulp_check_rejects_three_ulps_below_one():
+    from fractions import Fraction
+
+    assert not _within_true_ulps(float.fromhex("0x1.ffffffffffffdp-1"), Fraction(1), 2)
+    assert not _within_true_ulps(float.fromhex("0x1.c1528065b7d53p-1"), Fraction(cos(.5)), 2)
+    assert _within_true_ulps(1.0, Fraction(1), 2)
+
+
 def test_platform_sin_and_cos_are_within_the_stated_ulp_bound():
     """Owner decision 19: the evaluator's sin/cos are trusted within ``LIBM_ULPS`` ulp,
     |fl(f(x)) - f(x)| <= K (2**-52 |f(x)| + 2**-1074), checked here against mpmath."""
@@ -122,12 +144,7 @@ def test_platform_sin_and_cos_are_within_the_stated_ulp_bound():
             error = abs(Fraction(value)-y)
             assert error <= bound, (x, value, float(error/bound))
             # The stated K ulp of the exact value as well, not only the envelope (Codex r8 LOW).
-            if y:
-                exponent = abs(y).numerator.bit_length()-abs(y).denominator.bit_length()
-                if Fraction(2)**exponent > abs(y):
-                    exponent -= 1                       # now 2**exponent <= |y| < 2**(exponent+1)
-                ulp = Fraction(2)**max(exponent-52, -1074)
-                assert error <= LIBM_ULPS*ulp, (x, value, float(error/ulp))
+            assert _within_true_ulps(value, y, LIBM_ULPS), (x, value)
             worst = max(worst, float(error/(abs(y)/2**52+Fraction(1, 2**1074))))
     assert worst <= LIBM_ULPS
 
@@ -349,3 +366,250 @@ def test_scalar_identity_rejects_a_mixed_witness_and_keeps_a_negative_zero():
     finally:
         QuadricIntersectionCurve.evaluate = original
     assert calls[-1] == -1.0
+
+
+# --- decision 26: every span kind (Codex round 8, HIGH 1 and HIGH 2) -------------------------
+
+def _level_arc(height, start, sweep):
+    first = RuledSupport((0, 0, 0), (0, 0, 1), (1, 0, 0), 1)
+    plane = QuadricSupport("plane", origin=(0, 0, height), axis=(0, 0, 1))
+    return QuadricIntersectionCurve(first, plane, start, sweep, 1, "linear")
+
+
+def _point(curve, t):
+    return tuple(float(v) for v in curve.evaluate(t))
+
+
+def _closed(chart, paths):
+    return AngularLoop.bind(chart, tuple(ArrangementPath(path) for path in paths))
+
+
+def _not(loop, uv, band, verdict):
+    try:
+        assert loop.classify(uv, band) != verdict
+    except TrimMembershipRefusal:
+        pass
+
+
+def test_an_exact_only_line_station_does_not_certify_a_published_boundary():
+    # Codex r8 HIGH 1: the line station t = 3/4 + d is not binary64; its neighbours publish
+    # z = 0 and 2d, so no scalar point of the loop is within d/2 of the query at z = d.
+    w, d = 2.0**-20, 2.0**-54
+    top, bottom = _level_arc(.25, 0.0, w), _level_arc(-.75, w, -w)
+    paths = (LinePath((1.0, 0.0, -.75), (1.0, 0.0, .25)), top,
+             LinePath(_point(top, 1.0), _point(bottom, 0.0)), bottom)
+    chart = StoredChart.bind(1, Cylinder((0, 0, d), (0, 0, 1), (1, 0, 0), 1, 1, -2, 4))
+    _not(_closed(chart, paths), (.5, 0.), d/2, "Boundary")
+
+
+@pytest.mark.parametrize("sweep", [1.0, 2*pi])
+def test_a_line_end_that_publishes_elsewhere_does_not_close(sweep):
+    # Codex r8 HIGH 1: LinePath (.., 2**54) -> (.., 1) publishes z = 1 - 2**54 + 2**54 = 0 at
+    # t = 1, a unit gap to the arc at z = 1 that the exact line hides.
+    big = 2.0**54
+    top, bottom = _level_arc(big, 0.0, .5), _level_arc(1.0, .5, -.5)
+    a, b = _point(top, 1.0), _point(bottom, 0.0)
+    assert float(LinePath(a, b).evaluate(1.0)[2]) == 0.0
+    paths = (top, LinePath(a, b), bottom, LinePath(_point(bottom, 1.0), _point(top, 0.0)))
+    start = .25-sweep/2
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2*big, start, sweep))
+    with pytest.raises(TrimMembershipRefusal):
+        _closed(chart, paths).classify(((.25-start)/sweep, .25), 1e-9)
+
+
+def test_an_off_support_chord_is_not_on_the_patch_boundary():
+    # Codex r8 HIGH 2: the chord at z = 1 runs at radius cos(.5) under angle 0, .1224 from the
+    # patch point (1, 0, 1); its lift alone would put it there.
+    arc = _level_arc(0.0, -.5, 1.0)
+    p, q = _point(arc, 0.0), _point(arc, 1.0)
+    up, down = (q[0], q[1], 1.0), (p[0], p[1], 1.0)
+    paths = (arc, LinePath(q, up), LinePath(up, down), LinePath(down, p))
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -1, 2))
+    _not(_closed(chart, paths), (.5, 1.), 1e-9, "Boundary")
+
+
+def test_a_line_off_the_support_does_not_close_the_loop():
+    # Codex r8 HIGH 2: a radius-2 side between radius-1 ends leaves unit gaps at both joins.
+    bottom, top = _level_arc(0.0, 0.0, .5), _level_arc(1.0, .5, -.5)
+    p, q = _point(bottom, 1.0), _point(top, 0.0)
+    side = LinePath((2*p[0], 2*p[1], 0.0), (2*q[0], 2*q[1], 1.0))
+    paths = (bottom, side, top, LinePath(_point(top, 1.0), _point(bottom, 0.0)))
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, -.75, 2))
+    with pytest.raises(TrimMembershipRefusal):
+        _closed(chart, paths).classify((.5, .5), 1e-9)
+
+
+def test_full_turn_clearance_keeps_other_query_copies_out_of_a_span_box():
+    # Codex r9 HIGH: off-support arcs (a radius-1.25 cylinder about (.5, 0, 0)) are far from the
+    # query in 3D, but a span box's uv enclosure holds another chart copy of the query; the
+    # polygon chord then passes on the wrong side of that copy. The query is inside.
+    from math import acos, tau
+
+    first = RuledSupport((.5, 0, 0), (0, 0, 1), (1, 0, 0), 1.25)
+    a = acos(-.65)
+    slope = QuadricSupport("plane", origin=(0, 0, 1), axis=(1, 0, 1))
+    level = QuadricSupport("plane", origin=(0, 0, 1.3125), axis=(0, 0, 1))
+    lower = QuadricIntersectionCurve(first, slope, a, tau-2*a, 1, "linear")
+    upper = QuadricIntersectionCurve(first, level, tau-a, -(tau-2*a), 1, "linear")
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2, -pi, tau))
+    _not(_closed(chart, (lower, upper)), ((pi-3.12)/tau, .87445), 1e-6, "Exterior")
+
+
+@pytest.mark.parametrize("witness", ["binary32", "memoryview", "none"])
+def test_scalar_identity_refuses_every_witness_it_would_convert(witness):
+    # Codex r9 MEDIUM: array('f') and its memoryview iterate as Python floats, so the element
+    # check passed and np.asarray widened binary32; None raised a raw TypeError.
+    from array import array
+
+    from anygeometry.exact_predicates import _BudgetExhausted
+    from anygeometry.r4_quadric_station import require_scalar_identity
+
+    first = RuledSupport((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0)
+    plane = QuadricSupport("plane", origin=(0, 0, 0), axis=(0, 0, 1))
+    curve = QuadricIntersectionCurve(first, plane, 0.0, .25, 1, "linear")
+    assert tuple(curve.evaluate(0.0)) == (1.0, 0.0, 0.0)
+    point = {"binary32": array("f", [1, 0, 0]), "memoryview": memoryview(array("f", [1, 0, 0])),
+             "none": None}[witness]
+    with pytest.raises(_BudgetExhausted):
+        require_scalar_identity(curve, 0.0, point)
+
+
+def test_an_elliptic_span_encloses_its_published_heights():
+    # Decision 26: z = H + sin(angle) publishes H for sin < 1/2 (ulp(H) = 1), so the published
+    # arc runs at height H while the exact arc is .2588 above it at angle pi/12. The query
+    # there is on the published boundary; the exact curve alone puts it outside.
+    big = 2.0**52
+    arc = EllipticArc((0, 0, big), (1, 0, 0), (0, 1, 1), 0.0, pi)
+    angle = pi/12
+    assert float(arc.evaluate(angle/pi)[2]) == big
+    top = EllipticArc((0, 0, big+2), (1, 0, 0), (0, 1, 0), pi, -pi)
+    paths = (arc, LinePath(_point(arc, 1.0), _point(top, 0.0)), top, LinePath(_point(top, 1.0), _point(arc, 0.0)))
+    chart = StoredChart.bind(1, Cylinder((0, 0, big-1), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 4))
+    _not(_closed(chart, paths), ((angle+.5)/4, .25), 1e-12, "Exterior")
+
+
+def _span_curves():
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.line_ranges import LineRange
+
+    big = 2.0**52
+    return [LinePath((1.0, 0.0, big), (1.0, 0.0, 1.0)), LinePath((.1, -.3, 2.0**54), (.7, .2, 1.0)),
+            LinePath((3.0, 1e-310, -2.5), (-1.0, 5e-324, 1e3)),
+            LineRange((.1, .2, .3), (1.7, -2.9, 1e16), (Fraction(1, 3), Fraction(5, 7))),
+            BezierPath(((0.0, 0.0, big), (1.0, 3.0, 1.0), (.3, -1.0, 7.0))),
+            BezierPath(((.1, .2, .3), (2.0**53, 1.0, -1.0))),
+            EllipticArc((0, 0, big), (1, 0, 0), (0, 1, 1), 0.0, pi),
+            EllipticArc((1e3, -2.0, .5), (3.0, .1, 0), (0, 2.5, .7), -1e5, 2.0),
+            EllipticArc((0, 0, 0), (1e-150, 0, 0), (0, 1, 0), 1e10, -6.0)]
+
+
+from fractions import Fraction  # noqa: E402
+
+
+def test_every_span_bound_encloses_sampled_scalar_outputs():
+    import random
+
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.line_ranges import LineRange
+    from anygeometry import r4_published_span as published
+
+    bound = {LinePath: lambda c, b: published.line_published_range(c, b),
+             LineRange: lambda c, b: published.line_range_published_range(c, b),
+             BezierPath: lambda c, b: published.bezier_published_range(c, b),
+             EllipticArc: lambda c, b: published.ellipse_published_range(Canonical(1), c, b)}
+    rng = random.Random(26)
+    checked = 0
+    for curve in _span_curves():
+        for lo, hi in ((0.0, 1.0), (0.0, 2.0**-30), (.25, .75), (.4999, .5001), (1-2.0**-40, 1.0), (.5, .5)):
+            boxes = bound[type(curve)](curve, Box(Fraction(lo), Fraction(hi)))
+            for t in [lo, hi, (lo+hi)/2]+[rng.uniform(lo, hi) for _ in range(200)]:
+                point = curve.evaluate(t)
+                for value, box in zip(point, boxes, strict=True):
+                    assert box.lo <= Fraction(float(value)) <= box.hi, (curve, t)
+                checked += 1
+    assert checked > 5000
+
+
+def test_line_deviation_bounds_every_sampled_published_point():
+    import random
+
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.r4_published_span import line_deviation
+
+    rng = random.Random(27)
+    for curve in _span_curves():
+        if type(curve) is EllipticArc or (type(curve) is BezierPath and len(curve.controls) != 2):
+            continue
+        if type(curve) is LinePath:
+            ends = [tuple(map(Fraction, p)) for p in (curve.start, curve.end)]
+            exact = lambda t, ends=ends: tuple(a+Fraction(t)*(b-a) for a, b in zip(*ends))  # noqa: E731
+        elif type(curve) is BezierPath:
+            ends = [tuple(map(Fraction, p)) for p in curve.controls]
+            exact = lambda t, ends=ends: tuple(a+Fraction(t)*(b-a) for a, b in zip(*ends))  # noqa: E731
+        else:
+            exact = curve.exact_point
+        bound = line_deviation(curve)
+        for t in [0.0, 1.0, .5]+[rng.random() for _ in range(500)]:
+            for value, x, b in zip(curve.evaluate(t), exact(t), bound, strict=True):
+                assert abs(Fraction(float(value))-x) <= b, (curve, t)
+
+
+def test_platform_numpy_sin_and_cos_are_within_the_stated_ulp_bound():
+    """Decision 26: numpy's float64 sin/cos (0-d and SIMD-length arrays) within ``NUMPY_ULPS`` ulp."""
+    import numpy as np
+
+    mpmath = pytest.importorskip("mpmath")
+    from anygeometry.r4_published_span import NUMPY_ULPS
+
+    values = _libm_arguments()
+    for f, g in ((np.sin, mpmath.sin), (np.cos, mpmath.cos)):
+        batch = f(np.asarray(values, dtype=np.float64))
+        for x, many in zip(values, batch):
+            one = f(np.asarray(x, dtype=np.float64))
+            with mpmath.workprec(2200 if abs(x) > 1e17 else 200):
+                sign, man, exp, _ = g(mpmath.mpf(x))._mpf_
+            y = (-1)**sign*Fraction(man)*Fraction(2)**exp
+            for value in (float(one), float(many)):
+                assert abs(Fraction(value)-y) <= NUMPY_ULPS*(abs(y)/2**52+Fraction(1, 2**1074)), (x, value)
+                assert _within_true_ulps(value, y, NUMPY_ULPS), (x, value)
+
+
+def test_a_query_station_covers_its_published_point():
+    # Decision 26 (query side): LinePath (1, 0, 2**54) -> (1, 0, 1) publishes (1, 0, 0) at t = 1,
+    # on the loop's lower edge, while the exact station (1, 0, 1) is inside. Both must agree.
+    from anygeometry.material_arrangement import MaterialDomain
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -1, 2)
+    low, high = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), -.5, 1), EllipticArc((0, 0, 2), (1, 0, 0), (0, 1, 0), .5, -1)
+    loop = (low, LinePath(_point(low, 1.0), _point(high, 0.0)), high, LinePath(_point(high, 1.0), _point(low, 0.0)))
+    domain = MaterialDomain(1, support, (tuple(ArrangementPath(c) for c in loop),))
+    query = LinePath((1.0, 0.0, 2.0**54), (1.0, 0.0, 1.0))
+    assert float(query.evaluate(1.0)[2]) == 0.0
+    with pytest.raises(TrimMembershipRefusal):
+        domain.contains(query, 1.0, 1e-9)
+    assert domain.contains(LinePath((1.0, 0.0, 3.0), (1.0, 0.0, 1.0)), 1.0, 1e-9)
+
+
+@pytest.mark.parametrize("kind", ["cylinder", "bezier_quadric"])
+def test_loop_spans_without_a_published_bound_refuse(kind):
+    # Decision 26 open item: CylinderIntersectionCurve and BezierQuadricCurve spans have no
+    # published-output bound yet; a loop holding one refuses instead of using the exact curve.
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -2, 4)
+    if kind == "cylinder":
+        curve = CylinderIntersectionCurve(support, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
+    else:
+        from anygeometry.branch_algebra import BezierRuledSupport
+
+        directrix = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+        # z^2 = 1 - x^2 on the directrix x = t: z = sqrt(1 - t^2), a regular branch over [.2, .6].
+        unit = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., 0., 0.), constant=-1.)
+        curve = BezierQuadricCurve(directrix, unit, .2, .4, 1)
+    chart = StoredChart.bind(1, support)
+    a, b = _point(curve, 0.0), _point(curve, 1.0)
+    paths = (curve, LinePath(b, a))
+    with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
+        _closed(chart, paths)

@@ -15,6 +15,9 @@ Platform model (a stated assumption, checked by ``tests/test_r4_published_span.p
 2. ``math.sqrt`` is correctly rounded (IEEE 754 requires it).
 3. ``math.sin`` and ``math.cos`` are within ``LIBM_ULPS`` units in the last place of the exact
    value for every finite binary64 argument, with ``ulp(y) <= 2**-52*|y| + 2**-1074``.
+4. ``numpy.sin`` and ``numpy.cos`` on float64 (0-d and longer arrays, whichever SIMD or libm
+   loop numpy dispatches) are within ``NUMPY_ULPS`` ulp in the same sense; numpy's elementwise
+   ``+ - *`` on float64 arrays round once per operation, like Python floats (owner decision 26).
 
 Item 1 makes plain float arithmetic on interval endpoints rigorous here, not merely
 approximate: round-to-nearest is monotone and each operation is monotone in each argument on
@@ -25,6 +28,7 @@ branches of the evaluator are followed on every side the boxes allow; a branch w
 cannot be bounded (a division by a box containing zero, an overflow) refuses.
 """
 
+import functools
 import math
 from fractions import Fraction
 
@@ -32,6 +36,9 @@ from .exact_predicates import Box, _BudgetExhausted, exact
 
 LIBM_ULPS = 2
 """Stated accuracy of ``math.sin`` / ``math.cos`` in ulp (owner decision 19, platform-tested)."""
+
+NUMPY_ULPS = 4
+"""Stated accuracy of ``numpy.sin`` / ``numpy.cos`` on float64 in ulp (owner decision 26, platform-tested)."""
 
 _TINY = 2.0**-1074
 _ULP = Fraction(1, 2**52)
@@ -155,6 +162,20 @@ def _nearest(value):
         return float(value)
     except OverflowError:
         raise _BudgetExhausted() from None
+
+
+def _trig_bound(engine, x, ulps):
+    """Boxes of every sine and cosine within ``ulps`` ulp of the exact ones over the float box ``x``."""
+    from .r4_oblique_cone_section import section_sincos
+
+    lo, hi = Fraction(x[0]), Fraction(x[1])
+    middle, radius = (lo+hi)/2, (hi-lo)/2
+    out = []
+    for value in section_sincos(engine, engine.box(middle)):
+        low, high = max(-1, value.lo-radius), min(1, value.hi+radius)
+        error = ulps*_ULP*max(abs(low), abs(high))+ulps*Fraction(_TINY)
+        out.append(_box(_down(low-error), _up(high+error)))
+    return tuple(out)
 
 
 def _libm(engine, x):
@@ -335,3 +356,189 @@ def published_range(engine, curve, parameter):
         raise _BudgetExhausted() from None
     return tuple(Box(Fraction(min(b[i][0] for b in boxes)), Fraction(max(b[i][1] for b in boxes)))
                  for i in range(3))
+
+
+# --- other span kinds (owner decision 26) -----------------------------------------------------
+
+def _float_box(parameter):
+    """The binary64 parameters in ``parameter`` as ``(lo, hi)`` floats, ``None`` when there are none."""
+    lo, hi = _up(exact(parameter.lo)), _down(exact(parameter.hi))
+    if lo > hi:
+        return None
+    if not 0.0 <= lo <= hi <= 1.0:
+        raise _BudgetExhausted()
+    return lo, hi
+
+
+def _binary64(value):
+    """A coordinate the evaluator uses as the float it already is (else the model does not apply)."""
+    import numpy as np
+
+    if type(value) not in (float, np.float64, int):
+        raise _BudgetExhausted()
+    return _const(value)[0]
+
+
+def _singleton(curve, t):
+    """The scalar published point at one binary64 parameter, evaluated as published (both
+    signed zeros at zero, which a libm need not map alike); memoized per (curve, t)."""
+    try:
+        return _singleton_memo(curve, t)
+    except TypeError:                       # an unhashable curve: evaluate directly
+        return _singleton_points(curve, t)
+
+
+@functools.lru_cache(maxsize=8192)
+def _singleton_memo(curve, t):
+    return _singleton_points(curve, t)
+
+
+def _singleton_points(curve, t):
+    import numpy as np
+
+    values = []
+    for a in ((0.0, -0.0) if t == 0 else (t,)):
+        try:
+            with np.errstate(all="ignore"):
+                point = tuple(float(v) for v in curve.evaluate(a))
+        except (ArithmeticError, ValueError, TypeError):
+            raise _BudgetExhausted() from None
+        if len(point) != 3 or not all(math.isfinite(v) for v in point):
+            raise _BudgetExhausted()
+        values.append(point)
+    return _ends(values)
+
+
+def _ends(values):
+    return tuple(Box(Fraction(min(v)), Fraction(max(v))) for v in zip(*values, strict=True))
+
+
+def line_published_range(curve, parameter):
+    """Boxes of ``LinePath.evaluate(t)`` over every binary64 ``t`` in ``parameter`` (or ``None``).
+
+    Both the scalar fast path and the vectorized route compute ``s + t*(e - s)`` per coordinate,
+    rounded once per operation: ``d = fl(e - s)`` is fixed and ``fl(s + fl(t*d))`` is monotone
+    in ``t``, so the output over the box lies between the outputs at its float ends.
+    """
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    start, end = (tuple(_binary64(v) for v in p) for p in (curve.start, curve.end))
+    if len(start) != 3 or len(end) != 3:
+        raise _BudgetExhausted()
+    values = []
+    for t in ends:
+        point = tuple(s+t*(e-s) for s, e in zip(start, end))
+        if not all(math.isfinite(v) for v in point):
+            raise _BudgetExhausted()
+        values.append(point)
+    return _ends(values)
+
+
+def line_range_published_range(curve, parameter):
+    """Boxes of ``LineRange.evaluate(t)``: the correctly rounded exact point, monotone in ``t``."""
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    values = []
+    for t in ends:
+        try:
+            point = tuple(float(v) for v in curve.exact_point(t))
+        except OverflowError:
+            raise _BudgetExhausted() from None
+        values.append(point)
+    return _ends(values)
+
+
+def bezier_published_range(curve, parameter):
+    """Boxes of ``BezierPath.evaluate(t)``: an interval mirror of its numpy de Casteljau steps.
+
+    Each level computes ``(1 - t)*w[i] + t*w[i + 1]`` elementwise, every operation rounded once;
+    the float-box operations above enclose those floats for every binary64 ``t`` in the box.
+    """
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    t = _box(*ends)
+    rest = _sub(_const(1.0), t)
+    work = [[_const(_binary64(v)) for v in row] for row in curve.controls]
+    if not work or any(len(row) != 3 for row in work):
+        raise _BudgetExhausted()
+    while len(work) > 1:
+        work = [[_add(_mul(rest, x), _mul(t, y)) for x, y in zip(a, b)] for a, b in zip(work, work[1:])]
+    return tuple(Box(Fraction(v[0]), Fraction(v[1])) for v in work[0])
+
+
+def line_deviation(curve):
+    """Per world coordinate, a bound over every binary64 ``t`` in [0, 1] on the difference
+    between a two-point line evaluator's published point and the exact point at ``t``.
+
+    ``LinePath``: ``fl(s + fl(t*fl(e - s)))`` is within ``u|s| + 4u|e - s|`` of ``s + t(e - s)``
+    (``u = 2**-53``), and is ``s`` itself where ``e == s``; ``LineRange``: the rounded exact
+    point is within ``u|x|``, ``|x|`` at most the larger end, and exact where the ends agree;
+    ``BezierPath`` of two controls: ``fl(fl(fl(1 - t)a) + fl(tb))`` is within ``4u(|a| + |b|)``.
+    Every inexact coordinate adds ``2**-1072`` for subnormal results.
+    """
+    from .arrangement_geometry import BezierPath, LinePath
+    from .line_ranges import LineRange
+
+    u, floor = Fraction(1, 2**53), Fraction(1, 2**1072)
+    if type(curve) is LinePath:
+        pairs = [(Fraction(_binary64(s)), Fraction(_binary64(e))) for s, e in zip(curve.start, curve.end)]
+        terms = [0 if s == e else u*abs(s)+4*u*abs(e-s)+floor for s, e in pairs]
+    elif type(curve) is LineRange:
+        terms = [0 if a == b else u*max(abs(Fraction(a)), abs(Fraction(b)))+floor for a, b in zip(curve.a, curve.b)]
+    elif type(curve) is BezierPath and len(curve.controls) == 2:
+        terms = [4*u*(abs(Fraction(_binary64(a)))+abs(Fraction(_binary64(b))))+floor
+                 for a, b in zip(*curve.controls)]
+    else:
+        raise _BudgetExhausted()
+    if len(terms) != 3:
+        raise _BudgetExhausted()
+    return tuple(terms)
+
+
+def ellipse_published_range(engine, curve, parameter):
+    """Boxes of ``EllipticArc.evaluate(t)`` over every binary64 ``t`` in ``parameter`` (or ``None``).
+
+    The evaluator computes ``angle = start + sweep*t`` (floats), then numpy's ``cos``/``sin``
+    (item 4 of the platform model) and ``(center + cos*u) + sin*v`` elementwise in float64.
+    """
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    if ends[0] == ends[1]:
+        return _singleton(curve, ends[0])
+    t = _box(*ends)
+    angle = _add(_const(curve.start_angle), _mul(_const(curve.sweep_angle), t))
+    sine, cosine = _trig_bound(engine, angle, NUMPY_ULPS)
+    point = []
+    for c, a, b in zip(curve.center, curve.u_vector, curve.v_vector, strict=True):
+        point.append(_add(_add(_const(c), _mul(cosine, _const(a))), _mul(sine, _const(b))))
+    return tuple(Box(Fraction(v[0]), Fraction(v[1])) for v in point)
+
+
+def float_parameters(parameter):
+    """``_float_box`` for callers outside this module: binary64 ends of ``parameter`` or ``None``."""
+    return _float_box(parameter)
+
+
+def ellipse_deviation(curve):
+    """Per world coordinate, a bound over every binary64 ``t`` in [0, 1] on the difference
+    between ``EllipticArc.evaluate(t)`` and the exact point at ``t``.
+
+    The angle ``fl(start + fl(sweep*t))`` is within ``da = u(|start| + 3|sweep|) + 2**-1073`` of
+    ``start + sweep*t`` (``u = 2**-53``); numpy's cosine and sine are then within
+    ``et = da + K (2**-52 + 2**-1074)`` of the exact ones (Lipschitz 1, item 4, ``|y| <= 1``);
+    ``fl(fl(c + fl(cos*a)) + fl(sin*b))`` adds at most ``4u(|c| + 2|a| + 2|b|)(1 + et)`` and
+    ``2**-1072`` for subnormal results.
+    """
+    u = Fraction(1, 2**53)
+    start, sweep = (Fraction(_const(value)[0]) for value in (curve.start_angle, curve.sweep_angle))
+    da = u*(abs(start)+3*abs(sweep))+Fraction(1, 2**1073)
+    et = da+NUMPY_ULPS*(Fraction(1, 2**52)+Fraction(_TINY))
+    terms = []
+    for c, a, b in zip(curve.center, curve.u_vector, curve.v_vector, strict=True):
+        c, a, b = (abs(Fraction(_const(value)[0])) for value in (c, a, b))
+        terms.append(et*(a+b)+4*u*(c+2*a+2*b)*(1+et)+Fraction(1, 2**1072))
+    return tuple(terms)

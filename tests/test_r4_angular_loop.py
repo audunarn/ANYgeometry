@@ -113,8 +113,8 @@ def test_standalone_winding_uses_source_enclosures(monkeypatch):
 
     monkeypatch.setattr(MaterialDomain, "uv", rounded)
     monkeypatch.setattr(MaterialDomain, "_horizontal_roots_and_ends", rounded)
-    monkeypatch.setattr(EllipticArc, "evaluate", rounded)
-    monkeypatch.setattr(LinePath, "evaluate", rounded)
+    # Owner decisions 13 and 26: spans and stations enclose the evaluators' published output, so
+    # EllipticArc.evaluate and LinePath.evaluate may be called (no sampling or inversion is).
     assert domain.contains(station, 0, 1e-9)
     assert domain.contains_loop(loop, (.3, .4), 1e-9)
     assert not domain.contains_loop(loop, (-.02, .4), 1e-9)
