@@ -1194,8 +1194,9 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     1. every published curve end is within ``tolerance / 2`` of exactly one exact event point of its branch
        (matched), or lies at an angle strictly inside one exact piece (a harmless subdivision); two exact features
        within reach of one end refuse (decision 42);
-    2. each curve covers only pieces where its branch is material, or empty pieces where the branch leaves a cap by at
-       most ``tolerance / 2`` (owner decision 51: a stated approximation, :func:`_overshoot_within_reach`), and
+    2. each curve covers only pieces where its branch is material, or empty pieces between two material pieces of the
+       branch where the branch leaves a cap by at most ``tolerance / 2`` (owner decision 51: a stated
+       approximation, :func:`_overshoot_within_reach`), and
        crosses no fold; curves of one branch do not
        overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
        E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events, except a
@@ -1239,7 +1240,8 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
             ends.sort(key=lambda item: item[0])
             (lo_angle, lo_t, lo), (hi_angle, hi_t, hi) = ends
             clusters = {}
-            for side, angle, position in (("lo", lo_angle, lo), ("hi", hi_angle, hi)):
+            anchors = {"left_square": (0.,), "right_square": (1.,), "both_sine": (0., 1.)}.get(curve.parameterization, ())
+            for side, angle, position, t_end in (("lo", lo_angle, lo, lo_t), ("hi", hi_angle, hi, hi_t)):
                 if position[1] == 0:
                     found = position[0]
                     if closed and angle > half_turn:
@@ -1247,7 +1249,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                         # start (a match within reach pins the angle to within reach of the start or of the wrap).
                         found = sorted(pieces if i == 0 else i for i in found)
                     clusters[side] = _cluster(found, material, branch, omissible)
-                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit):
+                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit, t_end in anchors):
                         # Codex 3b r2: a 3D match says nothing about the end's own angle; the stretch from it to the
                         # matched events must lie within reach, or the curve may cross pieces it never shows.
                         raise NonparallelCylinderCertificateRefusal("end_angle_not_at_event", f"branch {branch}")
@@ -1258,12 +1260,14 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
             if not lo < hi:
                 raise NonparallelCylinderCertificateRefusal("curve_order", f"branch {branch}")
             first_piece, last_piece = lo[0], hi[0]-1 if hi[1] == 0 else hi[0]
-            if not all(material[k][branch] or _overshoot_within_reach(prepared, branch, k, limit)
-                       for k in range(first_piece, last_piece+1)):
+            # Decision 51 bridges an empty piece only between two material pieces of the branch (Codex 3b r3: not
+            # next to a window end, where it would compound with the end allowance, nor without material at all).
+            bridged = lambda k: ((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
+                                 and material[(k+1) % pieces][branch] and _overshoot_within_reach(prepared, branch, k, limit))
+            if not all(material[k][branch] or bridged(k) for k in range(first_piece, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
             if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
-            anchors = {"left_square": (0.,), "right_square": (1.,), "both_sine": (0., 1.)}.get(curve.parameterization, ())
             for t, side in ((lo_t, "lo"), (hi_t, "hi")):
                 if t in anchors:
                     near = [events[i % n] for i in clusters.get(side, ())]
@@ -1404,11 +1408,14 @@ def _axial_enclosure(engine, src, boxes, fold, hull, branch):
     return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
 
 
-def _end_side_ok(prepared, branch, side, angle, found, angles, limit):
+def _end_side_ok(prepared, branch, side, angle, found, angles, limit, anchored=False):
     """Whether a matched published end's own angle is consistent with its matched events (Codex 3b r2).
 
-    An end whose angle lies on the curve's side of the facing event (or within it) adds nothing the coverage check
-    does not see. An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
+    An end whose angle lies within the facing event's angle box adds nothing the coverage check does not see; an end
+    on the curve's side of it leaves the stretch to the event uncovered, which must lie within reach in space, except
+    at a square/sine anchor (``anchored``; legal only at a matched simple fold, checked by the caller): the anchored
+    parameterisation reaches the fold point itself, and over the rounding stretch of the fold angle the branch moves
+    like the square root of the angle (an angular stretch says nothing about the covered points). An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
     to the event too: it must not reach past the next event (that piece would escape every check), and the stretch
     must lie on a piece material on the branch, or past a simple fold of the branch (the branch does not exist
     there: the fold's other side carries the covered material piece), or within reach in space."""
@@ -1417,14 +1424,16 @@ def _end_side_ok(prepared, branch, side, angle, found, angles, limit):
     if side == "lo":
         facing, outer = found[-1], found[0]
         if not angle < angles[facing].lo:
-            return True
+            # Codex 3b r3: an end inward of its facing event leaves the stretch between them uncovered; it must lie
+            # within reach in space (as an omission, decision 48).
+            return angle <= angles[facing].hi or anchored or _end_within_reach(prepared, branch, angle, found, limit)
         outside, piece = outer == 0, outer-1
         if not outside and not angles[outer-1].hi < angle:
             return False
     else:
         facing, outer = found[0], found[-1]
         if not angle > angles[facing].hi:
-            return True
+            return angle >= angles[facing].lo or anchored or _end_within_reach(prepared, branch, angle, found, limit)
         outside, piece = outer+1 >= len(angles), outer
         if not outside and not angle < angles[outer+1].lo:
             return False

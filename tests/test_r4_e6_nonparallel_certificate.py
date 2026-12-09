@@ -253,3 +253,31 @@ def test_a_single_match_far_from_the_end_angle_refuses():
     second = Cylinder((0., 0., 0.), (2.**-16, 0., 1.), (0., 1., 0.), 2., 2.**19, 0., math.pi/2-a/2)
     with pytest.raises(NonparallelCylinderCertificateRefusal):
         cylinder_cylinder_support(first, second, tolerance=2.**-8)
+
+
+def _linear(first, second, a, b, branch=1):
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    return CylinderIntersectionCurve(first, second, a, b-a, branch, "linear")
+
+
+def test_an_end_inward_of_its_matched_event_must_be_within_reach():
+    # Codex 3b r3 (high): an arc from a to 8a matched the event at -a and was read as covering [-a, 8a]; the omitted
+    # exact point at angle 0 is at least 0.0359 from the record (reach 0.00195).
+    a = 7*2.**-13
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**16+1, -a, 9*a)
+    second = Cylinder((0., 0., 0.), (2.**-16, 0., 1.), (0., 1., 0.), 2., 2.**19)
+    assert _refusal(first, second, [_linear(first, second, a, 8*a)], tolerance=2.**-8) == "end_angle_not_at_event"
+
+
+def test_a_bridged_empty_piece_must_lie_between_material_pieces_of_the_curve():
+    # Codex 3b r3 (high): decision 51 at a span's end compounded with the end allowance (start 0.00198 below the cap,
+    # reach 0.00195), and with no material at all it published curves for an exactly empty intersection.
+    second = Cylinder((0., -1., 0.), (0., 1., 0.), (0., 0., 1.), 2., 3.)
+    first = Cylinder((1.92756, 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 1., 1., .125)
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        _certify(first, second, [_linear(first, second, 1-2.**-12, 1.125)], tolerance=2.**-8)
+    first = Cylinder((0., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 2-2.**-10, 1.55, .02)
+    verdict = exact_nonparallel_verdict(first, second)
+    assert not any(m[b] for m in verdict.material for b in (1, -1)) and not verdict.isolated
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        cylinder_cylinder_support(first, second, tolerance=2.**-8)
