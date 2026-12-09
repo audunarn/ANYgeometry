@@ -1512,15 +1512,15 @@ def _inside_material_face(model, face_id, uv, loops, query_trim, world_point, to
     (owner decision 2026-12-09). With ``project`` the world point (a trace
     chord midpoint) is first mapped to the face's support by the closed-form
     support inversion, never by a seeded projection or a uv average, so the
-    witness does not depend on the chart copy of either endpoint. A
-    TrimMembershipRefusal propagates to the caller, which reports it.
+    witness does not depend on the chart copy of either endpoint; a midpoint
+    with no unique angle (on the axis) is refused. A TrimMembershipRefusal
+    propagates to the caller, which reports it.
     """
     if query_trim is None:
         return _inside_face(model, face_id, uv, loops)
     if project:
-        u, v = model.face_support_local_uv(face_id, world_point)
-        world_point = model.face_support_point(face_id, u, v)
-    return query_trim.state(world_point, tolerance) != "Exterior"
+        world_point = query_trim.support_witness(world_point)
+    return query_trim.contains(world_point, tolerance)
 
 
 def _query_trim_refused(first, second, tolerance, algorithm, error):
@@ -3315,14 +3315,16 @@ def qualified_face_face(
                         # A saddle cell pairs its crossings by distance; on a
                         # Cylinder/Cone face each pair still needs the
                         # certified membership the two-crossing cells get.
+                        # Only the Cylinder/Cone side is checked: other
+                        # supports keep the unchecked saddle pairing.
                         midpoint_world = 0.5 * (start[0] + end[0])
                         try:
-                            inside = _inside_material_face(
-                                model, first.id, 0.5 * (start[1] + end[1]), first_trim, first_query_trim,
-                                midpoint_world, tolerance, project=True,
-                            ) and _inside_material_face(
-                                model, second.id, 0.5 * (start[2] + end[2]), second_trim, second_query_trim,
-                                midpoint_world, tolerance, project=True,
+                            inside = all(
+                                _inside_material_face(
+                                    model, face_id, None, None, query_trim, midpoint_world, tolerance, project=True,
+                                )
+                                for face_id, query_trim in ((first.id, first_query_trim), (second.id, second_query_trim))
+                                if query_trim is not None
                             )
                         except TrimMembershipRefusal as error:
                             return _query_trim_refused(first, second, tolerance, "surface_surface_subdivision", error)

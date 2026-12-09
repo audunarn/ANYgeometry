@@ -64,20 +64,60 @@ class QueryTrim:
             self._refusal = TrimMembershipRefusal(self.face_id, "query_trim", "; ".join(reasons) or "no binding")
 
     def state(self, point, tolerance):
-        """Certified state of the world ``point`` (three floats) or a TrimMembershipRefusal."""
+        """Certified state of the world ``point`` (three floats) or a TrimMembershipRefusal.
+
+        Refuses where the point is certainly in the closed material but
+        Interior and Boundary cannot be told apart (see ``contains``).
+        """
+        state, decided = self._guarded(point, tolerance)
+        if not decided:
+            raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
+                                        "Interior and Boundary are undecided within the support offset")
+        return state
+
+    def contains(self, point, tolerance):
+        """Certified closed-material membership (Boundary is inside, owner decision 2026-12-09)."""
+        return self._guarded(point, tolerance)[0] != "Exterior"
+
+    def support_witness(self, point):
+        """The support point at the certified unique angular lift of a world ``point``.
+
+        Used for a trace chord midpoint: the closed-form support inversion,
+        refused where the point has no unique angle (on the axis or apex).
+        """
         try:
-            return self._state(point, tolerance)
+            from .r4_angular_loop import _lift
+            from .r4_default_ordering import StoredChart
+            from .r4_trim_membership import _local_point
+
+            chart = StoredChart.bind(self.face_id, self.model.faces[self.face_id].surface)
+            boxes = tuple(Box(exact(float(x)), exact(float(x))) for x in point)
+            try:
+                _lift(Canonical(1), chart, _local_point(chart, boxes))
+            except _BudgetExhausted:
+                chart.refuse("query_trim_witness", "trace witness has no unique angular lift")
+            u, v = self.model.face_support_local_uv(self.face_id, point)
+            return self.model.face_support_point(self.face_id, u, v)
+        except TrimMembershipRefusal:
+            raise
+        except (GeometryError, ValueError, TypeError, OverflowError, ZeroDivisionError) as error:
+            raise TrimMembershipRefusal(self.face_id, "query_trim_witness", str(error)) from error
+
+    def _guarded(self, point, tolerance):
+        try:
+            return self._verdict(point, tolerance)
         except TrimMembershipRefusal:
             raise
         except (GeometryError, ValueError, TypeError, OverflowError, ZeroDivisionError) as error:
             raise TrimMembershipRefusal(self.face_id, "query_trim", str(error)) from error
 
-    def _state(self, point, tolerance):
+    def _verdict(self, point, tolerance):
+        """(state, decided); decided False means certainly inside, Interior or Boundary."""
         self._bind()
         if self._refusal is not None:
             raise self._refusal
         if self._certificate is not None:
-            return classify_point(self._certificate, tuple(float(x) for x in point), tolerance).state
+            return classify_point(self._certificate, tuple(float(x) for x in point), tolerance).state, True
         chart, outer, holes = self._loops
         tolerance = exact(tolerance)
         uv, offset = _lift_point(chart, point)
@@ -87,7 +127,7 @@ class QueryTrim:
         # for P itself (closed material, owner decision 2026-12-09).
         wide = _combine(outer, holes, uv, tolerance + offset)
         if wide != "Boundary" or offset == 0:
-            return wide
+            return wide, True
         if tolerance < offset:
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "query point lies farther from the support than the boundary band")
@@ -95,7 +135,9 @@ class QueryTrim:
         if narrow == "Exterior":
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "support offset leaves the boundary band undecided")
-        return narrow
+        # Narrow Interior: S is inside, so P is in the closed material, but
+        # |P - boundary| may lie on either side of the tolerance.
+        return narrow, narrow == "Boundary"
 
 
 def _combine(outer, holes, uv, band):
@@ -144,8 +186,7 @@ def _lift_point(chart, point):
 
 def _offset_bound(chart, local, radii):
     # In stored local coordinates P = (rho cos t, rho sin t, z) and
-    # S = (r(z) cos t, r(z) sin t, z) (a negative r(z) beyond a cone apex is the
-    # point at the opposite angle, the same formula). The stored frame F maps
+    # S = (|r(z)| cos t, |r(z)| sin t, z). The stored frame F maps
     # local to world: |F (c, s, 0)|^2 <= max(a.a, b.b) + |a.b| for the
     # radial and transverse columns a, b, so |P - S| <= |rho - r(z)| * k.
     x, y, z = local
@@ -156,6 +197,9 @@ def _offset_bound(chart, local, radii):
     radius = r0 + (r1 - r0) * z / chart.height
     squared = x * x + y * y
     rho_lo, rho_hi = _sqrt_bounds(squared)
+    # Beyond a collapsed apex (r(z) < 0) _beyond_apex turns the lift by pi, so
+    # S lies on P's side of the axis at |r(z)|.
+    radius = abs(radius)
     gap = max(abs(rho_lo - radius), abs(rho_hi - radius))
     a, b = _frame_columns(chart)
     dot = lambda p, q: sum((i * j for i, j in zip(p, q, strict=True)), Fraction(0))
@@ -171,14 +215,12 @@ def _frame_columns(chart):
 
 
 def _sqrt_bounds(value):
-    """Exact rationals lo, hi with lo*lo <= value <= hi*hi."""
+    """Exact rationals lo, hi with lo*lo <= value <= hi*hi, hi - lo about 2^-60 relative."""
     value = Fraction(value)
     if value <= 0:
         return Fraction(0), Fraction(0)
-    root = Fraction(math.sqrt(float(value)))
-    lo, hi = root, root
-    while lo > 0 and lo * lo > value:
-        lo = Fraction(math.nextafter(float(lo), 0.0))
-    while hi * hi < value:
-        hi = Fraction(math.nextafter(float(hi), math.inf))
-    return max(lo, Fraction(0)), hi
+    product = value.numerator * value.denominator
+    shift = max(0, (122 - product.bit_length()) // 2 + 1)
+    root = math.isqrt(product << (2 * shift))
+    scale = value.denominator << shift
+    return Fraction(root, scale), Fraction(root + 1, scale)

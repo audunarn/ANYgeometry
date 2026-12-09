@@ -164,3 +164,64 @@ def test_trace_witness_is_the_support_inversion_of_the_world_midpoint_not_a_uv_a
     for wrong_uv in (np.asarray((0.5, 0.25)), np.asarray((5.0, 0.95))):
         assert engine._inside_material_face(model, face, wrong_uv, loops, trim, inside, 1e-9, project=True)
         assert not engine._inside_material_face(model, face, wrong_uv, loops, trim, outside, 1e-9, project=True)
+
+
+def _plane_across_full_turn_cylinder():
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+    from anygeometry.surfaces import Plane
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, math.tau)
+    a, b, c, d, e, f = model.add_points([(x, y, z) for z in (0, 1) for x, y in ((1, 0), (0, 1), (-1, 0))])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    cylinder = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    plane = Plane((0, .7, .5), (40, .1, 0), (-40, .1, 0))
+    corners = model.add_points([plane.evaluate(u, v) for u, v in ((.25, .25), (.75, .25), (.75, .75), (.25, .75))])
+    return model, cylinder, model.handle("face", model.add_face(model.add_polyline(corners, close=True), surface=plane))
+
+
+def test_saddle_cells_check_only_the_cylinder_side():
+    # Codex r2: the saddle branch must not add a sampled-polygon veto on the
+    # Plane side; main (d3db2ac) reports these 30 trace components.
+    model, cylinder, plane = _plane_across_full_turn_cylinder()
+    result = engine.qualified_face_face(model, plane, cylinder)
+    assert result.kind is IntersectionKind.CROSS
+    assert len(result.components) == 30
+
+
+def test_trace_witness_on_the_axis_has_no_unique_angle_and_is_refused():
+    from anygeometry import r4_query_trim
+
+    model, cylinder, _plane = _plane_across_full_turn_cylinder()
+    trim = r4_query_trim.QueryTrim(model, cylinder.id)
+    with pytest.raises(TrimMembershipRefusal, match="no unique angular lift"):
+        engine._inside_material_face(model, cylinder.id, None, None, trim, np.asarray((0., 0., .5)), 1e-8, project=True)
+    witness = trim.support_witness(np.asarray((0., .5, .5)))
+    assert np.allclose(witness, (0., 1., .5))
+
+
+def test_band_gap_inside_is_certified_but_its_state_is_not():
+    # S is inside, 0.8 tol below the cap; P is 0.5 tol off the support. P is in
+    # the closed material, but Interior and Boundary are undecided.
+    from anygeometry import r4_query_trim
+
+    model, face, _cap = _oblique_face()
+    trim = r4_query_trim.QueryTrim(model, face)
+    tol, theta = 1e-6, math.pi / 5
+    cap = 1 + _A * math.cos(theta)
+    point = ((65 + .5 * tol) * math.cos(theta), (65 + .5 * tol) * math.sin(theta), cap - .8 * tol)
+    assert trim.contains(point, tol)
+    with pytest.raises(TrimMembershipRefusal, match="undecided"):
+        trim.state(point, tol)
+
+
+def test_offset_square_root_bounds_are_exact_for_underflowing_squares():
+    from fractions import Fraction
+    from anygeometry.r4_query_trim import _sqrt_bounds
+
+    for value in (Fraction(2), Fraction(1, 4), Fraction(1e-170) ** 2, Fraction(10) ** 300 / 7):
+        lo, hi = _sqrt_bounds(value)
+        assert lo * lo <= value <= hi * hi
+        assert hi - lo <= hi * Fraction(1, 2 ** 59)
