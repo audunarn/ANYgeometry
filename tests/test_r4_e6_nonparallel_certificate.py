@@ -4,6 +4,8 @@
 slice 3a (``certify_nonparallel_pair``) or refuses with a typed refusal. Ordinary pairs keep their records unchanged.
 """
 import dataclasses
+import math
+from fractions import Fraction
 from types import SimpleNamespace
 
 import pytest
@@ -45,11 +47,49 @@ def test_fold_and_second_window_end_one_ulp_apart_are_one_published_cut():
     assert kinds == [["window1_start"], ["fold"], ["window2_end"], ["window1_end"]]
 
 
-def test_a_material_sliver_the_legacy_record_omits_refuses():
-    # Second window [fl(pi/2), fl(pi)]: both branches are material on the 1e-16 rad sliver between the stored start
-    # and the fold; main publishes branch -1 only (audited_model's pair).
+def test_a_material_sliver_wholly_within_reach_may_be_omitted():
+    # Owner decision 48. Second window [fl(pi/2), fl(pi)]: both branches are material on the 1e-16 rad sliver between
+    # the stored start and the fold; main publishes branch -1 only (audited_model's pair). The omitted sliver's
+    # extent is below tolerance / 2, so the record is certified; at a tolerance below its extent it refuses.
+    result = cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-9)
+    assert [(c.branch, c.parameterization) for c in result.curves] == [(-1, "left_square")]
     with pytest.raises(NonparallelCylinderCertificateRefusal, match="material_not_covered"):
-        cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-9)
+        cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-30)
+
+
+def test_an_omitted_piece_beyond_reach_still_refuses():
+    # The 4.6e-17 rad sliver at a first-window start (quadric charts pair): within reach at 1e-10, not at 1e-30.
+    first = Cylinder((0., 0., -1.5), (0., 0., 1.), (1., 0., 0.), 1., 3., 0., .7853981633974483)
+    second = Cylinder((0., 0., 0.), (0.9848077530122081, 0., 0.17364817766693036), (0., 1., 0.), .75, 3.,
+                      HALF_PI, .7853981633974483)
+    verdict = exact_nonparallel_verdict(first, second)
+    assert [m[1] for m in verdict.material] == [True, False]
+    _certify(first, second, (), tolerance=1e-10)
+    assert _refusal(first, second, (), tolerance=1e-30) == "material_not_covered"
+
+
+def test_a_second_window_end_on_the_first_window_end_is_one_exact_event():
+    # Mitre pair (t2b cc_cross): the second window's stored ends -+0.3 meet the first window's ends +-0.3 exactly
+    # (reflected frames); 3a used to refine the two events for ever (3e-39 apart at the last level).
+    from anygeometry.r4_legacy_nonparallel_cylinders import _same_over_root
+    first, second = _mitre()
+    kinds = [sorted(set().union(*event.tags.values())) for event in exact_nonparallel_verdict(first, second).events]
+    assert kinds[0] == ["window1_start", "window2_end"] and kinds[-1] == ["window1_end", "window2_start"]
+    assert _same_over_root(Fraction(2), Fraction(4), Fraction(1), Fraction(1))
+    assert not _same_over_root(Fraction(2), Fraction(4), Fraction(-1), Fraction(1))
+    # A second window rotated by one ulp no longer meets the first window's end: refined apart.
+    shifted = dataclasses.replace(second, start_angle=math.nextafter(second.start_angle, 0.))
+    kinds = [sorted(set().union(*event.tags.values())) for event in exact_nonparallel_verdict(first, shifted).events]
+    assert ["window1_start", "window2_end"] not in kinds
+
+
+def _mitre(beta=0.35, half=0.3):
+    t, n = math.tan(beta), (-math.sin(beta), 0., math.cos(beta))
+    reflect = lambda p: tuple(p[i]-2*sum(p[j]*n[j] for j in range(3))*n[i] for i in range(3))
+    first = Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 1+t, -half, 2*half)
+    second = Cylinder(reflect((0., 0., -1.)), tuple(-2*n[i]*n[2]+(i == 2) for i in range(3)),
+                      tuple((i == 0)-2*n[i]*n[0] for i in range(3)), 1., 1+t, -half, 2*half)
+    return first, second
 
 
 def test_an_isolated_cap_contact_main_never_publishes_refuses():

@@ -488,9 +488,27 @@ def test_extreme_start_angles_are_constructed_promptly_without_node_treatment():
     assert time.perf_counter() - began < 5.
 
 
-def test_a_support_beyond_the_admission_range_keeps_the_original_path():
+def _certificate_off(monkeypatch):
+    """R4 E6 slice 3b: switch the nonparallel correspondence certificate off, to check main's legacy path itself."""
+    from anygeometry import r4_legacy_nonparallel_cylinders
+    monkeypatch.setattr(r4_legacy_nonparallel_cylinders, "certify_nonparallel_pair", lambda *args, **kwargs: None)
+
+
+def _refused(reason, first, second, **kwargs):
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(first, second, **kwargs)
+    assert caught.value.reason == reason
+
+
+def test_a_support_beyond_the_admission_range_keeps_the_original_path(monkeypatch):
+    # R4 E6 slice 3b (coordinator row "E6s3 extreme-input tests where main is wrong"): main declines node treatment
+    # here although the exact verdict has two double folds; the default route refuses (node identity). Main's
+    # original path is still checked with the certificate switched off.
     from anygeometry.exact_curves import _node_treatment
     first, second = _unit_pair(first_start=1e8 * math.tau - .1, first_sweep=.5)
+    _refused("node_identity", first, second, tolerance=1e-10)
+    _certificate_off(monkeypatch)
     curves = [c for c in cylinder_cylinder_support(first, second, tolerance=1e-10).curves
               if isinstance(c, CylinderIntersectionCurve)]
     assert curves
@@ -682,6 +700,10 @@ def test_gated_pairs_take_the_path_without_node_treatment_bit_for_bit(monkeypatc
 
     for _label, first, second, _matrix in _gate_reference_pairs():
         assert _certified_nodes(first, second) == {}
+        # R4 E6 slice 3b: the exact verdict has two double folds that main's gate declines; the default route
+        # refuses (node identity). Main's path is compared with the certificate switched off.
+        _refused("node_identity", first, second)
+    _certificate_off(monkeypatch)
     gated = results()
     exact_curves._DOUBLE_NODES.clear()
     monkeypatch.setattr(exact_curves, "_double_nodes", lambda curve: ())
@@ -806,9 +828,20 @@ def _gate_corners():
     return corners
 
 
+#: Admitted equal-radius corners whose legacy records the R4 E6 slice 3b certificate refuses: (origin, radius): reason.
+_CORNER_REFUSALS = {
+    ((0., 0., 0.), 2.**64): "material_not_covered",
+    ((0., 0., 0.), 2.**-64): "features_not_separated",
+    ((2.**64, 0., 0.), 1.): "curve_on_empty_piece",
+    ((0., -2.**64, 0.), 1.): "curve_on_empty_piece",
+    ((2.**63, 0., 0.), .5): "curve_on_empty_piece",
+    ((1., 0., 0.), 2.**-64): "features_not_separated",
+}
+
+
 @pytest.mark.filterwarnings("ignore::RuntimeWarning")
 @pytest.mark.parametrize("origin, r1, r2, admitted", _gate_corners())
-def test_magnitude_gate_corners(origin, r1, r2, admitted):
+def test_magnitude_gate_corners(origin, r1, r2, admitted, monkeypatch):
     # One exhaustive corner test for the conservative magnitude range (coordinator steer after rounds 13-14).
     from decimal import Decimal
     from anygeometry.surfaces import Cylinder
@@ -828,6 +861,12 @@ def test_magnitude_gate_corners(origin, r1, r2, admitted):
     if not admitted:
         assert _certified_nodes(first, second) == {} and _node_treatment(curve) == ()
         return
+    # R4 E6 slice 3b: at these extreme magnitudes (outside the supported range, decision 46) main's records are not
+    # the exact intersection and the default route refuses; main's path is still exercised with the certificate off.
+    reason = _CORNER_REFUSALS.get((tuple(origin), r1))
+    if reason is not None:
+        _refused(reason, first, second)
+        _certificate_off(monkeypatch)
     for branch in (1, -1):
         curve = CylinderIntersectionCurve(first, second, 0., .5, branch, "linear")
         cylinder_cylinder_support(first, second)

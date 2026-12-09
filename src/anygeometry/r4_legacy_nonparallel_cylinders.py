@@ -30,7 +30,9 @@ Events, tagged per branch by their constraint:
 Roots of square-free field polynomials are isolated by subdivision (zero excluded, or a sign change with the
 derivative excluding zero). Two events of field polynomials are the same point exactly when the gcd of their
 polynomials has the root (exact); otherwise their boxes are refined apart. A transcendental half-plane never meets
-an algebraic event exactly (Lindemann-Weierstrass), so its events are only refined apart. A branch tag that vanishes
+an algebraic event exactly (Lindemann-Weierstrass), so its events are only refined apart; it can meet a first-window
+end at a nonzero stored angle exactly, which is decided by an exact identity (``_window_ends_coincide``, slice 3b,
+coordinator row "E6s3 mitre end vs window end"). A branch tag that vanishes
 exactly (the gcd test) puts the event on both branches (it is at a fold). Anything not decided at the last canonical
 level is a typed refusal; the tolerance is never used.
 
@@ -874,8 +876,13 @@ def _assemble(engine, src, tau0, check):
             roots.append(_Root(q, box, {1: frozenset((kind,)), -1: frozenset((kind,))}, []))
             continue
         root = roots[hit[0]]
-        # Only angle 0 can carry an exact event (its chart position is rational); any other overlap is unresolved.
-        if len(hit) > 1 or angle != 0 or not root.exact or not F.zero(_peval(F, root.exact[0], box.lo)):
+        # Angle 0 carries an exact field event (its chart position is rational); a nonzero stored angle can carry
+        # only a second-window half-plane event, decided exactly by _window_ends_coincide. Anything else is
+        # unresolved.
+        if len(hit) == 1 and angle != 0 and not root.exact:
+            if not _window_ends_coincide(e, src, boxes[q], root, box, angle):
+                raise _Undecided("event at a window end")
+        elif len(hit) > 1 or angle != 0 or not root.exact or not F.zero(_peval(F, root.exact[0], box.lo)):
             raise _Undecided("event at a window end")
         merged = dict(root.tags)
         for b in (1, -1):
@@ -938,6 +945,58 @@ def _assemble(engine, src, tau0, check):
                 isolated.append((index, branch))
     return Verdict(events, material, isolated, src.closed, level=e.level, descending=src.descending, rotation=tau0,
                    double_folds=double_folds)
+
+
+def _same_over_root(x1, n1, x2, n2):
+    """``x1 / sqrt(n1) == x2 / sqrt(n2)`` exactly (rational ``x``, positive rational ``n``)."""
+    return (x1 > 0)-(x1 < 0) == (x2 > 0)-(x2 < 0) and x1*x1*n2 == x2*x2*n1
+
+
+def _window_ends_coincide(engine, src, boxes, root, box, angle):
+    """Whether a second-window half-plane event ``root`` IS the first-window end at the nonzero stored ``angle``
+    (whose chart position box ``box`` overlaps ``root.box``), decided exactly; False when it is not, or when the
+    identity cannot be tied to this root at this level (the caller refines or refuses).
+
+    The ruling of the first cylinder at ``angle`` (``t1``) and the second cylinder's ruling at its stored end ``t2``
+    meet iff (rulings are not parallel: ``mm != 0``)
+
+        alpha + beta cos t1 + gamma sin t1 + delta cos t2 + eps sin t2 = 0,
+
+    ``alpha = (o1 - o2) . m``, ``beta = r1 P1 . m``, ``gamma = r1 W1 . m``, ``delta = -r2 P2 . m``,
+    ``eps = -r2 W2 . m`` (real algebraic). ``t1``, ``t2`` are nonzero rationals, so ``t1 = j g``, ``t2 = k g`` for a
+    rational ``g`` and nonzero integers ``j``, ``k``; ``x = exp(i g)`` is transcendental (Lindemann), so the identity
+    (a Laurent polynomial in ``x`` with algebraic coefficients and exponents ``0, +-j, +-k``) holds iff every
+    exponent's coefficient vanishes: ``t2 = t1``: ``alpha = beta + delta = gamma + eps = 0``; ``t2 = -t1``:
+    ``alpha = beta + delta = gamma - eps = 0``; otherwise all five vanish. Where the rulings meet, their common point
+    lies on both cylinders at first-cylinder angle ``t1`` and on the half-plane, so ``tau(t1)`` is a root of the
+    half-plane's event polynomial; the polynomial is strictly monotone on the hull of ``box`` and ``root.box``, so it is
+    the root's unique root (``_isolate`` proved exactly one in ``root.box``)."""
+    e = engine
+    kinds = frozenset().union(*root.tags.values())
+    if src.window2 is None or len(kinds) != 1 or not kinds <= {"window2_start", "window2_end"}:
+        return False
+    (kind,) = kinds
+    other = src.window2[0 if kind == "window2_start" else 1]
+    if not other:
+        return False
+    c1, c2, m = src.c1, src.c2, src.m
+    if exact_dot(src.d, m):
+        return False
+    beta = (c1.r*exact_dot(c1.p1, m), c1.pp)
+    gamma = (c1.r*exact_dot(c1.w, m), c1.aa*c1.pp)
+    delta = (c2.r*exact_dot(c2.p1, m), c2.pp)                 # -delta, as x / sqrt(n)
+    eps = (c2.r*exact_dot(c2.w, m), c2.aa*c2.pp)              # -eps
+    if other == angle:
+        same = _same_over_root(*beta, *delta) and _same_over_root(*gamma, *eps)
+    elif other == -angle:
+        same = _same_over_root(*beta, *delta) and _same_over_root(*gamma, -eps[0], eps[1])
+    else:
+        same = not (beta[0] or gamma[0] or delta[0] or eps[0])
+    if not same:
+        return False
+    poly = next(p for k, p, *_ in _transcendental_planes(e, src, boxes) if k == kind)
+    hull = Box(min(box.lo, root.box.lo), max(box.hi, root.box.hi))
+    return bool(_sign(_horner(e, _bderiv(e, poly), hull)))
 
 
 def _strictly_between(a, station, b, origin, wraps):
@@ -1026,6 +1085,9 @@ class _Prepared:
     points: list
     uncertain: list
     wrap: Box | None
+    engine: Canonical | None = None
+    src: _Source | None = None
+    charts: dict = field(default_factory=dict)
 
 
 _MEMO = {}
@@ -1083,7 +1145,7 @@ def _prepare(first, second, check):
         points.append(at)
         uncertain.append(unsure)
     wrap = e.add(src.window1[0], e.mul(e.pi(), 2)) if verdict.closed_turn else None
-    return _Prepared(verdict, points, uncertain, wrap)
+    return _Prepared(verdict, points, uncertain, wrap, e, src, charts)
 
 
 def _point(engine, src, boxes, box, zs):
@@ -1133,7 +1195,8 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
        within reach of one end refuse (decision 42);
     2. each curve covers only pieces where its branch is material and crosses no fold; curves of one branch do not
        overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
-       E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events;
+       E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events, except a
+       material run wholly within reach (diameter <= ``tolerance / 2``, owner decision 48: a stated omission);
     3. published points correspond one to one to the exact isolated contacts (within ``tolerance / 2``); legacy
        omissions refuse (owner Q2: no ordinary main-passing test reaches one);
     4. square/sine anchors lie at exact simple folds; legacy node treatment exists exactly when the exact verdict
@@ -1161,6 +1224,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                     for i in range(n)]
         candidates = [(i, prepared.points[i][branch], branch in prepared.uncertain[i] and not adjacent[i])
                       for i in range(n) if prepared.points[i][branch] is not None]
+        omissible = lambda i, j, b=branch: _within_reach(prepared, b, i, j, limit)
         spans = []
         for curve in curves:
             start = exact(curve.start_angle)
@@ -1175,7 +1239,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                     found = position[0]
                     if closed and side == "hi":
                         found = sorted(pieces if i == 0 else i for i in found)    # the stored start after the turn
-                    clusters[side] = _cluster(found, material, branch)
+                    clusters[side] = _cluster(found, material, branch, omissible)
             if "lo" in clusters:
                 lo = (clusters["lo"][-1], 0, Fraction(0))       # the cluster's side facing the curve
             if "hi" in clusters:
@@ -1197,10 +1261,35 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
         spans.sort()
         cursor = (0, 0, Fraction(0))
         for lo, hi in spans:
-            _joint(cursor, lo, material, branch)
+            _joint(cursor, lo, material, branch, omissible)
             cursor = hi
-        _joint(cursor, (pieces, 0, Fraction(0)), material, branch)
+        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible)
     _isolated(prepared, result.points, limit)
+
+
+def _within_reach(prepared, branch, first, last, limit):
+    """Whether the material run of pieces ``first .. last - 1`` (between events ``first`` and ``last``) lies wholly
+    within reach: an enclosure of its branch points over the hull of the two events' chart boxes has a diameter of at
+    most ``tolerance / 2`` (``limit`` is its square), so every omitted point is within reach of each end of the run.
+
+    Owner decision 48 (E6s3): the legacy record may omit such a piece (for example the ``4.6e-17`` rad sliver between a
+    stored first-window start at 0 and a second-window end at ``fl(pi / 2)``); a stated approximation, not decided by
+    the tolerance being large but by the piece being below the publication resolution. A run across a chart boundary
+    or across the closing cut of a closed turn is not enclosed and refuses."""
+    events = prepared.verdict.events
+    if last >= len(events):
+        return False
+    (q, lower), (q2, upper) = events[first].chart, events[last].chart
+    if q != q2 or upper.hi < lower.lo:
+        return False
+    e, boxes = prepared.engine, prepared.charts[q]
+    hull = Box(lower.lo, upper.hi)
+    try:
+        zs, _ = _branch_z(e, prepared.src, boxes, hull, branch)
+    except _Undecided:
+        return False
+    point = _point(e, prepared.src, boxes, hull, zs)
+    return sum((side.hi-side.lo)**2 for side in point) <= limit
 
 
 def _locate(point, angle, candidates, limit, angles, pieces):
@@ -1214,21 +1303,31 @@ def _locate(point, angle, candidates, limit, angles, pieces):
     raise NonparallelCylinderCertificateRefusal("cut_not_inside_a_piece")
 
 
-def _cluster(found, material, branch):
-    """Matched events of one curve end: consecutive events whose inner pieces are empty on the branch.
+def _cluster(found, material, branch, omissible):
+    """Matched events of one curve end: consecutive events whose inner pieces are empty on the branch, or material
+    only on runs wholly within reach (``omissible``, decision 48).
 
     Distinct exact features within reach of one published end (for example a fold and a second-window end at the
-    stored ``fl(pi / 2)``, apart by ``1e-16``) are one cut of the published record when nothing material lies between
-    them on its branch: the end is then within reach of the material piece's own boundary event and no material is
-    omitted or added beyond the reach. Otherwise the features are not separated (decision 42) and refuse."""
-    if any(b-a != 1 for a, b in zip(found, found[1:])) or any(
-            material[k][branch] for k in range(found[0], found[-1])):
+    stored ``fl(pi / 2)``, apart by ``1e-16``) are one cut of the published record when nothing material beyond the
+    reach lies between them on its branch: the end is then within reach of the material piece's own boundary event
+    and no material is omitted or added beyond the reach. Otherwise the features are not separated (decision 42)
+    and refuse."""
+    if any(b-a != 1 for a, b in zip(found, found[1:])):
         raise NonparallelCylinderCertificateRefusal("features_not_separated", f"events {list(found)}")
+    k = found[0]
+    while k < found[-1]:
+        end = k
+        while end < found[-1] and material[end][branch]:
+            end += 1
+        if end > k and not omissible(k, end):
+            raise NonparallelCylinderCertificateRefusal("features_not_separated", f"events {list(found)}")
+        k = max(end, k+1)
     return found
 
 
-def _joint(previous, following, material, branch):
-    """Check the stretch between one span's end and the next span's start (or a window end)."""
+def _joint(previous, following, material, branch, omissible):
+    """Check the stretch between one span's end and the next span's start (or a window end); a run of material
+    pieces between two matched events may be left uncovered only when ``omissible`` (decision 48)."""
     if previous == following:
         return
     if previous[1] == following[1] == 1 and previous[0] == following[0]:
@@ -1240,8 +1339,17 @@ def _joint(previous, following, material, branch):
         raise NonparallelCylinderCertificateRefusal("curves_overlap", f"branch {branch}")
     if previous[1] or following[1]:
         raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
-    if any(material[k][branch] for k in range(previous[0], following[0])):
-        raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
+    k = previous[0]
+    while k < following[0]:
+        if not material[k][branch]:
+            k += 1
+            continue
+        end = k
+        while end < following[0] and material[end][branch]:
+            end += 1
+        if not omissible(k, end):
+            raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
+        k = end
 
 
 def _isolated(prepared, published, limit):
