@@ -12,11 +12,11 @@ GeometryModel calls that _MODEL_CALLER_EDGES or the role edges do not declare).
 Digests are of the files under this checkout's src/, whatever PYTHONPATH says.
 
 The check fails closed. Every 64-hex digest under src/ must name its source:
-either as a table row ('anygeometry.x': 'hex', 'anygeometry.x': ('hex', ...),
-("x.py", "hex")) or, for the only digest on its line, by a trailing comment
-"# pin: anygeometry.x". A digest that names no source is an error, unless its
-file is listed in NOT_CHECKED with exactly those digests. The pins per file and
-the comments are listed below too, so a pin cannot silently vanish or move.
+as a table row ('anygeometry.x': 'hex', 'anygeometry.x': ('hex', ...),
+("x.py", "hex")), in a str literal that is exactly the 64 digits. A digest that
+names no source is an error, unless its file is listed in NOT_CHECKED with
+exactly those digests. The modules pinned per file are listed below too, so a
+pin cannot silently vanish or be replaced.
 
 --repin replaces only the named modules' digests, keeps all other bytes, and
 writes nothing unless the rewritten files pass the check for those modules.
@@ -31,16 +31,27 @@ import re
 import sys
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
-# The inventory is exact: a pin added, removed, moved or no longer written as one
-# literal is an error until this list is reviewed with it.
+# The inventory is exact, by module (anygeometry.NAME, "." is anygeometry itself, *N
+# for N rows): a pin added, removed, replaced or renamed is an error until this
+# list is reviewed with it.
 SOURCE_PINS = {
-    'anygeometry/_planning_manifest.py': 65,
-    'anygeometry/nurbs_surface_intersection/_dependencies.py': 5,
+    'anygeometry/_planning_manifest.py': (
+        '. _planning_document_scope _planning_executor _planning_qualification '
+        '_planning_stages _translational_pairs arrangement_geometry*2 batch_intersections*2 '
+        'boundary_contacts closure*2 features*2 interior_edges intersections*2 '
+        'material_arrangement member_arrangements model*3 nurbs_section_faces*2 '
+        'nurbs_sweep_chart*3 plane_section_plate*2 r3_source_stations r4_angular_patch '
+        'r4_cap_contact_split r4_child_support r4_coincident_curve r4_coincident_cylinders '
+        'r4_cone_cell_ordering r4_cone_graph_events r4_cone_graph_projection '
+        'r4_cone_graph_trim r4_cone_interior r4_cone_support r4_cylinder_tangent_point '
+        'r4_elliptic_curve r4_generated_event r4_interior_batch r4_nurbs_curve '
+        'r4_oblique_sections r4_oblique_trim r4_orthogonal_cuts r4_orthogonal_trim '
+        'r4_parallel_crossing r4_periodic_chart r4_quadric_station r4_retained_caps '
+        'r4_ruling_contact_split r4_source_route r4_support_events r4_tangent_embedded '
+        'r4_trim_membership*2 section_faces*2 serialization*2 '),
+    'anygeometry/nurbs_surface_intersection/_dependencies.py': (
+        '_cert_exact_runtime errors nurbs plane_nurbs tolerance '),
 }
-# The "# pin:" comments, in file order; a comment cannot redirect a pin by itself.
-MARKED = {'anygeometry/_planning_manifest.py': (
-    'r4_angular_patch', 'r4_trim_membership', '_planning_document_scope', '_planning_executor',
-    '_planning_stages', '_planning_qualification', 'interior_edges', 'r3_source_stations')}
 # Files whose digests this tool does not compare:
 # (number, fingerprint of the digests in order, why).
 NOT_CHECKED = {
@@ -53,7 +64,6 @@ NOT_CHECKED = {
 LF_HOLDERS = {'anygeometry/nurbs_surface_intersection/_dependencies.py'}
 _DIGEST = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])')
 _KEY = re.compile(r'''['"](anygeometry(?:\.\w+)*|\w+\.py)['"]\s*[:,]\s*\(?\s*[rRbBuU]{0,2}['"]{1,3}\Z''')
-_MARK = re.compile(r'#\s*pin:\s*(anygeometry(?:\.\w+)*)\s*\Z')
 
 
 def _literals(holder, data):
@@ -67,7 +77,11 @@ def _literals(holder, data):
     values = Counter()
     for node in ast.walk(tree):
         if type(node) is ast.Constant and type(node.value) is str:
-            values.update(_DIGEST.findall(node.value))
+            found = _DIGEST.findall(node.value)
+            # The runtime compares the whole string: padding around a digest never matches.
+            if found and holder not in NOT_CHECKED and found != [node.value]:
+                raise SystemExit(f'{holder}:{node.lineno}: pin is not exactly 64 hex digits: {found[0][:16]}')
+            values.update(found)
     written = Counter(match.group() for match in matches)
     if values != written:
         odd = (values - written) + (written - values)
@@ -81,22 +95,14 @@ def _module(key):
 
 
 def _pins(holder, text, matches):
-    """[(module, match)]; any digest that does not name exactly one source is an error."""
+    """[(module, match)]; a digest that is not a table row naming its source is an error."""
     found = []
     for match in matches:
-        start = text.rfind('\n', 0, match.start()) + 1
-        end = text.find('\n', match.end())
-        line = text[start:len(text) if end < 0 else end].rstrip('\r')
         key = _KEY.search(text, max(0, match.start() - 300), match.start())
-        mark = _MARK.search(line)
-        names = {_module(key.group(1))} if key else set()
-        if mark and len(_DIGEST.findall(line)) == 1:
-            names.add(mark.group(1))
-        if len(names) != 1:
+        if not key:
             number = text.count('\n', 0, match.start()) + 1
-            raise SystemExit(f'{holder}:{number}: digest {match.group()[:16]} '
-                             + ('names two sources' if names else 'names no source'))
-        found.append((names.pop(), match))
+            raise SystemExit(f'{holder}:{number}: digest {match.group()[:16]} names no source')
+        found.append((_module(key.group(1)), match))
     return found
 
 
@@ -124,14 +130,24 @@ def _scan():
     for holder, (count, fingerprint, why) in NOT_CHECKED.items():
         if unchecked.get(holder) != (count, fingerprint):
             raise SystemExit(f'{holder}: digests differ from the {count} listed as unchecked ({why})')
-    found = {holder: len(pins) for holder, (_, pins) in holders.items()}
-    if found != SOURCE_PINS:
-        raise SystemExit(f'pin inventory changed: found {found}, expected {SOURCE_PINS}')
-    for holder, (text, _) in holders.items():
-        marks = tuple(re.findall(r'#[ \t]*pin:[ \t]*anygeometry\.(\S+)', text))
-        if marks != MARKED.get(holder, ()):
-            raise SystemExit(f'{holder}: "# pin:" comments changed: {marks}')
+    found = {holder: Counter(module for module, _ in pins) for holder, (_, pins) in holders.items()}
+    expected = {holder: _inventory(names) for holder, names in SOURCE_PINS.items()}
+    if found != expected:
+        changed = [f'{holder}: {module} {found.get(holder, {}).get(module, 0)} rows, '
+                   f'listed {expected.get(holder, {}).get(module, 0)}'
+                   for holder in sorted({*found, *expected})
+                   for module in sorted({*found.get(holder, ()), *expected.get(holder, ())})
+                   if found.get(holder, {}).get(module, 0) != expected.get(holder, {}).get(module, 0)]
+        raise SystemExit('pin inventory changed: ' + '; '.join(changed))
     return holders
+
+
+def _inventory(names):
+    counts = Counter()
+    for word in names.split():
+        name, _, rows = word.partition('*')
+        counts['anygeometry' if name == '.' else 'anygeometry.' + name] += int(rows or 1)
+    return counts
 
 
 def _source(module, literal=False):

@@ -140,6 +140,18 @@ _VIEW_OPERATION_METHODS=frozenset(('__init__','__getattr__','chart_face','chart_
 
 
 _MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': 'b35bc0c90426da4cad451f7011ae481a32b6b44150feb1de763651442c76bc5a', 'anygeometry.batch_intersections': '54181d7e97940302d1237f4faaf2a6d66024fe441d1266363451ba69df859435', 'anygeometry.intersections': '7b61b8ff7d20cc1e7b2890926244259481f74188ff96f44f6f48fe4595bae1a1', 'anygeometry.material_arrangement': '239a8d0f909739a3792f4d99d79310a811c139ca33b3e93d6c4f3a941fb5a1e5', 'anygeometry.model': 'e62f262c9210e4936cddcf3c5f5cfc8ed9592e187b6cc57be2cdd57711fdebbc', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': 'adcfb20410545362cf027291573f8e85488fab19a4f2de87bbc9bfc9cf772788'}
+# Whole-file pins, looked up by the name of the module each binder reads;
+# tools/planning_source_pins.py checks every row against that module's source.
+_FILE_SOURCE_PINS = {
+    'anygeometry.r4_angular_patch': 'c3a418d0aa35d3d25fd081f5c593628f6019d03dee6f0ce2ae730a3f790937a7',
+    'anygeometry.r4_trim_membership': 'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348',
+    'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
+    'anygeometry._planning_executor': 'a47b678ed139668599db38abad6c14ad91e88e03911c230532d36586d22a6aeb',
+    'anygeometry._planning_stages': '6b6e076b106d068be16d689a0a6ba5c30010b3b0b3c0b9fc8e15468ec5901d4c',
+    'anygeometry._planning_qualification': 'f3105d1b1e3be23f721d91c1e33874923f92fff6000b9c7e19758e4f7db82bce',
+    'anygeometry.interior_edges': 'd193c5502f53ed813fdbee4fd8c632bc1038f42278ad34f5e358b3b6544828ba',
+    'anygeometry.r3_source_stations': 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337',
+}
 _MODEL_CALLER_EDGES = (('anygeometry._translational_pairs._sweep', 'model', 'vertex_position'), ('anygeometry._translational_pairs._sweep', 'model', 'oriented_start_vertex'), ('anygeometry._translational_pairs._sweep', 'model', 'vertex_position'), ('anygeometry._translational_pairs._sweep', 'model', 'oriented_end_vertex'), ('anygeometry._translational_pairs._sweep', 'model', 'vertex_position'), ('anygeometry._translational_pairs._sweep', 'model', 'oriented_end_vertex'), ('anygeometry._translational_pairs._sweep', 'model', 'vertex_position'), ('anygeometry._translational_pairs._sweep', 'model', 'oriented_start_vertex'), ('anygeometry.arrangement_geometry.freeze_edge', 'model', 'vertex_position'), ('anygeometry.arrangement_geometry.freeze_edge', 'model', 'vertex_position'), ('anygeometry.arrangement_geometry.freeze_edge', 'model', 'arc_frame'), ('anygeometry.arrangement_geometry.freeze_edge', 'model', '_spline_points'), ('anygeometry.batch_intersections._coplanar_traces', 'model', 'handle'), ('anygeometry.batch_intersections._coplanar_traces', 'model', 'handle'), ('anygeometry.intersections._exact_face_region', 'geometry', 'oriented_start_vertex'), ('anygeometry.intersections._exact_face_support', 'geometry', 'oriented_start_vertex'), ('anygeometry.intersections._exact_face_support', 'geometry', 'oriented_start_vertex'), ('anygeometry.intersections._face_length_scale', 'geometry', 'oriented_start_vertex'), ('anygeometry.intersections._face_length_scale', 'geometry', '_entity_bounds'), ('anygeometry.intersections._face_plane', 'geometry', 'vertex_position'), ('anygeometry.intersections._face_plane', 'geometry', 'oriented_start_vertex'), ('anygeometry.intersections._face_polygon_in_plane', 'geometry', 'vertex_position'), ('anygeometry.intersections._face_polygon_in_plane', 'geometry', 'oriented_start_vertex'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'vertex_position'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'oriented_start_vertex'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'tags_for'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'vertex_position'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'oriented_start_vertex'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'oriented_start_vertex'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'oriented_end_vertex'), ('anygeometry.material_arrangement.MaterialDomain.from_model', 'model', 'oriented_end_vertex'), ('anygeometry.model.GeometryModel._arc_frame', 'self', '_geometry_stamp'), ('anygeometry.model.GeometryModel._arc_frame', 'self', '_capture_edge_caches'), ('anygeometry.model.GeometryModel._contains_entity', 'self', '_entity_store'), ('anygeometry.model.GeometryModel._contains_entity', 'self', '_structural_store'), ('anygeometry.model.GeometryModel._entity_bounds', 'self', '_arc_frame'), ('anygeometry.model.GeometryModel._entity_bounds', 'self', '_angle_on_arc_sweep'), ('anygeometry.model.GeometryModel._entity_bounds', 'self', '_spline_points'), ('anygeometry.model.GeometryModel._entity_bounds', 'self', 'conservative_face_bounds'), ('anygeometry.model.GeometryModel.arc_frame', 'self', '_require_edge'), ('anygeometry.model.GeometryModel.arc_frame', 'self', '_arc_frame'), ('anygeometry.model.GeometryModel.conservative_face_bounds', 'self', '_entity_bounds'), ('anygeometry.model.GeometryModel.conservative_face_bounds', 'self', '_entity_bounds'), ('anygeometry.model.GeometryModel.conservative_face_bounds', 'self', 'vertex_position'), ('anygeometry.model.GeometryModel.conservative_face_bounds', 'self', 'face_corner_vertices'), ('anygeometry.model.GeometryModel.face_corner_vertices', 'self', '_require_face'), ('anygeometry.model.GeometryModel.face_corner_vertices', 'self', 'oriented_start_vertex'), ('anygeometry.model.GeometryModel.handle', 'self', '_contains_entity'), ('anygeometry.model.GeometryModel.oriented_end_vertex', 'self', '_require_edge'), ('anygeometry.model.GeometryModel.oriented_start_vertex', 'self', '_require_edge'), ('anygeometry.model.GeometryModel.vertex_position', 'self', '_require_vertex'), ('anygeometry.nurbs_sweep_chart.SweepChartModel._connector_edge', 'self.raw', 'vertex_position'), ('anygeometry.nurbs_sweep_chart.SweepChartModel._connector_edge', 'self.raw', 'vertex_position'), ('anygeometry.nurbs_sweep_chart.SweepChartModel._connector_edge', 'self.raw', 'vertex_position'), ('anygeometry.nurbs_sweep_chart.SweepChartModel.chart_edge', 'self.raw', 'vertex_position'), ('anygeometry.nurbs_sweep_chart._qualified_sweep_chart_face', 'model', 'vertex_position'))
 
 
@@ -352,17 +364,15 @@ def _bind_inactive_r4_context(checks, evidence=None):
     evidence = _ImmutableEvidence() if evidence is None else evidence
     from . import analytic_supports, material_arrangement, quadric_supports
     from . import r4_angular_patch, r4_trim_membership
-    for owner, name, reader, inactive, source_pin in (
-        (r4_angular_patch, '_ENABLED', 'angular_patch_enabled', False,
-         'c3a418d0aa35d3d25fd081f5c593628f6019d03dee6f0ce2ae730a3f790937a7'),  # pin: anygeometry.r4_angular_patch
-        (r4_trim_membership, '_coverage', 'trim_membership_enabled', None,
-         'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348'),  # pin: anygeometry.r4_trim_membership
+    for owner, name, reader, inactive in (
+        (r4_angular_patch, '_ENABLED', 'angular_patch_enabled', False),
+        (r4_trim_membership, '_coverage', 'trim_membership_enabled', None),
     ):
         function = vars(owner).get(reader)
         if type(function) is not types.FunctionType or function.__globals__ is not vars(owner):
             raise QualificationDecline('unqualified R4 context reader: ' + reader)
         data = evidence.source(owner, function.__code__.co_filename, syntax=False)
-        if data[0] != source_pin:
+        if data[0] != _FILE_SOURCE_PINS.get(owner.__name__):
             raise QualificationDecline('unqualified R4 context reader source: ' + reader)
         _source_bound_body(function, owner, reader, data[3], fingerprint=evidence.digest)
         path = owner.__name__ + '.' + reader
@@ -409,11 +419,11 @@ def _bind_qualified_document_scope(checks, evidence):
 
     for name in ('to_dict','from_dict','_plan_intersections','_run_without_interior',
                  'require_serial_interior_documents'):
-        bind_body(scope,vars(scope),name,name,'89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2')  # pin: anygeometry._planning_document_scope
+        bind_body(scope,vars(scope),name,name,_FILE_SOURCE_PINS.get(scope.__name__))
     for name in ('_plan_exact_intersections', '_prepare_intersections'):
         bind_body(batch, vars(batch), name, name, _ROLE_MODEL_CALLER_SOURCE_PINS['host'][batch.__name__])
     for name in ('freeze_model','thaw_model'):
-        bind_body(executor,vars(executor),name,name,'a47b678ed139668599db38abad6c14ad91e88e03911c230532d36586d22a6aeb')  # pin: anygeometry._planning_executor
+        bind_body(executor,vars(executor),name,name,_FILE_SOURCE_PINS.get(executor.__name__))
         if vars(stages).get(name) is not vars(executor)[name]:
             raise QualificationDecline('qualified worker document alias changed: '+name)
         checks.binding(stages.__name__+'.'+name,vars(stages),name)
@@ -422,8 +432,8 @@ def _bind_qualified_document_scope(checks, evidence):
         raise QualificationDecline('qualified worker model owner changed')
     checks.binding(stages.__name__+'.WorkerModel',vars(stages),'WorkerModel')
     for name in ('__init__','verify'):
-        bind_body(stages,vars(worker),name,'WorkerModel.'+name,'6b6e076b106d068be16d689a0a6ba5c30010b3b0b3c0b9fc8e15468ec5901d4c')  # pin: anygeometry._planning_stages
-    bind_body(qualification,vars(qualification),'check_types','check_types','f3105d1b1e3be23f721d91c1e33874923f92fff6000b9c7e19758e4f7db82bce')  # pin: anygeometry._planning_qualification
+        bind_body(stages,vars(worker),name,'WorkerModel.'+name,_FILE_SOURCE_PINS.get(stages.__name__))
+    bind_body(qualification,vars(qualification),'check_types','check_types',_FILE_SOURCE_PINS.get(qualification.__name__))
     if executor.check_types is not qualification.check_types:
         raise QualificationDecline('qualified typed input walk binding changed')
     checks.binding(executor.__name__+'.check_types',vars(executor),'check_types')
@@ -450,7 +460,7 @@ def _bind_serial_interior_entry(function, checks, evidence):
             or owner.require_serial_interior_documents is not scope.require_serial_interior_documents):
         raise QualificationDecline('serial interior document guard binding changed: '+name)
     data = evidence.source(owner,function.__code__.co_filename,syntax=False)
-    if data[0] != 'd193c5502f53ed813fdbee4fd8c632bc1038f42278ad34f5e358b3b6544828ba':  # pin: anygeometry.interior_edges
+    if data[0] != _FILE_SOURCE_PINS.get(owner.__name__):
         raise QualificationDecline('serial interior document guard source changed')
     _source_bound_body(function,owner,name,data[3],fingerprint=evidence.digest)
     checks.binding(owner.__name__+'.'+name,vars(owner),name)
@@ -611,7 +621,7 @@ def _bind_inactive_r3_context(checks, evidence=None):
     if type(reader) is not types.FunctionType or reader.__globals__ is not vars(owner):
         raise QualificationDecline('unqualified R3 source-station reader')
     data = evidence.source(owner, reader.__code__.co_filename, syntax=False)
-    if data[0] != 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337':  # pin: anygeometry.r3_source_stations
+    if data[0] != _FILE_SOURCE_PINS.get(owner.__name__):
         raise QualificationDecline('unqualified R3 source-station reader source')
     _source_bound_body(reader, owner, 'enabled', data[3], fingerprint=evidence.digest)
     checks.binding(name + '.enabled', vars(owner), 'enabled')

@@ -82,20 +82,15 @@ def test_every_enforced_whole_file_pin_is_checked(copy, capsys, name):
     _touch(copy, name)
     assert copy.main([]) == 1
     out = capsys.readouterr().out
-    marked = [line for line in copy.MANIFEST.read_text(encoding='utf-8').splitlines()
-              if line.endswith('# pin: anygeometry.' + name)]
     holder = '_dependencies.py' if name == 'errors' else '_planning_manifest.py'
-    assert holder in out
-    for line in marked:
-        digest = line.split("'")[-2]
-        assert digest[:16] in out
+    assert any(holder in line and f'anygeometry.{name}:' in line for line in out.splitlines())
 
 
 @pytest.mark.parametrize('line', [
     b"_X = '" + b'a' * 64 + b"'",
     b"_X = ('" + b'a' * 32 + b"' '" + b'a' * 32 + b"')",
     b"# " + b'a' * 64,
-    b"_X = {'anygeometry.errors': '" + b'a' * 64 + b"'}  # pin: anygeometry.model",
+    b"_X = '" + b'a' * 64 + b"'  # pin: anygeometry.model",
 ])
 @pytest.mark.parametrize('name', ['_planning_manifest', 'model'])
 def test_a_digest_the_tool_cannot_attribute_is_an_error(copy, line, name):
@@ -122,7 +117,7 @@ def test_a_manifest_that_is_not_utf8_is_an_error(copy):
 @pytest.mark.parametrize('opening, closing', [(b"'''", b"'''"), (b"r'", b"'"), (b'"""', b'"""')])
 def test_prefixed_and_triple_quoted_pins_are_checked_and_repinned(copy, opening, closing):
     data = copy.MANIFEST.read_bytes()
-    digest = re.search(rb"'([0-9a-f]{64})':  # pin: anygeometry.r3_source_stations", data).group(1)
+    digest = re.search(rb"'anygeometry.r3_source_stations': '([0-9a-f]{64})'", data).group(1)
     _edit(copy.MANIFEST, b"'" + digest + b"'", opening + digest + closing)
     before = copy.MANIFEST.read_bytes()
     _touch(copy, 'r3_source_stations')
@@ -142,12 +137,54 @@ def test_repin_writes_nothing_when_the_check_fails(copy):
     assert copy.MANIFEST.read_bytes() == before
 
 
-def test_a_pin_comment_cannot_redirect_a_pin(copy):
-    _edit(copy.MANIFEST, b'# pin: anygeometry._planning_document_scope', b'# pin: anygeometry._planning_executor')
+@pytest.mark.parametrize('module, binder', [
+    ('r4_angular_patch', 'r4'), ('r4_trim_membership', 'r4'), ('_planning_document_scope', 'document'),
+    ('_planning_executor', 'document'), ('_planning_stages', 'document'),
+    ('_planning_qualification', 'document'), ('interior_edges', 'interior'), ('r3_source_stations', 'r3'),
+])
+def test_a_binder_reads_the_pin_row_named_after_the_module_it_hashes(monkeypatch, module, binder):
+    # A pin written beside the code can go stale when the import is re-pointed; the row
+    # looked up by owner.__name__ cannot, and it is the row the tool re-pins.
+    from anygeometry import _planning_manifest as manifest, interior_edges
+
+    def bind():
+        checks, evidence = manifest._RetainedChecks(), manifest._ImmutableEvidence()
+        if binder == 'r4':
+            manifest._bind_inactive_r4_context(checks, evidence)
+        elif binder == 'r3':
+            manifest._bind_inactive_r3_context(checks, evidence)
+        elif binder == 'document':
+            manifest._bind_qualified_document_scope(checks, evidence)
+        else:
+            assert manifest._bind_serial_interior_entry(interior_edges.bind_interior_edge, checks, evidence)
+
+    bind()
+    monkeypatch.setitem(manifest._FILE_SOURCE_PINS, 'anygeometry.' + module, '0' * 64)
+    with pytest.raises(manifest.QualificationDecline, match='source'):
+        bind()
+
+
+@pytest.mark.parametrize('padded', [b' ', b'\\n', b'\\x20'])
+def test_a_padded_pin_the_runtime_would_reject_is_an_error(copy, padded):
+    data = copy.MANIFEST.read_bytes()
+    digest = re.search(rb"'anygeometry.r3_source_stations': '([0-9a-f]{64})'", data).group(1)
+    _edit(copy.MANIFEST, b"'" + digest + b"'", b"'" + digest + padded + b"'")
+    _touch(copy, 'r3_source_stations')
     before = copy.MANIFEST.read_bytes()
-    with pytest.raises(SystemExit, match='comments changed'):
-        copy.main(['--repin', 'anygeometry._planning_executor'])
+    with pytest.raises(SystemExit, match='exactly 64'):
+        copy.main(['--repin', 'anygeometry.r3_source_stations'])
     assert copy.MANIFEST.read_bytes() == before
+
+
+def test_a_dependency_row_copied_over_another_is_an_error(copy):
+    # The number of pins is unchanged, but errors.py would no longer be checked.
+    path = _dependencies(copy)
+    rows = {name: re.search(rb' *\("' + name + rb'","[0-9a-f]{64}"\),', path.read_bytes()).group()
+            for name in (rb'tolerance\.py', rb'errors\.py')}
+    _edit(path, rows[rb'errors\.py'], rows[rb'tolerance\.py'])
+    _touch(copy, 'errors')
+    with pytest.raises(SystemExit, match='anygeometry.errors 0 rows, listed 1'):
+        copy.main([])
 
 
 def _dependencies(tool):
@@ -185,6 +222,9 @@ def test_repin_writes_nothing_when_it_would_drift_another_pin(copy):
     # Pin the manifest from the dependency table in place of errors.py, then re-pin inside the manifest.
     current = hashlib.sha256(copy.MANIFEST.read_bytes().replace(b'\r\n', b'\n')).hexdigest().encode()
     _edit(_dependencies(copy), b'"errors.py","' + _errors_digest(copy), b'"_planning_manifest.py","' + current)
+    holder = 'anygeometry/nurbs_surface_intersection/_dependencies.py'
+    copy.SOURCE_PINS = dict(copy.SOURCE_PINS, **{
+        holder: copy.SOURCE_PINS[holder].replace('errors ', '_planning_manifest ')})
     _touch(copy, 'r3_source_stations')
     before = copy.MANIFEST.read_bytes()
     with pytest.raises(SystemExit, match='would drift'):
