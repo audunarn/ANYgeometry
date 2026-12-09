@@ -1,4 +1,5 @@
 """Certified source lifts and junction order for default angular arrangements."""
+from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction

@@ -1,4 +1,5 @@
 """Certified membership of closed angular paths without an authored trim certificate."""
+from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
