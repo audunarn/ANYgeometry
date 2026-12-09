@@ -150,17 +150,21 @@ def test_junction_switch_uses_its_declared_inactive_value(enabled):
         ledger.prepare(owned_worker=True)
 
 
+@pytest.mark.parametrize('owner', ['anygeometry._planning_document_scope:_NO_INTERIOR',
+                                   'anygeometry.r3_source_stations:_ACTIVE'])
 @pytest.mark.parametrize('state', ['default', 'set-true', 'set-false', 'set-none', 'set-empty', 'default-true'])
-def test_document_scope_admits_only_its_unset_default(state):
+def test_document_scope_admits_only_its_unset_default(state, owner):
     # The qualified-document scope is inactive only at its unset default False.
     # Any explicit set (including False) or a changed default stays an active context.
-    module = types.ModuleType('anygeometry._planning_document_scope')
-    module._NO_INTERIOR = contextvars.ContextVar('document-scope', default=state == 'default-true')
+    module_name, name = owner.split(':')
+    module = types.ModuleType(module_name)
+    variable = contextvars.ContextVar('scope-switch', default=state == 'default-true')
+    setattr(module, name, variable)
     objects = {}
     report = p.inventory((module,), store_objects=objects)
     ledger = ledger_api().build_ledger(report, objects, modules=(module,))
     values = {'set-true': True, 'set-false': False, 'set-none': None, 'set-empty': ()}
-    token = module._NO_INTERIOR.set(values[state]) if state in values else None
+    token = variable.set(values[state]) if state in values else None
     try:
         if state == 'default':
             ledger.prepare(owned_worker=True)
@@ -169,7 +173,7 @@ def test_document_scope_admits_only_its_unset_default(state):
                 ledger.prepare(owned_worker=True)
     finally:
         if token is not None:
-            module._NO_INTERIOR.reset(token)
+            variable.reset(token)
 
 
 def test_real_document_scope_is_admitted_by_the_worker_ledger_at_rest():
@@ -185,6 +189,20 @@ def test_real_document_scope_is_admitted_by_the_worker_ledger_at_rest():
     ledger.prepare(owned_worker=True)
     with pytest.raises(q.QualificationDecline, match='active context declines'):
         scope._run_without_interior(ledger.prepare, owned_worker=True)
+
+
+def test_real_source_station_switch_is_admitted_only_outside_its_scope():
+    from anygeometry import r3_source_stations as r3
+    module = types.ModuleType(r3.__name__)
+    module._ACTIVE = r3._ACTIVE
+    objects = {}
+    report = p.inventory((module,), store_objects=objects)
+    ledger = ledger_api().build_ledger(report, objects, modules=(module,))
+    ledger.prepare(owned_worker=True)
+    with r3.experimental_source_station_identity():
+        with pytest.raises(q.QualificationDecline, match='active context declines'):
+            ledger.prepare(owned_worker=True)
+    ledger.prepare(owned_worker=True)
 
 
 def test_bounded_generated_provider_record_is_portable_without_runtime_authority(tmp_path,monkeypatch,request):
