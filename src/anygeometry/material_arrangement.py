@@ -3642,9 +3642,9 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
         # exact angular loops; the float chart tangent and midpoint are not decisions of this route.
         chart = domain._stored_angular_chart()
         point = r4_angular_loop.left_probe(chart, curve, tolerance)
-        states = [r4_angular_loop.AngularLoop.bind(chart, boundary).classify(point, tolerance)
-                  for boundary in domain.boundaries]
-        material = states[0] == "Interior" and all(state == "Exterior" for state in states[1:])
+        material = (r4_angular_loop.AngularLoop.bind(chart, domain.boundaries[0]).classify(point, tolerance) == "Interior"
+                    and all(r4_angular_loop.AngularLoop.bind(chart, hole).classify(point, tolerance) == "Exterior"
+                            for hole in domain.boundaries[1:]))
         return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
