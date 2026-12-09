@@ -1754,20 +1754,21 @@ def _rectangular_cylinder(domain, tolerance):
             refuse("the coverage end is not decided within the tolerance")
         if not closed:
             return False
-        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and end at 1 within
-        # the tolerance; the measure of [0, 1] it misses (leading part, internal gaps, trailing part) and the
-        # measure it covers more than once (total length minus the covered measure) are each at most the
-        # tolerance. A retrace, a wrap or an excursion beyond a side end adds length however the pieces are split.
+        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and end at 1, each
+        # end within the tolerance on its own (as before); the summed internal gaps and the measure covered more
+        # than once (total length minus the covered measure) are each at most the tolerance. A retrace, a wrap or an
+        # excursion beyond a side end adds length however the pieces are split. The side ends are NOT summed into
+        # the missing measure (Codex review of C-cap: with the parameter-sweep copy anchoring a split cap's ends
+        # move by the arc's azimuth error, and a summed shortfall rejected a valid split cap).
         lowest = Box(min(lower.lo for lower, _ in intervals), min(lower.hi for lower, _ in intervals))
         begins = within(lowest, 0)
         if begins is None:
             refuse("the coverage start is not decided within the tolerance")
         if not begins:
             return False
-        missing = Box(max(lowest.lo, 0)+gaps.lo+max(1-right.hi, 0), max(lowest.hi, 0)+gaps.hi+max(1-right.lo, 0))
-        if missing.lo > bound:
+        if gaps.lo > bound:
             return False
-        if missing.hi > bound:
+        if gaps.hi > bound:
             refuse("the missing measure of a rectangle side is not decided within the tolerance")
         total = Box(sum(upper.lo-lower.hi for lower, upper in intervals),
                     sum(upper.hi-lower.lo for lower, upper in intervals))

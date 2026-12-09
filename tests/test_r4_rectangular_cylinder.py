@@ -472,3 +472,25 @@ def test_a_piece_below_the_side_start_does_not_hide_a_repeat():
     """Codex review round 2: [-.75t, -.5t], [0, .35], [.35-.625t, .7], [.7-.625t, 1] repeat 1.25t: False."""
     t = 2.**-20
     assert _ruling_side([(-.75*t, -.5*t), (0., .35), (.35-.625*t, .7), (.7-.625*t, 1.)], t) is False
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("split", [False, True])
+def test_side_ends_are_judged_per_end_not_summed(sign, split):
+    """Codex review of C-cap: t = 2**-20, r = 1/8, sweep +-(tau - 2t), bottom cap centre moved by (0, -.65 t S r, 0):
+    the cap covers about [-.65t, 1-.65t], each end within t. Delta anchoring puts the split form's first end at about
+    +.65t; summing leading and trailing shortfalls (1.3t) rejected it. Side ends are checked per end; only internal
+    gaps are summed."""
+    t, r = 2.**-20, 1/8
+    sweep = sign*(math.tau-2*t)
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), r, 1., 0., sweep)
+
+    def at(f, z):
+        return r*math.cos(f*sweep), r*math.sin(f*sweep), z
+
+    centre = (0., -.65*t*sweep*r, 0.)
+    cuts = (0., sweep/2, sweep) if split else (0., sweep)
+    bottom = [ArrangementPath(EllipticArc(centre, (r, 0., 0.), (0., r, 0.), a, b-a)) for a, b in zip(cuts, cuts[1:])]
+    top = ArrangementPath(EllipticArc((0., 0., 1.), (r, 0., 0.), (0., r, 0.), 0., sweep).subcurve(1., 0.))
+    loop = (*bottom, ArrangementPath(LinePath(at(1., 0.), at(1., 1.))), top, ArrangementPath(LinePath(at(0., 1.), at(0., 0.))))
+    assert _rectangular_cylinder(MaterialDomain(15, support, (loop,)), t) is True
