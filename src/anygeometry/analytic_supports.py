@@ -55,6 +55,13 @@ def _inside(cylinder, point, tolerance):
     return angular_patch_contains(cylinder, point, tolerance)
 
 
+def _checker(cancellation_check):
+    def check():
+        if cancellation_check is not None and cancellation_check():
+            raise GeometryError("plane/cylinder support certificate cancelled")
+    return check
+
+
 def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_check=None, face_pair=None):
     """All exact intersections within a Cylinder's native finite rectangle."""
     if not isinstance(plane, Plane) or not isinstance(cylinder, Cylinder):
@@ -102,13 +109,16 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
         # can give their exact-rational polynomial zero or two roots instead of
         # the single generator (depending only on the seam rotation). Preserve
         # the geometric tangency identity before forming that polynomial.
+        from .r4_legacy_plane_cylinder import certify_parallel
         normal_length = float(np.linalg.norm(normal))
         if abs(center) == cylinder.radius * normal_length:
             start = cylinder.origin - center / float(normal @ normal) * normal
+            segments = ()
             if _inside(cylinder, start, tolerance):
                 end = start + cylinder.height * cylinder.axis
-                return SupportIntersection(segments=((tuple(start), tuple(end)),))
-            return SupportIntersection()
+                segments = ((tuple(start), tuple(end)),)
+            certify_parallel(plane, cylinder, segments, tolerance, _checker(cancellation_check))
+            return SupportIntersection(segments=segments)
         angles = _linear_events(center, cosine, sine, cylinder, angle_tolerance,
                                 cancellation_check)
         segments = []
@@ -117,6 +127,7 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             end = start+cylinder.height*cylinder.axis
             if not any(np.linalg.norm(start-np.asarray(item[0])) <= tolerance for item in segments):
                 segments.append((tuple(start), tuple(end)))
+        certify_parallel(plane, cylinder, segments, tolerance, _checker(cancellation_check))
         return SupportIntersection(segments=tuple(segments))
     ellipse = EllipticArc(
         cylinder.origin-center/axial*cylinder.axis,
@@ -132,17 +143,24 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     if abs(abs(cylinder.sweep_angle)-math.tau) <= angle_tolerance:
         events.append(cylinder.start_angle+.5*cylinder.sweep_angle)
     events = _ordered(events, cylinder, angle_tolerance)
-    curves, points = [], []
+    curves, points, inside, emitted = [], [], [], []
     for start, end in zip(events, events[1:]):
         curve = EllipticArc(ellipse.center, ellipse.u_vector, ellipse.v_vector, start, end-start)
-        if _inside(cylinder, curve.evaluate(.5), tolerance):
+        kept = _inside(cylinder, curve.evaluate(.5), tolerance)
+        inside.append(kept)
+        if kept:
             curves.append(curve)
     for angle in events:
         point = ellipse.evaluate(min(1., max(0., (angle-cylinder.start_angle)/cylinder.sweep_angle)))
-        if _inside(cylinder, point, tolerance) and not any(
+        kept = _inside(cylinder, point, tolerance) and not any(
             np.linalg.norm(point-curve.evaluate(t)) <= tolerance
-            for curve in curves for t in (0., 1.)):
+            for curve in curves for t in (0., 1.))
+        emitted.append(kept)
+        if kept:
             points.append(tuple(point))
+    # R4 E6: the records above are published unchanged only when proved against the exact stored supports.
+    from .r4_legacy_plane_cylinder import certify_elliptic
+    certify_elliptic(plane, cylinder, events, inside, emitted, ellipse, tolerance, _checker(cancellation_check))
     return SupportIntersection(curves=tuple(curves), points=tuple(points))
 
 
