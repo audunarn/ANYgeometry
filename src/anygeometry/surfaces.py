@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 from dataclasses import dataclass
 from functools import cached_property
@@ -697,7 +699,32 @@ decision 19). Platform-tested against mpmath by ``tests/test_r4_angular_window.p
 
 _EPS = float(np.finfo(float).eps)
 _UNDERFLOW = 2.0**-1040     # absolute allowance for every gradual-underflow rounding of a bound below
-_LIFT_ARITHMETIC = 2.0**-20  # the exact fallback refuses when main's reduction alone may err by more
+_LIFT_ARITHMETIC = 2.0**-20  # the reduction-error ceiling, and the accuracy a full or multi-turn value must have
+_F64 = np.dtype(np.float64)
+
+
+def _rounding(*operands):
+    """``(eps, underflow allowance)`` of the coarsest binary floating operand, or ``None``.
+
+    Main keeps its operands' dtypes (a subclass frame may be float32, and a Python float times a float32
+    array stays float32), so a float bound uses the coarsest operand's eps and gradual-underflow unit
+    (binary64: ``_EPS``, ``_UNDERFLOW``). An operand that is not a binary float (int, object) has no float
+    bound: ``None``, and the caller decides exactly.
+    """
+    eps, tiny = _EPS, 2.0**-1074
+    for operand in operands:
+        if type(operand) is float:
+            continue
+        dtype = getattr(operand, "dtype", None)
+        if dtype is None:
+            dtype = np.asarray(operand).dtype
+        if dtype is _F64 or dtype == _F64:
+            continue
+        if dtype.kind != "f":
+            return None
+        info = np.finfo(dtype)
+        eps, tiny = max(eps, float(info.eps)), max(tiny, float(info.smallest_subnormal))
+    return eps, 2.0**34 * tiny
 
 
 def _arithmetic_error(angle, start, sweep) -> float:
@@ -706,80 +733,100 @@ def _arithmetic_error(angle, start, sweep) -> float:
             + 64.0 * _EPS * max(1.0, abs(angle), abs(start), abs(sweep)))
 
 
-def _certify_lift(start, sweep, angle, outputs) -> None:
-    """A chart of a full turn or more (``|sweep| >= 2 pi``): main's value must be a finite lift.
-
-    Every lift of the azimuth inside such a chart is a coordinate of the same point (a full turn's
-    seam has two; a chart of more than one turn has two over a whole arc). Choosing between them is a
-    coordinate convention: patch decisions on such charts are refused by ``angular_patch_contains``
-    (``unbound_full_or_multiple_turn``) and a full turn's material domain lifts along its curves
-    (``periodic_coordinates``). Refused: a non-finite coordinate, or a reduction whose error alone may
-    exceed ``_LIFT_ARITHMETIC`` (a huge ``|start|``: the value need not be a lift of the point at all).
-    """
-    if not all(math.isfinite(value) for value in outputs):
-        raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
-    if not _arithmetic_error(angle, start, sweep) <= _LIFT_ARITHMETIC:
-        raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
+def _filter_arithmetic(angle, start, sweep) -> float:
+    """``_arithmetic_error`` for the float filters: scaled to the coarsest of ``start``/``sweep``'s dtypes
+    (``inf``, no filter, when one is not a binary float)."""
+    rounding = _rounding(start, sweep)
+    if rounding is None:
+        return math.inf
+    return _arithmetic_error(angle, float(start), float(sweep)) * (rounding[0] / _EPS)
 
 
 class AngularWindowRefusal(GeometryError):
-    """A partial angular chart could not certify which turn a point's azimuth is reported on.
+    """An angular chart could not certify the azimuth coordinate it reports.
 
     ``Cylinder.local_uv`` / ``Cone.local_uv`` report the azimuth of a partial chart in the window
-    ``start + sweep/2 +- pi`` (``_angle_on_sweep``). Refused: a turn that is neither certified nor a
-    tie at the cut (owner decision A), a non-finite chart coordinate, a reduction (huge ``|start|``)
-    that cannot identify the lift.
+    ``start + sweep/2 +- pi`` (``_angle_on_sweep``); a full or multi-turn chart reports one lift.
+    Refused: a turn that is neither certified nor a tie at the cut (owner decision A), a full or
+    multi-turn value not certified to be a lift of the exact ray, a direction without azimuth, a
+    non-finite chart coordinate, a reduction (huge ``|start|``) that cannot identify the lift, a
+    NumPy floating-point error raised under strict ``np.errstate`` settings.
     """
 
     predicate = "angular_window"
 
 
+class AngularWindowFloatingPointRefusal(AngularWindowRefusal, FloatingPointError):
+    """A NumPy floating-point error (strict ``np.errstate``) in an angular chart coordinate: a typed
+    refusal that is still a ``FloatingPointError``, so main's handlers and contract keep catching it."""
+
+
 def _l1(vector) -> float:
-    first, second, third = vector.tolist()
+    first, second, third = np.asarray(vector).tolist()
     return abs(first) + abs(second) + abs(third)
 
 
+_POINT_TURN_UNCERTIFIED = contextvars.ContextVar("anygeometry_point_turn_uncertified", default=None)
+
+
+@contextlib.contextmanager
+def point_turn_uncertified(support):
+    """Within this block ``support.local_uv`` (also via a subclass that delegates to it) does not
+    certify its azimuth: the caller replaces it (a cone apex's azimuth is the direction's)."""
+    token = _POINT_TURN_UNCERTIFIED.set(support)
+    try:
+        yield
+    finally:
+        _POINT_TURN_UNCERTIFIED.reset(token)
+
+
 def _angular_local_uv(support, point, *, certify=True) -> tuple[float, float]:
-    """``(u, v)`` of ``point`` on a Cylinder or Cone chart (R4 A3/A4: turn certified, values unchanged).
+    """``(u, v)`` of ``point`` on a Cylinder or Cone chart (R4 A3/A4: azimuth certified, values unchanged).
 
     The values are main's: ``arctan2`` of the rounded radial coordinates, wrapped by
-    ``_angle_on_sweep``; every support attribute is read once and the same snapshot feeds the value
-    and its certificate. Values a whole turn apart are the same point, so the only decision is the
-    turn. For a partial chart (``|sweep| < 2 pi``) the turn is certified by ``_certify_turn``; for a
-    full turn or more, ``_certify_lift`` (any finite lift is the chart's coordinate of the point).
+    ``_angle_on_sweep``, in the operands' own dtypes; every support attribute is read once and the same
+    snapshot feeds the value and its certificate (``_certify_azimuth``). Not certified inside
+    ``point_turn_uncertified(support)``. A NumPy floating-point error is a typed refusal.
     """
     vector = _vector3(point, "point")
+    certify = certify and _POINT_TURN_UNCERTIFIED.get() is not support
     origin, axis = support.origin, support.axis
     radial_direction, circumferential = support.radial_direction, support.circumferential_direction
     start, sweep = support.start_angle, support.sweep_angle
-    offset = vector - origin
-    axial = float(offset @ axis)
-    radial = offset - axial * axis
-    y = radial @ circumferential
-    x = radial @ radial_direction
-    angle = float(np.arctan2(y, x))
-    delta = _angle_on_sweep(angle, start, sweep)
-    u, v = delta / sweep, axial / support.height
-    if certify and not abs(sweep) < 2.0 * math.pi:
-        _certify_lift(float(start), float(sweep), angle, (u, v))
-    elif certify:
+    try:
+        offset = vector - origin
+        axial = float(offset @ axis)
+        radial = offset - axial * axis
+        y = radial @ circumferential
+        x = radial @ radial_direction
+        angle = float(np.arctan2(y, x))
+        delta = _angle_on_sweep(angle, start, sweep)
+        u, v = delta / sweep, axial / support.height
+    except FloatingPointError as error:
+        raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the chart coordinate ({error})") from error
+    if not certify:
+        return u, v
+    rounding = _rounding(vector, origin, axis, radial_direction, circumferential)
+    if rounding is None:
+        error = math.inf
+    else:
         frame = max(1.0, _l1(axis), _l1(radial_direction), _l1(circumferential))
         # Four rounded stages of at most three terms (offset, axial dot, radial, dot): below
-        # 48 u A K**3 when no result underflows; 128 u = 2**-46 leaves slack for the (1 + u) factors,
-        # and _UNDERFLOW covers the absolute error of every gradual-underflow rounding.
-        error = 2.0**-46 * (_l1(vector) + _l1(origin)) * frame**3 + _UNDERFLOW
+        # 48 u A K**3 when no result underflows; 128 u = 64 eps (2**-46 in binary64) leaves slack for the
+        # (1 + u) factors, and the allowance covers the absolute error of every gradual-underflow rounding.
+        error = 64.0 * rounding[0] * (_l1(vector) + _l1(origin)) * (frame * frame * frame) + rounding[1]
 
-        def exact_xy():
-            from .exact_predicates import exact
+    def exact_xy():
+        from .exact_predicates import exact
 
-            exact_axis = [exact(value) for value in axis.tolist()]
-            exact_offset = [exact(p) - exact(o) for p, o in zip(vector.tolist(), origin.tolist(), strict=True)]
-            along_axis = _exact_dot(exact_offset, exact_axis)
-            exact_radial = [o - along_axis * a for o, a in zip(exact_offset, exact_axis, strict=True)]
-            return (_exact_dot(exact_radial, [exact(value) for value in radial_direction.tolist()]),
-                    _exact_dot(exact_radial, [exact(value) for value in circumferential.tolist()]))
+        exact_axis = [exact(value) for value in np.asarray(axis).tolist()]
+        exact_offset = [exact(p) - exact(o) for p, o in zip(vector.tolist(), np.asarray(origin).tolist(), strict=True)]
+        along_axis = _exact_dot(exact_offset, exact_axis)
+        exact_radial = [o - along_axis * a for o, a in zip(exact_offset, exact_axis, strict=True)]
+        return (_exact_dot(exact_radial, [exact(value) for value in np.asarray(radial_direction).tolist()]),
+                _exact_dot(exact_radial, [exact(value) for value in np.asarray(circumferential).tolist()]))
 
-        _certify_turn(float(start), float(sweep), float(x), float(y), error, angle, delta, (u, v), exact_xy)
+    _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
     return u, v
 
 
@@ -790,37 +837,111 @@ def _exact_dot(a, b):
 
 
 def angular_direction_on_sweep(support, direction) -> float:
-    """``_angle_on_sweep`` of the azimuth of ``direction`` (a cone apex's chart limit), turn certified.
+    """``_angle_on_sweep`` of the azimuth of ``direction`` (a cone apex's chart limit), certified.
 
-    Bit-identical to main's ``atan2(d . c, d . r)`` wrapped by ``_angle_on_sweep``. The two dots have
-    at most ``2**-50 |d|_1 K`` rounding each (``gamma_3`` with slack) plus ``_UNDERFLOW``; the turn is
-    certified by ``_certify_turn`` with truth the exact dots of the same stored doubles.
+    Bit-identical to main's ``atan2(d . c, d . r)`` wrapped by ``_angle_on_sweep``, in the operands' own
+    dtypes. The two dots have at most ``4 eps |d|_1 K`` rounding each (``gamma_3`` with slack; ``eps``
+    of the coarsest operand) plus the underflow allowance; certified by ``_certify_azimuth`` with truth
+    the exact dots of the same stored values. A direction without azimuth (exact ``X = Y = 0``: a zero
+    derivative, or one along the axis) is refused; so is a NumPy floating-point error.
     """
-    direction = np.asarray(direction, dtype=float)   # main's dot promotes to float64 the same way
+    direction = np.asarray(direction)                # main's dtypes: the dot promotes as main's did
     radial_direction, circumferential = support.radial_direction, support.circumferential_direction
     start, sweep = support.start_angle, support.sweep_angle
-    x = float(direction @ radial_direction)
-    y = float(direction @ circumferential)
-    angle = math.atan2(y, x)
-    delta = _angle_on_sweep(angle, start, sweep)
-    if not abs(sweep) < 2.0 * math.pi:
-        _certify_lift(float(start), float(sweep), angle, (delta / sweep,))
+    try:
+        x = float(direction @ radial_direction)
+        y = float(direction @ circumferential)
+        angle = math.atan2(y, x)
+        delta = _angle_on_sweep(angle, start, sweep)
+    except FloatingPointError as error:
+        raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the direction azimuth ({error})") from error
+    rounding = _rounding(direction, radial_direction, circumferential)
+    if rounding is None or direction.shape != (3,):
+        error = math.inf
     else:
         frame = max(1.0, _l1(radial_direction), _l1(circumferential))
-        error = 2.0**-50 * float(np.sum(np.abs(direction))) * frame + _UNDERFLOW
+        error = 4.0 * rounding[0] * _l1(direction) * frame + rounding[1]
 
-        def exact_xy():
-            from .exact_predicates import exact
+    def exact_xy():
+        from .exact_predicates import exact
 
-            values = [exact(value) for value in direction.tolist()]
-            return (_exact_dot(values, [exact(value) for value in radial_direction.tolist()]),
-                    _exact_dot(values, [exact(value) for value in circumferential.tolist()]))
+        values = [exact(value) for value in direction.tolist()]
+        return (_exact_dot(values, [exact(value) for value in np.asarray(radial_direction).tolist()]),
+                _exact_dot(values, [exact(value) for value in np.asarray(circumferential).tolist()]))
 
-        _certify_turn(float(start), float(sweep), x, y, error, angle, delta, (delta / sweep,), exact_xy)
+    _certify_azimuth(start, sweep, x, y, error, angle, delta, (delta / sweep,), exact_xy, point=False)
     return delta
 
 
-def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) -> None:
+def _certify_azimuth(start, sweep, x, y, error, angle, delta, outputs, exact_xy, *, point) -> None:
+    """Certify the azimuth coordinate ``delta`` (radians from start) or refuse (``AngularWindowRefusal``).
+
+    Finite ``outputs`` are required. A partial chart (``|sweep| < 2 pi``): the turn, ``_certify_turn``.
+    A chart of a full turn or more: every lift of the azimuth inside it is a coordinate of the same point
+    (a full turn's seam has two; a chart of more than one turn two over a whole arc); choosing between them
+    is a coordinate convention (owner decision 36: main's value is kept; patch decisions on such charts are
+    refused by ``angular_patch_contains``, a full turn's material domain lifts along its curves). The value
+    must still be a lift of the exact ray: ``start + delta`` within ``_LIFT_ARITHMETIC`` of the exact
+    azimuth modulo whole turns. Float filter (as ``_certify_turn``): ``6 error <= rho`` and ``margin <=
+    _LIFT_ARITHMETIC``; otherwise ``_exact_ray``. A direction (``point=False``) whose exact ``X = Y = 0``
+    has no azimuth and is refused; a point there is on the axis, where every azimuth names it.
+    """
+    if not all(math.isfinite(value) for value in outputs):
+        raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
+    if abs(sweep) < 2.0 * math.pi:
+        _certify_turn(start, sweep, x, y, error, angle, delta, exact_xy, point=point)
+        return
+    rho = math.hypot(x, y)
+    if math.isfinite(x) and math.isfinite(y) and math.isfinite(rho) and math.isfinite(error) \
+            and 0.0 < rho and 6.0 * error <= rho \
+            and 5.0 * error / rho + _filter_arithmetic(angle, start, sweep) <= _LIFT_ARITHMETIC:
+        return
+    if not _arithmetic_error(angle, float(start), float(sweep)) <= _LIFT_ARITHMETIC:
+        raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
+    _exact_ray(start, delta, *exact_xy(), point=point)
+
+
+def _no_azimuth(point) -> None:
+    if not point:
+        raise AngularWindowRefusal("angular_window: the direction has no azimuth (zero or along the axis)")
+
+
+def _exact_ray(start, delta, x, y, *, point) -> None:
+    """Accept when ``start + delta`` is within ``_LIFT_ARITHMETIC`` of the azimuth of exact ``(x, y)``.
+
+    Rotating ``(x, y)`` by ``-(start + delta)`` gives ``(along, across)``; the angle between the ray and the
+    reported direction is ``atan2(|across|, along) <= |across| / along`` when ``along > 0``.
+    """
+    from fractions import Fraction
+
+    from .exact_predicates import L_MAX, Canonical, _BudgetExhausted, exact
+
+    if not x and not y:
+        _no_azimuth(point)
+        return
+    shift = max(abs(x), abs(y))
+    scale = Fraction(2) ** -(shift.numerator.bit_length() - shift.denominator.bit_length())
+    x, y = x * scale, y * scale
+    reported = exact(start) + exact(delta)
+    tolerance = Fraction(_LIFT_ARITHMETIC)
+    for level in range(1, L_MAX + 1):
+        engine = Canonical(level)
+        try:
+            sine, cosine = engine.sincos(reported)
+            along = engine.add(engine.mul(x, cosine), engine.mul(y, sine))
+            across = engine.sub(engine.mul(y, cosine), engine.mul(x, sine))
+        except _BudgetExhausted:
+            continue
+        widest = max(abs(across.lo), abs(across.hi))
+        if along.lo > 0 and widest <= tolerance * along.lo:
+            return
+        nearest = Fraction(0) if across.lo <= 0 <= across.hi else min(abs(across.lo), abs(across.hi))
+        if along.hi <= 0 or nearest > tolerance * along.hi:
+            break                               # proved: not a lift of the exact ray
+    raise AngularWindowRefusal("angular_window: the reported value is not certified to be a lift of the exact ray")
+
+
+def _certify_turn(start, sweep, x, y, error, angle, delta, exact_xy, *, point) -> None:
     """Certify the turn ``delta`` (radians from start) is reported on, or refuse (``AngularWindowRefusal``).
 
     Truth is the exact-arithmetic value of the same formula on the same stored doubles: ``X, Y`` (the
@@ -828,8 +949,9 @@ def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) ->
     ``(X, Y)`` turned to the chart centre ``m = start + sweep/2``, ``theta`` in ``(-pi, pi]``. Certified
     means ``|delta - delta*| < pi``: the reported value is on the exact lift's turn.
 
-    Preconditions: a partial chart (``|sweep| < 2 pi``; see ``_certify_lift`` otherwise) and finite
-    outputs (an exact orientation never authorizes a non-finite coordinate).
+    Preconditions: a partial chart (``|sweep| < 2 pi``; see ``_certify_azimuth`` otherwise) and finite
+    outputs (an exact orientation never authorizes a non-finite coordinate). The reduction term of the
+    float filter is scaled to the dtypes of ``start``/``sweep`` (``_filter_arithmetic``).
 
     Float filter, only when ``x``, ``y``, ``rho = hypot(x, y)`` and ``error`` are finite, ``rho > 0``
     and ``6 error <= rho``. The caller bounds ``|x - X|, |y - Y| <= error``; then the direction error
@@ -849,7 +971,8 @@ def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) ->
 
     Exact decision (that case, or when the float filter has no bound: near the axis, underflow,
     overflow). It refuses when main's reduction alone may err by more than ``_LIFT_ARITHMETIC`` (a huge
-    ``|start|``). On the axis (``X = Y = 0``) every azimuth is the same point. Otherwise ``(X, Y)`` is
+    ``|start|``). On the axis (``X = Y = 0``) every azimuth is the same point; a direction there has no
+    azimuth and is refused. Otherwise ``(X, Y)`` is
     scaled by a power of two and ``theta`` enclosed by ``Canonical.atan2``; accepted when ``delta`` is
     within ``pi`` of every ``delta*`` in the enclosure, or (option A) when it is within ``pi`` of the
     other turn ``delta* +- 2 pi`` and both turns lie strictly outside the patch. Where ``atan2`` has no
@@ -858,30 +981,31 @@ def _certify_turn(start, sweep, x, y, error, angle, delta, outputs, exact_xy) ->
     ``delta`` is within ``pi/2`` of one of the cut's turns ``sweep/2 +- pi``. A failure to prove
     ``outside`` only refines; it never ends the search.
     """
-    if not all(math.isfinite(value) for value in outputs):
-        raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
+    filtered = _filter_arithmetic(angle, start, sweep)
+    start, sweep = float(start), float(sweep)
     side = delta - 0.5 * sweep
     arithmetic = _arithmetic_error(angle, start, sweep)
     rho = math.hypot(x, y)
     if math.isfinite(x) and math.isfinite(y) and math.isfinite(rho) and math.isfinite(error) \
-            and 0.0 < rho and 6.0 * error <= rho:
-        margin = 5.0 * error / rho + arithmetic
+            and math.isfinite(filtered) and 0.0 < rho and 6.0 * error <= rho:
+        margin = 5.0 * error / rho + filtered
         if math.pi - abs(side) > 2.0 * margin:
             return
         if math.pi - 0.5 * abs(sweep) > 4.0 * margin:
             return                       # option A: the tie at the cut, main's value
     if not arithmetic <= _LIFT_ARITHMETIC:
         raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
-    _exact_turn(start, sweep, *exact_xy(), delta)
+    _exact_turn(start, sweep, *exact_xy(), delta, point=point)
 
 
-def _exact_turn(start, sweep, x, y, delta) -> None:
+def _exact_turn(start, sweep, x, y, delta, *, point) -> None:
     from fractions import Fraction
 
     from .exact_predicates import L_MAX, Canonical, _BudgetExhausted, _NotEvaluable, exact
 
     if not x and not y:
-        return                          # on the axis: every azimuth is this point
+        _no_azimuth(point)              # a direction: no azimuth; a point on the axis: every azimuth
+        return
     shift = max(abs(x), abs(y))
     scale = Fraction(2) ** -(shift.numerator.bit_length() - shift.denominator.bit_length())
     x, y = x * scale, y * scale

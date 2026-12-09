@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, _angle_on_sweep, _angular_local_uv, angular_direction_on_sweep  # noqa: F401
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, angular_direction_on_sweep, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -714,9 +714,12 @@ class MaterialDomain:
         support = self.support
         if not isinstance(support, Cone):
             return False
-        offset = np.asarray(point)-support.origin
-        radial = offset-float(offset @ support.axis)*np.asarray(support.axis)
-        return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
+        try:
+            offset = np.asarray(point)-support.origin
+            radial = offset-float(offset @ support.axis)*np.asarray(support.axis)
+            return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
+        except FloatingPointError as error:     # strict np.errstate settings: a typed refusal
+            raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the apex test ({error})") from error
 
     def _extruded_uv(self, curve, parameter):
         support = self.support
@@ -758,10 +761,11 @@ class MaterialDomain:
         point = curve.evaluate(parameter)
         if not self.at_apex(point):
             return np.asarray(self.support.local_uv(point))
-        # Main's point azimuth at the apex is replaced below, so only its axial value is kept (uncertified
-        # u); a subclass's own local_uv is main's call. The coordinates returned must be finite.
-        uv = (np.asarray(_angular_local_uv(self.support, point, certify=False))
-              if type(self.support).local_uv is Cone.local_uv else np.asarray(self.support.local_uv(point)))
+        # Main's point azimuth at the apex is replaced below, so it is not certified (also through a
+        # subclass local_uv that delegates to Cone's); the call itself is main's. The coordinates
+        # returned must be finite.
+        with point_turn_uncertified(self.support):
+            uv = np.asarray(self.support.local_uv(point))
         # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
         direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
         uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle

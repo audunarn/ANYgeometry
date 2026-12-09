@@ -334,3 +334,143 @@ def test_apex_keeps_a_cone_subclass_own_local_uv():
     cone = Quarter((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
     uv = MaterialDomain(1, cone, ()).uv(LinePath(cone.evaluate(.5, 1), cone.evaluate(.5, 0)), 0.0)
     assert uv[0] == pytest.approx(.5) and uv[1] == .25
+
+
+# Codex review round 3 (2026-12-09, owner decision 37): the five named items, each as a class.
+
+def _exact_azimuth(support, xyz):
+    """mpmath azimuth of the exact dots of the same stored doubles (a direction or radial offset)."""
+    mpmath.mp.prec = 3000
+    d = [mpmath.mpf(float(v)) for v in xyz]
+    x = sum(a * mpmath.mpf(float(b)) for a, b in zip(d, support.radial_direction))
+    y = sum(a * mpmath.mpf(float(b)) for a, b in zip(d, support.circumferential_direction))
+    return mpmath.atan2(y, x)
+
+
+def _is_a_lift(support, value, xyz, tolerance=2.0**-20):
+    """``start + value`` is the exact azimuth modulo whole turns, within ``tolerance``."""
+    offset = mpmath.mpf(support.start_angle) + mpmath.mpf(value) - _exact_azimuth(support, xyz)
+    offset -= 2 * mpmath.pi * mpmath.floor(offset / (2 * mpmath.pi) + mpmath.mpf(1) / 2)
+    return abs(offset) <= tolerance
+
+
+@pytest.mark.parametrize("sweep", [2 * math.pi, 7.0, -7.0])
+def test_a_full_or_multi_turn_value_must_be_a_lift_of_the_exact_ray(sweep):
+    tiny = math.ulp(0.0)
+    support = Cylinder((0, 0, 0), (0, 0, 1), (4, 3, 0), tiny, 1.0, 0.0, sweep)
+    for point in ((tiny, 0.0, 0.5), (3 * tiny, -tiny, 0.0)):
+        try:
+            u, _ = support.local_uv(point)
+        except AngularWindowRefusal:
+            continue
+        assert _is_a_lift(support, u * sweep, point)
+    with pytest.raises(AngularWindowRefusal):
+        support.local_uv((tiny, 0.0, 0.5))           # main: -pi/4 for the exact -0.6435 ray
+    cone = Cone((0, 0, 0), (0, 0, 1), (4, 3, 0), 1.0, 0.0, 1.0, 0.0, sweep)
+    with pytest.raises(AngularWindowRefusal):
+        angular_direction_on_sweep(cone, np.asarray((tiny, 0.0, -1.0)))
+    ordinary = Cylinder((0, 0, 0), (0, 0, 1), (4, 3, 0), 1.0, 1.0, 0.0, sweep)
+    for point in ((0.8, 0.6, 0.5), (-0.3, 0.2, 0.1), (1e-3, -2e-3, 0.0)):
+        assert _bits(ordinary.local_uv(point)) == _bits(_main_local_uv(ordinary, point))
+
+
+def test_a_multi_turn_material_domain_does_not_report_a_wrong_ray():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    tiny = math.ulp(0.0)
+    support = Cylinder((0, 0, 0), (0, 0, 1), (4, 3, 0), tiny, 1.0, 0.0, 7.0)
+    with pytest.raises(AngularWindowRefusal):
+        MaterialDomain(1, support, ()).uv(LinePath((tiny, 0, 0), (tiny, 0, 1)), 0.5)
+
+
+@pytest.mark.parametrize("sweep", [1.0, 2 * math.pi - 4e-15, 7.0])
+def test_a_direction_without_azimuth_refuses(sweep):
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 2.5, sweep)
+    for direction in ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -0.0, -3.0)):
+        with pytest.raises(AngularWindowRefusal, match="azimuth"):
+            angular_direction_on_sweep(cone, np.asarray(direction))
+    # A point on the axis is still a point (every azimuth names it).
+    assert _bits(cone.local_uv((0.0, 0.0, 0.5))) == _bits(_main_local_uv(cone, (0.0, 0.0, 0.5)))
+
+
+def test_an_apex_reached_with_a_zero_first_derivative_refuses():
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 2.5, 1.0)
+    apex = cone.evaluate(.9, 1)
+    curve = BezierPath((apex, apex, cone.evaluate(.9, .5), cone.evaluate(.9, 0)))
+    with pytest.raises(AngularWindowRefusal, match="azimuth"):
+        MaterialDomain(1, cone, ()).uv(curve, 0.0)
+
+
+def test_strict_numpy_error_settings_give_a_typed_refusal():
+    # Typed (AngularWindowRefusal) and still a FloatingPointError (main's contract,
+    # tests/test_scalar_path_equivalence.py).
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.surfaces import AngularWindowFloatingPointRefusal
+    from anygeometry.material_arrangement import MaterialDomain
+
+    with np.errstate(over="raise", invalid="raise", under="raise"):
+        for sweep in (2.0, 2 * math.pi, 7.0):
+            far = Cylinder((-1e308, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.0, sweep)
+            with pytest.raises(AngularWindowFloatingPointRefusal):
+                far.local_uv((1e308, 0.0, 0.0))
+        diagonal = Cone((0, 0, 0), (0, 0, 1), (1, 1, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
+        with pytest.raises(AngularWindowRefusal):
+            angular_direction_on_sweep(diagonal, np.asarray((1.5e308, 1.5e308, 0.0)))
+        cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
+        with pytest.raises(AngularWindowRefusal):
+            MaterialDomain(1, cone, ()).uv(LinePath((1e155, 0.0, 1.0), (0.0, 0.0, 1.0)), 0.0)
+        ordinary = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2.0)
+        assert ordinary.local_uv((0.6, 0.8, 0.5)) == _main_local_uv(ordinary, (0.6, 0.8, 0.5))
+
+
+def test_apex_keeps_a_delegating_cone_subclass_answer():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    class KeepV(Cone):
+        def local_uv(self, point):
+            return super().local_uv(point)[0], .25
+
+    for kind, expected_v in ((KeepV, .25), (Cone, 1.0)):
+        cone = kind((0, 0, 0), (1, 2, 3), (1, 0, 0), 1.0, 0.0, 1.0, 0.0, 5.0)
+        uv = MaterialDomain(1, cone, ()).uv(LinePath(cone.evaluate(.5, 1), cone.evaluate(.5, 0)), 0.0)
+        assert uv[0] == pytest.approx(.5) and uv[1] == pytest.approx(expected_v)
+
+
+def test_float32_frames_keep_mains_bits():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    class Float32Cone(Cone):
+        @property
+        def circumferential_direction(self):
+            return np.asarray(super().circumferential_direction, dtype=np.float32)
+
+    class Float32Line(LinePath):
+        def derivative(self, parameter):
+            return np.asarray(super().derivative(parameter), dtype=np.float32)
+
+    cone = Float32Cone((0, 0, 0), (0, 0, 1), (4, 3, 0), 1.0, 0.0, 1.0, 0.0, 2.0)
+    line = Float32Line((0, 0, 1), (.31234, .92345, 0))
+    direction = np.asarray(line.derivative(0.0)) * 1.
+    angle = math.atan2(float(direction @ cone.circumferential_direction), float(direction @ cone.radial_direction))
+    main = _angle_on_sweep(angle, 0.0, 2.0) / 2.0
+    assert _bits([MaterialDomain(1, cone, ()).uv(line, 0.0)[0]]) == _bits([main])
+    assert _bits([angular_direction_on_sweep(cone, direction)]) == _bits([_angle_on_sweep(angle, 0.0, 2.0)])
+    for point in ((0.3, 0.2, 0.4), (-0.5, 0.1, 0.9)):
+        assert _bits(cone.local_uv(point)) == _bits(_main_local_uv(cone, point))
+
+
+def test_a_huge_subclass_frame_does_not_leak_an_overflow_error():
+    class Scaled(Cylinder):
+        @property
+        def circumferential_direction(self):
+            return 1e110 * super().circumferential_direction
+
+    support = Scaled((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 1.0, 0.3, 2.0)
+    point = (0.6, 0.8, 0.5)
+    assert _bits(support.local_uv(point)) == _bits(_main_local_uv(support, point))
