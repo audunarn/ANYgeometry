@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction as F
 from functools import cmp_to_key
 from itertools import combinations
+import math
 from math import isfinite
 
 from .arrangement_geometry import BezierPath, LinePath
@@ -714,7 +715,11 @@ def _sign(box):
     raise _BudgetExhausted()
 
 
-def _half(ray):
+def _half(ray, cut=None):
+    if cut is not None:
+        # Rotate into the frame of the junction's cut direction (exact rationals).
+        ray = (_add(_scale(ray[0], cut[0]), _scale(ray[1], cut[1])),
+               _sub(_scale(ray[1], cut[0]), _scale(ray[0], cut[1])))
     vertical = _sign(ray[1])
     if vertical:
         return 0 if vertical > 0 else 1
@@ -734,14 +739,19 @@ def _curvature_key(direction, acceleration):
     return _scale(_divide(_square(signed_cross), length_sixth), sign)
 
 
-def compare_endpoints(first, second):
-    """Compare outgoing rays, using signed curvature only for a proved ray tie."""
+def compare_endpoints(first, second, cut=None):
+    """Compare outgoing rays, using signed curvature only for a proved ray tie.
+
+    The linear order starts at the chart's +x direction unless ``cut`` (an
+    exact direction, the same for every comparison at one junction) is given;
+    either way the cyclic order is the same.
+    """
     for level in range(L_MAX + 1):
         engine = Canonical(level)
         try:
             first_ray, first_acceleration = first.jet(engine)
             second_ray, second_acceleration = second.jet(engine)
-            first_half, second_half = _half(first_ray), _half(second_ray)
+            first_half, second_half = _half(first_ray, cut), _half(second_ray, cut)
             if first_half != second_half:
                 return -1 if first_half < second_half else 1
             orientation = _sign(_det(first_ray, second_ray))
@@ -755,6 +765,32 @@ def compare_endpoints(first, second):
         except _BudgetExhausted:
             continue
     first.ordering.refuse("outgoing_order", "tangent or signed curvature tie is not separable")
+
+
+def junction_cut(endpoints):
+    """An exact cut direction in the widest angular gap between a junction's rays.
+
+    Used only after the +x cut could not place a ray. The rounded angles
+    only choose the cut; every half-plane and orientation decision made with
+    it is still certified by ``compare_endpoints``. Returns None if a ray
+    has no enclosure.
+    """
+    angles = []
+    for endpoint in endpoints:
+        for level in range(L_MAX + 1):
+            try:
+                ray, _ = endpoint.jet(Canonical(level))
+            except _BudgetExhausted:
+                continue
+            angles.append(math.atan2(float((ray[1].lo+ray[1].hi)/2), float((ray[0].lo+ray[0].hi)/2)))
+            break
+        else:
+            return None
+    angles.sort()
+    gaps = [(b - a, a) for a, b in zip(angles, angles[1:])] + [(angles[0] + math.tau - angles[-1], angles[-1])]
+    width, low = max(gaps)
+    middle = low + width/2
+    return F(math.cos(middle)), F(math.sin(middle))
 
 
 def order_outgoing(ordering, outgoing, check):

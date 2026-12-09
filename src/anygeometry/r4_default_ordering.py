@@ -63,7 +63,24 @@ def order_outgoing(chart, edges, outgoing, check):
                     chart.refuse("cone_ordering", "junction mixes regular and collapsed chart endpoints")
                 entries.sort(key=cmp_to_key(lambda a, b: _compare_apex(endpoints[a[2:]], endpoints[b[2:]])))
                 continue
-        entries.sort(key=cmp_to_key(lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]])))
+        try:
+            entries.sort(key=cmp_to_key(lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]])))
+        except TrimMembershipRefusal:
+            # A ray on the +x cut whose side is not decidable (an axial rate that
+            # is exactly 0 but only enclosed) leaves the linear order undecided,
+            # not the cyclic one. Retry the whole junction from one cut in its
+            # widest ray gap; the cycle walk reads only cyclic successors.
+            cut = order.junction_cut(endpoints.values())
+            if cut is None:
+                raise
+            try:
+                entries.sort(key=cmp_to_key(
+                    lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]], cut)))
+            except TrimMembershipRefusal:
+                pass
+            else:
+                continue
+            raise
 
 
 def _apex_endpoint(endpoint):
@@ -84,15 +101,109 @@ def _apex_endpoint(endpoint):
                 break
         except _BudgetExhausted:
             continue
+    if _apex_branch(endpoint) is not None:
+        return True
     chart.refuse("cone_ordering", "endpoint has no proved regular or collapsed cone chart")
+
+
+def _apex_branch(endpoint):
+    """Exact data of a quadric branch that sits on this cone's apex at the endpoint, else None.
+
+    A linear QuadricIntersectionCurve is ``T(O + s(theta)*D(theta))`` with
+    ``theta = start + sweep*t`` and ``s`` the stored branch root of
+    ``a*s**2 + b*s + c``. When its ruled support is a cone whose transformed
+    apex is exactly the chart apex and the apex lies exactly on the second
+    support (``c == 0`` in exact arithmetic), the roots are ``0`` and
+    ``-b/a``; the stored branch takes ``0`` exactly where ``sign(b) ==
+    branch``. A certified sign of ``b`` at the endpoint angle therefore
+    proves the endpoint is the apex, although its interval station can
+    never shrink to it.
+    """
+    from .quadric_algebra import build_hp
+    from .quadric_curves import QuadricIntersectionCurve
+    from .r4_quadric_station import _coefficients, _definition
+
+    chart, curve = endpoint.ordering, endpoint.curve
+    if (type(curve) is not QuadricIntersectionCurve or curve.parameterization != "linear"
+            or curve.branch not in (1, -1) or build_hp(curve.first, curve.second)[0].is_zero()):
+        return None
+    origin, rows, quadric = _definition(curve)
+    apex, *harmonics = rows[0]
+    if any(any(vector) for vector in harmonics):
+        return None
+    transform = tuple(exact_vector(row) for row in curve.transform[:3])
+    world = tuple(row[3] + sum(r*(o+a) for r, o, a in zip(row[:3], origin, apex, strict=True))
+                  for row in transform)
+    matrix, linear, constant = quadric
+    on_quadric = constant + sum(apex[i]*matrix[i][j]*apex[j] for i in range(3) for j in range(3))         + 2*sum(p*q for p, q in zip(apex, linear, strict=True))
+    if world != tuple(chart.origin) or on_quadric != 0:
+        return None
+    theta = exact(curve.start_angle) + exact(curve.sweep_angle)*exact(endpoint.parameter)
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            b = _coefficients(engine, rows, quadric, engine.box(theta))[4][1]
+            if order._sign(b) == curve.branch:
+                return rows, quadric, transform, theta
+            return None
+        except _BudgetExhausted:
+            continue
+    return None
+
+
+def _departure_ray(engine, endpoint, data):
+    """Chart ray along which the branch leaves the apex, from a certified angle bracket.
+
+    The branch stays at the apex while ``sign(b) == branch`` and leaves on
+    the first sign change of ``b``, where its root becomes ``-b/a`` with sign
+    ``branch*sign(a)``. A certified opposite sign of ``b`` at ``theta_eps``
+    brackets that first change in ``[theta0, theta_eps]``; over the bracket
+    ``a`` keeps a certified sign and the outgoing ray is
+    ``branch*sign(a)*T(D(theta))`` for some ``theta`` in the bracket.
+    """
+    from .r4_oblique_cone_section import section_sincos
+    from .r4_quadric_station import _coefficients, _ruling_coefficients
+    from .r4_trim_membership import _linear
+
+    rows, quadric, transform, theta = data
+    curve = endpoint.curve
+    step = exact(curve.sweep_angle)*endpoint.oriented
+    for power in range(64, 0, -4):
+        far = theta + step/2**power
+        b = _coefficients(engine, rows, quadric, engine.box(far))[4][1]
+        if b.lo > 0 or b.hi < 0:
+            if order._sign(b) == -curve.branch:
+                break
+    else:
+        raise _BudgetExhausted()
+    middle, radius = (theta+far)/2, abs(far-theta)/2
+    sine, cosine = (type(value)(max(-1, value.lo-radius), min(1, value.hi+radius))
+                    for value in section_sincos(engine, middle))
+    _, d, _, _, (a, _, _), _ = _ruling_coefficients(engine, rows, quadric, sine, cosine)
+    sign = curve.branch*order._sign(a)
+    if not sign:
+        raise _BudgetExhausted()
+    world = tuple(order._scale(_dot_box(engine, row[:3], d), sign) for row in transform)
+    return tuple(_linear(world, basis) for basis in endpoint.ordering.frame[:2])
+
+
+def _dot_box(engine, row, vector):
+    total = engine.box(0)
+    for weight, value in zip(row, vector, strict=True):
+        total = engine.add(total, engine.mul(weight, value))
+    return total
 
 
 def _apex_coordinate(engine, endpoint):
     chart = endpoint.ordering
     if abs(chart.sweep) == exact(tau):
         return periodic_coordinates(chart, endpoint.curve, endpoint.parameter)[0]
-    _, velocity, _ = order._world_jet(engine, chart, endpoint.curve, endpoint.parameter)
-    ray = tuple(order._scale(value, endpoint.oriented) for value in velocity[:2])
+    branch = _apex_branch(endpoint)
+    if branch is not None:
+        ray = _departure_ray(engine, endpoint, branch)
+    else:
+        _, velocity, _ = order._world_jet(engine, chart, endpoint.curve, endpoint.parameter)
+        ray = tuple(order._scale(value, endpoint.oriented) for value in velocity[:2])
     center = exact(chart.support.start_angle) + chart.sweep/2
     angle = _ray_phase(engine, ray, center)
     return order._add(engine.box(exact(.5)), order._scale(angle, 1/chart.sweep))

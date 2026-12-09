@@ -1,3 +1,4 @@
+from fractions import Fraction as F
 from math import atan2, pi, tau
 
 import pytest
@@ -370,3 +371,103 @@ def test_endpoint_is_probed_before_the_pieces():
         _source_turn(Canonical(1), chart, _synthetic_circle(fails), Fraction(0), Fraction(1))
     assert not isinstance(raised.value, _TurnBudget)
     assert calls == [(0, 0)]
+
+
+def _apex_on_cylinder_branch(start_angle, sweep_angle):
+    from anygeometry.quadric_algebra import QuadricSupport, RuledSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    identity = tuple(tuple(float(i == j) for j in range(4)) for i in range(4))
+    return QuadricIntersectionCurve(
+        first=RuledSupport((0., 2., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1/3),
+        second=QuadricSupport("cylinder", (0., 0., -3.), (0., 0., 1.), 2., 0., (), (), 0., (), ()),
+        start_angle=start_angle, sweep_angle=sweep_angle, branch=1, parameterization="linear", transform=identity)
+
+
+def test_default_cone_orders_a_branch_that_leaves_the_apex_on_its_quadric():
+    """The apex lies exactly on the cylinder: the stored branch root at the float angle pi/2 is
+    exactly 0 (sign of b equals the branch), so the endpoint is the apex although no interval
+    station shrinks to it; the curve leaves along the generator bracketed past pi/2."""
+    support = Cone((0, 2, 0), (1, 0, 0), (0, 1, 0), 0, 1, 3, pi/3, pi/3)
+    chart = StoredChart.bind(2, support)
+    branch = _apex_on_cylinder_branch(pi/2, pi/6)
+    rim = [tuple(float(v) for v in (3, 2+cos_a, sin_a)) for cos_a, sin_a in ((.5, .75**.5), (-.5, .75**.5))]
+    edges = [ArrangementPath(LinePath((0, 2, 0), rim[0])), ArrangementPath(branch),
+             ArrangementPath(LinePath(rim[1], (0, 2, 0)))]
+    outgoing = [[(None, None, 0, True), (None, None, 1, True), (None, None, 2, False)]]
+    order_outgoing(chart, edges, outgoing, lambda: None)
+    assert [item[2] for item in outgoing[0]] == [2, 1, 0]
+
+
+def test_default_cone_refuses_a_regular_branch_end_merged_into_the_apex():
+    """At the float angle 3*pi/2 the same branch ends 2.6e-16 off the apex, a regular cone point:
+    a junction with exact apex rays is a mixed junction and stays a typed refusal."""
+    support = Cone((0, 2, 0), (1, 0, 0), (0, 1, 0), 0, 1, 3, 4*pi/3, pi/3)
+    chart = StoredChart.bind(5, support)
+    branch = _apex_on_cylinder_branch(4*pi/3, pi/6)
+    rim = [(3., 2-.5, -.75**.5), (3., 2+.5, -.75**.5)]
+    edges = [ArrangementPath(LinePath((0, 2, 0), rim[0])), ArrangementPath(branch),
+             ArrangementPath(LinePath(rim[1], (0, 2, 0)))]
+    outgoing = [[(None, None, 0, True), (None, None, 1, False), (None, None, 2, False)]]
+    with pytest.raises(TrimMembershipRefusal, match="mixes regular and collapsed"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
+
+
+def test_default_cone_refuses_a_ray_inside_the_departure_bracket():
+    """A ruling at the float angle pi/2 lies inside the certified bracket of the departure
+    generator: the two directions are not separated and the order is refused, not guessed."""
+    from math import cos, sin
+    support = Cone((0, 2, 0), (1, 0, 0), (0, 1, 0), 0, 1, 3, pi/3, pi/3)
+    chart = StoredChart.bind(2, support)
+    edges = [ArrangementPath(LinePath((0, 2, 0), (3., 2+.5, .75**.5))),
+             ArrangementPath(_apex_on_cylinder_branch(pi/2, pi/6)),
+             ArrangementPath(LinePath((0, 2, 0), (3., 2+cos(pi/2), sin(pi/2))))]
+    outgoing = [[(None, None, 0, True), (None, None, 1, True), (None, None, 2, True)]]
+    with pytest.raises(TrimMembershipRefusal, match="azimuths cannot be separated"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
+
+
+class _StubOrdering:
+    face_id = 13
+
+    def refuse(self, predicate, reason):
+        raise TrimMembershipRefusal(self.face_id, predicate, reason)
+
+
+class _StubRay:
+    """A chart ray whose components are enclosures; ``loose`` y never shrinks to its exact 0."""
+
+    def __init__(self, x, y, loose=False):
+        self.ordering, self.x, self.y, self.loose = _StubOrdering(), F(x), F(y), loose
+
+    def jet(self, engine):
+        from anygeometry.exact_predicates import Box
+        width = F(1, 2**(60+engine.level)) if self.loose else 0
+        zero = Box(F(0), F(0))
+        return (Box(self.x, self.x), Box(self.y-width, self.y+width)), (zero, zero)
+
+
+def _sorted(rays, cut=None):
+    from functools import cmp_to_key
+    from anygeometry.r4_cylinder_ordering import compare_endpoints
+    return sorted(range(len(rays)), key=cmp_to_key(lambda a, b: compare_endpoints(rays[a], rays[b], cut)))
+
+
+def test_ray_on_the_x_cut_is_ordered_from_a_junction_cut_in_the_widest_gap():
+    """cone_cylinder_variants[10.0-1.5-segments3]: an axial rate that is exactly 0 is only enclosed
+    (+-1e-63), so the +x cut cannot place the ray; one cut in the widest gap orders the junction
+    with certified decisions and the same cyclic order."""
+    from anygeometry.r4_cylinder_ordering import junction_cut
+    rays = [_StubRay(-1, 0), _StubRay(F(449, 10000), 0, loose=True), _StubRay(F(-1, 10**16), 1)]
+    with pytest.raises(TrimMembershipRefusal, match="not separable"):
+        _sorted(rays)
+    cut = junction_cut(rays)
+    order = _sorted(rays, cut)
+    start = order.index(1)
+    assert order[start:]+order[:start] == [1, 2, 0]          # counterclockwise from the +x ray
+
+
+def test_junction_cut_still_refuses_a_true_ray_tie():
+    from anygeometry.r4_cylinder_ordering import junction_cut
+    rays = [_StubRay(1, 0, loose=True), _StubRay(2, 0, loose=True), _StubRay(0, 1)]
+    with pytest.raises(TrimMembershipRefusal, match="not separable"):
+        _sorted(rays, junction_cut(rays))
