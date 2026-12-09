@@ -150,6 +150,39 @@ def test_junction_switch_uses_its_declared_inactive_value(enabled):
         ledger.prepare(owned_worker=True)
 
 
+@pytest.mark.parametrize('state', ['default', 'set-true', 'set-false', 'default-true'])
+def test_document_scope_admits_only_its_unset_default(state):
+    # The qualified-document scope is inactive only at its unset default False.
+    # Any explicit set (including False) or a changed default stays an active context.
+    module = types.ModuleType('anygeometry._planning_document_scope')
+    module._NO_INTERIOR = contextvars.ContextVar('document-scope', default=state == 'default-true')
+    objects = {}
+    report = p.inventory((module,), store_objects=objects)
+    ledger = ledger_api().build_ledger(report, objects, modules=(module,))
+    token = (module._NO_INTERIOR.set(state == 'set-true')
+             if state in ('set-true', 'set-false') else None)
+    try:
+        if state == 'default':
+            ledger.prepare(owned_worker=True)
+        else:
+            with pytest.raises(q.QualificationDecline, match='active context declines'):
+                ledger.prepare(owned_worker=True)
+    finally:
+        if token is not None:
+            module._NO_INTERIOR.reset(token)
+
+
+def test_real_document_scope_is_admitted_by_the_worker_ledger_at_rest():
+    from anygeometry import _planning_document_scope as scope
+    objects = {}
+    report = p.inventory((scope,), store_objects=objects)
+    ledger = ledger_api().build_ledger(report, objects, modules=(scope,))
+    assert 'anygeometry._planning_document_scope._NO_INTERIOR' in objects
+    ledger.prepare(owned_worker=True)
+    with pytest.raises(q.QualificationDecline, match='active context declines'):
+        scope._run_without_interior(ledger.prepare, owned_worker=True)
+
+
 def test_bounded_generated_provider_record_is_portable_without_runtime_authority(tmp_path,monkeypatch,request):
     import threadpoolctl
     path=tmp_path/'bounded-provider.pyd'
