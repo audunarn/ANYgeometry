@@ -134,3 +134,21 @@ def test_a_skew_cap_ellipse_is_not_a_circle():
             ArrangementPath(arc(1.).subcurve(1., 0.)), ArrangementPath(line(-edge, 1., 0.)))
     assert _rectangular_cylinder(MaterialDomain(5, support, (loop,)), 1e-7) is False
 
+
+
+@pytest.mark.parametrize("start", [.3, 0., -1., 2.])
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_a_full_turn_rectangle_is_a_rectangle_whichever_copy_its_seam_rulings_are_lifted_to(start, sweep):
+    """Both seam rulings of a full turn are one ray: the exact lift may put both at u = 0, which left u = 1
+    uncovered (``_rectangle(.3, -tau)`` was False on the branch; cb7869c was inconsistent: False for some starts)."""
+    assert _rectangular_cylinder(_rectangle(start, sweep), 1e-9) is True
+
+
+def test_a_tolerance_above_a_sixteenth_of_the_radius_is_a_documented_refusal():
+    """Owner decision 2026-12-09 (changed result vs cb7869c, which answered True): with the radius below 16
+    tolerances the copy bound is not defined, so the cap test refuses; just below the line it still answers."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    assert _rectangular_cylinder(_rectangle(.3, 1., 1., 1.), .06) is True
+    with pytest.raises(TrimMembershipRefusal):
+        _rectangular_cylinder(_rectangle(.3, 1., 1., 1.), .07)

@@ -1611,6 +1611,9 @@ def _rectangular_cylinder(domain, tolerance):
             # (perpendicular basis, radii and centre within the shape tolerance, radius >= 16 tolerance, enforced
             # here) moves the azimuth advance from the parameter sweep by under 0.3 rad (centre, radii and skew each
             # contribute under 0.13), i.e. 0.3/|sweep| units: the half period 3/|sweep| separates the two.
+            # DOCUMENTED REFUSAL (owner decision 2026-12-09, a changed result vs main): a cap arc on a support whose
+            # radius is below 16 tolerances has no azimuth the copy bound can vouch for; a tilted or off-centre cap
+            # could cross the half period. Fail closed instead of widening the bound.
             if 16*bound > exact(support.radius):
                 refuse("the tolerance is too coarse for the arc's azimuth to be defined")
             half_period = Fraction(3)/abs(exact(support.sweep_angle))
@@ -1641,6 +1644,10 @@ def _rectangular_cylinder(domain, tolerance):
         first, second = start[varying], end[varying]
         covered[side].append((Box(min(first.lo, second.lo), min(first.hi, second.hi)),
                               Box(max(first.lo, second.lo), max(first.hi, second.hi))))
+    if abs(support.sweep_angle) == math.tau:
+        # A full turn closes on itself: its two chart sides u = 0 and u = 1 are one ruling line, so a seam
+        # ruling is on both sides whichever copy its station was lifted to.
+        covered[0] = covered[1] = covered[0]+covered[1]
     for intervals in covered.values():
         right = Box(exact(0), exact(0))
         for lower, upper in sorted(intervals, key=lambda pair: (pair[0].lo, pair[0].hi)):
