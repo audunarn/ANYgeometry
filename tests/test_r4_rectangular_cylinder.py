@@ -330,3 +330,43 @@ def test_collinear_vertices_inside_overlapping_seam_bands_do_not_change_the_answ
     down = [(at(1., 0.), at(0., 0.))]
     with pytest.raises(TrimMembershipRefusal):
         _rectangular_cylinder(_full_turn(up, down, radius=radius, height=1.), 3e-17)
+
+
+# --- Codex review of decision C (2026-12-09), pre-existing finding 1: caps were checked for coverage, not multiplicity.
+
+def _cap_pieces(angles, z=0.):
+    pieces = []
+    for a, b in zip(angles, angles[1:]):
+        pieces.append(ArrangementPath(EllipticArc((0., 0., z), (2., 0., 0.), (0., 2., 0.), a, b-a)))
+    return tuple(pieces)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_cap_traversed_three_times_over_a_stretch_is_not_a_rectangle(split):
+    """Bottom cap 0 -> 2 -> p -> 2 -> tau, p = tau(1+4t): [2, tau] is traversed three times. Unsplit it was False;
+    with a vertex x = tau(1+t/2) on both legs between 2 and p the last pieces wrap to the low chart copy and the
+    coverage scan answered True (also on 368d73b). The pieces' total length exceeds the cap side: False."""
+    t = 1e-10
+    p, x = math.tau*(1+4*t), math.tau*(1+t/2)
+    angles = (0., 2., x, p, x, 2., math.tau) if split else (0., 2., p, 2., math.tau)
+    _, up, top, down = _rectangle(0., math.tau).boundaries[0]
+    domain = MaterialDomain(7, _rectangle(0., math.tau).support, ((*_cap_pieces(angles), up, top, down),))
+    assert _rectangular_cylinder(domain, t) is False
+
+
+@pytest.mark.parametrize("sweep", [1., math.pi])
+def test_a_partial_cap_that_retraces_is_not_a_rectangle(sweep):
+    """The same class on a partial sweep: 0 -> .7 -> .3 -> 1 (in sweep fractions) covers [.3, .7] three times."""
+    domain = _rectangle(0., sweep)
+    _, up, top, down = domain.boundaries[0]
+    angles = tuple(f*sweep for f in (0., .7, .3, 1.))
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((*_cap_pieces(angles), up, top, down),)),
+                                 1e-9) is False
+
+
+def test_a_split_cap_without_retrace_is_still_a_rectangle():
+    domain = _rectangle(0., 1.)
+    _, up, top, down = domain.boundaries[0]
+    angles = (0., .25, .5, .75, 1.)
+    assert _rectangular_cylinder(MaterialDomain(7, domain.support, ((*_cap_pieces(angles), up, top, down),)),
+                                 1e-9) is True

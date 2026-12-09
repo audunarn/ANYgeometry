@@ -1729,6 +1729,23 @@ def _rectangular_cylinder(domain, tolerance):
             refuse("the coverage end is not decided within the tolerance")
         if not closed:
             return False
+        # One cover, not just coverage (Codex, review of decision C): the side must start at 0 and its pieces'
+        # total length may exceed the covered span by at most the tolerance. A retrace, a wrap past the period
+        # or an excursion beyond a side end adds length however the pieces are split; per-junction overlap
+        # tests do not see it. The chain above certified gaps of at most ``bound`` per junction.
+        lowest = Box(min(lower.lo for lower, _ in intervals), min(lower.hi for lower, _ in intervals))
+        begins = within(lowest, 0)
+        if begins is None:
+            refuse("the coverage start is not decided within the tolerance")
+        if not begins:
+            return False
+        total = Box(sum(upper.lo-lower.hi for lower, upper in intervals),
+                    sum(upper.hi-lower.lo for lower, upper in intervals))
+        excess = Box(total.lo-(right.hi-lowest.lo), total.hi-(right.lo-lowest.hi))
+        if excess.lo > bound:
+            return False
+        if excess.hi > bound:
+            refuse("the multiplicity of a rectangle side is not decided within the tolerance")
     return True
 
 
