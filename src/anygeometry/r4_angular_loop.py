@@ -30,6 +30,9 @@ def _ahead(engine, span, direction):
     hull). Ellipse: the value at an anchor angle on a 1/64 grid (one cached sine and cosine per anchor) less the
     Lipschitz bound |u.d| + |v.d| times the parameter's largest distance from the anchor. Other kinds: False."""
     sine, cosine = direction
+    # Only a bound of at least a sixteenth of the support's largest radius counts: a lift whose along component
+    # is certified positive at a far smaller scale may still not be formable (Codex re-review of 61c50d6).
+    floor = max(abs(radius) for radius in _radii(span.chart.support))/16
 
     def lowest(x, y):
         return min(x*cosine.lo, x*cosine.hi)+min(y*sine.lo, y*sine.hi)
@@ -39,7 +42,7 @@ def _ahead(engine, span, direction):
                    abs(x*cosine.lo+y*sine.hi), abs(x*cosine.hi+y*sine.lo))
     if span.kind == "polynomial":
         bound = min(lowest(control[0], control[1]) for control in span.coefficients)
-        return bound if bound > 0 else None
+        return bound if bound > 0 and bound >= floor else None
     if span.kind == "ellipse":
         center, u, v, start, sweep = span.coefficients
 
@@ -66,7 +69,7 @@ def _ahead(engine, span, direction):
             if value <= 0:
                 return None
             bound = value if bound is None else min(bound, value)
-        return bound
+        return bound if bound >= floor else None
     return None
 
 
@@ -996,6 +999,8 @@ def _axial_range(piece, directions=None):
         # Only between two spans whose lifts are certainly continuous and away from the cut: otherwise the
         # connector may not be formable, and an unbounded piece is never cleared (it is always walked).
         directions = {} if directions is None else directions
+        if abs(piece.chart.sweep) >= exact(tau):
+            return None                               # a full-turn connector's chart copy may not be resolvable
         found = _centre_direction(piece.chart, directions)
         if found is None:
             return None

@@ -371,3 +371,36 @@ def test_a_cone_cycle_past_its_apex_is_not_a_far_run():
             line(0, .5, 0))
     assert _both(loop, domain._stored_angular_chart(), (.5, .1)) == ["TrimMembershipRefusal"]*2
     assert _kept(domain, loop) is not True
+
+
+def test_a_full_turn_connector_is_always_walked():
+    """Codex re-review of 61c50d6, finding 1: on a full-turn chart (radius 5) the connector from (3, -4, 2) to
+    (3, 4, 2) cannot be formed (its chart copy is not resolved), but the axial index dropped it by its spans'
+    v range. Full-turn connectors have no axial range: they are walked and never cleared, as before the index."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.r4_angular_loop import _axial_range, _Connector, _Span
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.surfaces import Cylinder
+
+    chart = StoredChart.bind(7, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 5, 3, -math.pi, math.tau))
+    first = _Span.bind(chart, LinePath((3, -4, 1), (3, -4, 2)))
+    second = _Span.bind(chart, LinePath((3, 4, 2), (3, 4, 1)))
+    assert _axial_range(_Connector(chart, first, second)) is None
+
+
+def test_a_lift_ahead_only_at_a_tiny_scale_is_not_shortcut():
+    """Codex re-review of 61c50d6, finding 3: two ellipse spans 2**-140 from the axis (cylinder origin (-e, 0, 0)).
+    Their along-centre bound was positive (about 6e-43) but the lift of their joint could not be formed: the span
+    walk refuses, the far run and the axial index shortcut it. A bound counts only from a sixteenth of the radius."""
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.r4_angular_loop import _ahead, _axial_range, _centre_direction, _Connector, _Span
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.surfaces import Cylinder
+
+    e = 2.**-140
+    chart = StoredChart.bind(7, Cylinder((-e, 0, 0), (0, 0, 1), (1, 0, 0), 1, 3, -.5, 1))
+    first, second = (_Span.bind(chart, EllipticArc((-1, 0, 1), (1, 0, 0), (0, 1, 0), start, sweep))
+                     for start, sweep in ((0, e/8), (e/8, -e/8)))
+    engine, direction = _centre_direction(chart, {})
+    assert _ahead(engine, first, direction) is None
+    assert _axial_range(_Connector(chart, first, second)) is None
