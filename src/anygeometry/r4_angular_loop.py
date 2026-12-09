@@ -653,13 +653,16 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
                                                interval._scale(interval._square(du), slant_squared)))
     step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
     shift = interval._product(step, dv)
+    height = interval._add(uv[1], interval._product(step, du))
     if quarter_turn:
         # The periodic lift is only the station's own side while the probe
-        # turns by less than a quarter turn about the axis.
+        # turns by less than a quarter turn about the axis and stays on the
+        # regular nappe (a negative chart radius is the opposite meridian).
         turn = interval._scale(shift, chart.sweep)
-        if not max(abs(turn.lo), abs(turn.hi)) < engine.pi().lo/2:
+        probe_radius = interval._add(engine.box(r0), interval._scale(height, r1-r0))
+        if not (max(abs(turn.lo), abs(turn.hi)) < engine.pi().lo/2 and probe_radius.lo > 0):
             raise _BudgetExhausted()
-    return interval._sub(uv[0], shift), interval._add(uv[1], interval._product(step, du))
+    return interval._sub(uv[0], shift), height
 
 
 def left_probe(chart, curve, tolerance):

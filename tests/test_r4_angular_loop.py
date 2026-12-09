@@ -421,3 +421,17 @@ def test_left_probe_fallback_keeps_the_station_refusal_when_the_step_fails():
     chart, _ = _full_turn_seam_patch()
     with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
         left_probe(chart, LinePath((-1-1e-10, 0., .5), (-1+1e-10, 0., .5)), 1e-9)
+
+
+def test_left_probe_fallback_refuses_a_height_step_across_the_apex():
+    """Codex r4 (medium): a horizontal seam chord 65*2**-33 below a v = 1 apex has no angular turn,
+    but its 32-tolerance height step reaches beyond the apex (negative chart radius, the opposite
+    meridian); the fallback keeps the station refusal."""
+    import math
+    from anygeometry import Cone
+    from anygeometry.r4_angular_loop import left_probe
+    k = 2.**-33
+    support = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 0., 1., -math.pi, math.tau)
+    chart = MaterialDomain(1, support, ())._stored_angular_chart()
+    with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
+        left_probe(chart, LinePath((-63*k, 16*k, 1-65*k), (-63*k, -16*k, 1-65*k)), 8*k)
