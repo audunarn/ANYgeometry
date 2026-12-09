@@ -1631,12 +1631,21 @@ def _certified_empty_or(legacy, first, second, model, tolerance, check):
     if not _authored_rectangles(model, first, second):
         return legacy
     outer = contextvars.copy_context()
-    points = []
+    points, raised = [], []
+
+    def caller_check():
+        try:
+            return outer.run(check)
+        except BaseException as error:      # cancellation / budget raised by the caller's check must propagate
+            raised.append(error)
+            raise
     try:
         with _certified_rectangle_contexts():
             certified = certified_rectangle_paths(first, second, model, tolerance,
-                check=lambda: outer.run(check), point_contacts=points, bind_missing=True)
+                check=caller_check, point_contacts=points, bind_missing=True)
     except (TrimMembershipRefusal, GeometryError):
+        if raised:
+            raise
         return legacy
     return () if certified == () and not points else legacy
 

@@ -92,3 +92,31 @@ def test_stacked_coincident_cap_contacts_still_plan(second, heights):
         fixture.model.add_sheet((face,))
     handles = tuple(fixture.model.handle("face", face) for face in (a, b))
     assert plan_intersections(fixture.model, handles, policy="connect") is not None
+
+
+def test_cancellation_raised_by_the_callers_check_is_not_swallowed(monkeypatch):
+    from anygeometry.errors import GeometryError
+
+    class Cancelled(GeometryError):
+        pass
+
+    from anygeometry import r4_coincident_cylinders as certified
+
+    def route_that_checks(*_args, check, **_kwargs):
+        check()
+        return ()
+
+    monkeypatch.setattr(certified, "certified_rectangle_paths", route_that_checks)
+    _stub(monkeypatch)
+    fixture = Sectors()
+    a = fixture.face(OUTER, (0, 4), radius=65)
+    b = fixture.face(SEPARATED, (1, 3), radius=65)
+    domains = tuple(MaterialDomain.from_model(fixture.model, face) for face in (a, b))
+    calls = []
+
+    def cancel():
+        calls.append(1)
+        if len(calls) > 1:                  # the first call is the planner's own, the second the route's
+            raise Cancelled("cancelled")
+    with pytest.raises(Cancelled):
+        batch._pair_paths(*domains, fixture.model, .01, cancel)
