@@ -9,6 +9,7 @@ from . import r4_cylinder_ordering as order
 from .arrangement_geometry import LinePath
 from .branch_curves import BezierQuadricCurve
 from .exact_curves import EllipticArc
+from .errors import GeometryError
 from .exact_predicates import Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
 from .line_ranges import LineRange
 from .surfaces import Cone
@@ -65,22 +66,21 @@ def order_outgoing(chart, edges, outgoing, check):
                 continue
         try:
             entries.sort(key=cmp_to_key(lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]])))
-        except TrimMembershipRefusal:
+        except TrimMembershipRefusal as refusal:
             # A ray on the +x cut whose side is not decidable (an axial rate that
             # is exactly 0 but only enclosed) leaves the linear order undecided,
             # not the cyclic one. Retry the whole junction from one cut in its
-            # widest ray gap; the cycle walk reads only cyclic successors.
-            cut = order.junction_cut(endpoints.values())
-            if cut is None:
-                raise
+            # widest ray gap; the cycle walk reads only cyclic successors. Any
+            # failure of the retry keeps the original refusal.
             try:
-                entries.sort(key=cmp_to_key(
-                    lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]], cut)))
-            except TrimMembershipRefusal:
-                pass
-            else:
-                continue
-            raise
+                cut = order.junction_cut(endpoints.values())
+                if cut is not None:
+                    entries.sort(key=cmp_to_key(
+                        lambda a, b: order.compare_endpoints(endpoints[a[2:]], endpoints[b[2:]], cut)))
+            except (GeometryError, ArithmeticError, ValueError):
+                cut = None
+            if cut is None:
+                raise refusal from None
 
 
 def _apex_endpoint(endpoint):
@@ -127,7 +127,10 @@ def _apex_branch(endpoint):
     if (type(curve) is not QuadricIntersectionCurve or curve.parameterization != "linear"
             or curve.branch not in (1, -1) or build_hp(curve.first, curve.second)[0].is_zero()):
         return None
-    origin, rows, quadric = _definition(curve)
+    try:
+        origin, rows, quadric = _definition(curve)
+    except GeometryError:
+        return None
     apex, *harmonics = rows[0]
     if any(any(vector) for vector in harmonics):
         return None
@@ -135,8 +138,10 @@ def _apex_branch(endpoint):
     world = tuple(row[3] + sum(r*(o+a) for r, o, a in zip(row[:3], origin, apex, strict=True))
                   for row in transform)
     matrix, linear, constant = quadric
-    on_quadric = constant + sum(apex[i]*matrix[i][j]*apex[j] for i in range(3) for j in range(3))         + 2*sum(p*q for p, q in zip(apex, linear, strict=True))
-    if world != tuple(chart.origin) or on_quadric != 0:
+    on_quadric = (constant + sum(apex[i]*matrix[i][j]*apex[j] for i in range(3) for j in range(3))
+                  + 2*sum(p*q for p, q in zip(apex, linear, strict=True)))
+    # The chart origin is the cone's apex only for a zero start radius.
+    if exact(chart.support.radius_start) != 0 or world != tuple(chart.origin) or on_quadric != 0:
         return None
     theta = exact(curve.start_angle) + exact(curve.sweep_angle)*exact(endpoint.parameter)
     for level in range(L_MAX+1):

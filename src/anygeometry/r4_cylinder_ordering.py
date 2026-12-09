@@ -782,7 +782,10 @@ def junction_cut(endpoints):
                 ray, _ = endpoint.jet(Canonical(level))
             except _BudgetExhausted:
                 continue
-            angles.append(math.atan2(float((ray[1].lo+ray[1].hi)/2), float((ray[0].lo+ray[0].hi)/2)))
+            try:
+                angles.append(math.atan2(float((ray[1].lo+ray[1].hi)/2), float((ray[0].lo+ray[0].hi)/2)))
+            except (OverflowError, ValueError):
+                return None
             break
         else:
             return None

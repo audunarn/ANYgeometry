@@ -373,14 +373,14 @@ def test_endpoint_is_probed_before_the_pieces():
     assert calls == [(0, 0)]
 
 
-def _apex_on_cylinder_branch(start_angle, sweep_angle):
+def _apex_on_cylinder_branch(start_angle, sweep_angle, shift=0.):
     from anygeometry.quadric_algebra import QuadricSupport, RuledSupport
     from anygeometry.quadric_curves import QuadricIntersectionCurve
-    identity = tuple(tuple(float(i == j) for j in range(4)) for i in range(4))
+    transform = tuple(tuple(float(i == j) + (shift if (i, j) == (2, 3) else 0.) for j in range(4)) for i in range(4))
     return QuadricIntersectionCurve(
         first=RuledSupport((0., 2., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1/3),
         second=QuadricSupport("cylinder", (0., 0., -3.), (0., 0., 1.), 2., 0., (), (), 0., (), ()),
-        start_angle=start_angle, sweep_angle=sweep_angle, branch=1, parameterization="linear", transform=identity)
+        start_angle=start_angle, sweep_angle=sweep_angle, branch=1, parameterization="linear", transform=transform)
 
 
 def test_default_cone_orders_a_branch_that_leaves_the_apex_on_its_quadric():
@@ -471,3 +471,73 @@ def test_junction_cut_still_refuses_a_true_ray_tie():
     rays = [_StubRay(1, 0, loose=True), _StubRay(2, 0, loose=True), _StubRay(0, 1)]
     with pytest.raises(TrimMembershipRefusal, match="not separable"):
         _sorted(rays, junction_cut(rays))
+
+
+@pytest.mark.parametrize("shift", [0., 5.])
+def test_default_cone_orders_a_branch_that_arrives_at_the_apex_at_its_end(shift):
+    """The same branch traversed from 2*pi/3 down to just below pi/2: its end (parameter 1) is the
+    apex, the departure is bracketed against the traversal, and a translated stored transform
+    moves the apex with the chart."""
+    support = Cone((0, 2, shift), (1, 0, 0), (0, 1, 0), 0, 1, 3, pi/3, pi/3)
+    chart = StoredChart.bind(2, support)
+    branch = _apex_on_cylinder_branch(2*pi/3, -(pi/6+1e-12), shift)
+    apex = (0, 2, shift)
+    edges = [ArrangementPath(LinePath(apex, (3., 2.5, .75**.5+shift))), ArrangementPath(branch),
+             ArrangementPath(LinePath((3., 1.5, .75**.5+shift), apex))]
+    outgoing = [[(None, None, 0, True), (None, None, 1, False), (None, None, 2, False)]]
+    order_outgoing(chart, edges, outgoing, lambda: None)
+    assert [item[2] for item in outgoing[0]] == [2, 1, 0]
+
+
+def test_branch_at_the_origin_of_a_frustum_is_not_an_apex_endpoint():
+    """Codex r1 (high): with a nonzero start radius the chart origin is on the axis, not on the
+    cone; a branch meeting there is not a collapsed endpoint and stays refused."""
+    support = Cone((0, 2, 0), (1, 0, 0), (0, 1, 0), 1, 2, 3, pi/3, pi/3)
+    chart = StoredChart.bind(2, support)
+    edges = [ArrangementPath(_apex_on_cylinder_branch(pi/2, pi/6)) for _ in range(3)]
+    outgoing = [[(None, None, i, True) for i in range(3)]]
+    with pytest.raises(TrimMembershipRefusal, match="no proved regular or collapsed cone chart"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
+
+
+def _cylinder_junction(monkeypatch, rays):
+    """A default cylinder junction whose endpoint jets are the given stub rays (by edge index)."""
+    from anygeometry import r4_cylinder_ordering as order
+    chart = StoredChart.bind(1, cylinder(pi/2))
+    edges = [ArrangementPath(LinePath((1, 0, i/8), (0, 1, i/8+.1))) for i in range(len(rays))]
+    by_curve = {id(edge.curve): ray for edge, ray in zip(edges, rays, strict=True)}
+    monkeypatch.setattr(order.Endpoint, "jet", lambda self, engine: by_curve[id(self.curve)].jet(engine))
+    return chart, edges, [[(None, None, i, True) for i in range(len(rays))]]
+
+
+def test_default_junction_retries_an_undecidable_x_cut_ray_from_the_widest_gap(monkeypatch):
+    rays = [_StubRay(-1, 0), _StubRay(F(449, 10000), 0, loose=True), _StubRay(F(-1, 10**16), 1)]
+    chart, edges, outgoing = _cylinder_junction(monkeypatch, rays)
+    order_outgoing(chart, edges, outgoing, lambda: None)
+    order = [item[2] for item in outgoing[0]]
+    start = order.index(1)
+    assert order[start:]+order[:start] == [1, 2, 0]
+
+
+def test_default_junction_keeps_the_original_refusal_when_the_retry_fails(monkeypatch):
+    from anygeometry import r4_cylinder_ordering as order
+    rays = [_StubRay(-1, 0), _StubRay(F(449, 10000), 0, loose=True), _StubRay(F(-1, 10**16), 1)]
+    chart, edges, outgoing = _cylinder_junction(monkeypatch, rays)
+
+    def failing(endpoints):
+        raise TrimMembershipRefusal(1, "probe", "a different refusal")
+    monkeypatch.setattr(order, "junction_cut", failing)
+    with pytest.raises(TrimMembershipRefusal, match="not separable"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
+    def overflowing(endpoints):
+        return float(10**400)                               # a rate beyond binary64
+    monkeypatch.setattr(order, "junction_cut", overflowing)
+    with pytest.raises(TrimMembershipRefusal, match="not separable"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
+
+
+def test_default_junction_refuses_a_proved_ray_tie_after_the_retry(monkeypatch):
+    rays = [_StubRay(-1, 0), _StubRay(1, 0), _StubRay(2, 0), _StubRay(F(449, 10000), 0, loose=True)]
+    chart, edges, outgoing = _cylinder_junction(monkeypatch, rays)
+    with pytest.raises(TrimMembershipRefusal, match="not separable"):
+        order_outgoing(chart, edges, outgoing, lambda: None)
