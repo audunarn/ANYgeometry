@@ -14,7 +14,7 @@ from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
 from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
-from .r4_trim_membership import _coordinates, _curve_station, _local_point
+from .r4_trim_membership import TrimMembershipRefusal, _coordinates, _curve_station, _local_point
 from .surfaces import Cylinder
 
 
@@ -333,6 +333,12 @@ class AngularLoop:
             cut = False
             spans = self._seam_spans(engine)
         else:
+            # Contract (owner decision 6, 2026-12-09): a chart coordinate whose
+            # angle lies certainly beyond the chart's angular window [-pi, pi]
+            # about the centre is Exterior, decided before any metric check.
+            # There is no tolerance band at the sector cut; a query that only
+            # touches the cut is handled below as a cut representative.
+            # Pinned by test_standalone_winding_uses_source_enclosures.
             if relative.lo > pi.hi or relative.hi < -pi.hi:
                 return "Exterior"
             # A query at the angular cut opposite the chart centre has two chart
@@ -609,20 +615,72 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     return inner
 
 
+def _periodic_probe_station(chart, curve):
+    """Full-turn fallback for a probe station with no centred lift, else None.
+
+    A full-turn chart has a representative of every angle in each chart copy
+    and ``AngularLoop.classify`` tests the query in every copy, so the
+    certified periodic lift of the source station serves as well as a centred
+    one. It is the station's own meridian only where the chart radius at the
+    station height is positive: on a cone it is used for an exact line station
+    strictly on the regular nappe (never at or beyond the apex).
+    """
+    if abs(chart.sweep) != exact(tau) or type(curve) not in (LinePath, LineRange, EllipticArc):
+        return None
+    if type(chart.support) is not Cylinder:
+        point = _exact_line_station(chart, curve, Fraction(1, 2))
+        if point is None:
+            return None
+        r0, r1 = _radii(chart.support)
+        if r0+(r1-r0)*point[2]/chart.height <= 0:
+            return None
+    from .r4_default_ordering import periodic_coordinates
+
+    try:
+        return periodic_coordinates(chart, curve, Fraction(1, 2))
+    except TrimMembershipRefusal:
+        return None
+
+
+def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn):
+    endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
+    (du, dv), _ = endpoint.jet(engine)
+    r0, r1 = _radii(chart.support)
+    radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
+    angular = interval._product(radius, interval._scale(dv, chart.sweep))
+    slant_squared = chart.height**2+(r1-r0)**2
+    normal_length = engine.sqrt(interval._add(interval._square(angular),
+                                               interval._scale(interval._square(du), slant_squared)))
+    step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
+    shift = interval._product(step, dv)
+    height = interval._add(uv[1], interval._product(step, du))
+    if quarter_turn:
+        # The periodic lift is only the station's own side while the probe
+        # turns by less than a quarter turn about the axis and stays on the
+        # regular nappe (a negative chart radius is the opposite meridian).
+        turn = interval._scale(shift, chart.sweep)
+        probe_radius = interval._add(engine.box(r0), interval._scale(height, r1-r0))
+        if not (max(abs(turn.lo), abs(turn.hi)) < engine.pi().lo/2 and probe_radius.lo > 0):
+            raise _BudgetExhausted()
+    return interval._sub(uv[0], shift), height
+
+
 def left_probe(chart, curve, tolerance):
     engine = Canonical(1)
     try:
         uv = station_uv(chart, curve, Fraction(1, 2))
-        endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
-        (du, dv), _ = endpoint.jet(engine)
-        r0, r1 = _radii(chart.support)
-        radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
-        angular = interval._product(radius, interval._scale(dv, chart.sweep))
-        slant_squared = chart.height**2+(r1-r0)**2
-        normal_length = engine.sqrt(interval._add(interval._square(angular),
-                                                   interval._scale(interval._square(du), slant_squared)))
-        step = interval._divide(engine.box(32*exact(tolerance)), normal_length)
-        return interval._sub(uv[0], interval._product(step, dv)), interval._add(uv[1], interval._product(step, du))
+    except TrimMembershipRefusal:
+        # Only after the centred lift refused; any failure keeps its refusal.
+        uv = _periodic_probe_station(chart, curve)
+        if uv is None:
+            raise
+        try:
+            return _probe_step(engine, chart, curve, tolerance, uv, True)
+        except (_BudgetExhausted, TrimMembershipRefusal):
+            pass
+        raise
+    try:
+        return _probe_step(engine, chart, curve, tolerance, uv, False)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 
