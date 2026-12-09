@@ -450,3 +450,46 @@ def test_fold_free_end_refuses_with_a_double_zero_of_delta_in_the_chart():
                                      -1.0, 1.0, 1, "right_square")
     assert _first_level(station_from_definition, clean, F(0), second_order=True) is not None
 
+
+@pytest.mark.parametrize("branch", (1, -1))
+def test_fold_anchor_certificate_encloses_the_published_binary64_point(branch):
+    """Codex r4 B2: at the exact anchor 0 the exact branch +1 is z = -eps, but binary64 rounds c to
+    0 and publishes z = 0. A certificate must enclose the published output or refuse."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    eps = 2.0**-30
+    support = _general((2, 0, 0, 0, 0, 0, 0, 0, 1), (-1, -0.5, eps), eps*eps)
+    curve = QuadricIntersectionCurve(_UNIT, support, 0.0, 0.25, branch, "left_square")
+    published = curve.evaluate(0.0)
+    for order in (False, True):
+        jet = _first_level(station_from_definition, curve, F(0), second_order=order)
+        if jet is not None:
+            assert all(box.lo <= F(float(value)) <= box.hi for box, value in zip(jet[0], published)), jet[0]
+
+
+@pytest.mark.parametrize("kind,start,sweep", (("left_square", 0.0, -1.75), ("right_square", -1.75, 1.75)))
+def test_fold_free_end_refuses_a_double_zero_of_the_anchored_discriminant(kind, start, sweep):
+    """Codex r5: z^2 + y^2 + y - 2^-44 = 0. Raw Delta has no double zero in the chart, but the
+    published radical uses Delta - Delta(anchor), which has one at -pi/2 (the curve kinks there)."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    support = _general((0, 0, 0, 0, 1, 0, 0, 0, 1), (0, 0.5, 0), -2.0**-44)
+    curve = QuadricIntersectionCurve(_UNIT, support, start, sweep, -1, kind)
+    free = 1 if kind == "left_square" else 0
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(free), second_order=order) is None
+
+
+@pytest.mark.parametrize("end", (0, 1))
+def test_linear_end_with_an_overflowing_float_discriminant_refuses_typed(end):
+    """Codex r5: 2^512 (z^2 - 1) = 0 overflows the evaluator's float discriminant; the end check
+    must give the typed refusal, not a plain GeometryError."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    big = 2.0**512
+    curve = QuadricIntersectionCurve(_UNIT, _general((0, 0, 0, 0, 0, 0, 0, 0, big), (0, 0, 0), -big), 0.0, 0.25, -1, "linear")
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(end), second_order=order) is None

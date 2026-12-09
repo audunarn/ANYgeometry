@@ -327,7 +327,11 @@ def _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
     if parameter == free:
         # Owner decision 12: a kink of the published radical inside the chart (a double zero of
         # Delta) would make the free-end jet the wrong side's; prove there is none, or refuse.
-        _no_double_zero(engine, delta_poly, min(start, start+sweep), max(start, start+sweep))
+        # Both the raw Delta and the published anchored Delta - Delta(anchor) are checked.
+        low, high = min(start, start+sweep), max(start, start+sweep)
+        _no_double_zero(engine, delta_poly, low, high)
+        level = _tp_evaluate(engine, delta_poly, _harmonics(engine, engine.box(anchor), max(delta_poly)))
+        _no_double_zero(engine, delta_poly, low, high, offset=level)
     sigma = side*sweep
     theta = engine.add(engine.box(anchor), delta)
     degree = max(delta_poly)
@@ -548,9 +552,54 @@ def _double_contact_station(engine, curve, parameter, origin, rows, quadric, sta
 
 
 def station_from_definition(engine, curve, parameter, *, second_order=False):
+    """Point, parameter derivative (and second derivative) enclosures at ``parameter``.
+
+    Owner decision 13 (2026-12-09): a certificate encloses the published binary64 output as
+    well as the exact curve. At a binary64 parameter each component is the hull of the exact
+    enclosure and the evaluator's own outputs there (``evaluate`` on its scalar and array
+    paths, ``derivative``, ``second_derivative``); where they differ, consumers see the
+    difference and decide or refuse on it. A parameter that is not a binary64 number has no
+    published output, so its certificate is the exact one.
+    """
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
         raise GeometryError("quadric station lies outside its finite curve")
+    jet = _exact_station(engine, curve, parameter, second_order)
+    if exact(float(parameter)) != parameter:
+        return jet
+    return _published_hull(curve, float(parameter), jet)
+
+
+def _published_hull(curve, parameter, jet):
+    import math
+
+    import numpy as np
+
+    try:
+        with np.errstate(all="ignore"):
+            outputs = [(curve.evaluate(parameter), curve.evaluate(np.array([parameter]))[0]),
+                       (curve.derivative(parameter),)]
+            if len(jet) == 3:
+                outputs.append((curve.second_derivative(parameter),))
+    except (ArithmeticError, ValueError, GeometryError):
+        raise _BudgetExhausted() from None          # the evaluator publishes nothing here
+    result = []
+    for boxes, published in zip(jet, outputs):
+        hulled = []
+        for index, box in enumerate(boxes):
+            lo, hi = box.lo, box.hi
+            for vector in published:
+                value = float(vector[index])
+                if not math.isfinite(value):
+                    raise _BudgetExhausted()
+                value = exact(value)
+                lo, hi = min(lo, value), max(hi, value)
+            hulled.append(box if (lo, hi) == (box.lo, box.hi) else Box(lo, hi))
+        result.append(tuple(hulled))
+    return tuple(result)
+
+
+def _exact_station(engine, curve, parameter, second_order):
     if curve.parameterization != "linear" and not build_hp(curve.first, curve.second)[0].is_zero():
         origin, rows, quadric = _definition(curve)
         return _fold_station(engine, curve, parameter, origin, rows, quadric, second_order)
@@ -630,7 +679,11 @@ def _evaluator_regular_end(engine, curve, end):
         raise _BudgetExhausted() from None      # the evaluator publishes no jet here
     if published is not None:
         return False
+    import math
+
     fs = curve.plan().floats()
+    if not all(math.isfinite(value) for value in (*fs.disc[0], fs.scale)):
+        raise _BudgetExhausted()                # the evaluator's float discriminant overflowed
     angle = exact(float(curve.start_angle if end == 0 else curve.start_angle + curve.sweep_angle))
     coefficients = tuple(map(exact, fs.disc[0]))
     value = engine.box(coefficients[0])
@@ -643,11 +696,12 @@ def _evaluator_regular_end(engine, curve, end):
     return True
 
 
-def _no_double_zero(engine, delta_poly, lo, hi, *, boxes=512):
-    """Prove Delta and Delta' have no common zero on [lo, hi] (exact ends), or refuse.
+def _no_double_zero(engine, delta_poly, lo, hi, *, offset=0, boxes=512):
+    """Prove Delta - offset and Delta' have no common zero on [lo, hi] (exact ends), or refuse.
 
-    Every piece must exclude 0 from Delta or from Delta' over sin/cos enclosures widened by
-    their Lipschitz bound; pieces that do neither are halved, up to ``boxes`` evaluations.
+    ``offset`` is exact or a Box. Every piece must exclude 0 from Delta - offset or from Delta'
+    over sin/cos enclosures widened by their Lipschitz bound; pieces that do neither are
+    halved, up to ``boxes`` evaluations.
     """
     slope = _tp_derivative(delta_poly)
     if not slope:
@@ -660,7 +714,7 @@ def _no_double_zero(engine, delta_poly, lo, hi, *, boxes=512):
             raise _BudgetExhausted()
         low, high = pending.pop()
         harmonics = _widened_harmonics(engine, Box(low, high), degree)
-        value = _tp_evaluate(engine, delta_poly, harmonics)
+        value = engine.sub(_tp_evaluate(engine, delta_poly, harmonics), offset)
         rate = _tp_evaluate(engine, slope, harmonics)
         if value.lo > 0 or value.hi < 0 or rate.lo > 0 or rate.hi < 0:
             continue

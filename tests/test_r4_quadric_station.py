@@ -93,7 +93,7 @@ def test_material_station_uses_the_generated_cone_branch():
         assert classify_station(certificate,curve,0.,2.**-40).state == "Boundary"
 
 
-def test_second_order_quadratic_station_for_cylinder_and_offset_sphere(monkeypatch):
+def test_second_order_quadratic_station_for_cylinder_and_offset_sphere():
     from anygeometry.r4_quadric_station import linear_branch_enclosure, station_from_definition
 
     first = RuledSupport((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.)
@@ -102,15 +102,16 @@ def test_second_order_quadratic_station_for_cylinder_and_offset_sphere(monkeypat
                             linear=(-.5, 0., 0.), constant=-1.)
     curve = QuadricIntersectionCurve(first, second, 0., .5)
 
-    def rounded(*args):
-        pytest.fail("quadric jet used rounded point or derivative evaluation")
-
-    monkeypatch.setattr(QuadricIntersectionCurve, "evaluate", rounded)
-    monkeypatch.setattr(QuadricIntersectionCurve, "second_derivative", rounded)
+    # Owner decisions 13 and its test change (2026-12-09): the station encloses the evaluator's
+    # binary64 outputs as well as the exact jet. (It used to pin that no rounded evaluation was
+    # used at all, by monkeypatching evaluate/second_derivative to fail.)
     point, tangent, acceleration = station_from_definition(Canonical(1), curve, 0, second_order=True)
     _contained((1., 0., 1.), point)
     _contained((0., .5, 0.), tangent)
     _contained((-.25, 0., -.125), acceleration)
+    _contained(curve.evaluate(0.), point)
+    _contained(curve.derivative(0.), tangent)
+    _contained(curve.second_derivative(0.), acceleration)
 
     lower, upper = Fraction(1, 8), Fraction(1, 4)
     engine = Canonical(1)
