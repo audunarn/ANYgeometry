@@ -1603,8 +1603,13 @@ def _rectangular_cylinder(domain, tolerance):
                 refuse("the arc orientation is not exact")
             delta = (1 if normal_sign > 0 else -1)*handedness*exact(curve.sweep_angle)/exact(support.sweep_angle)
             shift = Box(end[0].lo-start[0].hi-delta, end[0].hi-start[0].lo-delta)
-            # A copy mismatch shifts by a whole period (>= 1 chart unit); an off-centre arc within the shape tolerance only shifts by a fraction of the tolerance.
-            if not (-Fraction(1, 2) < shift.lo and shift.hi < Fraction(1, 2)):
+            # A copy mismatch shifts by a whole period, tau/|sweep| > 6/|sweep| chart units; an off-centre arc
+            # within the shape tolerance (radius >= 16 tolerance, enforced here) moves the azimuth advance by at
+            # most about 0.13 rad, i.e. 0.13/|sweep| units: the half period 3/|sweep| separates the two.
+            if 16*bound > exact(support.radius):
+                refuse("the tolerance is too coarse for the arc's azimuth to be defined")
+            half_period = Fraction(3)/abs(exact(support.sweep_angle))
+            if not (-half_period < shift.lo and shift.hi < half_period):
                 # Different copies: anchor the arc at either end; exactly one anchoring must lie in the chart.
                 slack = Fraction(1, 10**9)+bound
 

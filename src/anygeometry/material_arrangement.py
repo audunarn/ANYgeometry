@@ -431,7 +431,8 @@ class MaterialDomain:
 
     def _measure_float_ray_scale(self, loop) -> float:
         """The loop's scale, inf outside the domain; any conversion, overflow or arithmetic error in the
-        measurement (exact coordinates beyond float range, ...) also means outside, never an exception."""
+        measurement (exact coordinates beyond float range, ...) also means outside, never an exception, except the typed
+        R4 refusals (TrimMembershipRefusal, AngularPatchRefusal): an undecided exact chart is not 'outside'."""
         try:
             with np.errstate(all="ignore"):
                 scale = self._measure_float_ray_scale_unguarded(loop)

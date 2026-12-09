@@ -98,3 +98,18 @@ def test_an_off_centre_cap_arc_within_the_shape_tolerance_keeps_the_verdict():
     loop = (ArrangementPath(arc(0.)), ArrangementPath(LinePath(point(1, 0.), point(1, 1.))),
             ArrangementPath(arc(1.).subcurve(1., 0.)), ArrangementPath(LinePath(point(0, 1.), point(0, 0.))))
     assert _rectangular_cylinder(MaterialDomain(5, support, (loop,)), 1e-7) is True
+
+
+def test_a_tolerance_coarser_than_the_arc_radius_is_a_refusal_not_a_guess():
+    """Codex re-review (medium): with a tiny sweep and a tolerance above the radius the arc's parameter sweep is no
+    azimuth advance at all; the copy test must refuse instead of measuring a meaningless shift."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    radius, start, sweep = 1e-8/math.sqrt(2.), -2.5e-5, 1e-4
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, 1., start, sweep)
+    arc = EllipticArc((1e-8*(1-1e-11), 0., 0.), (1e-8/math.sqrt(2.), 1e-20, 0.), (1e-8/math.sqrt(2.), -1e-20, 0.),
+                      5*math.pi/4-1e-5, 2e-5)
+    sides = (ArrangementPath(LinePath((radius, 0., 0.), (radius, 0., 1.))),)
+    domain = MaterialDomain(5, support, ((ArrangementPath(arc), *sides),))
+    with pytest.raises(TrimMembershipRefusal):
+        _rectangular_cylinder(domain, 1e-7)
