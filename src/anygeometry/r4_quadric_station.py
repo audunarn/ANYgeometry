@@ -566,6 +566,13 @@ def station_from_definition(engine, curve, parameter, *, second_order=False):
         contact = _double_contact_station(engine, curve, parameter, origin, rows, quadric, start, sweep, second_order)
         if contact is not None:
             return contact
+    elif (curve.parameterization == "linear" and parameter in (0, 1)
+            and not build_hp(curve.first, curve.second)[0].is_zero()):
+        # A float chart end can lie just before an exact node (fl(pi/2) < pi/2): Delta > 0 is
+        # provable there, but the exact derivative is the pre-kink side, opposite to the curve.
+        node = _node_anchor(engine, rows, quadric, theta)
+        if node is not None:
+            _require_node_at_chart_end(engine, node[0], start, sweep)
     if end_speed is not None:
         root = engine.div(engine.neg(b),engine.mul(2,a))
         velocity = tuple(engine.div(engine.mul(end_speed,value),engine.mul(2,a)) for value in d)

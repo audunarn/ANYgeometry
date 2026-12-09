@@ -371,3 +371,21 @@ def test_node_beyond_a_reversed_chart_end_takes_the_proved_side():
         except _BudgetExhausted:
             continue
         assert _contains(velocity, exact, 0) and velocity.hi <= 0, (level, velocity)
+
+
+def test_regular_route_refuses_a_chart_end_just_before_an_exact_node():
+    """fl(pi/2) < pi/2: the exact chart start lies 6e-17 before the node of two equal orthogonal
+    cylinders, so the exact derivative there (z' = -0.5 for branch +1) has the opposite sign to the
+    curve beyond the node and to the evaluator's end limit (+0.5). The default route used to certify it."""
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_quadric_station import station_from_definition
+
+    curve = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 1.0), math.pi/2, 0.5, 1, "linear")
+    assert float(curve.derivative(0.0)[2]) > 0
+    for order in (False, True):
+        assert _first_level(station_from_definition, curve, F(0), second_order=order) is None
+    # Control: the same chart away from the node, and a chart starting beyond it, still certify.
+    assert _first_level(station_from_definition, curve, F(1, 2), second_order=True) is not None
+    beyond = QuadricIntersectionCurve(_UNIT, _cylinder((-2, 0, 0), 1.0), math.nextafter(math.pi/2, 4), 0.5, 1, "linear")
+    jet = _first_level(station_from_definition, beyond, F(0), second_order=True)
+    assert jet is not None and jet[1][2].lo > 0
