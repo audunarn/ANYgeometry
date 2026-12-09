@@ -6,7 +6,9 @@ decision of the certified check is visible.
 """
 import pytest
 
-from anygeometry import GeometryModel, plan_intersections
+from math import atan2
+
+from anygeometry import Cylinder, GeometryModel, plan_intersections
 from anygeometry import batch_intersections as batch
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.material_arrangement import MaterialDomain
@@ -91,7 +93,9 @@ def test_stacked_coincident_cap_contacts_still_plan(second, heights):
     for face in (a, b):
         fixture.model.add_sheet((face,))
     handles = tuple(fixture.model.handle("face", face) for face in (a, b))
-    assert plan_intersections(fixture.model, handles, policy="connect") is not None
+    # Contact objects of the certified route are not consumable by the default arranger: the tolerance answer
+    # stays (the certified check is not even asked, the tolerance route found no contact object here).
+    assert len(plan_intersections(fixture.model, handles, policy="connect").arrangements) == 2
 
 
 def test_cancellation_raised_by_the_callers_check_is_not_swallowed(monkeypatch):
@@ -112,11 +116,37 @@ def test_cancellation_raised_by_the_callers_check_is_not_swallowed(monkeypatch):
     a = fixture.face(OUTER, (0, 4), radius=65)
     b = fixture.face(SEPARATED, (1, 3), radius=65)
     domains = tuple(MaterialDomain.from_model(fixture.model, face) for face in (a, b))
-    calls = []
+    inside = []
 
     def cancel():
-        calls.append(1)
-        if len(calls) > 1:                  # the first call is the planner's own, the second the route's
+        import traceback
+        if any(frame.name == "route_that_checks" for frame in traceback.extract_stack()):
+            inside.append(1)
             raise Cancelled("cancelled")
     with pytest.raises(Cancelled):
         batch._pair_paths(*domains, fixture.model, .01, cancel)
+    assert inside
+
+
+def test_unmocked_planner_drops_a_tolerance_contact_between_separated_authored_sectors():
+    # Two authored sectors on one cylinder whose authored loops are apart (gap ~0.4 degree at radius 65*2**-10),
+    # while the surface angular extents of the faces were widened by 0.007 rad so that they overlap within the
+    # tolerance. The tolerance route admitted both rectangles and emitted one coincident ruling (base: 2
+    # arrangements); the certified check proves there is no contact (changed result, owner decision 2026-12-09).
+    from anygeometry.tolerance import TolerancePolicy
+    scale = 2**-10
+    tol = 6.5*scale
+    s = Sectors()
+    s.model = GeometryModel(tolerance=TolerancePolicy(length=tol))
+    shapes = (((39, -52), (65, 0), (56, 33)), ((52, 39), (0, 65), (-33, 56)))
+    ids = []
+    for i, shape in enumerate(shapes):
+        arc = tuple((scale*x, scale*y) for x, y in shape)
+        face = s.face(arc, radius=65*scale)
+        lo = atan2(arc[0][1], arc[0][0]) - (.007 if i else 0)
+        hi = atan2(arc[-1][1], arc[-1][0]) + (.007 if not i else 0)
+        s.model.set_face_surface(face, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 65*scale, 2, lo, hi-lo))
+        s.model.add_sheet((face,))
+        ids.append(face)
+    plan = plan_intersections(s.model, tuple(s.model.handle("face", face) for face in ids), policy="connect")
+    assert len(plan.arrangements) == 0
