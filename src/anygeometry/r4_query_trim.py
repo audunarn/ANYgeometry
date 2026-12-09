@@ -613,6 +613,14 @@ def _cached_rounding_margin(model, edge_id):
     return margin
 
 
+def event_box_margin(model, first_edge_id, second_edge_id):
+    """Float upper bound of the two edges' rounding margins summed, for the
+    trim-event box pruning. Only called where ``support_deviation_bound`` held
+    for both edges, so both margins exist."""
+    total = _cached_rounding_margin(model, first_edge_id) + _cached_rounding_margin(model, second_edge_id)
+    return math.nextafter(float(total), math.inf)
+
+
 def _rounding_margin(model, edge_id):
     """Exact upper bound of the distance from the authored edge of every point
     membership may use in its place; None where no bound is available.

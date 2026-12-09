@@ -54,8 +54,9 @@ class _Bounds:
     def diagonal(self) -> float:
         return float(np.linalg.norm(self.upper - self.lower))
 
-    def distance(self, other: "_Bounds") -> float:
-        gap = np.maximum(np.maximum(self.lower - other.upper, other.lower - self.upper), 0.0)
+    def distance(self, other: "_Bounds", widen: float = 0.0) -> float:
+        """Box distance, each axis gap reduced by ``widen`` (boxes grown by that in total)."""
+        gap = np.maximum(np.maximum(self.lower - other.upper, other.lower - self.upper) - widen, 0.0)
         return float(np.linalg.norm(gap))
 
 
@@ -509,8 +510,14 @@ def qualified_curve_curve(
     first: EntityHandle,
     second: EntityHandle,
     qualification: IntersectionQualificationPolicy | None = None,
+    *,
+    box_margin: float = 0.0,
 ) -> IntersectionResult:
-    """Qualify one bounded built-in curve pair in deterministic parameter order."""
+    """Qualify one bounded built-in curve pair in deterministic parameter order.
+
+    ``box_margin`` widens the pruning test only (the two curves' rounding
+    margins summed); subdivision order and termination use the unwidened boxes.
+    """
 
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     first_bounds = _curve_bounds(model, first.id, 0.0, 1.0)
@@ -561,7 +568,7 @@ def qualified_curve_curve(
         if boxes > policy.max_boxes_per_pair:
             unresolved = True
             break
-        separation = first_box.bounds.distance(second_box.bounds)
+        separation = first_box.bounds.distance(second_box.bounds, box_margin)
         minimum_separation = min(minimum_separation, separation)
         if separation > tolerance:
             continue
@@ -2030,7 +2037,7 @@ def qualified_curve_face(
             # trim within the band is a trim event (Arc/Straight on a Cylinder;
             # else refused). The scope check runs before any trim relation, so
             # a relation's own failure cannot mask it (Codex r6).
-            from .r4_query_trim import support_deviation_bound
+            from .r4_query_trim import event_box_margin, support_deviation_bound
 
             support = model.faces[face.id].surface
             trim_edges = tuple(
@@ -2047,7 +2054,12 @@ def qualified_curve_face(
                     breakpoints.extend((0.0, 1.0))
                     followed.append((0.0, 1.0))
                     continue
-                relation = qualified_curve_curve(model, edge, boundary, policy)
+                # The arc boxes are built from rounded samples: prune with
+                # the stored-arc rounding margins (owner decision 39).
+                relation = qualified_curve_curve(
+                    model, edge, boundary, policy,
+                    box_margin=0.0 if query_trim is None else event_box_margin(model, edge.id, oriented.edge),
+                )
                 event_bands.append(
                     float(relation.tolerance_used) if relation.tolerance_used is not None else tolerance
                 )

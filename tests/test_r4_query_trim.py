@@ -399,7 +399,7 @@ def test_band_midpoint_without_a_followed_trim_edge_is_refused(monkeypatch):
     start, end = model.edges[ruling].start, model.edges[ruling].end
     twin = model.handle("edge", model.add_line(start, end))
     monkeypatch.setattr(engine, "qualified_curve_curve",
-                        lambda m, first, second, policy=None: IntersectionResult(IntersectionKind.DISJOINT, tolerance_used=1e-9))
+                        lambda m, first, second, policy=None, **_: IntersectionResult(IntersectionKind.DISJOINT, tolerance_used=1e-9))
     result = qualified_curve_face(model, twin, face)
     assert result.kind is IntersectionKind.UNCLASSIFIED
     assert any("curve_on_support_band" in item for item in result.diagnostics)
@@ -625,3 +625,41 @@ def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform():
                 exact_value = Fraction(a[i]) + Fraction(t) * (Fraction(b[i]) - Fraction(a[i]))
                 assert abs(Fraction(value[i]) - exact_value) <= _LINE_EVALUATION_BOUND * (abs(Fraction(a[i])) + abs(Fraction(b[i])))
     assert checked >= 120
+
+
+def test_trim_event_boxes_cover_the_authored_arc_endpoint(monkeypatch):
+    # Codex r9 (medium): the trim-event search prunes with boxes of rounded arc
+    # samples; this radius-5 arc's box had y_min -2.9999999999999996 and so
+    # excluded its authored endpoint (4, -3, 0) (owner decision 39).
+    from anygeometry import Cylinder, GeometryModel
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    support = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 5, 2, 0, math.tau)
+    a, b, c, d, e, f = model.add_points([(x, y, z) for z in (-1, 1) for x, y in ((5, 0), (0, 5), (-5, 0))])
+    loop = ((model.add_arc(a, b, c), True), (model.add_line(c, f), True),
+            (model.add_arc(d, e, f), False), (model.add_line(a, d), False))
+    face = model.handle("face", model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support))
+    arc = model.handle("edge", model.add_arc(*model.add_points(((-4., 3., 0.), (0., 5., 0.), (4., -3., 0.)))))
+    lows, searching, distance, search = [], [], engine._Bounds.distance, engine.qualified_curve_curve
+
+    def in_search(*args, **kwargs):
+        searching.append(1)
+        try:
+            return search(*args, **kwargs)
+        finally:
+            searching.pop()
+
+    def recording(self, other, *widen):
+        if searching and abs(self.lower[1] + 3.0) < 1e-9:   # event boxes reaching the arc's endpoint
+            lows.append(self.lower[1] - (widen[0] if widen else 0.0))
+        return distance(self, other, *widen)
+
+    monkeypatch.setattr(engine._Bounds, "distance", recording)
+    monkeypatch.setattr(engine, "qualified_curve_curve", in_search)
+    engine.qualified_curve_face(model, arc, face)
+    assert lows and max(lows) <= -3.0
+    # ... and the pruning distance uses the widening (Codex r10 low).
+    below = engine._Bounds(np.array((0., -4., 0.)), np.array((0., -3., 0.)))
+    above = engine._Bounds(np.array((0., -2.5, 0.)), np.array((0., -2., 0.)))
+    assert distance(below, above) == 0.5 and distance(below, above, 0.5) == 0.0
