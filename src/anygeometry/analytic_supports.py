@@ -88,17 +88,19 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     from .plane_ruled import elliptic_route_bound, exact_parallel
     parallel = exact_parallel(plane, cylinder)
     if not parallel:
-        admissible = False
+        admissible, route_bound = False, math.inf
         if axial != 0:
             with np.errstate(all="ignore"):
                 c0 = cylinder.origin-center/axial*cylinder.axis
                 u_vec = cylinder.radius*e1-cosine/axial*cylinder.axis
                 v_vec = cylinder.radius*e2-sine/axial*cylinder.axis
-            admissible = elliptic_route_bound(plane, cylinder, c0, u_vec, v_vec,
-                                              limit=.25*tolerance) <= .25*tolerance
+            route_bound = elliptic_route_bound(plane, cylinder, c0, u_vec, v_vec, limit=.25*tolerance)
+            admissible = route_bound <= .25*tolerance
         from .runtime_diagnostics import _increment
         if not admissible:
             from .plane_ruled_support import plane_ruled_cylinder_support
+            from .r4_legacy_plane_cylinder import guard_plane_chart_route
+            guard_plane_chart_route(cylinder)
             _increment("plane_cylinder_plane_chart_routes")
             return plane_ruled_cylinder_support(plane, cylinder, tolerance=tolerance,
                                                 cancellation_check=cancellation_check, face_pair=face_pair)
@@ -143,7 +145,7 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     if abs(abs(cylinder.sweep_angle)-math.tau) <= angle_tolerance:
         events.append(cylinder.start_angle+.5*cylinder.sweep_angle)
     events = _ordered(events, cylinder, angle_tolerance)
-    curves, points, inside, emitted, cut_points = [], [], [], [], []
+    curves, points, inside, emitted, cut_points, raw = [], [], [], [], [], []
     for start, end in zip(events, events[1:]):
         curve = EllipticArc(ellipse.center, ellipse.u_vector, ellipse.v_vector, start, end-start)
         kept = _inside(cylinder, curve.evaluate(.5), tolerance)
@@ -153,7 +155,8 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     for angle in events:
         point = ellipse.evaluate(min(1., max(0., (angle-cylinder.start_angle)/cylinder.sweep_angle)))
         cut_points.append(point)
-        kept = _inside(cylinder, point, tolerance) and not any(
+        raw.append(_inside(cylinder, point, tolerance))
+        kept = raw[-1] and not any(
             np.linalg.norm(point-curve.evaluate(t)) <= tolerance
             for curve in curves for t in (0., 1.))
         emitted.append(kept)
@@ -161,7 +164,8 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             points.append(tuple(point))
     # R4 E6: the records above are published unchanged only when proved against the exact stored supports.
     from .r4_legacy_plane_cylinder import certify_elliptic
-    certify_elliptic(plane, cylinder, cut_points, inside, emitted, tolerance, _checker(cancellation_check))
+    certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, ellipse, route_bound, tolerance,
+                     _checker(cancellation_check))
     return SupportIntersection(curves=tuple(curves), points=tuple(points))
 
 
@@ -422,12 +426,13 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
             result = parallel_cylinder_geometry(first, second, tolerance, check)
             certify_parallel_pair(first, second, result, tolerance, check)
             return result
-        result = _parallel(first, second, tolerance)
+        candidates = []
+        result = _parallel(first, second, tolerance, candidates)
         if result.segments or result.points or result.coincident:
             check()
             first_frame, second_frame = (frame for frame, _ in frames)
             refuse_separated_affine_pair(first, second, first_frame, second_frame)
-        certify_parallel_pair(first, second, result, tolerance, check)
+        certify_parallel_pair(first, second, result, tolerance, check, candidates=candidates)
         return result
     e1, e2 = first.radial_direction, first.circumferential_direction
     # D/4 = |a1 x a2|^2*r2^2 - ((base-o2).(a1 x a2))^2.
@@ -487,7 +492,7 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     return SupportIntersection(curves=tuple(curves), points=tuple(points))
 
 
-def _parallel(first, second, tolerance):
+def _parallel(first, second, tolerance, candidates=None):
     offset = second.origin-first.origin
     radial_offset = offset-float(offset @ first.axis)*first.axis
     distance = float(np.linalg.norm(radial_offset))
@@ -512,7 +517,10 @@ def _parallel(first, second, tolerance):
         if hi < lo-tolerance:
             continue
         middle = base+.5*(lo+hi)*first.axis
-        if not both_patch_candidates(_inside, first, second, middle, tolerance):
+        admitted = both_patch_candidates(_inside, first, second, middle, tolerance)
+        if candidates is not None:
+            candidates.append((tuple(middle), admitted))
+        if not admitted:
             continue
         start, end = base+lo*first.axis, base+hi*first.axis
         if hi-lo <= tolerance:

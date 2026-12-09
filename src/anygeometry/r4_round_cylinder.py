@@ -93,7 +93,8 @@ def _sincos(engine, angle):
 
 
 def _atan2(engine, y, x):
-    """atan2 on (-pi, pi], also across the negative x axis (there through the opposite vector, mod 2 pi)."""
+    """An enclosure of atan2(y, x) MODULO 2 pi (callers enumerate period lifts): the principal value, or across the
+    negative x axis a continuous lift around +pi (through the opposite vector)."""
     try:
         return engine.atan2(y, x)
     except _NotEvaluable:

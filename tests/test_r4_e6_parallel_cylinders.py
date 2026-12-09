@@ -41,3 +41,12 @@ def test_ordinary_parallel_pairs_keep_their_records():
     secant = cylinder_cylinder_support(Cylinder((0., 0., 0.), (0., 0., 1.), (C, S, 0.), 1., 1.),
                                        Cylinder((1., 0., 0.), (0., 0., 1.), (C, S, 0.), 1., 1.))
     assert len(secant.segments) == 2 and not secant.points
+
+
+@pytest.mark.parametrize("z", [0., 1.])
+def test_distinct_generators_need_distinct_records(z):
+    # Codex E6 r1 F4: at y = 2**53 two distinct secant generators (or contacts) round to identical records.
+    first = Cylinder((0., 2.**53, 0.), (0., 0., 1.), (C, S, 0.), 5., 1., -3., 6.)
+    second = Cylinder((math.nextafter(10., 0.), 2.**53, z), (0., 0., 1.), (C, S, 0.), 5., 1., -3., 6.)
+    with pytest.raises(ParallelCylinderCertificateRefusal, match="published_records_collapse"):
+        cylinder_cylinder_support(first, second, tolerance=1e-6)

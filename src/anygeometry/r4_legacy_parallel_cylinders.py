@@ -100,7 +100,9 @@ def _in_window(engine, cylinder, base, step, g):
 
 
 def exact_parallel_verdict(first, second, tolerance, check):
-    """``(coincident, records)``: records are tuples of exact end enclosures (one for a point, two for a segment)."""
+    """``(coincident, records, generators)``: records are tuples of exact end enclosures (one for a point, two for a
+    segment); generators are ``(radial offset enclosure from the first axis, in both windows)`` for every transverse
+    intersection over a common axial interval, admitted or not."""
     one, two = RoundCylinder(first), RoundCylinder(second)
     a1, aa = one.a, one.aa
     if any(exact_cross(a1, two.a)):
@@ -111,13 +113,13 @@ def exact_parallel_verdict(first, second, tolerance, check):
     distance2 = exact_dot(offset, offset)
     r1, r2 = one.r, two.r
     if not distance2:
-        return r1 == r2, ()
+        return r1 == r2, (), ()
     if distance2 > (r1+r2)**2 or distance2 < (r1-r2)**2:
-        return False, ()
+        return False, (), ()
     scale = exact_dot(two.a, a1)/aa
     low, high = max(one.lower, min(z0, z0+scale*two.height)), min(one.upper, max(z0, z0+scale*two.height))
     if low > high:
-        return False, ()
+        return False, (), ()
     w = (r1*r1-r2*r2+distance2)/(2*distance2)
     k = r1*r1/distance2-w*w
     across = exact_cross(a1, offset)
@@ -131,10 +133,14 @@ def exact_parallel_verdict(first, second, tolerance, check):
 
     def attempt(engine):
         check()
-        records = []
+        records, generators = [], []
         for sign in ((1,) if not k else (-1, 1)):
             step = _scaled(across, sign)
-            if not (_in_window(engine, one, base_first, step, g) and _in_window(engine, two, base_second, step, g)):
+            admitted = _in_window(engine, one, base_first, step, g) and _in_window(engine, two, base_second, step, g)
+            root = Box(exact_root, exact_root) if exact_root is not None else engine.sqrt(g)
+            radial = tuple(engine.add(b, engine.mul(root, s)) for b, s in zip(base_first, step, strict=True))
+            generators.append((radial, admitted))
+            if not admitted:
                 continue
             ends = []
             for h in heights:
@@ -149,20 +155,36 @@ def exact_parallel_verdict(first, second, tolerance, check):
             if any(box.width > width for end in ends for box in end):
                 raise _Undecided("generator width")
             records.append(tuple(ends))
-        return records
+        if any(box.width > width for radial, _ in generators for box in radial):
+            raise _Undecided("generator width")
+        return tuple(records), tuple(generators)
 
-    return False, tuple(levels(attempt, ParallelCylinderCertificateRefusal("generator_enclosure")))
+    records, generators = levels(attempt, ParallelCylinderCertificateRefusal("generator_enclosure"))
+    return False, records, generators
 
 
-def certify_parallel_pair(first, second, result, tolerance, check):
-    """Prove a published parallel-pair :class:`SupportIntersection` against the exact round verdict, or refuse."""
-    coincident, records = exact_parallel_verdict(first, second, tolerance, check)
+def _published_records(result):
+    published = [tuple(tuple(point) for point in segment) for segment in result.segments]
+    published += [(tuple(point),) for point in result.points]
+    # Distinct exact records need distinct published records, and a segment needs two distinct ends: a matching of
+    # slots alone would accept duplicates or a collapsed segment within the tolerance.
+    if len(set(published)) != len(published) or any(len(item) == 2 and item[0] == item[1] for item in published):
+        raise ParallelCylinderCertificateRefusal("published_records_collapse")
+    return published
+
+
+def certify_parallel_pair(first, second, result, tolerance, check, *, candidates=None):
+    """Prove a published parallel-pair :class:`SupportIntersection` against the exact round verdict, or refuse.
+
+    ``candidates``: the legacy producer's ``(middle point, patch verdict)`` per generator it tested; each verdict of
+    the r4 patch predicate must equal the exact window verdict of its own generator (consistency condition)."""
+    coincident, records, generators = exact_parallel_verdict(first, second, tolerance, check)
     if bool(result.coincident) != coincident:
         raise ParallelCylinderCertificateRefusal("coincidence", f"published {bool(result.coincident)}, exact {coincident}")
-    published = [tuple(segment) for segment in result.segments]+[(tuple(point),) for point in result.points]
+    published = _published_records(result)
+    limit = exact(tolerance)**2
     if len(published) != len(records):
         raise ParallelCylinderCertificateRefusal("record_count", f"published {len(published)}, exact {len(records)}")
-    limit = exact(tolerance)**2
     near = [{k for k, ends in enumerate(records)
              if len(ends) == len(item) and any(
                  all(distance_squared(point, end) <= limit for point, end in zip(order, ends, strict=True))
@@ -171,3 +193,13 @@ def certify_parallel_pair(first, second, result, tolerance, check):
     if not any(all(k in options for k, options in zip(order, near, strict=True))
                for order in permutations(range(len(published)))):
         raise ParallelCylinderCertificateRefusal("record_correspondence")
+    if candidates:
+        one = RoundCylinder(first)
+        for middle, admitted in candidates:
+            check()
+            offset = tuple(exact(m)-o for m, o in zip(middle, one.o, strict=True))
+            along = exact_dot(offset, one.a)/one.aa
+            radial = tuple(x-along*a for x, a in zip(offset, one.a, strict=True))
+            own = [flag for box, flag in generators if distance_squared(radial, box) <= limit]
+            if len(own) != 1 or own[0] != bool(admitted):
+                raise ParallelCylinderCertificateRefusal("patch_verdict_disagrees")

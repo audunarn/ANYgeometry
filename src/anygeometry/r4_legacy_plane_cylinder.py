@@ -66,8 +66,10 @@ def _events(engine, cylinder, rho2, y, x, c):
         principal = [engine.sub(phi, alpha), engine.add(phi, alpha)]
     tau = engine.mul(engine.pi(), 2)
     lower, upper = sorted((cylinder.start, cylinder.start+cylinder.sweep))
-    # A window end can be an exact event only at angle 0 (Lindemann-Weierstrass: cos and sin of a nonzero rational
-    # are transcendental, the coefficients here are algebraic). There ``c + r x / |p1| = 0`` is decided exactly.
+    # A window end can be an exact event only at angle 0: an event at angle t makes exp(i t) a root of a nonzero
+    # polynomial with algebraic coefficients (c + rho cos(t - phi) = 0, the coefficients of rho cos(t - phi) are
+    # algebraic), so exp(i t) is algebraic, which for a nonzero rational t contradicts Lindemann-Weierstrass. At angle
+    # 0 the event ``c + r x / |p1| = 0`` is decided exactly.
     zero_root = (0 in (lower, upper) and
                  ((c == 0 and x == 0) or (c*x < 0 and c*c*cylinder.pp == cylinder.r*cylinder.r*x*x)))
     result = []
@@ -139,6 +141,9 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
         return ends
 
     exact_rulings = levels(rulings, LegacyPlaneCylinderRefusal("ruling_enclosure"))
+    published = [tuple(tuple(float(v) for v in end) for end in segment) for segment in segments]
+    if len(set(published)) != len(published) or any(start == end for start, end in published):
+        raise LegacyPlaneCylinderRefusal("published_rulings_collapse")
     if len(segments) != len(exact_rulings):
         raise LegacyPlaneCylinderRefusal("ruling_count", f"published {len(segments)}, exact {len(exact_rulings)}")
     limit = tolerance*tolerance
@@ -151,17 +156,70 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
         raise LegacyPlaneCylinderRefusal("ruling_correspondence")
 
 
-def certify_elliptic(plane, cylinder, cut_points, inside, emitted, tolerance, check):
+_UNIT_ROUNDOFF = Fraction(1, 2**53)
+
+
+def _published_arcs(events, carrier, route_bound, n, a, tolerance):
+    """Whole-arc publication bounds of the legacy EllipticArc records (independent of the exact events).
+
+    * Distance to the INTERSECTION, not to each support: a point within ``b`` of the plane and of the cylinder lies
+      within ``b + 2 b / s`` of their intersection, ``s = |N.a| / (|N| |a|)`` (move from its foot on the cylinder
+      along the axis, a ruling of the cylinder, until it meets the plane). Required ``3 b / s <= tolerance / 4``.
+    * The cuts strictly advance in traversal order and each arc's float sweep has the same sign, so the published
+      arcs advance once over the published cut range (no retrace).
+    * Angle evaluation ``start + t sweep`` and each arc's rounded sweep (half an ulp of the difference) err relative
+      to the angle magnitude, which the route bound's absolute event-angle allowance does not cover:
+      ``speed * 4 u * (max |cut| + |sweep|) <= tolerance / 16``.
+    """
+    b = exact(route_bound)
+    s2 = exact_dot(n, a)**2/(exact_dot(n, n)*exact_dot(a, a))
+    if not 144*b*b <= tolerance*tolerance*s2:
+        raise LegacyPlaneCylinderRefusal("route_bound_off_the_intersection")
+    values = [exact(value) for value in events]
+    direction = 1 if values[-1] >= values[0] else -1
+    if any((y-x)*direction <= 0 for x, y in zip(values, values[1:])):
+        raise LegacyPlaneCylinderRefusal("published_order")
+    for fx, fy in zip(events, events[1:]):
+        # The arc from cut x has float sweep fl(y - x): same sign as y - x and within half an ulp of it, so the
+        # arcs advance once over the cut range; the end mismatch is inside the angle-rounding bound below.
+        if (fy-fx)*direction <= 0:
+            raise LegacyPlaneCylinderRefusal("published_arc_tiling")
+    speed = sum(abs(exact(value)) for value in (*carrier.u_vector, *carrier.v_vector))
+    magnitude = max(abs(value) for value in values)+abs(values[-1]-values[0])
+    if not speed*4*_UNIT_ROUNDOFF*magnitude <= tolerance/16:
+        raise LegacyPlaneCylinderRefusal("published_angle_rounding")
+
+
+def guard_plane_chart_route(cylinder):
+    """The plane-chart fallback drops both seam planes when ``| |sweep| - 2 pi | <= 1e-12`` (plane_ruled_support.py);
+    that joins a real seam gap unless the stored window is exactly a closed turn, which a stored double never is under
+    the literal reading of the window ends. Refuse that case on the default route instead of publishing across it."""
+    import math
+    sweep = abs(float(cylinder.sweep_angle))
+    # PENDING OWNER (window-end convention, option B): a stored sweep equal to fl(2 pi) is read as the closed turn.
+    if abs(sweep-math.tau) <= 1e-12 and sweep != math.tau:
+        raise LegacyPlaneCylinderRefusal("plane_chart_seam_drop",
+                                         "the stored angular window is not an exactly closed turn")
+
+
+def certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, carrier, route_bound, tolerance,
+                     check):
     """Certify the legacy elliptic records.
 
-    ``cut_points``: the legacy points of the angular cuts in traversal order; ``inside[j]``: the published end
-    points of the arc kept between cuts ``j`` and ``j + 1``, or None when the legacy dropped it; ``emitted[j]``:
-    whether cut ``j`` was published as an isolated point.
+    ``events``: the legacy cut angles (floats, traversal order); ``cut_points``: their legacy points; ``raw[j]``: the
+    r4 patch predicate's verdict at cut ``j`` (must equal the exact verdict for an event: consistency condition);
+    ``inside[j]``: the published end points of the arc kept between cuts ``j`` and ``j + 1``, or None when the
+    legacy dropped it; ``emitted[j]``: whether cut ``j`` was published as an isolated point; ``carrier``: the
+    published EllipticArc carrier; ``route_bound``: its admitted ``elliptic_route_bound``.
     """
     round_, n, c0, slope = _source(plane, cylinder)
     if not slope:
         raise LegacyPlaneCylinderRefusal("elliptic_route_mismatch")
     tolerance = exact(tolerance)
+    _published_arcs(events, carrier, route_bound, n, round_.a, tolerance)
+    published_points = [tuple(point) for point, flag in zip(cut_points, emitted) if flag]
+    if len(set(map(tuple, map(lambda p: tuple(float(v) for v in p), published_points)))) != len(published_points):
+        raise LegacyPlaneCylinderRefusal("published_points_collapse")
     rho2, y, x = round_.harmonic(n)
     lower, upper = round_.lower, round_.upper
     width = tolerance/64
@@ -234,6 +292,8 @@ def certify_elliptic(plane, cylinder, cut_points, inside, emitted, tolerance, ch
             if emitted[j]:
                 raise LegacyPlaneCylinderRefusal("point_at_subdivision")
             continue
+        if bool(raw[j]) != on_patch[k]:
+            raise LegacyPlaneCylinderRefusal("patch_verdict_disagrees")
         adjacent = (k > 0 and classes[k-1]) or (k < len(classes) and classes[k])
         if bool(emitted[j]) != (on_patch[k] and not adjacent):
             raise LegacyPlaneCylinderRefusal("isolated_point")

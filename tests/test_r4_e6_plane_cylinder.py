@@ -41,3 +41,37 @@ def test_axial_plane_through_an_odd_multiple_of_a_quarter_turn():
     radial = np.asarray((1., 1., 0.))/math.sqrt(2.)
     plane = Plane(tuple(-3.*radial), tuple(6.*radial), (0., 0., 3.))
     assert len(plane_cylinder_support(plane, cylinder).segments) == 1
+
+
+X, Z = (1., 0., 0.), (0., 0., 1.)
+
+
+def test_route_bound_is_a_distance_to_the_intersection():
+    # Codex E6 r1 F1: within 2.6e-5 of both supports, but at least 90 from their intersection along the axis.
+    a = d = 1+2**-27
+    c = 1+2**-26-2**-30
+    plane = Plane((0., 0., 2.**32), (a, 1., 1.), (c, d, 0.))
+    cylinder = Cylinder((0., 0., 0.), Z, (c, d, 0.), 1., 2.**33, 0., math.pi)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="route_bound_off_the_intersection"):
+        plane_cylinder_support(plane, cylinder, tolerance=.01)
+
+
+def test_angle_rounding_of_a_far_start_cannot_retrace():
+    # Codex E6 r1 F2: at start 2**51 the published arcs span 6.5 rad of a window shorter than one turn.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 2.**51, math.tau)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_angle_rounding"):
+        plane_cylinder_support(Plane((0., 0., 1.), X, (0., 1., 0.)), cylinder, tolerance=.5)
+
+
+def test_plane_chart_fallback_does_not_drop_a_real_seam_gap():
+    # Codex E6 r1 F3: the fallback treats a sweep within 1e-12 of 2 pi as closed and joins across the gap.
+    cylinder = Cylinder((44., 0., 0.), (1e-8, 0., 1.), X, 5., 4., math.acos((1-2e-8)/5), math.tau-5e-13)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="plane_chart_seam_drop"):
+        plane_cylinder_support(Plane((45., -10., 0.), (0., 1., 0.), Z), cylinder, tolerance=1e-10)
+
+
+def test_collapsed_ruling_is_not_a_segment():
+    # Codex E6 r1 F4: at z = 2**53 both ends of a 0.75 long ruling round to one point.
+    cylinder = Cylinder((0., 0., 2.**53), Z, X, 1., .75, 0., 1.)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_rulings_collapse"):
+        plane_cylinder_support(Plane((1., 0., 0.), (0., 1., 0.), Z), cylinder, tolerance=1.)
