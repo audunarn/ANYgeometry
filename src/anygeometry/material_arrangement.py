@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep, angular_direction_on_sweep  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -760,10 +760,7 @@ class MaterialDomain:
         if self.at_apex(point):
             # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
             direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
-            support = self.support
-            angle = math.atan2(float(direction @ support.circumferential_direction),
-                               float(direction @ support.radial_direction))
-            uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
+            uv[0] = angular_direction_on_sweep(self.support, direction)/self.support.sweep_angle
         return uv
 
     def tangent(self, curve, parameter):
