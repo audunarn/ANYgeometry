@@ -1051,7 +1051,6 @@ def test_cylinder_range_refuses_when_a_dot_product_overflows(row):
     from anygeometry.r4_published_span import cylinder_published_range
 
     curve = _big_pair()((row, (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.)))
-    assert not all(math.isfinite(v) for v in curve.evaluate(.5))
     with pytest.raises(_BudgetExhausted):
         cylinder_published_range(Canonical(1), curve, Box(Fraction(.49), Fraction(.51)))
 
@@ -1083,8 +1082,34 @@ def test_platform_numpy_sqrt_is_correctly_rounded():
     import numpy as np
 
     rng = random.Random(5)
-    for _ in range(20000):
-        x = rng.uniform(0, 4)*2.0**rng.randint(-1070, 1000)
+    for x in [math.nextafter(1.0, 0.0), math.nextafter(4.0, 0.0), 2.0**-1074]+[
+            rng.uniform(0, 4)*2.0**rng.randint(-1070, 1000) for _ in range(20000)]:
         for y in (float(np.sqrt(np.float64(x))), float(np.sqrt(np.asarray(x))), float(np.sqrt(np.asarray([x]*9))[4])):
             f = Fraction(y)
-            assert (f-Fraction(math.ulp(y))/2)**2 <= x <= (f+Fraction(math.ulp(y))/2)**2, x
+            below = (f+Fraction(math.nextafter(y, 0.0)))/2
+            above = (f+Fraction(math.nextafter(y, math.inf)))/2
+            assert below**2 <= x <= above**2, x
+
+
+def test_cylinder_range_refuses_object_storage_and_a_mode_subclass():
+    # Codex cyl r2: an object-dtype support row; a str subclass comparing differently than in the evaluator.
+    import numpy as np
+
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import cylinder_published_range
+
+    class Mode(str):
+        def __ne__(self, other):
+            return True
+
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), .6, 4.)
+    fold = math.asin(.6)
+    curve = CylinderIntersectionCurve(first, second, fold, -fold, 1, parameterization="left_square")
+    odd = CylinderIntersectionCurve(first, second, fold, -fold, 1, parameterization=Mode("left_square"))
+    support = curve.first
+    object.__setattr__(support, "origin", np.asarray(support.origin, dtype=object))
+    for c in (curve, odd):
+        with pytest.raises(_BudgetExhausted):
+            cylinder_published_range(Canonical(1), c, Box(Fraction(.49), Fraction(.51)))

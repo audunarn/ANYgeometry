@@ -917,6 +917,10 @@ def _cylinder_storage(curve):
 
     if type(curve.branch) is not int or curve.branch not in (-1, 1):
         raise _BudgetExhausted()
+    # An exact str: a subclass could compare differently here than in the evaluator (Codex cyl r2).
+    if type(curve.parameterization) is not str or curve.parameterization not in (
+            "linear", "left_square", "right_square", "both_sine"):
+        raise _BudgetExhausted()
     transform = curve.transform
     if type(transform) is not tuple or len(transform) != 4 or any(
             type(row) is not tuple or len(row) != 4 for row in transform):
@@ -925,8 +929,9 @@ def _cylinder_storage(curve):
     for support in (curve.first, curve.second):
         for name in ("origin", "axis", "radial_direction"):
             row = getattr(support, name)
-            if type(row) not in (tuple, list, np.ndarray) or len(row) != 3:
-                raise _BudgetExhausted()
+            if type(row) not in (tuple, list, np.ndarray) or len(row) != 3 or (
+                    type(row) is np.ndarray and row.dtype != np.float64):
+                raise _BudgetExhausted()       # e.g. an object array of floats (Codex cyl r2)
             values += list(row)
         values += [support.radius, support.height, support.start_angle, support.sweep_angle]
     for value in values:
