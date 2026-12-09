@@ -270,3 +270,33 @@ def test_a_module_name_key_in_the_dependency_table_is_an_error(copy):
     _edit(_dependencies(copy), b'"errors.py"', b'"anygeometry.errors"')
     with pytest.raises(SystemExit, match='wrong kind of key'):
         copy.main([])
+
+
+@pytest.mark.parametrize('case, message', [
+    ('second local dict', 'pin inventory changed'),
+    ('repeated role key', 'repeated key'),
+    ('table assigned twice', 'written in two places'),
+])
+def test_a_row_the_runtime_dict_would_not_hold_is_an_error(copy, case, message):
+    # The row stays under the same top-level name, but the runtime never reads it.
+    data = copy.MANIFEST.read_bytes()
+    if case == 'second local dict':
+        start = data.index(b"        'anygeometry.member_arrangements': (")
+        row = data[start:data.index(b"        'anygeometry.r4_support_events'", start)]
+        data = data.replace(row, b'').replace(
+            b'    row=registered.get', b'    spare = {\r\n' + row + b'    }\r\n    row=registered.get')
+    else:
+        role = case == 'repeated role key'
+        head = b"{'host': {" if role else b'_FILE_SOURCE_PINS = {\r\n'
+        name = b'arrangement_geometry' if role else b'r4_angular_patch'
+        at = data.index(head)
+        row = re.compile(b"'anygeometry." + name + rb"': '[0-9a-f]{64}',\s*").search(data, at)
+        data = data[:row.start()] + data[row.end():]
+        if role:
+            data = data.replace(head, head + row.group() + b"}, 'host': {", 1)
+        else:
+            data = data[:at] + b'_FILE_SOURCE_PINS = {' + row.group() + b'}\r\n' + data[at:]
+    compile(data, 'manifest', 'exec')
+    copy.MANIFEST.write_bytes(data)
+    with pytest.raises(SystemExit, match=message):
+        copy.main([])

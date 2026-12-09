@@ -32,7 +32,7 @@ import re
 import sys
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
-# The inventory is exact, by pin table (top-level name, [role] for a nested dict) and
+# The inventory is exact, by pin table (function.variable, [role] for a nested dict) and
 # module (anygeometry.NAME, "." is anygeometry itself): a pin added, removed, moved,
 # replaced or renamed is an error until this list is reviewed with it.
 SOURCE_PINS = {
@@ -51,7 +51,7 @@ SOURCE_PINS = {
         '_ROLE_MODEL_CALLER_SOURCE_PINS[constructor]': (
             'closure features model nurbs_section_faces nurbs_sweep_chart plane_section_plate '
             'section_faces serialization '),
-        '_bind_dormant_r4_entry': (
+        '_bind_dormant_r4_entry.registered': (
             'member_arrangements r4_cap_contact_split r4_child_support r4_coincident_curve '
             'r4_coincident_cylinders r4_cone_cell_ordering r4_cone_graph_events '
             'r4_cone_graph_projection r4_cone_graph_trim r4_cone_interior r4_cone_support '
@@ -104,22 +104,32 @@ def _literals(holder, data):
     return text, matches, tree
 
 
-def _tables(node, table=''):
-    """[(line, column, table)] for every digest literal in the tree."""
+def _tables(node, table='', statement=None):
+    """[(line, column, table, statement)] for every digest literal in the tree."""
+    name = None
     if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-        table = table or node.name
+        table = node.name
     elif isinstance(node, ast.Assign):
-        table = table or ast.unparse(node.targets[0])
+        name = ast.unparse(node.targets[0])
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+          and node.func.attr == 'update'):
+        name = ast.unparse(node.func.value)
+    if name:
+        table, statement = f'{table}.{name}' if table else name, node
     if isinstance(node, ast.Constant) and type(node.value) is str and _DIGEST.fullmatch(node.value):
-        return [(node.lineno, node.col_offset, table)]
+        return [(node.lineno, node.col_offset, table, statement)]
     if isinstance(node, ast.Dict):
-        found = []
+        found, keys = [], []
         for key, value in zip(node.keys, node.values):
-            name = key.value if isinstance(key, ast.Constant) else None
-            nested = type(name) is str and not name.startswith('anygeometry') and not name.endswith('.py')
-            found += _tables(value, f'{table}[{name}]' if nested else table)
+            word = key.value if isinstance(key, ast.Constant) else None
+            nested = type(word) is str and not word.startswith('anygeometry') and not word.endswith('.py')
+            found += _tables(value, f'{table}[{word}]' if nested else table, statement)
+            keys += [word] if nested else []
+        # Python keeps only the last of equal keys, so the earlier rows are never read.
+        if found and len(keys) != len(set(keys)):
+            raise SystemExit(f'line {node.lineno}: repeated key in pin table {table}')
         return found
-    return [row for child in ast.iter_child_nodes(node) for row in _tables(child, table)]
+    return [row for child in ast.iter_child_nodes(node) for row in _tables(child, table, statement)]
 
 
 def _module(key):
@@ -163,8 +173,12 @@ def _scan():
             unchecked[holder] = (len(matches), _fingerprint(matches))
         elif matches:
             holders[holder] = (text, _pins(holder, text, matches))
-            for (_, _, table), (module, _) in zip(sorted(_tables(tree)), holders[holder][1]):
+            written = {}
+            rows = sorted(_tables(tree), key=lambda row: row[:2])
+            for (_, _, table, statement), (module, _) in zip(rows, holders[holder][1]):
                 found.setdefault((holder, table), Counter())[module] += 1
+                if written.setdefault(table, statement) is not statement:
+                    raise SystemExit(f'{holder}: pin table {table} is written in two places')
     for holder, (count, fingerprint, why) in NOT_CHECKED.items():
         if unchecked.get(holder) != (count, fingerprint):
             raise SystemExit(f'{holder}: digests differ from the {count} listed as unchecked ({why})')
