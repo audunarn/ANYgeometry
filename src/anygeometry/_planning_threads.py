@@ -302,8 +302,12 @@ def thread_stages(model, policy, mode, native):
         checks = _RetainedChecks()
         try:
             _bind_inactive_r3_context(checks)
-        except QualificationDecline:
-            return None
+        except Exception as exc:
+            # A declined source-station binding is serial-only: the unchanged serial route, like the
+            # conditions above. Anything else is a failure of the eligibility test (below).
+            if _is(exc, QualificationDecline):
+                return None
+            raise
         stages = ThreadStages(threads)
         stages._source_station_checks = checks
         return stages
@@ -640,8 +644,10 @@ class ThreadStages:
         from ._planning_qualification import QualificationDecline
         try:
             self._source_station_checks.verify()
-        except QualificationDecline as exc:
-            raise _NotAudited('source-station state changed during thread planning') from exc
+        except Exception as exc:
+            if _is(exc, QualificationDecline):
+                raise _NotAudited('source-station state changed during thread planning') from exc
+            raise
 
     def check_deadline(self):
         # No caller callback exists on this route (a policy with one is not eligible).
