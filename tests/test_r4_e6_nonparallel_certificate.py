@@ -92,6 +92,28 @@ def _mitre(beta=0.35, half=0.3):
     return first, second
 
 
+def test_a_span_over_a_cap_overshoot_within_reach_is_accepted(monkeypatch):
+    # Owner decision 51: main publishes the mitre (t2b cc_cross) across a 3.05e-8 rad gap at angle 0 where the exact
+    # curve rises 4.3e-17 above the first cap 1 + tan(beta); accepted (records unchanged) while the overshoot is
+    # within tolerance / 2, refused below it (checked on the piece itself: below 2^-50 the record's ends no longer
+    # match the exact events, which refuses first).
+    from anygeometry import r4_legacy_nonparallel_cylinders as module
+    first, second = _mitre()
+    result = cylinder_cylinder_support(first, second, tolerance=1e-9)
+    assert result.curves
+    _certify(first, second, result.curves, result.points, tolerance=1e-9)
+    prepared = module._prepared(first, second, lambda: None)
+    assert [m[1] for m in prepared.verdict.material] == [True, False, True]
+    reach = lambda tolerance: (Fraction(tolerance)/2)**2
+    assert module._overshoot_within_reach(prepared, 1, 1, reach(2.**-53))          # overshoot 4.3e-17 <= 5.6e-17
+    assert not module._overshoot_within_reach(prepared, 1, 1, reach(2.**-55))      # 1.4e-17
+    assert not module._overshoot_within_reach(prepared, -1, 1, reach(1e-9))        # branch absent on the piece
+    monkeypatch.setattr(module, "certify_nonparallel_pair", lambda *args, **kwargs: None)
+    legacy = cylinder_cylinder_support(first, second, tolerance=1e-9)
+    assert [(c.start_angle, c.sweep_angle, c.branch) for c in legacy.curves] == \
+        [(c.start_angle, c.sweep_angle, c.branch) for c in result.curves]
+
+
 def test_an_isolated_cap_contact_main_never_publishes_refuses():
     # Codex 3: the unit z cylinder from z = 2 touches the radius-2 x cylinder at (1, 0, 2) on its lower cap only.
     first = Cylinder((0., 0., 2.), (0., 0., 1.), (1., 0., 0.), 1., 3., -.5, 1.)

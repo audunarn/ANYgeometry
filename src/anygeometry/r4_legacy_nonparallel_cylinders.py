@@ -1066,6 +1066,8 @@ def exact_nonparallel_verdict(first, second, check=lambda: None):
 #: publication error with a stated bound): the second arc starts at the legacy cut ``e``, the first ends at
 #: ``start + fl(e - start)``; both are within a few ulps of ``e``.
 _SEAM_ULPS = 16
+#: Parts of an empty piece's chart hull bisected by :func:`_overshoot_within_reach` (decision 51) before it refuses.
+_OVERSHOOT_PARTS = 512
 _EPS = Fraction(1, 1 << 52)
 
 
@@ -1192,7 +1194,9 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     1. every published curve end is within ``tolerance / 2`` of exactly one exact event point of its branch
        (matched), or lies at an angle strictly inside one exact piece (a harmless subdivision); two exact features
        within reach of one end refuse (decision 42);
-    2. each curve covers only pieces where its branch is material and crosses no fold; curves of one branch do not
+    2. each curve covers only pieces where its branch is material, or empty pieces where the branch leaves a cap by at
+       most ``tolerance / 2`` (owner decision 51: a stated approximation, :func:`_overshoot_within_reach`), and
+       crosses no fold; curves of one branch do not
        overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
        E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events, except a
        material run wholly within reach (diameter <= ``tolerance / 2``, owner decision 48: a stated omission);
@@ -1254,7 +1258,8 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
             if not lo < hi:
                 raise NonparallelCylinderCertificateRefusal("curve_order", f"branch {branch}")
             first_piece, last_piece = lo[0], hi[0]-1 if hi[1] == 0 else hi[0]
-            if not all(material[k][branch] for k in range(first_piece, last_piece+1)):
+            if not all(material[k][branch] or _overshoot_within_reach(prepared, branch, k, limit)
+                       for k in range(first_piece, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
             if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
@@ -1290,6 +1295,113 @@ def _within_reach(prepared, branch, first, last, limit):
     if q != q2 or upper.hi < lower.lo:
         return False
     return _hull_within_reach(prepared, branch, q, Box(lower.lo, upper.hi), limit)
+
+
+def _overshoot_within_reach(prepared, branch, piece, limit):
+    """Whether a published span may cross the empty piece ``piece`` of ``branch`` (owner decision 51, E6s3).
+
+    Stated approximation, the commission counterpart of decision 48: the legacy record may publish across a piece
+    where the exact branch leaves a cap by at most ``tolerance / 2`` (for example the mitre pair of t2b cc_cross,
+    whose exact curve rises ``4.3e-17`` above the first cap ``1 + tan(beta)`` over a ``3.05e-8`` rad gap at angle 0).
+    Accepted only when, over the whole piece:
+
+    - the branch exists (the discriminant is positive at the piece's station; no fold lies inside a piece);
+    - the point lies strictly inside the second window (its status is constant on the open piece: window ends are
+      events), so only the cap (height) constraints may be violated;
+    - an enclosure of both axial parameters over the hull of the two events' chart boxes exceeds each cap by at most
+      ``tolerance / 2`` in space (``overshoot^2 |a|^2 <= limit``): every point of the exact branch over the piece is
+      within ``tolerance / 2`` of both patches (the nearest patch point is the rim point on the same ruling).
+
+    A piece across a chart boundary, an undecided sign or an enclosure that is too wide refuses (False). The
+    published curve's own interior position is slice 3c."""
+    verdict = prepared.verdict
+    events, src = verdict.events, prepared.src
+    after = piece+1
+    if after >= len(events):
+        if not verdict.closed_turn:
+            return False
+        after = 0
+    (q, a), (q2, b) = events[piece].chart, events[after].chart
+    if q != q2 or not a.hi < b.lo:
+        return False
+    station = Box((a.hi+b.lo)/2, (a.hi+b.lo)/2)
+    e = Canonical(verdict.level)
+    try:
+        boxes = _Boxes(e, src.chart(verdict.rotation, q))
+        S = _horner(e, boxes.S, station)
+        nm = _horner(e, boxes.nm, station)
+        if _sign(e.sub(e.mul(src.c2.r*src.c2.r*src.mm, e.mul(S, S)), e.mul(nm, nm))) <= 0:
+            return False
+        if src.window2 is not None:
+            zs, S = _branch_z(e, src, boxes, station, branch)
+            z = e.div(zs, S)
+            offset = tuple(e.add(e.div(_horner(e, p, station), S), e.mul(z, x))
+                           for p, x in zip(boxes.num, src.c1.a, strict=True))
+            if not _in_window(e, src.c2, e.dot(offset, src.c2.w), e.dot(offset, src.c2.p1)):
+                return False
+    except (_Undecided, _BudgetExhausted):
+        return False
+    chart = src.chart(verdict.rotation, q)
+    c1, c2 = src.c1, src.c2
+    # The plain interval form of the axial parameters cancels (two terms of size O(1) per unit of tau): bisect the
+    # hull until every part's enclosure meets the bound, within a fixed budget of parts.
+    try:
+        e = Canonical(verdict.level)
+        boxes = _Boxes(e, chart)
+        fold = _pboxes(e, src.F, chart.fold)
+        work, budget = [Box(a.lo, b.hi)], _OVERSHOOT_PARTS
+        while work:
+            hull = work.pop()
+            z, height = _axial_enclosure(e, src, boxes, fold, hull, branch)
+            over1 = max(_ZERO, z.hi-c1.upper, c1.lower-z.lo)
+            over2 = max(_ZERO, height.hi-c2.upper, c2.lower-height.lo)
+            if over1*over1*c1.aa <= limit and over2*over2*c2.aa <= limit:
+                continue
+            budget -= 2
+            if budget < 0:
+                return False
+            mid = (hull.lo+hull.hi)/2
+            work += [Box(hull.lo, mid), Box(mid, hull.hi)]
+    except (_Undecided, _BudgetExhausted):
+        return False
+    return True
+
+
+def _axial_enclosure(engine, src, boxes, fold, hull, branch):
+    """Enclosures ``(z, height)`` of the first and second axial parameters of the branch point over the ``tau`` box
+    ``hull``: the plain interval form intersected with the mean-value form at the midpoint (the plain form cancels;
+    the mean-value form needs a discriminant bounded away from zero on ``hull``, otherwise only the plain form)."""
+    e = engine
+    c1, c2 = src.c1, src.c2
+
+    def axial(box, zs):
+        S = _horner(e, boxes.S, box)
+        z = e.div(zs, S)
+        offset = tuple(e.add(e.div(_horner(e, p, box), S), e.mul(z, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+        return z, e.div(e.dot(offset, c2.a), src.aa2)
+
+    z, height = axial(hull, _branch_z_taylor(e, src, boxes, fold, hull, branch))
+    Q = e.neg(_horner(e, fold, hull))
+    if Q.lo <= 0:
+        return z, height
+    mid = Box((hull.lo+hull.hi)/2, (hull.lo+hull.hi)/2)
+    d = Box(hull.lo-mid.lo, hull.hi-mid.lo)
+    z0, h0 = axial(mid, _branch_z_taylor(e, src, boxes, fold, mid, branch))
+    # Derivatives over the hull: zs = (-b + branch 2 sqrt(aa2) sqrt(Q)) / (2 mm), z = zs / S, offset = num / S + z a1.
+    root = e.sqrt(Q)
+    zs = e.div(e.add(e.neg(_horner(e, boxes.b, hull)), e.mul(branch, e.mul(2, e.mul(e.sqrt(src.aa2), root)))),
+               2*src.mm)
+    dQ = e.neg(_horner(e, _bderiv(e, fold), hull))
+    dzs = e.div(e.add(e.neg(_horner(e, _bderiv(e, boxes.b), hull)),
+                      e.mul(branch, e.div(e.mul(e.sqrt(src.aa2), dQ), root))), 2*src.mm)
+    S, dS = _horner(e, boxes.S, hull), _horner(e, _bderiv(e, boxes.S), hull)
+    SS = e.mul(S, S)
+    dz = e.div(e.sub(e.mul(dzs, S), e.mul(zs, dS)), SS)
+    doffset = tuple(e.add(e.div(e.sub(e.mul(_horner(e, _bderiv(e, p), hull), S), e.mul(_horner(e, p, hull), dS)), SS),
+                          e.mul(dz, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+    dheight = e.div(e.dot(doffset, c2.a), src.aa2)
+    meet = lambda u, v: Box(max(u.lo, v.lo), min(u.hi, v.hi))
+    return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
 
 
 def _end_side_ok(prepared, branch, side, angle, found, angles, limit):
