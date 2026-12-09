@@ -170,3 +170,44 @@ def test_a_full_turn_rectangle_with_a_split_seam_ruling_is_still_a_rectangle():
     middle = tuple((a+b)/2 for a, b in zip(start, end))
     loop = (arc0, ArrangementPath(LinePath(start, middle)), ArrangementPath(LinePath(middle, end)), arc1, down)
     assert _rectangular_cylinder(MaterialDomain(domain.face_id, domain.support, (loop,)), 1e-9) is True
+
+
+# --- A5 full-turn counterexamples (Codex, 2026-12-09). EXPECTED TO FAIL on the branch tip a39ab9c: they pin the
+# --- answers a full-turn redesign must give (handover R4-A5-FULLTURN-HANDOVER-20261209.md). Not xfail on purpose.
+
+def _full_turn(up, down, radius=2., height=10., start=0.):
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, height, start, math.tau)
+
+    def arc(z):
+        u = (radius*math.cos(start), radius*math.sin(start), 0.)
+        v = (-radius*math.sin(start), radius*math.cos(start), 0.)
+        return EllipticArc((0., 0., z), u, v, 0., math.tau)
+
+    loop = (ArrangementPath(arc(0.)), *(ArrangementPath(LinePath(*piece)) for piece in up),
+            ArrangementPath(arc(height).subcurve(1., 0.)), *(ArrangementPath(LinePath(*piece)) for piece in down))
+    return MaterialDomain(11, support, (loop,))
+
+
+def _seam(z, radius=2.):
+    return (radius, 0., z)
+
+
+def test_full_turn_split_seam_rulings_with_different_cuts_are_a_rectangle():
+    """(i) one seam traversal split 0->4->7->10, the other 10->3->0: both cover the axis. A greedy first chain
+    (0-4, then 3-10) strands the second; f56c45a answers True."""
+    up = [(_seam(0.), _seam(4.)), (_seam(4.), _seam(7.)), (_seam(7.), _seam(10.))]
+    down = [(_seam(10.), _seam(3.)), (_seam(3.), _seam(0.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
+
+
+def test_a_seam_ruling_whose_endpoints_lift_to_opposite_copies_is_a_rectangle():
+    """(ii) the ascending ruling (2, 1e-10, 0) -> (2, -2e-10, 10) is within the seam band at both ends, but the
+    centred lift puts one end near u = 0 and the other near u = 1; u = 0 and u = 1 are one ray, so the ruling is
+    on the seam. f56c45a answers True."""
+    up = [((2., 1e-10, 0.), (2., -2e-10, 10.))]
+    down = [(_seam(10.), _seam(0.))]
+    assert _rectangular_cylinder(_full_turn(up, down), 1e-9) is True
+
+
+def test_a_full_turn_rectangle_with_a_negative_sweep_start_03_is_a_rectangle():
+    assert _rectangular_cylinder(_rectangle(.3, -math.tau), 1e-9) is True
