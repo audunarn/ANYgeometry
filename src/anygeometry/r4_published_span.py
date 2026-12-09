@@ -542,3 +542,15 @@ def ellipse_deviation(curve):
         c, a, b = (abs(Fraction(_const(value)[0])) for value in (c, a, b))
         terms.append(et*(a+b)+4*u*(c+2*a+2*b)*(1+et)+Fraction(1, 2**1072))
     return tuple(terms)
+
+
+def cylinder_published_range(engine, curve, parameter):
+    """Boxes of ``CylinderIntersectionCurve.evaluate(t)`` over every binary64 ``t`` in the exact
+    box ``parameter`` (in [0, 1]); ``None`` when ``parameter`` holds no binary64 ``t``.
+
+    Contract (owner decisions 13, 19, 26): the three world-coordinate boxes enclose the
+    evaluator's published output for all four modes and the node charts, under the platform
+    model above. Raises ``_BudgetExhausted`` where that cannot be certified. STUB: not yet
+    implemented; it always raises (callers must treat that as a refusal).
+    """
+    raise _BudgetExhausted()
