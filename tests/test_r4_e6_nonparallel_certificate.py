@@ -179,3 +179,45 @@ def test_equal_radius_tee_folds_are_exact_nodes():
     assert [event.node for event in verdict.events if "fold" in event.kinds()] == [True, True]
     result = cylinder_cylinder_support(main, branch, tolerance=1e-10)
     assert len(result.curves) >= 4
+
+
+def test_a_cluster_over_an_empty_piece_beyond_reach_refuses():
+    # Codex 3b r1 (high): one published end matched both sides of an empty piece on which the curve rises 0.25 above
+    # the first cylinder's cap; the cluster's whole stretch must lie within reach.
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**20-.25, -.01, .02)
+    second = Cylinder((0., 0., 0.), (2.**-20, 0., 1.), (0., 1., 0.), 2., 2.**23)
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="features_not_separated"):
+        cylinder_cylinder_support(first, second, tolerance=2.**-8)
+
+
+def _closed_pair(start=.2, sweep=math.tau):
+    return (Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 6., start, sweep),
+            Cylinder((0., -3., 0.), (0., 1., 0.), (0., 0., 1.), 2., 6.))
+
+
+def test_a_tiny_arc_at_the_start_of_a_closed_turn_is_not_a_full_turn():
+    # Codex 3b r1 (high): both ends of a 1e-12 rad arc match the stored start; the far end is the start after the
+    # turn only half a turn or more past it.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first, second = _closed_pair()
+    curves = [CylinderIntersectionCurve(first, second, .2, 1e-12, branch, "linear") for branch in (1, -1)]
+    assert _refusal(first, second, curves, tolerance=1e-10) == "curve_order"
+
+
+def test_an_ulp_seam_must_also_be_within_reach_in_space():
+    # Codex 3b r1 (medium): a 22-ulp gap at angle 1.5 passes the angular seam bound but is 2.4e-15 from the curves at
+    # tolerance 2^-48 (reach 1.8e-15); an exact seam still certifies.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first, second = _closed_pair(1., 1.)
+
+    def arcs(gap):
+        return [CylinderIntersectionCurve(first, second, a, b-a, branch, "linear")
+                for branch in (1, -1) for a, b in ((1., 1.5), (1.5+gap, 2.))]
+    assert _refusal(first, second, arcs(22*2.**-52), tolerance=2.**-48) == "seam"
+    _certify(first, second, arcs(0.), tolerance=2.**-48)
+
+
+def test_repeated_certification_of_a_cached_pair_stays_typed():
+    # Codex 3b r1 (medium): a cached engine's budget ran out after ~1280 calls (untyped _BudgetExhausted).
+    for _ in range(1500):
+        cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-9)

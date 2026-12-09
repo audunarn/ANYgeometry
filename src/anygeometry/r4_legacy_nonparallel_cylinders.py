@@ -1085,7 +1085,6 @@ class _Prepared:
     points: list
     uncertain: list
     wrap: Box | None
-    engine: Canonical | None = None
     src: _Source | None = None
     charts: dict = field(default_factory=dict)
 
@@ -1145,7 +1144,7 @@ def _prepare(first, second, check):
         points.append(at)
         uncertain.append(unsure)
     wrap = e.add(src.window1[0], e.mul(e.pi(), 2)) if verdict.closed_turn else None
-    return _Prepared(verdict, points, uncertain, wrap, e, src, charts)
+    return _Prepared(verdict, points, uncertain, wrap, src, charts)
 
 
 def _point(engine, src, boxes, box, zs):
@@ -1213,6 +1212,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     n, pieces = len(events), len(material)
     closed = verdict.closed_turn
     angles = [event.angle for event in events]+([prepared.wrap] if closed else [])
+    half_turn = (angles[0].lo+prepared.wrap.lo)/2 if closed else None
     by_branch = {1: [], -1: []}
     for curve in result.curves:
         by_branch[curve.branch].append(curve)
@@ -1225,6 +1225,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
         candidates = [(i, prepared.points[i][branch], branch in prepared.uncertain[i] and not adjacent[i])
                       for i in range(n) if prepared.points[i][branch] is not None]
         omissible = lambda i, j, b=branch: _within_reach(prepared, b, i, j, limit)
+        arc_ok = lambda x, y, b=branch: _arc_within_reach(prepared, b, x, y, limit)
         spans = []
         for curve in curves:
             start = exact(curve.start_angle)
@@ -1232,13 +1233,15 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
             for t, angle in ((0., start), (1., start+exact(curve.sweep_angle))):
                 ends.append((angle, t, _locate(curve.evaluate(t), angle, candidates, limit, angles, pieces)))
             ends.sort(key=lambda item: item[0])
-            (_, lo_t, lo), (_, hi_t, hi) = ends
+            (lo_angle, lo_t, lo), (hi_angle, hi_t, hi) = ends
             clusters = {}
-            for side, position in (("lo", lo), ("hi", hi)):
+            for side, angle, position in (("lo", lo_angle, lo), ("hi", hi_angle, hi)):
                 if position[1] == 0:
                     found = position[0]
-                    if closed and side == "hi":
-                        found = sorted(pieces if i == 0 else i for i in found)    # the stored start after the turn
+                    if closed and angle > half_turn:
+                        # Codex 3b r1: the stored start after the turn only for an end half a turn or more past the
+                        # start (a match within reach pins the angle to within reach of the start or of the wrap).
+                        found = sorted(pieces if i == 0 else i for i in found)
                     clusters[side] = _cluster(found, material, branch, omissible)
             if "lo" in clusters:
                 lo = (clusters["lo"][-1], 0, Fraction(0))       # the cluster's side facing the curve
@@ -1261,9 +1264,9 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
         spans.sort()
         cursor = (0, 0, Fraction(0))
         for lo, hi in spans:
-            _joint(cursor, lo, material, branch, omissible)
+            _joint(cursor, lo, material, branch, omissible, arc_ok)
             cursor = hi
-        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible)
+        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible, arc_ok)
     _isolated(prepared, result.points, limit)
 
 
@@ -1282,13 +1285,34 @@ def _within_reach(prepared, branch, first, last, limit):
     (q, lower), (q2, upper) = events[first].chart, events[last].chart
     if q != q2 or upper.hi < lower.lo:
         return False
-    e, boxes = prepared.engine, prepared.charts[q]
-    hull = Box(lower.lo, upper.hi)
+    return _hull_within_reach(prepared, branch, q, Box(lower.lo, upper.hi), limit)
+
+
+def _arc_within_reach(prepared, branch, x, y, limit):
+    """Whether the branch arc between the first-cylinder angles ``x`` and ``y`` (either order) lies within reach."""
+    e = Canonical(prepared.verdict.level)
+    try:
+        (q, a), (q2, b) = (_position(e, prepared.verdict.rotation, angle) for angle in sorted((x, y)))
+    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+        return False
+    if q != q2 or b.hi < a.lo:
+        return False
+    return _hull_within_reach(prepared, branch, q, Box(a.lo, b.hi), limit)
+
+
+def _hull_within_reach(prepared, branch, q, hull, limit):
+    """Whether the branch points over the ``tau`` box ``hull`` of chart ``q`` have an enclosure of diameter at most
+    ``sqrt(limit)`` (the discriminant is clipped at zero: real branch points are enclosed; an empty branch refuses).
+    A fresh engine per call (Codex 3b r1: a cached engine's budget is spent by repeated calls)."""
+    e = Canonical(prepared.verdict.level)
+    boxes = prepared.charts.get(q)
+    if boxes is None:
+        boxes = _Boxes(e, prepared.src.chart(prepared.verdict.rotation, q))
     try:
         zs, _ = _branch_z(e, prepared.src, boxes, hull, branch)
-    except _Undecided:
+        point = _point(e, prepared.src, boxes, hull, zs)
+    except (_Undecided, _BudgetExhausted):
         return False
-    point = _point(e, prepared.src, boxes, hull, zs)
     return sum((side.hi-side.lo)**2 for side in point) <= limit
 
 
@@ -1308,31 +1332,26 @@ def _cluster(found, material, branch, omissible):
     only on runs wholly within reach (``omissible``, decision 48).
 
     Distinct exact features within reach of one published end (for example a fold and a second-window end at the
-    stored ``fl(pi / 2)``, apart by ``1e-16``) are one cut of the published record when nothing material beyond the
-    reach lies between them on its branch: the end is then within reach of the material piece's own boundary event
-    and no material is omitted or added beyond the reach. Otherwise the features are not separated (decision 42)
-    and refuse."""
-    if any(b-a != 1 for a, b in zip(found, found[1:])):
+    stored ``fl(pi / 2)``, apart by ``1e-16``) are one cut of the published record when the whole stretch between
+    them on its branch, material or not, lies within reach (``omissible``): then no material is omitted and no
+    published point leaves the patches beyond the reach, whichever side of the stretch the curve takes (Codex 3b r1:
+    an empty inner piece may rise far out of a patch). Otherwise the features are not separated (decision 42) and
+    refuse."""
+    if any(b-a != 1 for a, b in zip(found, found[1:])) or (len(found) > 1 and not omissible(found[0], found[-1])):
         raise NonparallelCylinderCertificateRefusal("features_not_separated", f"events {list(found)}")
-    k = found[0]
-    while k < found[-1]:
-        end = k
-        while end < found[-1] and material[end][branch]:
-            end += 1
-        if end > k and not omissible(k, end):
-            raise NonparallelCylinderCertificateRefusal("features_not_separated", f"events {list(found)}")
-        k = max(end, k+1)
     return found
 
 
-def _joint(previous, following, material, branch, omissible):
+def _joint(previous, following, material, branch, omissible, arc_ok):
     """Check the stretch between one span's end and the next span's start (or a window end); a run of material
     pieces between two matched events may be left uncovered only when ``omissible`` (decision 48)."""
     if previous == following:
         return
     if previous[1] == following[1] == 1 and previous[0] == following[0]:
         seam = _SEAM_ULPS*_EPS*max(1, abs(previous[2]), abs(following[2]))
-        if abs(previous[2]-following[2]) <= seam:
+        # Codex 3b r1: the ulp seam (coordinator row E6 Q2) must also be small in space: the branch arc over the
+        # gap (or overlap) lies within reach.
+        if abs(previous[2]-following[2]) <= seam and arc_ok(previous[2], following[2]):
             return
         raise NonparallelCylinderCertificateRefusal("seam", f"branch {branch}")
     if previous > following:
