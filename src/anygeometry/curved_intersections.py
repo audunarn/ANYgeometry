@@ -1403,6 +1403,7 @@ def _support_projection(
     bound = (lambda uv: uv) if chart.unbounded else (lambda uv: np.clip(uv, 0.0, 1.0))
     candidates: list[np.ndarray] = []
     try:
+        # coordinate-only: a Newton seed; the projection returned is the converged point, never this value
         local = model.face_support_local_uv(face_id, point)
         candidates.append(bound(np.asarray(local, dtype=float)))
     except (GeometryError, ValueError, np.linalg.LinAlgError):
