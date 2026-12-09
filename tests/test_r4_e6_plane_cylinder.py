@@ -116,3 +116,19 @@ def test_closed_turn_point_published_at_both_seam_ends_refuses(sweep):
     with pytest.raises(LegacyPlaneCylinderRefusal, match="isolated_point"):
         plane_cylinder_support(Plane((0., 0., -1.), (1., 0., 1.), (0., 1., 0.)), cylinder)
 
+
+@pytest.mark.parametrize("sweep", [math.tau-4e-13, -(math.tau-4e-13)])
+def test_partial_arc_ends_cannot_share_a_published_point(sweep):
+    # Codex E6 1b r2 #1: at radius 1e-4 the two distinct ends of a nearly full partial arc round to one point.
+    cylinder = Cylinder((0., 1., 0.), Z, X, 1e-4, 2., 0., sweep)
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_incidence"):
+        plane_cylinder_support(Plane((0., 1., 1.), X, (0., 1., 0.)), cylinder, tolerance=2e-13)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_closed_turn_counts_an_exact_zero_root_once(sweep):
+    # Codex E6 1b r2 #3: a cap tangency exactly at angle 0 of a closed turn whose section is all material.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 3., 0., sweep)
+    result = plane_cylinder_support(Plane((0., 0., 1.), (1., 0., -1.), (0., 1., 0.)), cylinder, tolerance=1e-10)
+    assert len(result.curves) == 2
+

@@ -82,7 +82,7 @@ def _events(engine, cylinder, rho2, y, x, c):
         last = ceil(engine.div(engine.sub(upper, angle), tau).hi)
         if last-first > 8:
             raise LegacyPlaneCylinderRefusal("event_lift_budget")
-        at_zero = False
+        at_zero, kept = False, []
         for turn in range(first, last+1):
             event = engine.add(angle, engine.mul(turn, tau))
             if event.hi < lower.lo or event.lo > upper.hi:
@@ -99,9 +99,10 @@ def _events(engine, cylinder, rho2, y, x, c):
                     at_zero = True
                     continue
                 raise _Undecided("window end")
-            result.append(event)
-        if at_zero:
-            result.append(Box(Fraction(0), Fraction(0)))
+            kept.append(event)
+        if at_zero and not any(event.lo <= 0 <= event.hi for event in kept):
+            kept.append(Box(Fraction(0), Fraction(0)))
+        result.extend(kept)
     if zero_root and sum(event.lo <= 0 <= event.hi for event in result) > 1:
         raise _Undecided("root at the window end")
     return result
@@ -424,7 +425,8 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
             if chart_map not in psi:
                 psi[chart_map] = chart_map.psi(engine)
                 # psi is exactly 0 or pi when Qt = 0; a fold then sits exactly on the angle-0 seam of a closed turn
-                seam_zero[chart_map] = (chart_map.qt == 0 and closed and round_.start == 0)
+                seam_zero[chart_map] = (chart_map.qt == 0 and (round_.start == 0 if closed else
+                                                               0 in (round_.start, round_.start+round_.sweep)))
             sign = branch*chart_map.side
             angles, keys = [], []
             for tau_, fold, value in zip(chart, folds, floats, strict=True):
@@ -475,10 +477,16 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
         marks = []
         zero = Box(Fraction(0), Fraction(0))
         for j, (a, b, ka, kb, *_rest) in enumerate(arcs):
+            turns_a, turns_b = on_seam(ka), on_seam(kb)
+            if not closed:
+                # A fold exactly at angle 0, a rational window end: the window event's own exact point.
+                if turns_a == 0:
+                    a, ka = zero, ["zero"]
+                if turns_b == 0:
+                    b, kb = zero, ["zero"]
             if closed:
-                turns_a, turns_b = on_seam(ka), on_seam(kb)
                 if turns_a is not None:                  # exactly on the seam: the start point itself
-                    a, ka = zero, ["seam"]
+                    a, ka = zero, ["zero"]
                     depth += turns_a < 0
                 elif a.hi < lower.lo:
                     a, ka = engine.add(a, tau), ka[:]
@@ -487,7 +495,7 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                 elif a.lo < lower.hi:
                     raise _Undecided("arc end at the closed seam")
                 if turns_b is not None:
-                    b, kb = zero, ["seam"]
+                    b, kb = zero, ["zero"]
                     depth += turns_b > 0
                 elif b.lo > upper.hi:
                     b, kb = engine.sub(b, tau), kb[:]
@@ -495,11 +503,16 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                     depth += 1
                 elif b.hi > upper.lo:
                     raise _Undecided("arc end at the closed seam")
-            marks.append((a, 1, tuple(ka[:5]), "S", j))
+            marks.append((a, 2, tuple(ka[:5]), "S", j))
             marks.append((b, 0, tuple(kb[:5]), "F", j))
         for i, (angle, _level) in enumerate(events):
+            key = ("zero",) if angle.lo == angle.hi == 0 else None
             if class_before(i) != class_after(i):
-                marks.append((angle, 2, None, "E", i))
+                marks.append((angle, 1, key, "E", i))
+            elif on_patch[i] and not class_before(i):
+                marks.append((angle, 1, key, "I", i))         # an exact isolated point: no arc may cover it
+        canonical = {}
+        marks = [(canonical.setdefault(m[2], m[0]) if m[2] is not None else m[0], *m[1:]) for m in marks]
         marks.sort(key=lambda m: (m[0].lo, m[1]))
         for left, right in zip(marks, marks[1:]):
             if left[2] is not None and left[2] == right[2]:
@@ -546,6 +559,9 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
             kind = mark[3]
             if kind == "E":
                 current = class_after(mark[4])
+            elif kind == "I":
+                if depth:
+                    raise LegacyPlaneCylinderRefusal("isolated_point", "an exact isolated point inside a record")
             elif kind == "S":
                 depth += 1
             else:
@@ -556,10 +572,14 @@ def certify_plane_chart(plane, cylinder, result, tolerance, check):
                     raise LegacyPlaneCylinderRefusal("published_outside_patch")
                 break
             if mark[2] is not None and mark[2] == nxt[2]:
-                # The same exact point: a junction of two different arcs inside material, nothing else.
-                if not (kind == "F" and nxt[3] == "S" and mark[4] != nxt[4] and current and depth == 0):
+                # The same exact point: a junction of two different arcs inside material, or an arc end exactly on
+                # its run's end event; nothing else.
+                pair = (kind, nxt[3])
+                if pair == ("F", "S") and mark[4] != nxt[4] and current and depth == 0:
+                    junctions.add(frozenset(((kind, mark[4]), (nxt[3], nxt[4]))))
+                elif not ((pair == ("F", "E") and current and depth == 0 and not class_after(nxt[4]))
+                          or (pair == ("E", "S") and current and depth == 0)):
                     raise LegacyPlaneCylinderRefusal("published_junction", "a shared exact end outside material")
-                junctions.add(frozenset(((kind, mark[4]), (nxt[3], nxt[4]))))
                 continue
             pair = (kind, nxt[3])
             if (current, depth) in ((True, 1), (False, 0)):
@@ -703,6 +723,15 @@ def certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, 
         owner.append(current)
     if len(inside) != len(owner):
         raise LegacyPlaneCylinderRefusal("published_interval_count")
+    stations = {}
+    for j, ends in enumerate(inside):
+        for end, cut in zip(ends or (), (j, j+1)):
+            stations.setdefault(tuple(float(v) for v in end), set()).add(cut)
+    seam = {0, len(cut_points)-1}
+    for cuts in stations.values():
+        # A published station stands for one cut (one exact point); a closed turn's two ends are one point.
+        if len(cuts) > 1 and not (round_.closed and cuts == seam):
+            raise LegacyPlaneCylinderRefusal("published_incidence", "distinct cuts share a published end point")
     for j, (ends, k) in enumerate(zip(inside, owner, strict=True)):
         if not 0 <= k < len(classes) or (ends is not None) != classes[k]:
             raise LegacyPlaneCylinderRefusal("interval_classification")

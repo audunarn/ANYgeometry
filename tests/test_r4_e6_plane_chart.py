@@ -104,3 +104,37 @@ def test_split_at_one_binary64_chart_value_is_a_junction():
     halves = [host._derived(host.start, middle-host.start, "linear"),
               host._derived(middle, host.start+host.sweep-middle, "linear")]
     _certify_records([curve for curve in curves if curve is not host]+halves)
+
+
+def test_isolated_point_inside_a_chart_is_refused():
+    # Codex E6 1b r2 #2 (certificate only): the exact isolated point (1, 0, 0) is followed by a 6e-8 rad gap; a
+    # chart starting before the gap passes over the isolated point.
+    from anygeometry.analytic_supports import SupportIntersection
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_plane_cylinder import certify_plane_chart
+    d = 2.**-25
+    plane = Plane((1., 0., 0.), (1., 0., -1.), (1., 1., -1-d))
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 2., 0., 1.)
+    support = PlaneRuledSupport(plane.origin, (1., 0., -1.), (1., 1., -1-d), -2., 4.)
+    start, end = .5+d/4, (1+math.cos(1)-math.sin(1))/4
+    chart = BezierQuadricCurve._make(support, QuadricSupport.from_surface(cylinder), start, end-start, 1, "linear")
+    with pytest.raises(LegacyPlaneCylinderRefusal, match="published_outside_patch"):
+        certify_plane_chart(plane, cylinder, SupportIntersection(curves=(chart,), points=((1., 0., 0.),)), 1e-6,
+                            lambda: None)
+
+
+@pytest.mark.parametrize("sweep", [math.tau, -math.tau])
+def test_shared_fold_order_does_not_depend_on_the_sweep_sign(sweep):
+    # Codex E6 1b r2 #4: equal fold keys share one canonical enclosure, so F sorts before S for either sign.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 4., .1, sweep)
+    result = plane_cylinder_support(Plane((1., 0., 0.), Y, (-1e-8, 0., 1.)), cylinder, tolerance=1e-7)
+    assert len(result.curves) == 2 and not result.points
+
+
+def test_fold_exactly_at_a_partial_window_end_is_certified():
+    # Codex E6 1b r2 #5: the exact fold at angle 0 is the window event's own point.
+    cylinder = Cylinder((0., 0., 0.), Z, X, 1., 4., 0., 1.)
+    result = plane_cylinder_support(Plane((1., 0., 0.), Y, (-1e-8, 0., 1.)), cylinder, tolerance=1e-7)
+    assert len(result.curves) == 1 and not result.points
