@@ -22,6 +22,21 @@ from .surfaces import Cylinder
 _RENEW_OPERATIONS = 100_000
 
 
+def _beyond(box, query):
+    """1 when ``box`` lies certainly above the interval ``query``, -1 when certainly below, else 0."""
+    if box.lo > query.hi:
+        return 1
+    if box.hi < query.lo:
+        return -1
+    return 0
+
+
+def _renewed(engine):
+    """``engine``, or a fresh engine of its level once it is past ``_RENEW_OPERATIONS`` (enclosures already formed
+    stay valid; only the operation budget of one engine is reset)."""
+    return Canonical(engine.level) if engine.operations > _RENEW_OPERATIONS else engine
+
+
 def _hull(*points):
     return tuple(Box(min(v.lo for v in values), max(v.hi for v in values))
                  for values in zip(*points, strict=True))
@@ -291,7 +306,10 @@ class AngularLoop:
                 spans.append(span)
         return cls(chart, tuple(spans), error)
 
-    def classify(self, uv, tolerance, *, check=None):
+    def classify(self, uv, tolerance, *, check=None, far_runs=False):
+        """``far_runs``: runs of spans certainly beyond the query's v range by more than the tolerance are one
+        chord each (``_far_runs``), and the closure of their inner connectors is not validated (a caller whose
+        loop is closed by construction, such as an arrangement cycle; the winding argument needs no closure)."""
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
@@ -299,15 +317,18 @@ class AngularLoop:
         if tolerance < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
         try:
-            return self._classify(engine, uv, tolerance*tolerance, check)
+            return self._classify(engine, uv, tolerance*tolerance, check, far_runs)
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
-    def _seam_spans(self, engine):
+    def _seam_spans(self, engine, check=None):
         """Spans of a full-turn chart lifted through its seam onto one chain of chart copies."""
         half, ends = engine.box(Fraction(1, 2)), (engine.box(0), engine.box(1))
         spans = []
         for span in self.spans:
+            if check is not None:
+                check()
+            engine = _renewed(engine)
             if span.kind != "cylinder_branch":
                 x, y, _ = span._point(engine, half)
                 span = replace(span, reference=((x, y), _principal(engine, self.chart, x, y)))
@@ -321,7 +342,12 @@ class AngularLoop:
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
-    def _classify(self, engine, uv, tolerance_squared, check):
+    def _classify(self, engine, uv, tolerance_squared, check, far_runs=False):
+        # ``check`` (cancellation and predicate budget) is polled before the seam lift, per span end and connector,
+        # in the walk and after the final side predicate; the arithmetic engine is renewed between spans (enclosures
+        # already formed stay valid), so a long loop is not refused for one engine's operation count.
+        if check is not None:
+            check()
         chart = self.chart
         relative = interval._scale(interval._sub(uv[0], engine.box(Fraction(1, 2))), chart.sweep)
         pi = engine.pi()
@@ -331,7 +357,7 @@ class AngularLoop:
             # Every angle has a representative in each chart copy; the spans
             # are chained through the seam and the query is tested in each copy.
             cut = False
-            spans = self._seam_spans(engine)
+            spans = self._seam_spans(engine, check)
         else:
             # Contract (owner decision 6, 2026-12-09): a chart coordinate whose
             # angle lies certainly beyond the chart's angular window [-pi, pi]
@@ -347,25 +373,74 @@ class AngularLoop:
             # needs one representative and is replaced by the angular hull test.
             cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        partitions = tuple((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))) for span in spans)
+        # A run of consecutive spans whose v range lies certainly beyond the query's, farther than the tolerance
+        # (the patch distance is at least the axial one), is one far piece: no end of it is on the boundary, and
+        # the run, its connectors and the chord between the midpoints of its end boxes (when those boxes lie beyond
+        # the query too) all lie in a half-plane of the chart that excludes the query, so replacing the run by the
+        # chord keeps the polygon's winding about the query. Partial charts away from the cut only.
+        groups = [[span] for span in spans]
+        if far_runs and not full_turn and not cut:
+            groups = self._far_runs(spans, uv[1], tolerance_squared)
+        partitions = []
+        for group in groups:
+            if check is not None:
+                check()
+            engine = _renewed(engine)
+            if len(group) == 1:
+                partitions.append((group[0].uv(engine, engine.box(0)), group[0].uv(engine, engine.box(1))))
+            else:
+                partitions.append((group[0].uv(engine, engine.box(0)), group[-1].uv(engine, engine.box(1))))
+        far = [len(group) > 1 for group in groups]
+        for position, group in enumerate(groups):
+            # A far run whose end boxes reach the query's v range is walked span by span after all.
+            first, last = partitions[position]
+            if far[position] and not all(_beyond(box[1], uv[1]) == _beyond(first[1], uv[1]) != 0
+                                         for box in (first, last)):
+                far[position] = None
+        if None in far:
+            regrouped, repartitioned, flags = [], [], []
+            for position, group in enumerate(groups):
+                if far[position] is None:
+                    for span in group:
+                        engine = _renewed(engine)
+                        regrouped.append([span])
+                        repartitioned.append((span.uv(engine, engine.box(0)), span.uv(engine, engine.box(1))))
+                        flags.append(False)
+                else:
+                    regrouped.append(group)
+                    repartitioned.append(partitions[position])
+                    flags.append(far[position])
+            groups, partitions, far = regrouped, repartitioned, flags
+        partitions = tuple(partitions)
+        spans = [group[0] for group in groups]
         connectors = tuple((_hull(last, first), last, first)
                            for (_, last), (first, _) in zip(partitions, partitions[1:]+partitions[:1], strict=True))
         for box, last, first in connectors:
             if last == first and all(value.lo == value.hi for value in last):
                 continue
+            if check is not None:
+                check()
+            engine = _renewed(engine)
             gap = _squared(engine, _local_patch(engine, chart, last), _local_patch(engine, chart, box))
             if (1+self.metric_error)*gap.hi > tolerance_squared:
                 chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
-        if any(self._on_boundary(engine, uv, target, end, tolerance_squared)
-               for ends in partitions for end in ends):
-            return "Boundary"
+        for ends, distant in zip(partitions, far, strict=True):
+            if check is not None:
+                check()
+            engine = _renewed(engine)
+            if not distant and any(self._on_boundary(engine, uv, target, end, tolerance_squared) for end in ends):
+                return "Boundary"
         polygon = []
         uncertain = False
         visited = 0
         hull = [connector[0] for connector, _, _ in connectors]
-        for span, (first, last), (connector, _, following) in zip(spans, partitions, connectors, strict=True):
+        for span, (first, last), (connector, _, following), distant in zip(spans, partitions, connectors, far,
+                                                                            strict=True):
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, 0)]
+            if distant:
+                polygon.append(tuple(_midpoint(b) for b in last))
+                todo = []
             while todo:
                 if check is not None:
                     check()
@@ -406,6 +481,8 @@ class AngularLoop:
 
         query = tuple(_midpoint(b) for b in uv)
         verdict = point_in_polygon(query, polygon)
+        if check is not None:
+            check()
         if verdict is Outcome.EQUAL:
             raise _BudgetExhausted()
         inside = verdict is Outcome.ABOVE
@@ -418,11 +495,41 @@ class AngularLoop:
             highest = max(vertex[0] for vertex in polygon)-query[0]
             ends = sorted((lowest/_midpoint(period), highest/_midpoint(period)))
             for copy in range(int(ends[0]//1)-1, int(-(-ends[1]//1))+2):
+                if check is not None:
+                    check()
                 if copy and _polygon_side(polygon, interval._add(uv[0], interval._scale(period, copy)), query[1]):
                     if inside:
                         raise _BudgetExhausted()
                     inside = True
         return "Interior" if inside else "Exterior"
+
+    def _far_runs(self, spans, query, tolerance_squared):
+        """Spans grouped into maximal runs of two or more consecutive spans on one side of the query's v range,
+        each farther than the tolerance from it (in loop order, not across the loop's start); other spans alone."""
+        height = abs(self.chart.height)
+        factor = 1-self.metric_error
+
+        def side(span):
+            bounds = _axial_range(span)
+            if bounds is None:
+                return 0
+            low, high = bounds
+            if low > query.hi and factor*((low-query.hi)*height)**2 > tolerance_squared:
+                return 1
+            if high < query.lo and factor*((query.lo-high)*height)**2 > tolerance_squared:
+                return -1
+            return 0
+
+        groups, previous = [], 0
+        for span in spans:
+            current = side(span)
+            if current and current == previous:
+                groups[-1].append(span)
+            else:
+                groups.append([span])
+            previous = current
+        # A one-span group stays walked span by span (unchanged).
+        return groups
 
     def _exterior_across_cut(self, relative, hull, pi):
         """Exterior when every boundary lift stays clear of the query's angles.
@@ -733,30 +840,132 @@ def _loop_pieces(chart, edge_ids, loop, check=None):
             check()
         spans.extend((edge, span) for span in _curve_spans(chart, path.curve))
     pieces = list(spans)
-    full_turn = abs(chart.sweep) >= exact(tau)
     for (edge, span), (next_edge, following) in zip(spans, spans[1:]+spans[:1], strict=True):
         # The connector between the two fold sides of one both_sine branch is part of that edge
         # (its station at 1/2 lies on it); every other connector, a closing one included, is checked.
         owner = edge if edge == next_edge and (span.fold_side, following.fold_side) == (0, 1) else None
         if check is not None:
             check()
-        engine = Canonical(1)                         # each connector has its own arithmetic budget
-        try:
-            end = span.uv(engine, engine.box(1))
-            start = following.uv(engine, engine.box(0))
-            if full_turn:
-                turns = _whole_turns(engine, chart, interval._sub(start[0], end[0]))
-                start = (interval._sub(start[0], interval._scale(_period(engine, chart), turns)), start[1])
-            pieces.append((owner, _hull(end, start)))
-        except _BudgetExhausted:
-            pieces.append((owner, None))
+        pieces.append((owner, _Connector(chart, span, following)))
     return pieces
+
+
+class _Connector:
+    """The chart hull of a span's end and the next span's start, formed on first use (``box``); on a full-turn
+    chart the next start is moved to the end's chart copy. None when it cannot be formed (an unbounded piece,
+    never cleared). Its v range lies in the hull of the two spans' v ranges."""
+
+    __slots__ = ("chart", "span", "following", "_box", "_made")
+
+    def __init__(self, chart, span, following):
+        self.chart, self.span, self.following, self._box, self._made = chart, span, following, None, False
+
+    def box(self):
+        if not self._made:
+            chart = self.chart
+            engine = Canonical(1)                     # each connector has its own arithmetic budget
+            try:
+                end = self.span.uv(engine, engine.box(1))
+                start = self.following.uv(engine, engine.box(0))
+                if abs(chart.sweep) >= exact(tau):
+                    turns = _whole_turns(engine, chart, interval._sub(start[0], end[0]))
+                    start = (interval._sub(start[0], interval._scale(_period(engine, chart), turns)), start[1])
+                self._box = _hull(end, start)
+            except _BudgetExhausted:
+                self._box = None
+            self._made = True
+        return self._box
 
 
 def probe_boundaries(chart, cycles, *, check=None):
     """Clearance pieces of the material cycles ``(edge ids, loop)``, bound once per arrangement;
     ``check`` (cancellation and predicate budget) is called per edge and per connector."""
-    return tuple(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
+    return ProbePieces(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
+
+
+class ProbePieces(tuple):
+    """Clearance pieces ``(edge id or None, piece)`` with an axial index built once, on first use."""
+
+    @property
+    def axial_index(self):
+        index = self.__dict__.get("_axial_index")
+        if index is None:
+            index = self.__dict__["_axial_index"] = _AxialIndex([piece for _, piece in self])
+        return index
+
+
+def _axial_range(piece):
+    """Exact range of the chart coordinate v (local axial coordinate over the chart height) of every patch point
+    of a clearance piece, or None when it is not bounded here. A span's patch points are its lifted curve points,
+    whose v is the curve point's local axial coordinate over the height (affine), so the range of the controls
+    (a polynomial's convex hull) or the ellipse centre plus or minus the sum of its axial semi-axis components
+    encloses it; a connector is a fixed chart box."""
+    if piece is None:
+        return None
+    if isinstance(piece, _Connector):
+        ranges = [_axial_range(piece.span), _axial_range(piece.following)]
+        if None in ranges:
+            return None
+        return min(r[0] for r in ranges), max(r[1] for r in ranges)
+    if not isinstance(piece, _Span):
+        return piece[1].lo, piece[1].hi
+    height = piece.chart.height
+    if not height:
+        return None
+    if piece.kind == "polynomial":
+        values = [control[2] for control in piece.coefficients]
+        low, high = min(values), max(values)
+    elif piece.kind == "ellipse":
+        center, u, v, _, _ = piece.coefficients
+        reach = abs(u[2])+abs(v[2])
+        low, high = center[2]-reach, center[2]+reach
+    else:
+        return None
+    low, high = low/height, high/height
+    return (low, high) if low <= high else (high, low)
+
+
+class _AxialIndex:
+    """Pieces by their exact v range: a query returns, in their original order, the pieces whose range meets the
+    query range, and every piece without a range. A piece whose v range is disjoint from the probe segment's is at
+    a positive axial distance from it, so it is clear without a walk. Sorted by the lower end with a max-of-upper
+    tree: a query costs O(log n + k)."""
+
+    def __init__(self, pieces):
+        ranges = [(_axial_range(piece), position) for position, piece in enumerate(pieces)]
+        self.unbounded = [position for bounds, position in ranges if bounds is None]
+        entries = sorted((bounds[0], bounds[1], position) for bounds, position in ranges if bounds is not None)
+        self.lows = [entry[0] for entry in entries]
+        self.entries = entries
+        size = 1
+        while size < max(1, len(entries)):
+            size *= 2
+        self.size = size
+        tree = [None]*(2*size)
+        for slot, entry in enumerate(entries):
+            tree[size+slot] = entry[1]
+        for node in range(size-1, 0, -1):
+            children = [value for value in (tree[2*node], tree[2*node+1]) if value is not None]
+            tree[node] = max(children) if children else None
+        self.tree = tree
+
+    def query(self, low, high):
+        from bisect import bisect_right
+
+        limit = bisect_right(self.lows, high)          # entries[:limit] start at or below the query's top
+        found = list(self.unbounded)
+        stack = [(1, 0, self.size)]
+        while stack:
+            node, first, last = stack.pop()
+            if first >= limit or self.tree[node] is None or self.tree[node] < low:
+                continue
+            if last-first == 1:
+                found.append(self.entries[first][2])
+                continue
+            middle = (first+last)//2
+            stack.append((2*node+1, middle, last))
+            stack.append((2*node, first, middle))
+        return sorted(found)
 
 
 def _segment_box(engine, start, end, lower, upper):
@@ -771,6 +980,10 @@ def _piece_clear(clearance, start, end, piece, check):
     """Whether every patch point of the chart segment start-end is certified at a positive
     metric distance from every patch point of ``piece`` (a span, or a fixed connector box);
     False when not proved within the walk bounds of this piece."""
+    if check is not None:
+        check()
+    if isinstance(piece, _Connector):
+        piece = piece.box()
     if piece is None:
         return False
     engine = Canonical(1)
@@ -824,17 +1037,23 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
     was not decisive, else a clearance refusal.
     Exact decisions only: no tolerance decides the clearance.
     """
-    pieces = [piece for edge, piece in boundaries if edge is None or edge != source]
+    index = boundaries.axial_index if isinstance(boundaries, ProbePieces) else _AxialIndex(
+        [piece for _, piece in boundaries])
     clearance = AngularLoop(chart, (), _metric_error(chart.support))
     construction, constructed, cleared, undecided = None, False, False, None
     for steps in _PROBE_STEPS:
+        if check is not None:
+            check()
         try:
             station, probe = _left_probe_segment(chart, curve, tolerance, steps)
         except TrimMembershipRefusal as refusal:
             construction = construction or refusal
             continue
         constructed = True
-        if not all(_piece_clear(clearance, station, probe, piece, check) for piece in pieces):
+        span = _hull(station, probe)[1]
+        candidates = (boundaries[position] for position in index.query(span.lo, span.hi))
+        if not all(_piece_clear(clearance, station, probe, piece, check)
+                   for edge, piece in candidates if edge is None or edge != source):
             continue
         cleared = True
         try:

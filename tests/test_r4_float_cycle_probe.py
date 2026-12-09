@@ -96,3 +96,170 @@ def test_the_probe_clearance_polls_cancellation(monkeypatch):
     with pytest.raises(GeometryError, match="cancelled"):
         arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
                          cancellation_check=lambda: pending[0])
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _cuts(count):
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath
+
+    domain = _rectangle(.3, math.pi/2, 2., 3.)
+    u = (2*math.cos(.3), 2*math.sin(.3), 0.)
+    v = (-2*math.sin(.3), 2*math.cos(.3), 0.)
+    return domain, [ArrangementPath(EllipticArc((0., 0., 3.*k/(count+1)), u, v, 0., math.pi/2))
+                    for k in range(1, count+1)]
+
+
+def test_the_clearance_work_per_cell_is_bounded(monkeypatch):
+    """Codex task-4 round 1, finding 3: every probe step was walked against every clearance piece of the
+    arrangement (15 cuts of a quarter cylinder: 3298 piece walks, 0.37 s -> 3.05 s). Pieces whose exact v range is
+    disjoint from the step's are clear (positive axial distance) and are not walked: about 11 walks per cell."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.material_arrangement import arrange_material
+
+    walks = [0]
+    original = r4_angular_loop._piece_clear
+
+    def piece_clear(*args):
+        walks[0] += 1
+        return original(*args)
+    monkeypatch.setattr(r4_angular_loop, "_piece_clear", piece_clear)
+    domain, traces = _cuts(15)
+    arranged = arrange_material(domain, traces, tolerance=1e-3, area_tolerance=1e-8)
+    assert len(arranged.cells) == 16
+    assert walks[0] <= 12*16
+
+
+def _subdivided_top(pieces):
+    from anygeometry.material_arrangement import ArrangementPath
+
+    domain = _rectangle(.3, 1., 2., 3.)
+    bottom, up, top, down = domain.boundaries[0]
+    loop = (bottom, up, *(ArrangementPath(top.curve.subcurve(k/pieces, (k+1)/pieces)) for k in range(pieces)), down)
+    return domain, loop
+
+
+def test_a_finely_subdivided_cycle_edge_keeps_the_material_verdict():
+    """Codex task-4 round 1, finding 3: the cycle's top arc in 1500 pieces (same geometry and area). The own-side
+    classifier shared one arithmetic engine over 1503 spans and refused after 28 s; 9d8f2e8 decided material in
+    0.8 s. Far runs of spans are one chord each (exact winding), so the verdict is material again."""
+    domain, loop = _subdivided_top(1500)
+    edges = {index: SimpleNamespace(curve=path.curve) for index, path in enumerate(loop)}
+    chain = [(index, True) for index in range(len(loop))]
+    assert _float_cycle(domain, edges, chain, 1e-3, 1e-8) is not None
+
+
+@pytest.mark.parametrize("pieces", [2, 40])
+def test_far_runs_classify_as_the_span_walk(pieces):
+    """The far-run chord gives the span walk's verdict wherever the walk decides (Interior, Exterior, Boundary)."""
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain, loop = _subdivided_top(pieces)
+    chart = domain._stored_angular_chart()
+    own = AngularLoop.bind(chart, loop)
+    tolerance = 1e-3
+    compared = 0
+    for u in (-.2, 0., 1e-4, .3, .5, .9999, 1., 1.3):
+        for v in (-.1, 0., 2e-4, .01, .5, .99, .9997, 1., 1.2):
+            try:
+                walked = own.classify((u, v), tolerance)
+            except Exception as refusal:
+                walked = type(refusal).__name__
+            assert own.classify((u, v), tolerance, far_runs=True) == walked or walked == "TrimMembershipRefusal"
+            compared += walked != "TrimMembershipRefusal"
+    assert compared > 60
+
+
+def test_the_axial_index_returns_every_piece_meeting_the_range():
+    from fractions import Fraction
+    import random
+
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_angular_loop import _AxialIndex
+
+    generator = random.Random(5)
+    for size in (0, 1, 2, 7, 50):
+        pieces = []
+        for _ in range(size):
+            if generator.random() < .1:
+                pieces.append(None)
+                continue
+            low = Fraction(generator.randint(-50, 50), 10)
+            pieces.append((Box(Fraction(0), Fraction(1)), Box(low, low+Fraction(generator.randint(0, 30), 10))))
+        index = _AxialIndex(pieces)
+        for _ in range(40):
+            low = Fraction(generator.randint(-60, 60), 10)
+            high = low+Fraction(generator.randint(0, 20), 10)
+            expected = [position for position, piece in enumerate(pieces)
+                        if piece is None or (piece[1].lo <= high and piece[1].hi >= low)]
+            assert index.query(low, high) == expected
+
+
+def test_the_final_side_predicate_polls_cancellation(monkeypatch):
+    """Codex task-4 round 2: cancellation made pending in the classifier's last side predicate was not polled;
+    the arrangement returned a cell."""
+    from anygeometry import exact_predicates
+    from anygeometry.errors import GeometryError
+    from anygeometry.material_arrangement import arrange_material
+
+    pending, calls = [False], [0]
+    original = exact_predicates.point_in_polygon
+
+    def point_in_polygon(*args):
+        calls[0] += 1
+        pending[0] = pending[0] or calls[0] >= 4
+        return original(*args)
+    monkeypatch.setattr(exact_predicates, "point_in_polygon", point_in_polygon)
+    with pytest.raises(GeometryError, match="cancelled"):
+        arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
+                         cancellation_check=lambda: pending[0])
+
+
+def test_the_classifier_polls_before_its_end_checks():
+    """Codex task-4 round 2: seam lift, end enclosures and connector checks ran before the first poll; a query on
+    a loop end returned Boundary without polling."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop, _midpoint
+
+    domain = _rectangle(.3, 1., 2., 3.)
+    loop = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
+    engine = Canonical(1)
+    corner = tuple(_midpoint(box) for box in loop.spans[0].uv(engine, engine.box(0)))
+
+    def cancelled():
+        raise _Cancelled()
+    assert loop.classify(corner, 1e-3) == "Boundary"
+    with pytest.raises(_Cancelled):
+        loop.classify(corner, 1e-3, check=cancelled)
+
+
+def test_the_probe_setup_polls_per_step_and_per_piece():
+    """Codex task-4 round 2: an unbounded piece returned before polling, and the spans of edges in no walked cycle
+    were bound without a poll."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.material_arrangement import _ArrangementProbeBounds
+
+    domain = _rectangle(.3, 1., 2., 3.)
+    chart = domain._stored_angular_chart()
+
+    def cancelled():
+        raise _Cancelled()
+    with pytest.raises(_Cancelled):
+        r4_angular_loop.certified_left_probe(chart, domain.boundaries[0][0].curve, [(None, None)], 0, 1e-3,
+                                             lambda point: True, check=cancelled)
+    from anygeometry.arrangement_geometry import LinePath
+
+    loop = domain.boundaries[0]
+    ruling = SimpleNamespace(curve=LinePath((2.*math.cos(.8), 2.*math.sin(.8), 0.),
+                                            (2.*math.cos(.8), 2.*math.sin(.8), 3.)))
+    edges = [SimpleNamespace(curve=path.curve) for path in loop]+[ruling]
+    polls = [0]
+
+    def count():
+        polls[0] += 1
+    pieces = _ArrangementProbeBounds(domain, edges, [[(index, True) for index in range(4)]], count)()
+    assert len(pieces) == 9
+    assert polls[0] >= len(pieces)

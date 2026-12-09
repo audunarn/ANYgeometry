@@ -3646,8 +3646,10 @@ class _ArrangementProbeBounds:
             seen = {e for chain in self.chains for e, _ in chain}
             for index in range(len(self.edges)):
                 if index not in seen:
+                    if self.check is not None:
+                        self.check()
                     pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
-            self.pieces = tuple(pieces)
+            self.pieces = r4_angular_loop.ProbePieces(pieces)
         return self.pieces
 
 
@@ -3688,7 +3690,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         own_side = "Interior" if area > 0 else "Exterior"
 
         def decide(point):
-            if own.classify(point, tolerance, check=check) != own_side:
+            if own.classify(point, tolerance, check=check, far_runs=True) != own_side:
                 return None
             states = [outer.classify(point, tolerance, check=check)]
             states.extend(hole.classify(point, tolerance, check=check) for hole in holes)
