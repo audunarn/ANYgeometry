@@ -297,12 +297,9 @@ def thread_stages(model, policy, mode, native):
                 or policy.max_predicates is not None or policy.max_candidate_pairs is not None
                 or _inside_task() or _scope_active() or not _audited_model(model)):
             return None
-        from ._planning_manifest import _RetainedChecks, _bind_inactive_r3_context
-        from ._planning_qualification import QualificationDecline
+        from ._planning_manifest import _RetainedChecks, _bound_inactive_r3_context
         checks = _RetainedChecks()
-        try:
-            _bind_inactive_r3_context(checks)
-        except QualificationDecline:
+        if not _bound_inactive_r3_context(checks):
             return None
         stages = ThreadStages(threads)
         stages._source_station_checks = checks
@@ -637,11 +634,10 @@ class ThreadStages:
     def _verify_source_station(self):
         if self._source_station_checks is None:
             return
-        from ._planning_qualification import QualificationDecline
-        try:
-            self._source_station_checks.verify()
-        except QualificationDecline as exc:
-            raise _NotAudited('source-station state changed during thread planning') from exc
+        from ._planning_manifest import _retained_check_failure
+        failure = _retained_check_failure(self._source_station_checks)
+        if failure is not None:
+            raise _NotAudited('source-station state changed during thread planning') from failure
 
     def check_deadline(self):
         # No caller callback exists on this route (a policy with one is not eligible).

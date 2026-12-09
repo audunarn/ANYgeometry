@@ -592,6 +592,24 @@ def _bind_dormant_r4_entry(function, checks, evidence):
     return True
 
 
+def _bound_inactive_r3_context(checks):
+    """Bind the inactive R3 context for the thread route; False when qualification declines."""
+    try:
+        _bind_inactive_r3_context(checks)
+    except QualificationDecline:
+        return False
+    return True
+
+
+def _retained_check_failure(checks):
+    """The qualification decline raised by ``checks.verify()``, or None when the checks still hold."""
+    try:
+        checks.verify()
+    except QualificationDecline as exc:
+        return exc
+    return None
+
+
 def _bind_inactive_r3_context(checks, evidence=None):
     """Source-station witnesses are serial-only. Keep every entry binding dormant."""
     evidence = _ImmutableEvidence() if evidence is None else evidence
