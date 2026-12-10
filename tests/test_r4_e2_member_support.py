@@ -364,3 +364,35 @@ def test_cylinder_roots_common_branch_is_exact_identity_not_tolerance():
     assert cylinder_roots(branch, Cylinder((3., 0, -.5), (-1, 0, 0), (0, 0, 1), 1.0, 2.0)) is None  # same infinite cylinder
     with pytest.raises(R4MemberSupportRefusal, match="declared identity"):
         cylinder_roots(branch, Cylinder((0, 0, -.5), (1, 0, 0), (0, 0, 1), 1.0+5e-11, 2.0))  # main: None by tolerance
+
+
+def _parallel_ruling_case(apex, radius, start, offset):
+    # The cone x^2 + y^2 = z^2 meets a cone about the x axis of slope 1, whose rulings are parallel to the
+    # first cone's ruling at u = 0 and u = pi: there the leading coefficients A2 and A3 vanish together and
+    # the resultant has a root for the common root at infinity.  ``other`` is a third such cone ``offset``
+    # (2^-34) from the branch's first point.
+    from anygeometry.quadric_supports import charts_support
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 4., 4.)
+    second = Cone(apex, (1., 0., 0.), (0., 1., 0.), radius, radius+4., 4.)
+    curve = [c for c in charts_support(cone, second).curves if c.start_angle == start][0]
+    x, y, z = curve.evaluate(0.)
+    other = Cone((x, y+.5, z), (1., 0., 0.), (0., 0., 1.), .5+offset, .5+offset+4., 4.)
+    return curve, other
+
+
+@pytest.mark.parametrize("offset", [2.**-34, -2.**-34])
+def test_slice2_an_exactly_isolated_contact_root_is_decided_exactly(offset):
+    # The root at u = 0 (x = tan(u/2) = 0) is isolated exactly; the exact decision evaluated the factor there
+    # through an interval root isolation that rejects equal endpoints (a GeometryError, so a refusal).
+    curve, other = _parallel_ruling_case((.5, 0., 2.), .5, 0., offset)
+    published = curve._legacy_roots_on(other, tolerance=1e-10)
+    assert curve.roots_on(other, tolerance=1e-10) == published
+
+
+def test_slice2_a_common_root_at_infinity_is_no_contact():
+    # At u = pi (the chart starts at fl(pi)) A2 = A3 = 0 and B2 C3 - B3 C2 != 0: the resultant root is the
+    # common root at infinity, not a contact of the bounded branch, so it needs no station; main's station
+    # 0 publishes the exact contact 1.7e-11 of a chart before the start.
+    curve, other = _parallel_ruling_case((-2., 0., 1.), .25, math.pi, -2.**-34)
+    assert curve._legacy_roots_on(other, tolerance=1e-10) == (0.0,)
+    assert curve.roots_on(other, tolerance=1e-10) == (0.0,)

@@ -851,11 +851,35 @@ def _vanishes_at(polynomial, factor, root, formal, check):
         return len(factor)-1 < formal
     if _pzero(factor):
         return True
+    lower, upper = root.source
+    if lower == upper:
+        return _value(factor, lower) == 0       # an exactly isolated rational root: evaluate exactly
     common = _gcd(_ptrim(polynomial), factor)
     if len(common) == 1:
         return False
     return bool(isolate_real_roots(common, tolerance=Fraction(1, 2**112), interval=root.source,
                                    cancellation_check=lambda: _poll(check)))
+
+
+def _sign_at(polynomial, factor, root, formal, check):
+    """Sign of ``factor`` at the resultant root isolated by ``root``, where it does not vanish.
+
+    At ``u = pi`` it is the sign of the ``x^formal`` coefficient (the factor times the positive
+    ``w^(formal/2)``); otherwise ``factor`` has no root in the closed isolating interval (or the
+    sign is refused), so its sign there is its sign at an endpoint.
+    """
+    factor = _ptrim(factor)
+    if root.source is None:
+        value = factor[formal] if len(factor) > formal else Fraction(0)
+    else:
+        lower, upper = root.source
+        if lower != upper and isolate_real_roots(factor, tolerance=Fraction(1, 2**112), interval=(lower, upper),
+                                                 cancellation_check=lambda: _poll(check)):
+            _refuse("the sign of a factor at a contact is not separated")
+        value = _value(factor, lower)
+    if value == 0:
+        _refuse("the sign of a factor at a contact is not separated")
+    return 1 if value > 0 else -1
 
 
 def _branch_parameter_roots(data, polynomial, factors, check):
@@ -1054,12 +1078,35 @@ def _certify_branch(curve, other, tolerance, published, check):
             except _BudgetExhausted:
                 continue
         else:
-            # Undecided at every level: decide exactly.  The common ruling point is on both branches
-            # when the discriminant B2^2 - 4 A2 C2 vanishes there (a fold), and every point of the
-            # branch's ruling there is common when the divisor of the common root vanishes (the
-            # quadratics are proportional, or the whole ruling lies on ``other``).
-            if not (_vanishes_at(polynomial, disc, root, 8 if data.angular else None, check)
-                    or _vanishes_at(polynomial, divisor, root, divisor_degree, check)):
+            # Undecided at every level: decide exactly.  The fold and divisor arguments below are claims
+            # about the finite roots of the branch's ruling quadratic, so they need A2 != 0 at the root.
+            def vanishes(factor, formal):
+                return _vanishes_at(polynomial, factor, root, formal if data.angular else None, check)
+            if data.linear2:
+                # the branch is s = -C2/B2; with B2 = 0 and C2 != 0 its ruling has no finite point there
+                if vanishes(b2, 4) and not vanishes(c2, 4):
+                    continue
+                _refuse("a contact where the branch's leading coefficient vanishes is not certified")
+            if vanishes(a2, 4):
+                # Q2 = B2 s + C2 on this ruling.  With B2 = 0 (C2 != 0) the ruling has no finite point on
+                # the second support; with A3 = 0 as well and B2 C3 - B3 C2 != 0 the two linear equations
+                # have no finite common root: either way the resultant vanishes only for the common root at
+                # infinity, which is no contact of the (bounded) branch.
+                if vanishes(b2, 4):
+                    if vanishes(c2, 4):
+                        _refuse("a ruling lies on the branch's second support at a contact")
+                    continue
+                if vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8):
+                    continue
+                _refuse("a contact where the branch's leading coefficient vanishes is not certified")
+            if vanishes(disc, 8):
+                pass                            # a fold: the double root is on both branches
+            elif vanishes(divisor, divisor_degree):
+                # R = 0 with A2 B3 - A3 B2 = 0 and A2 != 0 gives A2 C3 = A3 C2: Q3 is a multiple of Q2 on
+                # the ruling, so both roots of Q2 are common; this branch's root is a point only if real
+                if _sign_at(polynomial, disc, root, 8 if data.angular else None, check) < 0:
+                    continue                    # B2^2 - 4 A2 C2 < 0: the branch has no point at this root
+            else:
                 _refuse("branch membership of a contact is undecided")
             point, side = None, data.branch     # the contact is this branch's own point at the root
         if side == data.branch:
