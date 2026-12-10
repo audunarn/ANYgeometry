@@ -1584,11 +1584,11 @@ def _stretch_in_reach(prepared, branch, q, hull, published, limit):
     while work:
         box = work.pop()
         enclosure = _branch_enclosure(prepared, chart, box, branch, forms)
-        if enclosure is _NO_BRANCH or (enclosure is not None and published.covers(enclosure, limit)):
+        if enclosure == _NO_BRANCH or (enclosure is not None and published.covers(enclosure, limit)):
             continue
         if box.hi-box.lo < _NARROW:
             # A (near) point part: its width is interval error, not the branch's extent; enclose at higher levels.
-            if any(item is _NO_BRANCH or (item is not None and published.covers(item, limit))
+            if any(item == _NO_BRANCH or (item is not None and published.covers(item, limit))
                    for item in (_branch_enclosure(prepared, chart, box, branch, forms, level)
                                 for level in range(prepared.verdict.level+1, L_MAX+1))):
                 continue
@@ -1601,7 +1601,7 @@ def _stretch_in_reach(prepared, branch, q, hull, published, limit):
     return True
 
 
-_NO_BRANCH = object()
+_NO_BRANCH = "no_branch"
 
 
 def _branch_enclosure(prepared, chart, box, branch, forms, level=None):
