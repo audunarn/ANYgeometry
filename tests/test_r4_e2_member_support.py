@@ -506,3 +506,183 @@ def test_slice2_codex_r2_nonsymmetric_parent_support_and_a_ghost_inside_a_run():
     with pytest.raises(R4MemberSupportRefusal, match="correspond"):
         certify_branch_support(curve, other, 1e-10, (first,), lambda: None)
     assert certify_branch_support(curve, other, 1e-10, (first, second), lambda: None) == (first, second)
+
+
+@pytest.mark.parametrize("case,station", [
+    # branch_models "a cone whose apex is off the wall": 8-10 tol from the contact just past the fold
+    (((((0., 0., 0.), (1., 2., 0.), (2., 2., 0.), (3., 0., 0.)), (0., 0., 2.),
+       ("cone", (1.5, 1.2, 1.), (0., 1., 0.), 0., 0.3333333333333333), .5326237921249262, -0.009309794470807375,
+       1, "left_square", ((0.9900000000000004, -0.3300000000000001, -0.), (-0.9486832980505138, 0.3162277660168379, 0.)))),
+     -0.0),
+])
+def test_slice2_decision_67_a_fold_end_station_is_published_within_16_tol_and_no_further(case, station):
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve, plane = _fold_end_case(*case)
+    assert curve._legacy_roots_on(plane, tolerance=1e-9) == (station,)
+    assert curve.roots_on(plane, tolerance=1e-9) == (station,)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, 5e-10, (station,), lambda: None)       # 16-20 tol
+
+
+def _shallow_circle(sine, start=-.5):
+    # The circle u in [-1/2, 1/2] (station u + 1/2) of the unit cylinder at z = 1 crosses the plane through
+    # (1, 0, 1) with normal (cos, sin, 0) at u = 0 and at u = 2 asin(sine); at u = 0 the tangent is the y axis,
+    # so a station k*tol from the contact is k*tol away in L1, at implicit distance about k*tol*sine.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    level = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., 0., 0.), constant=-1.)
+    curve = QuadricIntersectionCurve(cyl, level, start, 1., 1)
+    cosine = math.sqrt(1.-sine*sine)
+    return curve, QuadricSupport("plane", (1., 0., 1.), (cosine, sine, 0.))
+
+
+@pytest.mark.parametrize("multiple,published", [(6, True), (10, True), (14, True), (-14, True),
+                                                (17, False), (20, False), (-17, False)])
+def test_slice2_decision_67_a_grazing_station_is_published_within_16_tol(multiple, published):
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(.05)                  # the station stays within .7 tol of the plane
+    stations = (.5+multiple*tol, .5+2*math.asin(.05))
+    if published:
+        assert certify_branch_support(curve, plane, tol, stations, lambda: None) == stations
+    else:
+        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+            certify_branch_support(curve, plane, tol, stations, lambda: None)
+
+
+def test_slice2_decision_67_a_station_outside_the_support_band_keeps_4_tol():
+    # a square crossing: 10 tol along the curve is 10 tol off the plane, no grazing station
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, _shallow = _shallow_circle(.05)
+    plane = QuadricSupport("plane", (1., 0., 1.), (0., 1., 0.))
+    assert certify_branch_support(curve, plane, tol, (.5+3*tol,), lambda: None) == (.5+3*tol,)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, tol, (.5+10*tol,), lambda: None)
+
+
+@pytest.mark.parametrize("gap", [10, 14, 30])
+def test_slice2_decision_67_the_wider_reach_never_covers_a_second_contact(gap):
+    # two contacts gap*tol apart: every station between them is within 16 tol of both, but one station
+    # stands for one of them only, so the missed contact is refused (decision 63)
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(gap*tol/2)
+    first, second = .5, .5+gap*tol
+    for station in (first, (first+second)/2, second):
+        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+            certify_branch_support(curve, plane, tol, (station,), lambda: None)
+    assert certify_branch_support(curve, plane, tol, (first, second), lambda: None) == (first, second)
+
+
+def test_slice2_decision_67_a_second_station_of_one_root_keeps_decision_49():
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(.05)
+    other = .5+2*math.asin(.05)
+    close = (.5-3*tol, .5+3*tol, other)
+    assert certify_branch_support(curve, plane, tol, close, lambda: None) == close
+    for pair in ((.5-10*tol, .5+10*tol), (.5, .5+10*tol), (.5-10*tol, .5)):
+        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+            certify_branch_support(curve, plane, tol, (*pair, other), lambda: None)
+
+
+@pytest.mark.parametrize("before,gap", [(.1, 12), (2, 14), (5, 15), (4.98, 10)])
+def test_slice2_decision_67_a_station_of_a_nearer_contact_outside_the_chart_covers_no_other(before, gap):
+    # Codex: the contact `before`*tol before the chart start needs no station, so the start station was
+    # counted for the missed contact (gap - before)*tol inside the chart
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(gap*tol/2, start=before*tol)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, tol, (0.,), lambda: None)
+
+
+def test_slice2_decision_67_a_second_station_beside_one_contact_covers_no_other():
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(7*tol)                       # contacts 14 tol apart
+    for pair in ((.5, .5+5*tol), (.5+9*tol, .5+14*tol)):
+        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+            certify_branch_support(curve, plane, tol, pair, lambda: None)
+
+
+def test_slice2_decision_67_contacts_equally_far_either_side_of_a_chart_end():
+    # branch_models "a cone": the end station is as far from the contact inside the chart as from the one
+    # beyond the end, so it is the publication of the one inside
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    curve, plane = _shallow_circle(5*tol, start=5*tol)          # contacts at -5 tol and +5 tol
+    assert certify_branch_support(curve, plane, tol, (0.,), lambda: None) == (0.,)
+
+
+def _apart_case(curve, other):
+    from fractions import Fraction
+    from anygeometry import r4_legacy_member_support as R
+    data = R._Branch(curve)
+    other_form = R._reference_form(other, curve.transform, data.origin, None)
+    second, third = data.abc_polynomials(data.second_form), data.abc_polynomials(other_form)
+    data.linear2, data.linear3 = R._pzero(second[0]), R._pzero(third[0])
+    polynomial, _factors = R._resultant_polynomial(*second, *third)
+    sources = [(Fraction(r.lower), Fraction(r.upper))
+               for r in R.isolate_real_roots(R._ptrim(polynomial), tolerance=Fraction(1, 2**112))]
+
+    def apart(point, paired):
+        reach = Fraction(1, 10**7)
+        return [R._apart(data, R.exact_vector(point), source, other_form, reach, lambda: None, paired=paired)
+                for source in sources]
+    return apart
+
+
+def test_slice2_decision_67_the_second_common_point_of_the_paired_ruling_competes():
+    # Codex: the plane y = 0 meets z^2 = 1/4 twice on the ruling u = 0; the sibling's point (1, 0, -1/2)
+    # shares the resultant root of the branch's own contact (1, 0, 1/2)
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    level = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., 0., 0.), constant=-.25)
+    apart = _apart_case(QuadricIntersectionCurve(cyl, level, -.5, 1., 1),
+                        QuadricSupport("plane", (0., 0., 0.), (0., 1., 0.)))
+    assert not all(apart((1., 0., -.5), True))      # near the sibling's point
+    assert all(apart((1., 0., .5), True))           # near the paired contact itself
+
+
+def test_slice2_decision_67_a_complex_pair_competes_by_its_real_part():
+    # z^2 = y on the unit cylinder meets the plane y = -1/4 only in complex points, real part (x, -1/4, 0)
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    parent = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., -.5, 0.), constant=0.)
+    apart = _apart_case(QuadricIntersectionCurve(cyl, parent, .5, 1., 1),
+                        QuadricSupport("plane", (0., -.25, 0.), (0., 1., 0.)))
+    assert not all(apart((math.sqrt(.9375), -.25, 0.), False))
+    assert all(apart((0., 1., 0.), False))
+
+
+def test_slice2_decision_67_a_ruling_without_a_finite_point_is_no_competitor():
+    # Codex: on the parent xz = 1 the rulings x = 0 have no point, yet the resultant of a vertical plane has
+    # roots there
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    tol = 1e-8
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    parent = QuadricSupport("general", matrix=(0., 0., .5, 0., 0., 0., .5, 0., 0.), linear=(0., 0., 0.), constant=-1.)
+    curve = QuadricIntersectionCurve(cyl, parent, -.5, 1., 1)
+    _circle, plane = _shallow_circle(.05)
+    stations = (.5+10*tol, .5+2*math.asin(.05))
+    assert certify_branch_support(curve, plane, tol, stations, lambda: None) == stations
+
+
+def test_slice2_decision_67_a_fold_ruling_has_one_point():
+    # Codex: z^2 = y meets the plane y = 0 in the double point (1, 0, 0), 8 tol from the chart's start
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    parent = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., -.5, 0.), constant=0.)
+    curve = QuadricIntersectionCurve(cyl, parent, 8e-13**2, 1., 1)
+    plane = QuadricSupport("plane", (0., 0., 0.), (0., 1., 0.))
+    assert certify_branch_support(curve, plane, 1e-13, (0.,), lambda: None) == (0.,)

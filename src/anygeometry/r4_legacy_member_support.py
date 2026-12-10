@@ -36,6 +36,7 @@ No float midpoint of a root bracket is published: the published stations are
 main's floats, only checked here.
 """
 
+from copy import copy
 from fractions import Fraction
 from math import comb
 
@@ -307,7 +308,31 @@ BRANCH_BOUND_SCALE = 4
 first-order implicit distance to ``other`` is at most ``tolerance`` (Euclidean); along a curve that
 crosses ``other`` at an angle ``theta`` that is ``tolerance / sin(theta)`` from the contact, and L1 is
 at most ``sqrt(3)`` times Euclidean, so 4 covers every crossing steeper than ``asin(sqrt(3)/4)``
-(about 26 degrees).  Beyond it the answer is the typed refusal."""
+(about 26 degrees).  Beyond it the answer is the typed refusal, except for the stations of decision 67
+(``FOLD_GRAZING_BOUND_SCALE``)."""
+
+
+FOLD_GRAZING_BOUND_SCALE = 16
+"""Decision 67 (amends 62 and 65): a fold-end or grazing station is published when its point is proved
+within ``FOLD_GRAZING_BOUND_SCALE * tolerance`` (L1, plus rounding) of the one exact contact it stands
+for (the distance bound, proved from the contact's enclosure).
+
+Eligibility, not part of that bound: fold-end is station 0 or 1 at a chart end declared a fold by the
+parameterization (the contact may then be a ghost of decision 62); grazing is a station whose point
+satisfies ``Q^2 <= (tolerance + rounding)^2 |grad Q|^2`` exactly, in world space, for the other support's
+stored (or authored cone) equation.  That is not main's float test in the reference frame: a station of a
+transformed curve inside main's band but outside this one keeps ``BRANCH_BOUND_SCALE``.
+
+The wider bound serves one station for one contact (a run of contacts and a contact published twice keep
+``BRANCH_BOUND_SCALE``), and only the station's nearest one: every other common point of the two
+equations on the first support's rulings, anywhere on them (either branch, inside the chart or not; a
+complex pair by its real part), is proved farther from the station than ``NEAREST_SLACK`` times the
+distance bound to the paired contact.  So a station main made for a nearer neighbour is not counted for a
+contact main missed.  The limit of that statement is the slack: of two contacts equally far to 1 part in
+1024 (main's one station midway, e.g. either side of a chart end), the station may stand for either."""
+
+
+NEAREST_SLACK = Fraction(1023, 1024)
 
 
 FOLD_REACH = Fraction(1, 2**20)
@@ -315,7 +340,8 @@ FOLD_REACH = Fraction(1, 2**20)
 complex point, see ``_certify_branch``) must lie for that end's station to stand for it."""
 
 
-def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset()):
+def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
+                  fold_end=None, grazing=None, nearest=None):
     """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
     (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
     only when they differ), a root beyond a chart end may be published by any station within the
@@ -324,7 +350,11 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
     ``ghosts`` holds the ids of roots that are no contact of this branch (decision 62: the common root
     is on the sibling branch, or a complex point of this branch's ruling, at a chart-end fold): they
     need no station, and only the station at the chart end within ``FOLD_REACH`` of the root may stand
-    for one, when its published point lies within the same bound of the (complex) contact."""
+    for one, when its published point lies within the same bound of the (complex) contact.
+
+    ``fold_end(station)`` and ``grazing(station)`` name the stations of decision 67, which may stand for
+    one contact (a ghost: fold-end only) within ``FOLD_GRAZING_BOUND_SCALE * tolerance``, when
+    ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``)."""
     scale = BRANCH_BOUND_SCALE if scale is None else scale
     published = tuple(published)
     if any(not 0 <= station <= 1 for station in published):
@@ -342,12 +372,23 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
 
     cache, memo = {}, {}
 
-    def within(station, box):
+    def within(station, box, reach=bound):
         try:
             distance, magnitude = residual(station, box)
         except R4MemberSupportRefusal:
             return False
-        return distance <= bound+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude
+        return distance <= reach+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude
+
+    def fits_wide(i, j):
+        if (i, j, "wide") not in cache:
+            check()
+            station, ghost = published[i], id(roots[j]) in ghosts
+            named = fold_end is not None and fold_end(station) and (not ghost or at_end(station, roots[j]))
+            if not named and not ghost:
+                named = grazing is not None and grazing(station)
+            cache[i, j, "wide"] = (named and within(station, roots[j], FOLD_GRAZING_BOUND_SCALE*tolerance)
+                                   and nearest is not None and nearest(station, roots[j]))
+        return cache[i, j, "wide"]
 
     def fits(i, j):
         if (i, j) not in cache:
@@ -373,6 +414,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
             result = False
         else:
             result = (optional(roots[j]) or covered) and ok(i, j+1, False)
+            if not result and not covered and fits_wide(i, j):
+                result = ok(i+1, j+1, False)        # decision 67: one station for one contact
             k = j
             while not result and k < len(roots) and (fits(i, k) or (k > j and id(roots[k]) in ghosts)):
                 if run_fits(i, j, k):
@@ -1237,6 +1280,49 @@ def _prove_branch_gradient_band(data, world_form, other_form, references, tol, c
         pending.append((depth+1, lo, middle))
 
 
+def _apart(data, position, source, other_form, reach, check, *, paired=False):
+    """Prove every common point at the resultant root ``source`` (see ``_BranchRoot``) farther than
+    ``reach`` (L1, plus rounding) from ``position``; ``False`` when that is not proved.  With ``paired``
+    the root is the station's own: only a second common point on its ruling is a competitor."""
+    for level in range(L_MAX+1):
+        check()
+        engine = Canonical(level)
+        try:
+            if not data.angular:
+                angle = Box(*source)
+            else:
+                angle = engine.pi() if source is None else engine.mul(engine.atan(Box(*source)), 2)
+            box = Box(*sorted(((angle.lo-data.start)/data.sweep, (angle.hi-data.start)/data.sweep)))
+            try:
+                contact = _contact(data, engine, box, other_form)[0]
+                points = () if paired else (contact,)       # the one common point of this ruling
+            except _BudgetExhausted:
+                # a fold, or both roots of the ruling quadratic are common
+                p, d = data.ruling_boxes(engine, engine.box(angle.lo, angle.hi))
+                a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+                if data.linear2:
+                    points = () if paired else (_branch_points(data, engine, box),)
+                elif engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).hi < 0:
+                    # a complex pair: the paired one's conjugate is as far as itself
+                    points = () if paired else (_complex_contact(data, engine, box)[0],)
+                else:
+                    sibling = copy(data)
+                    sibling.branch = -data.branch
+                    points = tuple(_branch_points(side, engine, box)
+                                   for side in ((sibling,) if paired else (data, sibling)))
+            worlds = [data.world(engine, point) for point in points]
+        except _BudgetExhausted:
+            continue
+        for world in worlds:
+            gap = sum(max(Fraction(0), b.lo-value, value-b.hi) for value, b in zip(position, world))
+            magnitude = max(max(abs(b.lo), abs(b.hi)) for b in world)
+            if not gap > reach+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude:
+                break
+        else:
+            return True
+    return False
+
+
 def certify_branch_support(curve, other, tolerance, published, check, *, authored=None):
     """Return main's ``roots_on`` answer for a branch curve once proved; refuse otherwise.
 
@@ -1379,5 +1465,50 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         if best is None:
             _refuse("a branch contact has no enclosure")
         return best
-    _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts))
+    def fold_end(station):
+        return station in (0, 1) and curve._is_fold_end(int(station))
+
+    def grazing(station):
+        matrix, linear, constant = world_form or other.exact_relative((0., 0., 0.))
+        x = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        value = sum(matrix[i][j]*x[i]*x[j] for i in range(3) for j in range(3))
+        value += 2*sum(linear[i]*x[i] for i in range(3))+constant
+        gradient = [sum((matrix[i][j]+matrix[j][i])*x[j] for j in range(3))+2*linear[i] for i in range(3)]
+        reach = tol+ROUNDING_ULPS*UNIT_ROUNDOFF*max(map(abs, x))
+        return value*value <= reach*reach*sum(g*g for g in gradient)
+    everywhere = []                             # every resultant root, not only those near the chart
+
+    def nearest(station, root):
+        if not everywhere:
+            found = isolate_real_roots(_ptrim(polynomial), tolerance=Fraction(1, 2**112),
+                                       cancellation_check=lambda: _poll(check))
+            everywhere.extend((Fraction(r.lower), Fraction(r.upper)) for r in found)
+            if data.angular and len(_ptrim(polynomial))-1 < 4*factors:
+                everywhere.append(None)         # u = pi
+        position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        reach = NEAREST_SLACK*residual(station, root)[0]
+        return all(_apart(data, position, source, other_form, reach, check, paired=source == root.source)
+                   for source in everywhere
+                   if not (one_point(source) if source == root.source else infinite(source)))
+
+    def one_point(source):
+        """The paired ruling is a fold, exactly: its two roots are one point, so it has no competitor."""
+        return not data.linear2 and _vanishes_at(polynomial, disc, _BranchRoot(Fraction(0), Fraction(0), source=source),
+                                                 8 if data.angular else None, check)
+
+    def infinite(source):
+        """The resultant root is only the common root at infinity (the exact tests used for ``roots``)."""
+        root = _BranchRoot(Fraction(0), Fraction(0), source=source)
+
+        def vanishes(factor, formal):
+            return _vanishes_at(polynomial, factor, root, formal if data.angular else None, check)
+        if data.linear2:
+            return vanishes(b2, 4) and not vanishes(c2, 4)
+        if not vanishes(a2, 4):
+            return False
+        if vanishes(b2, 4):
+            return not vanishes(c2, 4)
+        return vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8)
+    _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
+                  fold_end=fold_end, grazing=grazing, nearest=nearest)
     return published
