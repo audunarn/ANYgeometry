@@ -1,6 +1,7 @@
 """Clip a certified cylinder section against the finite sides of its plate."""
 
 from dataclasses import dataclass
+from typing import Literal  # noqa: F401 - resolves the string annotation (typing.get_type_hints)
 from fractions import Fraction as F
 
 from .definition_binding import definition_checksum

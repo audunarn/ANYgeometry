@@ -51,6 +51,8 @@ def test_r4_modules_hold_no_module_level_weak_stores():
 
 
 def test_the_planning_ledger_and_the_curve_face_capture_admit_the_r4_modules():
+    # Scope: the ledger is built before the capture. A capture first materialises copyreg ``__slotnames__``
+    # lists on slots classes, which a later ledger declines for main's classes as well (not R4 state).
     # A fresh interpreter: the ledger census of a long test process sees state other tests left behind.
     src = pathlib.Path(anygeometry.__file__).resolve().parents[1]
     env = {key: value for key, value in os.environ.items() if key != 'PYTHONOPTIMIZE'}
@@ -85,3 +87,14 @@ def test_the_planning_ledger_and_the_curve_face_capture_admit_the_r4_modules():
     assert result.returncode == 0, result.stderr[-2000:]
     report = json.loads(result.stdout.strip().splitlines()[-1])
     assert report == {'declined': [], 'capture': None}
+
+
+def test_the_string_annotated_cap_endpoints_still_resolve_their_kind():
+    import typing
+    from typing import Literal
+
+    from anygeometry.r4_oblique_sections import ObliqueCapEndpoint
+    from anygeometry.r4_partial_plate_cap import PlateCapEndpoint
+
+    assert typing.get_type_hints(ObliqueCapEndpoint)['kind'] == Literal["authored_oblique_cap", "authored_oblique_vertex"]
+    assert typing.get_type_hints(PlateCapEndpoint)['kind'] == Literal["authored_plate_side"]

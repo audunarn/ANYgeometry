@@ -1,6 +1,7 @@
 """Axis-normal sections with authenticated ports on oblique cylinder caps."""
 
 from dataclasses import dataclass
+from typing import Literal  # noqa: F401 - resolves the string annotation (typing.get_type_hints)
 from fractions import Fraction as F
 
 from .cylinder_angular_lifts import exact_ray
