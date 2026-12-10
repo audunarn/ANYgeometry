@@ -766,6 +766,14 @@ def _theta0(engine, tau0):
 
 def _position(engine, tau0, angle):
     """``(q, tau box)`` of a stored first-cylinder angle; exact for angle 0."""
+    k, box = _lift(engine, tau0, angle)
+    return k % 4, box
+
+
+def _lift(engine, tau0, angle):
+    """``(k, tau box)`` of an exact first-cylinder angle: ``k`` is the unwrapped chart index (``q = k % 4``, turn
+    ``k // 4``; slice 3 A2, Codex high 2: a stretch between two angles is the directed interval, never reduced
+    modulo a turn)."""
     e = engine
     if angle == 0:
         # 0 = theta0 + q pi/2 + 2 atan(tau): q = 0, tau = -tau0 (tau0 < 0); q = 3, tau = (1 - tau0) / (1 + tau0).
@@ -773,7 +781,7 @@ def _position(engine, tau0, angle):
             return 0, Box(-tau0, -tau0)
         if tau0 > 0:
             value = (1-tau0)/(1+tau0)
-            return 3, Box(value, value)
+            return -1, Box(value, value)
         raise _ChartBoundary()
     half_pi = e.div(e.pi(), 2)
     rel = e.sub(angle, _theta0(e, tau0))
@@ -788,7 +796,7 @@ def _position(engine, tau0, angle):
         # Codex 3a round 2: a wide enclosure (large stored angle at a low level) must not leave its chart, or the
         # gap stations built from it could fall past the next event.
         raise _Undecided("window end position")
-    return turns % 4, box
+    return turns, box
 
 
 def _angle_of(engine, tau0, q, box):
@@ -1244,11 +1252,32 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     4. square/sine anchors lie at exact simple folds; legacy node treatment exists exactly when the exact verdict
        has double folds (``nodes``: the legacy ``_certified_nodes``).
 
-    The interior positional bound of each curve is slice 3c.
+    Contract A (R4-E6S3-DESIGN-20261210.md, owner decisions 73, 74), slice 2:
+
+    - A2: every curve is bound to the pair (its supports are the pair's own stored supports, its transform the
+      identity) and each end's angle lies in the first window's turn; stretches are directed and split at chart
+      boundaries (``_lift``), never reduced modulo a turn;
+    - A6: a material run with no curve whose certified diameter is at most ``min(tolerance / 2, 16 ulp(L))`` (``L``
+      the largest stored coordinate or radius of the pair) is accepted and counted, not published (decision 73).
+
+    Returns :class:`NonparallelCertificate`. The interior positional bound of each curve is slice 3c.
     """
     prepared = _prepared(first, second, check)
     verdict = prepared.verdict
     limit = (exact(tolerance)/2)**2
+    _require_bound(first, second, result.curves)
+    resolution = min(exact(tolerance)/2, _SLIVER_ULPS*_ulp(_largest(first, second)))**2
+    below = set()
+
+    def omissible(i, j, b):
+        """A run from event ``i`` to event ``j`` may be left uncovered: A6 (counted when it holds material), else
+        decision 53."""
+        parts = _run_parts(prepared, i, j)
+        if parts is not None and _parts_diameter_within(prepared, b, parts, resolution):
+            if any(verdict.material[k % len(verdict.material)][b] for k in range(i, j)):
+                below.add((b, i, j))
+            return True
+        return _run_in_reach(prepared, b, i, j, published, limit)
     if nodes is not None and len(nodes) != verdict.double_folds:
         raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {len(nodes)}, exact {verdict.double_folds}")
     events, material = verdict.events, verdict.material
@@ -1256,6 +1285,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     closed = verdict.closed_turn
     angles = [event.angle for event in events]+([prepared.wrap] if closed else [])
     half_turn = (angles[0].lo+prepared.wrap.lo)/2 if closed else None
+    window_lo, window_hi = (angles[0].lo, prepared.wrap.hi) if closed else prepared.src.window1
     published = _Published(result)
     by_branch = {1: [], -1: []}
     for curve in result.curves:
@@ -1270,13 +1300,16 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                       for i in range(n) if prepared.points[i][branch] is not None]
         # Owner decision 53: every stretch of the exact branch the record leaves uncovered (an omitted run, a cluster's
         # inner stretch, an end inward of its event, a seam gap) lies within tolerance / 2 of the record's own points.
-        omissible = lambda i, j, b=branch: _run_in_reach(prepared, b, i, j, published, limit)
+        omissible_run = lambda i, j, b=branch: omissible(i, j, b)
         arc_ok = lambda x, y, b=branch: _arc_in_reach(prepared, b, x, y, published, limit)
         spans = []
         for curve in curves:
             start = exact(curve.start_angle)
             ends = []
             for t, angle in ((0., start), (1., start+exact(curve.sweep_angle))):
+                if not window_lo-_SEAM_ULPS*_EPS*max(1, abs(angle)) <= angle <= window_hi+_SEAM_ULPS*_EPS*max(1, abs(angle)):
+                    # A2 (Codex high 2): an end outside the first window's turn (a lost or added winding).
+                    raise NonparallelCylinderCertificateRefusal("end_outside_window", f"branch {branch}")
                 ends.append((angle, t, _locate(curve.evaluate(t), angle, candidates, limit, angles, pieces)))
             ends.sort(key=lambda item: item[0])
             (lo_angle, lo_t, lo), (hi_angle, hi_t, hi) = ends
@@ -1289,7 +1322,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                         # Codex 3b r1: the stored start after the turn only for an end half a turn or more past the
                         # start (a match within reach pins the angle to within reach of the start or of the wrap).
                         found = sorted(pieces if i == 0 else i for i in found)
-                    clusters[side] = _cluster(found, material, branch, omissible)
+                    clusters[side] = _cluster(found, material, branch, omissible_run)
                     if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit, published):
                         # Codex 3b r2: a 3D match says nothing about the end's own angle; the stretch from it to the
                         # matched events must lie within reach, or the curve may cross pieces it never shows.
@@ -1318,10 +1351,46 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
         spans.sort()
         cursor = (0, 0, Fraction(0))
         for lo, hi in spans:
-            _joint(cursor, lo, material, branch, omissible, arc_ok)
+            _joint(cursor, lo, material, branch, omissible_run, arc_ok)
             cursor = hi
-        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible, arc_ok)
+        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible_run, arc_ok)
     _isolated(prepared, result.points, limit)
+    return NonparallelCertificate(tuple(sorted(below)))
+
+
+#: A6 (owner decision 73): a material run with no curve is accepted below ``min(tol / 2, 16 ulp(L))``.
+_SLIVER_ULPS = 16
+_IDENTITY = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+
+
+@dataclass(frozen=True)
+class NonparallelCertificate:
+    """Result of :func:`certify_nonparallel_pair`. ``below_resolution``: ``(branch, first event, last event)`` of each
+    material run accepted unpublished under A6 (owner decision 73), counted, not published."""
+    below_resolution: tuple = ()
+
+
+def _largest(first, second):
+    """``L`` of A6: the largest stored coordinate or radius of the pair."""
+    return max(abs(float(x)) for cylinder in (first, second) for x in (*cylinder.origin, cylinder.radius))
+
+
+def _ulp(value):
+    """``ulp(value)`` of a positive double, exact."""
+    from math import ulp
+    return exact(ulp(value))
+
+
+def _require_bound(first, second, curves):
+    """A2 (Codex high 2): each curve is a record of this pair, its supports the pair's own stored supports in this
+    order and its transform the identity; otherwise its angles say nothing about the verdict's events."""
+    from .exact_curves import _CylinderSupport
+    own = (_CylinderSupport.from_surface(first), _CylinderSupport.from_surface(second))
+    for curve in curves:
+        if (getattr(curve, "first", None), getattr(curve, "second", None)) != own:
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "supports")
+        if tuple(map(tuple, getattr(curve, "transform", _IDENTITY))) != _IDENTITY:
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "transform")
 
 
 def _overshoot_within_reach(prepared, branch, piece, limit):
@@ -1468,27 +1537,29 @@ def _end_side_ok(prepared, branch, side, angle, found, angles, limit, published)
 
 def _end_within_reach(prepared, branch, angle, found, limit):
     """Whether the branch arc from a published end's angle to every matched event (``found``; ``n`` is the stored
-    start after a closed turn) lies within reach: one chart, enclosure diameter <= ``sqrt(limit)``."""
-    events = prepared.verdict.events
-    e = Canonical(prepared.verdict.level)
-    try:
-        q, box = _position(e, prepared.verdict.rotation, angle)
-    except (_Undecided, _ChartBoundary, _BudgetExhausted):
-        return False
-    lower, upper = box.lo, box.hi
-    for i in found:
-        q2, event = events[i % len(events)].chart
-        if q2 != q:
+    start after a closed turn) lies within reach: the directed stretch (A2), enclosure diameter <= ``sqrt(limit)``."""
+    parts = _end_parts(prepared, angle, found)
+    return parts is not None and _parts_diameter_within(prepared, branch, parts, limit)
+
+
+def _parts_diameter_within(prepared, branch, parts, limit):
+    """Whether the branch points over the chart parts ``[(q, tau box), ...]`` have one enclosure (the union of the
+    parts' enclosures) of diameter at most ``sqrt(limit)``."""
+    union = None
+    for q, hull in parts:
+        point = _hull_enclosure(prepared, branch, q, hull, limit)
+        if point is None:
             return False
-        lower, upper = min(lower, event.lo), max(upper, event.hi)
-    return _hull_within_reach(prepared, branch, q, Box(lower, upper), limit)
+        union = point if union is None else tuple(Box(min(u.lo, v.lo), max(u.hi, v.hi)) for u, v in zip(union, point))
+    return union is not None and sum((side.hi-side.lo)**2 for side in union) <= limit
 
 
-def _hull_within_reach(prepared, branch, q, hull, limit):
-    """Whether the branch points over the ``tau`` box ``hull`` of chart ``q`` have an enclosure of diameter at most
-    ``sqrt(limit)`` (the discriminant is clipped at zero: real branch points are enclosed; an empty branch refuses).
-    A fresh engine per call (Codex 3b r1: a cached engine's budget is spent by repeated calls); higher levels are
-    tried when the enclosure is too wide (near a fold or node the square root amplifies the interval error)."""
+def _hull_enclosure(prepared, branch, q, hull, limit):
+    """Enclosure (three Boxes) of the branch points over the ``tau`` box ``hull`` of chart ``q`` at the first level
+    whose diameter is at most ``sqrt(limit)``, else None (the discriminant is clipped at zero: real branch points are
+    enclosed; an empty branch gives None). A fresh engine per call (Codex 3b r1: a cached engine's budget is spent
+    by repeated calls); higher levels are tried when the enclosure is too wide (near a fold or node the square root
+    amplifies the interval error)."""
     src = prepared.src
     chart = src.chart(prepared.verdict.rotation, q)
     for level in range(prepared.verdict.level, L_MAX+1):
@@ -1500,8 +1571,49 @@ def _hull_within_reach(prepared, branch, q, hull, limit):
         except (_Undecided, _BudgetExhausted):
             continue
         if sum((side.hi-side.lo)**2 for side in point) <= limit:
-            return True
-    return False
+            return point
+    return None
+
+
+#: Most chart quarters one directed stretch may cross (A2): more than a turn is never one stretch of a window.
+_MAX_PARTS = 5
+
+
+def _event_lift(prepared, index):
+    """``(k, tau box)`` of event ``index`` (``index >= n``: the same event one turn on, the closing cut of a closed
+    turn): the unwrapped chart index decided from the event's exact angle enclosure, else :class:`_Undecided`."""
+    verdict = prepared.verdict
+    n = len(verdict.events)
+    event = verdict.events[index % n]
+    q, box = event.chart
+    e = Canonical(verdict.level)
+    quotient = e.div(e.sub(event.angle, _theta0(e, verdict.rotation)), e.div(e.pi(), 2))
+    k = floor(quotient.lo)
+    if floor(quotient.hi) != k or k % 4 != q:
+        raise _Undecided("event chart index")
+    return k+4*(index // n), box
+
+
+def _parts(lifted):
+    """Chart parts ``[(q, tau box), ...]`` of the directed stretch spanned by the lifted positions ``[(k, tau box),
+    ...]`` (from the lowest to the highest, split at chart boundaries), or None when it crosses more than
+    ``_MAX_PARTS`` charts."""
+    lo = min((k, box.lo) for k, box in lifted)
+    hi = max((k, box.hi) for k, box in lifted)
+    if hi[0]-lo[0] >= _MAX_PARTS:
+        return None
+    return [(k % 4, Box(lo[1] if k == lo[0] else _ZERO, hi[1] if k == hi[0] else _ONE))
+            for k in range(lo[0], hi[0]+1)]
+
+
+def _end_parts(prepared, angle, found):
+    """Chart parts of the directed stretch from a published end's angle to its matched events, or None."""
+    e = Canonical(prepared.verdict.level)
+    try:
+        lifted = [_lift(e, prepared.verdict.rotation, angle)]+[_event_lift(prepared, i) for i in found]
+    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+        return None
+    return _parts(lifted)
 
 
 class _Published:
@@ -1664,44 +1776,39 @@ def _branch_enclosure(prepared, chart, box, branch, forms, level=None):
 
 
 def _run_in_reach(prepared, branch, first, last, published, limit):
-    """Decision 53 for the stretch between events ``first`` and ``last`` (one chart; across a chart boundary or the
-    closing cut of a closed turn it is not enclosed and refuses)."""
-    events = prepared.verdict.events
-    if last >= len(events):
-        return False
-    (q, lower), (q2, upper) = events[first].chart, events[last].chart
-    if q != q2 or upper.hi < lower.lo:
-        return False
-    return _stretch_in_reach(prepared, branch, q, Box(lower.lo, upper.hi), published, limit)
+    """Decision 53 for the stretch between events ``first`` and ``last`` (``last >= n``: past the closing cut of a
+    closed turn), split at chart boundaries (A2)."""
+    parts = _run_parts(prepared, first, last)
+    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
+                                     for q, hull in parts)
+
+
+def _run_parts(prepared, first, last):
+    """Chart parts of the directed stretch from event ``first`` to event ``last``, or None."""
+    if last < first or last-first > len(prepared.verdict.events):
+        return None
+    try:
+        return _parts([_event_lift(prepared, first), _event_lift(prepared, last)])
+    except (_Undecided, _BudgetExhausted):
+        return None
 
 
 def _end_stretch_in_reach(prepared, branch, angle, found, published, limit):
-    """Decision 53 for the stretch from a published end's angle to its matched events (``found``)."""
-    events = prepared.verdict.events
-    e = Canonical(prepared.verdict.level)
-    try:
-        q, box = _position(e, prepared.verdict.rotation, angle)
-    except (_Undecided, _ChartBoundary, _BudgetExhausted):
-        return False
-    lower, upper = box.lo, box.hi
-    for i in found:
-        q2, event = events[i % len(events)].chart
-        if q2 != q:
-            return False
-        lower, upper = min(lower, event.lo), max(upper, event.hi)
-    return _stretch_in_reach(prepared, branch, q, Box(lower, upper), published, limit)
+    """Decision 53 for the directed stretch from a published end's angle to its matched events (``found``)."""
+    parts = _end_parts(prepared, angle, found)
+    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
+                                     for q, hull in parts)
 
 
 def _arc_in_reach(prepared, branch, x, y, published, limit):
     """Decision 53 for the branch arc between the first-cylinder angles ``x`` and ``y`` (either order): a seam gap."""
     e = Canonical(prepared.verdict.level)
     try:
-        (q, a), (q2, b) = (_position(e, prepared.verdict.rotation, angle) for angle in sorted((x, y)))
+        parts = _parts([_lift(e, prepared.verdict.rotation, angle) for angle in (x, y)])
     except (_Undecided, _ChartBoundary, _BudgetExhausted):
         return False
-    if q != q2 or b.hi < a.lo:
-        return False
-    return _stretch_in_reach(prepared, branch, q, Box(a.lo, b.hi), published, limit)
+    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
+                                     for q, hull in parts)
 
 
 def _branch_z_taylor(engine, src, boxes, fold, hull, branch):

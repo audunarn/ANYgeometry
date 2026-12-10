@@ -128,3 +128,84 @@ def test_the_companion_threads_curve_starts_at_the_exact_window_start():
     assert abs(curve.start_angle + curve.sweep_angle - 0.7549196782340334) < 1e-12
     for k in range(33):
         assert _on_both_round_supports(first, second, curve.evaluate(k/32), Fraction(1, 10**12))
+
+
+# --- slice 2: A2 (binding, directed lift) and A6 (pieces below resolution) ---------------------------------------
+
+def _quadric_pair(start=0.):
+    # quadric charts pair: a 4.6e-17 rad material sliver at the first window's start (design 1b).
+    first = Cylinder((0., 0., -1.5), (0., 0., 1.), (1., 0., 0.), 1., 3., start, .7853981633974483-start)
+    second = Cylinder((0., 0., 0.), (0.9848077530122081, 0., 0.17364817766693036), (0., 1., 0.), .75, 3.,
+                      HALF_PI, .7853981633974483)
+    return first, second
+
+
+def _certify(first, second, result, tolerance):
+    from anygeometry.analytic_supports import _certified_nodes
+    return certificate.certify_nonparallel_pair(first, second, result, tolerance, lambda: None,
+                                                nodes=_certified_nodes(first, second))
+
+
+def _tee():
+    second = Cylinder((-1.2, 0., -2.), (0., 0., 1.), (1., 0., 0.), .45, 4., 0., HALF_PI)
+    result = cylinder_cylinder_support(_main(), second, tolerance=1e-9)
+    assert len(result.curves) == 1
+    return _main(), second, result
+
+
+def test_a_sliver_below_resolution_is_accepted_and_counted():
+    # Owner decision 73: diameter <= min(tol / 2, 16 ulp(L)); records as on main (empty), the sliver counted.
+    first, second = _quadric_pair()
+    result = cylinder_cylinder_support(first, second, tolerance=1e-10)
+    assert result.curves == () and result.points == ()
+    assert _certify(first, second, result, 1e-10).below_resolution == ((1, 0, 1),)
+
+
+def test_a_constructed_piece_above_sixteen_ulps_refuses():
+    # A 1e-13 rad material piece at tolerance 1e-9: within tol / 2, above 16 ulp(L): not below resolution.
+    first, second = _quadric_pair(-1e-13)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="material_not_covered"):
+        cylinder_cylinder_support(first, second, tolerance=1e-9)
+
+
+def test_a_record_with_an_affine_transform_refuses():
+    # Codex high 2: a transform that fixes both published ends (a stretch about the chord's plane) moves the interior
+    # by up to half its distance from that plane; the angles of such a record say nothing about the verdict.
+    import dataclasses
+    import numpy as np
+    from types import SimpleNamespace
+    first, second, result = _tee()
+    (curve,) = result.curves
+    p0, p1 = np.asarray(curve.evaluate(0.)), np.asarray(curve.evaluate(1.))
+    d = (p1-p0)/np.linalg.norm(p1-p0)
+    n = np.cross(d, (0., 0., 1.) if abs(d[2]) < .9 else (1., 0., 0.))
+    n /= np.linalg.norm(n)
+    matrix = np.eye(4)
+    matrix[:3, :3] += .5*np.outer(n, n)
+    matrix[:3, 3] = -.5*n*float(n @ p0)
+    moved = dataclasses.replace(curve, transform=tuple(map(tuple, matrix)))
+    assert np.linalg.norm(np.asarray(moved.evaluate(0.))-p0) < 1e-12
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(moved,), points=()), 1e-9)
+
+
+def test_a_record_of_other_supports_refuses():
+    import dataclasses
+    from types import SimpleNamespace
+    first, second, result = _tee()
+    (curve,) = result.curves
+    other = Cylinder((-1.2, 0., -2.), (0., 0., 1.), (1., 0., 0.), .45, 4.5, 0., HALF_PI)
+    moved = dataclasses.replace(curve, second=other)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(moved,), points=()), 1e-9)
+
+
+def test_an_end_a_turn_away_refuses():
+    # A2: every end carries its turn; an end a whole turn outside the first window is not one of its events.
+    import dataclasses
+    from types import SimpleNamespace
+    first, second, result = _tee()
+    (curve,) = result.curves
+    turned = dataclasses.replace(curve, start_angle=curve.start_angle+2*math.pi)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="end_outside_window"):
+        _certify(first, second, SimpleNamespace(curves=(turned,), points=()), 1e-9)

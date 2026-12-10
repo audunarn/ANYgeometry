@@ -829,13 +829,15 @@ def _gate_corners():
 
 
 #: Admitted equal-radius corners whose legacy records the R4 E6 slice 3b certificate refuses: (origin, radius): reason.
+#: Contract A slice 2 (A6, owner decision 73): at radius 2^-64 the stretch between the two features at one end is
+#: below 16 ulp(L), so they are one cut; the record then refuses on its curve order instead of feature separation.
 _CORNER_REFUSALS = {
     ((0., 0., 0.), 2.**64): "material_not_covered",
-    ((0., 0., 0.), 2.**-64): "features_not_separated",
+    ((0., 0., 0.), 2.**-64): "curve_order",
     ((2.**64, 0., 0.), 1.): "curve_on_empty_piece",
     ((0., -2.**64, 0.), 1.): "curve_on_empty_piece",
     ((2.**63, 0., 0.), .5): "curve_on_empty_piece",
-    ((1., 0., 0.), 2.**-64): "features_not_separated",
+    ((1., 0., 0.), 2.**-64): "curve_order",
 }
 
 
