@@ -209,3 +209,73 @@ def test_an_end_a_turn_away_refuses():
     turned = dataclasses.replace(curve, start_angle=curve.start_angle+2*math.pi)
     with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="end_outside_window"):
         _certify(first, second, SimpleNamespace(curves=(turned,), points=()), 1e-9)
+
+
+# --- slice 2, Codex review round 1 ----------------------------------------------------------------------------------
+
+def test_a6_encloses_a_run_across_the_closing_cut_once():
+    # Codex r1 HIGH 1: the material run at the cut of a closed turn is one run; its halves are each below
+    # 16 ulp(L) = 3.55e-15 but the joined chord is 4.6e-15, so the empty record refuses.
+    from types import SimpleNamespace
+    t = .287
+    first = Cylinder((0., 0., 1.), (0., 0., 1.), (math.cos(t), -math.sin(t), 0.), 1e-12, 2e-13, t, math.tau)
+    second = Cylinder((1e-12*math.cos(.0023), 0., 1.+1e-13), (1., 0., 0.), (0., 1., 0.), 1e-13, 3e-12, 0., math.tau)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="material_not_covered"):
+        _certify(first, second, SimpleNamespace(curves=(), points=()), 8e-15)
+
+
+def test_a_curve_subclass_or_extra_record_fields_refuse():
+    # Codex r1 HIGH 2: a subclass can override the evaluator; segments or a coincident flag are not checked.
+    from types import SimpleNamespace
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first, second, result = _tee()
+    (curve,) = result.curves
+
+    class Moved(CylinderIntersectionCurve):
+        def evaluate(self, t):
+            return super().evaluate(t)
+
+    moved = Moved(curve.first, curve.second, curve.start_angle, curve.sweep_angle, curve.branch,
+                  curve.parameterization)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(moved,), points=()), 1e-9)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(curve,), points=(), segments=(((0., 0., 0.), (1., 0., 0.)),)),
+                 1e-9)
+
+
+def test_a_descending_full_turn_with_curves_refuses():
+    # Codex r1 MEDIUM 3: the verdict runs upward from the stored start; curves of a descending full turn lie a
+    # signed turn away from it.
+    import dataclasses
+    from types import SimpleNamespace
+    _, second, result = _tee()
+    first = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 6., 0., -math.tau)
+    curves = tuple(dataclasses.replace(curve, first=first) for curve in result.curves)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="descending_full_turn"):
+        _certify(first, second, SimpleNamespace(curves=curves, points=()), 1e-9)
+
+
+def test_a_run_the_curve_covers_is_not_counted():
+    # Codex r1 MEDIUM 4: the window starts 2e-16 before the -1 branch's cap event; the +1 curve starts at the window
+    # start, so its first piece is covered although its end is matched to the cluster.
+    z0 = -math.nextafter(2, 0)
+    first = Cylinder((0., 0., z0), (0., 0., 1.), (1., 0., 0.), 1., 4., 2.980232236104941e-08-2e-16, 1.)
+    second = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 2., 6., 0., math.pi)
+    result = cylinder_cylinder_support(first, second, tolerance=1e-9)
+    assert [c.branch for c in result.curves] == [1, 1]
+    assert _certify(first, second, result, 1e-9).below_resolution == ()
+
+
+def test_a_cached_refusal_is_raised_fresh():
+    # Codex r1 MEDIUM 5: the memo kept the exception, whose traceback grew on every hit and held caller frames.
+    first = _main()
+    second = Cylinder((-1.2, 0., -2.), (0., 0., 1.), (1., 0., 0.), .45, 4., 0., 7.)
+    certificate._MEMO.clear()
+    caught = []
+    for _ in range(3):
+        with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as error:
+            certificate._prepared(first, second, lambda: None)
+        caught.append(error.value)
+    assert caught[0] is not caught[1] and str(caught[0]) == str(caught[2])
+    assert all(not isinstance(value, BaseException) for value in certificate._MEMO.values())
