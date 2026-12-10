@@ -782,3 +782,33 @@ def test_an_accepted_chart_tangent_and_acceleration_are_within_the_proved_accura
         bound = 2.0**-17 * (1.0 + float(max(abs(accel), scale * scale)) / norm**2)
         assert abs(curvature - float(kappa) / norm**3) <= bound * (1.0 + abs(float(kappa)) / norm**3)
     assert accepted > 100 and refused > 0
+
+
+def test_a_non_finite_acceleration_bound_never_accepts_in_the_float_filter():
+    # Codex r9: a sweep of 2**-1074 overflows both the filter's error bound and its floor*floor; inf <= inf
+    # accepted an angular acceleration of -128 where the exact value is about 5.6e306 (curvature() gave 0.0).
+    from anygeometry.arrangement_geometry import BezierPath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    h = 2.0**-27
+    cylinder = Cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 1.5, 4.0, 0.0, 2.0**-1074)
+    curve = BezierPath(((1 + h, 1.0, 1.0), (1 + h, 1.0, 1.5), (1.5 + 2 * h, 1.5 + h / 2, 2.5)))
+    with pytest.raises(AngularWindowRefusal, match="precision cannot be proved"):
+        MaterialDomain(1, cylinder, ()).curvature(curve, float.fromhex("0x1.ffffff4000001p-508"), True)
+
+
+@pytest.mark.parametrize("name", ["tangent", "acceleration"])
+def test_a_nan_bound_in_either_component_falls_to_the_exact_check(name):
+    # The class of Codex r9: max() drops a NaN in its second argument, so a NaN axial bound left the
+    # filter accepting on the angular bound alone. The returned axial value here is wrong (1.0 for 0).
+    from anygeometry import material_arrangement as module
+
+    e1, e2, axis = np.eye(3)
+    zero = np.zeros(3)
+    frame = (e1, zero, e2, axis, e1, e2, 1.0, 1.0)       # point (1, 0, 0), derivative (0, 1, 0)
+    with pytest.raises(AngularWindowRefusal, match="precision cannot be proved"):
+        if name == "tangent":
+            module._certify_chart_tangent(frame, 1.0, 0.0, 0.0, 1.0, math.nan, np.array((1.0, 1.0)))
+        else:
+            module._certify_chart_acceleration(frame, zero, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 1.0, math.nan,
+                                               np.array((0.0, 1.0)), np.array((1.0, 0.0)))

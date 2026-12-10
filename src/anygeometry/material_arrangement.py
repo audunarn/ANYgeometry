@@ -1340,9 +1340,22 @@ def _angular_frame(support):
             _chart_scalar(support.sweep_angle, "sweep_angle"), _chart_scalar(support.height, "height"))
 
 
-_RATE_ACCURACY = _LIFT_ARITHMETIC   # 2**-20: the accuracy a chart tangent / acceleration must be proved to have
+_RATE_ACCURACY = _LIFT_ARITHMETIC   # 2**-20 (owner decision 55): proved accuracy of a chart tangent / acceleration
 _DOT = 2.0**-50                      # a NumPy 3-term dot (any order, FMA or not): gamma_3 < 2**-51.4, with slack
 _SLACK = 1.0 + 2.0**-20              # covers the rounding of the bound arithmetic itself (fewer than 2**10 u)
+
+
+def _filter_accepts(bounds, limit) -> bool:
+    """The float filter: every bound and the limit finite, and the largest bound (with slack) within it.
+
+    Anything else (overflow, NaN: ``inf <= inf`` holds and ``max`` drops a NaN) is left to the exact check.
+    ``limit`` is a function of the error.
+    """
+    if not all(map(math.isfinite, bounds)):
+        return False
+    error = _SLACK*max(bounds)
+    allowed = limit(error)
+    return math.isfinite(error) and math.isfinite(allowed) and error <= allowed
 
 
 def _exact_chart_data(evaluated, origin, derivative, axis, e1, e2, sweep, height):
@@ -1378,8 +1391,9 @@ def _certify_chart_tangent(frame, x, y, dx, dy, axial, tangent) -> None:
     ``N = x dy - y dx``, ``Q = x^2 + y^2`` with ``x, y`` (``dx, dy``) the rounded projections of the
     point's offset (the derivative) on the radial frame. Near the axis of a chart far from its origin
     the projections cancel, and ``N / Q`` amplifies their rounding (a straight generator of a skew cone
-    reported an angular rate of -12.9 where the exact value is 0). Accepted when each component is
-    proved within ``2**-20 max|t*|`` of the exact tangent ``t*`` of the same stored doubles: a float
+    reported an angular rate of -12.9 where the exact value is 0). The accuracy limit ``2**-20`` is owner
+    decision 55. Accepted when each component is proved within ``2**-20 max|t*|`` of the exact tangent
+    ``t*`` of the same stored doubles: a float
     filter with a stated forward bound (standard model: offset ``u``, each 3-term dot ``gamma_3``,
     each operation ``u`` plus ``_UNDERFLOW`` for a gradual underflow), else the exact rational values.
     Otherwise refused (``AngularWindowRefusal``). The value returned stays main's.
@@ -1399,8 +1413,7 @@ def _certify_chart_tangent(frame, x, y, dx, dy, axial, tangent) -> None:
             e_ratio = (e_n+ratio*e_q)/(q-e_q)
             e_t0 = (e_ratio+2.0**-51*ratio+_UNDERFLOW)/abs(sweep)+_UNDERFLOW
             e_t1 = (ed+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
-            error = _SLACK*max(e_t0, e_t1)
-            if error <= _RATE_ACCURACY*(max(abs(t0), abs(t1))-error):
+            if _filter_accepts((e_t0, e_t1), lambda error: _RATE_ACCURACY*(max(abs(t0), abs(t1))-error)):
                 return
     truth = _exact_chart_tangent(_exact_chart_data(*frame)) if math.isfinite(t0) and math.isfinite(t1) else None
     if truth is None or not _rates_within((t0, t1), truth, max(abs(truth[0]), abs(truth[1]))):
@@ -1415,7 +1428,8 @@ def _certify_chart_acceleration(frame, second, rounded, r2, axial, acceleration,
     ``curvature`` forms it. Accepted when each component is proved within
     ``2**-20 max(max|a*|, max|t*|^2)`` of the exact ``a*`` of the same stored doubles (``t*`` the exact
     tangent, already proved within ``2**-20 max|t*|`` by ``_certify_chart_tangent``): the curvature then
-    has a relative error of order ``2**-20`` on the scale ``1 + |a|/|t|^2``. Float filter (standard model,
+    has a relative error of order ``2**-20`` on the scale ``1 + |a|/|t|^2``. The accuracy limit
+    ``2**-20`` is owner decision 55. Float filter (standard model,
     as ``_certify_chart_tangent``; ``Q**2`` is used only when it equals ``Q*Q``), else exact; otherwise
     refused (``AngularWindowRefusal``).
     """
@@ -1446,9 +1460,9 @@ def _certify_chart_acceleration(frame, second, rounded, r2, axial, acceleration,
             e_second = (e_num+beta*e_w)/(w-e_w)+2.0**-52*beta+_UNDERFLOW
             e_a0 = (e_first+e_second+2.0**-52*(alpha+beta))/abs(sweep)+2.0**-52*abs(a0)+_UNDERFLOW/abs(sweep)+_UNDERFLOW
             e_a1 = (es+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
-            error = _SLACK*max(e_a0, e_a1)
             floor = t*(1.0-2.0**-19)
-            if error <= _RATE_ACCURACY*max(max(abs(a0), abs(a1))-error, floor*floor):
+            if _filter_accepts((e_a0, e_a1),
+                               lambda error: _RATE_ACCURACY*max(max(abs(a0), abs(a1))-error, floor*floor)):
                 return
     if math.isfinite(a0) and math.isfinite(a1):
         from .exact_predicates import exact
