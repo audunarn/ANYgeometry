@@ -686,3 +686,22 @@ def test_slice2_decision_67_a_fold_ruling_has_one_point():
     curve = QuadricIntersectionCurve(cyl, parent, 8e-13**2, 1., 1)
     plane = QuadricSupport("plane", (0., 0., 0.), (0., 1., 0.))
     assert certify_branch_support(curve, plane, 1e-13, (0.,), lambda: None) == (0.,)
+
+
+# -- recorded limits of the E2 slice 1 contract ------------------------------------------------------
+
+def test_quadric_cylinder_none_is_the_first_order_band_not_the_length_band():
+    # publication approximation: |Q| <= tol*|grad Q| reaches rho = sqrt(1+tol^2)+tol > 1+tol
+    tol = 2.**-9
+    line = LinePath((1+tol+tol*tol/4, 0, 0), (1+tol+tol*tol/4, 0, 1))
+    assert quadric_roots(line, C, tol) is None
+    assert roots(line, C, tol) == ()                   # the cylinder route's length band is not met
+
+
+def test_short_arc_clamped_contact_beyond_the_root_extension_is_refused():
+    # fail-closed limit: the contact (angle 0) lies 1536 sweeps before the start; main clamps it to 0
+    curve = EllipticArc((1, 0, 0), (0, 0, 1), (1, 0, 0), 3*2.**-52, 2.**-61)
+    assert _legacy_cylinder_roots(curve, C, 2.**-51, lambda: None) == (0.,)
+    for solve in (roots, quadric_roots):
+        with pytest.raises(R4MemberSupportRefusal):
+            solve(curve, C, 2.**-51)

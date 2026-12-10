@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_scalar, _chart_vector, _l1, _LIFT_ARITHMETIC, _UNDERFLOW, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -38,6 +38,7 @@ from . import r4_cylinder_ordering as _r4_order
 from . import r4_default_ordering as _r4_default_order
 from .r4_native_partial_trim import NativePartialLoop
 from . import r4_angular_loop
+from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
 
@@ -181,7 +182,7 @@ def _cylinder_chart_window(support, margin):
     return .5 - half + margin, .5 + half - margin
 
 
-def _cylinder_loop_admitted(support, loop, scale) -> bool:
+def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
     """Whether ``loop`` (lines and elliptic arcs) is seam-free on the Cylinder ``support`` (review R5).
 
     MaterialDomain.uv picks each point's angle period per curve: a loop that touches the chart's cut, or a
@@ -208,18 +209,61 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
     def perpendicular(vector):
         return vector - float(vector @ axis) * axis
 
+    from .exact_predicates import exact
+    from .r4_angular_loop import station_uv
+    from .r4_default_ordering import StoredChart
+
+    chart = StoredChart.bind(face_id, support)
+    undecided = []
+
+    def at_most(box, bound):
+        """True/False when every/no value of ``box`` is <= ``bound`` (a float or Fraction); None if undecided."""
+        bound = exact(bound)
+        return True if box.hi <= bound else (False if box.lo > bound else None)
+
+    def difference(first, second):
+        from .exact_predicates import Box
+        return Box(first.lo-second.hi, first.hi-second.lo)
+
+    def magnitude(box):
+        from .exact_predicates import Box
+        return Box(0 if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi)), max(abs(box.lo), abs(box.hi)))
+
+    def verdict(value):
+        """False ends the admission now; None is a comparison the exact chart does not decide."""
+        if value is None:
+            undecided.append(value)
+        return value is not False
+
+    # The chart u of the stations are the stored chart's exact boxes (certified lift), not the float
+    # ``local_uv`` whose angle snaps within 64 eps: an undecided comparison is a typed refusal, never a silent
+    # "not admitted".
     for path in loop:
         curve = path.curve
-        us = [float(support.local_uv(curve.evaluate(t))[0]) for t in (0., .5, 1.)]
-        if not all(low <= u <= high for u in us):
+        us = [station_uv(chart, curve, t)[0] for t in (0., .5, 1.)]
+        inside = []
+        for box in us:
+            top, bottom = at_most(box, high), at_most(type(box)(-box.hi, -box.lo), -exact(low))
+            if top is False or bottom is False:
+                inside.append(False)
+            elif top is None or bottom is None:
+                inside.append(None)
+            else:
+                inside.append(True)
+        if not all(verdict(value) for value in inside):
             return False
-        if full and not (abs(us[1] - us[0]) <= half_period and abs(us[1] - us[2]) <= half_period):
-            return False
+        if full:
+            near = [at_most(magnitude(difference(us[1], us[i])), half_period) for i in (0, 2)]
+            if not all(verdict(value) for value in near):
+                return False
         if type(curve) is LinePath:
             start = perpendicular(np.asarray(curve.start, dtype=float) - origin)
             end = perpendicular(np.asarray(curve.end, dtype=float) - origin)
             reach = max(float(np.linalg.norm(start)), float(np.linalg.norm(end))) - float(np.linalg.norm(end - start))
-            if not (reach >= .5 * radius and abs(us[2] - us[0]) * abs(sweep) <= math.pi - margin * abs(sweep)):
+            if not reach >= .5 * radius:
+                return False
+            span = at_most(magnitude(difference(us[2], us[0])), exact(math.pi - margin * abs(sweep)) / exact(abs(sweep)))
+            if not verdict(span):
                 return False
         else:                                                         # EllipticArc (clause (a))
             centre = perpendicular(np.asarray(curve.center, dtype=float) - origin)
@@ -230,8 +274,16 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
             if not (spread > 0 and abs(normal) / spread - float(np.linalg.norm(centre)) >= .5 * radius):
                 return False
             direction = math.copysign(1., normal) * math.copysign(1., float(curve.sweep_angle)) * math.copysign(1., sweep)
-            if not direction * (us[2] - us[0]) >= margin:
+            advance = difference(us[2], us[0])
+            if direction < 0:
+                advance = type(advance)(-advance.hi, -advance.lo)
+            bound = exact(margin)
+            if not verdict(True if advance.lo >= bound else (False if advance.hi < bound else None)):
                 return False
+    if undecided:
+        from .r4_trim_membership import TrimMembershipRefusal
+        raise TrimMembershipRefusal(face_id, "cylinder_loop_admission",
+                                    "a seam-free window comparison is not decided by the exact station chart")
     return True
 
 
@@ -379,12 +431,15 @@ class MaterialDomain:
 
     def _measure_float_ray_scale(self, loop) -> float:
         """The loop's scale, inf outside the domain; any conversion, overflow or arithmetic error in the
-        measurement (exact coordinates beyond float range, ...) also means outside, never an exception."""
+        measurement (exact coordinates beyond float range, ...) also means outside, never an exception, except the typed
+        R4 refusals (TrimMembershipRefusal, AngularPatchRefusal): an undecided exact chart is not 'outside'."""
         try:
             with np.errstate(all="ignore"):
                 scale = self._measure_float_ray_scale_unguarded(loop)
             return scale if scale == scale else math.inf       # NaN: outside
-        except _ADMISSION_ERRORS:
+        except _ADMISSION_ERRORS as error:
+            if isinstance(error, (_r4_trim.TrimMembershipRefusal, AngularPatchRefusal)):
+                raise                                           # an undecided exact chart is a refusal, not 'outside'
             return math.inf
 
     def _measure_float_ray_scale_unguarded(self, loop) -> float:
@@ -401,7 +456,7 @@ class MaterialDomain:
             return math.inf
         scale = max([float(np.max(np.abs(np.asarray(support.origin, dtype=float)))), extra,
                      *(_curve_float_scale(path.curve) for path in loop)])
-        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale):
+        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale, self.face_id):
             return math.inf
         return scale
 
@@ -710,13 +765,43 @@ class MaterialDomain:
         return self._r4_binding[2]
 
     def at_apex(self, point):
-        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point."""
+        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point.
+
+        Only a cone with an EXACTLY zero end radius has an apex, the stored point ``origin`` for
+        ``radius_start == 0`` or ``origin + height axis`` (as ``evaluate`` forms it) for ``radius_end == 0``;
+        a frustum, however strongly tapered, has none, so its stations keep their certified point azimuth.
+        The stored apex itself is the apex. Otherwise only a point passing main's screen (radial distance
+        at most ``1e-9`` of the cone's radius) can be: it is the apex within ``8 eps max(|origin|, |apex|)``
+        (max norms; the rounding of the apex's own coordinates, not scaled by the height). Any other point
+        passing the screen whose axial station is within ``1e-9 |height|`` of the apex is refused (it cannot be told from a rounded apex); a point passing the screen at another
+        station is off the cone and is not the apex.
+        """
         support = self.support
         if not isinstance(support, Cone):
             return False
-        offset = np.asarray(point)-support.origin
-        radial = offset-float(offset @ support.axis)*np.asarray(support.axis)
-        return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
+        try:
+            origin = _chart_vector(support.origin, "origin")     # float64, before any arithmetic
+            axis = _chart_vector(support.axis, "axis")
+            start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
+            if start != 0.0 and end != 0.0:
+                return False                    # a frustum has no apex
+            height = _chart_scalar(support.height, "height")
+            apex = origin if start == 0.0 else origin+height*axis
+            gap = np.asarray(point)-apex
+            if not np.any(gap):
+                return True                     # the stored apex itself
+            offset = np.asarray(point)-origin
+            radial = offset-float(offset @ axis)*axis
+            if not float(np.linalg.norm(radial)) <= 1e-9*max(start, end):
+                return False                    # main's screen: a resolved section is never the apex
+            rounding = 8*_EPS*max(float(np.abs(origin).max()), float(np.abs(apex).max()))
+            if float(np.abs(gap).max()) <= rounding:
+                return True                     # the stored apex, to its coordinates' own rounding
+            if abs(float(gap @ axis)) <= 1e-9*abs(height):
+                raise AngularWindowRefusal("angular_window: a station within the apex screen is not the stored apex")
+            return False
+        except FloatingPointError as error:     # strict np.errstate settings: a typed refusal
+            raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the apex test ({error})") from error
 
     def _extruded_uv(self, curve, parameter):
         support = self.support
@@ -756,14 +841,24 @@ class MaterialDomain:
             boxes = _r4_default_order.periodic_coordinates(self._stored_angular_chart(), curve, parameter)
             return np.asarray([float((box.lo+box.hi)/2) for box in boxes])
         point = curve.evaluate(parameter)
-        uv = np.asarray(self.support.local_uv(point))
-        if self.at_apex(point):
-            # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
-            direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
-            support = self.support
-            angle = math.atan2(float(direction @ support.circumferential_direction),
-                               float(direction @ support.radial_direction))
-            uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
+        if not self.at_apex(point):
+            return np.asarray(self.support.local_uv(point))
+        # Main's point azimuth at the apex is replaced below, so it is not certified (also through a
+        # subclass local_uv that delegates to Cone's); the call itself is main's. The coordinates
+        # returned must be finite.
+        with point_turn_uncertified(self.support):
+            uv = np.asarray(self.support.local_uv(point))
+        if uv.dtype != np.float64:       # the assignment below would round the certified azimuth
+            raise AngularWindowRefusal(f"angular_window: local_uv did not return float64 coordinates ({uv.dtype})")
+        # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
+        derivative = curve.derivative(parameter)
+        if type(derivative) is np.ndarray and derivative.dtype.kind == "i":
+            derivative = derivative.tolist()     # a curve on integer points: each must convert exactly
+        direction = _chart_vector(derivative, "direction")*(-1. if parameter >= .5 else 1.)
+        delta, sweep = _angular_direction(self.support, direction)
+        uv[0] = delta/sweep
+        if not np.all(np.isfinite(uv)):
+            raise AngularWindowRefusal("angular_window: the apex chart coordinate is not finite")
         return uv
 
     def tangent(self, curve, parameter):
@@ -774,20 +869,27 @@ class MaterialDomain:
             return np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), derivative, rcond=None)[0]
         if isinstance(self.support, ExtrudedSurface):
             return chart_rates(self.support, curve.evaluate(parameter), derivative)[0]
-        point = curve.evaluate(parameter)-self.support.origin
-        x, y = float(point @ self.support.radial_direction), float(point @ self.support.circumferential_direction)
-        dx, dy = float(derivative @ self.support.radial_direction), float(derivative @ self.support.circumferential_direction)
-        if self.at_apex(point+self.support.origin):
+        origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+        derivative = _chart_rate(derivative, "derivative")
+        evaluated = _chart_rate(curve.evaluate(parameter), "point")
+        point = evaluated-origin
+        x, y = float(point @ e1), float(point @ e2)
+        dx, dy = float(derivative @ e1), float(derivative @ e2)
+        if self.at_apex(evaluated):
             # 0/0: the azimuth rate at the apex is (x' y'' - y' x'') / (2 (x'^2 + y'^2)) by l'Hopital.
             second = _second_derivative(curve, parameter)
             if second is None or dx*dx+dy*dy == 0:
                 rate = 0.
             else:
-                ddx, ddy = float(second @ self.support.radial_direction), float(second @ self.support.circumferential_direction)
+                second = _chart_rate(second, "second derivative")
+                ddx, ddy = float(second @ e1), float(second @ e2)
                 rate = (dx*ddy-dy*ddx)/(2*(dx*dx+dy*dy))
-            return np.asarray((rate/self.support.sweep_angle, float(derivative @ self.support.axis)/self.support.height))
-        return np.asarray(((x*dy-y*dx)/(x*x+y*y)/self.support.sweep_angle,
-                           float(derivative @ self.support.axis)/self.support.height))
+            return np.asarray((rate/sweep, float(derivative @ axis)/height))
+        axial = float(derivative @ axis)
+        tangent = np.asarray(((x*dy-y*dx)/(x*x+y*y)/sweep, axial/height))
+        _certify_chart_tangent((evaluated, origin, derivative, axis, e1, e2, sweep, height),
+                               x, y, dx, dy, axial, tangent)
+        return tangent
 
     def curvature(self, curve, parameter, forward):
         if isinstance(self.support, NurbsSurface):
@@ -797,21 +899,31 @@ class MaterialDomain:
         second = _second_derivative(curve, parameter)
         if second is None:
             return None
+        chart_tangent = None
         if isinstance(self.support, ExtrudedSurface):
             acceleration = chart_accelerations(self.support, curve.evaluate(parameter), curve.derivative(parameter), second)[0]
         elif isinstance(self.support, Plane):
             acceleration = np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), second, rcond=None)[0]
         else:
-            point = curve.evaluate(parameter)-self.support.origin
-            first = curve.derivative(parameter)
-            e1, e2 = self.support.radial_direction, self.support.circumferential_direction
+            origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+            first = _chart_rate(curve.derivative(parameter), "derivative")
+            second = _chart_rate(second, "second derivative")
+            evaluated = _chart_rate(curve.evaluate(parameter), "point")
+            point = evaluated-origin
             x, y, dx, dy, ddx, ddy = (float(point @ e1), float(point @ e2),
                                      float(first @ e1), float(first @ e2),
                                      float(second @ e1), float(second @ e2))
             r2 = x*x+y*y
-            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/self.support.sweep_angle,
-                                       float(second @ self.support.axis)/self.support.height))
-        tangent = self.tangent(curve, parameter)*(1 if forward else -1)
+            axial = float(second @ axis)
+            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/sweep,
+                                       axial/height))
+            # The tangent is certified first (main's own call); then the acceleration (decision 54).
+            chart_tangent = self.tangent(curve, parameter)
+            _certify_chart_acceleration((evaluated, origin, first, axis, e1, e2, sweep, height), second,
+                                        (x, y, dx, dy, ddx, ddy), r2, axial, acceleration, chart_tangent)
+        if chart_tangent is None:
+            chart_tangent = self.tangent(curve, parameter)
+        tangent = chart_tangent*(1 if forward else -1)
         return float(tangent[0]*acceleration[1]-tangent[1]*acceleration[0])/float(np.linalg.norm(tangent))**3
 
     def horizontal_roots(self, curve, value, tolerance):
@@ -918,6 +1030,10 @@ class MaterialDomain:
         if type(self.support) in (Cylinder, Cone):
             result = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop).classify(uv, tolerance)
             return result == "Interior" or (result == "Boundary" and boundary)
+        if isinstance(self.support, (Cylinder, Cone)):
+            # D1: the float ray parity below is not a certified angular decision (a subclassed support).
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_support",
+                                                "float ray parity is not certified on an angular chart")
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -1073,13 +1189,12 @@ class MaterialDomain:
         if isinstance(certificate, NativePartialLoop):
             return certificate.contains(tolerance, curve=curve, parameter=parameter, boundary=boundary)
         if certificate is not None and not isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
-            result = _r4_trim.classify_station(certificate, curve, parameter, tolerance)
-            return result.state == "Interior" or (result.state == "Boundary" and boundary)
+            return _r4_trim.contains_station(certificate, curve, parameter, tolerance, boundary=boundary)
         if type(self.support) is Cylinder and type(curve) is CylinderIntersectionCurve:
             return r4_angular_loop.contains_cylinder_station(self, curve, parameter, tolerance, boundary=boundary)
         uv = None
         if type(self.support) in (Cylinder, Cone):
-            uv = r4_angular_loop.station_uv(self._stored_angular_chart(), curve, parameter)
+            return r4_angular_loop.contains_station(self, curve, parameter, tolerance, boundary=boundary)
         elif self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
             uv = self._exact_station_uv(curve, parameter)          # exact station (robust-predicate R1b/R1c)
         if uv is None:
@@ -1267,6 +1382,167 @@ def _adaptive_gauss(function, tolerance):
     if error > max(tolerance, 2.**-36*sum(item[6] for item in leaves)):
         raise GeometryError("material area integral did not resolve to the requested tolerance")
     return sum(item[4]+item[5] for item in leaves)
+
+
+def _angular_frame(support):
+    """``(origin, axis, radial_direction, circumferential_direction, sweep_angle, height)`` of a Cylinder or
+    Cone chart, each read once and checked float64 (``_chart_vector`` / ``_chart_scalar``) before any
+    arithmetic reads it (owner decision 46); the stored float64 values themselves, so results are main's."""
+    return (_chart_vector(support.origin, "origin"), _chart_vector(support.axis, "axis"),
+            _chart_vector(support.radial_direction, "radial_direction"),
+            _chart_vector(support.circumferential_direction, "circumferential_direction"),
+            _chart_scalar(support.sweep_angle, "sweep_angle"), _chart_scalar(support.height, "height"))
+
+
+_RATE_ACCURACY = _LIFT_ARITHMETIC   # 2**-20 (owner decision 55): proved accuracy of a chart tangent / acceleration
+_DOT = 2.0**-50                      # a NumPy 3-term dot (any order, FMA or not): gamma_3 < 2**-51.4, with slack
+_SLACK = 1.0 + 2.0**-20              # covers the rounding of the bound arithmetic itself (fewer than 2**10 u)
+
+
+def _filter_accepts(bounds, limit) -> bool:
+    """The float filter: every bound and the limit finite, and the largest bound (with slack) within it.
+
+    Anything else (overflow, NaN: ``inf <= inf`` holds and ``max`` drops a NaN) is left to the exact check.
+    ``limit`` is a function of the error.
+    """
+    if not all(map(math.isfinite, bounds)):
+        return False
+    error = _SLACK*max(bounds)
+    allowed = limit(error)
+    return math.isfinite(error) and math.isfinite(allowed) and error <= allowed
+
+
+def _exact_chart_data(evaluated, origin, derivative, axis, e1, e2, sweep, height):
+    """Exact ``X, Y`` (offset . e1, e2), ``DX, DY``, the axial rate and ``sweep, height`` of the stored doubles."""
+    from .exact_predicates import exact
+    from .surfaces import _exact_dot
+
+    offset = [exact(p) - exact(o) for p, o in zip(evaluated.tolist(), origin.tolist(), strict=True)]
+    rate = [exact(value) for value in derivative.tolist()]
+    frame = [[exact(value) for value in vector.tolist()] for vector in (e1, e2, axis)]
+    return (_exact_dot(offset, frame[0]), _exact_dot(offset, frame[1]), _exact_dot(rate, frame[0]),
+            _exact_dot(rate, frame[1]), _exact_dot(rate, frame[2]), exact(sweep), exact(height), frame)
+
+
+def _exact_chart_tangent(data):
+    X, Y, DX, DY, H, sweep, height, _frame = data
+    Q = X*X+Y*Y
+    if not Q:
+        return None
+    return ((X*DY-Y*DX)/Q/sweep, H/height)
+
+
+def _rates_within(computed, exact_values, scale) -> bool:
+    from fractions import Fraction
+
+    bound = Fraction(_RATE_ACCURACY)*scale
+    return all(abs(Fraction(value)-truth) <= bound for value, truth in zip(computed, exact_values, strict=True))
+
+
+def _certify_chart_tangent(frame, x, y, dx, dy, axial, tangent) -> None:
+    """Prove main's off-apex chart tangent ``(N/Q/sweep, H/height)`` or refuse (owner decision 54).
+
+    ``N = x dy - y dx``, ``Q = x^2 + y^2`` with ``x, y`` (``dx, dy``) the rounded projections of the
+    point's offset (the derivative) on the radial frame. Near the axis of a chart far from its origin
+    the projections cancel, and ``N / Q`` amplifies their rounding (a straight generator of a skew cone
+    reported an angular rate of -12.9 where the exact value is 0). The accuracy limit ``2**-20`` is owner
+    decision 55. Accepted when each component is proved within ``2**-20 max|t*|`` of the exact tangent
+    ``t*`` of the same stored doubles: a float
+    filter with a stated forward bound (standard model: offset ``u``, each 3-term dot ``gamma_3``,
+    each operation ``u`` plus ``_UNDERFLOW`` for a gradual underflow), else the exact rational values.
+    Otherwise refused (``AngularWindowRefusal``). The value returned stays main's.
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    t0, t1 = float(tangent[0]), float(tangent[1])
+    if math.isfinite(t0) and math.isfinite(t1):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW      # x, y: offset (u) then a dot
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW                    # dx, dy, axial: a dot
+        ax, ay, adx, ady = abs(x), abs(y), abs(dx), abs(dy)
+        q = x*x+y*y
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        if q > 2*e_q:
+            ratio = abs(x*dy-y*dx)/q
+            e_ratio = (e_n+ratio*e_q)/(q-e_q)
+            e_t0 = (e_ratio+2.0**-51*ratio+_UNDERFLOW)/abs(sweep)+_UNDERFLOW
+            e_t1 = (ed+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            if _filter_accepts((e_t0, e_t1), lambda error: _RATE_ACCURACY*(max(abs(t0), abs(t1))-error)):
+                return
+    truth = _exact_chart_tangent(_exact_chart_data(*frame)) if math.isfinite(t0) and math.isfinite(t1) else None
+    if truth is None or not _rates_within((t0, t1), truth, max(abs(truth[0]), abs(truth[1]))):
+        raise AngularWindowRefusal("angular_window: the chart tangent's precision cannot be proved "
+                                   "(the radial projection cancels near the axis)")
+
+
+def _certify_chart_acceleration(frame, second, rounded, r2, axial, acceleration, tangent) -> None:
+    """Prove main's off-apex chart acceleration or refuse (owner decision 54).
+
+    ``a = ((x ddy - y ddx)/Q - 2 (x dx + y dy) N / Q^2) / sweep, (second . axis) / height`` as
+    ``curvature`` forms it. Accepted when each component is proved within
+    ``2**-20 max(max|a*|, max|t*|^2)`` of the exact ``a*`` of the same stored doubles (``t*`` the exact
+    tangent, already proved within ``2**-20 max|t*|`` by ``_certify_chart_tangent``): the curvature then
+    has a relative error of order ``2**-20`` on the scale ``1 + |a|/|t|^2``. The accuracy limit
+    ``2**-20`` is owner decision 55. Float filter (standard model,
+    as ``_certify_chart_tangent``; ``Q**2`` is used only when it equals ``Q*Q``), else exact; otherwise
+    refused (``AngularWindowRefusal``).
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    x, y, dx, dy, ddx, ddy = rounded
+    a0, a1 = float(acceleration[0]), float(acceleration[1])
+    t = max(abs(float(tangent[0])), abs(float(tangent[1])))
+    if math.isfinite(a0) and math.isfinite(a1) and math.isfinite(t):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW
+        es = _DOT*_l1(second)*scale+_UNDERFLOW
+        ax, ay, adx, ady, addx, addy = abs(x), abs(y), abs(dx), abs(dy), abs(ddx), abs(ddy)
+        q = r2
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        n, m, s = x*dy-y*dx, x*ddy-y*ddx, x*dx+y*dy
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_m = (ax+ay)*es+(addy+addx+2*es)*ep+2.0**-51*(ax*addy+ay*addx)+_UNDERFLOW
+        e_s = (ax+ay)*ed+(adx+ady+2*ed)*ep+2.0**-51*(ax*adx+ay*ady)+_UNDERFLOW
+        w = q**2
+        e_w = 2.0**-51*w+(2*q+e_q)*e_q+_UNDERFLOW
+        if q > 2*e_q and w == q*q and w > 2*e_w:
+            alpha = abs(m)/q
+            e_first = (e_m+alpha*e_q)/(q-e_q)+2.0**-52*alpha+_UNDERFLOW
+            num = abs(2*s*n)
+            e_num = 2*(abs(s)*e_n+(abs(n)+e_n)*e_s)+2.0**-52*num+_UNDERFLOW
+            beta = num/w
+            e_second = (e_num+beta*e_w)/(w-e_w)+2.0**-52*beta+_UNDERFLOW
+            e_a0 = (e_first+e_second+2.0**-52*(alpha+beta))/abs(sweep)+2.0**-52*abs(a0)+_UNDERFLOW/abs(sweep)+_UNDERFLOW
+            e_a1 = (es+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            floor = t*(1.0-2.0**-19)
+            if _filter_accepts((e_a0, e_a1),
+                               lambda error: _RATE_ACCURACY*max(max(abs(a0), abs(a1))-error, floor*floor)):
+                return
+    if math.isfinite(a0) and math.isfinite(a1):
+        from .exact_predicates import exact
+        from .surfaces import _exact_dot
+
+        data = _exact_chart_data(*frame)
+        X, Y, DX, DY, _H, exact_sweep, exact_height, exact_frame = data
+        rate = [exact(value) for value in second.tolist()]
+        DDX, DDY, DDH = (_exact_dot(rate, vector) for vector in exact_frame)
+        Q = X*X+Y*Y
+        tangent_truth = _exact_chart_tangent(data)
+        if Q and tangent_truth is not None:
+            truth = (((X*DDY-Y*DDX)/Q-2*(X*DX+Y*DY)*(X*DY-Y*DX)/(Q*Q))/exact_sweep, DDH/exact_height)
+            scale = max(abs(truth[0]), abs(truth[1]), max(abs(tangent_truth[0]), abs(tangent_truth[1]))**2)
+            if _rates_within((a0, a1), truth, scale):
+                return
+    raise AngularWindowRefusal("angular_window: the chart acceleration's precision cannot be proved "
+                               "(the radial projection cancels near the axis)")
+
+
+def _chart_rate(value, name):
+    """A curve rate (derivative) as a float64 3-vector: an integer array converts value by value (each
+    exactly, else refused), anything else must pass ``_chart_vector``."""
+    if type(value) is np.ndarray and value.dtype.kind == "i":
+        value = value.tolist()
+    return _chart_vector(value, name)
 
 
 def _second_derivative(curve, parameter):
@@ -3418,10 +3694,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         if exact_cells:
             exact_chains.append(chain)
             return
-        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance)
+        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
+                                               boundaries=probe_bounds, check=check)
         if item is not None:
             cycles.append(item)
-    _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit)
+    # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
+    # must clear every arrangement edge (_float_cycle), bound once and only when that route is taken.
+    walked = []
+    _walk_cycles(edges, endpoints_by_edge, outgoing, check, walked.append)
+    probe_bounds = _ArrangementProbeBounds(domain, edges, walked, check)
+    for chain in walked:
+        visit(chain)
 
     if exact_cells and deferred:
         cells, retained, outer_area = _certified_planar_cells(
@@ -3484,6 +3767,10 @@ def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolera
 
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
     """The outgoing-order entries ``(angle, curvature, edge, forward)`` of edge ``index`` at its start and end."""
+    if isinstance(domain.support, (Cylinder, Cone)):
+        # D2: the atan2 / 64-eps order is not a certified angular decision (a subclassed support).
+        raise _r4_trim.TrimMembershipRefusal(domain.face_id, "angular_order_support",
+                                            "atan2 ordering is not certified on an angular chart")
     result = []
     for forward in (True, False):
         end_parameter = 0. if forward else 1.
@@ -3569,10 +3856,40 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
             visit(tuple(chain))
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
-    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material)."""
-    loop = tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+class _ArrangementProbeBounds:
+    """Clearance pieces of every arrangement edge for ``certified_left_probe``, bound on first use: the spans and
+    connectors of every walked half-edge cycle, and the spans of edges in no walked cycle."""
+
+    def __init__(self, domain, edges, chains, check=None):
+        self.domain, self.edges, self.chains, self.check, self.pieces = domain, edges, tuple(chains), check, None
+
+    def __call__(self):
+        if self.pieces is None:
+            chart = self.domain._stored_angular_chart()
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
+            seen = {e for chain in self.chains for e, _ in chain}
+            for index in range(len(self.edges)):
+                if index not in seen:
+                    if self.check is not None:
+                        self.check()
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+            self.pieces = r4_angular_loop.ProbePieces(pieces)
+        return self.pieces
+
+
+def _chain_loop(edges, chain):
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
                  for e, direction in chain)
+
+
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
+    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
+
+    ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
+    only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
+    polled by the probe's clearance walk and classifiers."""
+    loop = _chain_loop(edges, chain)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
@@ -3581,6 +3898,37 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if (type(domain.support) in (Cylinder, Cone) and domain._r4_trim_certificate(require_cylinder=True) is None
+            and domain._partial_trim_certificate() is None):
+        # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
+        # and midpoint are not decisions of this route. Owner decision 15 (probe session, open item 1): the step
+        # is proved clear of every arrangement edge except the source edge (certified_left_probe: 32 tolerances,
+        # then halved), so the probe lies in this cycle's face or across the source edge. Crossing the source
+        # edge (a domain boundary piece) can flip materialness, so the probe must also lie on the cycle's own side:
+        # inside its own loop for a positive cycle, outside it for a negative one; otherwise the step does not
+        # decide. A cleared probe within a boundary's tolerance band (Boundary) does not decide either: the next,
+        # shorter step is tried (Codex task-4 round 1).
+        chart = domain._stored_angular_chart()
+        bind = r4_angular_loop.AngularLoop.bind
+        own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
+                                                                                  domain.boundaries[1:]]
+        own_side = "Interior" if area > 0 else "Exterior"
+
+        def decide(point):
+            if own.classify(point, tolerance, check=check, far_runs=True) != own_side:
+                return None
+            states = [outer.classify(point, tolerance, check=check)]
+            states.extend(hole.classify(point, tolerance, check=check) for hole in holes)
+            if states[0] == "Exterior" or "Interior" in states[1:]:
+                return False
+            if states[0] == "Interior" and all(state == "Exterior" for state in states[1:]):
+                return True
+            return None
+        if boundaries is None:
+            boundaries = _ArrangementProbeBounds(domain, edges, [chain], check)
+        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
+                                                        check=check)
+        return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
     probe = domain.left_probe(middle, tangent, 2*tolerance)
@@ -4046,7 +4394,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     if not any(index in moved for index, _direction in chain):
                         item = old
                     else:
-                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance)
+                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance,
+                                            check=check)
                         if (item is None) != (old is None) or (item is not None and (item[2] > 0) != (old[2] > 0)):
                             same[0] = False
                     if item is not None:

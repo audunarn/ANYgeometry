@@ -1,6 +1,7 @@
 """Certified source lifts and junction order for default angular arrangements."""
+from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cmp_to_key
 from math import tau
@@ -23,6 +24,8 @@ class StoredChart:
     support: object
     origin: tuple
     frame: tuple
+    # ``AngularLoop.bind`` results on this chart by id(loop), holding the loop (its lifetime, not module state).
+    _binds: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, face_id, support):
