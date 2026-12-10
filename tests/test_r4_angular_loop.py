@@ -438,3 +438,27 @@ def test_left_probe_fallback_refuses_a_height_step_across_the_apex():
     chart = MaterialDomain(1, support, ())._stored_angular_chart()
     with pytest.raises(TrimMembershipRefusal, match="angular_loop_station"):
         left_probe(chart, LinePath((-63*k, 16*k, 1-65*k), (-63*k, -16*k, 1-65*k)), 8*k)
+
+
+def test_walk_clearance_of_a_published_box_across_the_apex_is_measured_by_radius_and_height():
+    """Fold r4 merge (test_a_cone_tip_on_a_cylinder_wall[10.0]): a ruling's published enclosure reaches just
+    beyond the apex (v < 0), where the lift's angle is not the points' angle. Clearance is then measured by the
+    points' actual radii and heights alone, (rho - |r|)^2 + height^2, which holds for every angle; before, every such
+    box stayed undecided and the walk refused at its depth limit."""
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain = _pointed_sector()
+    loop = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
+    engine = Canonical(1)
+    small = Fraction(1, 1000)
+    enclosure = engine.box(Fraction(0)), engine.box(-small, small)
+    radii = engine.box(Fraction(0), small)
+    far = engine.box(Fraction(1, 2)), engine.box(Fraction(1, 2))
+    assert loop._clear(engine, far, enclosure, Fraction(1, 10**9), radii=radii)
+    # Within the band: a query patch point 2/1000 up the cone is at most ~0.0014 from those points.
+    near = engine.box(Fraction(1, 2)), engine.box(2*small)
+    assert not loop._clear(engine, near, enclosure, Fraction(1, 100), radii=radii)
+    assert loop._clear(engine, near, enclosure, Fraction(1, 10**4), radii=radii)

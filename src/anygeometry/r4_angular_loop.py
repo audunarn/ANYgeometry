@@ -31,8 +31,8 @@ _RENEW_OPERATIONS = 100_000
 _STATION_ERROR = ContextVar("r4_angular_station_error", default=0)
 _SPAN_MEMO = 1 << 14     # entries per span before its memo is cleared
 
-# ``AngularLoop.bind`` results by (id(chart), id(loop)), holding both objects.
-_BOUND = {}
+# Bound loops kept per chart (``AngularLoop.bind``).
+_CHART_BINDS = 512
 
 
 def _rho_terms(center, u, v):
@@ -973,21 +973,24 @@ class AngularLoop:
     def bind(cls, chart, loop):
         """Bind ``loop`` on ``chart``; a repeated bind of the same two objects reuses the result
         (both are immutable; the identity check rules out a recycled id)."""
-        key = id(chart), id(loop)
+        # The reuse lives on the chart itself (``StoredChart._binds``), not in module state: the planning
+        # ledger cannot capture a module-level store of live loops (Codex fold r4).
+        binds = getattr(chart, "_binds", None)
+        key = id(loop)
         snapshot = _snapshot(loop)
-        entry = _BOUND.get(key)
+        entry = None if type(binds) is not dict else binds.get(key)
         # Paths may be replaced and stored rows changed in place, so a hit also needs the same
         # curves with bitwise equal storage (Codex r10 HIGH 4); a curve without a snapshot
         # is not cached.
-        if (snapshot is not None and entry is not None and entry[0] is chart and entry[1] is loop
-                and _same_snapshot(entry[2], snapshot)):
-            return entry[3]
+        if (snapshot is not None and entry is not None and entry[0] is loop
+                and _same_snapshot(entry[1], snapshot)):
+            return entry[2]
         bound = cls._bind(chart, loop)
         bound._memo["snapshot"] = loop, snapshot
-        if snapshot is not None:
-            if len(_BOUND) >= 512:
-                _BOUND.clear()
-            _BOUND[key] = chart, loop, snapshot, bound
+        if snapshot is not None and type(binds) is dict:
+            if len(binds) >= _CHART_BINDS:
+                binds.clear()
+            binds[key] = loop, snapshot, bound
         return bound
 
     @classmethod
@@ -1481,13 +1484,24 @@ class AngularLoop:
         r0, r1 = _radii(chart.support)
         first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
         second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
+        axial = interval._scale(interval._sub(uv[1], enclosure[1]), chart.height)
         if radii is not None:
             if second_radius.lo < 0:
-                return False                # beyond an apex: the lift is not radial
+                # At or beyond a cone apex the lift's angle is not the points' angle (a published
+                # point may lie just across the axis), but ``radii`` are their actual radii and
+                # ``enclosure[1]`` their heights: |p - q|^2 >= (rho - |r|)^2 + height^2 for every
+                # angle, with |r| the query patch point's distance from the axis.
+                if first_radius.lo < 0 <= first_radius.hi:
+                    near, far = 0, max(-first_radius.lo, first_radius.hi)
+                else:
+                    near, far = min(abs(first_radius.lo), abs(first_radius.hi)), max(abs(first_radius.lo),
+                                                                                      abs(first_radius.hi))
+                radial = max(0, near-radii.hi, radii.lo-far)
+                distance = interval._square(axial).lo+radial*radial
+                return (1-self.metric_error)*distance > tolerance_squared
             second_radius = radii
         if second_radius.lo < 0:
             return False
-        axial = interval._scale(interval._sub(uv[1], enclosure[1]), chart.height)
         angle = interval._scale(interval._sub(uv[0], enclosure[0]), chart.sweep)
         if first_radius.lo < 0 <= first_radius.hi:
             # The query patch point lies within max(|radius|) of the axis.
@@ -1711,9 +1725,6 @@ def contains_station(domain, curve, parameter, tolerance, *, boundary):
                          published=None if published is None else _published_uv(engine, chart, published))
 
 
-_SAME = object()       # ``_within_error``: the published lift lies in the query box
-
-
 def _within_error(domain, chart, uv, error, tolerance, boundary, what="station error", *, banded=False,
                   published=None):
     """Membership of the station at ``uv`` that holds for every point within ``error`` of it.
@@ -1730,15 +1741,17 @@ def _within_error(domain, chart, uv, error, tolerance, boundary, what="station e
         chart.refuse("angular_loop_station", f"{what} exceeds the membership band")
     if error and published is None:
         chart.refuse("angular_loop_station", f"{what}: the published station has no angular lift")
-    if published is _SAME or published is not None and all(
+    if published is not None and all(
             a.lo <= b.lo and b.hi <= a.hi for a, b in zip(uv, published, strict=True)):
         published = uv
     elif error:
         # First the box that holds both lifts (one query, certified for each of its points);
         # where it does not resolve, each lift on its own.
         try:
-            return _within_error(domain, chart, _hull(uv, published), error, tolerance, boundary, what,
-                                 banded=banded, published=_SAME)
+            # The hull's own box as the published lift: it lies in the query box.
+            hull = _hull(uv, published)
+            return _within_error(domain, chart, hull, error, tolerance, boundary, what,
+                                 banded=banded, published=hull)
         except TrimMembershipRefusal:
             pass
     if banded and error and _angular_only(domain):

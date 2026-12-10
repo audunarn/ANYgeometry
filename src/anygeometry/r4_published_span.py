@@ -445,21 +445,9 @@ def stored_geometry(curve):
 
 def _singleton(curve, t):
     """The scalar published point at one binary64 parameter, evaluated as published (both
-    signed zeros at zero, which a libm need not map alike); memoized per bitwise storage and
-    ``t`` (value equality would alias ``0.0`` and ``-0.0``; Codex r10)."""
-    import struct
-
-    key = stored_geometry(curve), struct.pack("<d", t)
-    entry = _SINGLETONS.get(key)
-    if entry is None:
-        entry = _singleton_points(curve, t)
-        if len(_SINGLETONS) >= 8192:
-            _SINGLETONS.clear()
-        _SINGLETONS[key] = entry
-    return entry
-
-
-_SINGLETONS = {}
+    signed zeros at zero, which a libm need not map alike). Not memoized in module state (the
+    planning ledger cannot capture such a store); a loop span keeps its own enclosures."""
+    return _singleton_points(curve, t)
 
 
 def _singleton_points(curve, t):
@@ -603,18 +591,8 @@ def ellipse_deviation(curve):
     ``fl(fl(c + fl(cos*a)) + fl(sin*b))`` adds at most ``4u(|c| + 2|a| + 2|b|)(1 + et)`` and
     ``2**-1072`` for subnormal results.
     """
-    key = stored_geometry(curve)
-    found = _DEVIATIONS.get(key)
-    if found is None:
-        found = _ellipse_deviation(curve)
-        if len(_DEVIATIONS) >= 8192:
-            _DEVIATIONS.clear()
-        _DEVIATIONS[key] = found
-    return found
-
-
-# ``ellipse_deviation`` by bitwise storage (a pure function of it; an ``EllipticArc`` is its only caller kind).
-_DEVIATIONS = {}
+    stored_geometry(curve)      # the evaluator's storage contract, as before (refuses another layout)
+    return _ellipse_deviation(curve)
 
 
 def _ellipse_deviation(curve):
