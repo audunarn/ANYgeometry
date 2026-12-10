@@ -663,3 +663,25 @@ def test_trim_event_boxes_cover_the_authored_arc_endpoint(monkeypatch):
     below = engine._Bounds(np.array((0., -4., 0.)), np.array((0., -3., 0.)))
     above = engine._Bounds(np.array((0., -2.5, 0.)), np.array((0., -2., 0.)))
     assert distance(below, above) == 0.5 and distance(below, above, 0.5) == 0.0
+
+
+def test_a_projected_point_query_forms_no_radial_error():
+    """Codex r1 on decision 60 (MEDIUM): a projected point query formed the span ends' radial errors before
+    dropping them. A line whose published end reaches past a cone's apex (by 2**-55) has a lift but no radial
+    error, so the query at a loop vertex refused; the projected measure needs none and decides Boundary."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, c)
+    assert loop.classify(uv, 1e-9, projected=True) == "Boundary"

@@ -806,3 +806,23 @@ def test_a_far_run_forms_no_inner_end_lift(monkeypatch):
     assert lifts[0] <= 64, lifts[0]
     whole, whole_loop = _subdivided_top(2)
     assert verdict == AngularLoop.bind(whole._stored_angular_chart(), whole_loop).classify((.5, .1), 1e-3) == "Interior"
+
+
+@pytest.mark.parametrize("pieces", [2, 40])
+def test_far_run_discovery_polls_no_more_than_the_walk(pieces):
+    """Codex r1 on the lift-free far runs (MEDIUM): the discovery polled once per span, so a cold two-piece loop
+    needed 27 polls where the span walk needs 22 and a predicate budget of 25 ran out. It now polls once per 16
+    records: never more than the walk."""
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    counts = []
+    for far_runs in (False, True):
+        domain, loop = _subdivided_top(pieces)
+        own = AngularLoop._bind(domain._stored_angular_chart(), loop)
+        polls = [0]
+
+        def check():
+            polls[0] += 1
+        assert own.classify((.5, .1), 1e-3, check=check, far_runs=far_runs) == "Interior"
+        counts.append(polls[0])
+    assert counts[1] <= counts[0], counts

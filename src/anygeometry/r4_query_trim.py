@@ -331,7 +331,7 @@ def _boundary_witness(loop, uv, band, memo):
         loop._require_bound_storage()           # noqa: SLF001 - spans describe the bound storage
         engine = Canonical(1)
         full_turn = abs(chart.sweep) >= exact(math.tau)
-        spans, _partitions, _connectors = loop._loop_ends(engine, full_turn)  # noqa: SLF001
+        spans, _partitions, _connectors = loop._loop_ends(engine, full_turn, projected=True)  # noqa: SLF001
         loop._check_closure(engine, inner, projected=True)  # noqa: SLF001 - classify would refuse here
         if engine.operations >= _WITNESS_OPERATIONS:
             return False
@@ -346,7 +346,7 @@ def _boundary_witness(loop, uv, band, memo):
             if t is None or squared > reach * reach:
                 break
             t = float(t)                          # a binary64 station, as the walk's witnessed ones
-            station = spans[index].uv_rho(engine, engine.box(t))[0]
+            station = spans[index].uv_rho(engine, engine.box(t), radial=False)[0]
             if loop._on_boundary(engine, uv, target, station, inner):  # noqa: SLF001
                 return True
     except Exception:  # noqa: BLE001 - no short cut; classify decides (and raises) as before

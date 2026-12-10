@@ -637,7 +637,7 @@ def _local_patch(engine, chart, uv):
 #    box on each side and clips to [-1, 1]. The chart centre's own enclosure is formed once here exactly as
 #    ``_lift`` forms it and its width is checked.
 # A3 Arctangent. ``engine.atan2(across, along)`` with along.lo > 0 is atan(across/along): a division by a positive
-#    box and ``atan``, which reduces every argument to |r| <= tan(pi/8) + 2**-100 < 1/2 where its series converges
+#    box and ``atan``, which reduces every argument to |r| <= at most 1/2 (an interval reduction can reach it), where its series converges
 #    within its term bound, so it never raises (measured widths: test_the_envelope_width_bounds_hold).
 # A4 Lift. ``_lift`` raises only when along.lo <= 0 and across straddles 0 (A3), so along.lo > 0 is sufficient.
 #    Polynomial spans: the walk's chart-local boxes (``_Span._point``, the exact enclosure hulled with the source
@@ -695,7 +695,7 @@ _SINE_WIDTH = Fraction(1, 1 << 60)
 _INDEX_DEPTH = 5
 #: Bound of the level-1 grid roundings in the walk's radial error of one end (A9).
 _RADIAL_ROUNDING = Fraction(1, 1 << 50)
-assert grid_bits(1) >= 100      # A9 needs a level-1 grid of at most 2**-100
+assert grid_bits(1) >= 102      # A9 needs a level-1 grid of at most 2**-102 (Codex r1 LOW)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1116,11 +1116,11 @@ class AngularLoop:
             self._memo["seam"] = self._seam_spans(engine, check)
         return self._memo["seam"]
 
-    def _span_ends(self, engine, spans, position, check=None):
+    def _span_ends(self, engine, spans, position, check=None, projected=False):
         """Per end of the span at ``position`` (t = 0, 1), the (uv, radial error) and the point box (``None``:
         cylinder branch). Query independent: formed once per loop (``check`` polled and the engine renewed per
-        span)."""
-        key = ("ends", position)
+        span). ``projected``: the radial errors are not formed (0), as the projected measure drops them."""
+        key = ("ends", position, projected)
         found = self._memo.get(key)
         if found is None:
             if check is not None:
@@ -1132,26 +1132,29 @@ class AngularLoop:
                 if span.kind == "cylinder_branch":
                     ends.append((span.uv_radial(engine, t), None))
                     continue
-                (uv, error, _rho, _extra) = span.uv_rho(engine, t)
+                (uv, error, _rho, _extra) = span.uv_rho(engine, t, radial=not projected)
+                error = 0 if projected else error
                 ends.append(((uv, error), span.end_point(engine, t)))
             found = self._memo[key] = tuple(ends)
         return found
 
-    def _connector(self, engine, spans, position, check=None):
+    def _connector(self, engine, spans, position, check=None, projected=False):
         """``(box, last, first, last_error, first_error)`` of the connector from the span at ``position`` to the
         next span's start."""
-        (last, last_error), _ = self._span_ends(engine, spans, position, check)[1]
-        (first, first_error), _ = self._span_ends(engine, spans, (position+1) % len(spans), check)[0]
+        (last, last_error), _ = self._span_ends(engine, spans, position, check, projected)[1]
+        (first, first_error), _ = self._span_ends(engine, spans, (position+1) % len(spans), check, projected)[0]
         return _hull(last, first), last, first, last_error, first_error
 
-    def _loop_ends(self, engine, full_turn, check=None):
+    def _loop_ends(self, engine, full_turn, check=None, projected=False):
         """``(spans, partitions, connectors)``: the spans (chained through the seam on a full-turn chart), per span
         its two ends ``(uv, radial error)``, and per span the connector to the next span's start ``(box, last,
         first, last_error, first_error)``. Query independent: formed once per loop (``check`` polled meanwhile)."""
         spans = self._chain(engine, check) if full_turn else self.spans
         partitions = tuple((first, last) for (first, _), (last, _)
-                           in (self._span_ends(engine, spans, position, check) for position in range(len(spans))))
-        connectors = tuple(self._connector(engine, spans, position) for position in range(len(spans)))
+                           in (self._span_ends(engine, spans, position, check, projected)
+                               for position in range(len(spans))))
+        connectors = tuple(self._connector(engine, spans, position, projected=projected)
+                           for position in range(len(spans)))
         return spans, partitions, connectors
 
     def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):
@@ -1171,9 +1174,9 @@ class AngularLoop:
             if position in passed:
                 continue
             following = (position+1) % len(spans)
-            (_, last_point), (_, first_point) = (self._span_ends(engine, spans, position, check)[1],
-                                                 self._span_ends(engine, spans, following, check)[0])
-            box, last, first, last_error, first_error = self._connector(engine, spans, position, check)
+            (_, last_point), (_, first_point) = (self._span_ends(engine, spans, position, check, projected)[1],
+                                                 self._span_ends(engine, spans, following, check, projected)[0])
+            box, last, first, last_error, first_error = self._connector(engine, spans, position, check, projected)
             passed.add(position)
             margin = tolerance if projected else tolerance-last_error-first_error
             if last == first and all(value.lo == value.hi for value in last) and margin == tolerance:
@@ -1244,7 +1247,8 @@ class AngularLoop:
         for position in range(len(spans)):
             if far[position]:
                 continue
-            ((first, first_error), _), ((last, last_error), _) = self._span_ends(engine, spans, position, check)
+            ((first, first_error), _), ((last, last_error), _) = self._span_ends(engine, spans, position, check,
+                                                                                 projected)
             if check is not None:
                 check()
             engine = _renewed(engine)
@@ -1255,12 +1259,12 @@ class AngularLoop:
         uncertain = False
         visited = 0
         # The connectors' angular hull serves the cut test only (no far runs there).
-        hull = [self._connector(engine, spans, position, check)[0][0] for position in range(len(spans))] if cut else []
+        hull = [self._connector(engine, spans, position, check, projected)[0][0] for position in range(len(spans))] if cut else []
         for group in groups:
             span = spans[group[0]]
-            ((first, first_error), _), _ = self._span_ends(engine, spans, group[0], check)
-            _, ((last, last_error), _) = self._span_ends(engine, spans, group[-1], check)
-            connector, _, following, _, following_error = self._connector(engine, spans, group[-1], check)
+            ((first, first_error), _), _ = self._span_ends(engine, spans, group[0], check, projected)
+            _, ((last, last_error), _) = self._span_ends(engine, spans, group[-1], check, projected)
+            connector, _, following, _, following_error = self._connector(engine, spans, group[-1], check, projected)
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, first_error, last_error, 0)]
             if len(group) > 1:
@@ -1296,7 +1300,8 @@ class AngularLoop:
                 except _BudgetExhausted:
                     pass
                 middle = (lower+upper)/2
-                station, station_error, station_rho, station_extra = span.uv_rho(engine, engine.box(middle))
+                station, station_error, station_rho, station_extra = span.uv_rho(engine, engine.box(middle),
+                                                                                 radial=not projected)
                 # A station off the binary64 grid encloses the exact curve only: no published
                 # point witnesses it, so it may split the span but not certify a boundary
                 # (owner decisions 13 and 26; Codex rounds 7 and 8).
@@ -1417,7 +1422,9 @@ class AngularLoop:
         """``_far_record`` of the span at ``position``, formed once per loop (polled per span)."""
         key = ("far", position)
         if key not in self._memo:
-            if check is not None:
+            # Polled once per 16 records: a run's discovery costs no more polls than the walk it saves
+            # (Codex r1 MEDIUM; a record costs about a millisecond).
+            if check is not None and position % 16 == 15:
                 check()
             self._memo[key] = _far_record(span, envelope)
         return self._memo[key]
