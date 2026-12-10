@@ -700,7 +700,6 @@ decision 19). Platform-tested against mpmath by ``tests/test_r4_angular_window.p
 _EPS = float(np.finfo(float).eps)
 _UNDERFLOW = 2.0**-1040     # absolute allowance for every gradual-underflow rounding of a bound below
 _LIFT_ARITHMETIC = 2.0**-20  # the reduction-error ceiling, and the accuracy a full or multi-turn value must have
-_F64 = np.dtype(np.float64)
 
 
 def _arithmetic_error(angle, start, sweep) -> float:
@@ -789,7 +788,7 @@ def _angular_local_uv(support, point) -> tuple[float, float]:
         start, sweep, height = support.start_angle, support.sweep_angle, support.height
         if not (type(start) is float and type(sweep) is float and type(height) is float
                 and type(origin) is type(axis) is type(radial_direction) is type(circumferential) is np.ndarray
-                and origin.dtype is axis.dtype is radial_direction.dtype is circumferential.dtype is _F64
+                and origin.dtype is axis.dtype is radial_direction.dtype is circumferential.dtype is np.dtype(np.float64)
                 and origin.shape == axis.shape == radial_direction.shape == circumferential.shape == (3,)):
             origin = _chart_vector(origin, "origin")
             axis = _chart_vector(axis, "axis")
