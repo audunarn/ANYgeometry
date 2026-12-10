@@ -447,3 +447,30 @@ def test_slice2_decision_62_a_fold_end_station_may_stand_for_a_contact_just_past
     assert certify_branch_support(curve, plane, 1e-9, (), lambda: None) == ()
     with pytest.raises(R4MemberSupportRefusal, match="correspond"):
         certify_branch_support(curve, plane, 1e-9, (.5,), lambda: None)
+
+
+def test_slice2_a_nonsymmetric_general_quadric_is_read_by_its_symmetric_part():
+    # Codex r1 (c05ee7d): Q = x - 1/2 stored with antisymmetric x/z matrix entries, which cancel in Q but
+    # not in the ruling expansion 2 P.M D; the proof saw only a sibling ghost and certified main's (),
+    # missing the contact at u = pi/3 on the chart [0.6, 1.5] of the unit circle at z = 1
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    from anygeometry.surfaces import Plane
+    curve = QuadricIntersectionCurve(Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.),
+                                     Plane((0., 0., 1.), (1., 0., 0.), (0., 1., 0.)), .6, .9, 1)
+    other = QuadricSupport("general", matrix=(0., 0., -1., 0., 0., 0., 1., 0., 0.), linear=(.5, 0., 0.),
+                           constant=-.5)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, other, 1e-9, (), lambda: None)
+    station = ((math.pi/3-.6)/.9,)
+    assert certify_branch_support(curve, other, 1e-9, station, lambda: None) == station
+
+
+def test_slice2_branch_scalars_are_read_exactly():
+    # Codex r1: a tolerance just below 1 was rounded to 1.0 by float(); 0-d arrays are unwrapped, not rounded
+    from fractions import Fraction
+    import numpy as np
+    from anygeometry.r4_legacy_member_support import _scalar
+    assert _scalar(Fraction(1)-Fraction(1, 2**56)) == Fraction(1)-Fraction(1, 2**56)
+    assert _scalar(np.array(.1)) == Fraction(.1)

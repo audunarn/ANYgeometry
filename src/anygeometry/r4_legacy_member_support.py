@@ -720,7 +720,7 @@ def _reference_form(other, transform, origin, world=None):
 
     ``world`` is the quadric's exact world form about the world origin when it is not ``other``'s
     stored equation (the authored cone of R4 decision 40)."""
-    m, l, c = other.exact_relative((0., 0., 0.)) if world is None else world
+    m, l, c = _symmetric_form(other.exact_relative((0., 0., 0.)) if world is None else world)
     rows = [[_scalar(v) for v in row] for row in transform]
     if rows[3] != [0, 0, 0, 1]:
         _refuse("a branch transform must be affine")
@@ -745,8 +745,29 @@ def _proportional(first, second):
 
 
 def _scalar(value):
-    """A stored scalar read as main reads it (a float, also from a 0-d array), then exactly."""
-    return Fraction(float(value))
+    """A stored scalar exactly, also from a 0-d array (unwrapped, never rounded)."""
+    if getattr(value, "shape", None) == ():
+        value = value.item()
+    return Fraction(value)
+
+
+def _symmetric_form(form, origin=None):
+    """``(M, l, c)`` with ``M`` replaced by its exact symmetric part (``x.Mx`` is unchanged, while the
+    ruling expansion ``2 P.M D`` and every shift assume symmetry), shifted to ``origin``."""
+    m, l, c = form
+    m = tuple(tuple((m[i][j]+m[j][i])/2 for j in range(3)) for i in range(3))
+    if origin is None:
+        return m, tuple(l), c
+    f = tuple(Fraction(v) for v in origin)
+    mf = tuple(sum(m[i][j]*f[j] for j in range(3)) for i in range(3))
+    return (m, tuple(l[i]+mf[i] for i in range(3)),
+            sum(f[i]*mf[i] for i in range(3))+2*sum(l[i]*f[i] for i in range(3))+c)
+
+
+def _support_form(support, origin):
+    """Exact symmetric ``(M, l, c)`` of a stored support about ``origin`` (read about the world origin, where
+    no shift touches the stored coefficients, then shifted symmetrically)."""
+    return _symmetric_form(support.exact_relative((0., 0., 0.)), origin)
 
 
 def _sincos_box(engine, angle):
@@ -796,7 +817,7 @@ class _Branch:
             self.start, self.sweep = _scalar(curve.start), _scalar(curve.sweep)
         if self.sweep == 0:
             _refuse("zero branch chart")
-        self.second_form = plan.second.exact_relative(self.origin)
+        self.second_form = _support_form(plan.second, self.origin)
         self.transform = curve.transform
 
     # polynomial rulings (angular: times w = 1 + x^2, x = tan(u/2))
@@ -1210,10 +1231,13 @@ def certify_branch_support(curve, other, tolerance, published, check, *, authore
 
     ``authored`` is the ``(radius_start, radius_end, height)`` of an authored cone ``other``
     (R4 decisions 40, 64); a ``Cone`` surface passed as ``other`` supplies it itself."""
-    if authored is None:
-        from .quadric_events import _authored_cone
-        authored = _authored_cone(other)
-    return _proved(lambda guarded: _certify_branch(curve, other, tolerance, published, guarded, authored), check)
+    def body(guarded):
+        cone = authored
+        if cone is None:
+            from .quadric_events import _authored_cone
+            cone = _authored_cone(other)
+        return _certify_branch(curve, other, tolerance, published, guarded, cone)
+    return _proved(body, check)
 
 
 def _certify_branch(curve, other, tolerance, published, check, authored=None):
@@ -1242,7 +1266,7 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
             return None
         reference = [data.second_form]
         if data.angular:
-            reference.append(QuadricSupport.from_surface(curve.first.quadric()).exact_relative(data.origin))
+            reference.append(_support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin))
         if any(_proportional(form, other_form) for form in reference):
             return None
         _prove_branch_band(data, other, other_form, tol, check)    # nine samples are not a certificate
