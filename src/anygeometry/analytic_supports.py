@@ -346,7 +346,13 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     ellipses are offered only when admitted, some order classifies both folds undecidable, the axes are at least
     about 3.6 degrees apart and the residual certificate holds within ``tolerance |a1 x a2|``: the distance from a
     point within ``e`` of both cylinders to their intersection is at most ``e / sin`` of the angle between the
-    surface normals, which is the axes' angle at the major vertices and smaller only toward the contacts."""
+    surface normals, which is the axes' angle at the major vertices and smaller only toward the contacts.
+
+    Owner decision 43 (R4 E6 slice 3d): where the exact pair is a near miss (no double fold, for example equal radii
+    within one ulp, ``r2 = 1 + 2^-52``) the mitre is kept as a stated approximation: away from the contacts it lies
+    within the certified residual of both cylinders; near a contact it crosses where the exact branches pass
+    ``2 sqrt(r2^2 - r1^2)`` apart (4.2e-8 at one ulp), inside the contact's reach ball, where the pair stage requires a
+    witness or refuses. An exactly nonparallel pair whose float cross product underflows refuses (exact routing)."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         return None
     if angular_patch_enabled():
@@ -358,6 +364,11 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     cross = np.cross(first.axis, second.axis)
     magnitude = float(np.linalg.norm(cross))
     if magnitude == 0:
+        # R4 E6 slice 3d (Codex E6 class review 11): route on the exact cross product. An exactly nonparallel pair whose
+        # float cross norm underflows (a 2^-600 tilt) has folds K6 cannot classify at stored precision; reporting "no
+        # undecidable fold" would skip its witness, so it refuses as the support route does.
+        from .r4_parallel_cylinders import require_parallel_axes
+        require_parallel_axes(first, second)
         return None
     orders = [_order_contacts(first, second, tolerance), _order_contacts(second, first, tolerance)]
     if not any(orders):
