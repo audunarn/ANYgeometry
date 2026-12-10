@@ -1,4 +1,5 @@
 """Agreement of a stored angular loop with a finite native sector."""
+from __future__ import annotations
 
 from dataclasses import dataclass
 from math import pi

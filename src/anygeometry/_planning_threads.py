@@ -297,10 +297,17 @@ def thread_stages(model, policy, mode, native):
                 or policy.max_predicates is not None or policy.max_candidate_pairs is not None
                 or _inside_task() or _scope_active() or not _audited_model(model)):
             return None
-        from ._planning_manifest import _RetainedChecks, _bound_inactive_r3_context
+        from ._planning_manifest import _RetainedChecks, _bind_inactive_r3_context
+        from ._planning_qualification import QualificationDecline
         checks = _RetainedChecks()
-        if not _bound_inactive_r3_context(checks):
-            return None
+        try:
+            _bind_inactive_r3_context(checks)
+        except Exception as exc:
+            # A declined source-station binding is serial-only: the unchanged serial route, like the
+            # conditions above. Anything else is a failure of the eligibility test (below).
+            if _is(exc, QualificationDecline):
+                return None
+            raise
         stages = ThreadStages(threads)
         stages._source_station_checks = checks
         return stages
@@ -634,10 +641,13 @@ class ThreadStages:
     def _verify_source_station(self):
         if self._source_station_checks is None:
             return
-        from ._planning_manifest import _retained_check_failure
-        failure = _retained_check_failure(self._source_station_checks)
-        if failure is not None:
-            raise _NotAudited('source-station state changed during thread planning') from failure
+        from ._planning_qualification import QualificationDecline
+        try:
+            self._source_station_checks.verify()
+        except Exception as exc:
+            if _is(exc, QualificationDecline):
+                raise _NotAudited('source-station state changed during thread planning') from exc
+            raise
 
     def check_deadline(self):
         # No caller callback exists on this route (a policy with one is not eligible).

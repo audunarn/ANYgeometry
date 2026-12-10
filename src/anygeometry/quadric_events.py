@@ -73,24 +73,48 @@ _MEMO_SIZE = 8192
 _MEMO_LOCK = threading.Lock()      # eviction and insertion are one step, so the size bound holds between threads
 
 
-def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=None):
+def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=None, certify_roots=True):
     """Parameters in ``[0, 1]`` where ``curve`` lies on ``quadric``; ``None`` if the whole curve does.
 
     The answer depends only on the curve and the support, and every facet that shares a boundary edge or
     a trace asks it again, so exact answers are remembered (a cancelled solve is not; curves that cannot
-    be hashed are recomputed).
+    be hashed are recomputed). ``certify_roots=False`` is for callers that only
+    test for ``None``: a tuple is then main's float tuple, unproved and not
+    remembered.
     """
+    authored = _authored_cone(quadric)
+    extra = {} if authored is None else {"authored": authored}      # the call is unchanged for other supports
     quadric = QuadricSupport.from_surface(quadric)
+    if not certify_roots:
+        key = (curve, quadric, tolerance) if authored is None else (curve, quadric, tolerance, authored)
+        try:
+            return _MEMO[key]
+        except KeyError:
+            try:
+                return _MEMO[("unproved", key)]
+            except KeyError:
+                pass
+        except TypeError:
+            return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False,
+                                        **extra)
+        result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False, **extra)
+        with _MEMO_LOCK:
+            # a proved None is the certified answer; main's unproved tuple is kept under
+            # its own key, never read by a certified query
+            if len(_MEMO) >= _MEMO_SIZE:
+                _MEMO.pop(next(iter(_MEMO)), None)
+            _MEMO[key if result is None else ("unproved", key)] = result
+        return result
     try:
-        key = (curve, quadric, tolerance)
+        key = (curve, quadric, tolerance) if authored is None else (curve, quadric, tolerance, authored)
         hash(key)
     except TypeError:
-        return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
+        return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **extra)
     try:
         return _MEMO[key]
     except KeyError:
         pass
-    result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
+    result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **extra)
     with _MEMO_LOCK:
         if len(_MEMO) >= _MEMO_SIZE:
             _MEMO.pop(next(iter(_MEMO)), None)             # oldest first: plans are local in time
@@ -98,7 +122,40 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     return result
 
 
-def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
+def _authored_cone(surface):
+    """``(radius_start, radius_end, height)`` of an authored Cone with unequal radii, else ``None``.
+
+    R4 decision 40: the cone's source of truth is its authored radii and height, not the rounded
+    ``QuadricSupport`` slope; the proof builds its exact equation from these (the memo key carries them,
+    since two cones with different authored slopes can share one rounded slope).
+    """
+    from .surfaces import Cone
+    if isinstance(surface, Cone) and float(surface.radius_start) != float(surface.radius_end):
+        return float(surface.radius_start), float(surface.radius_end), float(surface.height)
+    return None
+
+
+def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, *, certify_roots=True, authored=None):
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+    if isinstance(curve, (LinePath, EllipticArc, BezierPath)):
+        # R4 E2: main's float answer is kept and proved (or refused) against the exact equation.
+        from .r4_legacy_member_support import certify_quadric_support
+
+        def check():
+            if cancellation_check is not None and cancellation_check():
+                raise GeometryError("curve/quadric predicate cancelled")
+        published, coefficients, origin = _legacy_curve_quadric_roots(curve, quadric, tolerance,
+                                                                      cancellation_check)
+        if published is not None and not certify_roots:
+            return published
+        return certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check,
+                                       authored=authored)
+    return _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
+
+
+def _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
+    """Main's predicate; for a line, arc or Bezier also its exact equation and expansion point."""
     from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import CylinderIntersectionCurve, EllipticArc
     if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
@@ -108,18 +165,40 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
         matrix, linear, constant = quadric.general_float()
         return quadric_roots(curve, matrix, linear, constant, tolerance=tolerance,
                              cancellation_check=cancellation_check)
+    if isinstance(curve, (LinePath, EllipticArc, BezierPath)):
+        coefficients, origin = exact_curve_equation(curve, quadric.exact_relative)
+        if all(v == 0 for v in coefficients) or _lies_on(curve, quadric, coefficients, tolerance):
+            return None, coefficients, origin
+        if isinstance(curve, LinePath):
+            return _quadratic_roots(*coefficients), coefficients, origin
+        if isinstance(curve, EllipticArc):
+            angles = trigonometric_roots(coefficients, start=curve.start_angle, sweep=curve.sweep_angle,
+                                         tolerance=4 * _EPS, cancellation_check=cancellation_check)
+            return (_clip_unit((a - curve.start_angle) / curve.sweep_angle for a in angles), coefficients,
+                    origin)
+        roots = isolate_real_roots(coefficients, tolerance=4 * _EPS, cancellation_check=cancellation_check)
+        return (_clip_unit(r.witness for r in roots if -32 * _EPS <= r.witness <= 1 + 32 * _EPS), coefficients,
+                origin)
+    raise GeometryError("curve/quadric predicate is unsupported for this curve family")
+
+
+def exact_curve_equation(curve, exact_relative):
+    """Main's exact support equation of a line, arc or Bezier path and the float point it expands about.
+
+    ``exact_relative(origin)`` gives the quadric's exact ``(M, l, c)`` about ``origin``: the stored
+    ``QuadricSupport`` for main's answer, the authored cone (R4 decision 40) for its proof.
+    """
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
     if isinstance(curve, LinePath):
         start = tuple(float(v) for v in curve.start)
-        m, l, c = quadric.exact_relative(start)
+        m, l, c = exact_relative(start)
         d = tuple(Fraction(float(e)) - Fraction(float(s)) for e, s in zip(curve.end, curve.start))
         md = [sum(m[i][j] * d[j] for j in range(3)) for i in range(3)]
-        coefficients = (c, 2 * sum(l[i] * d[i] for i in range(3)), sum(d[i] * md[i] for i in range(3)))
-        if all(v == 0 for v in coefficients) or _lies_on(curve, quadric, coefficients, tolerance):
-            return None
-        return _quadratic_roots(*coefficients)
+        return (c, 2 * sum(l[i] * d[i] for i in range(3)), sum(d[i] * md[i] for i in range(3))), start
     if isinstance(curve, EllipticArc):
         center = tuple(float(v) for v in curve.center)
-        m, l, c = quadric.exact_relative(center)
+        m, l, c = exact_relative(center)
         u = tuple(Fraction(float(v)) for v in curve.u_vector)
         v = tuple(Fraction(float(w)) for w in curve.v_vector)
 
@@ -127,17 +206,12 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
             return sum(a[i] * sum(m[i][j] * b[j] for j in range(3)) for i in range(3))
 
         uu, vv, uv = form(u, u), form(v, v), form(u, v)
-        coefficients = (c + (uu + vv) / 2, 2 * sum(l[i] * u[i] for i in range(3)),
-                        2 * sum(l[i] * v[i] for i in range(3)), (uu - vv) / 2, uv)
-        if all(x == 0 for x in coefficients) or _lies_on(curve, quadric, coefficients, tolerance):
-            return None
-        angles = trigonometric_roots(coefficients, start=curve.start_angle, sweep=curve.sweep_angle,
-                                     tolerance=4 * _EPS, cancellation_check=cancellation_check)
-        return _clip_unit((a - curve.start_angle) / curve.sweep_angle for a in angles)
+        return (c + (uu + vv) / 2, 2 * sum(l[i] * u[i] for i in range(3)),
+                2 * sum(l[i] * v[i] for i in range(3)), (uu - vv) / 2, uv), center
     if isinstance(curve, BezierPath):
         controls = np.asarray(curve.controls, dtype=float)
         origin = tuple(float(v) for v in controls[0])
-        m, l, c = quadric.exact_relative(origin)
+        m, l, c = exact_relative(origin)
         degree = len(controls) - 1
         powers = []
         for coordinate in range(3):
@@ -157,10 +231,7 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check):
                         total[index] += m[i][j] * value
             for index, value in enumerate(powers[i]):
                 total[index] += 2 * l[i] * value
-        if all(x == 0 for x in total) or _lies_on(curve, quadric, total, tolerance):
-            return None
-        roots = isolate_real_roots(total, tolerance=4 * _EPS, cancellation_check=cancellation_check)
-        return _clip_unit(r.witness for r in roots if -32 * _EPS <= r.witness <= 1 + 32 * _EPS)
+        return total, origin
     raise GeometryError("curve/quadric predicate is unsupported for this curve family")
 
 

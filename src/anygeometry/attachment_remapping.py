@@ -253,7 +253,7 @@ def remap_face_attachments(model,old_face,descendants,snapshots,check):
                             min(1.,max(0.,float(value)))) for value in uv)
                         candidates.append((face_id,source_interval,parameters))
                     continue
-                if _support_roots(curve,domain.support,tolerance,check) is not None:
+                if _support_roots(curve,domain.support,tolerance,check,certify_roots=False) is not None:
                     raise GeometryError('attachment axis lacks a whole-curve support certificate')
                 # Conservative box rejection follows cancellation and the
                 # whole-curve support certificate; touching, ambiguous,

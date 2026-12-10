@@ -146,7 +146,7 @@ def _qualified_chart(model, face_id, cancellation_check, *, source_tensors=False
         for loop in domain.boundaries:
             for path in loop:
                 roots = _support_roots(path.curve, domain.support, tolerance,
-                    lambda: _check(cancellation_check, "trim support predicate"))
+                    lambda: _check(cancellation_check, "trim support predicate"), certify_roots=False)
                 if roots is not None:
                     raise GeometryError(f"face {face_id} trim is not contained in its analytic support")
     from .nurbs import NurbsSurface
