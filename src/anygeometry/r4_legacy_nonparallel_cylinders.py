@@ -1218,6 +1218,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     closed = verdict.closed_turn
     angles = [event.angle for event in events]+([prepared.wrap] if closed else [])
     half_turn = (angles[0].lo+prepared.wrap.lo)/2 if closed else None
+    published = _Published(result)
     by_branch = {1: [], -1: []}
     for curve in result.curves:
         by_branch[curve.branch].append(curve)
@@ -1229,8 +1230,10 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                     for i in range(n)]
         candidates = [(i, prepared.points[i][branch], branch in prepared.uncertain[i] and not adjacent[i])
                       for i in range(n) if prepared.points[i][branch] is not None]
-        omissible = lambda i, j, b=branch: _within_reach(prepared, b, i, j, limit)
-        arc_ok = lambda x, y, b=branch: _arc_within_reach(prepared, b, x, y, limit)
+        # Owner decision 53: every stretch of the exact branch the record leaves uncovered (an omitted run, a cluster's
+        # inner stretch, an end inward of its event, a seam gap) lies within tolerance / 2 of the record's own points.
+        omissible = lambda i, j, b=branch: _run_in_reach(prepared, b, i, j, published, limit)
+        arc_ok = lambda x, y, b=branch: _arc_in_reach(prepared, b, x, y, published, limit)
         spans = []
         for curve in curves:
             start = exact(curve.start_angle)
@@ -1249,7 +1252,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                         # start (a match within reach pins the angle to within reach of the start or of the wrap).
                         found = sorted(pieces if i == 0 else i for i in found)
                     clusters[side] = _cluster(found, material, branch, omissible)
-                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit, t_end in anchors):
+                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit, published):
                         # Codex 3b r2: a 3D match says nothing about the end's own angle; the stretch from it to the
                         # matched events must lie within reach, or the curve may cross pieces it never shows.
                         raise NonparallelCylinderCertificateRefusal("end_angle_not_at_event", f"branch {branch}")
@@ -1281,24 +1284,6 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
             cursor = hi
         _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible, arc_ok)
     _isolated(prepared, result.points, limit)
-
-
-def _within_reach(prepared, branch, first, last, limit):
-    """Whether the material run of pieces ``first .. last - 1`` (between events ``first`` and ``last``) lies wholly
-    within reach: an enclosure of its branch points over the hull of the two events' chart boxes has a diameter of at
-    most ``tolerance / 2`` (``limit`` is its square), so every omitted point is within reach of each end of the run.
-
-    Owner decision 48 (E6s3): the legacy record may omit such a piece (for example the ``4.6e-17`` rad sliver between a
-    stored first-window start at 0 and a second-window end at ``fl(pi / 2)``); a stated approximation, not decided by
-    the tolerance being large but by the piece being below the publication resolution. A run across a chart boundary
-    or across the closing cut of a closed turn is not enclosed and refuses."""
-    events = prepared.verdict.events
-    if last >= len(events):
-        return False
-    (q, lower), (q2, upper) = events[first].chart, events[last].chart
-    if q != q2 or upper.hi < lower.lo:
-        return False
-    return _hull_within_reach(prepared, branch, q, Box(lower.lo, upper.hi), limit)
 
 
 def _overshoot_within_reach(prepared, branch, piece, limit):
@@ -1408,14 +1393,13 @@ def _axial_enclosure(engine, src, boxes, fold, hull, branch):
     return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
 
 
-def _end_side_ok(prepared, branch, side, angle, found, angles, limit, anchored=False):
+def _end_side_ok(prepared, branch, side, angle, found, angles, limit, published):
     """Whether a matched published end's own angle is consistent with its matched events (Codex 3b r2).
 
-    An end whose angle lies within the facing event's angle box adds nothing the coverage check does not see; an end
-    on the curve's side of it leaves the stretch to the event uncovered, which must lie within reach in space, except
-    at a square/sine anchor (``anchored``; legal only at a matched simple fold, checked by the caller): the anchored
-    parameterisation reaches the fold point itself, and over the rounding stretch of the fold angle the branch moves
-    like the square root of the angle (an angular stretch says nothing about the covered points). An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
+    An end at or on the curve's side of the facing event (inward) leaves the stretch from its angle to the matched
+    events uncovered: owner decision 53, every exact point of it lies within ``tolerance / 2`` of the record's own
+    points (:func:`_stretch_in_reach`; square/sine anchors included: near a fold the branch moves like the square root
+    of the angle, so an angular stretch says nothing in space). An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
     to the event too: it must not reach past the next event (that piece would escape every check), and the stretch
     must lie on a piece material on the branch, or past a simple fold of the branch (the branch does not exist
     there: the fold's other side carries the covered material piece), or within reach in space."""
@@ -1426,14 +1410,14 @@ def _end_side_ok(prepared, branch, side, angle, found, angles, limit, anchored=F
         if not angle < angles[facing].lo:
             # Codex 3b r3: an end inward of its facing event leaves the stretch between them uncovered; it must lie
             # within reach in space (as an omission, decision 48).
-            return angle <= angles[facing].hi or anchored or _end_within_reach(prepared, branch, angle, found, limit)
+            return _end_stretch_in_reach(prepared, branch, angle, found, published, limit)
         outside, piece = outer == 0, outer-1
         if not outside and not angles[outer-1].hi < angle:
             return False
     else:
         facing, outer = found[0], found[-1]
         if not angle > angles[facing].hi:
-            return angle >= angles[facing].lo or anchored or _end_within_reach(prepared, branch, angle, found, limit)
+            return _end_stretch_in_reach(prepared, branch, angle, found, published, limit)
         outside, piece = outer+1 >= len(angles), outer
         if not outside and not angle < angles[outer+1].lo:
             return False
@@ -1462,18 +1446,6 @@ def _end_within_reach(prepared, branch, angle, found, limit):
     return _hull_within_reach(prepared, branch, q, Box(lower, upper), limit)
 
 
-def _arc_within_reach(prepared, branch, x, y, limit):
-    """Whether the branch arc between the first-cylinder angles ``x`` and ``y`` (either order) lies within reach."""
-    e = Canonical(prepared.verdict.level)
-    try:
-        (q, a), (q2, b) = (_position(e, prepared.verdict.rotation, angle) for angle in sorted((x, y)))
-    except (_Undecided, _ChartBoundary, _BudgetExhausted):
-        return False
-    if q != q2 or b.hi < a.lo:
-        return False
-    return _hull_within_reach(prepared, branch, q, Box(a.lo, b.hi), limit)
-
-
 def _hull_within_reach(prepared, branch, q, hull, limit):
     """Whether the branch points over the ``tau`` box ``hull`` of chart ``q`` have an enclosure of diameter at most
     ``sqrt(limit)`` (the discriminant is clipped at zero: real branch points are enclosed; an empty branch refuses).
@@ -1492,6 +1464,206 @@ def _hull_within_reach(prepared, branch, q, hull, limit):
         if sum((side.hi-side.lo)**2 for side in point) <= limit:
             return True
     return False
+
+
+class _Published:
+    """The record's own points (owner decision 53): published isolated points and curve points at single binary64
+    parameters, each the evaluator's own scalar output as :func:`r4_published_span.cylinder_published_range` gives it.
+    Candidate parameters are found in floats (a batch evaluation on a grid dense toward both ends, where square and
+    sine charts move like the square root of the parameter); only the exact distance check decides."""
+
+    def __init__(self, result):
+        self.curves = tuple(result.curves)
+        self.points = [tuple(Box(exact(float(v)), exact(float(v))) for v in point) for point in result.points]
+        self.ends = None
+        self.grids = None
+
+    def _end_points(self):
+        if self.ends is None:
+            self.ends = [box for index in range(len(self.curves)) for t in (0., 1.)
+                         if (box := self._at(index, t)) is not None]
+        return self.ends
+
+    def _at(self, index, t):
+        from .r4_published_span import cylinder_published_range
+        try:
+            boxes = cylinder_published_range(Canonical(1), self.curves[index], Box(exact(t), exact(t)))
+        except (_BudgetExhausted, ArithmeticError, ValueError):
+            return None
+        return None if boxes is None else tuple(boxes)
+
+    def _grid(self):
+        import numpy as np
+        if self.grids is None:
+            near = np.exp2(-np.arange(1, 60*_GRID_STEPS)/_GRID_STEPS)
+            ts = np.unique(np.concatenate([near, 1-near, np.linspace(0., 1., _GRID_UNIFORM+1)]))
+            self.grids = []
+            for index, curve in enumerate(self.curves):
+                try:
+                    with np.errstate(all="ignore"):
+                        xyz = np.asarray(curve.evaluate(ts), dtype=float)
+                except (ValueError, ArithmeticError):
+                    xyz = np.full((len(ts), 3), np.nan)
+                    for k, t in enumerate(ts):
+                        try:
+                            xyz[k] = curve.evaluate(float(t))
+                        except (ValueError, ArithmeticError):
+                            pass
+                self.grids.append((index, ts, xyz))
+        return self.grids
+
+    def covers(self, box, limit):
+        """Whether one published point lies within ``sqrt(limit)`` of every point of the 3D ``box`` (decided exactly)."""
+        if any(_far_squared(p, box) <= limit for p in self.points+self._end_points()):
+            return True
+        import numpy as np
+        centre = np.array([float((side.lo+side.hi)/2) for side in box])
+        best = []
+        for index, ts, xyz in self._grid():
+            with np.errstate(all="ignore"):
+                distance = np.linalg.norm(xyz-centre, axis=1)
+            if np.isfinite(distance).any():
+                k = int(np.nanargmin(distance))
+                best.append((float(distance[k]), index, k))
+        for _, index, k in sorted(best)[:2]:
+            for t in self._candidates(index, k, centre):
+                point = self._at(index, t)
+                if point is not None and _far_squared(point, box) <= limit:
+                    return True
+        return False
+
+    def _candidates(self, index, k, centre):
+        """The grid parameter nearest ``centre`` and its secant projection toward each grid neighbour (square and sine
+        charts are close to linear in the parameter near their anchors), with one ulp either side."""
+        import math
+
+        import numpy as np
+        _, ts, xyz = self.grids[index]
+        out = [float(ts[k])]
+        for j in (k-1, k+1):
+            if 0 <= j < len(ts) and np.isfinite(xyz[j]).all() and np.isfinite(xyz[k]).all():
+                step = xyz[j]-xyz[k]
+                norm = float(step @ step)
+                if norm > 0:
+                    ratio = min(max(float((centre-xyz[k]) @ step)/norm, 0.), 1.)
+                    t = float(ts[k]+ratio*(ts[j]-ts[k]))
+                    out += [t, math.nextafter(t, 0.), math.nextafter(t, 1.)]
+        return [t for t in out if 0. <= t <= 1.]
+
+
+#: Candidate grid of :class:`_Published`: steps per halving toward each end, uniform parts.
+_GRID_STEPS = 32
+_GRID_UNIFORM = 1024
+#: Parts a stretch's chart hull is bisected into by :func:`_stretch_in_reach` (decision 53) before it refuses.
+_STRETCH_PARTS = 4096
+#: A part narrower than this (in ``tau``) is enclosed at higher levels instead of bisected.
+_NARROW = Fraction(1, 2**120)
+
+
+def _far_squared(point, box):
+    """Exact upper bound of the squared distance between two 3D boxes (every pair of their points)."""
+    total = Fraction(0)
+    for p, side in zip(point, box, strict=True):
+        far = max(abs(p.hi-side.lo), abs(side.hi-p.lo))
+        total += far*far
+    return total
+
+
+def _stretch_in_reach(prepared, branch, q, hull, published, limit):
+    """Owner decision 53 (E6s3 3c): every point of the exact branch over the ``tau`` box ``hull`` of chart ``q`` lies
+    within ``tolerance / 2`` (``limit`` is its square) of one point the record publishes (:class:`_Published`).
+
+    The hull is bisected (at most ``_STRETCH_PARTS`` parts) until each part's branch enclosure is within reach of one
+    published point; a part where the branch provably does not exist (discriminant below zero) holds no point. This
+    replaces the angular allowances of decision 48 and the inward-end checks, which each spent ``tolerance / 2`` on
+    top of an end's own match and so could add up (Codex 3b r4)."""
+    src = prepared.src
+    chart = src.chart(prepared.verdict.rotation, q)
+    forms = {}
+    work, budget = [hull], _STRETCH_PARTS
+    while work:
+        box = work.pop()
+        enclosure = _branch_enclosure(prepared, chart, box, branch, forms)
+        if enclosure is _NO_BRANCH or (enclosure is not None and published.covers(enclosure, limit)):
+            continue
+        if box.hi-box.lo < _NARROW:
+            # A (near) point part: its width is interval error, not the branch's extent; enclose at higher levels.
+            if any(item is _NO_BRANCH or (item is not None and published.covers(item, limit))
+                   for item in (_branch_enclosure(prepared, chart, box, branch, forms, level)
+                                for level in range(prepared.verdict.level+1, L_MAX+1))):
+                continue
+            return False
+        budget -= 2
+        if budget < 0:
+            return False
+        mid = (box.lo+box.hi)/2
+        work += [Box(mid, box.hi), Box(box.lo, mid)]
+    return True
+
+
+_NO_BRANCH = object()
+
+
+def _branch_enclosure(prepared, chart, box, branch, forms, level=None):
+    """Enclosure (three Boxes) of the branch points over a ``tau`` box at the verdict's level (or the first higher
+    level that encloses it; only ``level`` when given), ``_NO_BRANCH`` when the discriminant is below zero on all of
+    it, None when not enclosed."""
+    src = prepared.src
+    for level in (range(prepared.verdict.level, L_MAX+1) if level is None else (level,)):
+        try:
+            if level not in forms:
+                e = Canonical(level)
+                forms[level] = (e, _Boxes(e, chart), _pboxes(e, src.F, chart.fold))
+            e, boxes, fold = forms[level]
+            zs = _branch_z_taylor(e, src, boxes, fold, box, branch)
+            return _point(e, src, boxes, box, zs)
+        except _Undecided as error:
+            if str(error) == "no branch":
+                return _NO_BRANCH
+        except _BudgetExhausted:
+            pass
+    return None
+
+
+def _run_in_reach(prepared, branch, first, last, published, limit):
+    """Decision 53 for the stretch between events ``first`` and ``last`` (one chart; across a chart boundary or the
+    closing cut of a closed turn it is not enclosed and refuses)."""
+    events = prepared.verdict.events
+    if last >= len(events):
+        return False
+    (q, lower), (q2, upper) = events[first].chart, events[last].chart
+    if q != q2 or upper.hi < lower.lo:
+        return False
+    return _stretch_in_reach(prepared, branch, q, Box(lower.lo, upper.hi), published, limit)
+
+
+def _end_stretch_in_reach(prepared, branch, angle, found, published, limit):
+    """Decision 53 for the stretch from a published end's angle to its matched events (``found``)."""
+    events = prepared.verdict.events
+    e = Canonical(prepared.verdict.level)
+    try:
+        q, box = _position(e, prepared.verdict.rotation, angle)
+    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+        return False
+    lower, upper = box.lo, box.hi
+    for i in found:
+        q2, event = events[i % len(events)].chart
+        if q2 != q:
+            return False
+        lower, upper = min(lower, event.lo), max(upper, event.hi)
+    return _stretch_in_reach(prepared, branch, q, Box(lower, upper), published, limit)
+
+
+def _arc_in_reach(prepared, branch, x, y, published, limit):
+    """Decision 53 for the branch arc between the first-cylinder angles ``x`` and ``y`` (either order): a seam gap."""
+    e = Canonical(prepared.verdict.level)
+    try:
+        (q, a), (q2, b) = (_position(e, prepared.verdict.rotation, angle) for angle in sorted((x, y)))
+    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+        return False
+    if q != q2 or b.hi < a.lo:
+        return False
+    return _stretch_in_reach(prepared, branch, q, Box(a.lo, b.hi), published, limit)
 
 
 def _branch_z_taylor(engine, src, boxes, fold, hull, branch):

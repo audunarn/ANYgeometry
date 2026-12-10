@@ -281,3 +281,36 @@ def test_a_bridged_empty_piece_must_lie_between_material_pieces_of_the_curve():
     assert not any(m[b] for m in verdict.material for b in (1, -1)) and not verdict.isolated
     with pytest.raises(NonparallelCylinderCertificateRefusal):
         cylinder_cylinder_support(first, second, tolerance=2.**-8)
+
+
+def _codex_r4_high():
+    h = 2-2.**-10
+    phi, alpha = math.atan2(5, 12), math.asin(math.sqrt(4-h*h))
+    lo, hi = phi-alpha-.0015, phi+.125
+    first = Cylinder((0., 0., 0.), (1., 0., 0.), (0., 12., -5.), 1., h, lo, hi-lo)
+    second = Cylinder((0., -2., 0.), (0., 1., 0.), (0., 0., 1.), 2., 5.)
+    return first, second, _linear(first, second, phi-alpha+.0015, hi)
+
+
+def test_an_inward_end_and_an_omission_do_not_add_up():
+    # Codex 3b r4 (high), owner decision 53: the exact point at the window start is at least 0.002994 from the record
+    # (reach 2^-9 = 0.00195); each uncovered stretch must lie within reach of the published curve's own points.
+    first, second, curve = _codex_r4_high()
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        _certify(first, second, [curve], tolerance=2.**-8)
+
+
+def _codex_r4_medium():
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    s, u = 2.**-25, math.asin(1/8)-2.**-48
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.**26, -.25, .5)
+    second = Cylinder((0., 0., 0.), (s, 0., 1.), (0., 1., 0.), 1/8, 2.**26)
+    return first, second, [CylinderIntersectionCurve(first, second, -u, 2*u, b, "both_sine") for b in (1, -1)]
+
+
+def test_square_anchors_inward_of_their_folds_must_cover_the_material_in_space():
+    # Codex 3b r4 (medium), owner decision 53: rebasing at the inward anchors leaves the exact point at angle 0 at least
+    # 1.18e-7 from either arc (reach 2^-25 = 2.98e-8).
+    first, second, curves = _codex_r4_medium()
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        _certify(first, second, curves, tolerance=2.**-24)
