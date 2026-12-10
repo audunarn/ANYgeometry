@@ -361,6 +361,11 @@ def _boundary_witness(loop, uv, band, memo):
                 break
             t = float(t)                          # a binary64 station, as the walk's witnessed ones
             station = spans[index].uv_rho(engine, engine.box(t), radial=False)[0]
+            rho0, rho1 = _radii(chart.support)
+            if min(rho0 + (rho1 - rho0) * value for value in (station[1].lo, station[1].hi)) <= 0:
+                # At or beyond a cone apex the lift keeps the point's angle but its patch point
+                # lies across the axis: no witness there (Codex r3 HIGH); classify decides.
+                return False
             if loop._on_boundary(engine, uv, target, station, inner):  # noqa: SLF001
                 return True
     except Exception:  # noqa: BLE001 - no short cut; classify decides (and raises) as before
