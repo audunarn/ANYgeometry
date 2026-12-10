@@ -1115,6 +1115,11 @@ def _prepared(first, second, check):
         try:
             hit = _prepare(first, second, check)
         except RoundCylinderRefusal as refusal:
+            import sys
+            kind = type(refusal)
+            if (not kind.__module__.startswith("anygeometry.") or type(refusal.reason) is not str
+                    or getattr(sys.modules.get(kind.__module__), kind.__qualname__, None) is not kind):
+                raise                               # not an internal refusal (a caller's check): not memoised
             # Plain data, not the exception: a cached exception keeps its traceback, and so the caller frames (and
             # module objects they hold), reachable from the memo (Codex slice-2 review).
             hit = (type(refusal).__module__, type(refusal).__qualname__, refusal.reason, str(refusal))
@@ -1274,7 +1279,8 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     verdict = prepared.verdict
     limit = (exact(tolerance)/2)**2
     # Codex slice-2 review: one snapshot of the record is certified, and only records of the legacy shape.
-    if getattr(result, "segments", ()) or getattr(result, "coincident", False):
+    if (getattr(result, "segments", ()) or getattr(result, "coincident", False)
+            or getattr(result, "cap_source", None) is not None):
         raise NonparallelCylinderCertificateRefusal("record_not_bound", "segments or coincident region")
     record = _Record(tuple(result.curves), tuple(result.points))
     _require_bound(first, second, record.curves)
@@ -1284,19 +1290,23 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
         raise NonparallelCylinderCertificateRefusal("descending_full_turn")
     resolution = min(exact(tolerance)/2, _SLIVER_ULPS*_ulp(_largest(first, second)))**2
     below = set()
+    uncovered_wrap = {}
 
     def omissible(i, j, b, count=True):
         """A run from event ``i`` to event ``j`` may be left uncovered: A6 (counted when it holds material and
         ``count``), else decision 53. A6 is a diameter bound, so a material run at the closing cut of a closed turn
         is enclosed together with its continuation across the cut (Codex slice-2 review)."""
         lo, hi = i, j
-        if verdict.closed_turn:
+        if verdict.closed_turn and b in uncovered_wrap:
+            # Only the continuation that is itself uncovered (Codex r2): back to the last curve's end, forward to
+            # the first curve's start.
+            back, forward = uncovered_wrap[b]
             m = len(verdict.material)
             if lo == 0 and verdict.material[0][b]:
-                while hi-lo < m and verdict.material[(lo-1) % m][b]:
+                while hi-lo < m and lo-1 >= back-m and verdict.material[(lo-1) % m][b]:
                     lo -= 1
             if hi == m and verdict.material[m-1][b]:
-                while hi-lo < m and verdict.material[hi % m][b]:
+                while hi-lo < m and hi+1 <= m+forward and verdict.material[hi % m][b]:
                     hi += 1
             if lo < 0:
                 lo, hi = lo+m, hi+m
@@ -1380,6 +1390,10 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
                         raise NonparallelCylinderCertificateRefusal("anchor_not_at_simple_fold", curve.parameterization)
             spans.append((lo, hi))
         spans.sort()
+        # Event bounds of the uncovered stretch across a closed turn's cut: after the last curve's end (an end inside
+        # piece k: from event k+1) and before the first curve's start (inside piece k: up to event k).
+        uncovered_wrap[branch] = ((spans[-1][1][0]+spans[-1][1][1], spans[0][0][0]) if spans
+                                  else (-pieces, 2*pieces))
         cursor = (0, 0, Fraction(0))
         for lo, hi in spans:
             _joint(cursor, lo, material, branch, omissible_run, arc_ok)
@@ -1389,7 +1403,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     # Codex slice-2 review: a run the record's own curve covers by its angles (an end matched to a cluster of events
     # but lying at or beyond the run) is not an omission; only runs uncovered by every curve are counted.
     counted = [(b, i, j) for b, i, j in sorted(below)
-               if not (j < len(angles) and any(x <= angles[i].lo and angles[j].hi <= y for x, y in spans_of[b]))]
+               if not (j < len(angles) and any(x <= angles[i].lo and angles[j].hi <= y for x, y in _union(spans_of[b])))]
     return NonparallelCertificate(tuple(counted))
 
 
@@ -1428,14 +1442,47 @@ def _require_bound(first, second, curves):
     order and its transform the identity; otherwise its angles say nothing about the verdict's events."""
     from .exact_curves import CylinderIntersectionCurve, _CylinderSupport
     own = (_CylinderSupport.from_surface(first), _CylinderSupport.from_surface(second))
+    own = tuple(_support_fields(support) for support in own)
     for curve in curves:
+        # Codex slice-2 reviews: every field the certificate or the evaluator reads has its exact built-in type (a
+        # subclass may override the evaluator, ``__eq__`` or ``__float__``) and the pair's own stored value.
         if type(curve) is not CylinderIntersectionCurve:
-            # Codex slice-2 review: a subclass may override the evaluator the certificate reads.
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "curve type")
-        if (getattr(curve, "first", None), getattr(curve, "second", None)) != own:
+        if any(type(support) is not _CylinderSupport for support in (curve.first, curve.second)):
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "support type")
+        if None in own or (_support_fields(curve.first), _support_fields(curve.second)) != own:
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "supports")
-        if tuple(map(tuple, getattr(curve, "transform", _IDENTITY))) != _IDENTITY:
+        transform = curve.transform
+        if (type(transform) is not tuple or any(type(row) is not tuple or any(type(x) not in _FLOATS for x in row)
+                                                for row in transform) or transform != _IDENTITY):
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "transform")
+        if (type(curve.start_angle) is not float or type(curve.sweep_angle) is not float
+                or type(curve.branch) is not int or type(curve.parameterization) is not str):
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "fields")
+
+
+def _union(spans):
+    """Closed angle intervals merged where they meet or overlap (Codex r2: coverage by the union of curves)."""
+    out = []
+    for x, y in sorted(spans):
+        if out and x <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], y))
+        else:
+            out.append((x, y))
+    return out
+
+
+#: Exact scalar types a record's transform may hold (``CylinderIntersectionCurve`` stores NumPy doubles).
+_FLOATS = (float, __import__("numpy").float64)
+
+
+def _support_fields(support):
+    """The stored values of a support as plain floats, or None when a value is not exactly a float."""
+    values = (*support.origin, *support.axis, *support.radial_direction, support.radius, support.height,
+              support.start_angle, support.sweep_angle)
+    if any(type(value) not in _FLOATS for value in values) or len(values) != 13:
+        return None
+    return tuple(float(value).hex() for value in values)
 
 
 def _overshoot_within_reach(prepared, branch, piece, limit):

@@ -279,3 +279,59 @@ def test_a_cached_refusal_is_raised_fresh():
         caught.append(error.value)
     assert caught[0] is not caught[1] and str(caught[0]) == str(caught[2])
     assert all(not isinstance(value, BaseException) for value in certificate._MEMO.values())
+
+
+# --- slice 2, Codex review round 2 ----------------------------------------------------------------------------------
+
+def test_supports_that_only_compare_equal_refuse():
+    # Codex r2 HIGH: an exact CylinderIntersectionCurve on support subclasses whose __eq__ is always True.
+    import dataclasses
+    from types import SimpleNamespace
+    from anygeometry.exact_curves import _CylinderSupport
+
+    class Agreeable(_CylinderSupport):
+        def __eq__(self, other):
+            return True
+
+        __hash__ = _CylinderSupport.__hash__
+
+    first, second, result = _tee()
+    (curve,) = result.curves
+    moved = [Agreeable(**{f.name: getattr(s, f.name) for f in dataclasses.fields(s)}) for s in (curve.first, curve.second)]
+    moved = [dataclasses.replace(s, origin=tuple(x+100. for x in s.origin)) for s in moved]
+    bad = dataclasses.replace(curve, first=moved[0], second=moved[1])
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(bad,), points=()), 1e-9)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(curve,), points=(), cap_source=object()), 1e-9)
+
+
+def test_coverage_is_the_union_of_the_curves():
+    # Codex r2 MEDIUM: one +1 curve counts nothing; the same curve split in two without a gap must not either.
+    from types import SimpleNamespace
+    first = Cylinder((0., 0., -math.nextafter(2, 0)), (0., 0., 1.), (1., 0., 0.), 1., 4., 0., .001)
+    second = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 2., 6., 0., 3*math.pi/2+2.**-26)
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    whole = SimpleNamespace(curves=(CylinderIntersectionCurve(first, second, 0., .001, 1),), points=())
+    assert _certify(first, second, whole, 1e-9).below_resolution == ()
+    cut = 2.9802322203998295e-8
+    split = SimpleNamespace(curves=(CylinderIntersectionCurve(first, second, 0., cut, 1),
+                                    CylinderIntersectionCurve(first, second, cut, .001-cut, 1)), points=())
+    assert _certify(first, second, split, 1e-9).below_resolution == ()
+
+
+def test_a_callback_refusal_is_not_memoised():
+    # Codex r2 LOW: a refusal raised by the caller's check is the caller's; it is re-raised, never cached.
+    from anygeometry.r4_round_cylinder import RoundCylinderRefusal
+
+    class Local(RoundCylinderRefusal):
+        pass
+
+    def check():
+        raise Local("caller")
+
+    certificate._MEMO.clear()
+    for _ in range(2):
+        with pytest.raises(Local):
+            certificate._prepared(_main(), _threads_second(), check)
+    assert certificate._MEMO == {}
