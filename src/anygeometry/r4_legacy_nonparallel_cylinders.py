@@ -1108,25 +1108,43 @@ _MEMO_SIZE = 512
 
 def _prepared(first, second, check):
     """Verdict and event points of a stored pair, memoised on the stored doubles (pure in them); typed refusals are
-    memoised too, cancellations are not."""
+    memoised too, cancellations are not.
+
+    Owner decision 76 (Codex r3): an exception the caller's ``check`` raises is the caller's whatever its type. The
+    callback is wrapped; once it has raised, nothing of this call is memoised and its first exception is re-raised,
+    even if the computation turned it into something else."""
     key = (_stored_key(first), _stored_key(second))
     hit = _MEMO.get(key)
     if hit is None:
+        raised = []
+
+        def guarded():
+            try:
+                check()
+            except BaseException as error:
+                raised.append(error)
+                raise
         try:
-            hit = _prepare(first, second, check)
+            hit = _prepare(first, second, guarded)
         except RoundCylinderRefusal as refusal:
+            if raised:
+                raise raised[0] from None
             import sys
             kind = type(refusal)
             if (not kind.__module__.startswith("anygeometry.") or type(refusal.reason) is not str
                     or getattr(sys.modules.get(kind.__module__), kind.__qualname__, None) is not kind):
-                raise                               # not an internal refusal (a caller's check): not memoised
+                raise                               # not one this module can rebuild: not memoised
             # Plain data, not the exception: a cached exception keeps its traceback, and so the caller frames (and
             # module objects they hold), reachable from the memo (Codex slice-2 review).
             hit = (type(refusal).__module__, type(refusal).__qualname__, refusal.reason, str(refusal))
         except (_Undecided, _BudgetExhausted) as error:
+            if raised:
+                raise raised[0] from None
             hit = (__name__, "NonparallelCylinderCertificateRefusal", "event_points_undecided",
                    str(NonparallelCylinderCertificateRefusal("event_points_undecided",
                                                             str(error) or type(error).__name__)))
+        if raised:
+            raise raised[0]
         if len(_MEMO) >= _MEMO_SIZE:
             _MEMO.pop(next(iter(_MEMO)))
         _MEMO[key] = hit
@@ -1282,8 +1300,7 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     if (getattr(result, "segments", ()) or getattr(result, "coincident", False)
             or getattr(result, "cap_source", None) is not None):
         raise NonparallelCylinderCertificateRefusal("record_not_bound", "segments or coincident region")
-    record = _Record(tuple(result.curves), tuple(result.points))
-    _require_bound(first, second, record.curves)
+    record = _Record(_require_bound(first, second, tuple(result.curves)), _plain_points(tuple(result.points)))
     if verdict.closed_turn and prepared.src.descending and record.curves:
         # A2: the verdict cuts a closed turn at its stored start and runs upward; a descending full turn's curves
         # lie a signed turn away (no ordinary test reaches one: 0 of 739 full turns in the corpus are descending).
@@ -1402,14 +1419,33 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     _isolated(prepared, record.points, limit)
     # Codex slice-2 review: a run the record's own curve covers by its angles (an end matched to a cluster of events
     # but lying at or beyond the run) is not an omission; only runs uncovered by every curve are counted.
-    counted = [(b, i, j) for b, i, j in sorted(below)
-               if not (j < len(angles) and any(x <= angles[i].lo and angles[j].hi <= y for x, y in _union(spans_of[b])))]
-    return NonparallelCertificate(tuple(counted))
+    return NonparallelCertificate(tuple(_counted(below, angles, spans_of, pieces if closed else None)))
+
+
+def _counted(below, angles, spans_of, wrap):
+    """The A6 runs ``(branch, i, j)`` of ``below`` that no curve covers by its angles (Codex slice-2 review).
+
+    ``wrap``: the number of pieces of a closed turn (``angles[wrap]`` is the wrap), None for a window. A run across a
+    closed turn's cut (``j > wrap``) is covered when its suffix up to the wrap and its prefix from the turn's start (up
+    to event ``j - wrap``) are each inside the union of the branch's curve spans (Codex r3: such runs skipped the
+    filter). A run of a window ending beyond the last event is counted, as before."""
+    def covered(b, lo, hi):
+        return any(x <= lo and hi <= y for x, y in _union(spans_of[b]))
+    out = []
+    for b, i, j in sorted(below):
+        if j < len(angles):
+            inside = covered(b, angles[i].lo, angles[j].hi)
+        elif wrap is not None and j-wrap < len(angles):
+            inside = covered(b, angles[i].lo, angles[wrap].hi) and covered(b, angles[0].lo, angles[j-wrap].hi)
+        else:
+            inside = False
+        if not inside:
+            out.append((b, i, j))
+    return out
 
 
 #: A6 (owner decision 73): a material run with no curve is accepted below ``min(tol / 2, 16 ulp(L))``.
 _SLIVER_ULPS = 16
-_IDENTITY = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
 
 
 @dataclass(frozen=True)
@@ -1438,27 +1474,60 @@ def _ulp(value):
 
 
 def _require_bound(first, second, curves):
-    """A2 (Codex high 2): each curve is a record of this pair, its supports the pair's own stored supports in this
-    order and its transform the identity; otherwise its angles say nothing about the verdict's events."""
+    """A2 (Codex high 2; owner decision 76): each curve is rebuilt from the pair's own stored supports and the
+    record's own scalars (start, sweep, branch, parameterization; identity transform), and the caller's curve must be
+    bit-equal to the rebuilt one in every stored field, each value of exactly the rebuilt value's type. Returns the
+    rebuilt curves, which the certificate evaluates; the caller's objects are never evaluated.
+
+    Fixes the class of the slice-2 reviews (a subclass of the curve, of a support, of a support's tuple or of a float
+    may override the evaluator, ``__eq__``, ``__float__`` or ``__array__``): nothing the caller supplies is trusted
+    beyond the bits of its plain scalars, and a record that is not exactly the rebuilt one refuses."""
+    from .errors import GeometryError
     from .exact_curves import CylinderIntersectionCurve, _CylinderSupport
     own = (_CylinderSupport.from_surface(first), _CylinderSupport.from_surface(second))
-    own = tuple(_support_fields(support) for support in own)
+    rebuilt = []
     for curve in curves:
-        # Codex slice-2 reviews: every field the certificate or the evaluator reads has its exact built-in type (a
-        # subclass may override the evaluator, ``__eq__`` or ``__float__``) and the pair's own stored value.
         if type(curve) is not CylinderIntersectionCurve:
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "curve type")
-        if any(type(support) is not _CylinderSupport for support in (curve.first, curve.second)):
-            raise NonparallelCylinderCertificateRefusal("record_not_bound", "support type")
-        if None in own or (_support_fields(curve.first), _support_fields(curve.second)) != own:
-            raise NonparallelCylinderCertificateRefusal("record_not_bound", "supports")
-        transform = curve.transform
-        if (type(transform) is not tuple or any(type(row) is not tuple or any(type(x) not in _FLOATS for x in row)
-                                                for row in transform) or transform != _IDENTITY):
-            raise NonparallelCylinderCertificateRefusal("record_not_bound", "transform")
-        if (type(curve.start_angle) is not float or type(curve.sweep_angle) is not float
-                or type(curve.branch) is not int or type(curve.parameterization) is not str):
+        start, sweep, branch, form = curve.start_angle, curve.sweep_angle, curve.branch, curve.parameterization
+        if type(start) is not float or type(sweep) is not float or type(branch) is not int or type(form) is not str:
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "fields")
+        try:
+            fresh = CylinderIntersectionCurve(own[0], own[1], float(start), float(sweep), int(branch), str(form))
+        except GeometryError:
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "not a chart of the pair") from None
+        if _bits(curve) != _bits(fresh):
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "not the pair's own record")
+        rebuilt.append(fresh)
+    return tuple(rebuilt)
+
+
+def _plain_points(points):
+    """The record's isolated points as exact float triples (owner decision 76: a caller's sequence or scalar type is
+    not trusted); any other shape or scalar type refuses."""
+    out = []
+    for point in points:
+        items = tuple(point) if type(point) is tuple or type(point) is _NDARRAY else None
+        if items is None or len(items) != 3 or any(type(x) not in _FLOATS for x in items):
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "points")
+        out.append(tuple(float(x) for x in items))
+    return tuple(out)
+
+
+def _bits(value):
+    """Exact-type bit image of a record value (owner decision 76): plain scalars by type and bits, exact tuples item
+    by item, the two slotted record classes field by field; any other type gives a unique sentinel (never equal)."""
+    from .exact_curves import CylinderIntersectionCurve, _CylinderSupport
+    kind = type(value)
+    if kind in _FLOATS:
+        return (kind.__name__, float(value).hex())
+    if kind is int or kind is str or kind is bool:
+        return (kind.__name__, value)
+    if kind is tuple:
+        return ("tuple",)+tuple(_bits(item) for item in value)
+    if kind is CylinderIntersectionCurve or kind is _CylinderSupport:
+        return (kind.__name__,)+tuple(_bits(getattr(value, name)) for name in kind.__slots__)
+    return (object(),)
 
 
 def _union(spans):
@@ -1474,15 +1543,7 @@ def _union(spans):
 
 #: Exact scalar types a record's transform may hold (``CylinderIntersectionCurve`` stores NumPy doubles).
 _FLOATS = (float, __import__("numpy").float64)
-
-
-def _support_fields(support):
-    """The stored values of a support as plain floats, or None when a value is not exactly a float."""
-    values = (*support.origin, *support.axis, *support.radial_direction, support.radius, support.height,
-              support.start_angle, support.sweep_angle)
-    if any(type(value) not in _FLOATS for value in values) or len(values) != 13:
-        return None
-    return tuple(float(value).hex() for value in values)
+_NDARRAY = __import__("numpy").ndarray
 
 
 def _overshoot_within_reach(prepared, branch, piece, limit):

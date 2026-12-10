@@ -335,3 +335,68 @@ def test_a_callback_refusal_is_not_memoised():
         with pytest.raises(Local):
             certificate._prepared(_main(), _threads_second(), check)
     assert certificate._MEMO == {}
+
+
+# --- slice 2, Codex review round 3 (owner decision 76: fix the class) ------------------------------------------------
+
+def _split_tee_with(origin_type):
+    """The tee curve split at 1.25 and 1.375; the middle curve's support origins rebuilt as ``origin_type``."""
+    import dataclasses
+    from types import SimpleNamespace
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first, second, result = _tee()
+    (curve,) = result.curves
+    end = curve.start_angle+curve.sweep_angle
+    supports = [dataclasses.replace(s, origin=origin_type(s.origin)) for s in (curve.first, curve.second)]
+    pieces = (CylinderIntersectionCurve(curve.first, curve.second, curve.start_angle, 1.25-curve.start_angle,
+                                        curve.branch, curve.parameterization),
+              CylinderIntersectionCurve(supports[0], supports[1], 1.25, .125, curve.branch),
+              CylinderIntersectionCurve(curve.first, curve.second, 1.375, end-1.375, curve.branch))
+    return first, second, SimpleNamespace(curves=pieces, points=())
+
+
+def test_a_support_origin_of_a_tuple_subclass_refuses():
+    # Codex r3 HIGH: exact _CylinderSupport instances whose origin is a tuple subclass that iterates the stored
+    # floats but adds 100 when NumPy reads it; the middle curve then lies near (99, 100, 101).
+    import numpy as np
+
+    class Shifted(tuple):
+        def __array__(self, dtype=None, copy=None):
+            return np.asarray(tuple(self), dtype=dtype or float)+100.
+
+        def __add__(self, other):
+            return np.asarray(self)+other
+
+    first, second, record = _split_tee_with(Shifted)
+    assert np.linalg.norm(np.asarray(record.curves[1].evaluate(.5))) > 100.
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, record, 1e-9)
+    # The same split on exact tuples certifies.
+    first, second, record = _split_tee_with(tuple)
+    assert _certify(first, second, record, 1e-9).below_resolution == ()
+
+
+def test_a_caller_round_refusal_is_not_memoised():
+    # Codex r3 MEDIUM: an exception the caller's check raises is the caller's, whatever its type; never cached.
+    from anygeometry.r4_round_cylinder import RoundCylinderRefusal
+    first, second, _ = _tee()
+
+    def check():
+        raise RoundCylinderRefusal("caller")
+
+    certificate._MEMO.clear()
+    with pytest.raises(RoundCylinderRefusal, match="caller"):
+        certificate._prepared(first, second, check)
+    assert certificate._MEMO == {}
+    assert certificate._prepared(first, second, lambda: None) is not None
+
+
+def test_a_wrapped_run_covered_by_the_union_is_not_counted():
+    # Codex r3 LOW: a run across the closing cut (j beyond the wrap) is covered when its suffix up to the wrap and
+    # its prefix from the turn's start are each inside the union of the curves' spans.
+    from types import SimpleNamespace as S
+    angles = [S(lo=Fraction(k), hi=Fraction(k)) for k in range(6)]       # five pieces, wrap = angles[5]
+    whole = [(Fraction(0), Fraction(5))]
+    assert certificate._counted({(1, 1, 6)}, angles, {1: whole, -1: []}, 5) == []
+    assert certificate._counted({(1, 1, 6)}, angles, {1: [(Fraction(1), Fraction(5))], -1: []}, 5) == [(1, 1, 6)]
+    assert certificate._counted({(1, 1, 3)}, angles, {1: whole, -1: []}, 5) == []
