@@ -12,7 +12,8 @@ from .exact_predicates import Canonical, L_MAX, exact_cross, exact_dot, exact_ve
 from .r4_support_events import R4SupportRefusal
 
 
-_enabled = ContextVar("experimental_stored_ruling_join", default=False)
+# None (off) when idle: the planning ledger requires an idle context variable to be None.
+_enabled = ContextVar("experimental_stored_ruling_join", default=None)
 _step = F(pi / 4)
 _starts = tuple(F(float(_step) * i) for i in range(8))
 
@@ -28,7 +29,7 @@ def experimental_stored_ruling_join():
 
 
 def enabled():
-    return _enabled.get()
+    return _enabled.get() is True
 
 
 def _refuse(reason):

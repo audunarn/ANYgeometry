@@ -99,14 +99,25 @@ _PINNED_REASONS = {
 }
 
 
-def _refuses_as_main(first, second, tolerance):
+def _r4_angular_loop_refusal(error):
+    """An R4 angular-loop refusal: a boundary off its support beyond the band (owner decision 26)."""
+    text = str(error.value)
+    return text.startswith("R4 trim membership refused on face ") and ": angular_loop_" in text
+
+
+def _refuses_as_main(first, second, tolerance, *, off_support=False):
     """Main's path refuses (UNDECIDABLE_CONTACT), and so does the S1 corner-witness entry, in both operand orders;
-    where the fold branch recorded the certificate's reason, S1's reasons at the corner points are the same."""
+    where the fold branch recorded the certificate's reason, S1's reasons at the corner points are the same.
+
+    ``off_support``: a face boundary moved off its support may instead refuse earlier, in R4 angular-loop
+    membership (owner decision 26: loop spans keep their radial distance); still a refusal."""
     name = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
     corner = np.asarray(first.boundaries[0][1].curve.end)
     for a, b in ((first, second), (second, first)):
         with pytest.raises(GeometryError) as error:
             _run(a, b, tolerance)
+        if off_support and _r4_angular_loop_refusal(error):
+            continue
         assert str(error.value) == UNDECIDABLE_CONTACT
         contacts = []
         with pytest.raises(GeometryError) as error:
@@ -228,7 +239,7 @@ def test_a_face_boundary_perturbed_by_delta_refuses(delta, which, along):
     offset = {"normal": radial/np.linalg.norm(radial), "axis": np.asarray(support.axis),
               "random": _DIRECTION}[along]*delta
     faces[which] = _map_curves(faces[which], lambda curve: _translated(curve, offset))
-    _refuses_as_main(*faces, tolerance)
+    _refuses_as_main(*faces, tolerance, off_support=along != "axis")
 
 
 def test_a_stored_branch_ray_shared_by_both_corners_refuses():

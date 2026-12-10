@@ -727,3 +727,107 @@ def test_a_fixed_box_past_the_cone_apex_is_not_indexed_out():
     assert probe([]) == "accepted"
     assert probe([(None, box)]).startswith("refused")
 
+
+
+def _chord_top(pieces):
+    """A cycle on ``_centred_chart`` whose top (z = 2) is ``pieces`` chords of the unit circle: off-support spans
+    (radial error) between published float points."""
+    from anygeometry.arrangement_geometry import LinePath
+
+    points = [(math.cos(-.4+.8*k/pieces), math.sin(-.4+.8*k/pieces), 2.) for k in range(pieces+1)]
+    return (LinePath((points[0][0], points[0][1], .25), points[0]), *(LinePath(a, b) for a, b in zip(points, points[1:])),
+            LinePath(points[-1], (points[-1][0], points[-1][1], .25)),
+            LinePath((points[-1][0], points[-1][1], .25), (points[0][0], points[0][1], .25)))
+
+
+@pytest.mark.parametrize("station_error", [0., 2e-4, 5e-4])
+def test_far_runs_decide_as_the_walk_under_radial_and_station_error(monkeypatch, station_error):
+    """Merge of the fold branch (owner decisions 26, 35, 38): the walk clears with the band widened by the station
+    error (``_STATION_ERROR``), the ray extra and the radial errors of the connector ends, and decides Boundary
+    within the band narrowed by them. A far run built on the plain tolerance joined spans 1.2 tolerances below the
+    top that the walk cannot clear at a station error of 2 or 5 tenths of a tolerance (it refuses), and decided.
+    The far runs now read the walk's own first visits and the widened band: refusal for refusal, verdict for
+    verdict, and the runs still engage."""
+    from fractions import Fraction
+
+    from anygeometry import r4_angular_loop as angular
+    from anygeometry.material_arrangement import ArrangementPath
+
+    chart = _centred_chart()
+    classifier = angular.AngularLoop.bind(chart, tuple(ArrangementPath(curve) for curve in _chord_top(40)))
+    runs = [0]
+    original = angular.AngularLoop._far_runs
+
+    def far_runs(self, *args, **kwargs):
+        groups = original(self, *args, **kwargs)
+        runs[0] += sum(len(group) > 1 for group in groups)
+        return groups
+    monkeypatch.setattr(angular.AngularLoop, "_far_runs", far_runs)
+    tolerance = 1e-3
+    top = 2/3
+    decided = refused = 0
+    token = angular._STATION_ERROR.set(Fraction(station_error))
+    try:
+        for u in (.02, .3, .5, .51, .9):
+            for gap in (0., .4, .9, 1.2, 1.4, 1.6, 2.5, 40.):
+                for sign in (-1, 1):
+                    query = (u, top+sign*gap*tolerance/3)
+                    verdicts = [_outcome(lambda: classifier.classify(query, tolerance, far_runs=far))
+                                for far in (False, True)]
+                    assert verdicts[1] == verdicts[0], (query, station_error)
+                    refused += verdicts[0].startswith("refused")
+                    decided += not verdicts[0].startswith("refused")
+    finally:
+        angular._STATION_ERROR.reset(token)
+    assert runs[0] > 0 and decided > 30
+    if station_error:
+        assert refused > 0
+
+
+def test_a_far_run_forms_no_inner_end_lift(monkeypatch):
+    """Owner decision 59: the far runs are a lift-free shortcut. Away from the query, the 1500 pieces of the cycle's
+    top arc join one run whose inner ends are neither lifted nor enclosed (the merged fold formed all 3000 end lifts
+    and 1500 first visits, 10 s); its inner closures are proved by the error-aware bound (envelope A8, A9). The
+    verdict is the span walk's."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain, loop = _subdivided_top(1500)
+    chart = domain._stored_angular_chart()
+    lifts = [0]
+    original = r4_angular_loop._lift
+
+    def counted(*args):
+        lifts[0] += 1
+        return original(*args)
+    monkeypatch.setattr(r4_angular_loop, "_lift", counted)
+    own = AngularLoop.bind(chart, loop)
+    verdict = own.classify((.5, .1), 1e-3, far_runs=True)
+    assert lifts[0] <= 64, lifts[0]
+    whole, whole_loop = _subdivided_top(2)
+    assert verdict == AngularLoop.bind(whole._stored_angular_chart(), whole_loop).classify((.5, .1), 1e-3) == "Interior"
+
+
+@pytest.mark.parametrize("pieces, query, verdict, warm", [(2, (.5, .1), "Interior", False),
+                                                         (40, (.5, .1), "Interior", False),
+                                                         (40, (1., 1.), "Boundary", False),
+                                                         (40, (0., 0.), "Boundary", True)])
+def test_far_run_discovery_polls_no_more_than_the_walk(pieces, query, verdict, warm):
+    """Codex r1 and r2 on the lift-free far runs (MEDIUM): the discovery polled per span (then per 16 records),
+    so a cold two-piece loop needed 27 polls where the span walk needs 22 (40 pieces at (1, 1): 91 against 89;
+    warm at (0, 0): 3 against 2). The discovery is not polled: never more polls than the walk."""
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    counts = []
+    for far_runs in (False, True):
+        domain, loop = _subdivided_top(pieces)
+        own = AngularLoop._bind(domain._stored_angular_chart(), loop)
+        if warm:
+            own.classify(query, 1e-3)
+        polls = [0]
+
+        def check():
+            polls[0] += 1
+        assert own.classify(query, 1e-3, check=check, far_runs=far_runs) == verdict
+        counts.append(polls[0])
+    assert counts[1] <= counts[0], counts

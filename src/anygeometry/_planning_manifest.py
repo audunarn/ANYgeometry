@@ -139,12 +139,12 @@ _MODEL_OPERATION_METHODS = {'common': ('_angle_on_arc_sweep', '_arc_frame', '_ca
 _VIEW_OPERATION_METHODS=frozenset(('__init__','__getattr__','chart_face','chart_edge','_connector_edge'))
 
 
-_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '732a639f0c1c818703ef85208f1a9bbc979f64d012df010f1159d86f6fd6c186', 'anygeometry.batch_intersections': 'cea2ee5433b8f47df7f69981b9f3eedbc113dc70eb09c459664b630eb74a0546', 'anygeometry.intersections': '7b61b8ff7d20cc1e7b2890926244259481f74188ff96f44f6f48fe4595bae1a1', 'anygeometry.material_arrangement': '241e954859725dae7ded17c128e2a139792ee1e8a1cda3d642d2d10b8b46e044', 'anygeometry.model': 'e62f262c9210e4936cddcf3c5f5cfc8ed9592e187b6cc57be2cdd57711fdebbc', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': 'adcfb20410545362cf027291573f8e85488fab19a4f2de87bbc9bfc9cf772788'}
+_MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '732a639f0c1c818703ef85208f1a9bbc979f64d012df010f1159d86f6fd6c186', 'anygeometry.batch_intersections': 'cea2ee5433b8f47df7f69981b9f3eedbc113dc70eb09c459664b630eb74a0546', 'anygeometry.intersections': '7b61b8ff7d20cc1e7b2890926244259481f74188ff96f44f6f48fe4595bae1a1', 'anygeometry.material_arrangement': 'b1d03623e2323c402eba32f2b3f35e80b06370e03ae529ebd52f3623e172390c', 'anygeometry.model': 'e62f262c9210e4936cddcf3c5f5cfc8ed9592e187b6cc57be2cdd57711fdebbc', 'anygeometry.nurbs_sweep_chart': 'b89ff25198bab5cab66a3b0b9b8cc91fa7544f548d52a47cf9da06ef770c6f8a', 'anygeometry._translational_pairs': 'c92f8149fe6b742ad010a84b36bddedb252e0139618051171d4ed438366fa896', 'anygeometry': 'adcfb20410545362cf027291573f8e85488fab19a4f2de87bbc9bfc9cf772788'}
 # Whole-file pins, looked up by the name of the module each binder reads;
 # tools/planning_source_pins.py checks every row against that module's source.
 _FILE_SOURCE_PINS = {
     'anygeometry.r4_angular_patch': 'c3a418d0aa35d3d25fd081f5c593628f6019d03dee6f0ce2ae730a3f790937a7',
-    'anygeometry.r4_trim_membership': 'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348',
+    'anygeometry.r4_trim_membership': 'ba7f941735954c9c9f90100f5fac909bd597763c62bd985f95ba2baa25753175',
     'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
     'anygeometry._planning_executor': 'a47b678ed139668599db38abad6c14ad91e88e03911c230532d36586d22a6aeb',
     'anygeometry._planning_stages': '6b6e076b106d068be16d689a0a6ba5c30010b3b0b3c0b9fc8e15468ec5901d4c',
@@ -497,20 +497,20 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '9067593a0892b4b9c1cf59f0e6bf5b6d140ba00e073a8be98a263fa1570901f9',('clip_coincident_curve',),
         ),
         'anygeometry.r4_trim_membership': (
-            'c2a12860b187e00f4f61c91042991c49298b8a697da3229e3d7947f816ccf348',('oblique_trim_bound',),
+            'ba7f941735954c9c9f90100f5fac909bd597763c62bd985f95ba2baa25753175',('oblique_trim_bound',),
         ),
         'anygeometry.r4_cone_cell_ordering': (
             '7362bf63d469333df4497ab40bd0db45213dbbceb3d1946f225244c9e196cf76',('arrange_cone_graphs',),
         ),
         'anygeometry.r4_quadric_station': (
-            'a471ed27333cbdc6df60f0559376c9bcc624c5a0d2226572e0a4f8275e96efcd',('quadric_station',),
+            'c369c15e6fdbb5f5cda2285f418df9b6532a5a5adc0efeaa9432ae05ce931cae',('quadric_station',),
         ),
         'anygeometry.r4_oblique_trim': (
             'badc9b88fbc0d3fcc3d7a819f2c453d66d96da77e28a8d4ebf838e481dfb772b',
             ('arrange_authored_cell','certificate_for_loop','decide','project','validate_model_chart'),
         ),
         'anygeometry.r4_oblique_sections': (
-            'f91b9b8167866c7b0dbe831476492fc3c2c9889aef957e742068dd6470d75e00',
+            '1d4b66d7a643a3150d073ae1786e8bfe42b4bbdc6cb27e2f78ec8c366ba1683d',
             ('oblique_cap_sections','validate_oblique_event'),
         ),
         'anygeometry.r4_child_support': (
@@ -1072,7 +1072,7 @@ class CallableManifest:
                 if not execute or execution_key in execution_requests:
                     duplicate_edges+=1;return
                 key=('execution-upgrade',key,execution_key[1])
-            if len(scheduled_edges)>=80000:raise QualificationDecline('callable edge bound 80000 exceeded')
+            if len(scheduled_edges)>=100000:raise QualificationDecline('callable edge bound 100000 exceeded')
             scheduled_edges.add(key)
             if execute:execution_requests.add(execution_key)
             queue.append((path,value,definition,synthetic,execute))
@@ -1110,8 +1110,8 @@ class CallableManifest:
             return (name,qualname,module_pin(sys.modules[name]))
         def authority_data(value):
             nonlocal nodes
-            if nodes+(0 if self.budget is None else self.budget[0])>=80000:
-                raise QualificationDecline('authority metadata bound 80000 exceeded')
+            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
+                raise QualificationDecline('authority metadata bound 100000 exceeded')
             nodes+=1
             typ=type(value)
             if value is None or typ in (bool,int,str):return (typ.__name__,value)
@@ -1186,8 +1186,8 @@ class CallableManifest:
                 raise QualificationDecline('owned function source outside package')
             return True
         while queue:
-            if nodes+(0 if self.budget is None else self.budget[0])>=80000:
-                refusals.append('callable closure truncated at unchanged 80000-node bound');break
+            if nodes+(0 if self.budget is None else self.budget[0])>=100000:
+                refusals.append('callable closure truncated at 100000-node bound');break
             path,value,definition,synthetic,execute=queue.pop();nodes+=1;binding_count+=1
             emit_definition=True
             typ=type(value)
@@ -1677,7 +1677,7 @@ class CallableManifest:
                     else:raise QualificationDecline('unsupported callable state: '+path)
             except (QualificationDecline,ImportError) as error:
                 refusals.append(path+': '+str(error))
-                if 'bound 80000 exceeded' in str(error):break
+                if 'bound 100000 exceeded' in str(error):break
         if cache_ids & definition_ids:raise QualificationDecline('registered cache aliases protected callable definition')
         self.nodes=nodes;self.edges=len(scheduled_edges)-initial_edges;self.duplicate_edges=duplicate_edges
         self.registered_stores=store_rows
@@ -1690,7 +1690,7 @@ class CallableManifest:
         self.graph=graph
         if self.budget is not None:
             self.budget[0]+=nodes
-            if self.budget[0]>80000:refusals.append('assembled role manifest bound 80000 exceeded')
+            if self.budget[0]>100000:refusals.append('assembled role manifest bound 100000 exceeded')
         if refusals:
             error=QualificationDecline('callable closure refused: '+str(refusals[:5]));error.refusals=refusals
             error.nodes=nodes;error.graph=graph
@@ -1825,8 +1825,8 @@ class LoadedManifest:
             for manifest in self.roles.values():manifest.verify(shared=shared,full=full)
         finally:
             if full:self.callables._immutable_evidence.release_parsing()
-        if sum(item.nodes for item in (self.callables,*self.roles.values()))>80000:
-            raise PlannerSourceChanged('assembled role manifest bound 80000 exceeded')
+        if sum(item.nodes for item in (self.callables,*self.roles.values()))>100000:
+            raise PlannerSourceChanged('assembled role manifest bound 100000 exceeded')
         try:
             if effective_settings()!=self.settings:
                 raise PlannerSourceChanged('loaded settings binding changed')

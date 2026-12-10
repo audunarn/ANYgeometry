@@ -1,8 +1,8 @@
 """Clip a certified cylinder section against the finite sides of its plate."""
 
 from dataclasses import dataclass
+from typing import Literal  # noqa: F401 - resolves the string annotation (typing.get_type_hints)
 from fractions import Fraction as F
-from typing import Literal
 
 from .definition_binding import definition_checksum
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_dot
@@ -22,7 +22,8 @@ class PlateEdgeStation:
 
 @dataclass(frozen=True, slots=True)
 class PlateCapEndpoint(CapEndpoint):
-    kind: Literal["authored_plate_side"]
+    # String annotation, as in ``CapEndpoint`` (planning ledger; see ``ObliqueCapEndpoint``).
+    kind: 'Literal["authored_plate_side"]'
     plate_station: PlateEdgeStation
 
 

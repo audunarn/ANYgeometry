@@ -552,7 +552,7 @@ def test_support_deviation_bound_covers_the_stored_rounded_arc():
     assert bound is not None and bound * bound >= miss_sq
 
 
-def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform():
+def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform(monkeypatch):
     # Owner decision 39: the stated ulp bounds of r4_query_trim (numpy cos/sin
     # within 1 ulp; sample_arc / sample_straight evaluation error) are checked
     # here against exact enclosures, and the exact stored-arc margin is checked
@@ -560,13 +560,20 @@ def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform():
     # authored circle.
     import random
     from fractions import Fraction
+    import dataclasses
     import numpy as np
-    from anygeometry import GeometryModel
+    from anygeometry import GeometryModel, arrangement_geometry, r4_query_trim
     from anygeometry.arrangement_geometry import freeze_edge
     from anygeometry.curves import sample_arc, sample_straight
     from anygeometry.curved_intersections import _exact_circumcircle
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_query_trim import _ARC_EVALUATION_BOUND, _LINE_EVALUATION_BOUND, _rounding_margin, _sqrt_bounds
+
+    # The constants are the derivations stated at their definition (2 x 2^-48 and
+    # 4 x 2^-51); the measured errors below must stay within the underived halves.
+    arc_derived, line_derived = Fraction(1, 2**48), Fraction(1, 2**51)
+    assert _ARC_EVALUATION_BOUND == 2 * arc_derived
+    assert _LINE_EVALUATION_BOUND == 4 * line_derived
 
     rng = random.Random(20261209)
     engine = Canonical(1)
@@ -612,19 +619,46 @@ def test_stated_arc_and_line_evaluation_bounds_hold_on_this_platform():
                 parts = [Fraction(frame.center[i]) + radius * Fraction(frame.e1[i]) * c + radius * Fraction(frame.e2[i]) * s
                          for c in (cosine.lo, cosine.hi) for s in (sine.lo, sine.hi)]
                 error = max(abs(Fraction(evaluated[i]) - p) for p in parts)
-                assert error <= _ARC_EVALUATION_BOUND * (radius + abs(Fraction(frame.center[i])))
-            for point in (evaluated, stored_point):
-                # numpy evaluation of the stored arc adds its own rounding (at most the stated bound)
-                slack = _ARC_EVALUATION_BOUND * sum(radius + abs(Fraction(x)) for x in frame.center)
-                assert distance_to_circle_lo(point, circle) <= (margin + slack) ** 2
+                assert error <= arc_derived * (radius + abs(Fraction(frame.center[i])))
+            # query points are covered by the margin alone
+            assert distance_to_circle_lo(evaluated, circle) <= margin ** 2
+            # numpy evaluation of the stored arc adds its own rounding (at most the stated bound)
+            slack = _ARC_EVALUATION_BOUND * sum(radius + abs(Fraction(x)) for x in frame.center)
+            assert distance_to_circle_lo(stored_point, circle) <= (margin + slack) ** 2
             checked += 1
         a, b = points[0], points[1]
         for t in (rng.random(), 0.5):
             value = sample_straight(np.asarray(a), np.asarray(b), np.array([t]))[0]
             for i in range(3):
                 exact_value = Fraction(a[i]) + Fraction(t) * (Fraction(b[i]) - Fraction(a[i]))
-                assert abs(Fraction(value[i]) - exact_value) <= _LINE_EVALUATION_BOUND * (abs(Fraction(a[i])) + abs(Fraction(b[i])))
+                assert abs(Fraction(value[i]) - exact_value) <= line_derived * (abs(Fraction(a[i])) + abs(Fraction(b[i])))
+        line_model = GeometryModel()
+        line = line_model.add_line(*line_model.add_points([a, b]))
+        assert _rounding_margin(line_model, line) >= _LINE_EVALUATION_BOUND * sum(
+            abs(Fraction(x)) + abs(Fraction(y)) for x, y in zip(a, b))
     assert checked >= 120
+
+    # The arc margin takes both representations and the evaluation term: each
+    # one, made large on its own, must show in the margin.
+    model, edge, _support = _radius_25_arc()
+    shift = Fraction(1, 1024)
+
+    def shifted(value):
+        return (value[0], value[1], value[2] + float(shift))
+
+    stored, frame = freeze_edge(model, edge), model.arc_frame(edge)
+    with monkeypatch.context() as patch:     # stored arc (trim membership) off the authored circle
+        moved = dataclasses.replace(stored, center=shifted(stored.center))
+        patch.setattr(arrangement_geometry, "freeze_edge", lambda *_: moved)
+        assert _rounding_margin(model, edge) >= shift
+    with monkeypatch.context() as patch:     # ArcFrame (query points) off the authored circle
+        moved = dataclasses.replace(frame, center=np.asarray(shifted(frame.center)))
+        patch.setattr(model, "arc_frame", lambda *_: moved)
+        assert _rounding_margin(model, edge) >= shift
+    with monkeypatch.context() as patch:     # sample_arc evaluation error
+        patch.setattr(r4_query_trim, "_ARC_EVALUATION_BOUND", Fraction(1))
+        assert _rounding_margin(model, edge) >= sum(
+            Fraction(frame.radius) + abs(Fraction(float(x))) for x in frame.center)
 
 
 def test_trim_event_boxes_cover_the_authored_arc_endpoint(monkeypatch):
@@ -663,3 +697,93 @@ def test_trim_event_boxes_cover_the_authored_arc_endpoint(monkeypatch):
     below = engine._Bounds(np.array((0., -4., 0.)), np.array((0., -3., 0.)))
     above = engine._Bounds(np.array((0., -2.5, 0.)), np.array((0., -2., 0.)))
     assert distance(below, above) == 0.5 and distance(below, above, 0.5) == 0.0
+
+
+def test_a_projected_point_query_forms_no_radial_error():
+    """Codex r1 on decision 60 (MEDIUM): a projected point query formed the span ends' radial errors before
+    dropping them. A line whose published end reaches past a cone's apex (by 2**-55) has a lift but no radial
+    error, so the query at a loop vertex refused; the projected measure needs none and decides Boundary."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, c)
+    assert loop.classify(uv, 1e-9, projected=True) == "Boundary"
+
+
+def test_a_projected_point_query_measures_the_exact_trim_only():
+    """Codex r2 on decision 60 (MEDIUM): the projected query still enclosed the evaluator's published output, whose
+    line end reaches past the cone's apex, so a query well outside the projected trim refused. Point queries now
+    measure to the exact authored trim projected onto the support (owner decisions 28, 60): Exterior."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, (0.477668244562803, -0.14776010333066977, -0.5))
+    assert loop.classify(uv, 1e-9, projected=True) == "Exterior"
+
+
+@pytest.mark.parametrize("r", [1., 1+2**-30])
+def test_the_boundary_witness_searches_the_projected_trim(r):
+    """Codex r2 on decision 60 (MEDIUM): the witness search scored the authored (off-support) span against the
+    query's patch point, so a loop 2**-30 off the support lost the Boundary its projection has."""
+    from anygeometry import Cylinder
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point, _loop_state
+    from test_r4_published_span import StoredChart
+
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2, -.3, 1))
+    corners = ((r, 0., .1), (r, 0., 1.1), (r, r*2**-15, 1.1), (r, r*2**-15, .1))
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q))
+                                         for p, q in zip(corners, corners[1:]+corners[:1])))
+    uv, _offset = _lift_point(chart, (1., 0., .6+2**-50))
+    assert _loop_state(loop, uv, 2**-50, {}) == "Boundary"
+
+
+def test_no_boundary_witness_beyond_a_cone_apex():
+    """Codex r3 (HIGH, exposed by the projected witness search): a trim beyond a full-turn cone's apex lifts to
+    its own angle, but its patch point lies across the axis, near this query; the witness certified Boundary
+    where the actual trim is in the opposite quadrant. No witness at or beyond an apex: classify decides (it
+    refuses here, as before the projected search)."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point, _loop_state
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from test_r4_published_span import StoredChart
+
+    r = 2.0**-35
+    chart = StoredChart.bind(1, Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., -math.pi, 2*math.pi))
+    points = ((.6*r, .8*r, -r), (.3*r, .4*r, -r/2), (0., r/2, -r/2), (0., r, -r))
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in zip(points, points[1:]+points[:1])))
+    uv, _offset = _lift_point(chart, (-.375*r, -.5*r, -.625*r))
+    try:
+        state = _loop_state(loop, uv, r/1024, {})
+    except TrimMembershipRefusal:
+        return
+    assert state != "Boundary"

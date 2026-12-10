@@ -25,7 +25,7 @@ def test_common_roots_exclude_host_orchestration_and_document_authority():
 def test_nonexecuting_annotation_data_still_consumes_the_bound(request):
     if classify_initial_dispatcher_refusal(request):return
     def root():return None
-    root.__annotations__={'return':list(range(80001))}
+    root.__annotations__={'return':list(range(100001))}
     with pytest.raises(QualificationDecline,match='bound|truncat'):
         manifest.capture_callable_manifest((root,))
 

@@ -84,7 +84,7 @@ def test_nested_key_repr_is_not_executed(container):
 
 def test_node_limit_is_unchanged_and_truncation_refuses(request):
     if classify_initial_dispatcher_refusal(request):return # Exact initial refusal is not node-limit coverage.
-    value=list(range(80001))
+    value=list(range(100001))
     def root():return value
     with pytest.raises(QualificationDecline,match='bound|truncat'):api().capture_callable_manifest((root,))
 

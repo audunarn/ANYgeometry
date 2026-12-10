@@ -1,8 +1,8 @@
 """Axis-normal sections with authenticated ports on oblique cylinder caps."""
 
 from dataclasses import dataclass
+from typing import Literal  # noqa: F401 - resolves the string annotation (typing.get_type_hints)
 from fractions import Fraction as F
-from typing import Literal
 
 from .cylinder_angular_lifts import exact_ray
 from .definition_binding import definition_checksum
@@ -30,7 +30,9 @@ class _Section:
 class ObliqueCapEndpoint(CapEndpoint):
     """An endpoint bound to an oblique cap or its existing split vertex."""
 
-    kind: Literal["authored_oblique_cap","authored_oblique_vertex"]
+    # A string annotation, as in ``CapEndpoint``: a typing object in the slots class's annotation cell is
+    # module state the planning ledger declines (tests/test_r4_planning_module_state.py).
+    kind: 'Literal["authored_oblique_cap","authored_oblique_vertex"]'
 
 
 def _overlap(first, second):
