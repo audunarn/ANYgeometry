@@ -1182,6 +1182,9 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
             check()
             engine = Canonical(level)
             try:
+                if depth and quotient.complex(engine, box):
+                    decided = True      # no real branch point on this box (a sliver past a fold end)
+                    break
                 value = _form_value(engine, difference, _branch_points(data, engine, box))
                 if max(value.lo*value.lo, value.hi*value.hi) <= limit:
                     decided = True
@@ -1191,14 +1194,15 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
             if depth == 0 and level < L_MAX:
                 continue        # the original 16-piece proof first, at every level (its outcomes unchanged)
             try:
-                lower, upper = quotient.bounds(engine, box)
+                lower, upper, real = quotient.bounds(engine, box)
             except _BudgetExhausted:
                 continue
             if upper <= limit:
                 decided = True
                 break
-            if lower > limit:
-                _refuse("the branch leaves the tolerance band of the support (proved)")
+            if real and lower > limit:
+                # every ruling of the box has a real branch point (B^2 - 4AC > 0 proved), all outside
+                _refuse("the branch is proved outside the residual tolerance band |Q|/scale <= tol of the support")
         if decided:
             continue
         if depth == BAND_DEPTH:
@@ -1245,8 +1249,19 @@ class _BandQuotient:
             raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
         return ends[0].lo, ends[1].hi
 
+    def complex(self, engine, box):
+        """Whether ``B2^2 - 4 A2 C2 < 0`` is proved on the whole box: the branch has no real point there."""
+        data = self.data
+        if data.linear2:
+            return False
+        lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
+        p, d = data.ruling_boxes(engine, engine.box(lo, hi))
+        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+        return engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).hi < 0
+
     def bounds(self, engine, box):
-        """Bounds ``(lower, upper)`` of ``Q3^2`` on this branch over the chart box."""
+        """Bounds ``(lower, upper)`` of ``Q3^2`` at the real branch points over the chart box, and whether
+        every ruling of the box is proved to have a real branch point (only then is ``lower`` a witness)."""
         data = self.data
         lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
         first, last = self._variable(engine, lo, hi)
@@ -1258,10 +1273,12 @@ class _BandQuotient:
         bottom = min(abs(v) for v in values) if min(values) > 0 or max(values) < 0 else Fraction(0)
         u = engine.box(lo, hi)
         p, d = data.ruling_boxes(engine, u)
-        a2, b2, _c2 = data.abc_boxes(engine, data.second_form, p, d)
+        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
         if data.linear2:
             factor = b2 if self.zero3 else engine.square(b2)
+            real = True                         # s = -C2/B2 with B2 != 0 (the factor excludes zero)
         else:
+            real = engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).lo > 0
             sibling = _form_value(engine, self.other_form, _branch_points(self.sibling, engine, box))
             factor = engine.mul(a2 if self.zero3 else engine.square(a2), sibling)
         if data.angular:
@@ -1272,7 +1289,7 @@ class _BandQuotient:
         if factor.lo <= 0 <= factor.hi:
             raise _BudgetExhausted()
         small, large = min(abs(factor.lo), abs(factor.hi)), max(abs(factor.lo), abs(factor.hi))
-        return (bottom/large)**2, (top/small)**2
+        return (bottom/large)**2, (top/small)**2, real
 
 
 def _complex_contact(data, engine, root):

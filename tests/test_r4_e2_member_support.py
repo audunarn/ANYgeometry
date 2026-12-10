@@ -751,5 +751,27 @@ def test_decision_61_a_plane_ruled_branch_in_a_boundary_plane_is_certified_by_th
         assert curve._legacy_roots_on(plane, tolerance=1e-9) is None
         assert curve.roots_on(plane, tolerance=1e-9) is None
         shifted = _plane(tuple(o+5e-9*n for o, n in zip(origin, normal)), normal)
-        with pytest.raises(R4MemberSupportRefusal, match="band"):
+        with pytest.raises(R4MemberSupportRefusal, match="proved outside the residual tolerance band"):
             certify_branch_support(curve, shifted, 1e-9, None, lambda: None)
+
+
+def test_decision_61_codex_r1_a_proved_band_violation_needs_a_real_branch_point():
+    """Codex r1 (medium): rulings ``(1+7h-t, 6t+s, 0)`` on ``t in [0, 16h]`` against the unit cylinder about
+    ``(0, -1, z)``; branch -1 is real only on ``[7h, 16h]``, where it lies within ``c`` of the plane
+    ``y = -1-c``.  On ``[0, h]`` both roots are complex: the quotient's lower bound there is no witness, so
+    the answer is the unproved refusal (a fold end keeps the sibling factor near zero), not a proved violation."""
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    h = 2.**-48
+    c = 4*math.sqrt(h)
+    first = BezierRuledSupport(controls=((1+7*h, 0., 0.), (.5+7*h, 3., 0.), (7*h, 6., 0.)), direction=(0., 1., 0.))
+    second = QuadricSupport(kind='cylinder', origin=(0., -1., 0.), axis=(0., 0., 1.), radius=1.0, slope=0.0,
+                            matrix=(), linear=(), constant=0.0, u_vector=(), v_vector=())
+    curve = BezierQuadricCurve(first=first, second=second, start=0.0, sweep=16*h, branch=-1,
+                               parameterization='both_sine')
+    plane = _plane((0., -1-c, 0.), (0., 1., 0.))
+    assert curve._legacy_roots_on(plane, tolerance=c+h) is None
+    with pytest.raises(R4MemberSupportRefusal, match="not proved within the tolerance band"):
+        certify_branch_support(curve, plane, c+h, None, lambda: None)
