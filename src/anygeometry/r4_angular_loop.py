@@ -1214,6 +1214,12 @@ class AngularLoop:
         chart = self.chart
         if type(chart.support) is not Cylinder:
             return singles
+        # Taken only inside the decision-38 envelope (its scope), although the argument above needs no magnitude
+        # bound (Codex merge r2).
+        if "envelope" not in self._memo:
+            self._memo["envelope"] = _chart_envelope(chart) is not None
+        if not self._memo["envelope"]:
+            return singles
         height = abs(chart.height)
         factor = 1-self.metric_error
 
