@@ -1081,16 +1081,15 @@ def test_r6_admission_predicates_do_not_raise():
     assert MaterialDomain(0, _plane(), (plane_loop,))._junction_rule_applies(plane_loop, 10**400) is False
 
 
-def test_r6_far_cylinder_level_keeps_the_parent_exception():
-    """Review R6 P2-2: the strip fixture with query v = 1e308 overflows the level offset (v * height) in the
-    parent as well (GeometryError); it must be outside the domain, not claimed by it."""
-    from anygeometry.errors import GeometryError
+def test_r6_far_cylinder_level_is_outside_the_domain():
+    """Review R6 P2-2: the strip fixture with query v = 1e308 is not admitted and is not claimed by the domain.
+    Main raised GeometryError (overflow of v * height); R4's exact arithmetic does not overflow and answers
+    'outside' (owner decision 2026-12-09)."""
     domain, _up = _strip()
     loop = domain.boundaries[0]
     scale = domain._float_ray_scale(loop)
     assert not domain._junction_query_admitted((0.045, 1e308), scale)
-    with pytest.raises(GeometryError, match="invalid trigonometric root constraint"):
-        domain.contains_loop(loop, (0.045, 1e308), _TOL)
+    assert domain.contains_loop(loop, (0.045, 1e308), _TOL) is False
     # The tripod's own queries stay admitted; the bound is 2**32 loop scales in world units.
     for v in (20./52, 44./52, 4./52, 0., 1., 1e6/52):
         assert domain._junction_query_admitted((0.045, v), scale)

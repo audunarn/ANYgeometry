@@ -226,8 +226,13 @@ def test_a_witnessed_pair_returns_only_through_the_checked_return():
 
 def test_the_route_signature_is_mains():
     import inspect
-    assert list(inspect.signature(bi._TopologyRoute.pair).parameters) == [
+    parameters = inspect.signature(bi._TopologyRoute.pair).parameters
+    assert list(parameters)[:8] == [
         "self", "first", "second", "model", "tolerance", "check", "point_contacts", "face_tolerances"]
+    # R4 adds one keyword-only switch, off unless the experimental R4 contexts are active: main's positional
+    # signature is unchanged and ordinary calls omit the keyword (owner decision 2026-12-09).
+    assert list(parameters)[8:] == ["cap_events"]
+    assert parameters["cap_events"].kind is inspect.Parameter.KEYWORD_ONLY and parameters["cap_events"].default is False
     assert not hasattr(bi, "_GateOutcome") and not hasattr(bi, "_ROUTE_PAIR")
 
 

@@ -38,6 +38,7 @@ from . import r4_cylinder_ordering as _r4_order
 from . import r4_default_ordering as _r4_default_order
 from .r4_native_partial_trim import NativePartialLoop
 from . import r4_angular_loop
+from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
 
@@ -181,7 +182,7 @@ def _cylinder_chart_window(support, margin):
     return .5 - half + margin, .5 + half - margin
 
 
-def _cylinder_loop_admitted(support, loop, scale) -> bool:
+def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
     """Whether ``loop`` (lines and elliptic arcs) is seam-free on the Cylinder ``support`` (review R5).
 
     MaterialDomain.uv picks each point's angle period per curve: a loop that touches the chart's cut, or a
@@ -208,18 +209,61 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
     def perpendicular(vector):
         return vector - float(vector @ axis) * axis
 
+    from .exact_predicates import exact
+    from .r4_angular_loop import station_uv
+    from .r4_default_ordering import StoredChart
+
+    chart = StoredChart.bind(face_id, support)
+    undecided = []
+
+    def at_most(box, bound):
+        """True/False when every/no value of ``box`` is <= ``bound`` (a float or Fraction); None if undecided."""
+        bound = exact(bound)
+        return True if box.hi <= bound else (False if box.lo > bound else None)
+
+    def difference(first, second):
+        from .exact_predicates import Box
+        return Box(first.lo-second.hi, first.hi-second.lo)
+
+    def magnitude(box):
+        from .exact_predicates import Box
+        return Box(0 if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi)), max(abs(box.lo), abs(box.hi)))
+
+    def verdict(value):
+        """False ends the admission now; None is a comparison the exact chart does not decide."""
+        if value is None:
+            undecided.append(value)
+        return value is not False
+
+    # The chart u of the stations are the stored chart's exact boxes (certified lift), not the float
+    # ``local_uv`` whose angle snaps within 64 eps: an undecided comparison is a typed refusal, never a silent
+    # "not admitted".
     for path in loop:
         curve = path.curve
-        us = [float(support.local_uv(curve.evaluate(t))[0]) for t in (0., .5, 1.)]
-        if not all(low <= u <= high for u in us):
+        us = [station_uv(chart, curve, t)[0] for t in (0., .5, 1.)]
+        inside = []
+        for box in us:
+            top, bottom = at_most(box, high), at_most(type(box)(-box.hi, -box.lo), -exact(low))
+            if top is False or bottom is False:
+                inside.append(False)
+            elif top is None or bottom is None:
+                inside.append(None)
+            else:
+                inside.append(True)
+        if not all(verdict(value) for value in inside):
             return False
-        if full and not (abs(us[1] - us[0]) <= half_period and abs(us[1] - us[2]) <= half_period):
-            return False
+        if full:
+            near = [at_most(magnitude(difference(us[1], us[i])), half_period) for i in (0, 2)]
+            if not all(verdict(value) for value in near):
+                return False
         if type(curve) is LinePath:
             start = perpendicular(np.asarray(curve.start, dtype=float) - origin)
             end = perpendicular(np.asarray(curve.end, dtype=float) - origin)
             reach = max(float(np.linalg.norm(start)), float(np.linalg.norm(end))) - float(np.linalg.norm(end - start))
-            if not (reach >= .5 * radius and abs(us[2] - us[0]) * abs(sweep) <= math.pi - margin * abs(sweep)):
+            if not reach >= .5 * radius:
+                return False
+            span = at_most(magnitude(difference(us[2], us[0])), exact(math.pi - margin * abs(sweep)) / exact(abs(sweep)))
+            if not verdict(span):
                 return False
         else:                                                         # EllipticArc (clause (a))
             centre = perpendicular(np.asarray(curve.center, dtype=float) - origin)
@@ -230,8 +274,16 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
             if not (spread > 0 and abs(normal) / spread - float(np.linalg.norm(centre)) >= .5 * radius):
                 return False
             direction = math.copysign(1., normal) * math.copysign(1., float(curve.sweep_angle)) * math.copysign(1., sweep)
-            if not direction * (us[2] - us[0]) >= margin:
+            advance = difference(us[2], us[0])
+            if direction < 0:
+                advance = type(advance)(-advance.hi, -advance.lo)
+            bound = exact(margin)
+            if not verdict(True if advance.lo >= bound else (False if advance.hi < bound else None)):
                 return False
+    if undecided:
+        from .r4_trim_membership import TrimMembershipRefusal
+        raise TrimMembershipRefusal(face_id, "cylinder_loop_admission",
+                                    "a seam-free window comparison is not decided by the exact station chart")
     return True
 
 
@@ -379,12 +431,15 @@ class MaterialDomain:
 
     def _measure_float_ray_scale(self, loop) -> float:
         """The loop's scale, inf outside the domain; any conversion, overflow or arithmetic error in the
-        measurement (exact coordinates beyond float range, ...) also means outside, never an exception."""
+        measurement (exact coordinates beyond float range, ...) also means outside, never an exception, except the typed
+        R4 refusals (TrimMembershipRefusal, AngularPatchRefusal): an undecided exact chart is not 'outside'."""
         try:
             with np.errstate(all="ignore"):
                 scale = self._measure_float_ray_scale_unguarded(loop)
             return scale if scale == scale else math.inf       # NaN: outside
-        except _ADMISSION_ERRORS:
+        except _ADMISSION_ERRORS as error:
+            if isinstance(error, (_r4_trim.TrimMembershipRefusal, AngularPatchRefusal)):
+                raise                                           # an undecided exact chart is a refusal, not 'outside'
             return math.inf
 
     def _measure_float_ray_scale_unguarded(self, loop) -> float:
@@ -401,7 +456,7 @@ class MaterialDomain:
             return math.inf
         scale = max([float(np.max(np.abs(np.asarray(support.origin, dtype=float)))), extra,
                      *(_curve_float_scale(path.curve) for path in loop)])
-        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale):
+        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale, self.face_id):
             return math.inf
         return scale
 
@@ -3418,10 +3473,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         if exact_cells:
             exact_chains.append(chain)
             return
-        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance)
+        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
+                                               boundaries=probe_bounds, check=check)
         if item is not None:
             cycles.append(item)
-    _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit)
+    # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
+    # must clear every arrangement edge (_float_cycle), bound once and only when that route is taken.
+    walked = []
+    _walk_cycles(edges, endpoints_by_edge, outgoing, check, walked.append)
+    probe_bounds = _ArrangementProbeBounds(domain, edges, walked, check)
+    for chain in walked:
+        visit(chain)
 
     if exact_cells and deferred:
         cells, retained, outer_area = _certified_planar_cells(
@@ -3569,10 +3631,40 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
             visit(tuple(chain))
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
-    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material)."""
-    loop = tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+class _ArrangementProbeBounds:
+    """Clearance pieces of every arrangement edge for ``certified_left_probe``, bound on first use: the spans and
+    connectors of every walked half-edge cycle, and the spans of edges in no walked cycle."""
+
+    def __init__(self, domain, edges, chains, check=None):
+        self.domain, self.edges, self.chains, self.check, self.pieces = domain, edges, tuple(chains), check, None
+
+    def __call__(self):
+        if self.pieces is None:
+            chart = self.domain._stored_angular_chart()
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
+            seen = {e for chain in self.chains for e, _ in chain}
+            for index in range(len(self.edges)):
+                if index not in seen:
+                    if self.check is not None:
+                        self.check()
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+            self.pieces = r4_angular_loop.ProbePieces(pieces)
+        return self.pieces
+
+
+def _chain_loop(edges, chain):
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
                  for e, direction in chain)
+
+
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
+    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
+
+    ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
+    only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
+    polled by the probe's clearance walk and classifiers."""
+    loop = _chain_loop(edges, chain)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
@@ -3581,6 +3673,37 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if (type(domain.support) in (Cylinder, Cone) and domain._r4_trim_certificate(require_cylinder=True) is None
+            and domain._partial_trim_certificate() is None):
+        # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
+        # and midpoint are not decisions of this route. Owner decision 15 (probe session, open item 1): the step
+        # is proved clear of every arrangement edge except the source edge (certified_left_probe: 32 tolerances,
+        # then halved), so the probe lies in this cycle's face or across the source edge. Crossing the source
+        # edge (a domain boundary piece) can flip materialness, so the probe must also lie on the cycle's own side:
+        # inside its own loop for a positive cycle, outside it for a negative one; otherwise the step does not
+        # decide. A cleared probe within a boundary's tolerance band (Boundary) does not decide either: the next,
+        # shorter step is tried (Codex task-4 round 1).
+        chart = domain._stored_angular_chart()
+        bind = r4_angular_loop.AngularLoop.bind
+        own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
+                                                                                  domain.boundaries[1:]]
+        own_side = "Interior" if area > 0 else "Exterior"
+
+        def decide(point):
+            if own.classify(point, tolerance, check=check, far_runs=True) != own_side:
+                return None
+            states = [outer.classify(point, tolerance, check=check)]
+            states.extend(hole.classify(point, tolerance, check=check) for hole in holes)
+            if states[0] == "Exterior" or "Interior" in states[1:]:
+                return False
+            if states[0] == "Interior" and all(state == "Exterior" for state in states[1:]):
+                return True
+            return None
+        if boundaries is None:
+            boundaries = _ArrangementProbeBounds(domain, edges, [chain], check)
+        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
+                                                        check=check)
+        return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
     probe = domain.left_probe(middle, tangent, 2*tolerance)
@@ -4046,7 +4169,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     if not any(index in moved for index, _direction in chain):
                         item = old
                     else:
-                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance)
+                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance,
+                                            check=check)
                         if (item is None) != (old is None) or (item is not None and (item[2] > 0) != (old[2] > 0)):
                             same[0] = False
                     if item is not None:

@@ -842,6 +842,7 @@ def qualified_line_cylinder(
 
     def patch_parameters(witness: np.ndarray) -> tuple[float, float] | None:
         try:
+            # coordinate-only: membership of the witness in the patch is decided by admit() (angular_patch_contains), independently of u, v; they are only the reported second_parameter (they must be finite or the result is UNCLASSIFIED)
             u, v = getattr(cylinder, "local_uv")(witness)
         except (AttributeError, ValueError, GeometryError, np.linalg.LinAlgError):
             return None
