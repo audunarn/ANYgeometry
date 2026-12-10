@@ -476,37 +476,59 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         normal = np.cross(second.axis, radial)
         events.extend(_plane_branch_events(first, second, normal, float(normal @ second.origin),
                                            angle_tolerance, cancellation_check))
-    events = _ordered(events, first, angle_tolerance)
-    curves, points = [], []
-    for start, end in zip(events, events[1:]):
-        angle = .5*(start+end)
-        if abs(n0+nc*math.cos(angle)+ns*math.sin(angle)) > magnitude*second.radius:
-            continue
-        def regular(at):
-            # Simple transitions need a square chart; a double contact has
-            # a finite one-sided derivative in the linear angular chart.
-            return any(abs(at-item) <= angle_tolerance for item in transition) and abs(-nc*math.sin(at)+ns*math.cos(at)) > angle_tolerance
-        left, right = regular(start), regular(end)
-        mode = "both_sine" if left and right else "left_square" if left else "right_square" if right else "linear"
-        for branch in (-1, 1):
-            curve = CylinderIntersectionCurve(first, second, start, end-start, branch, mode)
-            point = curve.evaluate(.5)
-            if both_patch_candidates(_inside, first, second, point, tolerance):
-                curves.append(curve)
-    for angle in transition:
-        base = first.origin+first.radius*(math.cos(angle)*e1+math.sin(angle)*e2)
-        project = np.eye(3)-np.outer(second.axis, second.axis)
-        q, w = project @ (base-second.origin), project @ first.axis
-        point = base-float(q @ w)/float(w @ w)*first.axis
-        if both_patch_candidates(_inside, first, second, point, tolerance) and not any(
-            np.linalg.norm(point-curve.evaluate(t)) <= tolerance
-            for curve in curves for t in (0., 1.)):
-            points.append(tuple(point))
-    result = SupportIntersection(curves=tuple(curves), points=tuple(points))
+    def records(events, transition):
+        events = _ordered(events, first, angle_tolerance)
+        curves, points = [], []
+        for start, end in zip(events, events[1:]):
+            angle = .5*(start+end)
+            if abs(n0+nc*math.cos(angle)+ns*math.sin(angle)) > magnitude*second.radius:
+                continue
+            def regular(at):
+                # Simple transitions need a square chart; a double contact has
+                # a finite one-sided derivative in the linear angular chart.
+                return any(abs(at-item) <= angle_tolerance for item in transition) and abs(-nc*math.sin(at)+ns*math.cos(at)) > angle_tolerance
+            left, right = regular(start), regular(end)
+            mode = "both_sine" if left and right else "left_square" if left else "right_square" if right else "linear"
+            for branch in (-1, 1):
+                curve = CylinderIntersectionCurve(first, second, start, end-start, branch, mode)
+                point = curve.evaluate(.5)
+                if both_patch_candidates(_inside, first, second, point, tolerance):
+                    curves.append(curve)
+        for angle in transition:
+            base = first.origin+first.radius*(math.cos(angle)*e1+math.sin(angle)*e2)
+            project = np.eye(3)-np.outer(second.axis, second.axis)
+            q, w = project @ (base-second.origin), project @ first.axis
+            point = base-float(q @ w)/float(w @ w)*first.axis
+            if both_patch_candidates(_inside, first, second, point, tolerance) and not any(
+                np.linalg.norm(point-curve.evaluate(t)) <= tolerance
+                for curve in curves for t in (0., 1.)):
+                points.append(tuple(point))
+        return SupportIntersection(curves=tuple(curves), points=tuple(points))
+
     # R4 E6 slice 3b: the records are proved against the exact verdict of the round supports (owner decision B), or
     # the pair refuses (NonparallelCylinderCertificateRefusal).
-    from .r4_legacy_nonparallel_cylinders import certify_nonparallel_pair
-    certify_nonparallel_pair(first, second, result, tolerance, check, nodes=nodes)
+    from .r4_legacy_nonparallel_cylinders import (NonparallelCylinderCertificateRefusal, certify_nonparallel_pair,
+                                                  missing_exact_events)
+    result = records(events, transition)
+    try:
+        certify_nonparallel_pair(first, second, result, tolerance, check, nodes=nodes)
+    except NonparallelCylinderCertificateRefusal:
+        # R4 E6 slice 3 (owner decision 72, a stated changed result): where the records above are refused, the exact
+        # events of the round verdict with no float event within angle_tolerance (a window-end plane within 1e-16 rad
+        # of parallel to the first axis, whose float denominator is not zero) are added and the records rebuilt and
+        # proved again. Records that certify unchanged are published unchanged; a repair that does not certify
+        # refuses with the original reason.
+        added, added_folds = missing_exact_events(first, second, events, angle_tolerance, check)
+        if not added:
+            raise
+        repaired = records([*events, *added], [*transition, *added_folds])
+        try:
+            certify_nonparallel_pair(first, second, repaired, tolerance, check, nodes=nodes)
+        except NonparallelCylinderCertificateRefusal:
+            pass
+        else:
+            return repaired
+        raise
     return result
 
 

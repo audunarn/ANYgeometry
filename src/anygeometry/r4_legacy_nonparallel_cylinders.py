@@ -1049,7 +1049,10 @@ def exact_nonparallel_verdict(first, second, check=lambda: None):
     for level in range(L_MAX+1):
         engine = Canonical(level)
         try:
-            for tau0 in _ROTATIONS:
+            for rotation in _ROTATIONS:
+                # A fresh value: the verdict is memoised (``_MEMO``), and a memo entry holding the module's own
+                # ``_ROTATIONS`` element is declined by the planning ledger (registered cache aliases a definition).
+                tau0 = Fraction(rotation.numerator, rotation.denominator)
                 try:
                     return _assemble(engine, src, tau0, check)
                 except _ChartBoundary:
@@ -1147,6 +1150,41 @@ def _prepare(first, second, check):
         uncertain.append(unsure)
     wrap = e.add(src.window1[0], e.mul(e.pi(), 2)) if verdict.closed_turn else None
     return _Prepared(verdict, points, uncertain, wrap, src, charts)
+
+
+def missing_exact_events(first, second, events, angle_tolerance, check):
+    """``(angles, fold angles)``: exact events of the round verdict the legacy event list misses (owner decision 72).
+
+    Additive only: an exact event is returned when it bounds a change of material on a branch (or is an isolated
+    contact), its angle enclosure is narrower than ``angle_tolerance / 4``, and no legacy event (and no event already
+    returned) lies within ``angle_tolerance`` of its float angle, so the legacy merge of near events keeps every
+    existing event and every record that already has all its events stays bit-identical. A verdict that refuses adds
+    nothing (the certificate then refuses the pair). Each returned angle is the float nearest the enclosure's
+    midpoint; the certificate proves the resulting records like any other.
+    """
+    try:
+        prepared = _prepared(first, second, check)
+    except RoundCylinderRefusal:
+        return [], []
+    verdict = prepared.verdict
+    material, pieces = verdict.material, len(verdict.material)
+    isolated = {index for index, _ in verdict.isolated}
+    width = exact(angle_tolerance)/4
+    added, folds = [], []
+    for index, event in enumerate(verdict.events):
+        before = material[index-1] if index > 0 or verdict.closed_turn else {1: False, -1: False}
+        after = material[index] if index < pieces else {1: False, -1: False}
+        if before == after and index not in isolated:
+            continue
+        if event.angle.hi-event.angle.lo > width:
+            continue
+        angle = float((event.angle.lo+event.angle.hi)/2)
+        if any(abs(angle-other) <= angle_tolerance for other in (*events, *added)):
+            continue
+        added.append(angle)
+        if "fold" in event.kinds():
+            folds.append(angle)
+    return added, folds
 
 
 def _point(engine, src, boxes, box, zs):
