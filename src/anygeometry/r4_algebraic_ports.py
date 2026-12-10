@@ -217,6 +217,7 @@ def coalesce_loop(model, face):
         edges[identifier] = Edge(identifier,start,end,curve)
         simplified.append(OrientedEdge(identifier,True))
     owner = replace(face,loop=tuple(simplified))
-    return SimpleNamespace(faces={face.id:owner},edges=edges,vertex_position=model.vertex_position,
+    return SimpleNamespace(faces={face.id:owner},edges=edges,
+                           tolerance=model.tolerance,vertex_position=model.vertex_position,
                            oriented_start_vertex=lambda use: endpoint(use,False),
                            oriented_end_vertex=lambda use: endpoint(use,True)),owner

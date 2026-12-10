@@ -702,7 +702,9 @@ class MaterialDomain:
             if not _r4_trim.trim_membership_enabled():
                 try:
                     candidate = _r4_trim.certificate_for(model, face_id, material_holes=True)
-                except _r4_trim.TrimMembershipRefusal:
+                except _r4_trim.TrimMembershipRefusal as refusal:
+                    if refusal.predicate == "input_range":
+                        raise
                     candidate = None
             if isinstance(candidate, (_r4_trim.CylinderTrim, _r4_trim.ConeTrim)):
                 partial = candidate, boundaries

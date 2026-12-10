@@ -455,10 +455,11 @@ def test_bezier_ruling_contact_refuses_unrepresentable_station_in_both_direction
     model.set_document_settings(tolerance=TolerancePolicy(length=2.**-60, relative_length=2.**-72))
     before = to_dict(model)
     operands = model.handle("member", member), model.handle("face", face)
+    # Decision 50, B3: this tolerance is outside the supported input range, so planning refuses at entry.
     with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership() as coverage:
-        with pytest.raises(GeometryError, match="junction_incidence: .*no exact binary64"):
+        with pytest.raises(GeometryError, match="input_range: B3"):
             plan_intersections(model, operands, policy="connect")
-    assert coverage["decision:world_point:Boundary"] >= 1
+    assert coverage["refusal:input_range"] >= 1
     assert to_dict(model) == before
 
 
@@ -510,10 +511,11 @@ def test_curved_member_tangent_reaches_storage_refusal_in_both_directions(source
     model.set_document_settings(tolerance=TolerancePolicy(length=2.**-59, relative_length=2.**-72))
     samples = to_dict(model)
     operands = model.handle("member", member), model.handle("face", face)
+    # Decision 50, B3: this tolerance is outside the supported input range, so planning refuses at entry.
     with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership() as coverage:
-        with pytest.raises(GeometryError, match="junction_incidence: .*no (exact )?binary64"):
+        with pytest.raises(GeometryError, match="input_range: B3"):
             plan_intersections(model, operands, policy="connect")
-    assert coverage["decision:world_point:Boundary"] >= 1
+    assert coverage["refusal:input_range"] >= 1
     assert to_dict(model) == samples
 
 
@@ -559,10 +561,11 @@ def test_cone_member_reads_unrounded_boundary_root_before_storing_station(bezier
     model.set_document_settings(tolerance=TolerancePolicy(length=2.**-60, relative_length=2.**-72))
     before = to_dict(model)
     operands = model.handle("member", member), model.handle("face", face)
+    # Decision 50, B3: this tolerance is outside the supported input range, so planning refuses at entry.
     with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership() as coverage:
-        with pytest.raises(GeometryError, match="(junction_incidence:.*binary64|cone_ordering:)"):
+        with pytest.raises(GeometryError, match="input_range: B3"):
             plan_intersections(model, operands, policy="connect")
-    assert coverage["decision:world_point:Boundary"] >= 1
+    assert coverage["refusal:input_range"] >= 1
     assert to_dict(model) == before
 
 
@@ -609,10 +612,11 @@ def test_cone_curved_member_tangent_is_not_lost_on_reversal(source, reverse):
     model.set_document_settings(tolerance=TolerancePolicy(length=2.**-59, relative_length=2.**-72))
     before = to_dict(model)
     operands = model.handle("member", member), model.handle("face", face)
+    # Decision 50, B3: this tolerance is outside the supported input range, so planning refuses at entry.
     with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership() as coverage:
-        with pytest.raises(GeometryError, match="(junction_incidence:.*binary64|cone_ordering:)"):
+        with pytest.raises(GeometryError, match="input_range: B3"):
             plan_intersections(model, operands, policy="connect")
-    assert coverage["decision:world_point:Boundary"] >= 1
+    assert coverage["refusal:input_range"] >= 1
     assert to_dict(model) == before
 
 
@@ -639,7 +643,7 @@ def test_cone_arc_and_ellipse_support_band_uses_finite_carriers():
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_exact_member_face_attachment_decodes_to_the_joint_after_reload(reverse):
-    from anygeometry import apply_intersections, from_dict, to_dict
+    from anygeometry import to_dict
     from anygeometry.tolerance import TolerancePolicy
 
     model, face = _sector()
@@ -649,13 +653,9 @@ def test_exact_member_face_attachment_decodes_to_the_joint_after_reload(reverse)
     operands = model.handle("member", member), model.handle("face", face)
     tolerance = 2.**-51
     model.set_document_settings(tolerance=TolerancePolicy(length=tolerance, relative_length=2.**-75))
+    before = to_dict(model)
+    # Decision 50, B3: this tolerance is outside the supported input range, so planning refuses at entry.
     with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership():
-        plan = plan_intersections(model, operands, policy="connect")
-    apply_intersections(model, plan, policy="connect")
-    reloaded = from_dict(to_dict(model))
-    for state in (model, reloaded):
-        attachment, = state.attachments.values()
-        uv = tuple(span.start for span in attachment.target_parameters)
-        assert tuple(state.face_point(attachment.target_id, *uv)) == (3., 4., 1.)
-        assert 0. < attachment.max_residual <= attachment.tolerance_used == tolerance
-        assert sum(tuple(vertex.position) == (3., 4., 1.) for vertex in state.vertices.values()) == 1
+        with pytest.raises(GeometryError, match="input_range: B3"):
+            plan_intersections(model, operands, policy="connect")
+    assert to_dict(model) == before

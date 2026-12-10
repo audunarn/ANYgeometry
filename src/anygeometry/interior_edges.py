@@ -444,7 +444,7 @@ def _coalesced_trim(model, face):
         edges[index] = Edge(index, stations[0], stations[-1], Straight())
         simplified.extend((cap, OrientedEdge(index, True)))
     view = SimpleNamespace(faces={face.id: replace(face, loop=tuple(simplified))}, edges=edges,
-                           vertex_position=model.vertex_position,
+                           tolerance=model.tolerance, vertex_position=model.vertex_position,
                            oriented_start_vertex=lambda use: vertex(use, False),
                            oriented_end_vertex=lambda use: vertex(use, True))
     return certificate_for(view, face.id)

@@ -246,6 +246,11 @@ def test_trace_witness_does_not_snap_an_exterior_point_onto_the_seam(stored_star
     face = model.add_face_from_loop(tuple(OrientedEdge(*use) for use in loop), surface=support)
     trim = r4_query_trim.QueryTrim(model, face)
     theta = start - 2e-8
+    if stored_start == "unreduced":
+        # Decision 50, B5: a stored start angle of 2e6 is outside the supported input range.
+        with pytest.raises(r4_query_trim.TrimMembershipRefusal, match="input_range: B5"):
+            trim.contains_trace(np.asarray((cos(theta), sin(theta), .5)), 1e-8)
+        return
     assert not trim.contains_trace(np.asarray((cos(theta), sin(theta), .5)), 1e-8)
     assert trim.contains_trace(np.asarray((.9 * cos(start + .3), .9 * sin(start + .3), .5)), 1e-8)
 

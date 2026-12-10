@@ -200,20 +200,20 @@ def test_projection_refuses_when_trim_band_cannot_be_certified(monkeypatch):
         pytest.fail("projection selected a boundary candidate after an uncertified trim decision")
 
     monkeypatch.setattr(GeometryModel, "_closest_face_boundary_point", boundary_search)
-    with pytest.raises(TrimMembershipRefusal, match="common_verdict"):
+    # Decision 50, B3: 2**-55 is outside the supported input range, so the refusal is at entry.
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
         model.project_to_face(face, target)
-    with pytest.raises(TrimMembershipRefusal, match="common_verdict"):
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
         model.project_to_face_many(face, [target])
     assert to_dict(model) == before
 
 
 def test_standalone_refuses_a_multiple_turn_chart():
-    from anygeometry.r4_angular_patch import AngularPatchRefusal
-
     support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 1, 0, 3*pi)
     loop = (ArrangementPath(LinePath((1, 0, 0), (1, 0, 1))),
             ArrangementPath(LinePath((1, 0, 1), (1, 0, 0))))
-    with pytest.raises(AngularPatchRefusal, match="unbound_full_or_multiple_turn"):
+    # Decision 50, B6: a sweep beyond one turn is outside the supported input range.
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B6"):
         MaterialDomain(1, support, (loop,)).contains_uv((.5, .5), 1e-9)
 
 

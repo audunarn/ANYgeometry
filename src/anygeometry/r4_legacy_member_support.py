@@ -34,8 +34,8 @@ not the length band.  For a cylinder-kind support (radius ``r``, radial distance
 ``rho``, ``Q = rho^2 - r^2``) that band is exactly ``sqrt(r^2+tol^2) - tol <= rho
 <= sqrt(r^2+tol^2) + tol``: its inner edge is inside ``[r-tol, r+tol]``, its outer
 edge is beyond it by ``sqrt(r^2+tol^2) - r < tol^2/(2r)``, which is at most
-``tol/512`` inside the supported input range ``r >= 256*tol``.  Outside that range
-the excess is not bounded by ``tol/512``.  This statement is about cylinder-kind
+``tol/16`` inside the supported input range ``r >= 8*tol`` (owner decisions 70 and
+75).  Outside that range the excess is not bounded by ``tol/16``.  This statement is about cylinder-kind
 supports only.
 
 Any failure inside a proof (overflow, an unseparated root, a budget) is the
@@ -428,7 +428,7 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
     tested nine samples); stations as in ``certify_cylinder_support``.
     On a cylinder-kind support this is a publication approximation: the radial
     distance may exceed ``r + tol`` by less than ``tol^2/(2r)`` (at most
-    ``tol/512`` for ``r >= 256*tol``); see the module header.
+    ``tol/16`` for ``r >= 8*tol``); see the module header.
     With ``authored`` cone data the proof is against the authored cone, not
     the rounded ``quadric`` main computed with (R4 decision 40).
     """
