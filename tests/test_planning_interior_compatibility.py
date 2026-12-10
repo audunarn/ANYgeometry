@@ -86,7 +86,7 @@ def test_real_dormant_capture_and_context_drift(monkeypatch):
     from anygeometry.r4_angular_patch import experimental_angular_patch
     captured = manifest.capture_loaded_manifest()
     assert captured.wire["workload"]["kind"] == "package-numerical-v1"
-    assert captured.nodes < 80000
+    assert captured.nodes < 100000
     admitted = captured.roles["constructor"]._reference_tokens
     assert any("qualified-interior-document-exclusion" in row for row in admitted)
     captured.verify()

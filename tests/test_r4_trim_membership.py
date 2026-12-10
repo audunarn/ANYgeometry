@@ -724,3 +724,37 @@ def test_default_spline_cylinder_query_keeps_bounded_disjoint_shortcut(monkeypat
     assert result.kind.value == "disjoint"
     assert result.diagnostics == ("curve_outside_face_bounds",)
     assert result.certificate.separation_bound > result.tolerance_used
+
+
+@pytest.mark.parametrize("exponent", [31, 32, 33])
+def test_a_curve_station_and_its_published_point_must_agree(exponent):
+    """Codex fold-merge r1 HIGH: an authored-trim station (here a folded CylinderIntersectionCurve) was classified
+    from its exact point only. At t = 1 - 2**-33 the exact point is on the boundary band and the published
+    ``curve.evaluate(t)`` outside it, and ``contains`` answered True. The exact and published points must now give
+    one answer, else a typed refusal (owner decisions 13 and 26)."""
+    import math
+    from fractions import Fraction as F
+
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_fold_station import fold_station_jet
+    from anygeometry.r4_trim_membership import (TrimMembershipRefusal, classify_point, classify_station,
+                                                experimental_trim_membership)
+
+    model, face = _sector()
+    first = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 5., 4.)
+    second = Cylinder((-5, 0, 0), (1, 0, 0), (0, 1, 0), 3., 10.)
+    curve = CylinderIntersectionCurve(first, second, 0., math.asin(.6), -1, "right_square")
+    t = 1-2**-exponent
+    with experimental_trim_membership(), experimental_angular_patch():
+        domain = MaterialDomain.from_model(model, face)
+        certificate = domain._r4_trim_certificate(require_cylinder=True)
+        z = fold_station_jet(Canonical(1), curve, t)[0][2]
+        published = tuple(map(float, curve.evaluate(t)))
+        tolerance = float((-(z.lo+z.hi)/2-F(published[2]))/2)
+        states = classify_station(certificate, curve, t, tolerance).state, classify_point(certificate, published, tolerance).state
+        assert states[0] != states[1]           # the band edge lies between the two points
+        with pytest.raises(TrimMembershipRefusal, match="published"):
+            domain.contains(curve, t, tolerance)

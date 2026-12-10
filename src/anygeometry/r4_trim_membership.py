@@ -1,6 +1,8 @@
 """Experimental D1 membership for source-certified cylinder and cone sectors."""
 from __future__ import annotations
 
+import math
+
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -515,6 +517,11 @@ def _curve_station(engine, certificate, curve, parameter):
         from .r4_cylinder_branch import station_jet
 
         return station_jet(engine, curve, parameter)
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_fold_station import FOLD_PARAMETERIZATIONS, fold_station_jet
+
+        if curve.parameterization in FOLD_PARAMETERIZATIONS:
+            return fold_station_jet(engine, curve, parameter)
     from .branch_curves import BezierQuadricCurve
     if type(curve) is BezierQuadricCurve:
         from .r4_branch_station import branch_jet
@@ -605,6 +612,48 @@ def classify_station(certificate, curve, parameter, tolerance):
         return _local_point(certificate, point)
 
     return _classify(certificate, construct, tolerance, "station")
+
+
+def contains_station(certificate, curve, parameter, tolerance, *, boundary=True):
+    """Closed-material membership of a curve station on an authored trim certificate.
+
+    A station stands for the exact curve point and, at a binary64 parameter, for the point the
+    curve's evaluator publishes there (owner decisions 13 and 26; at zero both signed zeros). Each
+    is classified (``classify_station``, ``classify_point``) and they must give one answer, else a
+    typed refusal: a published point on the other side of the band edge is not decided by the
+    exact one (Codex fold-merge r1 HIGH, every station kind of ``_curve_station``)."""
+    def member(result):
+        return result.state == "Interior" or (result.state == "Boundary" and boundary)
+
+    answer = member(classify_station(certificate, curve, parameter, tolerance))
+    for point in _published_station_points(certificate, curve, parameter):
+        if member(classify_point(certificate, point, tolerance)) != answer:
+            raise TrimMembershipRefusal(certificate.face_id, "published_station",
+                                        "the exact and published station points give different answers")
+    return answer
+
+
+def _published_station_points(certificate, curve, parameter):
+    """The evaluator's published points at a binary64 ``parameter`` (none otherwise)."""
+    import numpy as np
+
+    try:
+        value = exact(parameter)
+    except GeometryError:
+        return ()
+    if not 0 <= value <= 1 or exact(float(value)) != value:
+        return ()
+    points = []
+    for t in ((0.0, -0.0) if value == 0 else (float(value),)):
+        try:
+            with np.errstate(all="ignore"):
+                point = tuple(float(v) for v in curve.evaluate(t))
+        except (ArithmeticError, ValueError, TypeError, GeometryError) as error:
+            raise TrimMembershipRefusal(certificate.face_id, "published_station", str(error)) from error
+        if len(point) != 3 or not all(math.isfinite(v) for v in point):
+            raise TrimMembershipRefusal(certificate.face_id, "published_station", "non-finite published point")
+        points.append(point)
+    return points
 
 
 def classify_left_probe(certificate, curve, parameter, tolerance, offset_tolerance):

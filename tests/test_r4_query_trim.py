@@ -663,3 +663,93 @@ def test_trim_event_boxes_cover_the_authored_arc_endpoint(monkeypatch):
     below = engine._Bounds(np.array((0., -4., 0.)), np.array((0., -3., 0.)))
     above = engine._Bounds(np.array((0., -2.5, 0.)), np.array((0., -2., 0.)))
     assert distance(below, above) == 0.5 and distance(below, above, 0.5) == 0.0
+
+
+def test_a_projected_point_query_forms_no_radial_error():
+    """Codex r1 on decision 60 (MEDIUM): a projected point query formed the span ends' radial errors before
+    dropping them. A line whose published end reaches past a cone's apex (by 2**-55) has a lift but no radial
+    error, so the query at a loop vertex refused; the projected measure needs none and decides Boundary."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, c)
+    assert loop.classify(uv, 1e-9, projected=True) == "Boundary"
+
+
+def test_a_projected_point_query_measures_the_exact_trim_only():
+    """Codex r2 on decision 60 (MEDIUM): the projected query still enclosed the evaluator's published output, whose
+    line end reaches past the cone's apex, so a query well outside the projected trim refused. Point queries now
+    measure to the exact authored trim projected onto the support (owner decisions 28, 60): Exterior."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, (0.477668244562803, -0.14776010333066977, -0.5))
+    assert loop.classify(uv, 1e-9, projected=True) == "Exterior"
+
+
+@pytest.mark.parametrize("r", [1., 1+2**-30])
+def test_the_boundary_witness_searches_the_projected_trim(r):
+    """Codex r2 on decision 60 (MEDIUM): the witness search scored the authored (off-support) span against the
+    query's patch point, so a loop 2**-30 off the support lost the Boundary its projection has."""
+    from anygeometry import Cylinder
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point, _loop_state
+    from test_r4_published_span import StoredChart
+
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2, -.3, 1))
+    corners = ((r, 0., .1), (r, 0., 1.1), (r, r*2**-15, 1.1), (r, r*2**-15, .1))
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q))
+                                         for p, q in zip(corners, corners[1:]+corners[:1])))
+    uv, _offset = _lift_point(chart, (1., 0., .6+2**-50))
+    assert _loop_state(loop, uv, 2**-50, {}) == "Boundary"
+
+
+def test_no_boundary_witness_beyond_a_cone_apex():
+    """Codex r3 (HIGH, exposed by the projected witness search): a trim beyond a full-turn cone's apex lifts to
+    its own angle, but its patch point lies across the axis, near this query; the witness certified Boundary
+    where the actual trim is in the opposite quadrant. No witness at or beyond an apex: classify decides (it
+    refuses here, as before the projected search)."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point, _loop_state
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from test_r4_published_span import StoredChart
+
+    r = 2.0**-35
+    chart = StoredChart.bind(1, Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 0., 1., 1., -math.pi, 2*math.pi))
+    points = ((.6*r, .8*r, -r), (.3*r, .4*r, -r/2), (0., r/2, -r/2), (0., r, -r))
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in zip(points, points[1:]+points[:1])))
+    uv, _offset = _lift_point(chart, (-.375*r, -.5*r, -.625*r))
+    try:
+        state = _loop_state(loop, uv, r/1024, {})
+    except TrimMembershipRefusal:
+        return
+    assert state != "Boundary"
