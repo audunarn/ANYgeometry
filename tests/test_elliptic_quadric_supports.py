@@ -255,15 +255,12 @@ def test_r4_mixed_generator_limits_respect_the_model_tolerance(gap):
     with experimental_angular_patch(), experimental_trim_membership():
         for pair in ((pipe, wall), (wall, pipe)):
             result = query_intersection(model, *pair)
-            if gap > 0:
-                assert result.kind is IntersectionKind.DISJOINT
-                assert not result.components
-            else:
-                assert result.kind is IntersectionKind.CROSS, result.diagnostics
-                component, = result.components
-                # The two support equations meet at exactly (3, 4) in this sector.
-                assert sorted((component.witnesses[0], component.witnesses[-1])) == [(3., 4., low), (3., 4., 2.)]
-        assert to_dict(model) == original
+            # Owner decisions 50 and 78: tolerance 2**-55 is outside the supported input range (B3).
+            assert result.kind is IntersectionKind.UNCLASSIFIED, result.diagnostics
+            assert not result.components
+            diagnostic, = result.diagnostics
+            assert diagnostic.startswith("r4_face_pair_refused:") and diagnostic.endswith("input_range: B3")
+    assert to_dict(model) == original   # serialized outside the R4 guards, which refuse this model
 
 
 def test_shared_generators_are_cut_by_the_patch_of_either_support():
