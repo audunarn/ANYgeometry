@@ -60,6 +60,8 @@ UNIT_ROUNDOFF = Fraction(1, 2**53)
 ROUNDING_ULPS = 64
 ROOT_WIDTH = Fraction(1, 2**90)
 BAND_DEPTH = 12
+#: Chart boxes the branch band proof (decision 61) may examine before it refuses (the 16 pieces included).
+BAND_BOXES = 4096
 
 
 class R4MemberSupportRefusal(R4SupportRefusal):
@@ -1147,6 +1149,11 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
     small and its enclosure over the branch's own enclosure is sharp.  ``Q3`` is the exact pullback of
     ``other``'s stored equation: a plane ``a.(x-o)`` (distance ``|Q3|/|a|``) or a cylinder
     ``radial^2 - r^2`` (``|radial - r| = |Q3|/(radial + r) <= |Q3|/r``).  Other kinds are refused.
+
+    Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
+    through a ruling-line branch), R4 decision 61: the resultant quotient (:class:`_BandQuotient`) on
+    bisected chart boxes, at most ``BAND_DEPTH`` deep and ``BAND_BOXES`` boxes; a box whose lower
+    bound exceeds the band is a proved refusal.  The 16-piece proof above is tried first, unchanged.
     """
     if other.kind == "plane":
         limit = tol*tol*sum(Fraction(v)**2 for v in other.axis)       # bound of Q3^2
@@ -1162,19 +1169,110 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
                         for i in range(3)),
                   tuple(other_form[1][i]-ratio*data.second_form[1][i] for i in range(3)),
                   other_form[2]-ratio*data.second_form[2])
-    for k in range(pieces):
-        box = Box(Fraction(k, pieces), Fraction(k+1, pieces))
-        for level in range(L_MAX+1):
+    quotient = _BandQuotient(data, other_form)
+    pending = [(0, Box(Fraction(k, pieces), Fraction(k+1, pieces))) for k in reversed(range(pieces))]
+    budget = BAND_BOXES
+    while pending:
+        depth, box = pending.pop()
+        budget -= 1
+        if budget < 0:
+            _refuse("the branch is not proved within the tolerance band of the support (box budget)")
+        decided = False
+        for level in (range(L_MAX+1) if depth == 0 else (0, L_MAX)):
             check()
             engine = Canonical(level)
             try:
                 value = _form_value(engine, difference, _branch_points(data, engine, box))
+                if max(value.lo*value.lo, value.hi*value.hi) <= limit:
+                    decided = True
+                    break
+            except _BudgetExhausted:
+                pass
+            if depth == 0 and level < L_MAX:
+                continue        # the original 16-piece proof first, at every level (its outcomes unchanged)
+            try:
+                lower, upper = quotient.bounds(engine, box)
             except _BudgetExhausted:
                 continue
-            if max(value.lo*value.lo, value.hi*value.hi) <= limit:
+            if upper <= limit:
+                decided = True
                 break
-        else:
+            if lower > limit:
+                _refuse("the branch leaves the tolerance band of the support (proved)")
+        if decided:
+            continue
+        if depth == BAND_DEPTH:
             _refuse("the branch is not proved within the tolerance band of the support")
+        middle = (box.lo+box.hi)/2
+        pending.append((depth+1, Box(middle, box.hi)))
+        pending.append((depth+1, Box(box.lo, middle)))
+
+
+class _BandQuotient:
+    """A sharp enclosure of ``Q3`` on the exact branch (R4 decision 61): the resultant identity.
+
+    With ``s+`` this branch's and ``s-`` the sibling's root of the ruling quadratic ``Q2`` (all
+    polynomial in the resultant variable ``v``, ``t`` or ``x = tan(u/2)`` times the weight ``w``),
+    ``Res(Q2, Q3)(v) = w^(2 deg) A2^2 Q3(s+) Q3(s-)``  (``A2 Q3(s+) Q3(s-)`` when ``Q3`` is linear in
+    ``s``; ``B2^2 Q3(s)`` or ``B2 Q3(s)`` for a linear ``Q2``), so
+    ``Q3(s+) = Res / (w^(2 deg) A2^k Q3(s-))``.  ``Res`` is an exact polynomial, bounded on a box by
+    its exact Bernstein coefficients; the denominator is enclosed by interval arithmetic and must not
+    contain zero.  Where the branch lies near ``other`` the exact ``Res`` is small with it, while the
+    direct enclosure of ``Q3`` at the branch points loses the dependence of ``s`` on ``v``.
+    """
+
+    def __init__(self, data, other_form):
+        self.data, self.other_form = data, other_form
+        a2, b2, c2 = data.abc_polynomials(data.second_form)
+        a3, b3, c3 = data.abc_polynomials(other_form)
+        self.zero3 = _pzero(a3)
+        self.resultant = _ptrim(_resultant_polynomial(a2, b2, c2, a3, b3, c3)[0])
+        degree = (2 if self.zero3 else 3) if data.linear2 else (3 if self.zero3 else 4)
+        self.weight_power = 2*degree        # Res(v) = w^weight_power * Res of the true coefficients
+        self.sibling = copy(data)
+        self.sibling.branch = -data.branch
+
+    def _variable(self, engine, lo, hi):
+        """Exact rational ends of a box of the resultant variable over the ruling-parameter box."""
+        if not self.data.angular:
+            return lo, hi
+        ends = []
+        for angle in (lo, hi):
+            sine, cosine = engine.sincos(engine.box(angle))
+            ends.append(engine.div(sine, engine.add(1, cosine)))
+        _sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+        if engine.add(1, cosine).lo <= 0:
+            raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
+        return ends[0].lo, ends[1].hi
+
+    def bounds(self, engine, box):
+        """Bounds ``(lower, upper)`` of ``Q3^2`` on this branch over the chart box."""
+        data = self.data
+        lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
+        first, last = self._variable(engine, lo, hi)
+        shifted = [Fraction(0)]
+        for coefficient in reversed(self.resultant):        # Res(first + (last - first) t), t in [0, 1]
+            shifted = _padd(_pmul(shifted, [first, last-first]), [coefficient])
+        values = _bernstein(shifted)
+        top = max(abs(v) for v in values)
+        bottom = min(abs(v) for v in values) if min(values) > 0 or max(values) < 0 else Fraction(0)
+        u = engine.box(lo, hi)
+        p, d = data.ruling_boxes(engine, u)
+        a2, b2, _c2 = data.abc_boxes(engine, data.second_form, p, d)
+        if data.linear2:
+            factor = b2 if self.zero3 else engine.square(b2)
+        else:
+            sibling = _form_value(engine, self.other_form, _branch_points(self.sibling, engine, box))
+            factor = engine.mul(a2 if self.zero3 else engine.square(a2), sibling)
+        if data.angular:
+            x = engine.box(first, last)
+            weight = engine.add(1, engine.square(x))
+            for _ in range(self.weight_power):
+                factor = engine.mul(factor, weight)
+        if factor.lo <= 0 <= factor.hi:
+            raise _BudgetExhausted()
+        small, large = min(abs(factor.lo), abs(factor.hi)), max(abs(factor.lo), abs(factor.hi))
+        return (bottom/large)**2, (top/small)**2
 
 
 def _complex_contact(data, engine, root):

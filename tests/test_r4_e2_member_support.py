@@ -705,3 +705,51 @@ def test_short_arc_clamped_contact_beyond_the_root_extension_is_refused():
     for solve in (roots, quadric_roots):
         with pytest.raises(R4MemberSupportRefusal):
             solve(curve, C, 2.**-51)
+
+
+def _plane_ruled_branch(base, directrix, ruling, t0, length, origin, axis, radius, start, sweep):
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    second = QuadricSupport(kind='cylinder', origin=origin, axis=axis, radius=radius, slope=0.0, matrix=(),
+                            linear=(), constant=0.0, u_vector=(), v_vector=())
+    return BezierQuadricCurve(first=PlaneRuledSupport(base=base, directrix_vector=directrix, ruling=ruling, t0=t0,
+                                                      length=length),
+                              second=second, start=start, sweep=sweep, branch=-1, parameterization='linear')
+
+
+def _plane(origin, normal):
+    from anygeometry.quadric_algebra import QuadricSupport
+    return QuadricSupport(kind='plane', origin=origin, axis=normal, radius=0.0, slope=0.0, matrix=(), linear=(),
+                          constant=0.0, u_vector=(), v_vector=())
+
+
+def test_decision_61_a_plane_ruled_branch_in_a_boundary_plane_is_certified_by_the_resultant_band():
+    """The prepared web root (face:39/face:43) and the f550 fixture: main's ``None`` for a plane-ruled
+    cylinder branch against a boundary-line plane that is not one of its supports.  The exact branch lies
+    9.4e-15 and 1.7e-15 from the plane (tolerance 1e-9); the direct enclosure of ``Q3`` at the branch
+    points loses the dependence of the ruling parameter on the chart parameter and refused at every depth.
+    The resultant quotient ``Res / (A2 Q3(sibling))`` proves it; 5 tolerances off is a proved refusal."""
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    web = _plane_ruled_branch((51.63815572471545, 2.0521208599540124, 5.820681942187218),
+                              (-13.81747378252824, 0.0, 13.817473782528232),
+                              (-0.2819077862357773, -0.10260604299770049, -0.11677002839743267),
+                              -0.5390178035491616, 1.8390081836525787,
+                              (50.94974746830583, 0.0, -1.4644660940672614),
+                              (-0.7071067811865477, 0.0, 0.7071067811865475), 6.0,
+                              0.29310244964684273, 0.5437713702903879)
+    f550 = _plane_ruled_branch((-28.24999999999999, 48.93043531382079, -17.5),
+                               (0.003559144950707572, -0.006164619886127848, 0.9999746646535),
+                               (0.4999873323267622, -0.8660034627307489, -0.007118289901415011),
+                               -7.42079004099684, 36.12596908964011,
+                               (-24.99999999999999, 43.30127018922194, -24.5), (0.0, 0.0, 1.0), 6.5,
+                               0.20541428307662782, 0.6611357918870504)
+    cases = ((web, (28.729418833451327, -0.0, 28.72941883345134), (0.7071067811865475, -0.0, 0.7071067811865478)),
+             (f550, (-0.0, 48.93043531382079, -0.0), (0.0, -1.0, 0.0)))
+    for curve, origin, normal in cases:
+        plane = _plane(origin, normal)
+        assert curve._legacy_roots_on(plane, tolerance=1e-9) is None
+        assert curve.roots_on(plane, tolerance=1e-9) is None
+        shifted = _plane(tuple(o+5e-9*n for o, n in zip(origin, normal)), normal)
+        with pytest.raises(R4MemberSupportRefusal, match="band"):
+            certify_branch_support(curve, shifted, 1e-9, None, lambda: None)
