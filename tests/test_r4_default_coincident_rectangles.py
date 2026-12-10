@@ -167,7 +167,7 @@ def test_cancellation_raised_by_the_callers_check_is_not_swallowed(monkeypatch):
 
 
 def test_unmocked_planner_drops_a_tolerance_contact_between_separated_authored_sectors():
-    # Two authored sectors on one cylinder whose authored loops are apart (gap ~0.4 degree at radius 65*2**-10),
+    # Two authored sectors on one cylinder whose authored loops are apart (gap ~6.4 degrees at radius 65*2**-10),
     # while the surface angular extents of the faces were widened by 0.007 rad so that they overlap within the
     # tolerance. The tolerance route admitted both rectangles and emitted one coincident ruling (base: 2
     # arrangements); the certified check proves there is no contact (changed result, owner decision 2026-12-09).
@@ -190,10 +190,10 @@ def test_unmocked_planner_drops_a_tolerance_contact_between_separated_authored_s
     assert len(plan.arrangements) == 0
 
 
-def test_rectangle_shape_refusal_stands_when_the_certified_route_finds_a_contact():
+def test_rectangle_shape_refusal_stands_when_the_certified_route_does_not_prove_disjointness():
     # Same radius and tolerance (16 tolerances exceed the radius: main's typed rectangle_side refusal, owner
-    # decision 9), but the authored sectors overlap, so the certified route does not prove "no contact" and main's
-    # refusal is kept.
+    # decision 9), but the authored sectors overlap (the certified route refuses a positive-area overlap), so it does
+    # not prove disjointness and main's refusal is kept.
     from anygeometry.errors import GeometryError
     from anygeometry.tolerance import TolerancePolicy
     scale = 2**-10
