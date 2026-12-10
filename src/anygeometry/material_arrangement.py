@@ -30,7 +30,7 @@ from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_scalar, _chart_vector, point_turn_uncertified  # noqa: F401
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_scalar, _chart_vector, _l1, _LIFT_ARITHMETIC, _UNDERFLOW, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
 from . import r4_trim_membership as _r4_trim
@@ -816,7 +816,7 @@ class MaterialDomain:
             return chart_rates(self.support, curve.evaluate(parameter), derivative)[0]
         origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
         derivative = _chart_rate(derivative, "derivative")
-        evaluated = curve.evaluate(parameter)
+        evaluated = _chart_rate(curve.evaluate(parameter), "point")
         point = evaluated-origin
         x, y = float(point @ e1), float(point @ e2)
         dx, dy = float(derivative @ e1), float(derivative @ e2)
@@ -830,8 +830,11 @@ class MaterialDomain:
                 ddx, ddy = float(second @ e1), float(second @ e2)
                 rate = (dx*ddy-dy*ddx)/(2*(dx*dx+dy*dy))
             return np.asarray((rate/sweep, float(derivative @ axis)/height))
-        return np.asarray(((x*dy-y*dx)/(x*x+y*y)/sweep,
-                           float(derivative @ axis)/height))
+        axial = float(derivative @ axis)
+        tangent = np.asarray(((x*dy-y*dx)/(x*x+y*y)/sweep, axial/height))
+        _certify_chart_tangent((evaluated, origin, derivative, axis, e1, e2, sweep, height),
+                               x, y, dx, dy, axial, tangent)
+        return tangent
 
     def curvature(self, curve, parameter, forward):
         if isinstance(self.support, NurbsSurface):
@@ -841,6 +844,7 @@ class MaterialDomain:
         second = _second_derivative(curve, parameter)
         if second is None:
             return None
+        chart_tangent = None
         if isinstance(self.support, ExtrudedSurface):
             acceleration = chart_accelerations(self.support, curve.evaluate(parameter), curve.derivative(parameter), second)[0]
         elif isinstance(self.support, Plane):
@@ -849,14 +853,22 @@ class MaterialDomain:
             origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
             first = _chart_rate(curve.derivative(parameter), "derivative")
             second = _chart_rate(second, "second derivative")
-            point = curve.evaluate(parameter)-origin
+            evaluated = _chart_rate(curve.evaluate(parameter), "point")
+            point = evaluated-origin
             x, y, dx, dy, ddx, ddy = (float(point @ e1), float(point @ e2),
                                      float(first @ e1), float(first @ e2),
                                      float(second @ e1), float(second @ e2))
             r2 = x*x+y*y
+            axial = float(second @ axis)
             acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/sweep,
-                                       float(second @ axis)/height))
-        tangent = self.tangent(curve, parameter)*(1 if forward else -1)
+                                       axial/height))
+            # The tangent is certified first (main's own call); then the acceleration (decision 54).
+            chart_tangent = self.tangent(curve, parameter)
+            _certify_chart_acceleration((evaluated, origin, first, axis, e1, e2, sweep, height), second,
+                                        (x, y, dx, dy, ddx, ddy), r2, axial, acceleration, chart_tangent)
+        if chart_tangent is None:
+            chart_tangent = self.tangent(curve, parameter)
+        tangent = chart_tangent*(1 if forward else -1)
         return float(tangent[0]*acceleration[1]-tangent[1]*acceleration[0])/float(np.linalg.norm(tangent))**3
 
     def horizontal_roots(self, curve, value, tolerance):
@@ -1326,6 +1338,135 @@ def _angular_frame(support):
             _chart_vector(support.radial_direction, "radial_direction"),
             _chart_vector(support.circumferential_direction, "circumferential_direction"),
             _chart_scalar(support.sweep_angle, "sweep_angle"), _chart_scalar(support.height, "height"))
+
+
+_RATE_ACCURACY = _LIFT_ARITHMETIC   # 2**-20: the accuracy a chart tangent / acceleration must be proved to have
+_DOT = 2.0**-50                      # a NumPy 3-term dot (any order, FMA or not): gamma_3 < 2**-51.4, with slack
+_SLACK = 1.0 + 2.0**-20              # covers the rounding of the bound arithmetic itself (fewer than 2**10 u)
+
+
+def _exact_chart_data(evaluated, origin, derivative, axis, e1, e2, sweep, height):
+    """Exact ``X, Y`` (offset . e1, e2), ``DX, DY``, the axial rate and ``sweep, height`` of the stored doubles."""
+    from .exact_predicates import exact
+    from .surfaces import _exact_dot
+
+    offset = [exact(p) - exact(o) for p, o in zip(evaluated.tolist(), origin.tolist(), strict=True)]
+    rate = [exact(value) for value in derivative.tolist()]
+    frame = [[exact(value) for value in vector.tolist()] for vector in (e1, e2, axis)]
+    return (_exact_dot(offset, frame[0]), _exact_dot(offset, frame[1]), _exact_dot(rate, frame[0]),
+            _exact_dot(rate, frame[1]), _exact_dot(rate, frame[2]), exact(sweep), exact(height), frame)
+
+
+def _exact_chart_tangent(data):
+    X, Y, DX, DY, H, sweep, height, _frame = data
+    Q = X*X+Y*Y
+    if not Q:
+        return None
+    return ((X*DY-Y*DX)/Q/sweep, H/height)
+
+
+def _rates_within(computed, exact_values, scale) -> bool:
+    from fractions import Fraction
+
+    bound = Fraction(_RATE_ACCURACY)*scale
+    return all(abs(Fraction(value)-truth) <= bound for value, truth in zip(computed, exact_values, strict=True))
+
+
+def _certify_chart_tangent(frame, x, y, dx, dy, axial, tangent) -> None:
+    """Prove main's off-apex chart tangent ``(N/Q/sweep, H/height)`` or refuse (owner decision 54).
+
+    ``N = x dy - y dx``, ``Q = x^2 + y^2`` with ``x, y`` (``dx, dy``) the rounded projections of the
+    point's offset (the derivative) on the radial frame. Near the axis of a chart far from its origin
+    the projections cancel, and ``N / Q`` amplifies their rounding (a straight generator of a skew cone
+    reported an angular rate of -12.9 where the exact value is 0). Accepted when each component is
+    proved within ``2**-20 max|t*|`` of the exact tangent ``t*`` of the same stored doubles: a float
+    filter with a stated forward bound (standard model: offset ``u``, each 3-term dot ``gamma_3``,
+    each operation ``u`` plus ``_UNDERFLOW`` for a gradual underflow), else the exact rational values.
+    Otherwise refused (``AngularWindowRefusal``). The value returned stays main's.
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    t0, t1 = float(tangent[0]), float(tangent[1])
+    if math.isfinite(t0) and math.isfinite(t1):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW      # x, y: offset (u) then a dot
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW                    # dx, dy, axial: a dot
+        ax, ay, adx, ady = abs(x), abs(y), abs(dx), abs(dy)
+        q = x*x+y*y
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        if q > 2*e_q:
+            ratio = abs(x*dy-y*dx)/q
+            e_ratio = (e_n+ratio*e_q)/(q-e_q)
+            e_t0 = (e_ratio+2.0**-51*ratio+_UNDERFLOW)/abs(sweep)+_UNDERFLOW
+            e_t1 = (ed+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            error = _SLACK*max(e_t0, e_t1)
+            if error <= _RATE_ACCURACY*(max(abs(t0), abs(t1))-error):
+                return
+    truth = _exact_chart_tangent(_exact_chart_data(*frame)) if math.isfinite(t0) and math.isfinite(t1) else None
+    if truth is None or not _rates_within((t0, t1), truth, max(abs(truth[0]), abs(truth[1]))):
+        raise AngularWindowRefusal("angular_window: the chart tangent's precision cannot be proved "
+                                   "(the radial projection cancels near the axis)")
+
+
+def _certify_chart_acceleration(frame, second, rounded, r2, axial, acceleration, tangent) -> None:
+    """Prove main's off-apex chart acceleration or refuse (owner decision 54).
+
+    ``a = ((x ddy - y ddx)/Q - 2 (x dx + y dy) N / Q^2) / sweep, (second . axis) / height`` as
+    ``curvature`` forms it. Accepted when each component is proved within
+    ``2**-20 max(max|a*|, max|t*|^2)`` of the exact ``a*`` of the same stored doubles (``t*`` the exact
+    tangent, already proved within ``2**-20 max|t*|`` by ``_certify_chart_tangent``): the curvature then
+    has a relative error of order ``2**-20`` on the scale ``1 + |a|/|t|^2``. Float filter (standard model,
+    as ``_certify_chart_tangent``; ``Q**2`` is used only when it equals ``Q*Q``), else exact; otherwise
+    refused (``AngularWindowRefusal``).
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    x, y, dx, dy, ddx, ddy = rounded
+    a0, a1 = float(acceleration[0]), float(acceleration[1])
+    t = max(abs(float(tangent[0])), abs(float(tangent[1])))
+    if math.isfinite(a0) and math.isfinite(a1) and math.isfinite(t):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW
+        es = _DOT*_l1(second)*scale+_UNDERFLOW
+        ax, ay, adx, ady, addx, addy = abs(x), abs(y), abs(dx), abs(dy), abs(ddx), abs(ddy)
+        q = r2
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        n, m, s = x*dy-y*dx, x*ddy-y*ddx, x*dx+y*dy
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_m = (ax+ay)*es+(addy+addx+2*es)*ep+2.0**-51*(ax*addy+ay*addx)+_UNDERFLOW
+        e_s = (ax+ay)*ed+(adx+ady+2*ed)*ep+2.0**-51*(ax*adx+ay*ady)+_UNDERFLOW
+        w = q**2
+        e_w = 2.0**-51*w+(2*q+e_q)*e_q+_UNDERFLOW
+        if q > 2*e_q and w == q*q and w > 2*e_w:
+            alpha = abs(m)/q
+            e_first = (e_m+alpha*e_q)/(q-e_q)+2.0**-52*alpha+_UNDERFLOW
+            num = abs(2*s*n)
+            e_num = 2*(abs(s)*e_n+(abs(n)+e_n)*e_s)+2.0**-52*num+_UNDERFLOW
+            beta = num/w
+            e_second = (e_num+beta*e_w)/(w-e_w)+2.0**-52*beta+_UNDERFLOW
+            e_a0 = (e_first+e_second+2.0**-52*(alpha+beta))/abs(sweep)+2.0**-52*abs(a0)+_UNDERFLOW/abs(sweep)+_UNDERFLOW
+            e_a1 = (es+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            error = _SLACK*max(e_a0, e_a1)
+            floor = t*(1.0-2.0**-19)
+            if error <= _RATE_ACCURACY*max(max(abs(a0), abs(a1))-error, floor*floor):
+                return
+    if math.isfinite(a0) and math.isfinite(a1):
+        from .exact_predicates import exact
+        from .surfaces import _exact_dot
+
+        data = _exact_chart_data(*frame)
+        X, Y, DX, DY, _H, exact_sweep, exact_height, exact_frame = data
+        rate = [exact(value) for value in second.tolist()]
+        DDX, DDY, DDH = (_exact_dot(rate, vector) for vector in exact_frame)
+        Q = X*X+Y*Y
+        tangent_truth = _exact_chart_tangent(data)
+        if Q and tangent_truth is not None:
+            truth = (((X*DDY-Y*DDX)/Q-2*(X*DX+Y*DY)*(X*DY-Y*DX)/(Q*Q))/exact_sweep, DDH/exact_height)
+            scale = max(abs(truth[0]), abs(truth[1]), max(abs(tangent_truth[0]), abs(tangent_truth[1]))**2)
+            if _rates_within((a0, a1), truth, scale):
+                return
+    raise AngularWindowRefusal("angular_window: the chart acceleration's precision cannot be proved "
+                               "(the radial projection cancels near the axis)")
 
 
 def _chart_rate(value, name):

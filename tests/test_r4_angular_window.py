@@ -696,3 +696,89 @@ def test_a_resolved_section_a_few_ulps_from_a_far_apex_is_not_the_apex():
     assert domain.uv(arc, 0.25)[0] == pytest.approx(0.1875)
     assert domain.tangent(arc, 0.25)[0] == pytest.approx(0.25)
     assert domain.curvature(arc, 0.25, True) is not None
+
+
+def _near_axis_generator(pointed):
+    from anygeometry.arrangement_geometry import LinePath
+
+    big = 2.0**30
+    if pointed:
+        cone = Cone((0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (1.0, -1.0, 0.0), big, 0.0, 1.7 * big, 0.0, 2.0)
+        e = cone.circumferential_direction
+        v = 1.0 - 1e-9
+        return cone, LinePath(tuple(v * cone.height * cone.axis + (1.0 - v) * big * e), tuple(big * e))
+    cone = Cone((0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (1.0, -1.0, 0.0), big, 1.0, big, 0.0, 2.0)
+    e = cone.circumferential_direction
+    return cone, LinePath(tuple(cone.height * cone.axis + e), tuple(big * e))
+
+
+@pytest.mark.parametrize("pointed", [False, True])
+def test_a_generator_near_a_skew_cones_axis_has_a_proved_chart_tangent_or_is_refused(pointed):
+    # Decision 54 (Codex r8): the radial projection cancels near the axis; main reported an angular
+    # rate of -12.9 (pointed: -4.57) and a curvature of 1.28e7 on a straight generator, where the exact
+    # values for the stored doubles are 0. Either the value is within 2**-20 or the station is refused.
+    from anygeometry.material_arrangement import MaterialDomain
+
+    cone, line = _near_axis_generator(pointed)
+    domain = MaterialDomain(1, cone, ())
+    assert not domain.at_apex(line.evaluate(0.0))
+    try:
+        tangent = domain.tangent(line, 0.0)
+    except AngularWindowRefusal as refusal:
+        assert "precision" in str(refusal)
+    else:
+        assert abs(tangent[0]) <= 2.0**-20 * abs(tangent[1])
+    try:
+        curvature = domain.curvature(line, 0.0, True)
+    except AngularWindowRefusal as refusal:
+        assert "precision" in str(refusal)
+    else:
+        assert abs(curvature) <= 2.0**-18
+
+
+def test_an_accepted_chart_tangent_and_acceleration_are_within_the_proved_accuracy():
+    # Decision 54: whatever is returned off the apex is within 2**-20 of the exact values of the same
+    # stored doubles (tangent: of max|t*|; acceleration: of max(max|a*|, max|t*|**2)); else refused.
+    from fractions import Fraction
+
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    def exact_dot(a, b):
+        return sum((Fraction(p) * Fraction(q) for p, q in zip(a, b)), Fraction(0))
+
+    rng = np.random.default_rng(54)
+    accepted = refused = 0
+    for _ in range(300):
+        axis = rng.standard_normal(3)
+        big = 2.0 ** float(rng.integers(0, 40))
+        cone = Cone(tuple(rng.standard_normal(3) * big), tuple(axis), tuple(np.cross(axis, rng.standard_normal(3))),
+                    big, float(rng.uniform(0.0, 2.0) * big), big, float(rng.uniform(-3, 3)), float(rng.uniform(0.5, 6.0)))
+        near = 10.0 ** float(rng.uniform(-12, 0))
+        start = cone.origin + rng.uniform(0.2, 0.8) * cone.height * cone.axis + near * big * rng.standard_normal(3)
+        end = start + big * rng.standard_normal(3) * 10.0 ** float(rng.uniform(-6, 0))
+        line = LinePath(tuple(start), tuple(end))
+        domain = MaterialDomain(1, cone, ())
+        try:
+            tangent = domain.tangent(line, 0.0)
+            curvature = domain.curvature(line, 0.0, True)
+        except AngularWindowRefusal as refusal:
+            assert "precision cannot be proved" in str(refusal)
+            refused += 1
+            continue
+        accepted += 1
+        offset = [Fraction(p) - Fraction(o) for p, o in zip(line.evaluate(0.0).tolist(), cone.origin.tolist())]
+        rate = line.derivative(0.0).tolist()
+        X, Y = exact_dot(offset, cone.radial_direction), exact_dot(offset, cone.circumferential_direction)
+        DX, DY = exact_dot(rate, cone.radial_direction), exact_dot(rate, cone.circumferential_direction)
+        Q = X * X + Y * Y
+        truth = ((X * DY - Y * DX) / Q / Fraction(cone.sweep_angle), exact_dot(rate, cone.axis) / Fraction(cone.height))
+        scale = max(abs(truth[0]), abs(truth[1]))
+        assert all(abs(Fraction(float(v)) - t) <= Fraction(2.0**-20) * scale for v, t in zip(tangent, truth))
+        # A straight line: the exact acceleration is (-2 (X DX + Y DY) N / Q**2 / sweep, 0).
+        accel = -2 * (X * DX + Y * DY) * (X * DY - Y * DX) / (Q * Q) / Fraction(cone.sweep_angle)
+        kappa = (truth[0] * 0 - truth[1] * accel)
+        norm = math.hypot(float(truth[0]), float(truth[1]))
+        bound = 2.0**-17 * (1.0 + float(max(abs(accel), scale * scale)) / norm**2)
+        assert abs(curvature - float(kappa) / norm**3) <= bound * (1.0 + abs(float(kappa)) / norm**3)
+    assert accepted > 100 and refused > 0
