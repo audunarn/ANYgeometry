@@ -927,7 +927,10 @@ class AngularLoop:
             return                      # bound without ``bind`` (no live loop to compare)
         loop, snapshot = bound
         if snapshot is None or not _same_snapshot(snapshot, _snapshot(loop)):
-            # Ends, seam spans and first visits formed during this walk may describe the changed storage.
+            # Ends, seam spans, first visits and the spans' own enclosures formed during this walk may
+            # describe the changed storage: drop them, so a restored storage is walked afresh (Codex merge r1).
+            for span in (*self.spans, *self._memo.get("seam", ())):
+                span._memo.clear()
             for key in [key for key in self._memo if key != "snapshot"]:
                 del self._memo[key]
             self.chart.refuse("angular_loop_source", "loop storage changed after the bind")

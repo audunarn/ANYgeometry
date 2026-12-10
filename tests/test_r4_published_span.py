@@ -1140,3 +1140,28 @@ def test_array_rows_of_the_wrong_shape_are_refused(row):
     object.__setattr__(line, "start", np.asarray(row))
     with pytest.raises(_BudgetExhausted):
         stored_geometry(line)
+
+
+def test_a_restored_storage_is_walked_afresh_after_a_change_refusal():
+    # Codex merge review r1 (MEDIUM): a walk whose check moved an edge refused, but the spans kept the
+    # enclosures formed from the moved edge; once the edge was restored, the same (cached) bind refused
+    # at its closure check where a fresh bind answers Interior.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = tuple(ArrangementPath(path) for path in _vertical_loop(edge))
+    classifier = AngularLoop.bind(chart, loop)
+    moved = [False]
+
+    def check():
+        if not moved[0]:
+            moved[0] = True
+            edge.start[2] += 2.0
+            edge.end[2] += 2.0
+
+    with pytest.raises(TrimMembershipRefusal, match="changed"):
+        classifier.classify((.5, .125), 1e-9, check=check)
+    edge.start[2] -= 2.0
+    edge.end[2] -= 2.0
+    fresh = AngularLoop._bind(chart, loop).classify((.5, .125), 1e-9)
+    assert fresh == "Interior"
+    assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == fresh
