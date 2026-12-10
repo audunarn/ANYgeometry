@@ -136,7 +136,8 @@ def _design_double_point(first, second):
 
 def test_fixture_reproduces_the_face550_refusal_under_both_seam_policies():
     for policy in (None, "ring_split"):
-        with pytest.raises(GeometryError, match=BRIDGE):
+        with pytest.raises(GeometryError, match="member support: published stations do not correspond to the "
+                                                "exact roots within the bound"):
             _arrange(seam_policy=policy)
 
 
