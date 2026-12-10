@@ -1025,7 +1025,13 @@ class AngularLoop:
         projected onto it, i.e. to the patch points of the spans' lifts, with no radial error, ray extra or
         measure to points off the support (decision 26 stays with the other callers). The spans still enclose
         the exact curve (hulled with the published output), so a Boundary or a clearance holds for the projected
-        exact trim."""
+        exact trim.
+
+        ``check`` must not change the loop's storage. A change it leaves in place is reported (a
+        refusal) and drops every enclosure formed from it; so does any other exception it raises
+        while the storage is changed, which then comes through unchanged. A change that ``check``
+        makes and undoes within one walk is outside the supported range (the walk compares the
+        storage after it, not at every poll; enclosures formed meanwhile would stay cached)."""
         self._require_bound_storage()
         try:
             verdict = self._classify_bound(uv, tolerance, check, far_runs and not projected, projected)
@@ -1033,9 +1039,28 @@ class AngularLoop:
             # A refusal of a walk whose ``check`` changed the loop reports the change.
             self._require_bound_storage()
             raise
+        except BaseException:
+            # Any other exception (a cancellation) keeps its identity; enclosures formed from a
+            # changed storage are dropped (Codex merge r2 P2).
+            self._drop_if_changed()
+            raise
         # The walk's ``check`` may itself change the loop (Codex r12 HIGH 1).
         self._require_bound_storage()
         return verdict
+
+    def _drop_if_changed(self):
+        """Drop the memoized enclosures when the loop's storage differs from the bind's; True then."""
+        bound = self._memo.get("snapshot")
+        if bound is None:
+            return False
+        loop, snapshot = bound
+        if snapshot is not None and _same_snapshot(snapshot, _snapshot(loop)):
+            return False
+        for span in (*self.spans, *self._memo.get("seam", ())):
+            span._memo.clear()
+        for key in [key for key in self._memo if key != "snapshot"]:
+            del self._memo[key]
+        return True
 
     def _require_bound_storage(self):
         """Spans, ends and seam boxes describe the loop seen at bind: the same paths and curves
@@ -1043,14 +1068,9 @@ class AngularLoop:
         bound = self._memo.get("snapshot")
         if bound is None:
             return                      # bound without ``bind`` (no live loop to compare)
-        loop, snapshot = bound
-        if snapshot is None or not _same_snapshot(snapshot, _snapshot(loop)):
-            # Ends, seam spans, first visits and the spans' own enclosures formed during this walk may
-            # describe the changed storage: drop them, so a restored storage is walked afresh (Codex merge r1).
-            for span in (*self.spans, *self._memo.get("seam", ())):
-                span._memo.clear()
-            for key in [key for key in self._memo if key != "snapshot"]:
-                del self._memo[key]
+        # Ends, seam spans, far records and the spans' own enclosures formed during this walk may describe
+        # the changed storage: drop them, so a restored storage is walked afresh (Codex merge r1).
+        if self._drop_if_changed():
             self.chart.refuse("angular_loop_source", "loop storage changed after the bind")
 
     def _classify_bound(self, uv, tolerance, check, far_runs=False, projected=False):

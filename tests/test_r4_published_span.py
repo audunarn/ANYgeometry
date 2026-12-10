@@ -1175,6 +1175,38 @@ def test_a_restored_storage_is_walked_afresh_after_a_change_refusal():
     assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == fresh
 
 
+def test_an_interrupted_walk_keeps_its_exception_and_does_not_poison_the_bind():
+    # Codex merge review r2 (P2, raise path): a check that moved an edge and then raised left the cached
+    # bind holding enclosures of the moved edge; after the edge was restored the cached bind refused its
+    # closure where a fresh bind answers Interior. The caller's own exception must come through unchanged.
+    # (A check that changes and restores the storage within one walk is outside the supported range:
+    # ``AngularLoop.classify``.)
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = tuple(ArrangementPath(path) for path in _vertical_loop(edge))
+    classifier = AngularLoop.bind(chart, loop)
+    calls = [0]
+
+    class Cancelled(Exception):
+        pass
+
+    def check():
+        calls[0] += 1
+        if calls[0] == 1:
+            edge.start[2] += 2.0
+            edge.end[2] += 2.0
+        elif calls[0] == 3:
+            raise Cancelled()
+
+    with pytest.raises(Cancelled):
+        classifier.classify((.5, .125), 1e-9, check=check)
+    edge.start[2] -= 2.0
+    edge.end[2] -= 2.0
+    fresh = AngularLoop._bind(chart, loop).classify((.5, .125), 1e-9)
+    assert fresh == "Interior"
+    assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == fresh
+
+
 # --- BezierQuadricCurve (owner decisions 19, 26, 61) -------------------------------------------
 
 def test_platform_integer_pow_is_within_the_stated_ulp_bound():

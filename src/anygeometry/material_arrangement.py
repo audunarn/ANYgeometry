@@ -1189,8 +1189,7 @@ class MaterialDomain:
         if isinstance(certificate, NativePartialLoop):
             return certificate.contains(tolerance, curve=curve, parameter=parameter, boundary=boundary)
         if certificate is not None and not isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
-            result = _r4_trim.classify_station(certificate, curve, parameter, tolerance)
-            return result.state == "Interior" or (result.state == "Boundary" and boundary)
+            return _r4_trim.contains_station(certificate, curve, parameter, tolerance, boundary=boundary)
         if type(self.support) is Cylinder and type(curve) is CylinderIntersectionCurve:
             return r4_angular_loop.contains_cylinder_station(self, curve, parameter, tolerance, boundary=boundary)
         uv = None
