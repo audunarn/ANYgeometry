@@ -2065,8 +2065,8 @@ def _certified_empty_or(legacy, first, second, model, tolerance, check):
 
 def _certified_empty(first, second, model, tolerance, check):
     """True only when both domains are exactly coincident authored cylinder rectangles and the certified route
-    proves there is no contact (no paths, no point contacts). Any refusal of the certified route is False; a
-    cancellation raised by the caller's check propagates."""
+    proves that they do not meet (exact extent disjointness; no paths, no point contacts). Any refusal of the
+    certified route is False; a cancellation raised by the caller's check propagates."""
     from .r4_coincident_cylinders import certified_rectangle_paths, exact_coincident_supports
     from .r4_trim_membership import TrimMembershipRefusal
     if not exact_coincident_supports(first.support, second.support):
@@ -2074,7 +2074,7 @@ def _certified_empty(first, second, model, tolerance, check):
     if not _authored_rectangles(model, first, second):
         return False
     outer = contextvars.copy_context()
-    points, raised = [], []
+    points, raised, disjoint = [], [], []
 
     def caller_check():
         try:
@@ -2085,12 +2085,14 @@ def _certified_empty(first, second, model, tolerance, check):
     try:
         with _certified_rectangle_contexts():
             certified = certified_rectangle_paths(first, second, model, tolerance,
-                check=caller_check, point_contacts=points, bind_missing=True)
+                check=caller_check, point_contacts=points, bind_missing=True, disjoint=disjoint)
     except (TrimMembershipRefusal, GeometryError):
         if raised:
             raise
         return False
-    return certified == () and not points
+    # Only the exact disjointness proof counts: a same-sheet seam or connected corner is also answered by ``()``
+    # (suppressed existing topology), which is not a proof that the faces do not meet (Codex review, merge fix).
+    return certified == () and not points and disjoint == [True]
 
 
 @contextmanager

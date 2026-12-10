@@ -230,8 +230,10 @@ def _rectangle_extent(a, b, tol, refuse):
 
 
 def certified_rectangle_paths(first_domain, second_domain, model, tolerance, *,
-                              check, source_contacts=False, point_contacts=None, bind_missing=False):
-    """Emit only common verdicts of the projected and exact authored boundaries."""
+                              check, source_contacts=False, point_contacts=None, bind_missing=False,
+                              disjoint=None):
+    """Emit only common verdicts of the projected and exact authored boundaries. ``disjoint`` (a list) receives
+    True only when the empty answer is the exact proof that the rectangles do not meet (not a suppressed seam)."""
     from .intersections import _sheet_ids_for_face
     domains = sorted((first_domain, second_domain), key=lambda domain: domain.face_id)
     if any(isinstance(domain._r4_trim_certificate(),OrthogonalCylinderTrim) for domain in domains):
@@ -245,6 +247,8 @@ def certified_rectangle_paths(first_domain, second_domain, model, tolerance, *,
     tol = exact(tolerance)
     extent = _rectangle_extent(a,b,tol,refuse)
     if extent is None:
+        if disjoint is not None:
+            disjoint.append(True)
         return ()
     shared,low,high,_,_ = extent
     if len(shared)==2 and high>low:

@@ -59,6 +59,7 @@ def test_certified_check_runs_without_the_experimental_flags_and_leaves_them_off
     def route_that_checks(*_args, check, **_kwargs):
         assert trim_membership_enabled() and angular_patch_enabled()     # the route itself runs with both
         check()
+        _kwargs["disjoint"].append(True)                                   # the exact disjointness proof
         return ()
 
     def check():
@@ -207,6 +208,28 @@ def test_rectangle_shape_refusal_stands_when_the_certified_route_finds_a_contact
         s.model.add_sheet((face,))
         ids.append(face)
     with pytest.raises(GeometryError, match="rectangle_side: the tolerance is too coarse for the arc's azimuth"):
+        plan_intersections(s.model, tuple(s.model.handle("face", face) for face in ids), policy="connect")
+
+
+def test_rectangle_shape_refusal_stands_for_a_suppressed_same_sheet_cap():
+    # Codex review of the merge fix (in range): two sectors on one sheet, stacked so they share a cap. The shape
+    # check refuses (cap side shorter than twice the tolerance); the certified route answers () because the shared
+    # seam is existing topology, which is not a proof that the faces do not meet: main's refusal stands.
+    from anygeometry.errors import GeometryError
+    from anygeometry.tolerance import TolerancePolicy
+    k = 2**-20
+    radius = 1048577*k
+    s = Sectors()
+    s.model = GeometryModel(tolerance=TolerancePolicy(length=3500*k))
+    arc = tuple((k*x, k*y) for x, y in ((1048575, -2048), (1048577, 0), (1048575, 2048)))
+    lo, hi = atan2(arc[0][1], arc[0][0]), atan2(arc[-1][1], arc[-1][0])
+    ids = []
+    for heights in ((0, radius), (radius, 2*radius)):
+        face = s.face(arc, heights=heights, radius=radius)
+        s.model.set_face_surface(face, Cylinder((0, 0, heights[0]), (0, 0, 1), (1, 0, 0), radius, radius, lo, hi-lo))
+        ids.append(face)
+    s.model.add_sheet(tuple(ids))
+    with pytest.raises(GeometryError, match="rectangle_side"):
         plan_intersections(s.model, tuple(s.model.handle("face", face) for face in ids), policy="connect")
 
 
