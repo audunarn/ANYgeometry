@@ -593,8 +593,9 @@ def test_a_query_station_covers_its_published_point():
 
 @pytest.mark.parametrize("kind", ["cylinder", "bezier_quadric"])
 def test_loop_spans_without_a_published_bound_refuse(kind):
-    # Decision 26 open item: CylinderIntersectionCurve and BezierQuadricCurve spans have no
-    # published-output bound yet; a loop holding one refuses instead of using the exact curve.
+    # Decision 26 open item: CylinderIntersectionCurve spans have no published-output bound in a
+    # loop yet; a loop holding one refuses instead of using the exact curve (BezierQuadricCurve:
+    # decision 61, bound).
     from anygeometry.branch_curves import BezierQuadricCurve
     from anygeometry.exact_curves import CylinderIntersectionCurve
 
@@ -611,8 +612,15 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
     chart = StoredChart.bind(1, support)
     a, b = _point(curve, 0.0), _point(curve, 1.0)
     paths = (curve, LinePath(b, a))
-    with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
-        _closed(chart, paths)
+    if kind == "cylinder":
+        with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
+            _closed(chart, paths)
+    else:
+        # Owner decision 61: BezierQuadricCurve spans enclose their proved published output and bind.
+        try:
+            _closed(chart, paths)
+        except TrimMembershipRefusal as refusal:
+            assert "no published-output bound" not in str(refusal)
 
 
 # --- Codex round 10 (review of b5874c7) ------------------------------------------------------
@@ -1165,3 +1173,125 @@ def test_a_restored_storage_is_walked_afresh_after_a_change_refusal():
     fresh = AngularLoop._bind(chart, loop).classify((.5, .125), 1e-9)
     assert fresh == "Interior"
     assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == fresh
+
+
+# --- BezierQuadricCurve (owner decisions 19, 26, 61) -------------------------------------------
+
+def test_platform_integer_pow_is_within_the_stated_ulp_bound():
+    """Item 8: ``x ** m`` (a float and an int; CPython calls C ``pow``) is within ``LIBM_ULPS``
+    ulp of the exact power, checked against the exact rational power for m in 1..16, densely on
+    the Bernstein scale bases [.5, 1] and across binades."""
+    import random
+    from fractions import Fraction
+
+    from anygeometry.r4_published_span import _POW_DEGREE, LIBM_ULPS
+
+    rng = random.Random(20261210)
+    bases = [.5, math.nextafter(.5, 1.0), math.nextafter(1.0, 0.0), 1.0, .75, 2.0**-60, 2.0**60]
+    bases += [rng.uniform(.5, 1.0) for _ in range(3000)]
+    bases += [math.nextafter(1.0, 0.0)**rng.randint(1, 2**20) for _ in range(200)]
+    bases += [rng.uniform(1, 2)*2.0**rng.randint(-60, 59) for _ in range(1000)]
+    worst = 0.0
+    for m in range(1, _POW_DEGREE+1):
+        for x in bases:
+            value = x**m
+            y = Fraction(x)**m
+            error = abs(Fraction(value)-y)
+            assert error <= LIBM_ULPS*(abs(y)/2**52+Fraction(1, 2**1074)), (x, m)
+            assert _within_true_ulps(value, y, LIBM_ULPS), (x, m)
+            worst = max(worst, float(error/(abs(y)/2**52)))
+    assert worst <= LIBM_ULPS
+
+
+def _bq_curves():
+    from anygeometry.branch_supports import bezier_quadric_support
+    from anygeometry.extrusions import BezierDirectrix
+    from anygeometry.surfaces import Cone, ExtrudedSurface
+
+    cubic = ((0., 0., 0.), (1., 2., 0.), (2., -1., 0.), (3., 1., 0.))
+    quartic = ((0., 0., 0.), (1., 2., 0.), (2., -1., 0.), (3., 2., 0.), (4., 0., 0.))
+
+    def wall(controls=cubic, vector=(.25, 0., 1.5)):
+        return ExtrudedSurface(BezierDirectrix(controls), vector)
+
+    cases = [  # the constructions of tests/test_branch_curves.py: every parameterization
+        (wall(), Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7, 8.)),
+        (wall(), Cylinder((-2., .5, .7), (1., 0., 0.), (0., 1., 0.), .3, 8.)),
+        (wall(), Cone((-2., .5, .8), (1., 0., 0.), (0., 1., 0.), .1, 1., 8.)),
+        (wall(quartic), Cylinder((-2., .5, .7), (math.cos(.17), 0., math.sin(.17)), (0., 1., 0.), .4, 8.)),
+        (wall(), Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), .3, 8.)),
+        (wall(cubic, (1., 0., .01)), Cylinder((-2., .5, .01), (1., 0., 0.), (0., 1., 0.), .3, 8.)),
+        (wall(cubic, (1., 0., .125)), Cone((-2., .5, .4), (1., 0., 0.), (0., 1., 0.), .25, 1.125, 7.)),
+    ]
+    curves = [curve for first, second in cases for curve in bezier_quadric_support(first, second).curves]
+    move = ((0.0, -1.0, 0.0, 3.5), (1.0, 0.0, 0.0, -.25), (0.0, 0.0, 1.0, 1e3), (0, 0, 0, 1))
+    curves += [curves[i].transformed(move) for i in (0, 3, len(curves)-1)]
+    return curves
+
+
+def test_bezier_quadric_range_encloses_every_sampled_scalar_output():
+    import random
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_published_span import bezier_quadric_published_range
+
+    rng = random.Random(61)
+    curves = _bq_curves()
+    assert {curve.parameterization for curve in curves} == {"linear", "left_square", "right_square", "both_sine"}
+    assert any(curve.plan().linear for curve in curves) and any(not curve._identity for curve in curves)
+    checked = 0
+    for curve in curves:
+        specs = [(0.0, 1.0), (0.0, 2.0**-30), (.25, .75), (.4999, .5001), (.5, math.nextafter(.5, 1.0)),
+                 (math.nextafter(.5, 0.0), .5), (1-2.0**-40, 1.0), (0.0, 5e-324), (0.0, 1e-300),
+                 (.5, .5), (0.0, 0.0), (1.0, 1.0), (1-1e-9, 1.0), (0.0, 1e-9)]
+        for _ in range(12):
+            centre, half = rng.random(), 2.0**-rng.randint(1, 48)
+            specs.append((max(0.0, centre-half), min(1.0, centre+half)))
+        for lo, hi in specs:
+            boxes = bezier_quadric_published_range(Canonical(1), curve, Box(Fraction(lo), Fraction(hi)))
+            samples = [lo, hi, (lo+hi)/2, math.nextafter(lo, 2.0), math.nextafter(hi, -1.0)]
+            samples += [rng.uniform(lo, hi) for _ in range(60)] + ([-0.0] if lo == 0 else [])
+            for t in samples:
+                if not lo <= t <= hi:
+                    continue
+                point = curve.evaluate(t)
+                for value, box in zip(point, boxes, strict=True):
+                    assert box.lo <= Fraction(float(value)) <= box.hi, (curve, lo, hi, t)
+                checked += 1
+    assert checked > 15000
+
+
+def test_bezier_quadric_range_shrinks_with_the_parameter_box():
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.r4_published_span import bezier_quadric_published_range
+
+    for curve in _bq_curves():
+        for centre in (.3141, .5, 2.0**-20):
+            boxes = bezier_quadric_published_range(Canonical(1), curve,
+                                                   Box(Fraction(centre), Fraction(centre+2.0**-30)))
+            scale = max(1.0, *(abs(float(v)) for v in curve.evaluate(centre)))
+            assert max(float(box.hi-box.lo) for box in boxes) < 1e-6*scale, (curve, centre)
+            tiny = bezier_quadric_published_range(Canonical(1), curve,
+                                                  Box(Fraction(centre), Fraction(centre+2.0**-50)))
+            assert max(float(box.hi-box.lo) for box in tiny) < 1e-9*scale, (curve, centre)
+
+
+def test_bezier_quadric_range_refuses_overflow_and_other_kinds_and_is_empty_without_floats():
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted
+    from anygeometry.r4_published_span import bezier_quadric_published_range
+
+    curve = _bq_curves()[0]
+    huge = curve.transformed(((1e308, 1e308, 1e308, 1.79e308), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)))
+    assert not all(math.isfinite(v) for v in huge.evaluate(.5))      # the evaluator publishes inf
+    for lo, hi in ((.25, .75), (.5, .5)):
+        with pytest.raises(_BudgetExhausted):
+            bezier_quadric_published_range(Canonical(1), huge, Box(Fraction(lo), Fraction(hi)))
+    with pytest.raises(_BudgetExhausted):
+        bezier_quadric_published_range(Canonical(1), _sample_curves()[0], Box(Fraction(0), Fraction(1)))
+    tenth = Fraction(1, 10)
+    assert bezier_quadric_published_range(Canonical(1), curve, Box(tenth, tenth)) is None

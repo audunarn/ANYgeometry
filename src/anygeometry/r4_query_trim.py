@@ -205,12 +205,12 @@ def _loop_state(loop, uv, band, memo):
     The short cut returns Boundary only when (a) the chart-window check that
     ``AngularLoop._classify`` runs before any metric test would not return
     Exterior, (b) its query-independent closure check (``_check_closure``, at
-    the band less the station error, with the radial errors of the connector
-    ends) would not refuse, and (c) one boundary station at a binary64
-    parameter (the walk's witnessed stations, owner decisions 13 and 26) is
-    certified on the boundary by the loop's own ``_on_boundary`` with the
-    walk's band and the station's radial error (same enclosures, same metric
-    factor). Its points then lie within the band of the query's patch point,
+    the band less the station error, projected as the point query is: owner
+    decisions 28 and 60) would not refuse, and (c) one boundary station at a
+    binary64 parameter (the walk's witnessed stations, owner decisions 13 and
+    26) is certified on the boundary by the loop's own ``_on_boundary`` with
+    the walk's band, measured to the projected trim (same enclosures, same
+    metric factor). Its points then lie within the band of the query's patch point,
     and every walk box over that parameter holds them, so the walk cannot
     clear such a box (its clearance band is at least the band): classify
     cannot answer Interior or Exterior; it returns Boundary or refuses (visit
@@ -220,7 +220,7 @@ def _loop_state(loop, uv, band, memo):
     """
     if _boundary_witness(loop, uv, band, memo):
         return "Boundary"
-    return loop.classify(uv, band)
+    return loop.classify(uv, band, projected=True)
 
 
 def _memoized(memo, key, loop, compute):
@@ -332,7 +332,7 @@ def _boundary_witness(loop, uv, band, memo):
         engine = Canonical(1)
         full_turn = abs(chart.sweep) >= exact(math.tau)
         spans, _partitions, _connectors = loop._loop_ends(engine, full_turn)  # noqa: SLF001
-        loop._check_closure(engine, inner)      # noqa: SLF001 - classify would refuse here
+        loop._check_closure(engine, inner, projected=True)  # noqa: SLF001 - classify would refuse here
         if engine.operations >= _WITNESS_OPERATIONS:
             return False
         uv = tuple(engine.box(value) for value in uv)
@@ -346,8 +346,8 @@ def _boundary_witness(loop, uv, band, memo):
             if t is None or squared > reach * reach:
                 break
             t = float(t)                          # a binary64 station, as the walk's witnessed ones
-            station, error, _rho, _extra = spans[index].uv_rho(engine, engine.box(t))
-            if loop._on_boundary(engine, uv, target, station, inner, error):  # noqa: SLF001
+            station = spans[index].uv_rho(engine, engine.box(t))[0]
+            if loop._on_boundary(engine, uv, target, station, inner):  # noqa: SLF001
                 return True
     except Exception:  # noqa: BLE001 - no short cut; classify decides (and raises) as before
         return False

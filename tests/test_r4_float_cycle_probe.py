@@ -782,3 +782,27 @@ def test_far_runs_decide_as_the_walk_under_radial_and_station_error(monkeypatch,
     assert runs[0] > 0 and decided > 30
     if station_error:
         assert refused > 0
+
+
+def test_a_far_run_forms_no_inner_end_lift(monkeypatch):
+    """Owner decision 59: the far runs are a lift-free shortcut. Away from the query, the 1500 pieces of the cycle's
+    top arc join one run whose inner ends are neither lifted nor enclosed (the merged fold formed all 3000 end lifts
+    and 1500 first visits, 10 s); its inner closures are proved by the error-aware bound (envelope A8, A9). The
+    verdict is the span walk's."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    domain, loop = _subdivided_top(1500)
+    chart = domain._stored_angular_chart()
+    lifts = [0]
+    original = r4_angular_loop._lift
+
+    def counted(*args):
+        lifts[0] += 1
+        return original(*args)
+    monkeypatch.setattr(r4_angular_loop, "_lift", counted)
+    own = AngularLoop.bind(chart, loop)
+    verdict = own.classify((.5, .1), 1e-3, far_runs=True)
+    assert lifts[0] <= 64, lifts[0]
+    whole, whole_loop = _subdivided_top(2)
+    assert verdict == AngularLoop.bind(whole._stored_angular_chart(), whole_loop).classify((.5, .1), 1e-3) == "Interior"

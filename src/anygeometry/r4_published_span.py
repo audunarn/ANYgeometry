@@ -603,8 +603,22 @@ def ellipse_deviation(curve):
     ``fl(fl(c + fl(cos*a)) + fl(sin*b))`` adds at most ``4u(|c| + 2|a| + 2|b|)(1 + et)`` and
     ``2**-1072`` for subnormal results.
     """
+    key = stored_geometry(curve)
+    found = _DEVIATIONS.get(key)
+    if found is None:
+        found = _ellipse_deviation(curve)
+        if len(_DEVIATIONS) >= 8192:
+            _DEVIATIONS.clear()
+        _DEVIATIONS[key] = found
+    return found
+
+
+# ``ellipse_deviation`` by bitwise storage (a pure function of it; an ``EllipticArc`` is its only caller kind).
+_DEVIATIONS = {}
+
+
+def _ellipse_deviation(curve):
     u = Fraction(1, 2**53)
-    stored_geometry(curve)
     start, sweep = (Fraction(_const(value)[0]) for value in (curve.start_angle, curve.sweep_angle))
     da = u*(abs(start)+3*abs(sweep))+Fraction(1, 2**1073)
     et = da+NUMPY_ULPS*(Fraction(1, 2**52)+Fraction(_TINY))
@@ -990,6 +1004,196 @@ def cylinder_published_range(engine, curve, parameter):
             for (a, b), left in sides:
                 if a <= b:
                     boxes.append(_cylinder_point(engine, curve, pair, _box(a, b), left))
+    except (ArithmeticError, ValueError, TypeError):
+        raise _BudgetExhausted() from None
+    return tuple(Box(Fraction(min(b[i][0] for b in boxes)), Fraction(max(b[i][1] for b in boxes)))
+                 for i in range(3))
+
+
+# --- BezierQuadricCurve (owner decisions 19, 26, 61) ------------------------------------------
+#
+# Platform model, continued (items 1-3 apply: ``_evaluate_scalar`` and the ``BernsteinForm``
+# Horner loop are plain Python float operations, ``math.sqrt`` and ``math.sin``/``math.cos``):
+# 8. ``x ** m`` for a Python float ``x > 0`` and a Python int ``1 <= m <= _POW_DEGREE`` (CPython
+#    converts ``m`` to a double and calls the C library ``pow``) is within ``LIBM_ULPS`` ulp of
+#    the exact power: ``|fl(x**m) - x**m| <= K (2**-52 |x**m| + 2**-1074)``. Platform-tested
+#    against mpmath (``test_platform_integer_pow_is_within_the_stated_ulp_bound``).
+#
+# Supported range: a ``BezierQuadricCurve`` of the exact type (any parameterization, branch and
+# transform) whose Bernstein forms have degree at most ``_POW_DEGREE``. Every stored constant
+# the evaluator uses (start, sweep, Bernstein weights, ``a0``, origin, direction, transform) is
+# a float already, so ``_const`` takes it as it is. Where an enclosure overflows, a divisor box
+# holds zero (the linear branch's ``b``, which publishes ``inf`` at ``b == 0``; ``a0 == 0``), or a
+# power base or degree is outside item 8, the bound refuses (``_BudgetExhausted``).
+
+_POW_DEGREE = 16
+
+
+def _pow_box(x, m):
+    """Box of ``x ** m`` (item 8) over the floats of the positive box ``x``: ``x**m`` is
+    increasing there, so the exact powers at the ends, widened by K ulp, bound every result."""
+    if not 1 <= m <= _POW_DEGREE or not x[0] > 0:
+        raise _BudgetExhausted()
+    lo, hi = Fraction(x[0])**m, Fraction(x[1])**m
+    return _box(_down(lo-LIBM_ULPS*(_ULP*lo+Fraction(_TINY))), _up(hi+LIBM_ULPS*(_ULP*hi+Fraction(_TINY))))
+
+
+def _horner(weights, ratio, scale):
+    """``BernsteinForm.__call__``'s loop: ``value = value*ratio + w[j]`` (j = m-1 .. 0), then
+    ``value*scale``; every operation rounded once (item 1), so the box operations enclose it."""
+    m = len(weights)-1
+    value = _const(weights[m])
+    for j in range(m-1, -1, -1):
+        value = _add(_mul(value, ratio), _const(weights[j]))
+    return _mul(value, scale)
+
+
+def _bernstein(form, t):
+    """Box of ``form(t)`` (``BernsteinForm.__call__``) over the floats of the box ``t``.
+
+    The evaluator branches on ``t <= .5``: ratio ``t/(1 - t)`` with scale ``(1 - t)**m`` and the
+    forward weights, else ``(1 - t)/t`` with ``t**m`` and the backward weights. A box straddling
+    ``.5`` is split at ``.5`` / ``nextafter(.5, 1)`` (no float lies between) and both are hulled.
+    Each power base is at least ``.5`` (``1 - t`` for ``t <= .5``, else ``t``), so item 8 applies
+    and no divisor box holds zero.
+    """
+    m = form.degree
+    if m == 0:
+        return _const(form.coeffs[0])
+    boxes = []
+    if t[0] <= .5:
+        left = _box(t[0], min(t[1], .5), t[2])
+        rest = _sub(_const(1.0), left)
+        boxes.append(_horner(form.forward, _div(left, rest), _pow_box(rest, m)))
+    if t[1] > .5:
+        right = _box(max(t[0], math.nextafter(.5, 1.0)), t[1], t[2])
+        rest = _sub(_const(1.0), right)
+        boxes.append(_horner(form.backward, _div(rest, right), _pow_box(right, m)))
+    return _hull(*boxes)
+
+
+def _bq_chart(engine, curve, tau, left):
+    """``t`` over the float box ``tau`` and, on a fold chart, ``(f, side, anchor)``.
+
+    Mirrors ``_evaluate_scalar``: ``t = start + sweep*tau`` (linear), else ``f`` = ``tau``,
+    ``1.0 - tau``, ``math.sin(.5*math.pi*tau)`` (``tau <= .5``) or ``math.cos(...)`` (item 3;
+    ``.5*math.pi`` is an exact halving), ``delta = ((side*sweep)*f)*f`` (``side*sweep`` exact) and
+    ``t = anchor + delta``. ``left`` picks the half of a ``both_sine`` chart the box lies in.
+    """
+    start, sweep = curve.start, curve.sweep
+    mode = curve.parameterization
+    if mode == "linear":
+        return _add(_const(start), _mul(_const(sweep), tau)), None
+    end = start+sweep
+    if mode == "left_square":
+        f, side, anchor = tau, 1.0, start
+    elif mode == "right_square":
+        f, side, anchor = _sub(_const(1.0), tau), -1.0, end
+    elif left:
+        f, side, anchor = _libm(engine, _mul(_const(.5*math.pi), tau))[0], 1.0, start
+    else:
+        f, side, anchor = _libm(engine, _mul(_const(.5*math.pi), tau))[1], -1.0, end
+    delta = _mul(_mul(_const(side*sweep), f), f)
+    return _add(_const(anchor), delta), (f, side, anchor)
+
+
+def _bq_root(curve, fs, t, fold):
+    """Box of the evaluator's ``s`` over the chart box ``t``: every branch it can take is hulled.
+
+    ``a = a0`` (a float), ``b = B(t)``, ``c = C(t)`` (``_bernstein``). Linear plan: ``-c/b``; a
+    ``b`` box holding zero refuses (``b == 0`` publishes ``inf``). Otherwise the radical is
+    ``f*sqrt(max((side*sweep)*h(f*f), 0))`` with ``h = fs.h_form(anchor, side*sweep)`` on a fold
+    chart, ``sqrt(max(D(t), 0))`` on a linear one (item 2), split into its zero and positive
+    parts, and ``b`` into its negative, zero (``sign_b = 1``) and positive parts. Per part:
+
+    * radical zero: ``s = direct = (-b + branch*radical)/(2*a)``;
+    * ``sign_b*branch < 0``: ``s = q/a``, ``q = -.5*(b + sign_b*radical)`` (``a`` nonzero);
+    * otherwise ``s`` is ``c/q`` (``q != 0``) or ``direct``, and ``c/q`` is kept only when
+      ``fl(|fl(c/q - direct)|) <= T``, ``T = fl(fl(2**-48*fl(|b| + radical))/fl(2*|a|))``. All
+      boxes are finite, so ``c/q`` is finite or infinite, never NaN, and an infinite quotient is
+      rejected. Rounding is monotone and ``T`` is a float, so a kept ``s`` has
+      ``|s - direct| <= nextafter(T, inf) <= nextafter(T_hi, inf)`` exactly (else the rounded
+      difference would exceed ``T``). Hence ``s`` lies in the ``direct`` box widened by that,
+      rounded outward to floats: no quotient by a ``q`` box is formed.
+    """
+    from .branch_curves import _EPS
+
+    a = _const(fs.a0)
+    b = _bernstein(fs.B_forms[0], t)
+    c = _bernstein(fs.C_forms[0], t)
+    if curve.plan().linear:
+        return _div(_neg(c), b)
+    if fold is not None:
+        f, side, anchor = fold
+        sigma = side*curve.sweep
+        h = _bernstein(fs.h_form(anchor, sigma), _square(f))
+        radicals = [_mul(f, part) for part in _sqrt_parts(_mul(_const(sigma), h))]
+    else:
+        radicals = _sqrt_parts(_bernstein(fs.D_forms[0], t))
+    # A product may underflow to zero: every radical splits again.
+    radicals = [part for radical in radicals for part in _parts(radical)]
+    two_a = _mul(_const(2.0), a)
+    tolerance_divisor = _mul(_const(2.0), _abs(a))
+    branch = _const(float(curve.branch))
+    roots = []
+    for b_part in _parts(b):
+        sign = 1.0 if b_part[1] >= 0 else -1.0
+        for radical in radicals:
+            direct = _div(_add(_neg(b_part), _mul(branch, radical)), two_a)
+            if radical[1] == 0:
+                roots.append(direct)
+            elif sign*curve.branch < 0:
+                roots.append(_div(_mul(_const(-.5), _add(b_part, _mul(_const(sign), radical))), a))
+            else:
+                tolerance = _div(_mul(_const(16*_EPS), _add(_abs(b_part), radical)), tolerance_divisor)
+                slack = Fraction(math.nextafter(tolerance[1], math.inf))
+                roots.append(_box(_down(Fraction(direct[0])-slack), _up(Fraction(direct[1])+slack)))
+    return _hull(*roots)
+
+
+def _bq_point(engine, curve, tau, left):
+    fs = curve.plan().floats()
+    t, fold = _bq_chart(engine, curve, tau, left)
+    s = _bq_root(curve, fs, t, fold)
+    # ``point_scalar``: ``(o + P(t)) + s*d`` per axis.
+    o, d = fs.origin_tuple, fs.direction_tuple
+    point = [_add(_add(_const(o[i]), _bernstein(fs.P_forms[i][0], t)), _mul(s, _const(d[i])))
+             for i in range(3)]
+    if not curve._identity:
+        m = curve.transform
+        point = [_add(_add(_add(_mul(_const(m[i][0]), point[0]), _mul(_const(m[i][1]), point[1])),
+                           _mul(_const(m[i][2]), point[2])), _const(m[i][3])) for i in range(3)]
+    return point
+
+
+def bezier_quadric_published_range(engine, curve, parameter):
+    """Boxes (Fractions) of ``BezierQuadricCurve.evaluate(tau)`` over every binary64 ``tau`` in
+    the exact box ``parameter`` (in [0, 1]); ``None`` when it holds no binary64 ``tau``.
+
+    The scalar evaluator (``_evaluate_scalar``) is mirrored operation by operation on float
+    boxes (``_bq_chart``, ``_bernstein``, ``_bq_root``, ``_bq_point``) under the platform model
+    (items 1-3 and 8), every discrete branch the boxes allow followed and hulled; a
+    ``both_sine`` box is split at ``tau = .5``. A single-float box is the evaluator's own
+    output (both signed zeros at zero). Widths shrink linearly with the parameter box except
+    where the radicand nears zero on a linear chart (the square root amplifies). Raises
+    ``_BudgetExhausted`` outside the supported range stated above.
+    """
+    from .branch_curves import BezierQuadricCurve
+
+    ends = _float_box(parameter)
+    if ends is None:
+        return None
+    if type(curve) is not BezierQuadricCurve:
+        raise _BudgetExhausted()
+    lo, hi = ends
+    try:
+        if lo == hi:
+            return _cylinder_singleton(curve, lo)
+        if curve.parameterization == "both_sine":
+            sides = [((lo, min(hi, .5)), True), ((max(lo, math.nextafter(.5, 1.0)), hi), False)]
+        else:
+            sides = [((lo, hi), True)]
+        boxes = [_bq_point(engine, curve, _box(a, b), left) for (a, b), left in sides if a <= b]
     except (ArithmeticError, ValueError, TypeError):
         raise _BudgetExhausted() from None
     return tuple(Box(Fraction(min(b[i][0] for b in boxes)), Fraction(max(b[i][1] for b in boxes)))

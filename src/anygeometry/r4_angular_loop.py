@@ -11,7 +11,8 @@ from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
 from .branch_curves import BezierQuadricCurve
 from .exact_curves import CylinderIntersectionCurve, EllipticArc
-from .exact_predicates import Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector
+from .exact_predicates import (Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector,
+                               grid_bits)
 from .line_ranges import LineRange
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
@@ -255,10 +256,16 @@ class _Span:
         return value
 
     def _uv_rho(self, engine, t, radial):
-        lifted, point, extra, rho = self._points(engine, t)
+        lifted = self._points(engine, t)[0]
         u, v = self._lifted(engine, lifted)
         if self.copy:
             u = interval._add(u, interval._scale(_period(engine, self.chart), self.copy))
+        return ((u, v), *self.radial_parts(engine, t, radial))
+
+    def radial_parts(self, engine, t, radial=True):
+        """``(radial error, rho, clear)`` of ``uv_rho`` without the lift (the far runs' closure bound reads the
+        walk's own radial error of a polynomial end, ``_far_record``)."""
+        _, point, extra, rho = self._points(engine, t)
         x, y, z = point
         if rho is None:
             rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
@@ -266,16 +273,16 @@ class _Span:
         # rho bounds the radius, not the angle (Codex r10 HIGH 3).
         clear = extra if extra is not None else self._ray_extra(engine)
         if not radial:
-            return (u, v), None, rho, clear
+            return None, rho, clear
         if extra is not None:
-            return (u, v), _radial_error(engine, self.chart, point, rho, self.metric_scale(engine))+extra, rho, extra
+            return _radial_error(engine, self.chart, point, rho, self.metric_scale(engine))+extra, rho, extra
         # The box holds the axis and the ray stands in for the angle: a point and its patch
         # point lie at one height, within rho and |radius| of the axis. Clearance needs no
         # angle there (the box's least radius is zero).
         r0, r1 = _radii(self.chart.support)
         radius = interval._add(engine.box(r0), interval._scale(z, (r1-r0)/self.chart.height))
         reach = rho.hi+max(abs(radius.lo), abs(radius.hi))
-        return (u, v), reach*self.metric_scale(engine), rho, clear
+        return reach*self.metric_scale(engine), rho, clear
 
     def _ray_extra(self, engine):
         """Twice the planar published deviation: the world displacement a published point off
@@ -308,6 +315,13 @@ class _Span:
             return replace(self, widths=self.published_widths(engine))
         except _BudgetExhausted:
             return self                     # refused where a deviation is first needed
+
+    def witnessed(self, parameter):
+        """Whether the curve parameter of span parameter ``parameter`` is binary64, so a published point
+        witnesses the station (owner decisions 13 and 26; a fold-side span halves its curve's range)."""
+        if self.fold_side is not None:
+            parameter = (self.fold_side+parameter)/2
+        return exact(float(parameter)) == parameter
 
     def end_point(self, engine, t):
         """Chart-local box of the points the span stands for at ``t`` (``None``: cylinder branch)."""
@@ -359,6 +373,13 @@ class _Span:
                 t = Box((self.fold_side+t.lo)/2, (self.fold_side+t.hi)/2)
             point, = branch_jet(engine, self.coefficients[0], t, order=0, fold_side=self.fold_side)
             point = _local_point(chart, point)
+            # Owner decisions 26 and 61: hull the evaluator's published output over ``t`` (proved bound,
+            # ``bezier_quadric_published_range``; it refuses where it cannot bound).
+            from .r4_published_span import bezier_quadric_published_range
+
+            published = bezier_quadric_published_range(engine, self.coefficients[0], t)
+            if published is not None:
+                point = _hull(point, _local_point(chart, published))
             return point, point, 0, None
         if self.kind == "quadric":
             from .r4_quadric_station import fold_branch_enclosure, linear_branch_enclosure
@@ -597,8 +618,8 @@ def _local_patch(engine, chart, uv):
 # The axial index (``_AxialIndex``) skips work of the full clearance walk (``_piece_clear``). It is taken only
 # inside an envelope in which every refusal the walk could raise on a skipped piece provably cannot occur; outside
 # it every piece is walked. The envelope is a set of magnitude bounds checked per chart and per span, with cheap
-# exact checks (no sine, cosine or arctangent of a span's own data) where magnitude alone is not enough. (The far
-# runs of ``AngularLoop._far_runs`` need no envelope: they read the walk's own memoized first visits, see there.)
+# exact checks (no sine, cosine or arctangent of a span's own data) where magnitude alone is not enough. The far
+# runs of ``AngularLoop._far_runs`` are taken inside the same envelope (A1-A9).
 # The argument, step by step:
 #
 # A1 Arithmetic. The walks run on level-1 engines (``Canonical(1)``, outward rounding to a 2**-112 grid,
@@ -640,6 +661,27 @@ def _local_patch(engine, chart, uv):
 # A6 Projection. The patch point of any lift box (``_local_patch``) is the sine and cosine of start + u*sweep with
 #    |start| <= 2**20 and |u*sweep - sweep/2| <= pi: A2 applies, it never fails.
 # A7 Budget. The clearance walk has per-piece limits that one visit per formed node never reaches (``_INDEX_DEPTH``).
+# A8 Closure (far runs, owner decision 59). Inside a far run the walk's closure check (``_check_closure``) of the
+#    connector from end P of one span to start Q of the next passes at its direct test, (1 + metric error)
+#    |P - hull(P, Q)|^2 <= tolerance^2, whenever (1 + metric error) G <= tolerance^2 with G the sum over the three
+#    chart-local coordinates of the squared extent of hull(B_P, B_Q), for boxes B_P >= P and B_Q >= Q: per
+#    coordinate the walk's difference interval P - hull(P, Q) is formed with the exact helpers (no rounding) and
+#    its magnitude is at most that extent. A polynomial end's B is the walk's own point box (``_Span.end_point``,
+#    no lift). An ellipse end at parameter angle a (|a| <= 2**21) is the hull of the exact enclosure X (cosine and
+#    sine boxes of width at most 2**-60 by A2, so per coordinate k X lies within W_k = (|u_k| + |v_k|) 2**-60 of
+#    the exact point E(a), which it holds) and the published box (``ellipse_published_range`` at the binary64
+#    parameter: every published value, each within the published deviation w_k of E(a), owner decision 26). So
+#    E(a) lies within w_k of the published box and B = published box widened by W_k + w_k (rounded outward)
+#    holds the walk's box.
+#    The end lifts inside the run are not formed by the shortcut; A4 proves that the walk forms them.
+# A9 Radial error (far runs). The walk's radial error of a span end (``_Span.radial_parts``) bounds its band
+#    widening at an inner connector. Polynomial: the walk's own value, computed without the lift. Ellipse at a
+#    binary64 end: the walk computes rho = sqrt(x^2 + y^2) of its end box with ``engine.square``, ``add`` and
+#    ``sqrt`` (each outward to the level-1 grid of 2**-112), then |rho - R| (``engine.sub``) times the metric
+#    scale. Every point of B has rho^2 in [N, F] (nearest and farthest squared xy distance of B), and
+#    |rho - R| <= |rho^2 - R^2|/R for rho >= 0 and the cylinder radius R > 0; the grid roundings move the
+#    computed rho by at most sqrt(3 * 2**-112) + 2**-112 and the residual by a further 2**-112, all below
+#    ``_RADIAL_ROUNDING`` = 2**-50. The bound is (max(0, (F - R^2)/R, (R^2 - N)/R) + 2**-50) times the scale.
 #
 # The shortcut polls ``check`` (cancellation and predicate budget) fewer times than the full walk; this budget
 # saving is accepted (owner decision 47).
@@ -651,6 +693,9 @@ _SINE_WIDTH = Fraction(1, 1 << 60)
 #: Depth of the clearance walk's piece tree by which an indexed span's nodes are all formed (A7): at most
 #: 1 + 4 + ... + 4**5 = 1365 visits, within ``_CLEARANCE_VISITS``.
 _INDEX_DEPTH = 5
+#: Bound of the level-1 grid roundings in the walk's radial error of one end (A9).
+_RADIAL_ROUNDING = Fraction(1, 1 << 50)
+assert grid_bits(1) >= 100      # A9 needs a level-1 grid of at most 2**-100
 
 
 @dataclass(frozen=True, slots=True)
@@ -792,9 +837,77 @@ def _span_profile(span, envelope):
     return _Profile(low, high, single)
 
 
+@dataclass(frozen=True, slots=True)
+class _FarRecord:
+    """A span's lift-free far-run data (owner decision 59): ``low``, ``high`` its profile's v range (A5);
+    ``clear`` the ray extra the walk passes to ``_clear`` at its first visit; ``ends`` per end (t = 0, 1) a box
+    holding the walk's end point box and a bound of the walk's radial error of that end (A8, A9)."""
+    low: Fraction
+    high: Fraction
+    clear: Fraction
+    ends: tuple
+
+
+def _far_record(span, envelope):
+    """The span's ``_FarRecord`` inside the envelope, or None (the span is walked): its profile's root is formed
+    (``single``), and its end boxes and error bounds are formed without a lift, sine, cosine or arctangent of
+    the span's own data. Polynomial ends are the walk's own point boxes and radial errors (``radial_parts``, no
+    lift); ellipse ends are bounded (A8, A9)."""
+    profile = _span_profile(span, envelope)
+    if profile is None or not profile.single:
+        return None
+    engine = Canonical(1)
+    try:
+        if span.kind == "polynomial":
+            clear = span.radial_parts(engine, engine.box(Fraction(0), Fraction(1)), radial=False)[2]
+            ends = tuple((span.end_point(engine, t), span.radial_parts(engine, t)[0])
+                         for t in (engine.box(0), engine.box(1)))
+        else:
+            clear = 0           # an ellipse span has no axis ray (``_Span._ellipse``)
+            ends = tuple(_ellipse_end(engine, span, t) for t in (0, 1))
+            if None in ends:
+                return None
+    except (_BudgetExhausted, TrimMembershipRefusal):
+        return None
+    return _FarRecord(profile.low, profile.high, clear, ends)
+
+
+def _ellipse_end(engine, span, t):
+    """``(box, radial error bound)`` of the ellipse span's end at ``t`` (0 or 1), or None (A8, A9)."""
+    from .r4_published_span import ellipse_published_range
+
+    if span.source is None:
+        return None
+    published = ellipse_published_range(engine, span.source, engine.box(t))
+    if published is None:
+        return None
+    pads = span._memo.get("far pads")
+    if pads is None:
+        # Per coordinate W_k + w_k, rounded up to a 2**-110 grid (short fractions for speed).
+        _, u, v, _, _ = span.coefficients
+        pads = span._remember("far pads", tuple(
+            _outward(0, (abs(a)+abs(b))*_SINE_WIDTH+w, 110).hi
+            for a, b, w in zip(u, v, span.published_widths(engine), strict=True)))
+    # Rounded outward to the same grid (a larger box).
+    box = tuple(_outward(p.lo-pad, p.hi+pad, 110)
+                for p, pad in zip(_local_point(span.chart, published), pads, strict=True))
+    radius = exact(span.chart.support.radius)
+    x, y = box[0], box[1]
+    farthest = max(x.lo*x.lo, x.hi*x.hi)+max(y.lo*y.lo, y.hi*y.hi)
+    nearest = sum(0 if c.lo <= 0 <= c.hi else min(c.lo*c.lo, c.hi*c.hi) for c in (x, y))
+    # |rho - R| <= |rho^2 - R^2|/R for rho >= 0, R > 0.
+    residual = max(0, (farthest-radius*radius)/radius, (radius*radius-nearest)/radius)
+    return box, (residual+_RADIAL_ROUNDING)*span.metric_scale(engine)
+
+
 def _coarse(box):
     """``box`` rounded outward to a 2**-64 grid (a valid enclosure with shorter fractions)."""
-    return Box(Fraction(math.floor(box.lo*(1 << 64)), 1 << 64), Fraction(math.ceil(box.hi*(1 << 64)), 1 << 64))
+    return _outward(box.lo, box.hi, 64)
+
+
+def _outward(lo, hi, bits):
+    """``[lo, hi]`` rounded outward to a 2**-bits grid."""
+    return Box(Fraction(math.floor(lo*(1 << bits)), 1 << bits), Fraction(math.ceil(hi*(1 << bits)), 1 << bits))
 
 
 def _ahead(span, envelope):
@@ -886,12 +999,11 @@ class AngularLoop:
         engine = Canonical(1)
         scale = engine.sqrt(1+error).hi
         for path in loop:
-            if type(path.curve) in (CylinderIntersectionCurve, BezierQuadricCurve):
+            if type(path.curve) is CylinderIntersectionCurve:
                 # Owner decision 26 asks loop spans to enclose their evaluator's published output;
-                # these two evaluators have no published-output bound yet (no ordinary test reaches
-                # them in a loop), so their loops refuse instead.
-                chart.refuse("angular_loop_source",
-                             f"{type(path.curve).__name__} span has no published-output bound")
+                # this evaluator has no published-output bound in a loop yet (no ordinary test reaches
+                # it in a loop), so its loops refuse instead. (BezierQuadricCurve: decision 61.)
+                chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
             if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
                 from .r4_published_span import stored_geometry
 
@@ -904,13 +1016,19 @@ class AngularLoop:
             spans.append(replace(_Span.bind(chart, path.curve), scale=scale).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
-    def classify(self, uv, tolerance, *, check=None, far_runs=False):
+    def classify(self, uv, tolerance, *, check=None, far_runs=False, projected=False):
         """``far_runs`` (cylinders, partial charts away from the cut): runs of consecutive spans that the walk
         certainly clears at their first visit by their axial distance alone, joined by connectors it clears the
-        same way, are one chord each (``_far_runs``); the verdict and every refusal are the span walk's."""
+        same way, are one chord each (``_far_runs``); the verdict and every refusal are the span walk's.
+
+        ``projected`` (point queries, owner decisions 28 and 60): the band is measured on the support to the trim
+        projected onto it, i.e. to the patch points of the spans' lifts, with no radial error, ray extra or
+        measure to points off the support (decision 26 stays with the other callers). The spans still enclose
+        the exact curve (hulled with the published output), so a Boundary or a clearance holds for the projected
+        exact trim."""
         self._require_bound_storage()
         try:
-            verdict = self._classify_bound(uv, tolerance, check, far_runs)
+            verdict = self._classify_bound(uv, tolerance, check, far_runs and not projected, projected)
         except TrimMembershipRefusal:
             # A refusal of a walk whose ``check`` changed the loop reports the change.
             self._require_bound_storage()
@@ -935,7 +1053,7 @@ class AngularLoop:
                 del self._memo[key]
             self.chart.refuse("angular_loop_source", "loop storage changed after the bind")
 
-    def _classify_bound(self, uv, tolerance, check, far_runs=False):
+    def _classify_bound(self, uv, tolerance, check, far_runs=False, projected=False):
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
@@ -944,7 +1062,8 @@ class AngularLoop:
         if tolerance-error < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
         try:
-            return self._classify(engine, uv, tolerance-error, check, outer=tolerance+error, far_runs=far_runs)
+            return self._classify(engine, uv, tolerance-error, check, outer=tolerance+error, far_runs=far_runs,
+                                  projected=projected)
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
@@ -969,14 +1088,25 @@ class AngularLoop:
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
-    def _ends(self, engine, spans, check=None):
-        """Per span, the (uv, radial error) and the point box at its two ends (``check`` polled and the engine
-        renewed per span)."""
-        result = []
-        for span in spans:
+    def _chain(self, engine, check=None):
+        """The loop's spans: chained through the seam on a full-turn chart (formed once), else as bound."""
+        if abs(self.chart.sweep) < exact(tau):
+            return self.spans
+        if "seam" not in self._memo:
+            self._memo["seam"] = self._seam_spans(engine, check)
+        return self._memo["seam"]
+
+    def _span_ends(self, engine, spans, position, check=None):
+        """Per end of the span at ``position`` (t = 0, 1), the (uv, radial error) and the point box (``None``:
+        cylinder branch). Query independent: formed once per loop (``check`` polled and the engine renewed per
+        span)."""
+        key = ("ends", position)
+        found = self._memo.get(key)
+        if found is None:
             if check is not None:
                 check()
             engine = _renewed(engine)
+            span = spans[position]
             ends = []
             for t in (engine.box(0), engine.box(1)):
                 if span.kind == "cylinder_branch":
@@ -984,47 +1114,54 @@ class AngularLoop:
                     continue
                 (uv, error, _rho, _extra) = span.uv_rho(engine, t)
                 ends.append(((uv, error), span.end_point(engine, t)))
-            result.append(tuple(ends))
-        return tuple(result)
+            found = self._memo[key] = tuple(ends)
+        return found
+
+    def _connector(self, engine, spans, position, check=None):
+        """``(box, last, first, last_error, first_error)`` of the connector from the span at ``position`` to the
+        next span's start."""
+        (last, last_error), _ = self._span_ends(engine, spans, position, check)[1]
+        (first, first_error), _ = self._span_ends(engine, spans, (position+1) % len(spans), check)[0]
+        return _hull(last, first), last, first, last_error, first_error
 
     def _loop_ends(self, engine, full_turn, check=None):
         """``(spans, partitions, connectors)``: the spans (chained through the seam on a full-turn chart), per span
         its two ends ``(uv, radial error)``, and per span the connector to the next span's start ``(box, last,
         first, last_error, first_error)``. Query independent: formed once per loop (``check`` polled meanwhile)."""
-        spans = self.spans
-        if full_turn:
-            if "seam" not in self._memo:
-                self._memo["seam"] = self._seam_spans(engine, check)
-            spans = self._memo["seam"]
-        # Each end: (uv, radial error), see ``_Span.uv_radial``, and its point box.
-        if "ends" not in self._memo:
-            self._memo["ends"] = self._ends(engine, spans, check)
-        ends = self._memo["ends"]
-        partitions = tuple((first, last) for (first, _), (last, _) in ends)
-        connectors = tuple((_hull(last, first), last, first, last_error, first_error)
-                           for ((_, (last, last_error)), ((first, first_error), _))
-                           in zip(partitions, partitions[1:]+partitions[:1], strict=True))
+        spans = self._chain(engine, check) if full_turn else self.spans
+        partitions = tuple((first, last) for (first, _), (last, _)
+                           in (self._span_ends(engine, spans, position, check) for position in range(len(spans))))
+        connectors = tuple(self._connector(engine, spans, position) for position in range(len(spans)))
         return spans, partitions, connectors
 
-    def _check_closure(self, engine, tolerance, check=None):
-        """Refuse unless every connector of the loop (``_loop_ends``, formed first) closes within ``tolerance``
-        less the radial errors of its two ends. Query independent: a pass is remembered per tolerance."""
-        key = ("closed", tolerance)
-        if key in self._memo:
+    def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):
+        """Refuse unless every connector of the loop closes within ``tolerance`` less the radial errors of its two
+        ends. ``certified``: connectors (by the position of the span they leave) whose closure the far runs proved
+        to pass this very check without forming their ends (``_far_runs``, envelope A8). Query independent: the
+        connectors passed are remembered per tolerance. ``projected`` (``classify``): the patch measure only, with
+        no radial errors (the direct measure between off-support points does not bound the projected one)."""
+        key = ("closed", tolerance, projected)
+        passed = self._memo.get(key)
+        if passed is True:
             return
         chart = self.chart
-        _, partitions, connectors = self._loop_ends(engine, abs(chart.sweep) >= exact(tau))
-        ends = self._memo["ends"]
-        points = tuple((first, last) for (_, first), (_, last) in ends)
-        for (box, last, first, last_error, first_error), (_, last_point), (first_point, _) in zip(
-                connectors, points, points[1:]+points[:1], strict=True):
-            margin = tolerance-last_error-first_error
+        spans = self._chain(engine, check)
+        passed = set(certified) if passed is None else passed | certified
+        for position in range(len(spans)):
+            if position in passed:
+                continue
+            following = (position+1) % len(spans)
+            (_, last_point), (_, first_point) = (self._span_ends(engine, spans, position, check)[1],
+                                                 self._span_ends(engine, spans, following, check)[0])
+            box, last, first, last_error, first_error = self._connector(engine, spans, position, check)
+            passed.add(position)
+            margin = tolerance if projected else tolerance-last_error-first_error
             if last == first and all(value.lo == value.hi for value in last) and margin == tolerance:
                 continue
             if check is not None:
                 check()
             engine = _renewed(engine)
-            if last_point is not None and first_point is not None:
+            if last_point is not None and first_point is not None and not projected:
                 # Both ends are boxes of the points themselves: their world distance is measured
                 # directly, without the patch detour and its radial errors.
                 gap = _squared(engine, last_point, _hull(last_point, first_point))
@@ -1036,9 +1173,9 @@ class AngularLoop:
         if sum(type(item) is tuple and item[0] == "closed" for item in self._memo) >= 64:
             for item in [item for item in self._memo if type(item) is tuple and item[0] == "closed"]:
                 del self._memo[item]
-        self._memo[key] = True
+        self._memo[key] = True if len(passed) >= len(spans) else passed
 
-    def _classify(self, engine, uv, tolerance, check, *, outer=None, far_runs=False):
+    def _classify(self, engine, uv, tolerance, check, *, outer=None, far_runs=False, projected=False):
         """``tolerance`` decides Boundary; clearance must exceed ``outer`` (default ``tolerance``)."""
         # ``check`` (cancellation and predicate budget) is polled before the seam lift, per span end and connector,
         # in the walk and after the final side predicate; the arithmetic engine is renewed between spans (enclosures
@@ -1069,36 +1206,41 @@ class AngularLoop:
             # needs one representative and is replaced by the angular hull test.
             cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        spans, partitions, connectors = self._loop_ends(engine, full_turn, check)
-        self._check_closure(engine, tolerance, check)
-        # Every closure is checked above, as the walk does. A far run (``_far_runs``) is one chord: its spans are
-        # cleared at their first visit, its inner connectors are cleared, and no end of it is on the boundary.
-        groups = [[position] for position in range(len(spans))]
+        spans = self._chain(engine, check)
+        # A far run (``_far_runs``) is one chord: its spans are cleared at their first visit, its inner connectors
+        # are cleared and close, and no end of it is on the boundary (envelope A5, A8, A9); the ends inside it are
+        # not formed. Every other closure is checked here, as the walk does.
+        groups, certified = [[position] for position in range(len(spans))], frozenset()
         if far_runs and not full_turn and not cut:
-            groups = self._far_runs(engine, spans, partitions, connectors, uv[1], outer, check)
+            groups, certified = self._far_runs(spans, uv[1], tolerance, outer, check)
+        self._check_closure(engine, tolerance, check, certified, projected)
+        # The projected measure (``classify``) drops every radial error, ray extra and off-support radius.
+        keep = (lambda value: 0) if projected else (lambda value: value)
         far = [False]*len(spans)
         for group in groups:
             if len(group) > 1:
                 for position in group:
                     far[position] = True
-        for position, ((first, first_error), (last, last_error)) in enumerate(partitions):
+        for position in range(len(spans)):
             if far[position]:
                 continue
+            ((first, first_error), _), ((last, last_error), _) = self._span_ends(engine, spans, position, check)
             if check is not None:
                 check()
             engine = _renewed(engine)
-            if any(self._on_boundary(engine, uv, target, end, tolerance, error)
+            if any(self._on_boundary(engine, uv, target, end, tolerance, keep(error))
                    for end, error in ((first, first_error), (last, last_error))):
                 return "Boundary"
         polygon = []
         uncertain = False
         visited = 0
-        hull = [connector[0][0] for connector in connectors]
+        # The connectors' angular hull serves the cut test only (no far runs there).
+        hull = [self._connector(engine, spans, position, check)[0][0] for position in range(len(spans))] if cut else []
         for group in groups:
             span = spans[group[0]]
-            (first, first_error), _ = partitions[group[0]]
-            _, (last, last_error) = partitions[group[-1]]
-            connector, _, following, _, following_error = connectors[group[-1]]
+            ((first, first_error), _), _ = self._span_ends(engine, spans, group[0], check)
+            _, ((last, last_error), _) = self._span_ends(engine, spans, group[-1], check)
+            connector, _, following, _, following_error = self._connector(engine, spans, group[-1], check)
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, first_error, last_error, 0)]
             if len(group) > 1:
@@ -1127,7 +1269,7 @@ class AngularLoop:
                     box = _hull(box, left, right)
                     # The span box's own radii cover every point it stands for (the stations
                     # at its ends included), so clearance is measured off the support exactly.
-                    if self._clear(engine, uv, box, outer, extra, radii=rho):
+                    if self._clear(engine, uv, box, outer, keep(extra), radii=None if projected else rho):
                         polygon.append(tuple(_midpoint(b) for b in right))
                         hull.append(box[0])
                         continue
@@ -1138,12 +1280,12 @@ class AngularLoop:
                 # A station off the binary64 grid encloses the exact curve only: no published
                 # point witnesses it, so it may split the span but not certify a boundary
                 # (owner decisions 13 and 26; Codex rounds 7 and 8).
-                witnessed = exact(float(middle)) == middle
-                if witnessed and self._on_boundary(engine, uv, target, station, tolerance, station_error):
+                witnessed = span.witnessed(middle)
+                if witnessed and self._on_boundary(engine, uv, target, station, tolerance, keep(station_error)):
                     return "Boundary"
                 if witnessed and not self._clear(
-                        engine, uv, station, outer, station_error if station_rho is None else station_extra,
-                        radii=station_rho):
+                        engine, uv, station, outer, keep(station_error if station_rho is None else station_extra),
+                        radii=None if projected else station_rho):
                     # A published point neither within the band nor clear of it: every box that
                     # holds it stays undecided, so only a refusal (or a Boundary elsewhere) can
                     # follow. Refuse now instead of walking to the visit bound.
@@ -1153,8 +1295,8 @@ class AngularLoop:
                     continue
                 todo.append((middle, upper, station, right, station_error, right_error, depth+1))
                 todo.append((lower, middle, left, station, left_error, station_error, depth+1))
-            if not self._clear(engine, uv, connector, outer, last_error+following_error):
-                if any(self._on_boundary(engine, uv, target, end, tolerance, error)
+            if not self._clear(engine, uv, connector, outer, keep(last_error+following_error)):
+                if any(self._on_boundary(engine, uv, target, end, tolerance, keep(error))
                        for end, error in ((last, last_error), (following, following_error))):
                     return "Boundary"
                 uncertain = True
@@ -1188,76 +1330,76 @@ class AngularLoop:
                     inside = True
         return "Interior" if inside else "Exterior"
 
-    def _far_runs(self, engine, spans, partitions, connectors, query, outer, check=None):
-        """Span positions grouped into maximal runs of two or more consecutive spans on one side of the query's
-        v range (in loop order, not across the loop's start); other spans alone.
+    def _far_runs(self, spans, query, tolerance, outer, check=None):
+        """``(groups, certified)``: span positions grouped into maximal runs of two or more consecutive spans on
+        one side of the query's v range (in loop order, not across the loop's start), other spans alone; and the
+        inner connectors of the runs (by the position of the span they leave), whose closure is proved here.
 
-        A run is a shortcut of the span walk (owner decisions 35 and 38): it answers only what the walk certifies.
-        A span joins a run only when the walk's own first visit of it (``_first_visit``: the same memoized box,
-        hulled with its two end lifts, and the same ray extra) lies beyond the query's v range by an axial
-        distance d with (1 - metric error) (d |height|)^2 > (outer + extra)^2, and the run continues only across a
-        connector (the walk's box and the radial errors of its two ends) beyond the query the same way, on the
-        same side. Then, in the walk:
+        A run is a lift-free shortcut of the span walk (owner decisions 35, 38 and 59), taken only inside the
+        envelope (A1-A9 above ``_Envelope``): it answers only what the walk certifies, refusal for refusal. A span
+        joins a run only when its ``_FarRecord`` exists (its first box and end lifts are formed, A4, A5) and its v
+        range lies beyond the query's by an axial distance d with (1 - metric error) (d |height|)^2 >
+        (outer + clear)^2, ``clear`` the ray extra the walk passes to ``_clear``; and the run continues only across
+        a connector whose two end boxes close within the walk's direct closure test (A8) and whose v range (in the
+        hull of both spans' ranges) lies beyond the query the same way with the band widened by the bounds of the
+        radial errors of its two ends (A9), on the same side. Then, in the walk:
+        - every end lift of the run is formed (A4) and every inner closure check passes (A8), so the walk
+          refuses on neither; the other connectors are checked (``_check_closure``);
         - ``_clear`` clears the first visit and each inner connector: the v ranges are disjoint, the radial and
           angular terms of its distance are not negative (a cylinder's radius, and ``rho``, are not negative),
-          so its distance is at least (d |height|)^2 and exceeds the band widened by those errors;
-        - no end of the run is on the boundary: each end box lies in its span's first-visit box, the patch
-          distance enclosure is at least the axial one, (1 + metric error) >= (1 - metric error), and the
-          boundary margin (tolerance - station error - end error) is at most ``outer``;
-        - every closure is still checked (``_classify`` does it for all connectors), and the walk would visit
-          each span once (counted against its visit limit, ``check`` polled per span).
+          so its distance is at least (d |height|)^2 and exceeds the band widened by those errors (A5, A9);
+        - no end of the run is on the boundary: each end box lies in the span's v range, the patch distance
+          enclosure is at least the axial one, (1 + metric error) >= (1 - metric error), and the boundary margin
+          (tolerance - station error - end error) is at most ``outer``;
+        - the walk would visit each span once (counted against its visit limit, ``check`` polled per span).
         The run's polygon vertices, its inner connectors and the chord between its outer ends all lie in the
         open half-plane of the chart beyond the query's v range, which does not hold the query point, so the
-        chord keeps the polygon's winding about it. Cylinders only; partial charts away from the cut only
-        (``_classify``); the closing connector of the loop never joins a run."""
-        singles = [[position] for position in range(len(spans))]
+        chord keeps the polygon's winding about it. Cylinders of positive radius only; partial charts away from
+        the cut only (``_classify``); the closing connector of the loop never joins a run."""
+        singles = [[position] for position in range(len(spans))], frozenset()
         chart = self.chart
-        if type(chart.support) is not Cylinder:
+        if type(chart.support) is not Cylinder or exact(chart.support.radius) <= 0:
             return singles
-        # Taken only inside the decision-38 envelope (its scope), although the argument above needs no magnitude
-        # bound (Codex merge r2).
         if "envelope" not in self._memo:
-            self._memo["envelope"] = _chart_envelope(chart) is not None
-        if not self._memo["envelope"]:
+            self._memo["envelope"] = _chart_envelope(chart)
+        envelope = self._memo["envelope"]
+        if envelope is None:
             return singles
         height = abs(chart.height)
-        factor = 1-self.metric_error
+        factor, closing = 1-self.metric_error, 1+self.metric_error
 
-        def side(box, band):
-            if box.lo > query.hi and factor*((box.lo-query.hi)*height)**2 > band*band:
+        def side(low, high, band):
+            if low > query.hi and factor*((low-query.hi)*height)**2 > band*band:
                 return 1
-            if box.hi < query.lo and factor*((query.lo-box.hi)*height)**2 > band*band:
+            if high < query.lo and factor*((query.lo-high)*height)**2 > band*band:
                 return -1
             return 0
-        groups, previous = [], 0
+        groups, certified, previous, before = [], set(), 0, None
         for position, span in enumerate(spans):
-            found = self._first_visit(engine, position, span, partitions[position], check)
-            current = 0 if found is None else side(found[0], outer+found[1])
+            record = self._far_record(position, span, envelope, check)
+            current = 0 if record is None else side(record.low, record.high, outer+record.clear)
             if position and current and current == previous:
-                box, _, _, last_error, first_error = connectors[position-1]
-                if side(box[1], outer+last_error+first_error) == current:
+                (last, last_error), (first, first_error) = before.ends[1], record.ends[0]
+                # A8: the walk's direct closure measure is at most the squared extents of the two end boxes' hull.
+                gap = sum((max(a.hi, b.hi)-min(a.lo, b.lo))**2 for a, b in zip(last, first, strict=True))
+                if (closing*gap <= tolerance*tolerance
+                        and side(min(before.low, record.low), max(before.high, record.high),
+                                 outer+last_error+first_error) == current):
                     groups[-1].append(position)
-                    previous = current
+                    certified.add(position-1)
+                    previous, before = current, record
                     continue
             groups.append([position])
-            previous = current
-        return groups
+            previous, before = current, record
+        return groups, frozenset(certified)
 
-    def _first_visit(self, engine, position, span, partition, check=None):
-        """``(v box, extra)`` of the walk's first visit of the span at ``position`` (the box of the whole span
-        hulled with its end lifts, and the ray extra the walk passes to ``_clear``), or None where the walk's
-        enclosure is not formed (the walk then decides it itself). Query independent: formed once per loop."""
-        key = ("first", position)
+    def _far_record(self, position, span, envelope, check=None):
+        """``_far_record`` of the span at ``position``, formed once per loop (polled per span)."""
+        key = ("far", position)
         if key not in self._memo:
             if check is not None:
                 check()
-            engine = _renewed(engine)
-            (first, _), (last, _) = partition
-            try:
-                box, _error, _rho, extra = span.uv_rho(engine, engine.box(Fraction(0), Fraction(1)), radial=False)
-                self._memo[key] = _hull(box, first, last)[1], extra
-            except (_BudgetExhausted, TrimMembershipRefusal):
-                self._memo[key] = None
+            self._memo[key] = _far_record(span, envelope)
         return self._memo[key]
 
     def _exterior_across_cut(self, relative, hull, pi):
