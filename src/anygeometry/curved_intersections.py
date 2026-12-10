@@ -2095,6 +2095,9 @@ def qualified_curve_face(
                 support = model.faces[face.id].surface
                 assert isinstance(support, (Plane, Cylinder, Cone))
                 middle_uv = np.asarray(support.local_uv(middle_point), dtype=float)
+                # Owner decision 58: an exact-on-support interval witness reports
+                # max_residual 0.0. On this path max_residual excludes witness rounding
+                # (up to 1.22e-13 measured; same as main).
                 residual = 0.0
             else:
                 _projected, middle_uv, residual, _normal = _support_projection(
@@ -2125,6 +2128,7 @@ def qualified_curve_face(
                     np.asarray(support.local_uv(point), dtype=float)
                     for point in points
                 )
+                # Witness rounding is excluded here too (owner decision 58, above).
                 endpoint_residuals = (0.0, 0.0)
             else:
                 projected_endpoints = tuple(
