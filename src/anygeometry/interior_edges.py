@@ -403,6 +403,8 @@ def _coalesced_trim(model, face):
     if type(face.surface) is Cylinder:
         require_supported_input(model, face.id, face)
     if any(type(model.edges[use.edge].curve) is AlgebraicTrimSpan for use in face.loop):
+        if face.holes:
+            return None             # the coalesced view holds the outer edges only
         view = coalesce_loop(model,face)
         if view is None:
             return None

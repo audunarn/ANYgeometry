@@ -280,3 +280,26 @@ def test_saved_cone_graph_replay_checks_both_cone_cells():
     certificate_for(model, cylinder)
     with experimental_trim_membership(), pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
         replay_cone_graph_child(model, model.faces[record.provenance.cone_faces[0]])
+
+
+def test_a_holed_face_with_an_algebraic_boundary_is_not_coalesced(monkeypatch):
+    """Codex r2: the coalesced view holds the outer edges only, so a hole must end the recovery before it."""
+    from dataclasses import replace
+
+    from anygeometry import algebraic_trim_span, r4_algebraic_ports
+    from anygeometry.curves import Arc
+    from anygeometry.entities import OrientedEdge
+    from anygeometry.interior_edges import _coalesced_trim
+
+    model, face = _sector()
+    source = model.faces[face]
+    hole = model.add_line(*model.add_points([(4, 3, 0.5), (4, 3, 1.5)]))
+    holed = replace(source, holes=((OrientedEdge(hole, True),),))
+    rulings = {use.edge: model.edges[use.edge] for use in (source.loop[1], source.loop[3])}
+    outer = replace(holed, loop=(source.loop[1], source.loop[3], source.loop[1]))
+    view = _view(model, face, outer)
+    view.edges = rulings
+    # Stand-ins: the arcs count as algebraic spans and the port coalescing returns an outer-edges-only view.
+    monkeypatch.setattr(algebraic_trim_span, "AlgebraicTrimSpan", Arc)
+    monkeypatch.setattr(r4_algebraic_ports, "coalesce_loop", lambda *args: (view, outer))
+    assert _coalesced_trim(model, holed) is None
