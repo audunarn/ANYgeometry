@@ -359,8 +359,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         return cache[i, j]
 
     def run_fits(i, j, k):
-        if k != j and any(id(roots[m]) in ghosts for m in range(j, k+1)):
-            return False                        # a ghost stands alone: its contact is not on this branch
+        # the span bound holds for every branch point from the run's first to its last root, so a ghost
+        # inside a run is covered by it without being published (it needs no station)
         return k == j or within(published[i], Box(roots[j].lo, roots[k].hi))
 
     def ok(i, j, covered):
@@ -374,7 +374,7 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         else:
             result = (optional(roots[j]) or covered) and ok(i, j+1, False)
             k = j
-            while not result and k < len(roots) and fits(i, k):
+            while not result and k < len(roots) and (fits(i, k) or (k > j and id(roots[k]) in ghosts)):
                 if run_fits(i, j, k):
                     result = ok(i+1, k+1, False) or ok(i+1, k, True)
                 k += 1
@@ -764,6 +764,11 @@ def _symmetric_form(form, origin=None):
             sum(f[i]*mf[i] for i in range(3))+2*sum(l[i]*f[i] for i in range(3))+c)
 
 
+def _nonsymmetric(support):
+    m = support.exact_relative((0., 0., 0.))[0]
+    return any(m[i][j] != m[j][i] for i in range(3) for j in range(i))
+
+
 def _support_form(support, origin):
     """Exact symmetric ``(M, l, c)`` of a stored support about ``origin`` (read about the world origin, where
     no shift touches the stored coefficients, then shifted symmetrically)."""
@@ -817,6 +822,12 @@ class _Branch:
             self.start, self.sweep = _scalar(curve.start), _scalar(curve.sweep)
         if self.sweep == 0:
             _refuse("zero branch chart")
+        from .quadric_algebra import QuadricSupport
+        parents = [plan.second]+([QuadricSupport.from_surface(first.quadric())] if self.angular else [])
+        if any(_nonsymmetric(support) for support in parents):
+            # main's plan and rows expand the stored nonsymmetric matrix as if symmetric: the curve is not
+            # the exact intersection of its supports, so nothing about it is certified
+            _refuse("a branch of a support with a nonsymmetric matrix is not certified")
         self.second_form = _support_form(plan.second, self.origin)
         self.transform = curve.transform
 

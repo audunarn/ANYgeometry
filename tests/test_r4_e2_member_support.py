@@ -474,3 +474,26 @@ def test_slice2_branch_scalars_are_read_exactly():
     from anygeometry.r4_legacy_member_support import _scalar
     assert _scalar(Fraction(1)-Fraction(1, 2**56)) == Fraction(1)-Fraction(1, 2**56)
     assert _scalar(np.array(.1)) == Fraction(.1)
+
+
+def test_slice2_codex_r2_nonsymmetric_parent_support_and_a_ghost_inside_a_run():
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    cyl = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    # z^2 + 1 = 0 stored with antisymmetric x/z entries: main's plan admits a chart, but the exact branch has
+    # no real point, so the parent-identity None is no certificate
+    bad = QuadricSupport("general", matrix=(0., 0., 2.**40, 0., 0., 0., -2.**40, 0., 1.), linear=(0., 0., 0.),
+                         constant=1.)
+    with pytest.raises(R4MemberSupportRefusal, match="nonsymmetric"):
+        QuadricIntersectionCurve(cyl, bad, .2, .5, 1).roots_on(bad)
+    # branch z = 1 of the unit cylinder: the contacts x = +-d of x^2 - d^2 (z+1)/2 have the sibling's ghost
+    # contact x = 0 between them; main's one station stands for the run (span within 3.2e-15)
+    two = QuadricSupport("general", matrix=(0., 0., 0., 0., 0., 0., 0., 0., 1.), linear=(0., 0., 0.), constant=-1.)
+    curve = QuadricIntersectionCurve(cyl, two, 1., 1., 1)
+    d = 2.**-49
+    other = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 0.), linear=(0., 0., -d*d/4),
+                           constant=-d*d/2)
+    published = curve._legacy_roots_on(other, tolerance=1e-10)
+    assert published == (0.5707963267948952,)
+    assert certify_branch_support(curve, other, 1e-10, published, lambda: None) == published
