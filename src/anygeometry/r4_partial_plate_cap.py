@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from fractions import Fraction as F
-from typing import Literal
 
 from .definition_binding import definition_checksum
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_dot
@@ -22,7 +21,8 @@ class PlateEdgeStation:
 
 @dataclass(frozen=True, slots=True)
 class PlateCapEndpoint(CapEndpoint):
-    kind: Literal["authored_plate_side"]
+    # String annotation, as in ``CapEndpoint`` (planning ledger; see ``ObliqueCapEndpoint``).
+    kind: 'Literal["authored_plate_side"]'
     plate_station: PlateEdgeStation
 
 

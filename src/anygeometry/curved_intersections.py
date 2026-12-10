@@ -2029,6 +2029,8 @@ def qualified_curve_face(
         event_bands: list[float] = []
         followed: list[tuple[float, float]] = []
         deviations: list = []
+        # The edges' stored-arc rounding margins, kept for this query only (no module-level cache).
+        margins: dict = {}
         if query_trim is not None:
             # Owner decision 2026-12-09 (trim-event tolerance): the band is the
             # trim events' tolerance, narrowed by exact bounds of how far the
@@ -2043,7 +2045,7 @@ def qualified_curve_face(
             trim_edges = tuple(
                 oriented.edge for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes for oriented in loop
             )
-            deviations = [support_deviation_bound(model, item, support) for item in (edge.id, *trim_edges)]
+            deviations = [support_deviation_bound(model, item, support, margins) for item in (edge.id, *trim_edges)]
             if any(item is None for item in deviations):
                 return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
                     face.id, "curve_on_support_band", "no exact support deviation bound for the curve or a trim edge"))
@@ -2058,7 +2060,7 @@ def qualified_curve_face(
                 # the stored-arc rounding margins (owner decision 39).
                 relation = qualified_curve_curve(
                     model, edge, boundary, policy,
-                    box_margin=0.0 if query_trim is None else event_box_margin(model, edge.id, oriented.edge),
+                    box_margin=0.0 if query_trim is None else event_box_margin(model, edge.id, oriented.edge, margins),
                 )
                 event_bands.append(
                     float(relation.tolerance_used) if relation.tolerance_used is not None else tolerance

@@ -24,7 +24,6 @@ material is a region on the support, as in AngularLoop and MaterialDomain).
 from __future__ import annotations
 
 import math
-import weakref
 from fractions import Fraction
 
 from .errors import GeometryError
@@ -309,7 +308,7 @@ def _nearest_parameter(shape, target, reach, project=None):
 
 def _boundary_witness(loop, uv, band, memo):
     from . import r4_cylinder_ordering as interval
-    from .r4_angular_loop import _STATION_ERROR, _local_patch, _radii
+    from .r4_angular_loop import _local_patch, _radii, _station_error
 
     band = exact(band)
     shapes = _memoized(memo, "float", loop, lambda: _float_spans(loop))
@@ -339,7 +338,7 @@ def _boundary_witness(loop, uv, band, memo):
             return False
         # The walk's band: ``AngularLoop.classify`` decides Boundary within the band less
         # the query station's error (``_STATION_ERROR``).
-        inner = band - _STATION_ERROR.get()
+        inner = band - _station_error()
         if inner < 0:
             return False
         loop._require_bound_storage()           # noqa: SLF001 - spans describe the bound storage
@@ -454,7 +453,7 @@ def _sqrt_bounds(value):
     return Fraction(root, scale), Fraction(root + 1, scale)
 
 
-def support_deviation_bound(model, edge_id, support):
+def support_deviation_bound(model, edge_id, support, margins=None):
     """Exact upper bound of |P - S(P)| over a whole Arc or Straight edge on a Cylinder.
 
     S(P) is the stored support patch point at P's patch angle and height: the
@@ -479,6 +478,8 @@ def support_deviation_bound(model, edge_id, support):
     (``sample_arc`` / ``sample_straight``). ``_rounding_margin`` bounds how far
     either lies from the authored edge; the radial range is widened by it and
     the bound grows by the patch projection's Lipschitz constant times it.
+
+    ``margins``: an optional dict the caller keeps for one query (``_rounding_margin_of``).
     """
     from .r4_angular_patch import AngularPatchRefusal, certified_support_patch_frame
 
@@ -486,7 +487,7 @@ def support_deviation_bound(model, edge_id, support):
     if ideal is None:
         return None
     rho_lo, rho_hi, reach_sq, radius = ideal
-    margin = _cached_rounding_margin(model, edge_id)
+    margin = _rounding_margin_of(model, edge_id, margins)
     if margin is None:
         return None
     if margin:
@@ -593,20 +594,15 @@ _ARC_EVALUATION_BOUND = Fraction(1, 2**47)
 _LINE_EVALUATION_BOUND = Fraction(1, 2**49)
 
 
-_MARGIN_CACHE = weakref.WeakKeyDictionary()
-
-
-def _cached_rounding_margin(model, edge_id):
-    """``_rounding_margin`` (None on failure), cached per model and edge. The
-    key holds the curve object and the exact stored vertex positions it is a
-    function of, so a moved vertex or replaced curve misses the cache."""
+def _rounding_margin_of(model, edge_id, margins=None):
+    """``_rounding_margin`` (None on failure), kept per edge in ``margins``, a dict the caller passes
+    for one query (no module-level store: the planning capture refuses a weak cache of models, see
+    tests/test_r4_planning_module_state.py). The key holds the curve object and the exact stored
+    vertex positions it is a function of, so a moved vertex or replaced curve misses."""
     edge = model.edges[edge_id]
     vertices = (edge.start, edge.end) + ((edge.curve.via_vertex,) if hasattr(edge.curve, "via_vertex") else ())
     key = (edge.curve, tuple(tuple(float(x) for x in model.vertex_position(v)) for v in vertices))
-    try:
-        cache = _MARGIN_CACHE.setdefault(model, {})
-    except TypeError:
-        cache = {}
+    cache = {} if margins is None else margins
     cached = cache.get(edge_id)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -618,11 +614,11 @@ def _cached_rounding_margin(model, edge_id):
     return margin
 
 
-def event_box_margin(model, first_edge_id, second_edge_id):
+def event_box_margin(model, first_edge_id, second_edge_id, margins=None):
     """Float upper bound of the two edges' rounding margins summed, for the
     trim-event box pruning. Only called where ``support_deviation_bound`` held
-    for both edges, so both margins exist."""
-    total = _cached_rounding_margin(model, first_edge_id) + _cached_rounding_margin(model, second_edge_id)
+    for both edges, so both margins exist (``margins`` as there)."""
+    total = _rounding_margin_of(model, first_edge_id, margins) + _rounding_margin_of(model, second_edge_id, margins)
     return math.nextafter(float(total), math.inf)
 
 

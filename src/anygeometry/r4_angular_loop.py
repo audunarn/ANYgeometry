@@ -27,8 +27,9 @@ _RENEW_OPERATIONS = 100_000
 
 # A query station's own error (``contains_station``): ``AngularLoop.classify`` then decides
 # Boundary within ``tolerance - error`` and clearance beyond ``tolerance + error``, so its verdict
-# holds for every point within ``error`` of the station, or it refuses.
-_STATION_ERROR = ContextVar("r4_angular_station_error", default=0)
+# holds for every point within ``error`` of the station, or it refuses. Empty (None, read as 0) outside
+# that call: the planning ledger requires an idle context variable to be None.
+_STATION_ERROR = ContextVar("r4_angular_station_error", default=None)
 _SPAN_MEMO = 1 << 14     # entries per span before its memo is cleared
 
 # Bound loops kept per chart (``AngularLoop.bind``).
@@ -1083,7 +1084,7 @@ class AngularLoop:
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
         tolerance = exact(tolerance)
-        error = _STATION_ERROR.get()
+        error = _station_error()
         if tolerance-error < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
         try:
@@ -1730,6 +1731,12 @@ def contains_station(domain, curve, parameter, tolerance, *, boundary):
         chart.refuse("angular_loop_station", "published station cannot be bounded")
     return _within_error(domain, chart, uv, error, tolerance, boundary, banded=True,
                          published=None if published is None else _published_uv(engine, chart, published))
+
+
+def _station_error():
+    """The query station's error set by ``_within_error``, 0 outside it."""
+    error = _STATION_ERROR.get()
+    return 0 if error is None else error
 
 
 def _within_error(domain, chart, uv, error, tolerance, boundary, what="station error", *, banded=False,
