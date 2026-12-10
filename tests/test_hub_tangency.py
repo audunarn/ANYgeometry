@@ -491,7 +491,9 @@ def test_extreme_start_angles_are_constructed_promptly_without_node_treatment():
 def _certificate_off(monkeypatch):
     """R4 E6 slice 3b: switch the nonparallel correspondence certificate off, to check main's legacy path itself."""
     from anygeometry import r4_legacy_nonparallel_cylinders
-    monkeypatch.setattr(r4_legacy_nonparallel_cylinders, "certify_nonparallel_pair", lambda *args, **kwargs: None)
+    # Owner decision 76: the producer publishes through certified_support (the proved record); off = the records as built.
+    monkeypatch.setattr(r4_legacy_nonparallel_cylinders, "certified_support",
+                        lambda first, second, records, events, transition, *rest: records(events, transition))
 
 
 def _refused(reason, first, second, **kwargs):
