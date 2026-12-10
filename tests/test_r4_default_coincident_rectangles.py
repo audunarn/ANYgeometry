@@ -189,6 +189,27 @@ def test_unmocked_planner_drops_a_tolerance_contact_between_separated_authored_s
     assert len(plan.arrangements) == 0
 
 
+def test_rectangle_shape_refusal_stands_when_the_certified_route_finds_a_contact():
+    # Same radius and tolerance (16 tolerances exceed the radius: main's typed rectangle_side refusal, owner
+    # decision 9), but the authored sectors overlap, so the certified route does not prove "no contact" and main's
+    # refusal is kept.
+    from anygeometry.errors import GeometryError
+    from anygeometry.tolerance import TolerancePolicy
+    scale = 2**-10
+    s = Sectors()
+    s.model = GeometryModel(tolerance=TolerancePolicy(length=6.5*scale))
+    ids = []
+    for shape in (((39, -52), (65, 0), (56, 33)), ((60, 25), (52, 39), (33, 56))):
+        arc = tuple((scale*x, scale*y) for x, y in shape)
+        face = s.face(arc, radius=65*scale)
+        lo, hi = atan2(arc[0][1], arc[0][0]), atan2(arc[-1][1], arc[-1][0])
+        s.model.set_face_surface(face, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 65*scale, 2, lo, hi-lo))
+        s.model.add_sheet((face,))
+        ids.append(face)
+    with pytest.raises(GeometryError, match="rectangle_side: the tolerance is too coarse for the arc's azimuth"):
+        plan_intersections(s.model, tuple(s.model.handle("face", face) for face in ids), policy="connect")
+
+
 def test_path_curve_comparison_is_exact():
     first = LinePath((0., 0., float(2**53)), (0, 0, 1))
     second = LinePath((0., 0., 2**53+1), (0, 0, 1))

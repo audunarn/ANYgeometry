@@ -2058,12 +2058,21 @@ def _certified_empty_or(legacy, first, second, model, tolerance, check):
     cylinder rectangles is kept unless the certified route proves there is no contact at all. The certified
     route's contact objects (cap splits, ruling splits, rational caps, corner contacts) are not consumable on
     the default pipeline: those pairs keep the tolerance answer (open limit until the cap-event default)."""
+    if not legacy:
+        return legacy
+    return () if _certified_empty(first, second, model, tolerance, check) else legacy
+
+
+def _certified_empty(first, second, model, tolerance, check):
+    """True only when both domains are exactly coincident authored cylinder rectangles and the certified route
+    proves there is no contact (no paths, no point contacts). Any refusal of the certified route is False; a
+    cancellation raised by the caller's check propagates."""
     from .r4_coincident_cylinders import certified_rectangle_paths, exact_coincident_supports
     from .r4_trim_membership import TrimMembershipRefusal
-    if not legacy or not exact_coincident_supports(first.support, second.support):
-        return legacy
+    if not exact_coincident_supports(first.support, second.support):
+        return False
     if not _authored_rectangles(model, first, second):
-        return legacy
+        return False
     outer = contextvars.copy_context()
     points, raised = [], []
 
@@ -2080,8 +2089,8 @@ def _certified_empty_or(legacy, first, second, model, tolerance, check):
     except (TrimMembershipRefusal, GeometryError):
         if raised:
             raise
-        return legacy
-    return () if certified == () and not points else legacy
+        return False
+    return certified == () and not points
 
 
 @contextmanager
@@ -2905,7 +2914,16 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                 raise TrimMembershipRefusal(pair[0], "coincident_rectangle",
                                             f"faces {pair}: support coincidence is tolerance-only")
             _mark_coincident(_shadow)
-            if _rectangular_cylinder(first, tolerance) and _rectangular_cylinder(second, tolerance):
+            try:
+                rectangles = _rectangular_cylinder(first, tolerance) and _rectangular_cylinder(second, tolerance)
+            except TrimMembershipRefusal:
+                # A typed shape refusal (e.g. the R/16 copy bound, owner decision 9) stands unless the certified
+                # route, which binds the authored trims and does not use the tolerance shape check, proves that
+                # the two authored rectangles have no contact at all.
+                if _certified_empty(first, second, model, tolerance, check):
+                    return ()
+                raise
+            if rectangles:
                 legacy = _coincident_cylinder_rectangles(first, second, model, tolerance)
                 return _certified_empty_or(legacy, first, second, model, tolerance, check)
             return _coplanar_traces(first, second, tolerance, check, model)
