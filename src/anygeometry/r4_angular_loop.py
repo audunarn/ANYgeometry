@@ -211,7 +211,7 @@ class _Span:
         if type(curve) is CylinderIntersectionCurve:
             return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
         if type(curve) is BezierQuadricCurve:
-            return cls(chart, (curve,), "bezier_quadric")
+            return cls(chart, (curve,), "bezier_quadric", source=curve)
         if type(curve) is QuadricIntersectionCurve:
             return cls(chart, (curve,), "quadric")
         chart.refuse("angular_loop_source", f"unbound boundary curve {type(curve).__name__}")
@@ -309,7 +309,8 @@ class _Span:
         return self._planar(engine, line_deviation(self.source))
 
     def with_widths(self, engine):
-        if self.source is None or (self.kind == "polynomial" and len(self.coefficients) != 2):
+        if (self.source is None or self.kind not in ("polynomial", "ellipse")
+                or (self.kind == "polynomial" and len(self.coefficients) != 2)):
             return self
         try:
             return replace(self, widths=self.published_widths(engine))
@@ -377,7 +378,7 @@ class _Span:
             # ``bezier_quadric_published_range``; it refuses where it cannot bound).
             from .r4_published_span import bezier_quadric_published_range
 
-            published = bezier_quadric_published_range(engine, self.coefficients[0], t)
+            published = None if self.source is None else bezier_quadric_published_range(engine, self.source, t)
             if published is not None:
                 point = _hull(point, _local_point(chart, published))
             return point, point, 0, None
@@ -1087,11 +1088,12 @@ class AngularLoop:
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
-    def _seam_spans(self, engine, check=None):
-        """Spans of a full-turn chart lifted through its seam onto one chain of chart copies."""
+    def _seam_spans(self, engine, check=None, base=None):
+        """Spans of a full-turn chart (``base``, default the bound spans) lifted through its seam onto one chain
+        of chart copies."""
         half, ends = engine.box(Fraction(1, 2)), (engine.box(0), engine.box(1))
         spans = []
-        for span in self.spans:
+        for span in self.spans if base is None else base:
             if check is not None:
                 check()
             engine = _renewed(engine)
@@ -1108,13 +1110,21 @@ class AngularLoop:
             self.chart.refuse("angular_loop_closure", "authored loop winds around the full-turn chart")
         return tuple(spans)
 
-    def _chain(self, engine, check=None):
-        """The loop's spans: chained through the seam on a full-turn chart (formed once), else as bound."""
+    def _chain(self, engine, check=None, projected=False):
+        """The loop's spans: chained through the seam on a full-turn chart (formed once), else as bound.
+        ``projected`` (point queries, owner decisions 28 and 60): the spans of the exact authored trim, without
+        the evaluators' published output (decision 26 stays with the other callers)."""
+        spans = self.spans
+        if projected:
+            if "exact" not in self._memo:
+                self._memo["exact"] = tuple(replace(span, source=None, widths=None) for span in self.spans)
+            spans = self._memo["exact"]
         if abs(self.chart.sweep) < exact(tau):
-            return self.spans
-        if "seam" not in self._memo:
-            self._memo["seam"] = self._seam_spans(engine, check)
-        return self._memo["seam"]
+            return spans
+        key = "seam exact" if projected else "seam"
+        if key not in self._memo:
+            self._memo[key] = self._seam_spans(engine, check, spans)
+        return self._memo[key]
 
     def _span_ends(self, engine, spans, position, check=None, projected=False):
         """Per end of the span at ``position`` (t = 0, 1), the (uv, radial error) and the point box (``None``:
@@ -1149,7 +1159,7 @@ class AngularLoop:
         """``(spans, partitions, connectors)``: the spans (chained through the seam on a full-turn chart), per span
         its two ends ``(uv, radial error)``, and per span the connector to the next span's start ``(box, last,
         first, last_error, first_error)``. Query independent: formed once per loop (``check`` polled meanwhile)."""
-        spans = self._chain(engine, check) if full_turn else self.spans
+        spans = self._chain(engine, check, projected)
         partitions = tuple((first, last) for (first, _), (last, _)
                            in (self._span_ends(engine, spans, position, check, projected)
                                for position in range(len(spans))))
@@ -1168,7 +1178,7 @@ class AngularLoop:
         if passed is True:
             return
         chart = self.chart
-        spans = self._chain(engine, check)
+        spans = self._chain(engine, check, projected)
         passed = set(certified) if passed is None else passed | certified
         for position in range(len(spans)):
             if position in passed:
@@ -1229,7 +1239,7 @@ class AngularLoop:
             # needs one representative and is replaced by the angular hull test.
             cut = max(abs(relative.lo), abs(relative.hi)) >= pi.lo
         target = _local_patch(engine, chart, uv)
-        spans = self._chain(engine, check)
+        spans = self._chain(engine, check, projected)
         # A far run (``_far_runs``) is one chord: its spans are cleared at their first visit, its inner connectors
         # are cleared and close, and no end of it is on the boundary (envelope A5, A8, A9); the ends inside it are
         # not formed. Every other closure is checked here, as the walk does.
@@ -1275,8 +1285,8 @@ class AngularLoop:
                     if check is not None:
                         check()
                     visited += 1
-                if visited > 4096:
-                    raise _BudgetExhausted()
+                    if visited > 4096:
+                        raise _BudgetExhausted()
             while todo:
                 if check is not None:
                     check()
@@ -1422,10 +1432,8 @@ class AngularLoop:
         """``_far_record`` of the span at ``position``, formed once per loop (polled per span)."""
         key = ("far", position)
         if key not in self._memo:
-            # Polled once per 16 records: a run's discovery costs no more polls than the walk it saves
-            # (Codex r1 MEDIUM; a record costs about a millisecond).
-            if check is not None and position % 16 == 15:
-                check()
+            # Not polled: the discovery must not cost polls the walk does not make (Codex r1, r2 MEDIUM); a
+            # record costs about a millisecond (fewer polls than the walk: owner decision 47).
             self._memo[key] = _far_record(span, envelope)
         return self._memo[key]
 

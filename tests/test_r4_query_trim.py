@@ -685,3 +685,44 @@ def test_a_projected_point_query_forms_no_radial_error():
     loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
     uv, _offset = _lift_point(chart, c)
     assert loop.classify(uv, 1e-9, projected=True) == "Boundary"
+
+
+def test_a_projected_point_query_measures_the_exact_trim_only():
+    """Codex r2 on decision 60 (MEDIUM): the projected query still enclosed the evaluator's published output, whose
+    line end reaches past the cone's apex, so a query well outside the projected trim refused. Point queries now
+    measure to the exact authored trim projected onto the support (owner decisions 28, 60): Exterior."""
+    import math
+
+    from anygeometry import Cone
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point
+    from test_r4_published_span import StoredChart
+
+    e = 2.0**-55
+    cone = Cone((0., 0., -e), (0., 0., -1.), (1., 0., 0.), 0., 1., 1., -.5, 1.)
+    chart = StoredChart.bind(1, cone)
+    a, b, c = (1., 0., -1.), (.6*e, -.8*e, -2*e), (math.cos(2**-13), -math.sin(2**-13), -1.)
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q)) for p, q in ((a, b), (b, c), (c, a))))
+    uv, _offset = _lift_point(chart, (0.477668244562803, -0.14776010333066977, -0.5))
+    assert loop.classify(uv, 1e-9, projected=True) == "Exterior"
+
+
+@pytest.mark.parametrize("r", [1., 1+2**-30])
+def test_the_boundary_witness_searches_the_projected_trim(r):
+    """Codex r2 on decision 60 (MEDIUM): the witness search scored the authored (off-support) span against the
+    query's patch point, so a loop 2**-30 off the support lost the Boundary its projection has."""
+    from anygeometry import Cylinder
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_query_trim import _lift_point, _loop_state
+    from test_r4_published_span import StoredChart
+
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 2, -.3, 1))
+    corners = ((r, 0., .1), (r, 0., 1.1), (r, r*2**-15, 1.1), (r, r*2**-15, .1))
+    loop = AngularLoop.bind(chart, tuple(ArrangementPath(LinePath(p, q))
+                                         for p, q in zip(corners, corners[1:]+corners[:1])))
+    uv, _offset = _lift_point(chart, (1., 0., .6+2**-50))
+    assert _loop_state(loop, uv, 2**-50, {}) == "Boundary"

@@ -269,14 +269,20 @@ def _float_point(shape, t):
     return nets[0]
 
 
-def _nearest_parameter(shape, target, reach):
+def _nearest_parameter(shape, target, reach, project=None):
     """Float estimate of the span parameter nearest ``target`` (a guess only:
-    the station it names is certified exactly or the short cut is not taken)."""
+    the station it names is certified exactly or the short cut is not taken).
+    ``project`` maps a span point onto the support (the projected trim, owner
+    decisions 28 and 60)."""
+    def at(t):
+        point = _float_point(shape, t)
+        return point if project is None else project(point)
+
     def distance(t):
-        return sum((a - b) ** 2 for a, b in zip(_float_point(shape, t), target, strict=True))
+        return sum((a - b) ** 2 for a, b in zip(at(t), target, strict=True))
 
     count = 32
-    points = [_float_point(shape, i / count) for i in range(count + 1)]
+    points = [at(i / count) for i in range(count + 1)]
     samples = [sum((a - b) ** 2 for a, b in zip(p, target, strict=True)) for p in points]
     best = min(range(count + 1), key=samples.__getitem__)
     step = max(math.dist(p, q) for p, q in zip(points, points[1:]))
@@ -319,8 +325,16 @@ def _boundary_witness(loop, uv, band, memo):
         radius = r0 + v * (r1 - r0)
         point = (radius * math.cos(angle), radius * math.sin(angle), v * float(chart.height))
         reach = 2 * float(band)
+        height = float(chart.height)
+
+        def project(local):
+            # Radially onto the support at the point's own height (the projected trim).
+            scale = r0 + local[2] / height * (r1 - r0)
+            norm = math.hypot(local[0], local[1])
+            return local if norm == 0 else (local[0] * scale / norm, local[1] * scale / norm, local[2])
         guesses = sorted((guess[1], index, guess[0]) for index, guess in
-                         ((index, _nearest_parameter(shape, point, reach)) for index, shape in enumerate(shapes)))
+                         ((index, _nearest_parameter(shape, point, reach, project))
+                          for index, shape in enumerate(shapes)))
         if guesses[0][2] is None or guesses[0][0] > reach * reach:
             return False
         # The walk's band: ``AngularLoop.classify`` decides Boundary within the band less

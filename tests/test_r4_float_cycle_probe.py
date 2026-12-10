@@ -808,21 +808,26 @@ def test_a_far_run_forms_no_inner_end_lift(monkeypatch):
     assert verdict == AngularLoop.bind(whole._stored_angular_chart(), whole_loop).classify((.5, .1), 1e-3) == "Interior"
 
 
-@pytest.mark.parametrize("pieces", [2, 40])
-def test_far_run_discovery_polls_no_more_than_the_walk(pieces):
-    """Codex r1 on the lift-free far runs (MEDIUM): the discovery polled once per span, so a cold two-piece loop
-    needed 27 polls where the span walk needs 22 and a predicate budget of 25 ran out. It now polls once per 16
-    records: never more than the walk."""
+@pytest.mark.parametrize("pieces, query, verdict, warm", [(2, (.5, .1), "Interior", False),
+                                                         (40, (.5, .1), "Interior", False),
+                                                         (40, (1., 1.), "Boundary", False),
+                                                         (40, (0., 0.), "Boundary", True)])
+def test_far_run_discovery_polls_no_more_than_the_walk(pieces, query, verdict, warm):
+    """Codex r1 and r2 on the lift-free far runs (MEDIUM): the discovery polled per span (then per 16 records),
+    so a cold two-piece loop needed 27 polls where the span walk needs 22 (40 pieces at (1, 1): 91 against 89;
+    warm at (0, 0): 3 against 2). The discovery is not polled: never more polls than the walk."""
     from anygeometry.r4_angular_loop import AngularLoop
 
     counts = []
     for far_runs in (False, True):
         domain, loop = _subdivided_top(pieces)
         own = AngularLoop._bind(domain._stored_angular_chart(), loop)
+        if warm:
+            own.classify(query, 1e-3)
         polls = [0]
 
         def check():
             polls[0] += 1
-        assert own.classify((.5, .1), 1e-3, check=check, far_runs=far_runs) == "Interior"
+        assert own.classify(query, 1e-3, check=check, far_runs=far_runs) == verdict
         counts.append(polls[0])
     assert counts[1] <= counts[0], counts
