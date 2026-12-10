@@ -181,7 +181,7 @@ def _scan():
             holders[holder] = (text, _pins(holder, text, matches))
             written = {}
             rows = sorted(_tables(tree), key=lambda row: row[:2])
-            for (_, _, table, statement), (module, _) in zip(rows, holders[holder][1]):
+            for (_, _, table, statement), (module, _) in zip(rows, holders[holder][1], strict=True):
                 found.setdefault((holder, table), Counter())[module] += 1
                 if written.setdefault(table, statement) is not statement:
                     raise SystemExit(f'{holder}: pin table {table} is written in two places')

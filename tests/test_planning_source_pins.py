@@ -308,7 +308,7 @@ def _source_rows(tool):
     rows = {}
     for holder, (_, pins) in tool._scan().items():
         literals = tool._tables(ast.parse((tool.SRC / holder).read_bytes()))
-        for (_, _, table, _), (module, match) in zip(sorted(literals, key=lambda row: row[:2]), pins):
+        for (_, _, table, _), (module, match) in zip(sorted(literals, key=lambda row: row[:2]), pins, strict=True):
             rows.setdefault(table, []).append((module, match.group()))
     return {table: sorted(found) for table, found in rows.items()}
 
