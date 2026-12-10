@@ -59,3 +59,12 @@ def test_each_operand_patch_verdict_must_agree():
     second = Cylinder((2., 0., 0.), (0., 0., 1.), (C, S, 0.), 1., 2., 0., 1.)
     with pytest.raises(ParallelCylinderCertificateRefusal, match="patch_verdict_disagrees"):
         cylinder_cylinder_support(first, second)
+
+
+def test_closed_turn_admits_a_generator_just_past_the_float_end():
+    # A generator about 1e-16 rad below 2 pi: outside the literal window [0, fl(2 pi)] (base refused), inside the
+    # closed turn (|sweep| == fl(2 pi), R4 full-turn convention).
+    centre = 2*math.cos(1.)
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., 0., math.tau)
+    second = Cylinder((centre*math.cos(-1.), centre*math.sin(-1.), 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.)
+    assert len(cylinder_cylinder_support(first, second).segments) == 2

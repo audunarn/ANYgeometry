@@ -224,9 +224,9 @@ def test_cancellation_and_certification_precede_box_rejection(monkeypatch):
     real_box_rejects = attachment_remapping._box_rejects
     real_clip = attachment_remapping._clip_intervals
 
-    def support_roots(curve, support, tolerance, check_):
+    def support_roots(curve, support, tolerance, check_, **options):
         events.append('certify')
-        return real_support_roots(curve, support, tolerance, check_)
+        return real_support_roots(curve, support, tolerance, check_, **options)
 
     def box_rejects(domain_box, curve_box, tolerance):
         events.append('box')

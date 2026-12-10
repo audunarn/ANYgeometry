@@ -99,11 +99,13 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
         from .runtime_diagnostics import _increment
         if not admissible:
             from .plane_ruled_support import plane_ruled_cylinder_support
-            from .r4_legacy_plane_cylinder import guard_plane_chart_route
-            guard_plane_chart_route(cylinder)
+            from .r4_legacy_plane_cylinder import certify_plane_chart
             _increment("plane_cylinder_plane_chart_routes")
-            return plane_ruled_cylinder_support(plane, cylinder, tolerance=tolerance,
-                                                cancellation_check=cancellation_check, face_pair=face_pair)
+            result = plane_ruled_cylinder_support(plane, cylinder, tolerance=tolerance,
+                                                  cancellation_check=cancellation_check, face_pair=face_pair)
+            # R4 E6 slice 1b: the fallback's records are published unchanged only when proved (decision 33).
+            certify_plane_chart(plane, cylinder, result, tolerance, _checker(cancellation_check))
+            return result
         _increment("plane_cylinder_elliptic_routes")
     if parallel:
         # A Cylinder's orthonormal frame is part of its support definition.

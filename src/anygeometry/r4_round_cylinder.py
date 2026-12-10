@@ -13,10 +13,14 @@ bounds absorb.
 from __future__ import annotations
 
 from fractions import Fraction
+import math
 
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, _NotEvaluable, exact, exact_cross, exact_dot, exact_vector
 from .r4_angular_patch import certified_support_patch_frame
 from .r4_support_events import R4SupportRefusal
+
+
+_TAU = 2*math.pi
 
 
 class RoundCylinderRefusal(R4SupportRefusal):
@@ -62,6 +66,20 @@ class RoundCylinder:
             raise RoundCylinderRefusal("zero_angular_span")
         self.lower, self.upper = sorted((Fraction(0), exact(cylinder.height)))
         self.height = exact(cylinder.height)
+        # R4 full-turn convention (periodic lift P = 2 pi / |sweep|, as in A5 and the seam modules): a stored sweep of
+        # exactly fl(2 pi) is the CLOSED turn, the whole circle; owner decision A (window ends read exactly) concerns
+        # the end points of partial sweeps only.
+        self.closed = abs(self.sweep) == exact(_TAU)
+
+    def window(self, engine):
+        """``(lower, upper)`` angle bounds of the window: rationals for a partial sweep; for a closed turn the stored
+        start (rational) and ``start +- 2 pi`` (a box)."""
+        if not self.closed:
+            return tuple(sorted((self.start, self.start+self.sweep)))
+        tau = engine.mul(engine.pi(), 2)
+        if self.sweep > 0:
+            return self.start, engine.add(self.start, tau)
+        return engine.sub(self.start, tau), self.start
 
     def harmonic(self, n):
         """``(rho^2, y, x)`` of ``n . (X - o - h a) = rho cos(t - phi)``: ``phi = atan2(y, x |a|)`` (x, y rational)."""

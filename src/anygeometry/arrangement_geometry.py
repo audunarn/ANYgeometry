@@ -1110,7 +1110,7 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
     """
     from .member_arrangements import _support_roots
     original=ellipse.transformed(np.linalg.inv(np.asarray(curve.transform)))
-    return all(_support_roots(original,parent.surface(),tolerance,lambda:None) is None
+    return all(_support_roots(original,parent.surface(),tolerance,lambda:None,certify_roots=False) is None
                for parent in (curve.first,curve.second))
 
 

@@ -104,6 +104,17 @@ _TRUSTED_IMAGE_STORES = _DECLINED_RUNTIME_PATHS + (
      if sys.version_info >= (3,14) else 'anygeometry.exact_curves._BranchConstants.__annotations__'),)
 
 
+# Default-False scope switches admitted only while unset (the manifest binds the
+# same variables: context_state for the document scope, _bind_inactive_r3_context
+# for source stations, _bind_inactive_r4_context for the angular patch). Not a
+# general rule for default-False context variables.
+_UNSET_FALSE_SWITCHES = frozenset((
+    'anygeometry._planning_document_scope._NO_INTERIOR',
+    'anygeometry.r3_source_stations._ACTIVE',
+    'anygeometry.r4_angular_patch._ENABLED',
+))
+
+
 def _trusted_store_values():
     from . import backend, exact_curves
     return (backend._RUNTIME_PYTHON_GLOBALS['__builtins__'],
@@ -637,6 +648,15 @@ class Ledger:
                         # Declared default False, guarded by a restoring context
                         # manager: inactive switch, not an active work/budget token.
                         continue
+                    if path in _UNSET_FALSE_SWITCHES:
+                        # Declared default False and never set in this context: the
+                        # switch (set only inside a restoring scope) is inactive, as the
+                        # manifest's own policy for it requires. Any explicit set (True,
+                        # False, None, empty) or another default is an active context.
+                        if (value is False and objects[path] not in contextvars.copy_context()
+                                and contextvars.Context().run(objects[path].get) is False):
+                            continue
+                        raise QualificationDecline('active context declines: ' + path)
                     if value is not None and not (type(value) in (tuple, dict, list, set) and len(value) == 0):
                         raise QualificationDecline('active context declines: ' + path)
                 elif len(value):
