@@ -659,3 +659,28 @@ def test_exact_member_face_attachment_decodes_to_the_joint_after_reload(reverse)
         with pytest.raises(GeometryError, match="input_range: B3"):
             plan_intersections(model, operands, policy="connect")
     assert to_dict(model) == before
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_exact_member_face_attachment_at_a_supported_tolerance_survives_reload(reverse):
+    # The apply/reload expectations of the test above, at a tolerance inside the supported input range.
+    from anygeometry import apply_intersections, from_dict, to_dict
+    from anygeometry.tolerance import TolerancePolicy
+
+    model, face = _sector()
+    points = ((-6., 4., 1.), (6., 4., 1.))
+    edge = model.add_line(*model.add_points(points[::-1] if reverse else points))
+    member = model.add_member((edge,))
+    operands = model.handle("member", member), model.handle("face", face)
+    tolerance = 2.**-49
+    model.set_document_settings(tolerance=TolerancePolicy(length=tolerance, relative_length=2.**-75))
+    with experimental_angular_patch(), r4_trim_membership.experimental_trim_membership():
+        plan = plan_intersections(model, operands, policy="connect")
+    apply_intersections(model, plan, policy="connect")
+    reloaded = from_dict(to_dict(model))
+    for state in (model, reloaded):
+        attachment, = state.attachments.values()
+        uv = tuple(span.start for span in attachment.target_parameters)
+        assert tuple(state.face_point(attachment.target_id, *uv)) == (3., 4., 1.)
+        assert 0. < attachment.max_residual <= attachment.tolerance_used == tolerance
+        assert sum(tuple(vertex.position) == (3., 4., 1.) for vertex in state.vertices.values()) == 1

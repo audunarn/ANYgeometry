@@ -195,7 +195,7 @@ def _unsupported_bound(support, tolerance, positions):
 
     radii = (support.radius_start, support.radius_end) if type(support) is Cone else (support.radius,)
     lengths = (*radii, support.height)
-    arrays = (support.origin, support.axis, support.radial_direction, *positions)
+    arrays = (support.origin, support.axis, support.radial_direction, support._circumferential, *positions)
     scalars = (*lengths, support.start_angle, support.sweep_angle,
                *(() if tolerance is None else (tolerance,)))
     if (any(type(value) is not float and type(value) is not np.float64 for value in scalars)
@@ -222,14 +222,16 @@ def _unsupported_bound(support, tolerance, positions):
     return None
 
 
-def require_supported_input(model, face_id):
-    """``require_supported_range`` of one authored face: its support, its boundary vertices, the model tolerance."""
-    face = model.faces[face_id]
+def require_supported_input(model, face_id, face=None):
+    """``require_supported_range`` of one authored face: its support, every vertex its boundary edges reference
+    (ends, arc via, spline controls), the model tolerance."""
+    face = model.faces[face_id] if face is None else face
     vertices = {}
     for loop in (face.loop, *face.holes):
         for use in loop:
             edge = model.edges[use.edge]
-            for vertex in (edge.start, edge.end, getattr(edge.curve, "via_vertex", None)):
+            for vertex in (edge.start, edge.end, getattr(edge.curve, "via_vertex", None),
+                           *getattr(edge.curve, "control_vertices", ())):
                 if vertex is not None:
                     vertices[vertex] = None
     require_supported_range(face_id, face.surface, model.tolerance.length,

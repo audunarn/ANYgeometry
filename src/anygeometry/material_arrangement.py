@@ -666,6 +666,9 @@ class MaterialDomain:
                         # provide the full affine frame, including scale/shear.
                         support=Plane(origin,first,second)
                         break
+        # A full-turn support has no partial-chart binding below, so the range is checked for every quadric face.
+        if type(face.surface) in (Cylinder, Cone):
+            _r4_trim.require_supported_input(model, face_id)
         certificate = (_r4_trim.certificate_for(model, face_id, material_holes=True)
                        if _r4_trim.trim_membership_enabled() else None)
         ordering = (_r4_order.bind_ordering(model, face_id, certificate)

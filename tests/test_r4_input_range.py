@@ -202,3 +202,81 @@ def test_coalesced_views_carry_the_model_tolerance():
     model.set_document_settings(tolerance=_coarse(2.0**-60))
     with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
         _coalesced_trim(model, split)
+
+
+@pytest.mark.parametrize("projection", [False, True])
+def test_a_stored_full_turn_support_is_checked_on_the_default_route(projection):
+    """Codex r1 H1: a full-turn support has no partial-chart binding, so the material domain checks it."""
+    model, face = _sector()
+    surface = model.faces[face].surface
+    object.__setattr__(surface, "sweep_angle", tau)
+    model.set_document_settings(tolerance=_coarse(0.75))       # height 2 < 8 tolerances
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B4"):
+        if projection:
+            model.project_to_face(face, (4.0, 3.0, 1.0))
+        else:
+            MaterialDomain.from_model(model, face)
+
+
+def test_spline_control_vertices_are_boundary_coordinates():
+    """Codex r1 M1."""
+    model, face = _sector()
+    start, control, end = model.add_points([(0, 5, -8), (0, 5, 2.0**-65), (0, 5, 8)])
+    spline = model.add_spline(start, (control,), end)
+    from dataclasses import replace
+
+    from anygeometry.entities import OrientedEdge
+
+    source = model.faces[face]
+    changed = replace(source, loop=(source.loop[0], OrientedEdge(spline, True), *source.loop[2:]))
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
+        r4_trim_membership.require_supported_input(_view(model, face, changed), face)
+
+
+def _view(model, face_id, face):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(faces={face_id: face}, edges=model.edges, tolerance=model.tolerance,
+                           vertex_position=model.vertex_position)
+
+
+def test_a_coalesced_ruling_keeps_its_subdivision_vertices_in_range():
+    """Codex r1 M1: the view drops the vertices that split a ruling, so the authored face is checked first."""
+    from dataclasses import replace
+
+    from anygeometry.entities import OrientedEdge
+    from anygeometry.interior_edges import _coalesced_trim
+
+    model, face = _sector()
+    middle, = model.add_points([(2.0**-65, 5, 1)])
+    source = model.faces[face]
+    ruling = model.edges[source.loop[1].edge]
+    first, second = model.add_line(ruling.start, middle), model.add_line(middle, ruling.end)
+    split = replace(source, loop=(source.loop[0], OrientedEdge(first, True), OrientedEdge(second, True),
+                                  *source.loop[2:]))
+    with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
+        _coalesced_trim(model, split)
+
+
+def test_trim_only_validation_reports_the_refusal():
+    """Codex r1 M2: with trim membership alone the legacy validator must not answer instead."""
+    from anygeometry.r4_periodic_chart import validate_authored_angular_face
+
+    model, face = _sector()
+    model.set_document_settings(tolerance=_coarse(2.0**-60))
+    with experimental_trim_membership():
+        problems = validate_authored_angular_face(model, face)
+    assert problems and "input_range: B3" in problems[0]
+
+
+def test_saved_cone_graph_replay_checks_both_cone_cells():
+    """Codex r1 H2: the cylinder owner is inside the range (extent 97.5), both cone cells (extent 130) are not."""
+    from anygeometry.r4_cone_interior import replay_cone_graph_child
+    from test_r4_cone_interior import _applied_cone_partition
+
+    model, edge, cylinder, proof = _applied_cone_partition(2.0)
+    record = model.add_interior_edge(edge, (cylinder,), proof)
+    model.set_document_settings(tolerance=TolerancePolicy(length=120/2.0**52, relative_length=1e-11))
+    certificate_for(model, cylinder)
+    with experimental_trim_membership(), pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
+        replay_cone_graph_child(model, model.faces[record.provenance.cone_faces[0]])
