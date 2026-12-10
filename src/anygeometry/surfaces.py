@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 from dataclasses import dataclass
 from functools import cached_property
@@ -145,17 +147,7 @@ class Cylinder:
         return self.origin + self.radius * radial + float(v) * self.height * self.axis
 
     def local_uv(self, point: object) -> tuple[float, float]:
-        offset = _vector3(point, "point") - self.origin
-        axial = float(offset @ self.axis)
-        radial = offset - axial * self.axis
-        angle = float(
-            np.arctan2(
-                radial @ self.circumferential_direction,
-                radial @ self.radial_direction,
-            )
-        )
-        delta = _angle_on_sweep(angle, self.start_angle, self.sweep_angle)
-        return delta / self.sweep_angle, axial / self.height
+        return _angular_local_uv(self, point)
 
 
 @dataclass(frozen=True)
@@ -214,17 +206,7 @@ class Cone:
         return self.origin + radius * radial + v * self.height * self.axis
 
     def local_uv(self, point: object) -> tuple[float, float]:
-        offset = _vector3(point, "point") - self.origin
-        axial = float(offset @ self.axis)
-        radial = offset - axial * self.axis
-        angle = float(
-            np.arctan2(
-                radial @ self.circumferential_direction,
-                radial @ self.radial_direction,
-            )
-        )
-        delta = _angle_on_sweep(angle, self.start_angle, self.sweep_angle)
-        return delta / self.sweep_angle, axial / self.height
+        return _angular_local_uv(self, point)
 
 
 @dataclass(frozen=True, eq=False)
@@ -710,7 +692,385 @@ def _surface_derivatives_many(
     return du, dv
 
 
+ATAN2_ULPS = 2
+"""Stated accuracy of ``np.arctan2`` / ``math.atan2`` on binary64 in ulp of the result (owner 2026-12-09, as
+decision 19). Platform-tested against mpmath by ``tests/test_r4_angular_window.py``."""
+
+
+_EPS = float(np.finfo(float).eps)
+_UNDERFLOW = 2.0**-1040     # absolute allowance for every gradual-underflow rounding of a bound below
+_LIFT_ARITHMETIC = 2.0**-20  # the reduction-error ceiling, and the accuracy a full or multi-turn value must have
+
+
+def _arithmetic_error(angle, start, sweep) -> float:
+    """Bound on main's reduction error in ``_angle_on_sweep`` beyond the direction (see ``_certify_turn``)."""
+    return (ATAN2_ULPS * 2.0**-51 + 2.0**-48 * (abs(angle) + abs(start) + abs(sweep) + 8.0)
+            + 64.0 * _EPS * max(1.0, abs(angle), abs(start), abs(sweep)))
+
+
+class AngularWindowRefusal(GeometryError):
+    """An angular chart could not certify the azimuth coordinate it reports.
+
+    ``Cylinder.local_uv`` / ``Cone.local_uv`` report the azimuth of a partial chart in the window
+    ``start + sweep/2 +- pi`` (``_angle_on_sweep``); a full or multi-turn chart reports one lift.
+    Refused: a turn that is neither certified nor a tie at the cut (owner decision A), a full or
+    multi-turn value not certified to be a lift of the exact ray, a direction without azimuth, a
+    non-finite chart coordinate, a reduction (huge ``|start|``) that cannot identify the lift, a
+    NumPy floating-point error raised under strict ``np.errstate`` settings, chart data that is not
+    float64 (``_chart_vector`` / ``_chart_scalar``).
+    """
+
+    predicate = "angular_window"
+
+
+class AngularWindowFloatingPointRefusal(AngularWindowRefusal, FloatingPointError):
+    """A NumPy floating-point error (strict ``np.errstate``) in an angular chart coordinate: a typed
+    refusal that is still a ``FloatingPointError``, so main's handlers and contract keep catching it."""
+
+
+def _chart_scalar(value, name) -> float:
+    """``value`` as a Python float: a float, ``np.float64`` or exactly convertible int; else refused."""
+    kind = type(value)
+    if kind is float or kind is np.float64:
+        return float(value)
+    if kind is int and -(2**1023) < value < 2**1023 and float(value) == value:
+        return float(value)
+    raise AngularWindowRefusal(f"angular_window: {name} is not float64 data ({kind.__name__})")
+
+
+def _chart_vector(value, name) -> np.ndarray:
+    """``value`` as a float64 3-vector: a float64 ``ndarray``, or a tuple/list of ``_chart_scalar`` values.
+
+    R4 supports float64 chart data (owner decision 46). Everything else (other dtypes, ``bool``, array
+    subclasses, other shapes) is refused here, before any arithmetic reads it.
+    """
+    if type(value) is np.ndarray and value.dtype.char == "d" and value.dtype.isnative and value.shape == (3,):
+        return value
+    if type(value) in (tuple, list) and len(value) == 3:
+        return np.array([_chart_scalar(item, name) for item in value], dtype=float)
+    described = f"{value.dtype} {value.shape}" if type(value) is np.ndarray else type(value).__name__
+    raise AngularWindowRefusal(f"angular_window: {name} is not a float64 3-vector ({described})")
+
+
+def _l1(vector) -> float:
+    first, second, third = vector.tolist()
+    return abs(first) + abs(second) + abs(third)
+
+
+_POINT_TURN_UNCERTIFIED = contextvars.ContextVar("anygeometry_point_turn_uncertified", default=None)
+
+
+@contextlib.contextmanager
+def point_turn_uncertified(support):
+    """Within this block ``support.local_uv`` (also via a subclass that delegates to it) does not
+    certify its azimuth: the caller replaces it (a cone apex's azimuth is the direction's)."""
+    token = _POINT_TURN_UNCERTIFIED.set(support)
+    try:
+        yield
+    finally:
+        _POINT_TURN_UNCERTIFIED.reset(token)
+
+
+def _angular_local_uv(support, point) -> tuple[float, float]:
+    """``(u, v)`` of ``point`` on a Cylinder or Cone chart (R4 A3/A4: azimuth certified, values unchanged).
+
+    The values are main's: ``arctan2`` of the rounded radial coordinates, wrapped by
+    ``_angle_on_sweep``; every support attribute is read once and the same snapshot feeds the value
+    and its certificate (``_certify_azimuth``). The chart data must be float64 (``_chart_vector``,
+    ``_chart_scalar``; the first test below is their fast path); ``point`` is converted as main did.
+    Not certified inside ``point_turn_uncertified(support)``. A NumPy floating-point error is a typed
+    refusal.
+    """
+    vector = _vector3(point, "point")
+    try:
+        origin, axis = support.origin, support.axis
+        radial_direction, circumferential = support.radial_direction, support.circumferential_direction
+        start, sweep, height = support.start_angle, support.sweep_angle, support.height
+        if not (type(start) is float and type(sweep) is float and type(height) is float
+                and type(origin) is type(axis) is type(radial_direction) is type(circumferential) is np.ndarray
+                and origin.dtype is axis.dtype is radial_direction.dtype is circumferential.dtype is np.dtype(np.float64)
+                and origin.shape == axis.shape == radial_direction.shape == circumferential.shape == (3,)):
+            origin = _chart_vector(origin, "origin")
+            axis = _chart_vector(axis, "axis")
+            radial_direction = _chart_vector(radial_direction, "radial_direction")
+            circumferential = _chart_vector(circumferential, "circumferential_direction")
+            start = _chart_scalar(start, "start_angle")
+            sweep = _chart_scalar(sweep, "sweep_angle")
+            height = _chart_scalar(height, "height")
+        offset = vector - origin
+        axial = float(offset @ axis)
+        radial = offset - axial * axis
+        y = radial @ circumferential
+        x = radial @ radial_direction
+        angle = float(np.arctan2(y, x))
+        delta = _angle_on_sweep(angle, start, sweep)
+        u, v = delta / sweep, axial / height
+    except FloatingPointError as error:
+        raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the chart coordinate ({error})") from error
+    if _POINT_TURN_UNCERTIFIED.get() is support:
+        return u, v
+    frame = max(1.0, _l1(axis), _l1(radial_direction), _l1(circumferential))
+    # Four rounded stages of at most three terms (offset, axial dot, radial, dot): below
+    # 48 u A K**3 when no result underflows; 128 u = 2**-46 leaves slack for the (1 + u) factors,
+    # and _UNDERFLOW covers the absolute error of every gradual-underflow rounding.
+    error = 2.0**-46 * (_l1(vector) + _l1(origin)) * (frame * frame * frame) + _UNDERFLOW
+
+    def exact_xy():
+        from .exact_predicates import exact
+
+        exact_axis = [exact(value) for value in axis.tolist()]
+        exact_offset = [exact(p) - exact(o) for p, o in zip(vector.tolist(), origin.tolist(), strict=True)]
+        along_axis = _exact_dot(exact_offset, exact_axis)
+        exact_radial = [o - along_axis * a for o, a in zip(exact_offset, exact_axis, strict=True)]
+        return (_exact_dot(exact_radial, [exact(value) for value in radial_direction.tolist()]),
+                _exact_dot(exact_radial, [exact(value) for value in circumferential.tolist()]))
+
+    _certify_azimuth(start, sweep, float(x), float(y), error, angle, delta, (u, v), exact_xy, point=True)
+    return u, v
+
+
+def _exact_dot(a, b):
+    from fractions import Fraction
+
+    return sum((p * q for p, q in zip(a, b, strict=True)), Fraction(0))
+
+
+def angular_direction_on_sweep(support, direction) -> float:
+    """The certified azimuth of ``direction`` in radians from the chart start (``_angular_direction``)."""
+    return _angular_direction(support, direction)[0]
+
+
+def _angular_direction(support, direction) -> tuple[float, float]:
+    """``_angle_on_sweep`` of the azimuth of ``direction`` (a cone apex's chart limit), certified.
+
+    Bit-identical to main's ``atan2(d . c, d . r)`` wrapped by ``_angle_on_sweep``. The direction and the
+    chart data must be float64 (``_chart_vector``, ``_chart_scalar``). The two dots have at most
+    ``2**-50 |d|_1 K`` rounding each (``gamma_3`` with slack) plus ``_UNDERFLOW``; certified by
+    ``_certify_azimuth`` with truth the exact dots of the same stored doubles. A direction without
+    azimuth (exact ``X = Y = 0``: a zero derivative, or one along the axis) is refused; so is a NumPy
+    floating-point error. Returns ``(delta, sweep)``: a caller forming ``u`` divides by the same
+    ``sweep`` that was certified.
+    """
+    try:
+        direction = _chart_vector(direction, "direction")
+        radial_direction = _chart_vector(support.radial_direction, "radial_direction")
+        circumferential = _chart_vector(support.circumferential_direction, "circumferential_direction")
+        start = _chart_scalar(support.start_angle, "start_angle")
+        sweep = _chart_scalar(support.sweep_angle, "sweep_angle")
+        x = float(direction @ radial_direction)
+        y = float(direction @ circumferential)
+        angle = math.atan2(y, x)
+        delta = _angle_on_sweep(angle, start, sweep)
+    except FloatingPointError as error:
+        raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the direction azimuth ({error})") from error
+    frame = max(1.0, _l1(radial_direction), _l1(circumferential))
+    error = 2.0**-50 * _l1(direction) * frame + _UNDERFLOW
+
+    def exact_xy():
+        from .exact_predicates import exact
+
+        values = [exact(value) for value in direction.tolist()]
+        return (_exact_dot(values, [exact(value) for value in radial_direction.tolist()]),
+                _exact_dot(values, [exact(value) for value in circumferential.tolist()]))
+
+    _certify_azimuth(start, sweep, x, y, error, angle, delta, (delta / sweep,), exact_xy, point=False)
+    return delta, sweep
+
+
+def _certify_azimuth(start, sweep, x, y, error, angle, delta, outputs, exact_xy, *, point) -> None:
+    """Certify the azimuth coordinate ``delta`` (radians from start) or refuse (``AngularWindowRefusal``).
+
+    Finite ``outputs`` are required. A partial chart (``|sweep| < 2 pi``): the turn, ``_certify_turn``.
+    A chart of a full turn or more: every lift of the azimuth inside it is a coordinate of the same point
+    (a full turn's seam has two; a chart of more than one turn two over a whole arc); choosing between them
+    is a coordinate convention (owner decision 36: main's value is kept; patch decisions on such charts are
+    refused by ``angular_patch_contains``, a full turn's material domain lifts along its curves). The value
+    must still be a lift of the exact ray: ``start + delta`` within ``_LIFT_ARITHMETIC`` of the exact
+    azimuth modulo whole turns. Float filter (as ``_certify_turn``): ``6 error <= rho`` and ``margin <=
+    _LIFT_ARITHMETIC``; otherwise ``_exact_ray``. A direction (``point=False``) whose exact ``X = Y = 0``
+    has no azimuth and is refused; a point there is on the axis, where every azimuth names it.
+    """
+    for value in outputs:
+        if not math.isfinite(value):
+            raise AngularWindowRefusal("angular_window: the chart coordinate is not finite")
+    if abs(sweep) < 2.0 * math.pi:
+        _certify_turn(start, sweep, x, y, error, angle, delta, exact_xy, point=point)
+        return
+    rho = math.hypot(x, y)
+    arithmetic = _arithmetic_error(angle, start, sweep)
+    if math.isfinite(x) and math.isfinite(y) and math.isfinite(rho) and math.isfinite(error) \
+            and 0.0 < rho and 6.0 * error <= rho and 5.0 * error / rho + arithmetic <= _LIFT_ARITHMETIC:
+        return
+    if not arithmetic <= _LIFT_ARITHMETIC:
+        raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
+    _exact_ray(start, delta, *exact_xy(), point=point)
+
+
+def _no_azimuth(point) -> None:
+    if not point:
+        raise AngularWindowRefusal("angular_window: the direction has no azimuth (zero or along the axis)")
+
+
+def _exact_ray(start, delta, x, y, *, point) -> None:
+    """Accept when ``start + delta`` is within ``_LIFT_ARITHMETIC`` of the azimuth of exact ``(x, y)``.
+
+    Rotating ``(x, y)`` by ``-(start + delta)`` gives ``(along, across)``; the angle between the ray and the
+    reported direction is ``atan2(|across|, along) <= |across| / along`` when ``along > 0``.
+    """
+    from fractions import Fraction
+
+    from .exact_predicates import L_MAX, Canonical, _BudgetExhausted, exact
+
+    if not x and not y:
+        _no_azimuth(point)
+        return
+    shift = max(abs(x), abs(y))
+    scale = Fraction(2) ** -(shift.numerator.bit_length() - shift.denominator.bit_length())
+    x, y = x * scale, y * scale
+    reported = exact(start) + exact(delta)
+    tolerance = Fraction(_LIFT_ARITHMETIC)
+    for level in range(1, L_MAX + 1):
+        engine = Canonical(level)
+        try:
+            sine, cosine = engine.sincos(reported)
+            along = engine.add(engine.mul(x, cosine), engine.mul(y, sine))
+            across = engine.sub(engine.mul(y, cosine), engine.mul(x, sine))
+        except _BudgetExhausted:
+            continue
+        widest = max(abs(across.lo), abs(across.hi))
+        if along.lo > 0 and widest <= tolerance * along.lo:
+            return
+        nearest = Fraction(0) if across.lo <= 0 <= across.hi else min(abs(across.lo), abs(across.hi))
+        if along.hi <= 0 or nearest > tolerance * along.hi:
+            break                               # proved: not a lift of the exact ray
+    raise AngularWindowRefusal("angular_window: the reported value is not certified to be a lift of the exact ray")
+
+
+def _certify_turn(start, sweep, x, y, error, angle, delta, exact_xy, *, point) -> None:
+    """Certify the turn ``delta`` (radians from start) is reported on, or refuse (``AngularWindowRefusal``).
+
+    Truth is the exact-arithmetic value of the same formula on the same stored doubles: ``X, Y`` (the
+    caller's ``exact_xy``) and the exact lift ``delta* = theta + sweep/2`` of ``theta = atan2`` of
+    ``(X, Y)`` turned to the chart centre ``m = start + sweep/2``, ``theta`` in ``(-pi, pi]``. Certified
+    means ``|delta - delta*| < pi``: the reported value is on the exact lift's turn.
+
+    Preconditions: a partial chart (``|sweep| < 2 pi``; see ``_certify_azimuth`` otherwise) and finite
+    outputs (an exact orientation never authorizes a non-finite coordinate).
+
+    Float filter, only when ``x``, ``y``, ``rho = hypot(x, y)`` and ``error`` are finite, ``rho > 0``
+    and ``6 error <= rho``. The caller bounds ``|x - X|, |y - Y| <= error``; then the direction error
+    is at most ``asin(2 sqrt(2) error / rho) <= 5 error / rho``; ``atan2`` adds ``ATAN2_ULPS`` ulp
+    (``<= ATAN2_ULPS 2**-51`` for ``|angle| <= pi``); the subtraction, ``% 2 pi`` by the rounded
+    ``2 pi`` and the shift in ``_angle_on_sweep`` add less than ``2**-48 (|angle| + |start| + |sweep| + 8)``,
+    and its 64-eps snap at most ``64 eps max(1, |angle|, |start|, |sweep|)``. With ``margin`` the sum,
+    ``|delta - delta*| <= margin`` modulo whole turns. When the rounded distance of ``delta`` from the
+    window edges ``sweep/2 +- pi`` exceeds ``2 margin`` the turn is ``delta*``'s.
+
+    Near the cut (owner decision 2026-12-09, option A) the turn is a coordinate convention and main's
+    value is kept: with ``g = pi - |sweep|/2`` the exact azimuth is within ``3 margin`` of the cut, so
+    both of its turns lie outside the patch, at distances ``g - eta`` and ``g + eta`` (``|eta| <= 3
+    margin < g``); no patch decision depends on the turn, and callers that break the tie (nearest edge,
+    a projection seed) own that decision. Only when ``g <= 4 margin`` (the cut meets the patch ends)
+    is the turn decided exactly.
+
+    Exact decision (that case, or when the float filter has no bound: near the axis, underflow,
+    overflow). It refuses when main's reduction alone may err by more than ``_LIFT_ARITHMETIC`` (a huge
+    ``|start|``). On the axis (``X = Y = 0``) every azimuth is the same point; a direction there has no
+    azimuth and is refused. Otherwise ``(X, Y)`` is
+    scaled by a power of two and ``theta`` enclosed by ``Canonical.atan2``; accepted when ``delta`` is
+    within ``pi`` of every ``delta*`` in the enclosure, or (option A) when it is within ``pi`` of the
+    other turn ``delta* +- 2 pi`` and both turns lie strictly outside the patch. Where ``atan2`` has no
+    enclosure (``across`` touches zero with ``along < 0``: at the cut) the offset from the cut is at most
+    ``r = max|across| / -along.hi``; accepted as the tie when ``r < g`` (both turns outside) and
+    ``delta`` is within ``pi/2`` of one of the cut's turns ``sweep/2 +- pi``. A failure to prove
+    ``outside`` only refines; it never ends the search.
+    """
+    side = delta - 0.5 * sweep
+    arithmetic = _arithmetic_error(angle, start, sweep)
+    rho = math.hypot(x, y)
+    if math.isfinite(x) and math.isfinite(y) and math.isfinite(rho) and math.isfinite(error) \
+            and 0.0 < rho and 6.0 * error <= rho:
+        margin = 5.0 * error / rho + arithmetic
+        if math.pi - abs(side) > 2.0 * margin:
+            return
+        if math.pi - 0.5 * abs(sweep) > 4.0 * margin:
+            return                       # option A: the tie at the cut, main's value
+    if not arithmetic <= _LIFT_ARITHMETIC:
+        raise AngularWindowRefusal("angular_window: main's angle reduction cannot identify the lift")
+    _exact_turn(start, sweep, *exact_xy(), delta, point=point)
+
+
+def _exact_turn(start, sweep, x, y, delta, *, point) -> None:
+    from fractions import Fraction
+
+    from .exact_predicates import L_MAX, Canonical, _BudgetExhausted, _NotEvaluable, exact
+
+    if not x and not y:
+        _no_azimuth(point)              # a direction: no azimuth; a point on the axis: every azimuth
+        return
+    shift = max(abs(x), abs(y))
+    scale = Fraction(2) ** -(shift.numerator.bit_length() - shift.denominator.bit_length())
+    x, y = x * scale, y * scale
+    centre = exact(start) + exact(sweep) / 2
+    half = exact(sweep) / 2
+    low, high = min(Fraction(0), exact(sweep)), max(Fraction(0), exact(sweep))
+    value = exact(delta)
+    for level in range(1, L_MAX + 1):
+        engine = Canonical(level)
+        try:
+            sine, cosine = engine.sincos(centre)
+            along = engine.add(engine.mul(x, cosine), engine.mul(y, sine))
+            across = engine.sub(engine.mul(y, cosine), engine.mul(x, sine))
+            pi = engine.pi()
+            gap = engine.sub(pi, engine.box(abs(half)))
+            try:
+                theta = engine.atan2(across, along)
+            except _NotEvaluable:
+                if along.hi < 0:
+                    offset = max(abs(across.lo), abs(across.hi)) / -along.hi   # >= tan of the offset
+                    turned = value - half
+                    near = min(max(abs(turned - pi.lo), abs(turned - pi.hi)),
+                               max(abs(turned + pi.lo), abs(turned + pi.hi)))
+                    if offset < gap.lo and 2 * near < pi.lo:
+                        return          # at the cut: both turns outside, the tie (option A)
+                continue
+            lift = engine.add(theta, engine.box(half))
+            if value - lift.lo < pi.lo and lift.hi - value < pi.lo:
+                return
+            turn = engine.add(lift, engine.mul(2 if value > lift.hi else -2, pi))
+            outside = (lift.hi < low or lift.lo > high) and (turn.hi < low or turn.lo > high)
+            if outside and value - turn.lo < pi.lo and turn.hi - value < pi.lo:
+                return                  # the other turn of a point outside the patch (option A)
+        except _BudgetExhausted:
+            continue
+    raise AngularWindowRefusal("angular_window: the reported turn of the azimuth is not certified")
+
+
 def _angle_on_sweep(angle: float, start: float, sweep: float) -> float:
+    """Main's wrap of an azimuth to a chart's turn: a coordinate, not a decision (R4 A4, R.5).
+
+    Values one whole turn apart are the same point. The 64-eps snap moves the value by at most
+    ``64 eps max(1, |angle|, |start|, |sweep|)`` (coordinate rounding). The turn changes only at the
+    cut ``start + sweep/2 + pi`` (a full turn: at the start), where both turns are equally far
+    outside a partial patch: a symmetric tie whose turn is a coordinate convention (owner decision
+    2026-12-09, option A; ``_certify_turn`` certifies the turn away from the cut and decides
+    it exactly, or refuses, where the cut meets the patch). A full turn's seam has two coordinates of
+    the same point; callers lift them along their curve (``periodic_coordinates``).
+
+    Callers on the default route (reach on d3db2ac, 181 cylinder/cone test files, 2.35M calls), via
+    ``Cylinder.local_uv`` / ``Cone.local_uv`` unless noted. Coordinate only: area integrand (axial v
+    only) and area boundary values (``material_arrangement``), ``face_local_uv`` /
+    ``face_support_local_uv`` coordinates, ``surface_capabilities.invert``, attachment remapping, member
+    joints, strict audit projections. Certified elsewhere: patch membership (``angular_patch_contains``),
+    ``MaterialDomain.contains`` / ``contains_loop`` (``AngularLoop``), full-turn ``MaterialDomain.uv``
+    (``periodic_coordinates``). Decisions taken by the caller on these coordinates, owned by their
+    slices (the tie at the cut included): A5 ``_rectangular_cylinder``, ``_child_support``,
+    ``_coplanar_traces`` (``batch_intersections``); ``_float_cycle`` default branch and
+    ``_cylinder_loop_admitted`` (``material_arrangement``); E4 ``_support_projection`` seed,
+    ``_support_trim_loops``, ``qualified_curve_face`` (``curved_intersections``);
+    ``predicates.patch_parameters`` (after ``angular_patch_contains``); ``intersections.line_cylinder``;
+    ``volume_cut._strictly_inside``; ``_face_contact_residual``; ``material_pair`` query.
+    """
     raw = float(angle - start)
     tolerance = 64.0 * np.finfo(float).eps * max(
         1.0, abs(float(angle)), abs(float(start)), abs(float(sweep))
