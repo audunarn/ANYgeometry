@@ -8014,7 +8014,9 @@ class GeometryModel:
                 # chart. The source-binding attempt does not classify a query.
                 try:
                     certificate = certificate_for(self, face_id)
-                except TrimMembershipRefusal:
+                except TrimMembershipRefusal as refusal:
+                    if refusal.predicate == "input_range":
+                        raise
                     certificate = None
                 if type(certificate) in (CylinderTrim, ConeTrim):
                     from .r4_cone_trim import native_chart_contains
