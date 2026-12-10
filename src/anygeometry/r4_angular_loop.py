@@ -1003,6 +1003,7 @@ class AngularLoop:
         engine = Canonical(1)
         scale = engine.sqrt(1+error).hi
         for path in loop:
+            # Supported-range limit (owner decision 66): projected queries refuse these loops too.
             if type(path.curve) is CylinderIntersectionCurve:
                 # Owner decision 26 asks loop spans to enclose their evaluator's published output;
                 # this evaluator has no published-output bound in a loop yet (no ordinary test reaches
@@ -1318,6 +1319,8 @@ class AngularLoop:
                 # A station off the binary64 grid encloses the exact curve only: no published
                 # point witnesses it, so it may split the span but not certify a boundary
                 # (owner decisions 13 and 26; Codex rounds 7 and 8).
+                # Supported-range limit (owner decision 66): so Boundary is not certified at a station
+                # that only the exact curve reaches.
                 witnessed = span.witnessed(middle)
                 if witnessed and self._on_boundary(engine, uv, target, station, tolerance, keep(station_error)):
                     return "Boundary"
@@ -1500,6 +1503,8 @@ class AngularLoop:
                 distance = interval._square(axial).lo+radial*radial
                 return (1-self.metric_error)*distance > tolerance_squared
             second_radius = radii
+        # Supported-range limit (owner decision 66): this cone guard also keeps some spans that are
+        # axially separated from the query uncleared; the walk then refuses rather than answers.
         if second_radius.lo < 0:
             return False
         angle = interval._scale(interval._sub(uv[0], enclosure[0]), chart.sweep)
@@ -1709,6 +1714,8 @@ def _published_uv(engine, chart, local):
         return None
 
 
+# Supported-range limit (owner decision 66): one ``BezierQuadricCurve`` station found in review
+# still answers False here, as on the base.
 def contains_station(domain, curve, parameter, tolerance, *, boundary):
     """Membership of a query station whose exact and published points must agree on it."""
     chart = domain._stored_angular_chart()
