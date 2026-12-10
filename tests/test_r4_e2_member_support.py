@@ -497,3 +497,12 @@ def test_slice2_codex_r2_nonsymmetric_parent_support_and_a_ghost_inside_a_run():
     published = curve._legacy_roots_on(other, tolerance=1e-10)
     assert published == (0.5707963267948952,)
     assert certify_branch_support(curve, other, 1e-10, published, lambda: None) == published
+    # with d = 0.1 the contacts are far apart: one station at the first contact cannot stand for the run
+    # across the ghost, and both contacts need their station
+    d = .1
+    other = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 0.), linear=(0., 0., -d*d/4),
+                           constant=-d*d/2)
+    first, second = math.acos(d)-1., math.acos(-d)-1.
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, other, 1e-10, (first,), lambda: None)
+    assert certify_branch_support(curve, other, 1e-10, (first, second), lambda: None) == (first, second)
