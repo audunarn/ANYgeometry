@@ -327,13 +327,17 @@ def test_slice2_whole_branch_answers_need_identity_or_a_proved_band():
     near = Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7+3e-11, 8.)
     off = Cylinder((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7+5e-10, 8.)
     cone = Cone((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7, .7+1e-12, 8.)
+    wide = Cone((-2., .4, .6), (1., 0., 0.), (0., 1., 0.), .7, .7+1e-8, 8.)
     for curve in _bezier_branches(second):
         assert curve.roots_on(second) is None                  # declared identity
         assert curve.roots_on(near) is None                    # proved within the 1e-10 band
         with pytest.raises(R4MemberSupportRefusal, match="band"):
             certify_branch_support(curve, off, 1e-10, None, lambda: None)
-        with pytest.raises(R4MemberSupportRefusal, match="declared identity"):
-            certify_branch_support(curve, cone, 1e-10, None, lambda: None)
+        # decision 64: against an authored cone, None is main's first-order band |Q|/|grad Q| <= tol,
+        # proved at every branch point (the cone is at most 1e-12 off the cylinder here, 1e-8 for wide)
+        assert certify_branch_support(curve, cone, 1e-10, None, lambda: None) is None
+        with pytest.raises(R4MemberSupportRefusal, match="first-order tolerance band of the authored cone"):
+            certify_branch_support(curve, wide, 1e-10, None, lambda: None)
 
 
 def test_slice2_decision_49_main_duplicate_station_of_one_root_is_kept():
@@ -396,3 +400,50 @@ def test_slice2_a_common_root_at_infinity_is_no_contact():
     curve, other = _parallel_ruling_case((-2., 0., 1.), .25, math.pi, -2.**-34)
     assert curve._legacy_roots_on(other, tolerance=1e-10) == (0.0,)
     assert curve.roots_on(other, tolerance=1e-10) == (0.0,)
+
+
+def test_slice2_a_zero_d_array_scalar_field_is_read_as_main_reads_it():
+    # Codex r10 container-valued fields: a branch whose sweep is np.array(1.) is main's sweep 1.0; the
+    # certifier read it with Fraction() and refused with a TypeError (16 calls in the union probe)
+    import numpy as np
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.surfaces import Plane
+    curve = BezierQuadricCurve(BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 1., 0.)), (0., 0., 1.)),
+                               QuadricSupport("plane", (0., 0., 0.), (0., 0., 1.)), 0., 1.)
+    object.__setattr__(curve, "sweep", np.array(1.))
+    assert curve.roots_on(Plane((.5, 0., 0.), (0., 1., 0.), (0., 0., 1.)), tolerance=1e-9) == (.5,)
+
+
+def _fold_end_case(controls, direction, second, start, sweep, branch, parameterization, plane):
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.quadric_algebra import QuadricSupport
+    curve = BezierQuadricCurve(BezierRuledSupport(controls, direction), QuadricSupport(*second), start, sweep,
+                               branch, parameterization)
+    return curve, QuadricSupport("plane", *plane)
+
+
+@pytest.mark.parametrize("case,station", [
+    # branch_models "a second pipe splits an earlier joint": a cap plane through the chart-end fold; the
+    # exact common root is on the sibling branch just past the fold, main's station -0.0 is the fold
+    (((((0., 0., 0.), (1., 2., 0.), (2., -1., 0.), (3., 1., 0.)), (.25, 0., 1.5),
+       ("cylinder", (-2., .4, .5), (1., 0., 0.), .5), .9825838304708499, -0.028843074579665284, 1,
+       "left_square", ((0., 0., 0.4999999999999999), (0., 0., 1.)))), -0.0),
+    # branch_models "a cone whose apex is off the wall": the resultant root lies just past the fold, where
+    # the branch's ruling has only complex points (B^2 - 4AC < 0, Q3 proportional to Q2 on that ruling)
+    (((((0., 0., 0.), (1., 2., 0.), (2., 2., 0.), (3., 0., 0.)), (0., 0., 2.),
+       ("cone", (1.5, 1.2, 1.), (0., 1., 0.), 0., 0.3333333333333333), .5233139976541188, 0.009309794470807375,
+       -1, "right_square", ((.99, -.33, 0.), (0.9486832980505138, -0.31622776601683794, 0.)))), 1.0),
+])
+def test_slice2_decision_62_a_fold_end_station_may_stand_for_a_contact_just_past_the_fold(case, station):
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve, plane = _fold_end_case(*case)
+    assert curve._legacy_roots_on(plane, tolerance=1e-9) == (station,)
+    assert curve.roots_on(plane, tolerance=1e-9) == (station,)
+    # the contact is no contact of this branch: it needs no station, and an interior station never
+    # stands for it
+    assert certify_branch_support(curve, plane, 1e-9, (), lambda: None) == ()
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, 1e-9, (.5,), lambda: None)

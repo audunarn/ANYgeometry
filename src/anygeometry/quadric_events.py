@@ -161,7 +161,7 @@ def _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, *, certi
         published = _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
         if published is not None and not certify_roots:
             return published
-        return certify_branch_support(curve, quadric, tolerance, published, check)
+        return certify_branch_support(curve, quadric, tolerance, published, check, authored=authored)
     return _legacy_curve_quadric_roots(curve, quadric, tolerance, cancellation_check)
 
 
