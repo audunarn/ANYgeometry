@@ -11,6 +11,12 @@ GeometryModel calls that _MODEL_CALLER_EDGES or the role edges do not declare).
 
 Digests are of the files under this checkout's src/, whatever PYTHONPATH says.
 
+Scope: ACCIDENTAL drift (an edited source, a pin added, dropped, moved or
+mistyped). The tool reads the pin tables as source text and does not claim to
+withstand a deliberate restructure of one, such as a table emptied or reassigned
+by a statement that holds no digest. tests/test_planning_source_pins.py compares
+the inventory here with the tables as built on import.
+
 The check fails closed. Every 64-hex digest under src/ must name its source:
 as a table row ('anygeometry.x': 'hex', 'anygeometry.x': ('hex', ...),
 ("x.py", "hex")), in a str literal that is exactly the 64 digits. A digest that

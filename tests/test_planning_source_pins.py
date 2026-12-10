@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -300,3 +301,50 @@ def test_a_row_the_runtime_dict_would_not_hold_is_an_error(copy, case, message):
     copy.MANIFEST.write_bytes(data)
     with pytest.raises(SystemExit, match=message):
         copy.main([])
+
+
+def _source_rows(tool):
+    """{table: sorted [(module, digest)]} as the tool reads the source text."""
+    rows = {}
+    for holder, (_, pins) in tool._scan().items():
+        literals = tool._tables(ast.parse((tool.SRC / holder).read_bytes()))
+        for (_, _, table, _), (module, match) in zip(sorted(literals, key=lambda row: row[:2]), pins):
+            rows.setdefault(table, []).append((module, match.group()))
+    return {table: sorted(found) for table, found in rows.items()}
+
+
+def _local_table(function, name, *args):
+    """A function-local table, read from the frame as the function returns."""
+    seen = []
+
+    def profile(frame, event, _):
+        if event == 'return' and frame.f_code is function.__code__:
+            seen.append(frame.f_locals[name])
+
+    previous = sys.getprofile()
+    sys.setprofile(profile)
+    try:
+        function(*args)
+    finally:
+        sys.setprofile(previous)
+    assert len(seen) == 1
+    return seen[0]
+
+
+def test_the_pin_inventory_is_what_the_imported_modules_hold():
+    tool = _tool()
+    manifest = importlib.import_module('anygeometry._planning_manifest')
+    dependencies = importlib.import_module('anygeometry.nurbs_surface_intersection._dependencies')
+    for module in (manifest, dependencies):
+        assert Path(module.__file__).resolve().is_relative_to(tool.SRC)
+    # An unregistered function returns at once, after the table is built.
+    registered = _local_table(manifest._bind_dormant_r4_entry, 'registered', _tool, [], [])
+    runtime = {
+        '_MODEL_CALLER_SOURCE_PINS': manifest._MODEL_CALLER_SOURCE_PINS.items(),
+        '_FILE_SOURCE_PINS': manifest._FILE_SOURCE_PINS.items(),
+        **{f'_ROLE_MODEL_CALLER_SOURCE_PINS[{role}]': pins.items()
+           for role, pins in manifest._ROLE_MODEL_CALLER_SOURCE_PINS.items()},
+        '_bind_dormant_r4_entry.registered': [(module, row[0]) for module, row in registered.items()],
+        'PINS': [(tool._module(name), digest) for name, digest in dependencies.PINS],
+    }
+    assert {table: sorted(rows) for table, rows in runtime.items()} == _source_rows(tool)
