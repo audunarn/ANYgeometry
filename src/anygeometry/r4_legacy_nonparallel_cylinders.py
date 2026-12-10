@@ -1051,7 +1051,12 @@ def _check_folds(src, roots):
 
 
 def exact_nonparallel_verdict(first, second, check=lambda: None):
-    """:class:`Verdict` of two stored nonparallel Cylinders (round supports), or a typed refusal."""
+    """:class:`Verdict` of two stored nonparallel Cylinders (round supports), or a typed refusal. A failure of the
+    caller's ``check`` is re-raised as itself, never retried (:func:`_with_caller`)."""
+    return _with_caller(check, lambda guard: _verdict(first, second, guard))
+
+
+def _verdict(first, second, check):
     src = _Source(RoundCylinder(first), RoundCylinder(second))
     reason = ""
     for level in range(L_MAX+1):
@@ -1106,29 +1111,94 @@ _MEMO = {}
 _MEMO_SIZE = 512
 
 
+class _CallerFailure(BaseException):
+    """Carries an exception the caller's ``check`` raised past every internal handler (owner decision 76, Codex r4):
+    internal code catches only its own exception types, all ``Exception`` subclasses, so a callback failure can
+    neither be retried, repaired, converted nor memoised; the boundary that guarded ``check`` re-raises the original."""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+
+class _Guarded:
+    """The caller's ``check`` as seen inside the certificate: its first failure is kept and re-raised on every later
+    call as :class:`_CallerFailure`."""
+
+    __slots__ = ("check", "failed")
+
+    def __init__(self, check):
+        self.check, self.failed = check, None
+
+    def __call__(self):
+        if self.failed is None:
+            try:
+                self.check()
+                return
+            except BaseException as error:
+                self.failed = error
+        raise _CallerFailure(self.failed)
+
+
+def _with_caller(check, body):
+    """Run ``body(guarded check)``. The outermost boundary (the one that wrapped ``check``) re-raises the caller's
+    original exception once ``check`` has failed, whatever ``body`` did with it; nested boundaries pass it on."""
+    if type(check) is _Guarded:
+        return body(check)
+    guard = _Guarded(check)
+    try:
+        out = body(guard)
+    except BaseException:
+        if guard.failed is not None:
+            raise guard.failed from None
+        raise
+    if guard.failed is not None:
+        raise guard.failed
+    return out
+
+
+def _snapshot(cylinder):
+    """A private, bit-identical copy of a stored Cylinder with read-only arrays (owner decision 76, Codex r4): the key,
+    the verdict, the event enclosures and the binding all read one immutable pair the caller cannot reach. Anything
+    that is not a plain Cylinder of float64 3-vectors and floats refuses."""
+    import numpy as np
+
+    from .surfaces import Cylinder
+    if type(cylinder) is not Cylinder:
+        raise NonparallelCylinderCertificateRefusal("pair_not_plain", "type")
+    copy = object.__new__(Cylinder)
+    for name in ("origin", "axis", "radial_direction", "_circumferential"):
+        value = cylinder.__dict__.get(name)
+        if type(value) is not np.ndarray or value.dtype != np.float64 or value.shape != (3,):
+            raise NonparallelCylinderCertificateRefusal("pair_not_plain", name)
+        value = np.array(value, dtype=np.float64, copy=True)
+        value.flags.writeable = False
+        object.__setattr__(copy, name, value)
+    for name in ("radius", "height", "start_angle", "sweep_angle"):
+        value = cylinder.__dict__.get(name)
+        if type(value) is not float:
+            raise NonparallelCylinderCertificateRefusal("pair_not_plain", name)
+        object.__setattr__(copy, name, value)
+    return copy
+
+
 def _prepared(first, second, check):
     """Verdict and event points of a stored pair, memoised on the stored doubles (pure in them); typed refusals are
     memoised too, cancellations are not.
 
-    Owner decision 76 (Codex r3): an exception the caller's ``check`` raises is the caller's whatever its type. The
-    callback is wrapped; once it has raised, nothing of this call is memoised and its first exception is re-raised,
-    even if the computation turned it into something else."""
+    Owner decision 76 (Codex r3, r4): the key, the verdict and the event points come from one private snapshot of the
+    pair; an exception the caller's ``check`` raises is the caller's whatever its type: it is carried past every
+    internal handler (:func:`_with_caller`), nothing of that call is memoised, and the original is re-raised."""
+    return _with_caller(check, lambda guard: _prepared_snapshot(_snapshot(first), _snapshot(second), guard))
+
+
+def _prepared_snapshot(first, second, check):
     key = (_stored_key(first), _stored_key(second))
     hit = _MEMO.get(key)
     if hit is None:
-        raised = []
-
-        def guarded():
-            try:
-                check()
-            except BaseException as error:
-                raised.append(error)
-                raise
         try:
-            hit = _prepare(first, second, guarded)
+            hit = _prepare(first, second, check)
         except RoundCylinderRefusal as refusal:
-            if raised:
-                raise raised[0] from None
             import sys
             kind = type(refusal)
             if (not kind.__module__.startswith("anygeometry.") or type(refusal.reason) is not str
@@ -1138,13 +1208,11 @@ def _prepared(first, second, check):
             # module objects they hold), reachable from the memo (Codex slice-2 review).
             hit = (type(refusal).__module__, type(refusal).__qualname__, refusal.reason, str(refusal))
         except (_Undecided, _BudgetExhausted) as error:
-            if raised:
-                raise raised[0] from None
             hit = (__name__, "NonparallelCylinderCertificateRefusal", "event_points_undecided",
                    str(NonparallelCylinderCertificateRefusal("event_points_undecided",
                                                             str(error) or type(error).__name__)))
-        if raised:
-            raise raised[0]
+        if check.failed is not None:
+            raise _CallerFailure(check.failed)      # never memoise a call the caller's check took part in failing
         if len(_MEMO) >= _MEMO_SIZE:
             _MEMO.pop(next(iter(_MEMO)))
         _MEMO[key] = hit
@@ -1201,6 +1269,10 @@ def missing_exact_events(first, second, events, angle_tolerance, check):
     nothing (the certificate then refuses the pair). Each returned angle is the float nearest the enclosure's
     midpoint; the certificate proves the resulting records like any other.
     """
+    return _with_caller(check, lambda guard: _missing(first, second, events, angle_tolerance, guard))
+
+
+def _missing(first, second, events, angle_tolerance, check):
     try:
         prepared = _prepared(first, second, check)
     except RoundCylinderRefusal:
@@ -1224,6 +1296,36 @@ def missing_exact_events(first, second, events, angle_tolerance, check):
         if "fold" in event.kinds():
             folds.append(angle)
     return added, folds
+
+
+def certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check, nodes):
+    """The legacy nonparallel records proved (slice 3b), or repaired once and proved (owner decision 72), or a typed
+    refusal. ``records(events, transition)`` builds a legacy :class:`SupportIntersection`.
+
+    Owner decision 76 (Codex r4): one boundary for the whole route, so a failure of the caller's ``check`` is re-raised
+    as itself (never taken for a refusal and repaired), and the result is the proved record itself
+    (:meth:`NonparallelCertificate.published`), never the caller's objects. Records that certify unchanged are
+    published bit-identical; a repair that does not certify refuses with the original reason."""
+    def body(guard):
+        try:
+            return certify_nonparallel_pair(first, second, records(events, transition), tolerance, guard,
+                                            nodes=nodes).published()
+        except NonparallelCylinderCertificateRefusal:
+            # Exact events of the round verdict with no float event within angle_tolerance (a window-end plane within
+            # 1e-16 rad of parallel to the first axis, whose float denominator is not zero) are added and the
+            # records rebuilt and proved again.
+            added, added_folds = missing_exact_events(first, second, events, angle_tolerance, guard)
+            if not added:
+                raise
+            repaired = records([*events, *added], [*transition, *added_folds])
+            try:
+                proved = certify_nonparallel_pair(first, second, repaired, tolerance, guard, nodes=nodes)
+            except NonparallelCylinderCertificateRefusal:
+                pass
+            else:
+                return proved.published()
+            raise
+    return _with_caller(check, body)
 
 
 def _point(engine, src, boxes, box, zs):
@@ -1293,14 +1395,17 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
 
     Returns :class:`NonparallelCertificate`. The interior positional bound of each curve is slice 3c.
     """
+    return _with_caller(check, lambda guard: _certify(first, second, result, tolerance, guard, nodes))
+
+
+def _certify(first, second, result, tolerance, check, nodes):
+    # Owner decision 76 (Codex r4): the pair and the record are snapshotted before the caller's check first runs; the
+    # certificate carries the record it proved, and only that record is published (``NonparallelCertificate.published``).
+    first, second = _snapshot(first), _snapshot(second)
+    record = _record_snapshot(first, second, result)
     prepared = _prepared(first, second, check)
     verdict = prepared.verdict
     limit = (exact(tolerance)/2)**2
-    # Codex slice-2 review: one snapshot of the record is certified, and only records of the legacy shape.
-    if (getattr(result, "segments", ()) or getattr(result, "coincident", False)
-            or getattr(result, "cap_source", None) is not None):
-        raise NonparallelCylinderCertificateRefusal("record_not_bound", "segments or coincident region")
-    record = _Record(_require_bound(first, second, tuple(result.curves)), _plain_points(tuple(result.points)))
     if verdict.closed_turn and prepared.src.descending and record.curves:
         # A2: the verdict cuts a closed turn at its stored start and runs upward; a descending full turn's curves
         # lie a signed turn away (no ordinary test reaches one: 0 of 739 full turns in the corpus are descending).
@@ -1419,7 +1524,8 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
     _isolated(prepared, record.points, limit)
     # Codex slice-2 review: a run the record's own curve covers by its angles (an end matched to a cluster of events
     # but lying at or beyond the run) is not an omission; only runs uncovered by every curve are counted.
-    return NonparallelCertificate(tuple(_counted(below, angles, spans_of, pieces if closed else None)))
+    return NonparallelCertificate(tuple(_counted(below, angles, spans_of, pieces if closed else None)),
+                                  record.curves, record.points)
 
 
 def _counted(below, angles, spans_of, wrap):
@@ -1458,8 +1564,27 @@ class _Record:
 @dataclass(frozen=True)
 class NonparallelCertificate:
     """Result of :func:`certify_nonparallel_pair`. ``below_resolution``: ``(branch, first event, last event)`` of each
-    material run accepted unpublished under A6 (owner decision 73), counted, not published."""
+    material run accepted unpublished under A6 (owner decision 73), counted, not published. ``curves`` and ``points``:
+    the record that was proved (rebuilt from the pair's own supports, bit-equal to the caller's when it was read)."""
     below_resolution: tuple = ()
+    curves: tuple = ()
+    points: tuple = ()
+
+    def published(self):
+        """The proved record as the producer publishes it (owner decision 76: never the caller's own objects)."""
+        from .analytic_supports import SupportIntersection
+        return SupportIntersection(curves=self.curves, points=self.points)
+
+
+def _record_snapshot(first, second, result):
+    """The record read once, in the legacy shape only (exact tuples; no segments, coincident region or cap source)."""
+    curves, points = getattr(result, "curves", None), getattr(result, "points", None)
+    segments = getattr(result, "segments", ())
+    coincident = getattr(result, "coincident", False)
+    if (type(curves) is not tuple or type(points) is not tuple or type(segments) is not tuple or len(segments)
+            or coincident is not False or getattr(result, "cap_source", None) is not None):
+        raise NonparallelCylinderCertificateRefusal("record_not_bound", "record shape")
+    return _Record(_require_bound(first, second, curves), _plain_points(points))
 
 
 def _largest(first, second):
@@ -1507,10 +1632,15 @@ def _plain_points(points):
     not trusted); any other shape or scalar type refuses."""
     out = []
     for point in points:
-        items = tuple(point) if type(point) is tuple or type(point) is _NDARRAY else None
-        if items is None or len(items) != 3 or any(type(x) not in _FLOATS for x in items):
+        if type(point) is tuple:
+            items = point
+        elif type(point) is _NDARRAY and point.dtype == _F64 and point.shape == (3,):
+            items = tuple(point)            # fresh float64 scalars: later writes to the array do not reach them
+        else:
             raise NonparallelCylinderCertificateRefusal("record_not_bound", "points")
-        out.append(tuple(float(x) for x in items))
+        if len(items) != 3 or not all(_is_float(x) for x in items):
+            raise NonparallelCylinderCertificateRefusal("record_not_bound", "points")
+        out.append(items)
     return tuple(out)
 
 
@@ -1519,8 +1649,8 @@ def _bits(value):
     by item, the two slotted record classes field by field; any other type gives a unique sentinel (never equal)."""
     from .exact_curves import CylinderIntersectionCurve, _CylinderSupport
     kind = type(value)
-    if kind in _FLOATS:
-        return (kind.__name__, float(value).hex())
+    if kind is float or kind is _F64:
+        return (kind.__name__, float.hex(value))
     if kind is int or kind is str or kind is bool:
         return (kind.__name__, value)
     if kind is tuple:
@@ -1542,8 +1672,13 @@ def _union(spans):
 
 
 #: Exact scalar types a record's transform may hold (``CylinderIntersectionCurve`` stores NumPy doubles).
-_FLOATS = (float, __import__("numpy").float64)
+_F64 = __import__("numpy").float64
 _NDARRAY = __import__("numpy").ndarray
+
+
+def _is_float(value):
+    """Exactly a Python or NumPy double, by type identity (Codex r4: a metaclass can make a subclass compare equal)."""
+    return type(value) is float or type(value) is _F64
 
 
 def _overshoot_within_reach(prepared, branch, piece, limit):

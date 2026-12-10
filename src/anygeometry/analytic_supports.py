@@ -507,29 +507,10 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
 
     # R4 E6 slice 3b: the records are proved against the exact verdict of the round supports (owner decision B), or
     # the pair refuses (NonparallelCylinderCertificateRefusal).
-    from .r4_legacy_nonparallel_cylinders import (NonparallelCylinderCertificateRefusal, certify_nonparallel_pair,
-                                                  missing_exact_events)
-    result = records(events, transition)
-    try:
-        certify_nonparallel_pair(first, second, result, tolerance, check, nodes=nodes)
-    except NonparallelCylinderCertificateRefusal:
-        # R4 E6 slice 3 (owner decision 72, a stated changed result): where the records above are refused, the exact
-        # events of the round verdict with no float event within angle_tolerance (a window-end plane within 1e-16 rad
-        # of parallel to the first axis, whose float denominator is not zero) are added and the records rebuilt and
-        # proved again. Records that certify unchanged are published unchanged; a repair that does not certify
-        # refuses with the original reason.
-        added, added_folds = missing_exact_events(first, second, events, angle_tolerance, check)
-        if not added:
-            raise
-        repaired = records([*events, *added], [*transition, *added_folds])
-        try:
-            certify_nonparallel_pair(first, second, repaired, tolerance, check, nodes=nodes)
-        except NonparallelCylinderCertificateRefusal:
-            pass
-        else:
-            return repaired
-        raise
-    return result
+    from .r4_legacy_nonparallel_cylinders import certified_support
+    # Owner decision 72 (a stated changed result): a refused record is repaired once from the exact events the float
+    # event list misses; owner decision 76: the proved record is what is published.
+    return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check, nodes)
 
 
 def _parallel(first, second, tolerance, candidates=None):

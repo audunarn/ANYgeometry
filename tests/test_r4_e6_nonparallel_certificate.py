@@ -26,6 +26,11 @@ def _quarter_branch(start):
     return Cylinder((-1.2, 0., -2.), (0., 0., 1.), (1., 0., 0.), .45, 4., start, HALF_PI)
 
 
+def _legacy_records(first, second, records, events, transition, *rest):
+    """Stand-in for ``certified_support``: the legacy records as built, unproved."""
+    return records(events, transition)
+
+
 def _certify(first, second, curves, points=(), tolerance=1e-9):
     result = SimpleNamespace(curves=tuple(curves), points=tuple(points))
     certify_nonparallel_pair(first, second, result, tolerance, lambda: None, nodes=_certified_nodes(first, second))
@@ -108,7 +113,7 @@ def test_a_span_over_a_cap_overshoot_within_reach_is_accepted(monkeypatch):
     assert module._overshoot_within_reach(prepared, 1, 1, reach(2.**-53))          # overshoot 4.3e-17 <= 5.6e-17
     assert not module._overshoot_within_reach(prepared, 1, 1, reach(2.**-55))      # 1.4e-17
     assert not module._overshoot_within_reach(prepared, -1, 1, reach(1e-9))        # branch absent on the piece
-    monkeypatch.setattr(module, "certify_nonparallel_pair", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "certified_support", _legacy_records)
     legacy = cylinder_cylinder_support(first, second, tolerance=1e-9)
     assert [(c.start_angle, c.sweep_angle, c.branch) for c in legacy.curves] == \
         [(c.start_angle, c.sweep_angle, c.branch) for c in result.curves]
@@ -167,7 +172,7 @@ def test_a_square_anchor_at_a_node_refuses(monkeypatch):
     second = Cylinder((0., -4., 0.), (0., 1., 0.), (0., 0., 1.), 1., 8.)
     with pytest.raises(NonparallelCylinderCertificateRefusal, match="node_identity"):
         cylinder_cylinder_support(first, second)
-    monkeypatch.setattr(module, "certify_nonparallel_pair", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "certified_support", _legacy_records)
     curves = cylinder_cylinder_support(first, second).curves
     assert {c.parameterization for c in curves} == {"right_square", "left_square", "linear"}
     result = SimpleNamespace(curves=curves, points=())

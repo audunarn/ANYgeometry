@@ -400,3 +400,139 @@ def test_a_wrapped_run_covered_by_the_union_is_not_counted():
     assert certificate._counted({(1, 1, 6)}, angles, {1: whole, -1: []}, 5) == []
     assert certificate._counted({(1, 1, 6)}, angles, {1: [(Fraction(1), Fraction(5))], -1: []}, 5) == [(1, 1, 6)]
     assert certificate._counted({(1, 1, 3)}, angles, {1: whole, -1: []}, 5) == []
+
+
+# --- decision 76, Codex review round 4 (the same class: nothing the caller holds reaches the published record) --------
+
+def test_a_float64_lookalike_scalar_refuses():
+    # Codex r4 HIGH 1: a float64 subclass whose metaclass compares equal to numpy.float64 and whose __float__ gives the
+    # stored value, while numpy computes with x + 100.
+    import dataclasses
+    import numpy as np
+    from types import SimpleNamespace
+
+    class Meta(type):
+        def __eq__(cls, other):
+            return other is np.float64 or type.__eq__(cls, other)
+
+        __hash__ = type.__hash__
+
+    class float64(np.float64, metaclass=Meta):
+        def __new__(cls, x):
+            value = super().__new__(cls, x+100.)
+            value.stored = x
+            return value
+
+        def __float__(self):
+            return self.stored
+
+    first, second, result = _tee()
+    (curve,) = result.curves
+    supports = [dataclasses.replace(s, origin=(float64(float(s.origin[0])), *s.origin[1:])) for s in (curve.first, curve.second)]
+    moved = dataclasses.replace(curve, first=supports[0], second=supports[1])
+    assert abs(float(moved.evaluate(.5)[0]-curve.evaluate(.5)[0])-100.) < 1e-9
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=(moved,), points=()), 1e-9)
+
+
+def _tangent_pair():
+    # Perpendicular unit cylinders tangent at (0, 1, 0): one isolated contact.
+    return (Cylinder((0., 0., -2.), (0., 0., 1.), (1., 0., 0.), 1., 4.),
+            Cylinder((-2., 2., 0.), (1., 0., 0.), (0., 1., 0.), 1., 4.))
+
+
+def test_only_the_certified_snapshot_is_published():
+    # Codex r4 HIGH 2: the caller's point array moved by a late callback, and a nonempty segments tuple whose __bool__
+    # is False.
+    import numpy as np
+    from types import SimpleNamespace
+    first, second = _tangent_pair()
+    point = np.array([0., 1., 0.])
+    calls = []
+
+    def check():
+        calls.append(1)
+        point[0] = 100.
+    certificate._MEMO.clear()
+    proved = certificate.certify_nonparallel_pair(first, second, SimpleNamespace(curves=(), points=(point,)), 1e-9,
+                                                  check)
+    assert calls and point[0] == 100.
+    assert [tuple(map(float, p)) for p in proved.points] == [(0., 1., 0.)] and proved.curves == ()
+    published = proved.published()
+    assert published.points == proved.points and published.curves == ()
+
+    class Hidden(tuple):
+        def __bool__(self):
+            return False
+    _, second2, result = _tee()
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(_main(), second2, SimpleNamespace(curves=result.curves, points=(),
+                                                   segments=Hidden((((0., 0., 0.), (1., 0., 0.)),))), 1e-9)
+
+
+def test_a_callback_cannot_poison_the_memo_without_raising():
+    # Codex r4 MEDIUM 1: the callback zeroes the pair's radial array during the first computation and restores it.
+    first, second, _ = _tee()
+    radial = first.radial_direction
+    saved = radial.copy()
+    done = []
+
+    def check():
+        if not done:
+            done.append(1)
+            radial.flags.writeable = True
+            radial[:] = 0.
+    certificate._MEMO.clear()
+    try:
+        certificate._prepared(first, second, check)
+    except certificate.RoundCylinderRefusal:
+        pass
+    radial[:] = saved
+    assert certificate._prepared(first, second, lambda: None) is not None
+
+
+def test_a_callback_exception_keeps_its_identity():
+    # Codex r4 MEDIUM 2: a callback _ChartBoundary was swallowed by the rotation retry (a later exception escaped), and a
+    # callback refusal in the certification phase was swallowed by the decision-72 repair.
+    import sys
+    first, second, _ = _tee()
+    raised = []
+
+    def check():
+        error = certificate._ChartBoundary() if not raised else RuntimeError("second")
+        raised.append(error)
+        raise error
+    certificate._MEMO.clear()
+    with pytest.raises(certificate._ChartBoundary) as caught:
+        certificate._prepared(first, second, check)
+    assert caught.value is raised[0] and certificate._MEMO == {}
+
+    mine = certificate.NonparallelCylinderCertificateRefusal("caller")
+    state = []
+
+    def certifying():
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name == "_certify" and frame.f_globals.get("__name__") == certificate.__name__:
+                return True
+            frame = frame.f_back
+        return False
+
+    def late():
+        if not state and certifying():
+            state.append(1)
+            raise mine
+        return False
+    certificate._MEMO.clear()
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(_main(), _threads_second(), tolerance=1e-9, cancellation_check=late)
+    assert state and caught.value is mine
+
+
+def test_a_malformed_point_refuses_typed():
+    # Codex r4 LOW: a 0-d array point raised TypeError.
+    import numpy as np
+    from types import SimpleNamespace
+    first, second, result = _tee()
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
+        _certify(first, second, SimpleNamespace(curves=result.curves, points=(np.array(0.),)), 1e-9)
