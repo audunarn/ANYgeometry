@@ -470,6 +470,8 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
         _certify_arc_roots(curve, tuple(coefficients), center, u, v, start, sweep, tol, published, check,
                            Fraction(0))
         return published
+    # Owner decision 79 part 2 (stated, not fixed): the first-order band below is not a
+    # length band.  On a cone it can accept a line up to 1.0165*tol off (measured).
     if isinstance(curve, (LinePath, BezierPath)):
         points = (curve.start, curve.end) if isinstance(curve, LinePath) else curve.controls
         controls = tuple(exact_vector(point) for point in points)
