@@ -1,7 +1,7 @@
 """R4 E6 contract A slice 5 (R4-E6S3-DESIGN-20261210.md section 7.5): K6 on one model, one-sided decisions.
 
 Codex review of slices 3c/3d: high 3 (an exact round double fold routed as a near miss), the 2^-30 tilt at the
-classification floor, the stored-edge predicate at 2^-27. The decision-43 pin (r2 = 1 + 2^-52) stays in
+classification floor (the stored-edge fix at 2^-27 is held: batch_intersections is source-pinned). The decision-43 pin (r2 = 1 + 2^-52) stays in
 tests/test_r4_e6_k6_exact.py unchanged.
 """
 import math
@@ -47,16 +47,3 @@ def test_the_fold_classification_floor_is_decided_on_the_exact_cross():
     c = [a1[1]*a2[2]-a1[2]*a2[1], a1[2]*a2[0]-a1[0]*a2[2], a1[0]*a2[1]-a1[1]*a2[0]]
     assert sum(x*x for x in c) < Fraction(_FOLD_CROSS_FLOOR)
     assert _fold_undecidable(first, second) == {} and _fold_undecidable(second, first) == {}
-
-
-@pytest.mark.parametrize("exponent", [27, 28])
-def test_a_stored_edge_is_accepted_only_within_the_exact_distance(exponent):
-    # Codex predicate probe: a straight shared edge at exact distance sqrt(1 + 2^-2e) > 1 from the origin; its float
-    # norm rounds to 1.0, and the edge was accepted at tolerance 1.
-    from anygeometry.arrangement_geometry import LinePath
-    from anygeometry.batch_intersections import _stored_edge_through
-    d = 2.**-exponent
-    curve = LinePath((1., d, 0.), (1., d, 1.))
-    q = SimpleNamespace(boundaries=((SimpleNamespace(curve=curve, source_edge="a"),),))
-    assert not _stored_edge_through(q, q, (0., 0., 0.), 1.)
-    assert _stored_edge_through(q, q, (0., 0., 0.), math.nextafter(1., 2.))

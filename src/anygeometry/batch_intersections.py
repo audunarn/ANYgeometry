@@ -2357,8 +2357,7 @@ UNSUPPORTED_CONTACT = ("cylinder pair fold contact is undecidable at stored prec
 def _stored_edge_through(first, second, point, tolerance):
     """Whether an edge stored in both domains' boundaries (same source edge) passes through ``point``: a parameter
     of its curve evaluates within ``tolerance`` of it (checked on the evaluated point, so a parameter clamped to the
-    curve's end does not count unless that end is itself within tolerance). R4 E6 contract A slice 5 (Codex predicate
-    probe at 2^-27): the distance is compared exactly (rational square of the evaluated doubles), one-sided."""
+    curve's end does not count unless that end is itself within tolerance)."""
     shared = ({path.source_edge for loop in first.boundaries for path in loop if path.source_edge is not None}
               & {path.source_edge for loop in second.boundaries for path in loop if path.source_edge is not None})
     point = np.asarray(point, dtype=float)
@@ -2367,19 +2366,9 @@ def _stored_edge_through(first, second, point, tolerance):
             if path.source_edge not in shared:
                 continue
             for parameter in point_parameters(path.curve, point, tolerance=tolerance):
-                if _exactly_within(path.curve.evaluate(parameter), point, tolerance):
+                if float(np.linalg.norm(np.asarray(path.curve.evaluate(parameter), dtype=float)-point)) <= tolerance:
                     return True
     return False
-
-
-def _exactly_within(evaluated, point, tolerance):
-    """``|evaluated - point| <= tolerance`` decided exactly on the doubles (False for non-finite values)."""
-    from fractions import Fraction
-    values = [float(v) for v in np.asarray(evaluated, dtype=float)]+[float(v) for v in point]+[float(tolerance)]
-    if not all(math.isfinite(v) for v in values) or values[-1] < 0:
-        return False
-    a, p = values[:3], values[3:6]
-    return sum((Fraction(x)-Fraction(y))**2 for x, y in zip(a, p)) <= Fraction(values[-1])**2
 
 
 def _corner_witness(first, second, point, radius, tolerance):
