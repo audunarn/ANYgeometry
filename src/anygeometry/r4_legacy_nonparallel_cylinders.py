@@ -2106,23 +2106,29 @@ class _FixedEngine:
 
 #: Fixed-point bits of :func:`_fx_sincos` (an absolute error bound of ``2^-(_FX - 24)`` is added).
 _FX = 224
-_FX_PI = []
+
+
+def _machin_pi():
+    """``floor(pi 2^_FX)`` within 2 units (Machin: pi / 4 = 4 atan(1/5) - atan(1/239), 32 guard bits)."""
+    one = 1 << (_FX+32)
+
+    def arctan_inverse(n):
+        total, power, k, sign = 0, one//n, 1, 1
+        while power:
+            total += sign*(power//k)
+            power //= n*n
+            k, sign = k+2, -sign
+        return total
+    return (4*(4*arctan_inverse(5)-arctan_inverse(239))) >> 32
+
+
+#: An int computed at import (no mutable module-level cache: the planning ledger declines one, module-state test).
+_FX_PI = _machin_pi()
 
 
 def _fx_pi():
-    """``floor(pi 2^_FX)`` within 2 units (Machin: pi / 4 = 4 atan(1/5) - atan(1/239), 32 guard bits)."""
-    if not _FX_PI:
-        one = 1 << (_FX+32)
-
-        def arctan_inverse(n):
-            total, power, k, sign = 0, one//n, 1, 1
-            while power:
-                total += sign*(power//k)
-                power //= n*n
-                k, sign = k+2, -sign
-            return total
-        _FX_PI.append((4*(4*arctan_inverse(5)-arctan_inverse(239))) >> 32)
-    return _FX_PI[0]
+    """``floor(pi 2^_FX)`` within 2 units (:func:`_machin_pi`)."""
+    return _FX_PI
 
 
 def _fx_sincos(e, angle):
