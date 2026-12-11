@@ -477,7 +477,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '755e1aac87bb76bd8937fe50fbee5b534cdae5c123d505ca3e106728015fb687', ('_authored_member_arc_vertices',),
         ),
         'anygeometry.r4_support_events': (
-            'e0c6c8b0d91533ebb5a1797d33ba86c3745ad93ff00e7d79d47a2655f375ec1d', ('arc_member_roots','cone_polynomial_member_face_hits'),
+            '6bd43d331a05bab977faa0cf232e0695d242f9df34e94bdb8e7634a503bab234', ('arc_member_roots','cone_polynomial_member_face_hits'),
         ),
         'anygeometry.r4_cone_support': (
             '4d2dda27de383292983795c9e73c8aa340f80b7560ab065d05ecd3c5bf33b6a9', ('certified_plane_section','certified_parallel_section'),
@@ -528,7 +528,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             ('validate_periodic_face','validate_authored_angular_face','ray_angles','native_parameter'),
         ),
         'anygeometry.r4_generated_event': (
-            'ead6f004b9f8152a7d47f3e162a076730b278df7321be28e88c2e42fea3e1a02',
+            '7c8d22a06634e26db7ceba4ce4da762bd5eb8a991928809b1d870457369bf4c4',
             ('validate_event','clip_axis_normal_cap_sections'),
         ),
         'anygeometry.r4_cone_graph_projection': (
