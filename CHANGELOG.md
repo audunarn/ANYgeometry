@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- R4 supported input range: a cylinder or cone outside it is refused at entry
+  (`TrimMembershipRefusal`, predicate `input_range`, reason `B1`-`B6`): binary64 storage; lengths, coordinates and
+  tolerance in [2^-64, 2^64]; extent at most 2^52 tolerances; radius and height at least 8 tolerances; start angle at
+  most 64 in magnitude; sweep at most one turn.
 - Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
   `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no
   planning-layer change and no result change.

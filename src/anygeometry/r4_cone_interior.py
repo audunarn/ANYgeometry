@@ -18,7 +18,7 @@ from .r4_support_events import R4SupportRefusal
 from .r4_cone_trim import require_native_extent
 from .r4_quadric_station import _coefficients, _regular_root, station_from_definition
 from .r4_trim_membership import (ConeTrim, CylinderTrim, TrimMembershipRefusal, _coordinates, _det, _local_point,
-                                 _positive_sector, _ray_dot, certificate_for, trim_membership_enabled)
+                                 _positive_sector, _ray_dot, certificate_for, require_supported_input, trim_membership_enabled)
 from .surfaces import Cone, Cylinder
 
 
@@ -296,6 +296,8 @@ def _replay(model, edge, owner, cone_faces, cap_edges, tolerance, check):
     if (type(first.surface) is not Cone or type(second.surface) is not Cone
             or definition_checksum(first.surface) != definition_checksum(second.surface)):
         raise GeometryError("cone graph cells have different source supports")
+    for child in cone_faces:
+        require_supported_input(model,child)
     frame = _certified_axes(first.surface,(first.id,second.id))
     origin = exact_vector(first.surface.origin)
     former = tuple(_cap(model,child,cap,origin,frame) for child,cap in zip(children,cap_edges,strict=True))
@@ -359,6 +361,8 @@ def _bind_cone_graph(model, edge, owners, points, proof, *, tolerance=None, chec
     except CurveFaceRootRefusal:
         raise
     except (KeyError,ValueError,_BudgetExhausted) as error:
+        if isinstance(error,TrimMembershipRefusal) and error.predicate == "input_range":
+            raise
         raise GeometryError("cone interior graph source topology or root enclosure changed") from error
     if source.keys != proof.endpoint_keys:
         raise GeometryError("cone interior graph endpoint root identities changed")

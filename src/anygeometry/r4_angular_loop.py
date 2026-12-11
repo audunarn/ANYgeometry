@@ -18,7 +18,8 @@ from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
 from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
-from .r4_trim_membership import TrimMembershipRefusal, _coordinates, _curve_station, _local_point
+from .r4_trim_membership import (TrimMembershipRefusal, _coordinates, _curve_station, _local_point,
+                                 require_supported_range)
 from .surfaces import Cone, Cylinder
 
 
@@ -996,6 +997,7 @@ class AngularLoop:
 
     @classmethod
     def _bind(cls, chart, loop):
+        require_supported_range(chart.face_id, chart.support)
         require_single_turn(chart.sweep, (chart.face_id,))
         error = _metric_error(chart.support)
         if len(loop) < 2 or error >= 1:
@@ -1888,6 +1890,7 @@ def _left_probe_segment(chart, curve, tolerance, steps=32):
 
 
 def left_probe(chart, curve, tolerance):
+    require_supported_range(chart.face_id, chart.support, tolerance)
     return _left_probe_segment(chart, curve, tolerance)[1]
 
 
@@ -2137,6 +2140,7 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
     was not decisive, else a clearance refusal.
     Exact decisions only: no tolerance decides the clearance.
     """
+    require_supported_range(chart.face_id, chart.support, tolerance)
     if isinstance(boundaries, ProbePieces):
         if check is not None and boundaries.__dict__.get("_check") is None:
             boundaries.__dict__["_check"] = check     # the index polls per piece as it forms their lifts

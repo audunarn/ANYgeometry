@@ -22,6 +22,7 @@ def certificate_for(model, face_id):
 
     if type(s) is not Cone:
         refuse("unbound cone subtype")
+    trim.require_supported_input(model, face_id)
     if trim.trim_membership_enabled() and model.interior_edges:
         from .r4_cone_graph_trim import certificate_if_applicable
         child = certificate_if_applicable(model,face)

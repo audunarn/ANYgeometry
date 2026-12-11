@@ -89,3 +89,65 @@ def test_parallel_cylinders_coincident_tangent_and_finite_height():
     tangent = Cylinder((2, 0, -1), (0, 0, 1), (1, 0, 0), 1, 2)
     assert len(cylinder_cylinder_support(first, tangent).segments) == 1
     assert cylinder_cylinder_support(first, first).coincident
+
+
+def _tilted_second(d, s, *, r2=1., half=8., start=-.8, sweep=1.6):
+    axis = np.array((0., s, math.sqrt(1-s*s)))
+    return Cylinder(np.array((d, 0., 0.))-half*axis, axis, (-1, 0, 0), r2, 2*half, start, sweep)
+
+
+def test_distinct_folds_within_angular_tolerance_are_refused_not_merged():
+    """Owner decision 79 (range review M3): two distinct folds of one sign lie within ``tolerance / r`` of each
+    other. Merging them dropped the two-branch loop between them (0 curves and 2 points; the four real curves span
+    about 64 tolerances). The merge is not certified, so the legacy support refuses with a typed error."""
+    from anygeometry.analytic_supports import EventMergeRefusal
+    tolerance = 2.**-10
+    first = Cylinder((0, 0, -8), (0, 0, 1), (1, 0, 0), 1., 16., -.5, 1.)
+    second = _tilted_second(2-2.**-24, 2.**-6)
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(first, second, tolerance=tolerance)
+    # The review's original perpendicular configuration (r = 8 tol) refuses as well.
+    r = 2.**-7
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), r, 2*r, -.5, 1.),
+                                  Cylinder((2*r-2.**-36, -r, r), (0, 1, 0), (-1, 0, 0), r, 2*r, -.8, 1.6),
+                                  tolerance=r/8)
+
+
+def test_single_fold_swallowed_by_a_face_end_is_refused():
+    """Codex class review: one fold within the angular tolerance of a face end was merged into it, so the arcs
+    on the other side of the fold were lost (0 curves and 1 point; keeping the events gives 2 admitted curves).
+    Refused with a typed error instead."""
+    from anygeometry.analytic_supports import EventMergeRefusal
+    tolerance = 2.**-10
+    first = Cylinder((0, 0, -8), (0, 0, 1), (0, 1, 0), 1., 16., -.9*tolerance, 1.25*tolerance)
+    second = Cylinder((-1, -8, 0), (0, 1, 0), (1, 0, 0), 1., 16., -.8, 1.6)
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(first, second, tolerance=tolerance)
+
+
+@pytest.mark.xfail(strict=True, reason="open, owner decision pending: merges of distinct events inside the rounding "
+                   "envelope are not certified (see analytic_supports._merged_events)")
+def test_fold_swallowing_the_last_face_end_within_rounding_is_refused():
+    """Codex review r1 H1: the face end ``d = 2^-47`` merges into the fold at 0 (a rounding-level gap), which erased
+    the face's last piece: 0 curves and 1 point, while both arcs reach about 1.2e-4 (over a million tolerances)."""
+    from anygeometry.analytic_supports import EventMergeRefusal
+    d, s, height = 2.**-47, 2.**-10, 2048.
+    axis = np.array((0., s, math.sqrt(1-s*s)))
+    first = Cylinder((0, 0, -height), (0, 0, 1), (0, 1, 0), 1., 2*height, -.5, .5+d)
+    second = Cylinder(np.array((-1., 0., 0.))-height*axis, axis, (1, 0, 0), 1., 2*height, -.8, 1.6)
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(first, second, tolerance=1e-10)
+
+
+@pytest.mark.xfail(strict=True, reason="open, owner decision pending: merges of distinct events inside the rounding "
+                   "envelope are not certified (see analytic_supports._merged_events)")
+def test_merge_that_moves_the_membership_witness_is_refused():
+    """Codex review r1 H2: a cap crossing at about 0.74 E merges into the start 0; the merged left-square chart
+    samples its membership at 0.625 E, below the cap, and dropped the whole interval [0, 2.5 E]."""
+    from anygeometry.analytic_supports import EventMergeRefusal
+    e = 2.**-46
+    first = Cylinder((0, 0, math.sqrt(1.5*e)), (0, 0, 1), (0, 1, 0), 1., 8., 0., 5*e)
+    second = Cylinder((-1, -8, 0), (0, 1, 0), (1, 0, 0), 1., 16., -.8, 1.6)
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(first, second, tolerance=2*e)
