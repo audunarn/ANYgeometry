@@ -477,7 +477,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '755e1aac87bb76bd8937fe50fbee5b534cdae5c123d505ca3e106728015fb687', ('_authored_member_arc_vertices',),
         ),
         'anygeometry.r4_support_events': (
-            '980ada2346b3afeb72a3f72f867eb7c43ac22525e082d91ab1c7a44d9fe83089', ('arc_member_roots','cone_polynomial_member_face_hits'),
+            'e0c6c8b0d91533ebb5a1797d33ba86c3745ad93ff00e7d79d47a2655f375ec1d', ('arc_member_roots','cone_polynomial_member_face_hits'),
         ),
         'anygeometry.r4_cone_support': (
             '4d2dda27de383292983795c9e73c8aa340f80b7560ab065d05ecd3c5bf33b6a9', ('certified_plane_section','certified_parallel_section'),
