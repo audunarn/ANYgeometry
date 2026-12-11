@@ -800,3 +800,70 @@ def test_both_halves_of_a_both_sine_curve_share_one_cell_budget(monkeypatch):
     fresh.piece_bound(anchor1, lo1, hi1, lambda: None)
     with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
         fresh.piece_bound(anchor2, lo2, hi2, lambda: None)
+
+
+# --- slice 3, Codex r16 -----------------------------------------------------------------------------------------
+
+def test_vertical_needs_a_same_angle_exact_partner():
+    # Codex r16 high 1: the node method used |f1| |f2| without the factors' signs; at this end angle both the exact
+    # and the model discriminant are negative (no exact point at that angle), yet a bound was returned.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 1., 4., .1, 1.)
+    second = Cylinder((-3., .75, 0.), (1., 0., 0.), (0., 1., 0.), .25, 6.)
+    prepared = certificate._prepared(first, second, lambda: None)
+    end = math.pi/3+2*math.ulp(math.pi/3)
+    curve = CylinderIntersectionCurve(first, second, .1, end-.1, 1)
+    model = certificate._CurveModel(certificate._FixedEngine(2), prepared.src, curve)
+    angle = Fraction(curve.start_angle)+Fraction(curve.sweep_angle)
+    cs = certificate._trig_range(model.e, angle, angle)
+    assert len(model.nodes) == 1 and certificate._tp_eval(model.e, model.D, *cs).hi < 0
+    assert model.vertical(None, *cs) is None
+
+
+def test_an_end_outward_past_the_window_end_pays_its_stretch():
+    # Codex r16 high 2: an open window has no empty piece after its last event; a record starting 6 ulps before the
+    # window start (its cap event 1e-16 inside) walked off the list of outward pieces with all of them material and
+    # paid nothing (A3 + A4 = 0), although its start is 3.9e-8 from exact material (tol / 4 = 3.7e-8).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    cut = math.pi/3
+    start, record = cut+8*math.ulp(cut), cut+2*math.ulp(cut)
+    untrimmed = certificate._prepared(Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 2., 4., start, .125),
+                                      Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 6.), lambda: None)
+    cap = float(untrimmed.points[0][-1][2].lo)-1e-16
+    first = Cylinder((0., 0., cap), (0., 0., 1.), (0., 1., 0.), 2., 4., start, .125)
+    second = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 6., 0., 1.)
+    prepared = certificate._prepared(first, second, lambda: None)
+    curve = CylinderIntersectionCurve(first, second, record, float(prepared.src.window1[1])-record, 1)
+    gap = abs(curve.evaluate(0)[2]-float(prepared.points[0][1][2].lo))
+    assert gap > 3.9e-8
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        _certify_records(first, second, [curve], 3.75*gap)
+
+
+def test_an_unsnapped_end_with_a_float_zero_root_is_sampled_against_the_model_root():
+    # Codex r16 medium: at t = 0 the float root of this linear record is zero without the evaluator's end snap; the
+    # real-model point is 8.08e-9 away (tol / 8 = 1.25e-9 at 1e-8).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    import numpy as np
+    radius, y = 1.3, -.45
+    cut = math.acos((1+y)/radius)
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), radius, 4., cut-.01, .25)
+    second = Cylinder((-3., y, 0.), (1., 0., 0.), (0., 1., 0.), 1., 6., 0., math.tau)
+    curve = CylinderIntersectionCurve(first, second, 1.1339578772560397, .125, 1)
+    assert curve._root(np.asarray([0.]))[5][0] == 0 and not certificate._evaluator_snaps(curve, np.asarray([0.]))[0]
+    prepared = certificate._prepared(first, second, lambda: None)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as caught:
+        certificate._a5_samples(prepared, curve, 1e-8, lambda: None)
+    assert caught.value.reason == "a5_sample"
+
+
+def test_every_accepted_cell_counts_against_the_curve_budget():
+    # Codex r16 medium: only subdivision checked the budget; 64 leaves in one half and one more in the other passed.
+    model = object.__new__(certificate._CurveModel)
+    model.cells, model.nodes, model.beta = 0, (), 1
+    model.df = model.L = model.Lz = model.epsmax = 0
+    model.cell = lambda anchor, a, b: (0, 0) if anchor or b-a <= Fraction(1, 64) else None
+    model.piece_bound(False, Fraction(0), Fraction(1), lambda: None)
+    assert model.cells == certificate._A3_CELLS
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        model.piece_bound(True, Fraction(1), Fraction(2), lambda: None)

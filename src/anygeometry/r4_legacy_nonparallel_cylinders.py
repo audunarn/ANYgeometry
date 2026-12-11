@@ -2465,10 +2465,18 @@ class _CurveModel:
             factors = self._factors(anchor, choice)
             if factors is None:
                 return None
-            gm, ge, diffs = [], [], []
+            gm, ge, diffs, model_signs, exact_signs = [], [], [], [], []
             for f, sigma, node, near in factors:
                 value = _tp_eval(e, f, c, s)
                 exact_value = _tp_eval(e, self.F[sigma], c, s)
+                if node is None:
+                    model_signs.append(1 if value.lo > 0 else -1 if value.hi < 0 else None)
+                    exact_signs.append(1 if exact_value.lo > 0 else -1 if exact_value.hi < 0 else None)
+                else:
+                    # A node factor -2 tau R sin^2(psi / 2) has the sign -tau (zero at the node); the near form only
+                    # where its enclosure shows it.
+                    exact_signs.append(-node.tau)
+                    model_signs.append(-node.tau if not near else 1 if value.lo >= 0 else -1 if value.hi <= 0 else None)
                 if node is None:
                     # A plain factor bounded away from zero on both sides.
                     if not (_mig(value) > 0 and _mig(exact_value) > 0):
@@ -2503,6 +2511,13 @@ class _CurveModel:
             product = _mag(gm[0])*_mag(gm[1])
             total = (abs(lam-self.aa2_root.lo)+abs(lam-self.aa2_root.hi))*product+r*(
                 diffs[0]*_mag(gm[1])+_mag(ge[0])*diffs[1])
+            # Codex r16 high 1: sqrt(-4 f1 f2) = 2 sqrt|f1| sqrt|f2| only where the factors have opposite signs. The
+            # exact branch must exist at every angle of the cell (else there is no same-angle partner); a model
+            # product not proved non-positive may be clamped to zeta = eps (its residual lam a1 a2 is added).
+            if None in exact_signs or exact_signs[0] == exact_signs[1]:
+                return None
+            if None in model_signs or model_signs[0] == model_signs[1]:
+                total += lam*product
             bound = max(bound, self.epsmax+2*total)
         return bound
 
@@ -2526,6 +2541,8 @@ class _CurveModel:
                 work += [(mid, b), (a, mid)]
                 continue
             self.cells += 1
+            if self.cells > _A3_CELLS:
+                raise NonparallelCylinderCertificateRefusal("a3_not_certified", f"branch {self.beta}")
             delta, switch = max(delta, result[0]), max(switch, result[1])
         space = self.df+self.L*(3*delta+2*self.epsmax)+self.Lz*switch
         return space, delta
@@ -2596,7 +2613,7 @@ class _CurveModel:
         e, curve = self.e, self.curve
         floats = np.asarray([float(t) for t in ts])
         float_angles = curve._angle(floats)[0]
-        roots = curve._root(floats)[5]
+        snapped = _evaluator_snaps(curve, floats)
         near = {node.sign: _node_half(curve, node, float_angles)[3] >= 0 for node in self.nodes}
         form = curve.parameterization
         base = [[_fi(v) for v in (p[(0, 0)], p[(1, 0)], p[(0, 1)])] for p in self.base]
@@ -2627,14 +2644,34 @@ class _CurveModel:
                 form_poly = self.variants(anchor, None, None, choice)[0]
                 self._sample_forms[key] = {k: _fi(v) for k, v in form_poly.items()}
             Dm = _fi_trig(self._sample_forms[key], cosine, sine)
-            # Codex r15 medium: only the evaluator's end snap (``regular``, t = 0 or 1) is a decision of M_c; a zero
-            # root elsewhere is the float result (cancellation or the clamp), and M_c takes sqrt(max(Dm, 0)).
-            r = (0, 0) if roots[index] == 0 and tt in (0, 1) else _fi_sqrt(Dm)
+            # Codex r15/r16 medium: only the evaluator's end snap is a decision of M_c; a zero root anywhere else is
+            # the float result (cancellation or the clamp), and M_c takes sqrt(max(Dm, 0)).
+            r = (0, 0) if snapped[index] else _fi_sqrt(Dm)
             z = _fi_mul(_fi_add(_fi_neg(_fi_trig({(0, 0): b[0], (1, 0): b[1], (0, 1): b[2]}, cosine, sine)),
                                 r if self.beta > 0 else _fi_neg(r)), inverse)
             out.append(tuple(_fi_box(_fi_add(_fi_trig({(0, 0): p[0], (1, 0): p[1], (0, 1): p[2]}, cosine, sine),
                                              _fi_mul(z, x))) for p, x in zip(base, a1)))
         return out
+
+
+def _evaluator_snaps(curve, t):
+    """Whether ``CylinderIntersectionCurve._root`` snapped the root to zero at each float parameter (its ``regular``
+    and ``double`` end masks, repeated in the same float operations; a snapped root is returned as 0)."""
+    import numpy as np
+
+    from .exact_curves import _branch_constants
+    angle = curve._angle(t)[0]
+    _base, _dbase, _z, a, b, root, *_rest = curve._root(t)
+    form = curve.parameterization
+    regular = ((t == 0) & (form in ("left_square", "both_sine"))) | ((t == 1) & (form in ("right_square", "both_sine")))
+    constants = _branch_constants(curve)
+    n0, nc, ns = constants.n0, constants.nc, constants.ns
+    n = n0+nc*np.cos(angle)+ns*np.sin(angle)
+    dn = -nc*np.sin(angle)+ns*np.cos(angle)
+    ddn = -nc*np.cos(angle)-ns*np.sin(angle)
+    envelope = 64*np.finfo(float).eps*(b*b+a*curve.second.radius**2)
+    double = ((t == 0) | (t == 1)) & (root*root <= envelope) & (np.abs(-8*n*dn) <= 2*envelope) & (-8*(dn*dn+n*ddn) > 0)
+    return (regular | double) & (root == 0)
 
 
 #: Fixed-point interval arithmetic of the A5 samples: ``(lo, hi)`` integers meaning ``[lo, hi] / 2^_FI_BITS``.
@@ -2734,10 +2771,11 @@ def _a3_a4(prepared, curve, ends, tolerance, check):
     outward piece material on the branch)`` or ``("piece", angle, piece lower bound, piece upper bound)``."""
     budget = exact(tolerance)/4
     last = None
+    spent = [0]         # A3 cells of this curve over the precision retries (one 64-cell budget, Codex r16)
     # Level >= 2 (a 2^-144 grid): square roots of enclosures near a fold or node keep 2^-72, far below any budget.
     for level in sorted({max(prepared.verdict.level, _A3_LEVEL), L_MAX}):
         try:
-            return _a3_a4_at(_FixedEngine(level), prepared, curve, ends, budget, check)
+            return _a3_a4_at(_FixedEngine(level), prepared, curve, ends, budget, check, spent)
         except NonparallelCylinderCertificateRefusal as refusal:
             last = refusal
         except (_BudgetExhausted, _Undecided):
@@ -2745,9 +2783,18 @@ def _a3_a4(prepared, curve, ends, tolerance, check):
     raise last
 
 
-def _a3_a4_at(e, prepared, curve, ends, budget, check):
-    import numpy as _np
+def _a3_a4_at(e, prepared, curve, ends, budget, check, spent=None):
+    spent = [0] if spent is None else spent
     model = _CurveModel(e, prepared.src, curve)
+    model.cells = spent[0]
+    try:
+        return _a3_a4_model(model, prepared, curve, ends, budget, check)
+    finally:
+        spent[0] = model.cells
+
+
+def _a3_a4_model(model, prepared, curve, ends, budget, check):
+    import numpy as _np
     rho = _A3_RHO
     total = _ZERO
     for index, (lo, hi, anchor) in enumerate(model.pieces):
@@ -2797,6 +2844,10 @@ def _a3_a4_at(e, prepared, curve, ends, budget, check):
                         break
                     reached.append(flag)
                     near = far.lo if outward > 0 else far.hi
+                else:
+                    # Codex r16 high 2: past the last listed piece (the window's end) nothing is material.
+                    if outward*(near-inner) < over:
+                        reached.append(False)
                 if over > 0 and not (reached and all(reached)):
                     span = (inner, inner+over) if outward > 0 else (inner-over, inner)
                     hull = (min(span[0], event.lo)-rho, max(span[1], event.hi)+rho)
