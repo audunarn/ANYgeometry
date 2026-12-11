@@ -324,8 +324,9 @@ def _require_scale(radius, tolerance, extents):
     """Owner decision 45 ("refuse tiny, keep rest"): a material run whose own far points may lie within the tolerance
     is refused. Two points of one run at circular angle distance ``d > 1/8`` rad are at least ``2 r sin(1/16)`` apart
     horizontally, more than ``1.12 tolerance`` when ``r > 9 tolerance``; otherwise a run longer than ``1/8`` rad
-    (``extents``: upper bounds of the runs' angular lengths) refuses. Outside the R4 supported input range (decision
-    46: lengths well above the tolerance), so no ordinary input is affected.
+    (``extents``: upper bounds of the runs' angular lengths) refuses. The R4 supported input range (decisions 46, 70,
+    75) starts at ``r >= 8 tolerance``: radii from 8 to 9 tolerances are inside it and still refused here for such
+    runs.
     """
     if radius <= 9*tolerance and any(extent > _FAR for extent in extents):
         raise LegacyPlaneCylinderRefusal("run_below_tolerance_scale",

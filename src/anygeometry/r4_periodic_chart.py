@@ -90,7 +90,7 @@ def validate_authored_angular_face(model, face_id):
     try:
         face_trim = certificate_for(model,face_id,material_holes=True)
     except TrimMembershipRefusal as error:
-        if error.predicate == "rational_cap_membership":
+        if error.predicate in ("rational_cap_membership", "input_range"):
             return [str(error)]
         return _unqualified_trim_problems(face.surface, face_id, error)
     oblique = oblique_trim_bound(face_trim)

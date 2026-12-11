@@ -56,6 +56,9 @@ class QueryTrim:
             self._certificate = certificate_for(self.model, self.face_id, material_holes=True)
         except TrimMembershipRefusal as error:
             reasons.append(f"{error.predicate}: {error.reason}")
+            if error.predicate == "input_range":
+                self._refusal = TrimMembershipRefusal(self.face_id, "query_trim", reasons[0])
+                return
         if self._certificate is not None:
             return
         try:

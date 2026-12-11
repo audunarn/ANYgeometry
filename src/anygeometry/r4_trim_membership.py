@@ -177,6 +177,67 @@ def oblique_trim_bound(certificate):
     return isinstance(certificate,ObliqueCylinderTrim)
 
 
+def require_supported_range(face_id, support, tolerance=None, positions=()):
+    """Refuse a stored cylinder or cone outside the supported input range (owner decisions 46, 50, 70, 75).
+
+    B1 binary64 storage (types compared by identity); B2 finite, nonzero magnitudes in [2^-64, 2^64];
+    B6 0 < |sweep| <= float(2 pi); B5 |start angle| <= 64; B3 extent <= 2^52 tolerances; B4 radius (a cone's
+    larger end radius) and |height| >= 8 tolerances. A chart without a tolerance gets B1, B2, B5 and B6.
+    Comparisons are exact on the binary64 values (the tolerance factors are powers of two).
+    """
+    bound = _unsupported_bound(support, tolerance, positions)
+    if bound is not None:
+        raise TrimMembershipRefusal(face_id, "input_range", bound)
+
+
+def _unsupported_bound(support, tolerance, positions):
+    import numpy as np
+
+    radii = (support.radius_start, support.radius_end) if type(support) is Cone else (support.radius,)
+    lengths = (*radii, support.height)
+    arrays = (support.origin, support.axis, support.radial_direction, support._circumferential, *positions)
+    scalars = (*lengths, support.start_angle, support.sweep_angle,
+               *(() if tolerance is None else (tolerance,)))
+    if (any(type(value) is not float and type(value) is not np.float64 for value in scalars)
+            or any(type(array) is not np.ndarray or array.dtype.type is not np.float64
+                   or not array.dtype.isnative or array.shape != (3,) for array in arrays)):
+        return "B1"
+    sized = [abs(float(value)) for value in lengths]
+    sized += [abs(float(value)) for array in (support.origin, *positions) for value in array]
+    if (any(value != 0 and not 2.0**-64 <= value <= 2.0**64 for value in sized)
+            or not all(math.isfinite(value) for value in scalars)
+            or not all(math.isfinite(value) for array in arrays for value in array)
+            or tolerance is not None and not 2.0**-64 <= tolerance <= 2.0**64):
+        return "B2"
+    if not 0 < abs(support.sweep_angle) <= math.tau:
+        return "B6"
+    if not abs(support.start_angle) <= 64:
+        return "B5"
+    if tolerance is None:
+        return None
+    if not max(sized) <= 2.0**52 * tolerance:
+        return "B3"
+    if not (max(radii) >= 8 * tolerance and abs(support.height) >= 8 * tolerance):
+        return "B4"
+    return None
+
+
+def require_supported_input(model, face_id, face=None):
+    """``require_supported_range`` of one authored face: its support, every vertex its boundary edges reference
+    (ends, arc via, spline controls), the model tolerance."""
+    face = model.faces[face_id] if face is None else face
+    vertices = {}
+    for loop in (face.loop, *face.holes):
+        for use in loop:
+            edge = model.edges[use.edge]
+            for vertex in (edge.start, edge.end, getattr(edge.curve, "via_vertex", None),
+                           *getattr(edge.curve, "control_vertices", ())):
+                if vertex is not None:
+                    vertices[vertex] = None
+    require_supported_range(face_id, face.surface, model.tolerance.length,
+                            tuple(model.vertex_position(vertex) for vertex in vertices))
+
+
 def certificate_for(model, face_id, *, material_holes=False):
     """Bind a certificate to one authored face. None denotes structural exclusion."""
     face = model.faces[face_id]
@@ -188,6 +249,7 @@ def certificate_for(model, face_id, *, material_holes=False):
         return cone_certificate(model, face_id)
     if type(support) is not Cylinder:
         return _outside_scope("support")
+    require_supported_input(model, face_id)
     if any(type(model.edges[use.edge].curve) is AlgebraicTrimSpan
            for loop in (face.loop,*face.holes) for use in loop):
         from .interior_edges import _coalesced_trim

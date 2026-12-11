@@ -399,8 +399,12 @@ def _coalesced_trim(model, face):
     """Present exact unions of split straight rulings to the original D1 proof."""
     from .algebraic_trim_span import AlgebraicTrimSpan
     from .r4_algebraic_ports import coalesce_loop
-    from .r4_trim_membership import certificate_for
+    from .r4_trim_membership import certificate_for, require_supported_input
+    if type(face.surface) is Cylinder:
+        require_supported_input(model, face.id, face)
     if any(type(model.edges[use.edge].curve) is AlgebraicTrimSpan for use in face.loop):
+        if face.holes:
+            return None             # the coalesced view holds the outer edges only
         view = coalesce_loop(model,face)
         if view is None:
             return None
@@ -444,7 +448,7 @@ def _coalesced_trim(model, face):
         edges[index] = Edge(index, stations[0], stations[-1], Straight())
         simplified.extend((cap, OrientedEdge(index, True)))
     view = SimpleNamespace(faces={face.id: replace(face, loop=tuple(simplified))}, edges=edges,
-                           vertex_position=model.vertex_position,
+                           tolerance=model.tolerance, vertex_position=model.vertex_position,
                            oriented_start_vertex=lambda use: vertex(use, False),
                            oriented_end_vertex=lambda use: vertex(use, True))
     return certificate_for(view, face.id)

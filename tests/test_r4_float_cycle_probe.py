@@ -599,13 +599,21 @@ def test_the_shortcuts_decide_as_the_full_walks_across_the_start_angle_envelope(
     angle's sine and cosine are wide or not formed and a run start's projection may fail alone; outside the envelope
     every piece is walked. Differential on both sides of the bound, the cycle's top arc in 7 pieces."""
     from anygeometry.material_arrangement import ArrangementPath
-    from anygeometry.r4_angular_loop import _chart_envelope
+    from anygeometry.r4_angular_loop import AngularLoop, _chart_envelope, certified_left_probe
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
 
     domain = _rectangle(start, 1., 2., 3.)
     bottom, up, top, down = domain.boundaries[0]
     curves = (bottom.curve, up.curve, *(top.curve.subcurve(k/7, (k+1)/7) for k in range(7)), down.curve)
     chart = domain._stored_angular_chart()
     assert (_chart_envelope(chart) is not None) == (abs(start) <= 2.**20)
+    if abs(start) > 64.:
+        # Decision 50, B5: outside the supported input range the loop and the probe refuse at entry.
+        with pytest.raises(TrimMembershipRefusal, match="input_range: B5"):
+            AngularLoop.bind(chart, tuple(ArrangementPath(curve) for curve in curves))
+        with pytest.raises(TrimMembershipRefusal, match="input_range: B5"):
+            certified_left_probe(chart, curves[0], [], 0, 1e-3, lambda _: "accepted")
+        return
     _loop_verdicts(chart, curves, ((.5, .1), (.5, .5), (.2, .9), (1.2, .5), (.5, 1.)), (1e-3, 1e-12, 1e-30))
     for source in (0, 1, 3):
         indexed, walked = _probe_both(chart, curves, source, 1e-3)
