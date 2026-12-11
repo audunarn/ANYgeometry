@@ -46,7 +46,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil, floor, isqrt, tau as _TAU
+from math import ceil, comb, floor, isqrt, tau as _TAU
 
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_cross, exact_dot
 from .r4_round_cylinder import RoundCylinder, RoundCylinderRefusal, _Undecided, _atan2, _sincos, _sub
@@ -1101,7 +1101,7 @@ def _verdict(first, second, check):
 #: publication error with a stated bound): the second arc starts at the legacy cut ``e``, the first ends at
 #: ``start + fl(e - start)``; both are within a few ulps of ``e``.
 _SEAM_ULPS = 16
-#: Parts of an empty piece's chart hull bisected by :func:`_overshoot_within_reach` (decision 51) before it refuses.
+#: Parts of an empty piece's chart hull bisected by :func:`_overshoot_bound` (owner decision 93) before it refuses.
 _OVERSHOOT_PARTS = 512
 _EPS = Fraction(1, 1 << 52)
 
@@ -1442,8 +1442,11 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
        (matched), or lies at an angle strictly inside one exact piece (a harmless subdivision); two exact features
        within reach of one end refuse (decision 42);
     2. each curve covers only pieces where its branch is material, or empty pieces between two material pieces of the
-       branch where the branch leaves a cap by at most ``tolerance / 2`` (owner decision 51: a stated
-       approximation, :func:`_overshoot_within_reach`), and
+       branch that are rounding gaps only (owner decision 93, replacing decision 51's ``tolerance / 2``): an exact
+       enclosure of the branch's overshoot of each patch over the piece is at most the A6 resolution
+       ``min(tolerance / 2, 16 ulp(L))`` (:func:`_overshoot_bound`). The cost over such a bridge is A3 plus that
+       overshoot, inside the one A budget; there the guarantee is "within that of each patch", not of the exact
+       intersection (which is empty on the piece), and
        crosses no fold; curves of one branch do not
        overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
        E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events, except a
@@ -1487,8 +1490,8 @@ def _certify(first, second, result, tolerance, check, nodes):
     uncovered_wrap = {}
 
     def omissible(i, j, b, count=True):
-        """A run from event ``i`` to event ``j`` may be left uncovered: A6 (counted when it holds material and
-        ``count``), else decision 53. A6 is a diameter bound, so a material run at the closing cut of a closed turn
+        """A run from event ``i`` to event ``j`` may be left uncovered only under A6 (counted when it holds material
+        and ``count``; slice 3: decision 53 is withdrawn, contract A). A6 is a diameter bound, so a material run at the closing cut of a closed turn
         is enclosed together with its continuation across the cut (Codex slice-2 review)."""
         lo, hi = i, j
         if verdict.closed_turn and b in uncovered_wrap:
@@ -1509,7 +1512,7 @@ def _certify(first, second, result, tolerance, check, nodes):
             if count and any(verdict.material[k % len(verdict.material)][b] for k in range(lo, hi)):
                 below.add((b, lo, hi))
             return True
-        return _run_in_reach(prepared, b, i, j, published, limit)
+        return False
     if nodes is not None and nodes != verdict.double_folds:
         raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {nodes}, exact {verdict.double_folds}")
     events, material = verdict.events, verdict.material
@@ -1518,9 +1521,9 @@ def _certify(first, second, result, tolerance, check, nodes):
     angles = [event.angle for event in events]+([prepared.wrap] if closed else [])
     half_turn = (angles[0].lo+prepared.wrap.lo)/2 if closed else None
     window_lo, window_hi = (angles[0].lo, prepared.wrap.hi) if closed else prepared.src.window1
-    published = _Published(record)
     by_branch = {1: [], -1: []}
     spans_of = {1: [], -1: []}
+    a_ends = []
     for curve in record.curves:
         by_branch[curve.branch].append(curve)
     for branch, curves in by_branch.items():
@@ -1531,10 +1534,10 @@ def _certify(first, second, result, tolerance, check, nodes):
                     for i in range(n)]
         candidates = [(i, prepared.points[i][branch], branch in prepared.uncertain[i] and not adjacent[i])
                       for i in range(n) if prepared.points[i][branch] is not None]
-        # Owner decision 53: every stretch of the exact branch the record leaves uncovered (an omitted run, a cluster's
-        # inner stretch, an end inward of its event, a seam gap) lies within tolerance / 2 of the record's own points.
         omissible_run = lambda i, j, b=branch: omissible(i, j, b)
-        arc_ok = lambda x, y, b=branch: _arc_in_reach(prepared, b, x, y, published, limit)
+        # Slice 3 (contract A): an ulp seam's gap is covered by A4 of the two curves that meet there (each curve's
+        # cells and slides reach a seam's width past its end), not by a separate allowance.
+        arc_ok = lambda x, y: True
         spans = []
         for curve in curves:
             start = exact(curve.start_angle)
@@ -1557,11 +1560,10 @@ def _certify(first, second, result, tolerance, check, nodes):
                         # start (a match within reach pins the angle to within reach of the start or of the wrap).
                         found = sorted(pieces if i == 0 else i for i in found)
                     clusters[side] = _cluster(found, material, branch,
-                                              lambda i, j, b=branch: omissible(i, j, b, count=False))
-                    if not _end_side_ok(prepared, branch, side, angle, clusters[side], angles, limit, published):
-                        # Codex 3b r2: a 3D match says nothing about the end's own angle; the stretch from it to the
-                        # matched events must lie within reach, or the curve may cross pieces it never shows.
-                        raise NonparallelCylinderCertificateRefusal("end_angle_not_at_event", f"branch {branch}")
+                                              lambda i, j, b=branch: _material_runs_omissible(
+                                                  material, b, i, j, lambda x, y: omissible(x, y, b, count=False)))
+                    # Codex 3b r2: a 3D match says nothing about the end's own angle. Slice 3: the end's angle against
+                    # its facing event is A4 (shortfall and overshoot in space, added to A3), checked below.
             if "lo" in clusters:
                 lo = (clusters["lo"][-1], 0, Fraction(0))       # the cluster's side facing the curve
             if "hi" in clusters:
@@ -1569,11 +1571,18 @@ def _certify(first, second, result, tolerance, check, nodes):
             if not lo < hi:
                 raise NonparallelCylinderCertificateRefusal("curve_order", f"branch {branch}")
             first_piece, last_piece = lo[0], hi[0]-1 if hi[1] == 0 else hi[0]
-            # Decision 51 bridges an empty piece only between two material pieces of the branch (Codex 3b r3: not
-            # next to a window end, where it would compound with the end allowance, nor without material at all).
-            bridged = lambda k: ((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
-                                 and material[(k+1) % pieces][branch] and _overshoot_within_reach(prepared, branch, k, limit))
-            if not all(material[k][branch] or bridged(k) for k in range(first_piece, last_piece+1)):
+            # Slice 3 (contract A): an empty piece under a curve only between two material pieces of the branch
+            # (Codex 3b r3), and only a rounding gap (owner decision 93): an exact enclosure of the branch's
+            # overshoot of each patch over it is at most the A6 resolution. Its cost is A3 plus that overshoot,
+            # inside the one A budget (decision 51's separate tolerance / 2 allowance is withdrawn).
+            bridges = [k for k in range(first_piece, last_piece+1) if not material[k][branch]]
+            overshoots = [_overshoot_bound(prepared, branch, k, resolution)
+                          if ((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
+                              and material[(k+1) % pieces][branch]) else None
+                          for k in bridges]
+            # Codex r15 medium: a bridge only joins material, so a curve that covers no material piece of its branch
+            # (for example one lying wholly inside the gap) is a curve on an empty piece.
+            if any(over is None for over in overshoots) or len(bridges) == last_piece-first_piece+1:
                 raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
             if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
@@ -1583,6 +1592,11 @@ def _certify(first, second, result, tolerance, check, nodes):
                     if not any("fold" in event.tags.get(branch, ()) for event in near) or any(e.node for e in near):
                         raise NonparallelCylinderCertificateRefusal("anchor_not_at_simple_fold", curve.parameterization)
             spans.append((lo, hi))
+            info = {side: _end_info(prepared, branch, side, position, angle)
+                    for side, position, angle in (("lo", lo, lo_angle), ("hi", hi, hi_angle))}
+            info["bridges"] = [(angles[k].lo, angles[k+1].hi, _sqrt_upper(over))
+                               for k, over in zip(bridges, overshoots, strict=True)]
+            a_ends.append((curve, branch, info))
         spans.sort()
         # Event bounds of the uncovered stretch across a closed turn's cut: after the last curve's end (an end inside
         # piece k: from event k+1) and before the first curve's start (inside piece k: up to event k).
@@ -1594,10 +1608,67 @@ def _certify(first, second, result, tolerance, check, nodes):
             cursor = hi
         _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible_run, arc_ok)
     _isolated(prepared, record.points, limit)
+    if a_ends and not _a5_stated(prepared.src, tolerance):
+        raise NonparallelCylinderCertificateRefusal("a5_stated_bound")
+    for curve, branch, ends in a_ends:
+        check()
+        _a3_a4(prepared, curve, ends, tolerance, check)
+        _a5_samples(prepared, curve, tolerance, check)
     # Codex slice-2 review: a run the record's own curve covers by its angles (an end matched to a cluster of events
     # but lying at or beyond the run) is not an omission; only runs uncovered by every curve are counted.
     return NonparallelCertificate(tuple(_counted(below, angles, spans_of, pieces if closed else None)),
                                   record.curves, record.points)
+
+
+def _material_runs_omissible(material, branch, first, last, omissible):
+    """Decision 42 under contract A: the stretch of a cluster from event ``first`` to ``last`` is one published cut
+    when each material run in it is an A6 run (``omissible``); its empty pieces are A4's (the end's overshoot)."""
+    pieces = len(material)
+    k = first
+    while k < last:
+        if not material[k % pieces][branch]:
+            k += 1
+            continue
+        end = k
+        while end < last and material[end % pieces][branch]:
+            end += 1
+        if not omissible(k, end):
+            return False
+        k = end
+    return True
+
+
+def _end_info(prepared, branch, side, position, angle):
+    """A4 data of one curve end: ``("event", angle, facing event box, simple fold of the branch there, the piece
+    outward of it material on the branch)`` for a matched end (``position`` is the cluster's side facing the curve),
+    ``("piece", angle, piece lower bound, piece upper bound)`` for an end strictly inside a piece."""
+    verdict = prepared.verdict
+    events, material = verdict.events, verdict.material
+    n, pieces = len(events), len(material)
+    angles = [event.angle for event in events]+([prepared.wrap] if verdict.closed_turn else [])
+    index, inside, _ = position
+    if inside:
+        return ("piece", angle, angles[index].hi, angles[index+1].lo)
+    event = events[index % n]
+    fold = "fold" in event.tags.get(branch, ()) and not event.node
+    # Codex r15 high 2: the outward stretch may run past further events (a cluster's outer events): the pieces
+    # outward of the facing event, in order, each with the box of its far event and its material flag on the branch.
+    step = -1 if side == "lo" else 1
+    if verdict.closed_turn:
+        turn = Box(prepared.wrap.lo-prepared.src.window1[0], prepared.wrap.hi-prepared.src.window1[0])
+
+    def lifted(j):
+        """Event ``j``'s angle box, unwrapped across a closed turn's cut by whole turns."""
+        if 0 <= j < len(angles):
+            return angles[j]
+        k, j0 = divmod(j, n)
+        return Box(angles[j0].lo+k*turn.lo if k > 0 else angles[j0].lo+k*turn.hi,
+                   angles[j0].hi+k*turn.hi if k > 0 else angles[j0].hi+k*turn.lo)
+    outward, piece = [], index-1 if side == "lo" else index
+    while (verdict.closed_turn and len(outward) < pieces) or 0 <= piece < pieces:
+        outward.append((lifted(piece if side == "lo" else piece+1), material[piece % pieces][branch]))
+        piece += step
+    return ("event", angle, angles[index], fold, tuple(outward))
 
 
 def _counted(below, angles, spans_of, wrap):
@@ -1753,155 +1824,6 @@ def _is_float(value):
     return type(value) is float or type(value) is _F64
 
 
-def _overshoot_within_reach(prepared, branch, piece, limit):
-    """Whether a published span may cross the empty piece ``piece`` of ``branch`` (owner decision 51, E6s3).
-
-    Stated approximation, the commission counterpart of decision 48: the legacy record may publish across a piece
-    where the exact branch leaves a cap by at most ``tolerance / 2`` (for example the mitre pair of t2b cc_cross,
-    whose exact curve rises ``4.3e-17`` above the first cap ``1 + tan(beta)`` over a ``3.05e-8`` rad gap at angle 0).
-    Accepted only when, over the whole piece:
-
-    - the branch exists (the discriminant is positive at the piece's station; no fold lies inside a piece);
-    - the point lies strictly inside the second window (its status is constant on the open piece: window ends are
-      events), so only the cap (height) constraints may be violated;
-    - an enclosure of both axial parameters over the hull of the two events' chart boxes exceeds each cap by at most
-      ``tolerance / 2`` in space (``overshoot^2 |a|^2 <= limit``): every point of the exact branch over the piece is
-      within ``tolerance / 2`` of both patches (the nearest patch point is the rim point on the same ruling).
-
-    A piece across a chart boundary, an undecided sign or an enclosure that is too wide refuses (False). The
-    published curve's own interior position is slice 3c."""
-    verdict = prepared.verdict
-    events, src = verdict.events, prepared.src
-    after = piece+1
-    if after >= len(events):
-        if not verdict.closed_turn:
-            return False
-        after = 0
-    (q, a), (q2, b) = events[piece].chart, events[after].chart
-    if q != q2 or not a.hi < b.lo:
-        return False
-    station = Box((a.hi+b.lo)/2, (a.hi+b.lo)/2)
-    e = Canonical(verdict.level)
-    try:
-        boxes = _Boxes(e, src.chart(verdict.rotation, q))
-        S = _horner(e, boxes.S, station)
-        nm = _horner(e, boxes.nm, station)
-        if _sign(e.sub(e.mul(src.c2.r*src.c2.r*src.mm, e.mul(S, S)), e.mul(nm, nm))) <= 0:
-            return False
-        if src.window2 is not None:
-            zs, S = _branch_z(e, src, boxes, station, branch)
-            z = e.div(zs, S)
-            offset = tuple(e.add(e.div(_horner(e, p, station), S), e.mul(z, x))
-                           for p, x in zip(boxes.num, src.c1.a, strict=True))
-            if not _in_window(e, src.c2, e.dot(offset, src.c2.w), e.dot(offset, src.c2.p1)):
-                return False
-    except (_Undecided, _BudgetExhausted):
-        return False
-    chart = src.chart(verdict.rotation, q)
-    c1, c2 = src.c1, src.c2
-    # The plain interval form of the axial parameters cancels (two terms of size O(1) per unit of tau): bisect the
-    # hull until every part's enclosure meets the bound, within a fixed budget of parts.
-    try:
-        e = Canonical(verdict.level)
-        boxes = _Boxes(e, chart)
-        fold = _pboxes(e, src.F, chart.fold)
-        work, budget = [Box(a.lo, b.hi)], _OVERSHOOT_PARTS
-        while work:
-            hull = work.pop()
-            z, height = _axial_enclosure(e, src, boxes, fold, hull, branch)
-            over1 = max(_ZERO, z.hi-c1.upper, c1.lower-z.lo)
-            over2 = max(_ZERO, height.hi-c2.upper, c2.lower-height.lo)
-            if over1*over1*c1.aa <= limit and over2*over2*c2.aa <= limit:
-                continue
-            budget -= 2
-            if budget < 0:
-                return False
-            mid = (hull.lo+hull.hi)/2
-            work += [Box(hull.lo, mid), Box(mid, hull.hi)]
-    except (_Undecided, _BudgetExhausted):
-        return False
-    return True
-
-
-def _axial_enclosure(engine, src, boxes, fold, hull, branch):
-    """Enclosures ``(z, height)`` of the first and second axial parameters of the branch point over the ``tau`` box
-    ``hull``: the plain interval form intersected with the mean-value form at the midpoint (the plain form cancels;
-    the mean-value form needs a discriminant bounded away from zero on ``hull``, otherwise only the plain form)."""
-    e = engine
-    c1, c2 = src.c1, src.c2
-
-    def axial(box, zs):
-        S = _horner(e, boxes.S, box)
-        z = e.div(zs, S)
-        offset = tuple(e.add(e.div(_horner(e, p, box), S), e.mul(z, x)) for p, x in zip(boxes.num, c1.a, strict=True))
-        return z, e.div(e.dot(offset, c2.a), src.aa2)
-
-    z, height = axial(hull, _branch_z_taylor(e, src, boxes, fold, hull, branch))
-    Q = e.neg(_horner(e, fold, hull))
-    if Q.lo <= 0:
-        return z, height
-    mid = Box((hull.lo+hull.hi)/2, (hull.lo+hull.hi)/2)
-    d = Box(hull.lo-mid.lo, hull.hi-mid.lo)
-    z0, h0 = axial(mid, _branch_z_taylor(e, src, boxes, fold, mid, branch))
-    # Derivatives over the hull: zs = (-b + branch 2 sqrt(aa2) sqrt(Q)) / (2 mm), z = zs / S, offset = num / S + z a1.
-    root = e.sqrt(Q)
-    zs = e.div(e.add(e.neg(_horner(e, boxes.b, hull)), e.mul(branch, e.mul(2, e.mul(e.sqrt(src.aa2), root)))),
-               2*src.mm)
-    dQ = e.neg(_horner(e, _bderiv(e, fold), hull))
-    dzs = e.div(e.add(e.neg(_horner(e, _bderiv(e, boxes.b), hull)),
-                      e.mul(branch, e.div(e.mul(e.sqrt(src.aa2), dQ), root))), 2*src.mm)
-    S, dS = _horner(e, boxes.S, hull), _horner(e, _bderiv(e, boxes.S), hull)
-    SS = e.mul(S, S)
-    dz = e.div(e.sub(e.mul(dzs, S), e.mul(zs, dS)), SS)
-    doffset = tuple(e.add(e.div(e.sub(e.mul(_horner(e, _bderiv(e, p), hull), S), e.mul(_horner(e, p, hull), dS)), SS),
-                          e.mul(dz, x)) for p, x in zip(boxes.num, c1.a, strict=True))
-    dheight = e.div(e.dot(doffset, c2.a), src.aa2)
-    meet = lambda u, v: Box(max(u.lo, v.lo), min(u.hi, v.hi))
-    return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
-
-
-def _end_side_ok(prepared, branch, side, angle, found, angles, limit, published):
-    """Whether a matched published end's own angle is consistent with its matched events (Codex 3b r2).
-
-    An end at or on the curve's side of the facing event (inward) leaves the stretch from its angle to the matched
-    events uncovered: owner decision 53, every exact point of it lies within ``tolerance / 2`` of the record's own
-    points (:func:`_stretch_in_reach`; square/sine anchors included: near a fold the branch moves like the square root
-    of the angle, so an angular stretch says nothing in space). An end outward of it (``lo`` before, ``hi`` after) makes the curve cover the stretch from its angle
-    to the event too: it must not reach past the next event (that piece would escape every check), and the stretch
-    must lie on a piece material on the branch, or past a simple fold of the branch (the branch does not exist
-    there: the fold's other side carries the covered material piece), or within reach in space."""
-    events = prepared.verdict.events
-    n = len(events)
-    if side == "lo":
-        facing, outer = found[-1], found[0]
-        if not angle < angles[facing].lo:
-            # Codex 3b r3: an end inward of its facing event leaves the stretch between them uncovered; it must lie
-            # within reach in space (as an omission, decision 48).
-            return _end_stretch_in_reach(prepared, branch, angle, found, published, limit)
-        outside, piece = outer == 0, outer-1
-        if not outside and not angles[outer-1].hi < angle:
-            return False
-    else:
-        facing, outer = found[0], found[-1]
-        if not angle > angles[facing].hi:
-            return _end_stretch_in_reach(prepared, branch, angle, found, published, limit)
-        outside, piece = outer+1 >= len(angles), outer
-        if not outside and not angle < angles[outer+1].lo:
-            return False
-    if not outside and prepared.verdict.material[piece % len(prepared.verdict.material)][branch]:
-        return True                                     # the stretch lies on material of the branch
-    if not outside and any("fold" in events[i % n].tags.get(branch, ()) and not events[i % n].node for i in found):
-        return True
-    return _end_within_reach(prepared, branch, angle, found, limit)
-
-
-def _end_within_reach(prepared, branch, angle, found, limit):
-    """Whether the branch arc from a published end's angle to every matched event (``found``; ``n`` is the stored
-    start after a closed turn) lies within reach: the directed stretch (A2), enclosure diameter <= ``sqrt(limit)``."""
-    parts = _end_parts(prepared, angle, found)
-    return parts is not None and _parts_diameter_within(prepared, branch, parts, limit)
-
-
 def _parts_diameter_within(prepared, branch, parts, limit):
     """Whether the branch points over the chart parts ``[(q, tau box), ...]`` have one enclosure (the union of the
     parts' enclosures) of diameter at most ``sqrt(limit)``."""
@@ -1966,108 +1888,14 @@ def _parts(lifted):
             for k in range(lo[0], hi[0]+1)]
 
 
-def _end_parts(prepared, angle, found):
-    """Chart parts of the directed stretch from a published end's angle to its matched events, or None."""
-    e = Canonical(prepared.verdict.level)
-    try:
-        lifted = [_lift(e, prepared.verdict.rotation, angle)]+[_event_lift(prepared, i) for i in found]
-    except (_Undecided, _ChartBoundary, _BudgetExhausted):
+def _run_parts(prepared, first, last):
+    """Chart parts of the directed stretch from event ``first`` to event ``last``, or None."""
+    if last < first or last-first > len(prepared.verdict.events):
         return None
-    return _parts(lifted)
-
-
-class _Published:
-    """The record's own points (owner decision 53): published isolated points and curve points at single binary64
-    parameters, each the evaluator's own scalar output as :func:`r4_published_span.cylinder_published_range` gives it.
-    Candidate parameters are found in floats (a batch evaluation on a grid dense toward both ends, where square and
-    sine charts move like the square root of the parameter); only the exact distance check decides."""
-
-    def __init__(self, result):
-        self.curves = tuple(result.curves)
-        self.points = [tuple(Box(exact(float(v)), exact(float(v))) for v in point) for point in result.points]
-        self.ends = None
-        self.grids = None
-
-    def _end_points(self):
-        if self.ends is None:
-            self.ends = [box for index in range(len(self.curves)) for t in (0., 1.)
-                         if (box := self._at(index, t)) is not None]
-        return self.ends
-
-    def _at(self, index, t):
-        from .r4_published_span import cylinder_published_range
-        try:
-            boxes = cylinder_published_range(Canonical(1), self.curves[index], Box(exact(t), exact(t)))
-        except (_BudgetExhausted, ArithmeticError, ValueError):
-            return None
-        return None if boxes is None else tuple(boxes)
-
-    def _grid(self):
-        import numpy as np
-        if self.grids is None:
-            near = np.exp2(-np.arange(1, 60*_GRID_STEPS)/_GRID_STEPS)
-            ts = np.unique(np.concatenate([near, 1-near, np.linspace(0., 1., _GRID_UNIFORM+1)]))
-            self.grids = []
-            for index, curve in enumerate(self.curves):
-                try:
-                    with np.errstate(all="ignore"):
-                        xyz = np.asarray(curve.evaluate(ts), dtype=float)
-                except (ValueError, ArithmeticError):
-                    xyz = np.full((len(ts), 3), np.nan)
-                    for k, t in enumerate(ts):
-                        try:
-                            xyz[k] = curve.evaluate(float(t))
-                        except (ValueError, ArithmeticError):
-                            pass
-                self.grids.append((index, ts, xyz))
-        return self.grids
-
-    def covers(self, box, limit):
-        """Whether one published point lies within ``sqrt(limit)`` of every point of the 3D ``box`` (decided exactly)."""
-        if any(_far_squared(p, box) <= limit for p in self.points+self._end_points()):
-            return True
-        import numpy as np
-        centre = np.array([float((side.lo+side.hi)/2) for side in box])
-        best = []
-        for index, ts, xyz in self._grid():
-            with np.errstate(all="ignore"):
-                distance = np.linalg.norm(xyz-centre, axis=1)
-            if np.isfinite(distance).any():
-                k = int(np.nanargmin(distance))
-                best.append((float(distance[k]), index, k))
-        for _, index, k in sorted(best)[:2]:
-            for t in self._candidates(index, k, centre):
-                point = self._at(index, t)
-                if point is not None and _far_squared(point, box) <= limit:
-                    return True
-        return False
-
-    def _candidates(self, index, k, centre):
-        """The grid parameter nearest ``centre`` and its secant projection toward each grid neighbour (square and sine
-        charts are close to linear in the parameter near their anchors), with one ulp either side."""
-        import math
-
-        import numpy as np
-        _, ts, xyz = self.grids[index]
-        out = [float(ts[k])]
-        for j in (k-1, k+1):
-            if 0 <= j < len(ts) and np.isfinite(xyz[j]).all() and np.isfinite(xyz[k]).all():
-                step = xyz[j]-xyz[k]
-                norm = float(step @ step)
-                if norm > 0:
-                    ratio = min(max(float((centre-xyz[k]) @ step)/norm, 0.), 1.)
-                    t = float(ts[k]+ratio*(ts[j]-ts[k]))
-                    out += [t, math.nextafter(t, 0.), math.nextafter(t, 1.)]
-        return [t for t in out if 0. <= t <= 1.]
-
-
-#: Candidate grid of :class:`_Published`: steps per halving toward each end, uniform parts.
-_GRID_STEPS = 32
-_GRID_UNIFORM = 1024
-#: Parts a stretch's chart hull is bisected into by :func:`_stretch_in_reach` (decision 53) before it refuses.
-_STRETCH_PARTS = 4096
-#: A part narrower than this (in ``tau``) is enclosed at higher levels instead of bisected.
-_NARROW = Fraction(1, 2**120)
+    try:
+        return _parts([_event_lift(prepared, first), _event_lift(prepared, last)])
+    except (_Undecided, _BudgetExhausted):
+        return None
 
 
 def _far_squared(point, box):
@@ -2079,96 +1907,1132 @@ def _far_squared(point, box):
     return total
 
 
-def _stretch_in_reach(prepared, branch, q, hull, published, limit):
-    """Owner decision 53 (E6s3 3c): every point of the exact branch over the ``tau`` box ``hull`` of chart ``q`` lies
-    within ``tolerance / 2`` (``limit`` is its square) of one point the record publishes (:class:`_Published`).
+# --- contract A, slice 3: the record's curve (A3, A4) and the evaluator (A5-s) ------------------------------------
+#
+# Coordinates (R4-E6S3-DESIGN-20261210.md section 3). The exact branch over the first cylinder's angle ``theta`` is the
+# zero set of ``F(theta, zeta) = zeta^2 - D(theta)``, ``zeta = 2 mm z + B(theta)`` (module docstring), mapped to space
+# by ``Phi(theta, zeta) = X(theta) + a1 (zeta - B(theta)) / (2 mm)``. The record's curve ``M_c`` is the evaluator's
+# formulas (``CylinderIntersectionCurve._root``) in real arithmetic on the stored record and the stored constants
+# (``exact_curves._branch_constants``): ``Y(theta) = base(theta) + a1 z(theta)``, ``z = (-b + beta sqrt(Dm)) / (2 a)``.
+# With ``lambda = mm / a`` and ``eps = B - lambda b`` it is ``Y = Phi(theta, eps + lambda beta sqrt(Dm)) + frame``,
+# ``frame = base - X`` (the stored frame against the round one), i.e. the zero set of
+# ``Fm = (zeta - eps)^2 - lambda^2 Dm``. Every ``D``, ``Dm``, ``B``, ``b`` is a polynomial of degree <= 2 in
+# ``(cos theta, sin theta)``; ``F - Fm`` is formed coefficient by coefficient from exact differences (``eta``), never
+# as a difference of two enclosures.
+#
+# A3 (level-set bound): on a cell ``Omega`` (an angle cell widened by ``rho`` times the zeta range of both curves
+# widened by ``rho``) with ``|F - Fm| <= eta`` and ``|grad F|, |grad Fm| >= g > 0`` and ``eta / g <= rho``, every zero of
+# one function in the cell has a zero of the other within ``eta / g`` (follow the normalised gradient flow: ``|F|``
+# falls at rate ``>= g``). A partner of the wrong sign is mirrored (``zeta -> -zeta``, both branches of one angle),
+# which costs at most ``2 (eta / g + max |eps|)`` in zeta. In space: ``|DPhi| <= L`` plus the frame bound.
+# At most ``_A3_CELLS`` cells per model piece (bisection where ``g`` is not yet positive); ``g`` not provably positive
+# (a node, a double fold) refuses. No cell depends on the tolerance.
+#
+# A4 (ends, same coordinate): a partner angle beyond a piece's domain is slid along its own curve back to the domain
+# end (the exact branch to its facing event, the model to the published end), bounded by its speed where the
+# discriminant is positive there, else by the extent ``|I| + sqrt(max D)``; none where the domain end is a simple fold
+# of that curve whose discriminant provably decreases outward (the exact fold event; a square/sine anchor, where the
+# anchored ``Dm`` vanishes exactly). Budget: ``A3 + A4 <= tolerance / 4`` per curve.
+#
+# A5-s (stated and sampled, owner decision 74, question 3): ``K u (extent + radii) / sin(axis angle) <= tolerance / 4``
+# (stated like the libm assumption of decision 19), and at the 33 dyadic parameters ``k / 32`` the singleton
+# enclosure of ``r4_published_span.cylinder_published_range`` lies within ``tolerance / 8`` of ``M_c(t)``, decided
+# with exact interval bounds.
 
-    The hull is bisected (at most ``_STRETCH_PARTS`` parts) until each part's branch enclosure is within reach of one
-    published point; a part where the branch provably does not exist (discriminant below zero) holds no point. This
-    replaces the angular allowances of decision 48 and the inward-end checks, which each spent ``tolerance / 2`` on
-    top of an end's own match and so could add up (Codex 3b r4)."""
-    src = prepared.src
-    chart = src.chart(prepared.verdict.rotation, q)
-    forms = {}
-    work, budget = [hull], _STRETCH_PARTS
-    while work:
-        box = work.pop()
-        enclosure = _branch_enclosure(prepared, chart, box, branch, forms)
-        if enclosure == _NO_BRANCH or (enclosure is not None and published.covers(enclosure, limit)):
-            continue
-        if box.hi-box.lo < _NARROW:
-            # A (near) point part: its width is interval error, not the branch's extent; enclose at higher levels.
-            if any(item == _NO_BRANCH or (item is not None and published.covers(item, limit))
-                   for item in (_branch_enclosure(prepared, chart, box, branch, forms, level)
-                                for level in range(prepared.verdict.level+1, L_MAX+1))):
+#: A3: most angle cells per model piece (a fixed budget; the cost does not depend on the tolerance).
+_A3_CELLS = 64
+#: A3: the (theta, zeta) ball radius the level-set bound is proved on (a partner lies within ``eta / g <= rho``).
+_A3_RHO = Fraction(1, 2**26)
+#: A3/A4: the lowest canonical level used (square roots of enclosures near folds keep half the grid's bits).
+_A3_LEVEL = 2
+#: A5-s stated bound ``K u (extent + radii) / sin``: ``K`` from the evaluator's operation count (``_a5_stated``).
+_A5_K = 64
+_A5_U = Fraction(1, 2**53)
+#: A5-s samples: the dyadic parameters ``k / _A5_SAMPLES``, ``k = 0 .. _A5_SAMPLES`` (33 per curve).
+_A5_SAMPLES = 32
+#: Node form (``exact_curves._node_half``): the float test ``cos psi >= 0`` takes the real sign where
+#: ``|cos psi| > 2^-44`` (stated: the float ``cos psi`` is a few ulps of 1 from the real one); both forms elsewhere.
+_NODE_SWITCH = Fraction(1, 2**44)
+
+
+def _mig(box):
+    """Least magnitude over an interval."""
+    return _ZERO if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi))
+
+
+def _mag(box):
+    """Greatest magnitude over an interval."""
+    return max(abs(box.lo), abs(box.hi))
+
+
+def _tp_add(e, p, q):
+    """Sum of two trigonometric polynomials ``{(i, j): coefficient of cos^i sin^j}`` (Box coefficients)."""
+    out = dict(p)
+    for key, value in q.items():
+        out[key] = e.add(out[key], value) if key in out else e.box(value)
+    return out
+
+
+def _tp_scale(e, p, x):
+    return {key: e.mul(value, x) for key, value in p.items()}
+
+
+def _tp_mul(e, p, q):
+    """Product, reduced by ``sin^2 = 1 - cos^2`` (every term ``cos^i sin^j`` with ``j <= 1``): identities of the
+    real functions cancel exactly in the coefficients, never as a difference of enclosures."""
+    out = {}
+
+    def put(key, w):
+        out[key] = e.add(out[key], w) if key in out else w
+    for (i, j), u in p.items():
+        for (k, l), v in q.items():
+            w, (a, b) = e.mul(u, v), (i+k, j+l)
+            if b < 2:
+                put((a, b), w)
                 continue
-            return False
-        budget -= 2
-        if budget < 0:
-            return False
-        mid = (box.lo+box.hi)/2
-        work += [Box(mid, box.hi), Box(box.lo, mid)]
-    return True
+            half, rest = divmod(b, 2)
+            for r in range(half+1):
+                # c^a s^rest (1 - c^2)^half
+                coefficient = comb(half, r)*(-1)**r
+                put((a+2*r, rest), e.mul(w, coefficient))
+    return out
 
 
-_NO_BRANCH = "no_branch"
+def _tp_deriv(e, p):
+    """``d/dtheta`` (``cos' = -sin``, ``sin' = cos``)."""
+    out = {}
+    for (i, j), v in p.items():
+        for key, factor in (((i-1, j+1), -i), ((i+1, j-1), j)):
+            if factor:
+                w = e.mul(v, factor)
+                out[key] = e.add(out[key], w) if key in out else w
+    return out
 
 
-def _branch_enclosure(prepared, chart, box, branch, forms, level=None):
-    """Enclosure (three Boxes) of the branch points over a ``tau`` box at the verdict's level (or the first higher
-    level that encloses it; only ``level`` when given), ``_NO_BRANCH`` when the discriminant is below zero on all of
-    it, None when not enclosed."""
-    src = prepared.src
-    for level in (range(prepared.verdict.level, L_MAX+1) if level is None else (level,)):
+def _tp_dot(e, vector, constant):
+    out = {}
+    for p, x in zip(vector, constant, strict=True):
+        out = _tp_add(e, out, _tp_scale(e, p, x))
+    return out
+
+
+def _tp_eval(e, p, c, s):
+    """Enclosure over ``cos theta in c``, ``sin theta in s``."""
+    def power(x, k):
+        if k == 0:
+            return Box(_ONE, _ONE)
+        if k % 2 == 0:
+            return e.square(power(x, k//2))
+        return e.mul(power(x, k-1), x)
+    total = Box(_ZERO, _ZERO)
+    for (i, j), v in p.items():
+        total = e.add(total, e.mul(v, e.mul(power(c, i), power(s, j))))
+    return total
+
+
+class _IV(Box):
+    """A Box held as integers on the ``2^-bits`` grid (``[a, b] / 2^s``): :class:`_FixedEngine`'s values."""
+    __slots__ = ("a", "b", "s")
+
+    def __init__(self, a, b, s):
+        object.__setattr__(self, "a", a)
+        object.__setattr__(self, "b", b)
+        object.__setattr__(self, "s", s)
+
+    @property
+    def lo(self):
+        return Fraction(self.a, 1 << self.s)
+
+    @property
+    def hi(self):
+        return Fraction(self.b, 1 << self.s)
+
+
+class _FixedEngine:
+    """The canonical engine's outward-rounded grid arithmetic (``Canonical(level)``: same grid, same rounding
+    direction) on integers instead of Fractions, for the many small evaluations of A3, A4 and A5."""
+
+    def __init__(self, level):
+        from .exact_predicates import grid_bits
+        self.level, self.bits = level, grid_bits(level)
+        self.grid = 1 << self.bits
+
+    def box(self, value, hi=None):
+        if hi is not None:
+            return self.box(Box(exact(value), exact(hi)))
+        if type(value) is _IV and value.s == self.bits:
+            return value
+        if isinstance(value, Box):
+            lo, high = value.lo, value.hi
+        else:
+            lo = high = exact(value)
+        g = self.grid
+        return _IV((lo.numerator*g)//lo.denominator, -((-high.numerator*g)//high.denominator), self.bits)
+
+    def add(self, x, y):
+        x, y = self.box(x), self.box(y)
+        return _IV(x.a+y.a, x.b+y.b, self.bits)
+
+    def neg(self, x):
+        x = self.box(x)
+        return _IV(-x.b, -x.a, self.bits)
+
+    def sub(self, x, y):
+        x, y = self.box(x), self.box(y)
+        return _IV(x.a-y.b, x.b-y.a, self.bits)
+
+    def mul(self, x, y):
+        x, y = self.box(x), self.box(y)
+        p = (x.a*y.a, x.a*y.b, x.b*y.a, x.b*y.b)
+        return _IV(min(p) >> self.bits, -((-max(p)) >> self.bits), self.bits)
+
+    def square(self, x):
+        x = self.box(x)
+        p = (x.a*x.a, x.b*x.b)
+        low = 0 if x.a <= 0 <= x.b else min(p)
+        return _IV(low >> self.bits, -((-max(p)) >> self.bits), self.bits)
+
+    def div(self, x, y):
+        x, y = self.box(x), self.box(y)
+        if y.a <= 0 <= y.b:
+            raise _BudgetExhausted()
+        s = self.bits
+        lows = [(u << s)//v for u in (x.a, x.b) for v in (y.a, y.b)]
+        highs = [-((-u << s)//v) for u in (x.a, x.b) for v in (y.a, y.b)]
+        return _IV(min(lows), max(highs), s)
+
+    def sqrt(self, x):
+        from .errors import GeometryError
+        x = self.box(x)
+        if x.b < 0:
+            raise GeometryError("square root of a negative quantity")
+        s = self.bits
+        low, high = isqrt(max(x.a, 0) << s), isqrt(x.b << s)
+        if high*high < x.b << s:
+            high += 1
+        return _IV(low, high, s)
+
+    def dot(self, xs, ys):
+        total = _IV(0, 0, self.bits)
+        for x, y in zip(xs, ys, strict=True):
+            total = self.add(total, self.mul(x, y))
+        return total
+
+    def pi(self):
+        p = _fx_pi()
+        return self.box(Box(Fraction(p-2, 1 << _FX), Fraction(p+2, 1 << _FX)))
+
+
+#: Fixed-point bits of :func:`_fx_sincos` (an absolute error bound of ``2^-(_FX - 24)`` is added).
+_FX = 224
+
+
+def _machin_pi():
+    """``floor(pi 2^_FX)`` within 2 units (Machin: pi / 4 = 4 atan(1/5) - atan(1/239), 32 guard bits)."""
+    one = 1 << (_FX+32)
+
+    def arctan_inverse(n):
+        total, power, k, sign = 0, one//n, 1, 1
+        while power:
+            total += sign*(power//k)
+            power //= n*n
+            k, sign = k+2, -sign
+        return total
+    return (4*(4*arctan_inverse(5)-arctan_inverse(239))) >> 32
+
+
+#: An int computed at import (no mutable module-level cache: the planning ledger declines one, module-state test).
+_FX_PI = _machin_pi()
+
+
+def _fx_pi():
+    """``floor(pi 2^_FX)`` within 2 units (:func:`_machin_pi`)."""
+    return _FX_PI
+
+
+def _fx_sincos(e, angle):
+    """``(sin, cos)`` enclosures (:class:`_IV`) of a rational angle or a narrow Box on a :class:`_FixedEngine`:
+    fixed-point integer series at ``_FX`` bits with a rigorous error bound, the canonical engine's series beyond
+    ``|angle| > 2^40`` (A3 cells and A5 samples evaluate many angles)."""
+    box = e.box(angle)
+    s = e.bits
+    if abs(box.a)+abs(box.b) > 1 << (s+41):
+        sine, cosine = _sincos(Canonical(e.level), Box(box.lo, box.hi))
+        return e.box(sine), e.box(cosine)
+    shift = _FX-s
+    scale = 1 << _FX
+    pi = _fx_pi()
+    x = (box.a+box.b) << (shift-1)                                      # the middle, exact
+    radius = (box.b-box.a) << (shift-1)
+    k = (2*x+pi//2)//pi                                                  # nearest multiple of pi / 2
+    r = x-k*pi//2                                                        # error < 2 + |k| units
+    # sin r = sum (-1)^j r^(2j+1) / (2j+1)!, cos r = sum (-1)^j r^(2j) / (2j)!; |r| < 0.8 (1 unit per step).
+    sine, power, j = 0, r, 1
+    while power:
+        sine += power
+        power = -(power*r//scale*r//scale)//((j+1)*(j+2))
+        j += 2
+    cosine, power, j = scale, -(r*r//scale)//2, 2
+    while power:
+        cosine += power
+        power = -(power*r//scale*r//scale)//((j+1)*(j+2))
+        j += 2
+    sine, cosine = ((sine, cosine), (cosine, -sine), (-sine, -cosine), (-cosine, sine))[k % 4]
+    error = 4*abs(k)+1024+radius
+    one = 1 << s
+    return tuple(_IV(max((v-error) >> shift, -one), min(-((-v-error) >> shift), one), s) for v in (sine, cosine))
+
+
+def _trig_range(e, lo, hi):
+    """Enclosures ``(cos, sin)`` over the angles ``[lo, hi]`` (end values and every multiple of pi/2 inside)."""
+    (s0, c0), (s1, c1) = _fx_sincos(e, lo), _fx_sincos(e, hi)
+    clo, chi = min(c0.lo, c1.lo), max(c0.hi, c1.hi)
+    slo, shi = min(s0.lo, s1.lo), max(s0.hi, s1.hi)
+    quotient = e.div(Box(lo, hi), e.div(e.pi(), 2))
+    for k in range(ceil(quotient.lo), floor(quotient.hi)+1):
+        clo, chi, slo, shi = ((clo, _ONE, slo, shi), (clo, chi, slo, _ONE),
+                              (-_ONE, chi, slo, shi), (clo, chi, -_ONE, shi))[k % 4]
+    return Box(max(clo, -_ONE), min(chi, _ONE)), Box(max(slo, -_ONE), min(shi, _ONE))
+
+
+def _exact_vector(values):
+    return tuple(exact(float(x)) for x in values)
+
+
+class _CurveModel:
+    """``M_c`` of one record curve against the round supports, at one engine (see the section comment)."""
+
+    def __init__(self, e, src, curve):
+        from .exact_curves import _branch_constants, _node_treatment
+        import numpy as np
+        self.e, self.src, self.curve = e, src, curve
+        c1, c2 = src.c1, src.c2
+        self.beta = curve.branch
+        k = _branch_constants(curve)
+        # Exact (round) side.
+        s1, s2 = e.sqrt(c1.pp), e.sqrt(c1.aa*c1.pp)
+        P = [e.div(x, s1) for x in c1.p1]
+        W = [e.div(x, s2) for x in c1.w]
+        X = [{(0, 0): Box(o, o), (1, 0): e.mul(c1.r, p), (0, 1): e.mul(c1.r, w)} for o, p, w in zip(c1.o, P, W)]
+        rel = [_tp_add(e, x, {(0, 0): Box(-o, -o)}) for x, o in zip(X, c2.o)]
+        n = _tp_dot(e, rel, src.m)
+        self.nE = n
+        self._ncE, self._nsE = n[(1, 0)], n[(0, 1)]
+        self.D = _tp_scale(e, _tp_add(e, {(0, 0): Box(c2.r*c2.r*src.mm, c2.r*c2.r*src.mm)},
+                                      _tp_scale(e, _tp_mul(e, n, n), -1)), 4*c2.aa)
+        B = _tp_scale(e, _tp_dot(e, rel, exact_cross(c2.a, src.m)), 2)
+        # Model side: the stored constants read exactly.
+        e1, e2, w = (_exact_vector(v) for v in (curve.first.radial_direction, k.e2, k.w))
+        self.af = exact(float(k.a))
+        if not self.af > 0:
+            raise NonparallelCylinderCertificateRefusal("a3_model", "stored a")
+        self.n0, self.nc, self.ns, self.mf, self.rem = (exact(float(x)) for x in (k.n0, k.nc, k.ns, k.magnitude,
+                                                                                    k.remainder))
+        if not self.mf > 0:
+            raise NonparallelCylinderCertificateRefusal("a3_model", "stored magnitude")
+        self.cross = _exact_vector(k.cross)
+        r1 = c1.r
+        base = [{(0, 0): Box(o, o), (1, 0): Box(r1*u, r1*u), (0, 1): Box(r1*v, r1*v)} for o, u, v in zip(c1.o, e1, e2)]
+        self.base = base
+        offset = [_tp_add(e, x, {(0, 0): Box(-o, -o)}) for x, o in zip(base, c2.o)]
+        aw = exact_dot(c2.a, w)
+        self.b = _tp_scale(e, _tp_add(e, _tp_dot(e, offset, w), _tp_scale(e, _tp_dot(e, offset, c2.a), -aw)), 2)
+        self.lam = src.mm/self.af
+        self.eps = _tp_scale(e, _tp_add(e, B, _tp_scale(e, self.b, -self.lam)), self.beta)    # beta-oriented
+        self.Dd, self.epsd = _tp_deriv(e, self.D), _tp_deriv(e, self.eps)
+        self.epsmax = _mag(_tp_eval(e, self.eps, Box(-_ONE, _ONE), Box(-_ONE, _ONE)))
+        # Frame: |base - X| <= r1 sqrt(|e1 - P|^2 + |e2 - W|^2) for every angle (Cauchy-Schwarz on (cos, sin)).
+        frame = e.add(e.dot(*(2*[[e.sub(u, p) for u, p in zip(e1, P)]])), e.dot(*(2*[[e.sub(v, q) for v, q in zip(e2, W)]])))
+        self.df = e.mul(r1, e.sqrt(frame)).hi
+        # |d Phi / d theta| <= r1 (1 + |a1| |a2| / |m|), |d Phi / d zeta| = |a1| / (2 mm).
+        self.Lt = e.mul(r1, e.add(1, e.sqrt(Box(c1.aa*c2.aa/src.mm, c1.aa*c2.aa/src.mm)))).hi
+        self.Lz = e.div(e.sqrt(Box(c1.aa, c1.aa)), 2*src.mm).hi
+        self.L = e.sqrt(Box(self.Lt**2+self.Lz**2, self.Lt**2+self.Lz**2)).hi
+        self.nodes = tuple(_node_treatment(curve))
+        # Exact fold factors F_sigma = n - sigma r2 |m| (D = -4 aa2 F_+ F_-) and the exact double folds: sigma with
+        # (c - sigma r2 |m|)^2 = r1^2 mm (decided exactly, as ``_check_folds``), tau = -sign(c - sigma r2 |m|).
+        from .r4_legacy_parallel_cylinders import _signed_root_sign
+        root_mm = e.sqrt(Box(src.mm, src.mm))
+        self.RE = e.mul(c1.r, root_mm)
+        self.F = {sigma: _tp_add(e, n, {(0, 0): e.neg(e.mul(sigma*c2.r, root_mm))}) for sigma in (1, -1)}
+        self.exact_tau = {}
+        for sigma in (1, -1):
+            if _signed_root_sign((c2.r*c2.r-c1.r*c1.r)*src.mm+src.c*src.c, -2*sigma*c2.r*src.c, src.mm) == 0:
+                self.exact_tau[sigma] = -_signed_root_sign(src.c, -sigma*c2.r, src.mm)
+        self.aa2_root = e.sqrt(Box(c2.aa, c2.aa))
+        self._sample_forms = {}
+        self.cells = 0          # A3 cells spent on this curve (Codex r15 medium: one 64-cell budget per curve)
+        self.nlin = {(0, 0): Box(self.n0, self.n0), (1, 0): Box(self.nc, self.nc), (0, 1): Box(self.ns, self.ns)}
+        kappa = (self.nc**2+self.ns**2)/self.mf**2
+        self.near_slack = 2*self.mf*abs(kappa-1)
+        self.reach = e.mul(e.sqrt(Box(exact_dot(self.cross, self.cross), exact_dot(self.cross, self.cross))),
+                           exact(float(curve.second.radius)))
+        start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+        self.start, self.sweep = start, sweep
+        form = curve.parameterization
+        anchors = {"left_square": (start,), "right_square": (start+sweep,),
+                   "both_sine": (start, start+sweep)}.get(form, ())
+        self.anchor_value = {}
+        self.anchor_sign = {}
+        for anchor, float_anchor in zip(anchors, {"left_square": (curve.start_angle,),
+                                                  "right_square": (curve.start_angle+curve.sweep_angle,),
+                                                  "both_sine": (curve.start_angle, curve.start_angle+curve.sweep_angle)
+                                                  }.get(form, ())):
+            sine, cosine = _fx_sincos(e, anchor)
+            self.anchor_value[anchor] = e.add(e.add(self.n0, e.mul(self.nc, cosine)), e.mul(self.ns, sine))
+            # The evaluator's own float decision (``_root``): the anchor's fold sign.
+            value = float(k.n0)+float(k.nc)*float(np.cos(float_anchor))+float(k.ns)*float(np.sin(float_anchor))
+            self.anchor_sign[anchor] = 1 if value >= 0 else -1
+        # Model pieces: (lo, hi, anchor or None, kinds of the two ends).
+        end = start+sweep
+        if form == "both_sine":
+            mid = start+sweep/2
+            self.pieces = [(min(start, mid), max(start, mid), start), (min(mid, end), max(mid, end), end)]
+        else:
+            self.pieces = [(min(start, end), max(start, end), anchors[0] if anchors else None)]
+
+    # -- discriminant forms
+
+    def _node_form(self, node, near):
+        e = self.e
+        tau = node.tau
+        if near:
+            slack = self.near_slack
+            return {(0, 0): Box(-tau*self.mf-slack, -tau*self.mf+slack), (1, 0): Box(self.nc, self.nc),
+                    (0, 1): Box(self.ns, self.ns)}
+        sine, cosine = _fx_sincos(e, exact(float(node.angle)))
+        return {(0, 0): Box(-tau*self.mf, -tau*self.mf), (1, 0): e.mul(tau*self.mf, cosine),
+                (0, 1): e.mul(tau*self.mf, sine)}
+
+    def _plain_factor(self, sign):
+        e = self.e
+        return _tp_add(e, self.nlin, {(0, 0): e.neg(e.mul(sign, self.reach))})
+
+    def _node_choices(self, node, c, s):
+        """Which node forms the evaluator may use over ``cos in c, sin in s`` (its float test ``cos psi >= 0``)."""
+        e = self.e
+        cos_psi = e.div(e.mul(node.tau, e.add(e.mul(self.nc, c), e.mul(self.ns, s))), self.mf)
+        if cos_psi.lo > _NODE_SWITCH:
+            return (True,)
+        if cos_psi.hi < -_NODE_SWITCH:
+            return (False,)
+        return (True, False)
+
+    def variants(self, anchor, c, s, choice=None):
+        """The model discriminants ``Dm`` the evaluator may use over the cell (one per node form choice).
+        ``choice``: fixed node form choices ``{sign: near}`` (a single parameter)."""
+        e = self.e
+        nodes = {node.sign: node for node in self.nodes}
+        if anchor is None:
+            if not nodes:
+                n = self.nlin
+                rotated = {(0, 1): Box(self.nc, self.nc), (1, 0): Box(-self.ns, -self.ns)}
+                return [_tp_scale(e, _tp_add(e, _tp_add(e, {(0, 0): Box(self.rem, self.rem)},
+                                                        _tp_mul(e, rotated, rotated)),
+                                             _tp_scale(e, _tp_add(e, n, {(0, 0): Box(-self.n0, -self.n0)}),
+                                                       -2*self.n0)), 4)]
+            options = []
+            for sign in (1, -1):
+                node = nodes.get(sign)
+                if node is None:
+                    options.append([self._plain_factor(sign)])
+                else:
+                    picks = (choice[sign],) if choice is not None else self._node_choices(node, c, s)
+                    options.append([self._node_form(node, near) for near in picks])
+            return [_tp_scale(e, _tp_mul(e, f, g), -4) for f in options[0] for g in options[1]]
+        value = self.anchor_value[anchor]
+        diff = _tp_add(e, self.nlin, {(0, 0): e.neg(value)})
+        partner = nodes.get(-self.anchor_sign[anchor])
+        if partner is None:
+            other = [_tp_add(e, self.nlin, {(0, 0): value})]
+        else:
+            picks = (choice[partner.sign],) if choice is not None else self._node_choices(partner, c, s)
+            other = [self._node_form(partner, near) for near in picks]
+        return [_tp_scale(e, _tp_mul(e, diff, f), -4) for f in other]
+
+    # -- A3 on one cell
+
+    def cell(self, anchor, lo, hi):
+        """``(delta, switch)`` of a cell ``[lo, hi]``: the (theta, zeta) partner distance and the node-form switch
+        term in zeta, or None when the cell is not proved (``g`` not positive or ``eta / g > rho``)."""
+        e, rho, lam = self.e, _A3_RHO, self.lam
+        c, s = _trig_range(e, lo-rho, hi+rho)
+        DE, DEp = _tp_eval(e, self.D, c, s), _tp_eval(e, self.Dd, c, s)
+        eps, epsp = _tp_eval(e, self.eps, c, s), _tp_eval(e, self.epsd, c, s)
+        epsmax = _mag(eps)
+        forms = self.variants(anchor, c, s)
+        values = [(_tp_eval(e, Dm, c, s), _tp_eval(e, _tp_deriv(e, Dm), c, s),
+                   _tp_eval(e, _tp_add(e, _tp_scale(e, Dm, lam*lam), _tp_scale(e, self.D, -1)), c, s)) for Dm in forms]
+        # Codex r15 high 1: where ``Dm`` may be negative on the cell's own angles the evaluator returns the clamped
+        # point ``zeta = eps`` (``sqrt(max(Dm, 0))``), which is not a zero of ``Fm``: ``Fm`` there is ``lam^2 max(-Dm,
+        # 0)``. That residual is added to ``eta`` so the level-set bound covers clamped points too.
+        clamp = self._clamp(anchor, lo, hi, forms)*lam*lam
+        root = lambda x: e.sqrt(Box(max(x.lo, _ZERO), max(x.hi, _ZERO)))
+        low = root(DE).lo
+        high = root(DE).hi
+        for Dm, _, _ in values:
+            r = e.add(eps, e.mul(lam, root(Dm)))
+            low, high = min(low, r.lo), max(high, r.hi)
+        Z = Box(low-rho, high+rho)
+        gE = e.add(e.square(Box(_mig(DEp), _mig(DEp))), e.square(Box(2*_mig(Z), 2*_mig(Z)))).lo
+        delta = _ZERO
+        for Dm, Dmp, gap in values:
+            eta = _mag(gap)+2*_mag(Z)*epsmax+epsmax*epsmax+clamp
+            dz = e.sub(Z, eps)
+            grad = e.add(e.mul(lam*lam, Dmp), e.mul(2, e.mul(dz, epsp)))
+            gm = e.add(e.square(Box(_mig(grad), _mig(grad))), e.square(Box(2*_mig(dz), 2*_mig(dz)))).lo
+            g2 = min(gE, gm)
+            if not g2 > 0 or eta*eta > rho*rho*g2:
+                return None
+            delta = max(delta, e.div(eta, e.sqrt(Box(g2, g2)).lo).hi)
+        switch = _ZERO
+        if len(values) > 1:
+            # Where the evaluator may switch node forms, both forms' points at one angle are close (zeta).
+            switch = self._switch(anchor, c, s)
+            if switch is None:
+                return None
+        return delta, switch
+
+    def _clamp(self, anchor, lo, hi, forms):
+        """Upper bound of ``max(-Dm, 0)`` over ``[lo, hi]`` for each form ``Dm`` (the clamp's residual). At an anchor
+        ``Dm`` vanishes up to its enclosure, so the mean-value form from the anchor (``Dm(anchor) + Dm' (theta -
+        anchor)``, ``Dm'`` over the hull) is also used: inward of a simple fold it proves ``Dm >= 0``."""
+        e = self.e
+        c0, s0 = _trig_range(e, lo, hi)
+        worst = _ZERO
+        for Dm in forms:
+            low = _tp_eval(e, Dm, c0, s0).lo
+            if anchor is not None and low < 0:
+                ch, sh = _trig_range(e, min(lo, anchor), max(hi, anchor))
+                slope = _tp_eval(e, _tp_deriv(e, Dm), ch, sh)
+                at = _tp_eval(e, Dm, *_trig_range(e, anchor, anchor))
+                low = max(low, at.lo+min(x*(y-anchor) for x in (slope.lo, slope.hi) for y in (lo, hi)))
+            worst = max(worst, -low)
+        return worst
+
+    def _choices(self, c, s):
+        choices = [{}]
+        for node in self.nodes:
+            choices = [{**x, node.sign: near} for x in choices for near in self._node_choices(node, c, s)]
+        return choices
+
+    def _switch(self, anchor, c, s):
+        """Zeta bound between the model points of two node forms at one angle: ``lambda |sqrt(-4 f1 f2) -
+        sqrt(-4 g1 g2)|`` factor by factor (a factor common to both forms contributes nothing; the others are
+        bounded away from zero where the forms can switch, 90 degrees from the node)."""
+        e = self.e
+        sets = [self._factors(anchor, choice) for choice in self._choices(c, s)]
+        if any(x is None for x in sets):
+            return None
+        worst = _ZERO
+        for one in sets:
+            for two in sets:
+                parts = []
+                for (f, _, node, near), (g, _, node2, near2) in zip(one, two):
+                    vf, vg = _tp_eval(e, f, c, s), _tp_eval(e, g, c, s)
+                    if node is None or near == near2:
+                        diff = _ZERO
+                    elif _mig(vf) > 0 and _mig(vg) > 0:
+                        gap = _mag(_tp_eval(e, _tp_add(e, f, _tp_scale(e, g, -1)), c, s))
+                        diff = e.div(gap, e.add(e.sqrt(Box(_mig(vf), _mig(vf))), e.sqrt(Box(_mig(vg), _mig(vg)))).lo).hi
+                    else:
+                        return None
+                    parts.append((diff, e.sqrt(Box(_ZERO, _mag(vf))).hi, e.sqrt(Box(_ZERO, _mag(vg))).hi))
+                total = parts[0][0]*parts[1][1]+parts[0][2]*parts[1][0]
+                worst = max(worst, 2*self.lam*total)
+        return worst
+
+    def _factors(self, anchor, choice_list):
+        """The model discriminant as ``-4 f1 f2`` with each factor tagged by its exact counterpart: a list of
+        ``(model factor, exact sign sigma, node or None, near)``; None for the unfactored linear form."""
+        nodes = {node.sign: node for node in self.nodes}
+        if anchor is None:
+            if not nodes:
+                return None
+            out = []
+            for sigma in (1, -1):
+                node = nodes.get(sigma)
+                if node is None:
+                    out.append((self._plain_factor(sigma), sigma, None, None))
+                else:
+                    near = choice_list[sigma]
+                    out.append((self._node_form(node, near), sigma, node, near))
+            return out
+        e = self.e
+        value = self.anchor_value[anchor]
+        sign = self.anchor_sign[anchor]
+        diff = _tp_add(e, self.nlin, {(0, 0): e.neg(value)})
+        partner = nodes.get(-sign)
+        if partner is None:
+            return [(diff, sign, None, None), (_tp_add(e, self.nlin, {(0, 0): value}), -sign, None, None)]
+        return [(diff, sign, None, None), (self._node_form(partner, choice_list[-sign]), -sign, partner,
+                                           choice_list[-sign])]
+
+    def _angle_gap(self, u, v):
+        """Upper bound of the angle between two plane directions ``u``, ``v`` (Box pairs), or None."""
+        e = self.e
+        cross = e.sub(e.mul(u[0], v[1]), e.mul(u[1], v[0]))
+        dot = e.add(e.mul(u[0], v[0]), e.mul(u[1], v[1]))
+        norms = e.mul(e.sqrt(e.add(e.square(u[0]), e.square(u[1]))), e.sqrt(e.add(e.square(v[0]), e.square(v[1]))))
+        if not dot.lo > 0 or not norms.lo > 0:
+            return None
+        # |Delta| <= (pi / 2) |sin Delta| for |Delta| <= pi / 2.
+        return e.mul(e.div(e.pi(), 2), e.div(Box(_ZERO, _mag(cross)), norms)).hi
+
+    def vertical(self, anchor, c, s):
+        """Node cells (``g`` vanishes at a double fold): both curves in the regular coordinate. With
+        ``sqrt(-4 f1 f2) = 2 sqrt|f1| sqrt|f2|`` and, for a node factor ``f = -2 tau R sin^2(psi / 2)``,
+        ``sqrt|f| = sqrt(2 R) |sin(psi / 2)|`` (smooth through the node), the model and the exact branch point at the
+        same angle differ in zeta by at most the returned bound (None where it does not apply)."""
+        e, lam = self.e, self.lam
+        bound = _ZERO
+        for choice in self._choices(c, s):
+            factors = self._factors(anchor, choice)
+            if factors is None:
+                return None
+            gm, ge, diffs, model_signs, exact_signs = [], [], [], [], []
+            for f, sigma, node, near in factors:
+                value = _tp_eval(e, f, c, s)
+                exact_value = _tp_eval(e, self.F[sigma], c, s)
+                if node is None:
+                    model_signs.append(1 if value.lo > 0 else -1 if value.hi < 0 else None)
+                    exact_signs.append(1 if exact_value.lo > 0 else -1 if exact_value.hi < 0 else None)
+                else:
+                    # A node factor -2 tau R sin^2(psi / 2) has the sign -tau (zero at the node); the near form only
+                    # where its enclosure shows it.
+                    exact_signs.append(-node.tau)
+                    model_signs.append(-node.tau if not near else 1 if value.lo >= 0 else -1 if value.hi <= 0 else None)
+                if node is None:
+                    # A plain factor bounded away from zero on both sides.
+                    if not (_mig(value) > 0 and _mig(exact_value) > 0):
+                        return None
+                    a, b = e.sqrt(Box(_mig(value), _mag(value))), e.sqrt(Box(_mig(exact_value), _mag(exact_value)))
+                    gap = _mag(_tp_eval(e, _tp_add(e, f, _tp_scale(e, self.F[sigma], -1)), c, s))
+                    diffs.append(e.div(gap, e.add(a, b).lo).hi)
+                else:
+                    tau = node.tau
+                    if self.exact_tau.get(sigma) != tau:
+                        return None
+                    two_m, two_r = e.sqrt(Box(2*self.mf, 2*self.mf)), e.sqrt(e.mul(2, self.RE))
+                    half_m = e.sqrt(Box(_ZERO, max(_ZERO, e.div(value, -2*tau*self.mf).hi)))
+                    half_e = e.sqrt(Box(_ZERO, max(_ZERO, e.div(exact_value, e.mul(-2*tau, self.RE)).hi)))
+                    a, b = e.mul(two_m, half_m), e.mul(two_r, half_e)
+                    exact_direction = (e.div(e.mul(tau, self._ncE), self.RE), e.div(e.mul(tau, self._nsE), self.RE))
+                    if near:
+                        direction = (Box(tau*self.nc, tau*self.nc), Box(tau*self.ns, tau*self.ns))
+                        slack = 2*abs((self.nc**2+self.ns**2)/self.mf**2-1)
+                    else:
+                        sine, cosine = _fx_sincos(e, exact(float(node.angle)))
+                        direction, slack = (cosine, sine), _ZERO
+                    angle = self._angle_gap(direction, exact_direction)
+                    if angle is None:
+                        return None
+                    diffs.append(e.add(e.mul(_mag(e.sub(two_m, two_r)), half_m.hi),
+                                       e.mul(two_r.hi, angle/2+slack)).hi)
+                gm.append(a)
+                ge.append(b)
+            # |lam a1 a2 - r b1 b2| <= |lam - r| a1 a2 + r (|a1 - b1| a2 + b1 |a2 - b2|), r = sqrt(aa2).
+            r = self.aa2_root.hi
+            product = _mag(gm[0])*_mag(gm[1])
+            total = (abs(lam-self.aa2_root.lo)+abs(lam-self.aa2_root.hi))*product+r*(
+                diffs[0]*_mag(gm[1])+_mag(ge[0])*diffs[1])
+            # Codex r16 high 1: sqrt(-4 f1 f2) = 2 sqrt|f1| sqrt|f2| only where the factors have opposite signs. The
+            # exact branch must exist at every angle of the cell (else there is no same-angle partner); a model
+            # product not proved non-positive may be clamped to zeta = eps (its residual lam a1 a2 is added).
+            if None in exact_signs or exact_signs[0] == exact_signs[1]:
+                return None
+            if None in model_signs or model_signs[0] == model_signs[1]:
+                total += lam*product
+            bound = max(bound, self.epsmax+2*total)
+        return bound
+
+    def piece_bound(self, anchor, lo, hi, check):
+        """A3 over ``[lo, hi]`` (a model piece's angles widened to the exact run it covers): ``(space bound,
+        partner distance)``, at most ``_A3_CELLS`` cells over the whole curve (both halves of a ``both_sine``
+        curve share them), else a refusal."""
+        work, delta, switch = [(lo, hi)], _ZERO, _ZERO
+        while work:
+            check()
+            a, b = work.pop()
+            result = self.cell(anchor, a, b) if b > a else self.cell(anchor, a, a)
+            if result is None and self.nodes:
+                c, s = _trig_range(self.e, a, b)
+                nu = self.vertical(anchor, c, s)
+                result = None if nu is None else (_ZERO, nu)
+            if result is None:
+                if self.cells+len(work)+2 > _A3_CELLS or not b > a:
+                    raise NonparallelCylinderCertificateRefusal("a3_not_certified", f"branch {self.beta}")
+                mid = (a+b)/2
+                work += [(mid, b), (a, mid)]
+                continue
+            self.cells += 1
+            if self.cells > _A3_CELLS:
+                raise NonparallelCylinderCertificateRefusal("a3_not_certified", f"branch {self.beta}")
+            delta, switch = max(delta, result[0]), max(switch, result[1])
+        space = self.df+self.L*(3*delta+2*self.epsmax)+self.Lz*switch
+        return space, delta
+
+    # -- A4 helpers
+
+    def fold_outward(self, anchor, lo, hi, outward, exact_side):
+        """Whether the discriminant (exact, or the model's anchored one) strictly decreases outward on ``[lo, hi]``
+        (``outward`` +1: toward higher angles): no zero of that curve lies beyond its fold there."""
+        e = self.e
+        c, s = _trig_range(e, lo, hi)
+        polys = [self.Dd] if exact_side else [_tp_deriv(e, Dm) for Dm in self.variants(anchor, c, s)]
+        return all((_tp_eval(e, p, c, s).hi < 0) if outward > 0 else (_tp_eval(e, p, c, s).lo > 0) for p in polys)
+
+    def slide(self, anchor, lo, hi, exact_side, outward=0):
+        """Space bound for sliding a point of the curve over ``[lo, hi]`` to either end along that curve
+        (``outward``: the side away from the curve's run, where the discriminant may fall to a fold)."""
+        e, lam = self.e, self.lam
+        if not hi > lo:
+            return _ZERO
+        width = hi-lo
+        c, s = _trig_range(e, lo, hi)
+        inner = _trig_range(e, *((lo, lo) if outward > 0 else (hi, hi)))
+
+        def top(poly, value):
+            """Upper bound of a discriminant over the interval: at its inner end where it provably decreases
+            outward (beyond a fold it is negative), else the enclosure's."""
+            slope = _tp_eval(e, _tp_deriv(e, poly), c, s)
+            if (outward > 0 and slope.hi < 0) or (outward < 0 and slope.lo > 0):
+                return min(value.hi, _tp_eval(e, poly, *inner).hi)
+            return value.hi
+        root = lambda x, p: e.sqrt(Box(_ZERO, max(top(p, x), _ZERO)))
+        if exact_side:
+            D, Dp = _tp_eval(e, self.D, c, s), _tp_eval(e, self.Dd, c, s)
+            extent = e.mul(self.L, e.add(width, root(D, self.D))).hi
+            if D.lo > 0:
+                speed = e.add(self.Lt, e.mul(self.Lz, e.div(_mag(Dp), e.mul(2, e.sqrt(Box(D.lo, D.lo)).lo)))).hi
+                extent = min(extent, speed*width)
+            return extent
+        out = _ZERO
+        epsp = _mag(_tp_eval(e, self.epsd, c, s))
+        for Dm in self.variants(anchor, c, s):
+            D, Dp = _tp_eval(e, Dm, c, s), _tp_eval(e, _tp_deriv(e, Dm), c, s)
+            extent = e.add(e.mul(self.L, e.add(width, e.add(2*self.epsmax, e.mul(lam, root(D, Dm))))),
+                           self.df*width).hi
+            if D.lo > 0:
+                speed = e.add(self.Lt, e.mul(self.Lz, e.add(epsp, e.div(e.mul(lam, _mag(Dp)),
+                                                                         e.mul(2, e.sqrt(Box(D.lo, D.lo)).lo))))).hi
+                extent = min(extent, (speed+self.df)*width)
+            out = max(out, extent)
+        return out
+
+    def snap(self, anchor, angle):
+        """Space bound of the evaluator's end snap ``z = -b / (2 a)`` at a non-anchor end (``root`` set to 0)."""
+        e = self.e
+        c, s = _trig_range(e, angle, angle)
+        top = max(_tp_eval(e, Dm, c, s).hi for Dm in self.variants(anchor, c, s))
+        return e.mul(self.Lz, e.mul(self.lam, e.sqrt(Box(max(top, _ZERO), max(top, _ZERO))))).hi
+
+    # -- A5-s
+
+    def points(self, ts):
+        """Enclosures of ``M_c(t)`` (three Boxes each) at the parameters ``ts``, with the evaluator's own float
+        decisions at each ``t`` (node form, end snap); fixed-point interval arithmetic (:func:`_fi_mul`)."""
+        import numpy as np
+
+        from .exact_curves import _node_half
+        e, curve = self.e, self.curve
+        # Codex r17: the evaluator's float decisions are taken per scalar parameter, as the published points are
+        # evaluated (``r4_published_span._singleton_points``); a batch can round differently.
+        # Only t = 0 and t = 1 can snap (both of the evaluator's masks require them).
+        snapped = [t in (0, 1) and bool(np.ravel(_evaluator_snaps(curve, float(t)))[0]) for t in ts]
+        # The node form choice (``cos psi >= 0``, cos psi of order 1) from the batch, redone per scalar where the batch
+        # value is within 2^-20 of the switch (batch and scalar results differ by a few ulps).
+        floats = np.asarray([float(t) for t in ts])
+        near = {}
+        for node in self.nodes:
+            cos_psi = _node_half(curve, node, curve._angle(floats)[0])[3]
+            near[node.sign] = [bool(np.ravel(_node_half(curve, node, curve._angle(float(t))[0])[3] >= 0)[0])
+                               if abs(value) <= 2.**-20 else bool(value >= 0) for t, value in zip(ts, cos_psi)]
+        form = curve.parameterization
+        base = [[_fi(v) for v in (p[(0, 0)], p[(1, 0)], p[(0, 1)])] for p in self.base]
+        b = [_fi(self.b.get(key, Box(_ZERO, _ZERO))) for key in ((0, 0), (1, 0), (0, 1))]
+        a1 = [_fi(x) for x in self.src.c1.a]
+        inverse = _fi(Box(1/(2*self.af), 1/(2*self.af)))
+        out = []
+        for index, t in enumerate(ts):
+            tt = Fraction(t)
+            if form == "linear":
+                v = Box(tt, tt)
+            elif form == "left_square":
+                v = Box(tt*tt, tt*tt)
+            elif form == "right_square":
+                v = Box(1-(1-tt)**2, 1-(1-tt)**2)
+            else:
+                half = _fx_sincos(e, e.mul(e.div(e.pi(), 2), tt))[0] if 0 < tt < 1 else Box(tt, tt)
+                v = e.square(half)
+            sine, cosine = (_fi(x) for x in _fx_sincos(e, e.add(self.start, e.mul(self.sweep, v))))
+            anchor = None
+            if form == "left_square" or (form == "both_sine" and tt <= Fraction(1, 2)):
+                anchor = self.start
+            elif form in ("right_square", "both_sine"):
+                anchor = self.start+self.sweep
+            choice = {sign: bool(flags[index]) for sign, flags in near.items()}
+            key = (anchor, tuple(sorted(choice.items())))
+            if key not in self._sample_forms:
+                form_poly = self.variants(anchor, None, None, choice)[0]
+                self._sample_forms[key] = {k: _fi(v) for k, v in form_poly.items()}
+            Dm = _fi_trig(self._sample_forms[key], cosine, sine)
+            # Codex r15/r16 medium: only the evaluator's end snap is a decision of M_c; a zero root anywhere else is
+            # the float result (cancellation or the clamp), and M_c takes sqrt(max(Dm, 0)).
+            r = (0, 0) if snapped[index] else _fi_sqrt(Dm)
+            z = _fi_mul(_fi_add(_fi_neg(_fi_trig({(0, 0): b[0], (1, 0): b[1], (0, 1): b[2]}, cosine, sine)),
+                                r if self.beta > 0 else _fi_neg(r)), inverse)
+            out.append(tuple(_fi_box(_fi_add(_fi_trig({(0, 0): p[0], (1, 0): p[1], (0, 1): p[2]}, cosine, sine),
+                                             _fi_mul(z, x))) for p, x in zip(base, a1)))
+        return out
+
+
+def _evaluator_snaps(curve, t):
+    """Whether ``CylinderIntersectionCurve._root`` snapped the root to zero at each float parameter (its ``regular``
+    and ``double`` end masks, repeated in the same float operations; a snapped root is returned as 0)."""
+    import numpy as np
+
+    from .exact_curves import _branch_constants, _parameters
+    t = _parameters(t)
+    angle = curve._angle(t)[0]
+    _base, _dbase, _z, a, b, root, *_rest = curve._root(t)
+    form = curve.parameterization
+    regular = ((t == 0) & (form in ("left_square", "both_sine"))) | ((t == 1) & (form in ("right_square", "both_sine")))
+    constants = _branch_constants(curve)
+    n0, nc, ns = constants.n0, constants.nc, constants.ns
+    n = n0+nc*np.cos(angle)+ns*np.sin(angle)
+    dn = -nc*np.sin(angle)+ns*np.cos(angle)
+    ddn = -nc*np.cos(angle)-ns*np.sin(angle)
+    envelope = 64*np.finfo(float).eps*(b*b+a*curve.second.radius**2)
+    double = ((t == 0) | (t == 1)) & (root*root <= envelope) & (np.abs(-8*n*dn) <= 2*envelope) & (-8*(dn*dn+n*ddn) > 0)
+    return (regular | double) & (root == 0)
+
+
+#: Fixed-point interval arithmetic of the A5 samples: ``(lo, hi)`` integers meaning ``[lo, hi] / 2^_FI_BITS``.
+_FI_BITS = 200
+
+
+def _fi(value):
+    box = value if isinstance(value, Box) else Box(Fraction(value), Fraction(value))
+    lo, hi = box.lo*(1 << _FI_BITS), box.hi*(1 << _FI_BITS)
+    return (lo.numerator//lo.denominator, -((-hi.numerator)//hi.denominator))
+
+
+def _fi_add(a, b):
+    return (a[0]+b[0], a[1]+b[1])
+
+
+def _fi_neg(a):
+    return (-a[1], -a[0])
+
+
+def _fi_mul(a, b):
+    products = (a[0]*b[0], a[0]*b[1], a[1]*b[0], a[1]*b[1])
+    return (min(products) >> _FI_BITS, -((-max(products)) >> _FI_BITS))
+
+
+def _fi_sqrt(a):
+    """Square root of the non-negative part (the evaluator's ``sqrt(max(D, 0))``)."""
+    lo, hi = max(a[0], 0), max(a[1], 0)
+    return (isqrt(lo << _FI_BITS), isqrt(hi << _FI_BITS)+1)
+
+
+def _fi_trig(poly, c, s):
+    """A reduced trigonometric polynomial (terms ``cos^i sin^j``, ``j <= 1``) at fixed-point ``cos``, ``sin``."""
+    total = (0, 0)
+    powers = {0: (1 << _FI_BITS, 1 << _FI_BITS), 1: c}
+    for (i, j), coefficient in poly.items():
+        while i not in powers:
+            powers[len(powers)] = _fi_mul(powers[len(powers)-1], c)
+        term = _fi_mul(coefficient, powers[i])
+        if j:
+            term = _fi_mul(term, s)
+        total = _fi_add(total, term)
+    return total
+
+
+def _fi_box(a):
+    return Box(Fraction(a[0], 1 << _FI_BITS), Fraction(a[1], 1 << _FI_BITS))
+
+
+def _a5_stated(src, tolerance):
+    """A5-s stated bound (owner decision 74, question 3): ``K u (extent + radii) / sin(axis angle) <= tolerance / 4``.
+
+    ``K = 64`` from the evaluator's operation count (``CylinderIntersectionCurve._root``/``evaluate``): the angle
+    (2 roundings), ``cos``/``sin`` (libm, 1 ulp each, decision 19), the base point (4 per component), the projected
+    offset and ``b = 2 q.w`` (about 10), the anchored discriminant as a product of accurate factors (about 12, relative)
+    and its square root, ``z = (-b + beta root) / (2 a)`` (3; ``1 / a`` carries ``1 / sin^2``, ``b`` and ``root`` one
+    ``sin`` each) and the point ``base + z a1`` (2): about 32 roundings of quantities bounded by ``extent + radii``
+    over ``sin``, doubled for the running-error constants. Measured on main's records (110 curves, 3,410 exact
+    comparisons): largest defect ``4.74e-15``, under ``K u`` at unit scale. ``extent``: the largest
+    ``|o| + |h| |a|`` of the two supports (1-norms, an upper bound); ``radii``: ``r1 + r2``; ``sin = |a1 x a2| /
+    (|a1| |a2|)``. Decided exactly: ``(K u (extent + radii))^2 aa1 aa2 <= (tolerance / 4)^2 mm``."""
+    c1, c2 = src.c1, src.c2
+    norm1 = lambda v: sum(abs(x) for x in v)
+    extent = max(norm1(c.o)+abs(c.height)*norm1(c.a) for c in (c1, c2))
+    bound = _A5_K*_A5_U*(extent+c1.r+c2.r)
+    return bound*bound*c1.aa*c2.aa <= (exact(tolerance)/4)**2*src.mm
+
+
+def _a5_samples(prepared, curve, tolerance, check):
+    """A5-s samples: at ``t = k / 32`` the singleton enclosure of the evaluator's binary64 output lies within
+    ``tolerance / 8`` of ``M_c(t)`` (exact interval bound at the verdict's level, then the highest level)."""
+    from .r4_published_span import cylinder_published_range
+    limit = (exact(tolerance)/8)**2
+    ts = [k/_A5_SAMPLES for k in range(_A5_SAMPLES+1)]
+    published = []
+    for t in ts:
+        check()
         try:
-            if level not in forms:
-                e = Canonical(level)
-                forms[level] = (e, _Boxes(e, chart), _pboxes(e, src.F, chart.fold))
-            e, boxes, fold = forms[level]
-            zs = _branch_z_taylor(e, src, boxes, fold, box, branch)
-            return _point(e, src, boxes, box, zs)
-        except _Undecided as error:
-            if str(error) == "no branch":
-                return _NO_BRANCH
-        except _BudgetExhausted:
-            pass
-    return None
-
-
-def _run_in_reach(prepared, branch, first, last, published, limit):
-    """Decision 53 for the stretch between events ``first`` and ``last`` (``last >= n``: past the closing cut of a
-    closed turn), split at chart boundaries (A2)."""
-    parts = _run_parts(prepared, first, last)
-    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
-                                     for q, hull in parts)
-
-
-def _run_parts(prepared, first, last):
-    """Chart parts of the directed stretch from event ``first`` to event ``last``, or None."""
-    if last < first or last-first > len(prepared.verdict.events):
-        return None
+            box = cylinder_published_range(Canonical(1), curve, Box(exact(t), exact(t)))
+        except (_BudgetExhausted, ArithmeticError, ValueError):
+            box = None
+        if box is None:
+            raise NonparallelCylinderCertificateRefusal("a5_sample", f"t = {t}: no published enclosure")
+        published.append(tuple(box))
     try:
-        return _parts([_event_lift(prepared, first), _event_lift(prepared, last)])
+        model = _CurveModel(_FixedEngine(max(prepared.verdict.level, _A3_LEVEL)), prepared.src, curve).points(ts)
+    except (_BudgetExhausted, _Undecided):
+        raise NonparallelCylinderCertificateRefusal("a5_sample", "model not enclosed") from None
+    for t, box, point in zip(ts, published, model):
+        if _far_squared(box, point) > limit:
+            raise NonparallelCylinderCertificateRefusal("a5_sample", f"t = {t}")
+
+
+def _a3_a4(prepared, curve, ends, tolerance, check):
+    """A3 + A4 of one curve (``<= tolerance / 4``, else a typed refusal). ``ends``: ``{"lo": info, "hi": info}``
+    for the curve's lower and upper angle ends; ``info`` is ``("event", angle, event box, simple fold of the branch,
+    outward piece material on the branch)`` or ``("piece", angle, piece lower bound, piece upper bound)``."""
+    budget = exact(tolerance)/4
+    last = None
+    spent = [0]         # A3 cells of this curve over the precision retries (one 64-cell budget, Codex r16)
+    # Level >= 2 (a 2^-144 grid): square roots of enclosures near a fold or node keep 2^-72, far below any budget.
+    for level in sorted({max(prepared.verdict.level, _A3_LEVEL), L_MAX}):
+        try:
+            return _a3_a4_at(_FixedEngine(level), prepared, curve, ends, budget, check, spent)
+        except NonparallelCylinderCertificateRefusal as refusal:
+            last = refusal
+        except (_BudgetExhausted, _Undecided):
+            last = NonparallelCylinderCertificateRefusal("a3_not_certified", "undecided")
+    raise last
+
+
+def _a3_a4_at(e, prepared, curve, ends, budget, check, spent=None):
+    spent = [0] if spent is None else spent
+    model = _CurveModel(e, prepared.src, curve)
+    model.cells = spent[0]
+    try:
+        return _a3_a4_model(model, prepared, curve, ends, budget, check)
+    finally:
+        spent[0] = model.cells
+
+
+def _a3_a4_model(model, prepared, curve, ends, budget, check):
+    import numpy as _np
+    rho = _A3_RHO
+    total = _ZERO
+    for index, (lo, hi, anchor) in enumerate(model.pieces):
+        # The piece's ends: a record end (A4 against the exact event or the piece it lies in) or the both_sine
+        # junction (an interior angle of the curve: its exact neighbourhood is material, the other half covers it).
+        sides = {}
+        for side, angle in (("lo", lo), ("hi", hi)):
+            info = ends[side] if angle == ends[side][1] else ("junction", angle)
+            sides[side] = info
+        # Cells over the piece widened to the exact run its record ends cover.
+        a, b = lo, hi
+        for side, info in sides.items():
+            if info[0] == "event":
+                a, b = min(a, info[2].lo), max(b, info[2].hi)
+            elif info[0] == "piece":
+                seam = _SEAM_ULPS*_EPS*max(1, abs(info[1]))
+                a, b = (min(a, info[1]-seam), b) if side == "lo" else (a, max(b, info[1]+seam))
+        space, delta = model.piece_bound(anchor, a, b, check)
+        reach = delta          # a partner's angle lies within delta of its source's
+        ends_cost = _ZERO
+        for side, info in sides.items():
+            outward = -1 if side == "lo" else 1
+            angle = info[1]
+            anchored = anchor is not None and angle == anchor
+            cost = _ZERO
+            # Model side: exact points up to the run's end have model partners up to ``reach`` beyond it.
+            if info[0] == "event":
+                run_end = info[2].hi if outward > 0 else info[2].lo
+                beyond = max(_ZERO, outward*(run_end-angle))+reach
+            elif info[0] == "piece":
+                beyond = _SEAM_ULPS*_EPS*max(1, abs(angle))+reach
+            else:
+                beyond = reach
+            strip = (angle, angle+beyond) if outward > 0 else (angle-beyond, angle)
+            if not (anchored and model.fold_outward(anchor, strip[0]-rho, strip[1]+rho, outward, False)):
+                cost += model.slide(anchor, *strip, exact_side=False, outward=outward)
+            # Exact side: model points up to the end have exact partners up to ``reach`` beyond it.
+            if info[0] == "event":
+                event, fold, material = info[2], info[3], info[4]
+                inner = event.lo if outward > 0 else event.hi
+                over = outward*(angle-inner)+reach
+                # Every outward piece the stretch can reach must be material (Codex r15 high 2: not only the first);
+                # a piece is reached unless its near event lies wholly beyond the stretch.
+                reached, near = [], inner
+                for far, flag in material:
+                    if not (outward*(near-inner) < over):
+                        break
+                    reached.append(flag)
+                    near = far.lo if outward > 0 else far.hi
+                else:
+                    # Codex r16 high 2: past the last listed piece (the window's end) nothing is material.
+                    if outward*(near-inner) < over:
+                        reached.append(False)
+                if over > 0 and not (reached and all(reached)):
+                    span = (inner, inner+over) if outward > 0 else (inner-over, inner)
+                    hull = (min(span[0], event.lo)-rho, max(span[1], event.hi)+rho)
+                    if not (fold and model.fold_outward(anchor, *hull, outward, True)):
+                        cost += model.slide(anchor, *span, exact_side=True, outward=outward)
+            elif info[0] == "piece":
+                bound = info[3] if outward > 0 else info[2]
+                if not outward*(bound-angle) > _SEAM_ULPS*_EPS*max(1, abs(angle))+reach:
+                    raise NonparallelCylinderCertificateRefusal("a4_end", "end too near the next event")
+            if info[0] != "junction" and not anchored:
+                t = 0. if angle == model.start else 1.
+                if curve._root(_np.asarray([t]))[5][0] == 0:
+                    cost += model.snap(anchor, angle)
+            ends_cost = max(ends_cost, cost)
+        for a, b, overshoot in ends.get("bridges", ()):
+            # Owner decision 93: over a bridged rounding gap a published point is within A3 (``space``) of the exact
+            # branch, which is within ``overshoot`` of each patch (not of the exact, empty, intersection there).
+            if a < hi and b > lo:
+                ends_cost = max(ends_cost, overshoot)
+        total = max(total, space+ends_cost)
+    if total > budget:
+        raise NonparallelCylinderCertificateRefusal("a3_a4_budget", f"branch {curve.branch}: {float(total):.3g}")
+    return total
+
+
+def _overshoot_within_reach(prepared, branch, piece, limit):
+    """Whether a published span may cross the empty piece ``piece`` of ``branch`` with ``limit`` the squared bound
+    (:func:`_overshoot_bound` is not None)."""
+    return _overshoot_bound(prepared, branch, piece, limit) is not None
+
+
+def _overshoot_bound(prepared, branch, piece, limit):
+    """Squared spatial overshoot of ``branch`` over the empty piece ``piece``, or None (owner decision 93, "rounding
+    gaps only"; it replaces decision 51's ``tolerance / 2``).
+
+    A published span may cross an empty piece between two material pieces of its branch only when the exact branch
+    leaves each patch there by a rounding amount: an exact enclosure of the overshoot of each patch is at most the
+    A6 resolution ``min(tolerance / 2, 16 ulp(L))`` (``limit`` is its square). Example: the mitre pair of t2b cc_cross,
+    whose exact stored-double curve rises ``4.3e-17`` above the first cap ``1 + tan(beta)`` over a real ``3.05e-8``
+    rad gap at angle 0. Accepted only when, over the whole piece:
+
+    - the branch exists (the discriminant is positive at the piece's station; no fold lies inside a piece);
+    - the point lies strictly inside the second window (its status is constant on the open piece: window ends are
+      events), so only the cap (height) constraints may be violated;
+    - an enclosure of both axial parameters over the hull of the two events' chart boxes exceeds each cap by at most
+      the resolution in space (``overshoot^2 |a|^2 <= limit``): every point of the exact branch over the piece is
+      within that overshoot of each patch (the nearest patch point is the rim point on the same ruling).
+
+    Over such a bridge the guarantee is closeness to each patch, not to the exact intersection (the material set is
+    empty there): a published point is within A3 plus the returned overshoot of each patch, inside the one A budget
+    (:func:`_a3_a4_at`). Returns the largest ``overshoot^2 |a|^2`` of the accepted parts (an exact rational). A piece
+    across a chart boundary, an undecided sign or an enclosure that is too wide returns None."""
+    verdict = prepared.verdict
+    events, src = verdict.events, prepared.src
+    after = piece+1
+    if after >= len(events):
+        if not verdict.closed_turn:
+            return None
+        after = 0
+    (q, a), (q2, b) = events[piece].chart, events[after].chart
+    if q != q2 or not a.hi < b.lo:
+        return None
+    station = Box((a.hi+b.lo)/2, (a.hi+b.lo)/2)
+    e = Canonical(verdict.level)
+    try:
+        boxes = _Boxes(e, src.chart(verdict.rotation, q))
+        S = _horner(e, boxes.S, station)
+        nm = _horner(e, boxes.nm, station)
+        if _sign(e.sub(e.mul(src.c2.r*src.c2.r*src.mm, e.mul(S, S)), e.mul(nm, nm))) <= 0:
+            return None
+        if src.window2 is not None:
+            zs, S = _branch_z(e, src, boxes, station, branch)
+            z = e.div(zs, S)
+            offset = tuple(e.add(e.div(_horner(e, p, station), S), e.mul(z, x))
+                           for p, x in zip(boxes.num, src.c1.a, strict=True))
+            if not _in_window(e, src.c2, e.dot(offset, src.c2.w), e.dot(offset, src.c2.p1)):
+                return None
     except (_Undecided, _BudgetExhausted):
         return None
-
-
-def _end_stretch_in_reach(prepared, branch, angle, found, published, limit):
-    """Decision 53 for the directed stretch from a published end's angle to its matched events (``found``)."""
-    parts = _end_parts(prepared, angle, found)
-    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
-                                     for q, hull in parts)
-
-
-def _arc_in_reach(prepared, branch, x, y, published, limit):
-    """Decision 53 for the branch arc between the first-cylinder angles ``x`` and ``y`` (either order): a seam gap."""
-    e = Canonical(prepared.verdict.level)
+    chart = src.chart(verdict.rotation, q)
+    c1, c2 = src.c1, src.c2
+    # The plain interval form of the axial parameters cancels (two terms of size O(1) per unit of tau): bisect the
+    # hull until every part's enclosure meets the bound, within a fixed budget of parts.
     try:
-        parts = _parts([_lift(e, prepared.verdict.rotation, angle) for angle in (x, y)])
-    except (_Undecided, _ChartBoundary, _BudgetExhausted):
-        return False
-    return parts is not None and all(_stretch_in_reach(prepared, branch, q, hull, published, limit)
-                                     for q, hull in parts)
+        e = Canonical(verdict.level)
+        boxes = _Boxes(e, chart)
+        fold = _pboxes(e, src.F, chart.fold)
+        work, budget, worst = [Box(a.lo, b.hi)], _OVERSHOOT_PARTS, _ZERO
+        while work:
+            hull = work.pop()
+            z, height = _axial_enclosure(e, src, boxes, fold, hull, branch)
+            over1 = max(_ZERO, z.hi-c1.upper, c1.lower-z.lo)
+            over2 = max(_ZERO, height.hi-c2.upper, c2.lower-height.lo)
+            square = max(over1*over1*c1.aa, over2*over2*c2.aa)
+            if square <= limit:
+                worst = max(worst, square)
+                continue
+            budget -= 2
+            if budget < 0:
+                return None
+            mid = (hull.lo+hull.hi)/2
+            work += [Box(hull.lo, mid), Box(mid, hull.hi)]
+    except (_Undecided, _BudgetExhausted):
+        return None
+    return worst
+
+
+def _axial_enclosure(engine, src, boxes, fold, hull, branch):
+    """Enclosures ``(z, height)`` of the first and second axial parameters of the branch point over the ``tau`` box
+    ``hull``: the plain interval form intersected with the mean-value form at the midpoint (the plain form cancels;
+    the mean-value form needs a discriminant bounded away from zero on ``hull``, otherwise only the plain form)."""
+    e = engine
+    c1, c2 = src.c1, src.c2
+
+    def axial(box, zs):
+        S = _horner(e, boxes.S, box)
+        z = e.div(zs, S)
+        offset = tuple(e.add(e.div(_horner(e, p, box), S), e.mul(z, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+        return z, e.div(e.dot(offset, c2.a), src.aa2)
+
+    z, height = axial(hull, _branch_z_taylor(e, src, boxes, fold, hull, branch))
+    Q = e.neg(_horner(e, fold, hull))
+    if Q.lo <= 0:
+        return z, height
+    mid = Box((hull.lo+hull.hi)/2, (hull.lo+hull.hi)/2)
+    d = Box(hull.lo-mid.lo, hull.hi-mid.lo)
+    z0, h0 = axial(mid, _branch_z_taylor(e, src, boxes, fold, mid, branch))
+    # Derivatives over the hull: zs = (-b + branch 2 sqrt(aa2) sqrt(Q)) / (2 mm), z = zs / S, offset = num / S + z a1.
+    root = e.sqrt(Q)
+    zs = e.div(e.add(e.neg(_horner(e, boxes.b, hull)), e.mul(branch, e.mul(2, e.mul(e.sqrt(src.aa2), root)))),
+               2*src.mm)
+    dQ = e.neg(_horner(e, _bderiv(e, fold), hull))
+    dzs = e.div(e.add(e.neg(_horner(e, _bderiv(e, boxes.b), hull)),
+                      e.mul(branch, e.div(e.mul(e.sqrt(src.aa2), dQ), root))), 2*src.mm)
+    S, dS = _horner(e, boxes.S, hull), _horner(e, _bderiv(e, boxes.S), hull)
+    SS = e.mul(S, S)
+    dz = e.div(e.sub(e.mul(dzs, S), e.mul(zs, dS)), SS)
+    doffset = tuple(e.add(e.div(e.sub(e.mul(_horner(e, _bderiv(e, p), hull), S), e.mul(_horner(e, p, hull), dS)), SS),
+                          e.mul(dz, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+    dheight = e.div(e.dot(doffset, c2.a), src.aa2)
+    meet = lambda u, v: Box(max(u.lo, v.lo), min(u.hi, v.hi))
+    return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
+
+
+def _sqrt_upper(value):
+    """A rational upper bound of ``sqrt(value)`` (exact when ``value`` is a rational square)."""
+    exact_root = _rational_sqrt(value)
+    if exact_root is not None:
+        return exact_root
+    n, d = value.numerator, value.denominator
+    return Fraction(isqrt(n*d)+1, d)
 
 
 def _branch_z_taylor(engine, src, boxes, fold, hull, branch):

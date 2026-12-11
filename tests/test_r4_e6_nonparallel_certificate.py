@@ -243,17 +243,46 @@ def test_a_tiny_arc_at_the_start_of_a_closed_turn_is_not_a_full_turn():
     assert _refusal(first, second, curves, tolerance=1e-10) == "curve_order"
 
 
+def test_a_bridge_is_accepted_only_over_a_rounding_gap(monkeypatch):
+    # Owner decision 93 ("rounding gaps only"): a span over an empty piece is accepted only when an exact enclosure of
+    # the overshoot of each patch is at most the A6 resolution min(tolerance / 2, 16 ulp(L)); its cost is A3 plus
+    # that overshoot. The mitre's gap (3.05e-8 rad) is one (enclosure 2.5e-15 <= 16 ulp(1.365) = 3.6e-15); with the
+    # first cap lowered by 1e-14 the overshoot enclosure is 6.3e-13: within tolerance / 2 (decision 51 accepted it),
+    # far above rounding, so the legacy record refuses.
+    from anygeometry import r4_legacy_nonparallel_cylinders as module
+    first, second = _mitre()
+    resolution = lambda f, s, tolerance: min(Fraction(tolerance)/2, 16*module._ulp(module._largest(f, s)))**2
+    prepared = module._prepared(first, second, lambda: None)
+    bound = module._overshoot_bound(prepared, 1, 1, resolution(first, second, 1e-9))
+    assert bound is not None and 0 < bound <= Fraction(4, 10**15)**2
+    lowered = dataclasses.replace(first, height=first.height-1e-14)
+    prepared = module._prepared(lowered, second, lambda: None)
+    assert [m[1] for m in prepared.verdict.material] == [True, False, True]
+    assert module._overshoot_within_reach(prepared, 1, 1, (Fraction(1e-9)/2)**2)
+    assert module._overshoot_bound(prepared, 1, 1, resolution(lowered, second, 1e-9)) is None
+    monkeypatch.setattr(module, "certified_support", _legacy_records)
+    legacy = cylinder_cylinder_support(lowered, second, tolerance=1e-9)
+    assert len(legacy.curves) == 4
+    assert _refusal(lowered, second, legacy.curves, legacy.points, tolerance=1e-9) == "curve_on_empty_piece"
+
+
 def test_an_ulp_seam_must_also_be_within_reach_in_space():
     # Codex 3b r1 (medium): a 22-ulp gap at angle 1.5 passes the angular seam bound but is 2.4e-15 from the curves at
-    # tolerance 2^-48 (reach 1.8e-15); an exact seam still certifies.
+    # tolerance 2^-48 (reach 1.8e-15). Contract A (owner decisions 74, 82; slice 3 rewrite): the gap is covered in
+    # space by A4 of the two curves inside the one budget; at 2^-48 the A5 stated bound already refuses every record
+    # of this pair, exact seam included; where A5 holds (2^-40) the 2.4e-15 gap is far inside tolerance / 4 and
+    # certifies; a gap past the angular seam (25 ulps at 1.5 > 16 ulp(1.5)) still refuses as a seam.
     from anygeometry.exact_curves import CylinderIntersectionCurve
     first, second = _closed_pair(1., 1.)
 
     def arcs(gap):
         return [CylinderIntersectionCurve(first, second, a, b-a, branch, "linear")
                 for branch in (1, -1) for a, b in ((1., 1.5), (1.5+gap, 2.))]
-    assert _refusal(first, second, arcs(22*2.**-52), tolerance=2.**-48) == "seam"
-    _certify(first, second, arcs(0.), tolerance=2.**-48)
+    assert _refusal(first, second, arcs(22*2.**-52), tolerance=2.**-48) == "a5_stated_bound"
+    assert _refusal(first, second, arcs(0.), tolerance=2.**-48) == "a5_stated_bound"
+    _certify(first, second, arcs(0.), tolerance=2.**-40)
+    _certify(first, second, arcs(22*2.**-52), tolerance=2.**-40)
+    assert _refusal(first, second, arcs(25*2.**-52), tolerance=2.**-40) == "seam"
 
 
 def test_repeated_certification_of_a_cached_pair_stays_typed():
@@ -293,11 +322,17 @@ def _linear(first, second, a, b, branch=1):
 
 def test_an_end_inward_of_its_matched_event_must_be_within_reach():
     # Codex 3b r3 (high): an arc from a to 8a matched the event at -a and was read as covering [-a, 8a]; the omitted
-    # exact point at angle 0 is at least 0.0359 from the record (reach 0.00195).
+    # exact point at angle 0 is at least 0.0359 from the record (reach 0.00195). Contract A (owner decisions 74, 82;
+    # slice 3 rewrite): the inward shortfall is A4's, added to A3, so the record refuses on the one budget (the
+    # reported bound is at least the 0.0359 omission); the arc from the event itself certifies.
     a = 7*2.**-13
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**16+1, -a, 9*a)
     second = Cylinder((0., 0., 0.), (2.**-16, 0., 1.), (0., 1., 0.), 2., 2.**19)
-    assert _refusal(first, second, [_linear(first, second, a, 8*a)], tolerance=2.**-8) == "end_angle_not_at_event"
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        _certify(first, second, [_linear(first, second, a, 8*a)], tolerance=2.**-8)
+    assert caught.value.reason == "a3_a4_budget"
+    assert float(str(caught.value).rsplit(": ", 1)[1].rstrip(")")) >= 0.0359
+    _certify(first, second, [_linear(first, second, -a, 8*a)], tolerance=2.**-8)
 
 
 def test_a_bridged_empty_piece_must_lie_between_material_pieces_of_the_curve():

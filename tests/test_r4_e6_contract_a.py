@@ -711,3 +711,186 @@ def test_a_saved_context_cannot_stage_into_a_finished_call():
     assert certificate._MEMO == {}
     saved[0].run(certificate.certify_nonparallel_pair, first, second, result, 1e-9, lambda: None)
     assert len(certificate._MEMO) == 1
+
+
+# --- slice 3, Codex r15 (A3 clamp, A4 outward pieces, bridges, A5 samples, cell budget) ----------------------------
+
+def _certify_records(first, second, curves, tolerance):
+    return certificate.certify_nonparallel_pair(first, second, types.SimpleNamespace(curves=tuple(curves), points=()),
+                                                tolerance, lambda: None)
+
+
+def _refusal_of(first, second, curves, tolerance):
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as caught:
+        _certify_records(first, second, curves, tolerance)
+    return caught.value.reason
+
+
+def test_a_clamped_point_outside_a_fold_is_not_a_zero_of_the_model():
+    # Codex r15 high 1: two linear branches start 3.46e-13 rad outside the fold; the evaluator clamps the negative
+    # model discriminant to the point zeta = eps, which A3 took for a zero of Fm (A3 0, A3 + A4 4.4e-15). The
+    # radial chord alone exceeds tol / 4 at tol 1e-12.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 1+2.**-25, 4., 10*math.tau+1e-4, 9e-4)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 4.)
+    events = certificate._prepared(first, second, lambda: None).verdict.events
+    assert [sorted(event.tags[1]) for event in events] == [["window1_start"], ["fold"], ["window1_end"]]
+    end = float(events[2].angle.lo)
+    for gap in (3.5e-13,):
+        start = float(events[1].angle.lo)-gap
+        curves = [CylinderIntersectionCurve(first, second, start, end-start, b, "linear") for b in (1, -1)]
+        assert _refusal_of(first, second, curves, 1e-12) in ("a3_a4_budget", "a3_not_certified")
+
+
+def test_an_end_outward_past_a_cluster_pays_for_every_outward_piece():
+    # Codex r15 high 2: the positive cap event precedes the negative one by 1.6e-15 rad (material between them); a
+    # positive record starting 3.5e-10 rad before its cap matched both, faced the later one and skipped A4 because
+    # only the first outward piece was checked. Its start is 3.5e-10 from exact material (tol / 4 = 2.5e-10).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    u = 1.9
+    first = Cylinder((0., 0., -u), (0., 0., 1.), (1., 0., 0.), 1., 2*u+2.**-51, .55, .35)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), 2., 4.)
+    verdict = certificate._prepared(first, second, lambda: None).verdict
+    a, b = (float(event.angle.lo) for event in verdict.events[1:3])
+    assert 0 < b-a < 1e-14 and [m[1] for m in verdict.material] == [False, True, True]
+
+    def records(d):
+        return [CylinderIntersectionCurve(first, second, x, .9-x, branch, "linear") for x, branch in ((a-d, 1), (b, -1))]
+    _certify_records(first, second, records(0.), 1e-9)
+    assert _refusal_of(first, second, records(3.5e-10), 1e-9) == "a3_a4_budget"
+
+
+def test_a_curve_wholly_inside_a_bridged_gap_refuses():
+    # Codex r15 medium (decision 93): the mitre's middle records split at +-5e-9 leave a record [-5e-9, 5e-9] wholly
+    # inside the exact 3.05e-8 rad gap; a bridge joins material, a curve on no material piece is on an empty piece.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_r4_e6_nonparallel_certificate import _mitre
+    first, second = _mitre()
+    result = cylinder_cylinder_support(first, second, tolerance=1e-9)
+    _certify_records(first, second, result.curves, 1e-9)
+    cuts = [result.curves[1].start_angle, -5e-9, 5e-9, result.curves[2].sweep_angle]
+    curves = [result.curves[0], *[CylinderIntersectionCurve(first, second, x, y-x, 1, "linear")
+                                  for x, y in zip(cuts, cuts[1:])], result.curves[-1]]
+    assert _refusal_of(first, second, curves, 1e-9) == "curve_on_empty_piece"
+
+
+def test_an_interior_float_zero_root_is_not_taken_as_the_model_root():
+    # Codex r15 medium: at t = 0.5 the float root cancels to zero, but the real-model axial error is 6.97e-9 > tol / 8
+    # at tol 1e-9; only the evaluator's end snap (t = 0 or 1) is a decision of M_c.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    x = 1-5*2.**-29
+    first = Cylinder((0., x, -2.), (0., 0., 1.), (0., 1., 0.), x, 4., -.125, .25)
+    second = Cylinder((-2., 2.**-56, 0.), (1., 0., 0.), (0., 1., 0.), 2*x, 4.)
+    curve = CylinderIntersectionCurve(first, second, -2.**-50, 2.**-49, 1, "linear")
+    import numpy as np
+    assert curve._root(np.asarray([.5]))[5][0] == 0
+    prepared = certificate._prepared(first, second, lambda: None)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as caught:
+        certificate._a5_samples(prepared, curve, 1e-9, lambda: None)
+    assert caught.value.reason == "a5_sample"
+
+
+def test_both_halves_of_a_both_sine_curve_share_one_cell_budget(monkeypatch):
+    # Codex r15 medium: each half of a both_sine curve started a fresh 64-cell budget (up to 128 per curve).
+    first = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 6.)
+    second = Cylinder((0., -3., 0.), (0., 1., 0.), (0., 0., 1.), .5, 6.)
+    curve = cylinder_cylinder_support(first, second).curves[0]
+    assert curve.parameterization == "both_sine"
+    prepared = certificate._prepared(first, second, lambda: None)
+    model = certificate._CurveModel(certificate._FixedEngine(certificate._A3_LEVEL), prepared.src, curve)
+    (lo1, hi1, anchor1), (lo2, hi2, anchor2) = model.pieces
+    model.piece_bound(anchor1, lo1, hi1, lambda: None)
+    one = model.cells
+    model.piece_bound(anchor2, lo2, hi2, lambda: None)
+    assert one >= 1 and model.cells > one
+    monkeypatch.setattr(certificate, "_A3_CELLS", model.cells-1)
+    fresh = certificate._CurveModel(certificate._FixedEngine(certificate._A3_LEVEL), prepared.src, curve)
+    fresh.piece_bound(anchor1, lo1, hi1, lambda: None)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        fresh.piece_bound(anchor2, lo2, hi2, lambda: None)
+
+
+# --- slice 3, Codex r16 -----------------------------------------------------------------------------------------
+
+def test_vertical_needs_a_same_angle_exact_partner():
+    # Codex r16 high 1: the node method used |f1| |f2| without the factors' signs; at this end angle both the exact
+    # and the model discriminant are negative (no exact point at that angle), yet a bound was returned.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 1., 4., .1, 1.)
+    second = Cylinder((-3., .75, 0.), (1., 0., 0.), (0., 1., 0.), .25, 6.)
+    prepared = certificate._prepared(first, second, lambda: None)
+    end = math.pi/3+2*math.ulp(math.pi/3)
+    curve = CylinderIntersectionCurve(first, second, .1, end-.1, 1)
+    model = certificate._CurveModel(certificate._FixedEngine(2), prepared.src, curve)
+    angle = Fraction(curve.start_angle)+Fraction(curve.sweep_angle)
+    cs = certificate._trig_range(model.e, angle, angle)
+    assert len(model.nodes) == 1 and certificate._tp_eval(model.e, model.D, *cs).hi < 0
+    assert model.vertical(None, *cs) is None
+
+
+def test_an_end_outward_past_the_window_end_pays_its_stretch():
+    # Codex r16 high 2: an open window has no empty piece after its last event; a record starting 6 ulps before the
+    # window start (its cap event 1e-16 inside) walked off the list of outward pieces with all of them material and
+    # paid nothing (A3 + A4 = 0), although its start is 3.9e-8 from exact material (tol / 4 = 3.7e-8).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    cut = math.pi/3
+    start, record = cut+8*math.ulp(cut), cut+2*math.ulp(cut)
+    untrimmed = certificate._prepared(Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 2., 4., start, .125),
+                                      Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 6.), lambda: None)
+    cap = float(untrimmed.points[0][-1][2].lo)-1e-16
+    first = Cylinder((0., 0., cap), (0., 0., 1.), (0., 1., 0.), 2., 4., start, .125)
+    second = Cylinder((-3., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1., 6., 0., 1.)
+    prepared = certificate._prepared(first, second, lambda: None)
+    curve = CylinderIntersectionCurve(first, second, record, float(prepared.src.window1[1])-record, 1)
+    gap = abs(curve.evaluate(0)[2]-float(prepared.points[0][1][2].lo))
+    assert gap > 3.9e-8
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        _certify_records(first, second, [curve], 3.75*gap)
+
+
+def test_an_unsnapped_end_with_a_float_zero_root_is_sampled_against_the_model_root():
+    # Codex r16 medium: at t = 0 the float root of this linear record is zero without the evaluator's end snap; the
+    # real-model point is 8.08e-9 away (tol / 8 = 1.25e-9 at 1e-8).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    import numpy as np
+    radius, y = 1.3, -.45
+    cut = math.acos((1+y)/radius)
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), radius, 4., cut-.01, .25)
+    second = Cylinder((-3., y, 0.), (1., 0., 0.), (0., 1., 0.), 1., 6., 0., math.tau)
+    curve = CylinderIntersectionCurve(first, second, 1.1339578772560397, .125, 1)
+    assert curve._root(np.asarray([0.]))[5][0] == 0 and not certificate._evaluator_snaps(curve, np.asarray([0.]))[0]
+    prepared = certificate._prepared(first, second, lambda: None)
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal) as caught:
+        certificate._a5_samples(prepared, curve, 1e-8, lambda: None)
+    assert caught.value.reason == "a5_sample"
+
+
+def test_every_accepted_cell_counts_against_the_curve_budget():
+    # Codex r16 medium: only subdivision checked the budget; 64 leaves in one half and one more in the other passed.
+    model = object.__new__(certificate._CurveModel)
+    model.cells, model.nodes, model.beta = 0, (), 1
+    model.df = model.L = model.Lz = model.epsmax = 0
+    model.cell = lambda anchor, a, b: (0, 0) if anchor or b-a <= Fraction(1, 64) else None
+    model.piece_bound(False, Fraction(0), Fraction(1), lambda: None)
+    assert model.cells == certificate._A3_CELLS
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        model.piece_bound(True, Fraction(1), Fraction(2), lambda: None)
+
+
+def test_a5_takes_the_evaluator_decisions_per_scalar_parameter(monkeypatch):
+    # Codex r17 medium: a 33-point batch rounds b one ulp differently from the scalar evaluation the published points
+    # use; the batch snapped t = 0 (root 0), the scalar evaluator did not (root 2.56e-7), and A5 compared the published
+    # point with the wrong model root.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    import numpy as np
+    vec = (.6749560745552177, .9853743274800565, .8819450972730667)
+    second = Cylinder((0., 0., 0.), vec, tuple(float(x) for x in np.cross(vec, (0., 0., 1.))), 1.0000000000000127, 8.)
+    first = Cylinder((0., 0., -1.540976256992437), (0., 0., 1.), (1., 0., 0.), 1., 8.)
+    curve = CylinderIntersectionCurve(first, second, 2.541022405398213, .125, 1)
+    # Whether batch and scalar differ here depends on the NumPy backend (Codex r18); the decisions must be scalar.
+    shapes, snaps = [], certificate._evaluator_snaps
+    monkeypatch.setattr(certificate, "_evaluator_snaps", lambda c, t: (shapes.append(np.shape(t)), snaps(c, t))[1])
+    prepared = certificate._prepared(first, second, lambda: None)
+    certificate._a5_samples(prepared, curve, 1e-8, lambda: None)
+    assert shapes and all(shape == () for shape in shapes)
