@@ -108,3 +108,36 @@ def test_a_callback_that_removes_a_face_ends_r4_planning_typed():
         with pytest.raises(GeometryError, match="geometry changed during intersection planning"):
             plan_intersections(fixture.model, handles, policy=policy)
     assert removed == [b]
+
+
+# Codex review round 2 (decision 102).
+
+def test_an_unrepresentable_plane_cylinder_arc_refuses_typed():
+    """Finite arc coefficients whose points are not representable: the arc evaluated to (inf, 0, 0)."""
+    cylinder = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., -.25, .5)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+        plane_cylinder_support(Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), cylinder)
+
+
+def test_a_callback_that_removes_a_face_inside_a_transaction_ends_r4_planning_typed():
+    """The committed revision does not move inside an open transaction; the edit is still seen."""
+    from anygeometry import plan_intersections
+    from anygeometry.batch_intersections import IntersectionBatchPolicy
+    from test_r4_coincident_cylinders import INNER
+
+    fixture = Sectors()
+    a = fixture.face(OUTER, (0, 4), radius=65)
+    b = fixture.face(INNER, (1, 3), radius=65)
+    removed = []
+
+    def cancel():
+        if not removed:
+            removed.append(b)
+            fixture.model.remove_face(b)
+        return False
+    policy = IntersectionBatchPolicy(max_candidate_pairs=10, cancellation_check=cancel)
+    handles = tuple(fixture.model.handle("face", face) for face in (a, b))
+    with pytest.raises(GeometryError, match="geometry changed during intersection planning"):
+        with fixture.model.transaction(), experimental_trim_membership(), experimental_angular_patch():
+            plan_intersections(fixture.model, handles, policy=policy)
+    assert removed == [b]

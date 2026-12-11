@@ -60,6 +60,9 @@ def _rounded_arc(data, first, last, tolerance):
     sweep = _float(_mid(last)-_mid(first))
     if not all(isfinite(value) for value in (*fc, *fu, *fv, start, sweep)) or sweep == 0:
         raise R4SupportRefusal("rounded output would collapse the angular event interval")
+    if not all(isfinite(abs(c)+abs(x)+abs(y)) for c, x, y in zip(fc, fu, fv, strict=True)):
+        # Decision 102: |c + x cos + y sin| <= |c|+|x|+|y|; an arc whose points may not be representable refuses.
+        raise R4SupportRefusal("nonfinite plane/cylinder output")
     rounded_end = Fraction(start)+Fraction(sweep)
     angular_error = max(_error(start, first), _error(rounded_end, last))
     coefficient_error = sum(

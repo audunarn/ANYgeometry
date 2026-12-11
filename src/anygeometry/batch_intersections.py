@@ -3262,6 +3262,9 @@ def _prepare_intersections(model, operands, *, policy, route,
     face_contacts=[]
     examined = 0
     candidate_pairs = 0
+    # Decision 102: with an R4 context on, the planned faces as read here; a poll whose callback edits one of them
+    # (committed, or inside an open transaction, where the revision does not move) ends the plan.
+    r4_faces = {face_id: model.faces[face_id] for face_id in faces} if _r4_routes_active() else None
     def check_cancellation():
         if _stages is not None:
             # Host-only polling wraps caller errors so they cannot become a
@@ -3274,9 +3277,11 @@ def _prepare_intersections(model, operands, *, policy, route,
         elif policy.cancellation_check is not None:
             if policy.cancellation_check():
                 raise GeometryError("intersection planning cancelled")
-            if model.revision != revision and _r4_routes_active():
-                # Decision 102: the R4 routes read live model faces; a callback that edits the model ends the
-                # plan here, as the final source check would, instead of failing on the missing face.
+            if r4_faces is not None and (model.revision != revision or any(
+                    face_id not in model.faces or model.faces[face_id] is not face
+                    for face_id, face in r4_faces.items())):
+                # The R4 routes read live model faces: end here, with the final source check's error, instead of
+                # failing on a missing face.
                 raise GeometryError("geometry changed during intersection planning")
     def check_pair():
         nonlocal candidate_pairs
