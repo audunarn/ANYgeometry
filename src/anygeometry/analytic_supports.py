@@ -447,6 +447,13 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
             refuse_separated_affine_pair(first, second, first_frame, second_frame)
         certify_parallel_pair(first, second, result, tolerance, check, candidates=candidates)
         return result
+    # Owner decision 81 (Codex r5): the pair (a private read-only snapshot) and the tolerance (one exact double) are
+    # read once, before the first call of the caller's check; the producer, the decision-72 repair and the
+    # certificate all read these, so a callback that mutates the caller's objects changes nothing. The callback is
+    # trusted to cancel (return true or raise), not to mutate.
+    from .r4_legacy_nonparallel_cylinders import _snapshot
+    first, second, tolerance = _snapshot(first), _snapshot(second), float(tolerance)
+    cross = np.cross(first.axis, second.axis)
     e1, e2 = first.radial_direction, first.circumferential_direction
     # D/4 = |a1 x a2|^2*r2^2 - ((base-o2).(a1 x a2))^2.
     n0 = float((first.origin-second.origin) @ cross)

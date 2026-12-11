@@ -536,3 +536,148 @@ def test_a_malformed_point_refuses_typed():
     first, second, result = _tee()
     with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="record_not_bound"):
         _certify(first, second, SimpleNamespace(curves=result.curves, points=(np.array(0.),)), 1e-9)
+
+
+# --- owner decision 81 (Codex r5): pair, tolerance and nodes read once at entry; memoised only after a clean return ---
+
+def _record_bits(result):
+    return ([(c.start_angle, c.sweep_angle, c.branch, c.parameterization, tuple(map(float, c.evaluate(0.))),
+              tuple(map(float, c.evaluate(1.)))) for c in result.curves],
+            [tuple(map(float, p)) for p in result.points])
+
+
+def _in_frame(name):
+    frame = sys._getframe(2)
+    while frame is not None:
+        if frame.f_code.co_name == name and frame.f_globals.get("__name__") == certificate.__name__:
+            return True
+        frame = frame.f_back
+    return False
+
+
+@pytest.mark.parametrize("pair", ["threads", "tee"])
+def test_a_callback_cannot_move_the_pair_the_producer_reads(pair):
+    # Codex r5 HIGH 1: the callback translates both caller origins by +8 at the producer's first poll; the proof used
+    # the original pair while the decision-72 repair (threads) or publication (tee) read the moved one.
+    def pair_of():
+        return (_main(), _threads_second()) if pair == "threads" else (_main(), _tee()[1])
+    certificate._MEMO.clear()
+    clean = _record_bits(cylinder_cylinder_support(*pair_of(), tolerance=1e-9))
+    first, second = pair_of()
+    moved = []
+
+    def poll():
+        if not moved:
+            moved.append(1)
+            for cylinder in (first, second):
+                cylinder.origin.flags.writeable = True
+                cylinder.origin[0] += 8.
+        return False
+    certificate._MEMO.clear()
+    result = cylinder_cylinder_support(first, second, tolerance=1e-9, cancellation_check=poll)
+    assert moved and _record_bits(result) == clean
+
+
+def test_a_tolerance_is_read_once():
+    # Codex r5 HIGH 2: a float subclass whose __float__ relaxes from 1e-9 to 0.01 once the check has run.
+    from types import SimpleNamespace
+    first, second = _tangent_pair()
+    flipped = []
+
+    class Relaxing(float):
+        def __float__(self):
+            return .01 if flipped else 1e-9
+
+    def check():
+        flipped.append(1)
+    record = SimpleNamespace(curves=(), points=((0.001, 1., 0.),))
+    certificate._MEMO.clear()
+    with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
+        certificate.certify_nonparallel_pair(first, second, record, Relaxing(1e-9), check)
+    flipped.clear()
+    certificate._MEMO.clear()
+    clean = _record_bits(cylinder_cylinder_support(*_tangent_pair(), tolerance=1e-9))
+    certificate._MEMO.clear()
+    assert _record_bits(cylinder_cylinder_support(first, second, tolerance=Relaxing(1e-9),
+                                                  cancellation_check=lambda: bool(flipped.append(1)))) == clean
+
+
+def test_a_late_callback_failure_leaves_no_memo_entry():
+    # Codex r5 MEDIUM 1: a failure of the check after the verdict was prepared left a _Prepared entry in the memo.
+    first, second, result = _tee()
+
+    class Late(Exception):
+        pass
+
+    def check():
+        if _in_frame("_certify") and not _in_frame("_prepared"):
+            raise Late
+    certificate._MEMO.clear()
+    with pytest.raises(Late):
+        certificate.certify_nonparallel_pair(first, second, result, 1e-9, check)
+    assert certificate._MEMO == {}
+    other = _tee()[1]
+    certificate._MEMO.clear()
+    with pytest.raises(Late):
+        cylinder_cylinder_support(_main(), other, tolerance=1e-9, cancellation_check=lambda: check() or False)
+    assert certificate._MEMO == {}
+    # A clean return is memoised.
+    certificate._MEMO.clear()
+    certificate.certify_nonparallel_pair(first, second, result, 1e-9, lambda: None)
+    assert len(certificate._MEMO) == 1
+
+
+def test_nodes_are_read_once():
+    # Codex r5 MEDIUM 2: a check that clears the caller's nodes dict suppressed node_identity.
+    first, second, result = _tee()
+    for check_of in (lambda nodes: (lambda: None), lambda nodes: nodes.clear):
+        nodes = {42: object()}
+        certificate._MEMO.clear()
+        with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="node_identity"):
+            certificate.certify_nonparallel_pair(first, second, result, 1e-9, check_of(nodes), nodes=nodes)
+
+
+def test_a_guard_passed_in_still_raises_the_original():
+    # Codex r5 LOW 1: a _Guarded passed to the certificate leaked the private _CallerFailure.
+    first, second, result = _tee()
+    mine = certificate._ChartBoundary()
+
+    def check():
+        raise mine
+    certificate._MEMO.clear()
+    with pytest.raises(certificate._ChartBoundary) as caught:
+        certificate.certify_nonparallel_pair(first, second, result, 1e-9, certificate._Guarded(check))
+    assert caught.value is mine
+    assert certificate._MEMO == {}
+
+
+def test_a_reentrant_clean_call_is_not_memoised_before_the_outer_call_ends():
+    # Codex r6 MEDIUM 2: a callback certifies the same pair with a no-op check, then raises.
+    first, second, result = _tee()
+
+    class Late(Exception):
+        pass
+    entered = []
+
+    def check():
+        if not entered:
+            entered.append(1)
+            certificate.certify_nonparallel_pair(first, second, result, 1e-9, lambda: None)
+            raise Late
+    certificate._MEMO.clear()
+    with pytest.raises(Late):
+        certificate.certify_nonparallel_pair(first, second, result, 1e-9, check)
+    assert entered and certificate._MEMO == {}
+
+
+def test_eviction_tolerates_a_concurrently_evicted_key(monkeypatch):
+    # Codex r6 MEDIUM 1: another publisher evicted the oldest key between this one's choice and its pop.
+    class Raced(dict):
+        def __iter__(self):
+            yield ("evicted elsewhere",)
+    memo = Raced((("old", k), k) for k in range(certificate._MEMO_SIZE))
+    monkeypatch.setattr(certificate, "_MEMO", memo)
+    guard = certificate._Guarded(lambda: None)
+    guard.pending[("new",)] = "hit"
+    certificate._publish(guard, None)
+    assert memo[("new",)] == "hit"

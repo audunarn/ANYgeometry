@@ -43,6 +43,7 @@ piece of its branch is material.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, floor, isqrt, tau as _TAU
@@ -1123,38 +1124,81 @@ class _CallerFailure(BaseException):
 
 class _Guarded:
     """The caller's ``check`` as seen inside the certificate: its first failure is kept and re-raised on every later
-    call as :class:`_CallerFailure`."""
+    call as :class:`_CallerFailure`. ``pending``: memo entries computed under this guard, published to ``_MEMO`` only
+    when the outermost boundary ends cleanly (owner decision 81)."""
 
-    __slots__ = ("check", "failed")
+    __slots__ = ("check", "failed", "pending")
 
     def __init__(self, check):
-        self.check, self.failed = check, None
+        self.check, self.failed, self.pending = check, None, {}
 
     def __call__(self):
         if self.failed is None:
             try:
                 self.check()
                 return
+            except _CallerFailure as error:         # a guard passed in from outside (Codex r5 LOW 1): its original
+                self.failed = error.error
             except BaseException as error:
                 self.failed = error
         raise _CallerFailure(self.failed)
 
 
+# The guard of the outermost boundary now running (owner decision 81): a ``_Guarded`` the caller passes in is not it,
+# so it is wrapped like any other callback.
+_ACTIVE = ContextVar("anygeometry_nonparallel_guard", default=None)
+
+
 def _with_caller(check, body):
     """Run ``body(guarded check)``. The outermost boundary (the one that wrapped ``check``) re-raises the caller's
-    original exception once ``check`` has failed, whatever ``body`` did with it; nested boundaries pass it on."""
-    if type(check) is _Guarded:
+    original exception once ``check`` has failed, whatever ``body`` did with it; nested boundaries pass it on.
+
+    The callback is trusted to cancel, not to mutate (owner decision 81): ``check`` cancels by raising (its return
+    value is ignored here; the producer's ``cancellation_check`` returning true is turned into a raise by the
+    producer), and its exception is the caller's; everything the certificate reads from the caller (pair, record, tolerance, node count)
+    is read once before the first call of ``check``, so a callback that mutates the caller's objects cannot change
+    what is proved or published. Memo entries are published only when a boundary ends without a callback failure and
+    with a result or a typed refusal (``RoundCylinderRefusal``); a boundary entered from inside another one's callback
+    hands them to that outer boundary, so nothing is memoised before the outermost call ends cleanly (Codex r6)."""
+    outer = _ACTIVE.get()
+    if check is not None and check is outer:
         return body(check)
     guard = _Guarded(check)
+    token = _ACTIVE.set(guard)
+    clean = False
     try:
         out = body(guard)
+        clean = guard.failed is None
+    except RoundCylinderRefusal:
+        if guard.failed is not None:
+            raise guard.failed from None
+        clean = True
+        raise
     except BaseException:
         if guard.failed is not None:
             raise guard.failed from None
         raise
+    finally:
+        _ACTIVE.reset(token)
+        if clean:
+            _publish(guard, outer)
+        guard.pending.clear()
     if guard.failed is not None:
         raise guard.failed
     return out
+
+
+def _publish(guard, outer):
+    if outer is not None:
+        outer.pending.update(guard.pending)
+        return
+    for key, hit in guard.pending.items():
+        if key not in _MEMO and len(_MEMO) >= _MEMO_SIZE:
+            try:
+                _MEMO.pop(next(iter(_MEMO)), None)  # concurrent calls may evict the same oldest key (Codex r6)
+            except (RuntimeError, StopIteration):
+                pass
+        _MEMO[key] = hit
 
 
 def _snapshot(cylinder):
@@ -1196,6 +1240,8 @@ def _prepared_snapshot(first, second, check):
     key = (_stored_key(first), _stored_key(second))
     hit = _MEMO.get(key)
     if hit is None:
+        hit = check.pending.get(key)
+    if hit is None:
         try:
             hit = _prepare(first, second, check)
         except RoundCylinderRefusal as refusal:
@@ -1213,9 +1259,7 @@ def _prepared_snapshot(first, second, check):
                                                             str(error) or type(error).__name__)))
         if check.failed is not None:
             raise _CallerFailure(check.failed)      # never memoise a call the caller's check took part in failing
-        if len(_MEMO) >= _MEMO_SIZE:
-            _MEMO.pop(next(iter(_MEMO)))
-        _MEMO[key] = hit
+        check.pending[key] = hit                    # memoised when the outermost boundary returns cleanly (d81)
     if isinstance(hit, tuple):
         import sys
         module, name, reason, message = hit
@@ -1395,6 +1439,10 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
 
     Returns :class:`NonparallelCertificate`. The interior positional bound of each curve is slice 3c.
     """
+    # Owner decision 81: the tolerance (one exact double) and the node count are read once, before the first call of
+    # the caller's check; the pair and the record are snapshotted in ``_certify`` before it too.
+    tolerance = float(tolerance)
+    nodes = None if nodes is None else len(nodes)
     return _with_caller(check, lambda guard: _certify(first, second, result, tolerance, guard, nodes))
 
 
@@ -1438,8 +1486,8 @@ def _certify(first, second, result, tolerance, check, nodes):
                 below.add((b, lo, hi))
             return True
         return _run_in_reach(prepared, b, i, j, published, limit)
-    if nodes is not None and len(nodes) != verdict.double_folds:
-        raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {len(nodes)}, exact {verdict.double_folds}")
+    if nodes is not None and nodes != verdict.double_folds:
+        raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {nodes}, exact {verdict.double_folds}")
     events, material = verdict.events, verdict.material
     n, pieces = len(events), len(material)
     closed = verdict.closed_turn
