@@ -202,3 +202,124 @@ def test_a_seam_face_that_only_r4_validates_still_saves():
         assert _bytes(to_dict(from_dict(document))) == _bytes(document)
         with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
             certificate_for(model, face)
+
+
+# Owner decisions 94 and 95: an interior-edge record replays its proof on save and load with only the
+# supported input range lifted; certified serialization and insert_model keep refusing.
+
+def _capped_sector():
+    from test_interior_edges import _add_cap
+    from test_r4_cylinder_ordering import _plate
+    from test_r4_cylinder_ordering import _sector as cap_sector
+
+    model, side = cap_sector(native_end_offsets=(0, 2**-34))
+    edge, _ = _add_cap(model, side, _plate(model, 1))
+    return model, side, edge
+
+
+def _cone_graph():
+    from test_r4_cone_interior import _applied_cone_partition
+
+    model, edge, cylinder, proof = _applied_cone_partition(2.0)
+    model.add_interior_edge(edge, (cylinder,), proof)
+    return model, proof.cone_faces[0], edge
+
+
+# (fixture, coarse tolerance, bound): B4 lifts the cap sector, B3 the two cone cells of the cone graph.
+INTERIOR_CASES = [(_capped_sector, TolerancePolicy(length=0.3, relative_length=2.0**-72), "B4"),
+                  (_cone_graph, TolerancePolicy(length=120/2.0**52, relative_length=1e-11), "B3")]
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+@pytest.mark.parametrize("build, tolerance, bound", INTERIOR_CASES)
+def test_an_interior_edge_record_saves_and_loads_outside_the_range(tmp_path, build, tolerance, bound, guarded):
+    from contextlib import nullcontext
+
+    model, face, edge = build()
+    inside = to_dict(model)
+    original_tolerance = model.tolerance
+    model.set_document_settings(tolerance=tolerance)
+    with experimental_trim_membership() if guarded else nullcontext():
+        document = to_dict(model)
+        loaded = from_dict(document)
+        assert _bytes(to_dict(loaded)) == _bytes(document)
+        assert loaded.interior_edges == model.interior_edges
+        write_geometry(tmp_path/"model.json.gz", model)
+        assert _bytes(to_dict(read_geometry(tmp_path/"model.json.gz"))) == _bytes(document)
+        assert _bytes(to_dict(restore_model_transfer(capture_model_transfer(model)))) == _bytes(document)
+        model.restore_topology(model.topology_snapshot())
+        # Back inside the range, the loaded model saves the bytes it saved before (two settings edits later).
+        loaded.set_document_settings(tolerance=original_tolerance)
+        back = to_dict(loaded)
+        assert back["revision"] == inside["revision"] + 2
+        assert _bytes({**back, "revision": None, "checksum": None}) == _bytes({**inside, "revision": None,
+                                                                               "checksum": None})
+        model.set_document_settings(tolerance=original_tolerance)
+        assert _bytes(to_dict(model)) == _bytes(back)
+        model.set_document_settings(tolerance=tolerance)
+    # Every geometric decision on the out-of-range model still refuses.
+    refusal = f"input_range: {bound}"
+    for owner in (model, from_dict(document)):
+        with experimental_trim_membership():
+            with pytest.raises(TrimMembershipRefusal, match=refusal):
+                certificate_for(owner, face)
+            assert any(refusal in problem for problem in owner.validate_topology())
+            with pytest.raises(ValueError, match=refusal):
+                _qualified_model_state(owner)
+            with pytest.raises(ValueError, match=f"{refusal}|clean strict audit"):
+                to_dict(owner, certified=True)
+
+
+def test_an_interior_edge_record_wrong_for_another_reason_still_refuses():
+    from contextlib import nullcontext
+    from copy import deepcopy
+    from dataclasses import replace
+    from fractions import Fraction as F
+
+    from anygeometry.serialization import _checksum
+
+    model, _, edge = _capped_sector()
+    model.set_document_settings(tolerance=TolerancePolicy(length=0.3, relative_length=2.0**-72))
+    document = to_dict(model)
+    changed = deepcopy(document)
+    changed["interior_edges"][0]["provenance"]["endpoints"][0]["ruling"]["parameter"] = "1/3"
+    changed["checksum"] = _checksum(changed)
+    for guarded in (False, True):
+        with experimental_trim_membership() if guarded else nullcontext():
+            with pytest.raises(ValueError, match="original ruling"):
+                from_dict(changed)
+    # The same wrong record held in memory refuses the save.
+    record = model.interior_edges[edge]
+    proof = record.provenance
+    station = proof.endpoint_stations[0]
+    wrong = replace(proof, endpoint_stations=(replace(station, ruling=replace(station.ruling, parameter=F(1, 3))),
+                                              *proof.endpoint_stations[1:]))
+    model._interior_edges[edge] = replace(record, provenance=wrong)        # noqa: SLF001
+    for guarded in (False, True):
+        with experimental_trim_membership() if guarded else nullcontext():
+            with pytest.raises(ValueError, match="original ruling"):
+                to_dict(model)
+    # A record whose source tolerance the model no longer allows is not an input-range question either.
+    model, _, _ = _capped_sector()
+    model.set_document_settings(tolerance=TolerancePolicy(length=2.0**-60, relative_length=2.0**-72))
+    for guarded in (False, True):
+        with experimental_trim_membership() if guarded else nullcontext():
+            with pytest.raises(ValueError, match="tolerance exceeds"):
+                to_dict(model)
+
+
+def test_insert_model_of_an_out_of_range_source_still_refuses():
+    """Decision 95: inserting is an edit of the destination, not a save."""
+    from anygeometry import GeometryModel
+
+    model, _ = _outside(_sector, 2.0**-60)
+    destination = GeometryModel()
+    before = to_dict(destination)
+    with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3"):
+        destination.insert_model(model)
+    assert to_dict(destination) == before
+    capped, _, _ = _capped_sector()
+    capped.set_document_settings(tolerance=TolerancePolicy(length=0.3, relative_length=2.0**-72))
+    with experimental_trim_membership(), pytest.raises(ValueError, match="cannot remap"):
+        destination.insert_model(capped)
+    assert to_dict(destination) == before

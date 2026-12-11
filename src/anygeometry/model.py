@@ -5186,7 +5186,7 @@ class GeometryModel:
     def validate_topology(self) -> Tuple[str, ...]:
         """Return deterministic topology errors without mutating the model."""
 
-        from .r4_trim_membership import stored_face_validation
+        from .r4_trim_membership import replay_interior_edges, stored_face_validation
 
         errors: List[str] = []
         for vertex_id, vertex in sorted(self.vertices.items()):
@@ -5295,7 +5295,7 @@ class GeometryModel:
         from .solid_regions import validate_regions
         errors.extend(validate_regions(self))
         try:
-            self._validate_interior_edges()
+            replay_interior_edges(self, self._validate_interior_edges)
         except GeometryError as error:
             errors.append(str(error))
         return tuple(errors)

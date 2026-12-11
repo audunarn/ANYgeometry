@@ -307,6 +307,32 @@ def stored_face_validation(model, face_id):
         _coverage.reset(token)
 
 
+def replay_interior_edges(model, replay):
+    """``replay()`` the interior-edge records of ``model``; while persisting it, lift the input range alone (decision 94).
+
+    The replay runs unchanged first. Only if it refuses inside ``persisting_document(model)`` does it run once more
+    with the supported input range lifted; every other check of the proof still applies, and the original
+    refusal is raised if that replay also refuses. A replay that needed the lift marks the save as unsupported,
+    so its qualification never gates a geometric query.
+    """
+    try:
+        replay()
+        return
+    except GeometryError as error:
+        scope = _persisting.get()
+        if not (type(scope) is tuple and scope[0] is model):
+            raise
+        refusal = error
+    lifted = _persisting.set(_RANGE_LIFTED)
+    try:
+        replay()
+    except GeometryError:
+        raise refusal from None
+    finally:
+        _persisting.reset(lifted)
+    scope[1].append("interior_edges")
+
+
 def _r4_accepts(model, face_id):
     from .r4_periodic_chart import validate_authored_angular_face
 
