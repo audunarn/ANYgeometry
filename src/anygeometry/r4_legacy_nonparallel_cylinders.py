@@ -2613,9 +2613,16 @@ class _CurveModel:
         e, curve = self.e, self.curve
         # Codex r17: the evaluator's float decisions are taken per scalar parameter, as the published points are
         # evaluated (``r4_published_span._singleton_points``); a batch can round differently.
-        snapped = [bool(np.ravel(_evaluator_snaps(curve, float(t)))[0]) for t in ts]
-        near = {node.sign: [bool(np.ravel(_node_half(curve, node, curve._angle(float(t))[0])[3] >= 0)[0]) for t in ts]
-                for node in self.nodes}
+        # Only t = 0 and t = 1 can snap (both of the evaluator's masks require them).
+        snapped = [t in (0, 1) and bool(np.ravel(_evaluator_snaps(curve, float(t)))[0]) for t in ts]
+        # The node form choice (``cos psi >= 0``, cos psi of order 1) from the batch, redone per scalar where the batch
+        # value is within 2^-20 of the switch (batch and scalar results differ by a few ulps).
+        floats = np.asarray([float(t) for t in ts])
+        near = {}
+        for node in self.nodes:
+            cos_psi = _node_half(curve, node, curve._angle(floats)[0])[3]
+            near[node.sign] = [bool(np.ravel(_node_half(curve, node, curve._angle(float(t))[0])[3] >= 0)[0])
+                               if abs(value) <= 2.**-20 else bool(value >= 0) for t, value in zip(ts, cos_psi)]
         form = curve.parameterization
         base = [[_fi(v) for v in (p[(0, 0)], p[(1, 0)], p[(0, 1)])] for p in self.base]
         b = [_fi(self.b.get(key, Box(_ZERO, _ZERO))) for key in ((0, 0), (1, 0), (0, 1))]
