@@ -226,9 +226,9 @@ def test_a_cluster_over_a_material_piece_beyond_the_a6_resolution_refuses():
 
 def test_a_cluster_over_an_empty_piece_beyond_reach_refuses():
     # Codex 3b r1 (high), owner decision 88 input: one published end matched both cap crossings (+-0.0038 rad, 4.8e-4
-    # apart in space) of an empty piece on which the curve rises about 0.24 above the cap. Contract A (slice 3, owner
+    # apart in space) of an empty piece on which the curve rises about 0.25 above the cap. Contract A (slice 3, owner
     # decision 97): a cluster's empty pieces are A4's (the end's overshoot), no longer the gap guard's; at this pair's
-    # extent (2^26) the A5 stated bound refuses every record at 2^-8 before A3 + A4 is computed.
+    # extent (2^26) the A5 stated bound refuses at 2^-8 (the record reaches it with curves) before A3 + A4 is computed.
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**-4, (2+2.**-4)*2.**19-.25, -.25, .5)
     second = Cylinder((0., 0., 0.), (2.**-19, 0., 1.), (0., 1., 0.), 2., 2.**26)
     with pytest.raises(NonparallelCylinderCertificateRefusal, match="a5_stated_bound"):
@@ -321,7 +321,8 @@ def test_a_single_match_far_from_the_end_angle_refuses():
     # published before (one branch-1 curve from that end) is given to the certificate directly. Contract A (slice 3,
     # owner decision 97): the end-angle check (end_angle_not_at_event) is removed; the end's angle against its facing
     # event is A4's (shortfall and overshoot in space, added to A3), so no input reaches the old guard and the record
-    # refuses on the one budget, its bound at least the 0.0078 rise; the curve from the event itself certifies.
+    # refuses on the one budget, its bound at least the 0.0078 rise; the curve from 7*2^-13 (6.5e-11 rad before the
+    # event, within reach) certifies.
     from anygeometry.exact_curves import CylinderIntersectionCurve
     first, second = _single_match_pair()
     curve = CylinderIntersectionCurve(first, second, -0.0008544922654893497, 0.007690429765489349, 1)
