@@ -208,14 +208,30 @@ def test_equal_radius_tee_folds_are_exact_nodes():
     assert len(result.curves) >= 4
 
 
+def test_a_cluster_over_a_material_piece_beyond_the_a6_resolution_refuses():
+    # Decision 42 gap guard (owner decision 97): one published end within reach of two exact features refuses unless
+    # each material run between them is an A6 run. The fold (1.10403099) and the second-window start 2.5e-7 rad later
+    # bound a piece material on both branches; main's record (tolerance 1e-9) is certified up to 2^-12, and from 2^-10
+    # each square arc's end at the fold also reaches the window start across that piece, far above 16 ulp(L).
+    first = _main()
+    second = Cylinder((-1.2, 0., -2.), (0., 0., 1.), (1., 0., 0.), .45, 4., HALF_PI-1e-3, HALF_PI)
+    curves = cylinder_cylinder_support(first, second, tolerance=1e-9).curves
+    assert [(c.branch, c.parameterization) for c in curves] == [(-1, "left_square"), (1, "left_square"),
+                                                                 (-1, "linear")]
+    assert [m[1] for m in exact_nonparallel_verdict(first, second).material] == [False, True, False, False]
+    _certify(first, second, curves, tolerance=2.**-12)
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match=r"features_not_separated \(events \[1, 2\]\)"):
+        _certify(first, second, curves, tolerance=2.**-10)
+
+
 def test_a_cluster_over_an_empty_piece_beyond_reach_refuses():
-    # Codex 3b r1 (high): one published end matched both sides of an empty piece on which the curve rises 0.25 above
-    # the first cylinder's cap; the cluster's whole stretch must lie within reach. Owner decision 88: a first radius of
-    # 2^-4 puts the two cap crossings (+-0.0038 rad) farther apart than the angular tolerance (no chart merge) but
-    # 4.8e-4 apart in space, within reach (2^-9), while the curve between them rises about 0.24 above the cap.
+    # Codex 3b r1 (high), owner decision 88 input: one published end matched both cap crossings (+-0.0038 rad, 4.8e-4
+    # apart in space) of an empty piece on which the curve rises about 0.24 above the cap. Contract A (slice 3, owner
+    # decision 97): a cluster's empty pieces are A4's (the end's overshoot), no longer the gap guard's; at this pair's
+    # extent (2^26) the A5 stated bound refuses every record at 2^-8 before A3 + A4 is computed.
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**-4, (2+2.**-4)*2.**19-.25, -.25, .5)
     second = Cylinder((0., 0., 0.), (2.**-19, 0., 1.), (0., 1., 0.), 2., 2.**26)
-    with pytest.raises(NonparallelCylinderCertificateRefusal, match="features_not_separated"):
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="a5_stated_bound"):
         cylinder_cylinder_support(first, second, tolerance=2.**-8)
 
 
@@ -302,11 +318,19 @@ def test_a_single_match_far_from_the_end_angle_refuses():
     # Codex 3b r2 (high): the published end at angle ~-a lies within reach in 3D of the second-window event at ~+a only;
     # between them the curve rises 0.0078 above the cap (reach 0.00195). Owner decision 88: the legacy chart puts that
     # end on two of its own plane events 7.8e-11 rad apart, a merge now refused first (decision 79), so the record it
-    # published before (one branch-1 curve from that end) is given to the certificate directly.
+    # published before (one branch-1 curve from that end) is given to the certificate directly. Contract A (slice 3,
+    # owner decision 97): the end-angle check (end_angle_not_at_event) is removed; the end's angle against its facing
+    # event is A4's (shortfall and overshoot in space, added to A3), so no input reaches the old guard and the record
+    # refuses on the one budget, its bound at least the 0.0078 rise; the curve from the event itself certifies.
     from anygeometry.exact_curves import CylinderIntersectionCurve
     first, second = _single_match_pair()
     curve = CylinderIntersectionCurve(first, second, -0.0008544922654893497, 0.007690429765489349, 1)
-    assert _refusal(first, second, [curve], tolerance=2.**-8) == "end_angle_not_at_event"
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        _certify(first, second, [curve], tolerance=2.**-8)
+    assert caught.value.reason == "a3_a4_budget"
+    assert float(str(caught.value).rsplit(": ", 1)[1].rstrip(")")) >= 0.0078
+    a = 7*2.**-13
+    _certify(first, second, [CylinderIntersectionCurve(first, second, a, 0.0068359375-a, 1)], tolerance=2.**-8)
 
 
 def test_the_single_match_input_refuses_its_chart_merge():
