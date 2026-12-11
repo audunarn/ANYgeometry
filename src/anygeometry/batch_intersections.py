@@ -2558,15 +2558,19 @@ def _required_contact_points(first, second, contact, tolerance):
     """Main's K6 gate: the ``(point, reach)`` of ``contact`` that both faces reach, by main's float tests (inside the
     scale gates :func:`_requires_witness`, outside them the boundary box within ``near_radius``)."""
     def near_box(domain, point):
-        lo, hi = _domain_bounds(domain)
-        point = np.asarray(point, dtype=float)
-        limit = max(contact.near_radius, tolerance)
         # R4 E6 contract A slice 5 (Codex r8 MEDIUM, box exit): the float distance establishes NEAR only; FAR also
-        # needs the exact distance from the point to the box (of the stored doubles) beyond the limit.
-        if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit:
+        # needs the exact distance from the point to an outward box beyond the limit. Codex r10: an exception (a
+        # curve whose bounds() refuses) is not FAR either.
+        try:
+            lo, hi = _domain_bounds(domain)
+            point = np.asarray(point, dtype=float)
+            limit = max(contact.near_radius, tolerance)
+            if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit:
+                return True
+            box = _outward_domain_box(domain)
+            return box is None or not _box_certified_far(*box, point, limit)
+        except Exception:                           # noqa: BLE001 - undecided: the witness is required
             return True
-        box = _outward_domain_box(domain)
-        return box is None or not _box_certified_far(*box, point, limit)
 
     if contact.admitted:
         return [(point, reach) for point, reach in zip(contact.points, contact.reaches)

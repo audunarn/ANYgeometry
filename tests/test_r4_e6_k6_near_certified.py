@@ -195,3 +195,14 @@ def test_the_mitre_residual_needs_unit_stored_axes():
     magnitude = float(np.linalg.norm(np.cross(cylinder.axis, other.axis)))
     residual = _ellipse_cylinder_residual(circle, cylinder)
     assert not _residual_admitted(residual, 1e-10, magnitude, cylinder, other)
+
+
+def test_an_outside_gate_bounds_exception_counts_as_near():
+    # Codex r10: bounds() of this curve raises (its rounded angle span exceeds a full turn); the outside-gate box
+    # must then require the witness, not propagate the exception.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 4.)
+    second = Cylinder((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 3., 4.)
+    domain = _domain(CylinderIntersectionCurve(first, second, float(2**55), 6., 1))
+    contact = SimpleNamespace(admitted=False, points=((50., 50., 50.),), reaches=(math.inf,), near_radius=1e-3)
+    assert _required_contact_points(domain, domain, contact, 1e-10) == [((50., 50., 50.), None)]
