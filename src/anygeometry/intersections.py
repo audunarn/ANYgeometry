@@ -2886,6 +2886,11 @@ def _boundary_curve_component(
     )
 
 
+def _r4_range_refused(result: IntersectionResult) -> bool:
+    """A stored-support refusal of the planar boundary shortcut is final (decision 99): no fallback decides."""
+    return any(diagnostic.startswith("r4_face_pair_refused:") for diagnostic in result.diagnostics)
+
+
 def _query_planar_support_boundary_curve(
     geometry: GeometryModel,
     first: EntityHandle,
@@ -3245,7 +3250,7 @@ def _query_face_face(
             IntersectionKind.UNSUPPORTED,
             IntersectionKind.UNCLASSIFIED,
             IntersectionKind.CAPABILITY_MISSING,
-        ):
+        ) or _r4_range_refused(boundary):
             return boundary
         exact, exact_tried = _exact_extrusion_result(geometry, first, second), True
         if exact is not None:
@@ -3283,7 +3288,7 @@ def _query_face_face(
             IntersectionKind.UNSUPPORTED,
             IntersectionKind.UNCLASSIFIED,
             IntersectionKind.CAPABILITY_MISSING,
-        ):
+        ) or _r4_range_refused(boundary):
             return boundary
         exact, exact_tried = _exact_extrusion_result(geometry, first, second), True
         if exact is not None:

@@ -176,3 +176,25 @@ def test_the_planar_boundary_shortcut_checks_the_stored_cone_range():
     with experimental_trim_membership():                     # in range: as before
         assert (query_intersection(model, *operands).kind,
                 query_intersection(model, *operands[::-1]).kind) == expected
+
+
+def test_the_planar_boundary_shortcut_refusal_is_final():
+    """Codex r3 (decision 99): at 1/128 scale the callers discarded the refusal and the bounds check said DISJOINT."""
+    s, z = 1/128, -2.0**-11                                  # the square lies 2^-11 below the lower arc
+    model = GeometryModel()
+    a, b, c, d, e, f = model.add_points([(k*x*s, k*y*s, h*s) for k, h in ((1, 0), (2, 2))
+                                         for x, y in ((5, 0), (4, 3), (0, 5))])
+    edges = model.add_arc(a, b, c), model.add_line(c, f), model.add_arc(d, e, f), model.add_line(a, d)
+    loop = tuple(OrientedEdge(edge, on) for edge, on in zip(edges, (True, True, False, False)))
+    cone = model.add_face_from_loop(loop, surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 5*s, 10*s, 2*s, 0, pi/2))
+    p, q, r, t = model.add_points([(-2*s, -2*s, z), (12*s, -2*s, z), (12*s, 12*s, z), (-2*s, 12*s, z)])
+    square = model.add_face([model.add_line(p, q), model.add_line(q, r), model.add_line(r, t), model.add_line(t, p)],
+                            surface=Plane((0., 0., z), (14*s, 0., 0.), (0., 14*s, 0.)))
+    model.set_document_settings(tolerance=TolerancePolicy(length=2.0**-60, relative_length=2.0**-10))
+    operands = model.handle("face", square), model.handle("face", cone)
+    for pair in (operands, operands[::-1]):
+        with experimental_trim_membership():
+            refused = query_intersection(model, *pair)
+        assert refused.kind is IntersectionKind.UNCLASSIFIED, (refused.kind, refused.diagnostics)
+        assert any("input_range: B3" in diagnostic for diagnostic in refused.diagnostics), refused.diagnostics
+        assert query_intersection(model, *pair).kind is IntersectionKind.CONTAINED   # trim membership off: unchanged
