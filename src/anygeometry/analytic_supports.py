@@ -463,14 +463,18 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
         return None
     # R4 E6 contract A slice 5 (Codex high 3): one model. K6's discriminant reads the raw stored frame; the round model
     # the certificate proves against can have an exact double fold K6 does not see. Such a pair is never a near miss:
-    # it takes main's path, where the certificate refuses node_identity. A verdict that refuses decides nothing here.
-    from .r4_legacy_nonparallel_cylinders import exact_nonparallel_verdict
+    # it takes main's path, where the certificate refuses node_identity. Owner decision 87 (Codex r8 high 1): the double
+    # fold is decided from the exact pair data alone (``exact_double_folds``, the verdict's own count), so a verdict
+    # that refuses at root isolation or a window check cannot hide one. A near miss (no double fold, decision 43) keeps
+    # its mitre in both orders; when even the round model refuses, nothing proves a near miss and no mitre is offered.
+    from .r4_legacy_nonparallel_cylinders import exact_double_folds
     from .r4_round_cylinder import RoundCylinderRefusal
     try:
-        if exact_nonparallel_verdict(first, second).double_folds:
+        if exact_double_folds(first, second):
             return None
+        near_miss = True
     except RoundCylinderRefusal:
-        pass
+        near_miss = False
     points, reaches = [], []
     for order in orders:
         if order is not None:
@@ -488,7 +492,7 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
                 and _exact_at_most(largest, _COORDINATE_LIMIT, radius)
                 and _exact_at_most(-float(tolerance), -_TOLERANCE_FLOOR, radius))
     support = None
-    if (admitted and any(order is not None and len(order[0]) == 2 for order in orders)
+    if (admitted and near_miss and any(order is not None and len(order[0]) == 2 for order in orders)
             and magnitude*magnitude >= _MITRE_CONDITION_LIMIT
             and _sine_squared_at_least(first, second, _MITRE_CONDITION_LIMIT)):
         # Codex K6 R5 M1: built from a canonical order of the supports (the construction uses the first radius and

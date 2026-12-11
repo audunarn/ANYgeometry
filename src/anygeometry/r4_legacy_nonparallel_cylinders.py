@@ -1033,13 +1033,31 @@ def _branch_absent(engine, src, boxes, box):
     return s < 0
 
 
+def _fold_signs(r1, r2, c, mm):
+    """Per fold sign ``sigma = 1, -1``, the exact sign of ``alpha + beta sqrt(mm)`` with
+    ``alpha = (r2^2 - r1^2) mm + c^2``, ``beta = -2 sigma r2 c``: negative, two simple folds of that sign; zero, one
+    exact double fold; positive, none (``c = (o1 - o2) . m``, ``m = a1 x a2``, ``mm = |m|^2 > 0``)."""
+    from .r4_legacy_parallel_cylinders import _signed_root_sign
+    return tuple(_signed_root_sign((r2*r2-r1*r1)*mm+c*c, -2*sigma*r2*c, mm) for sigma in (1, -1))
+
+
+def exact_double_folds(first, second):
+    """Number of fold signs with an exact double fold of the round model of two stored Cylinders: the verdict's
+    ``double_folds``, decided from the exact pair data alone (no chart, root isolation or window check). A verdict
+    that refuses at one of those later checks therefore still has its double folds decided (owner decision 87).
+    :class:`RoundCylinderRefusal` when the round model is refused or its axes are exactly parallel."""
+    c1, c2 = RoundCylinder(first), RoundCylinder(second)
+    m = exact_cross(c1.a, c2.a)
+    mm = exact_dot(m, m)
+    if not mm:
+        raise NonparallelCylinderCertificateRefusal("parallel_axes")
+    return sum(s == 0 for s in _fold_signs(c1.r, c2.r, exact_dot(_sub(c1.o, c2.o), m), mm))
+
+
 def _check_folds(src, roots):
     """Cross-check the fold positions against the exact count from ``alpha + beta sqrt(mm)``."""
-    from .r4_legacy_parallel_cylinders import _signed_root_sign
-    r1, r2, c, mm = src.c1.r, src.c2.r, src.c, src.mm
     expected = doubles = 0
-    for sigma in (1, -1):
-        s = _signed_root_sign((r2*r2-r1*r1)*mm+c*c, -2*sigma*r2*c, mm)
+    for s in _fold_signs(src.c1.r, src.c2.r, src.c, src.mm):
         expected += 2 if s < 0 else 1 if s == 0 else 0
         doubles += s == 0
     found = sum(1 for r in roots if any("fold" in kinds for kinds in r.tags.values()))

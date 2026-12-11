@@ -106,3 +106,42 @@ def test_a_non_finite_contact_point_has_no_stored_edge_witness():
     arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1.)
     q = SimpleNamespace(boundaries=((SimpleNamespace(curve=arc, source_edge="a"),),))
     assert not _stored_edge_through(q, q, (math.nan, 0., 0.), 1.)
+
+
+def _tilted_round_double_pair(swap):
+    # Codex r8 high 1: radials tilted by 2^-100, windows (0, 0.4). Equal radii, axes meeting at a point: the exact round
+    # model has two double folds, but the round verdict refuses before its fold check (root isolation).
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (2.**-100, 1., 0.), 1., 4., 0., .4)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., -2.**-100), 1., 4., 0., .4)
+    return (second, first) if swap else (first, second)
+
+
+def _decision_43_pair(swap):
+    import numpy as np
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 1., 4., -.2, .4)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 1., 0.), float(np.nextafter(1., 2.)), 4., -.2, .4)
+    return (second, first) if swap else (first, second)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_round_double_fold_behind_a_refusing_verdict_takes_no_mitre(swap):
+    # Owner decision 87: the double fold is decided exactly from the pair alone, even when the verdict refuses.
+    from anygeometry.r4_legacy_nonparallel_cylinders import exact_nonparallel_verdict
+    from anygeometry.r4_round_cylinder import RoundCylinderRefusal
+    first, second = _tilted_round_double_pair(swap)
+    with pytest.raises(RoundCylinderRefusal):
+        exact_nonparallel_verdict(first, second)
+    assert undecidable_contact(first, second, tolerance=1e-10) is None
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_the_decision_43_mitre_is_offered_in_both_orders(swap):
+    # Owner decisions 43 and 87: the verdict refuses here too, but the exact pair has no double fold (r2 = 1 + 2^-52),
+    # so the stated mitre stays in both face orders.
+    from anygeometry.r4_legacy_nonparallel_cylinders import exact_nonparallel_verdict
+    from anygeometry.r4_round_cylinder import RoundCylinderRefusal
+    first, second = _decision_43_pair(swap)
+    with pytest.raises(RoundCylinderRefusal):
+        exact_nonparallel_verdict(first, second)
+    contact = undecidable_contact(first, second, tolerance=1e-10)
+    assert contact.admitted and contact.support is not None and len(contact.support.curves) == 2
