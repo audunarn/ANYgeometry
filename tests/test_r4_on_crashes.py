@@ -141,3 +141,15 @@ def test_a_callback_that_removes_a_face_inside_a_transaction_ends_r4_planning_ty
         with fixture.model.transaction(), experimental_trim_membership(), experimental_angular_patch():
             plan_intersections(fixture.model, handles, policy=policy)
     assert removed == [b]
+
+
+# Forced-on rerun (decision 102): a nonfinite member support tolerance.
+
+@pytest.mark.parametrize("tolerance", [math.inf, math.nan])
+def test_a_nonfinite_support_band_tolerance_refuses_typed(tolerance):
+    """test_r4_e2_member_support[...-inf] with the angular patch on: Fraction(inf) raised OverflowError."""
+    from anygeometry.r4_support_events import polynomial_support_roots
+
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.)
+    with pytest.raises(GeometryError, match="tolerance must be finite"):
+        polynomial_support_roots(((0., 0., 0.), (2., 0., 0.)), support, tolerance, lambda: None)

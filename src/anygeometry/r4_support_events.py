@@ -91,6 +91,14 @@ def _distinct_output_stations(intervals):
     return tuple(stations)
 
 
+def _exact_tolerance(tolerance):
+    """The exact band tolerance; decision 102: a nonfinite tolerance refuses typed (Fraction raised Overflow/ValueError)."""
+    try:
+        return Fraction(tolerance)
+    except (OverflowError, ValueError):
+        raise R4SupportRefusal("support band tolerance must be finite") from None
+
+
 def _outside_band_polynomial(controls, support, tolerance, check):
     """Return the radial polynomial, or None for a certified in-band curve."""
     check()
@@ -99,7 +107,7 @@ def _outside_band_polynomial(controls, support, tolerance, check):
     if len(radial) > 4:
         raise R4SupportRefusal("member support polynomial degree exceeds the admitted cubic")
     coefficients = _power_coefficients(radial, radius)
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if sum(map(abs, coefficients)) <= threshold:
         return None
 
@@ -282,7 +290,7 @@ def arc_support_roots(curve, support, tolerance, check):
     coefficients = _harmonic_coefficients(curve, origin, axis, norm, radius)
     start, sweep = Fraction(curve.start_angle), Fraction(curve.sweep_angle)
     lower, upper = sorted((start, start+sweep))
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if _harmonic_band(coefficients, lower, upper, threshold, check):
         return None
     return _distinct_output_stations((root.lo, root.hi)
@@ -345,7 +353,7 @@ def arc_member_roots(curve, support, tolerance, check, *, arc_vertices=None):
     if type(support) is Cone:
         return _cone_arc_member_roots(curve, support, tolerance, check, arc_vertices)
     origin, axis, norm, radius = _radial_data(support)
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if arc_vertices is None:
         from .r4_elliptic_curve import elliptic_carrier_roots
 
@@ -388,7 +396,7 @@ def _cone_band_polynomial(numerator, weights, support, tolerance):
                      for value,radius in zip(residual, radius_squared, strict=True))
     gradient = _polynomial_mul(_polynomial_mul(weights, weights), gradient)
     squared = _polynomial_mul(residual, residual)
-    scale = Fraction(tolerance)**2
+    scale = _exact_tolerance(tolerance)**2
     band = tuple(scale*bound-value for bound,value in zip(gradient,squared,strict=True))
     return residual, band
 
