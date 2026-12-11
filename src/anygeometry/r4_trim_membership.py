@@ -271,6 +271,35 @@ def deciding_document():
 
 
 @contextmanager
+def observing_change():
+    """Run committed-change hooks outside every document scope (decision 96 follow-up of 91).
+
+    A hook is caller code that runs after the commit was validated, so the scope of the publication that
+    notifies it (``deciding_document``, a save, or a lifted replay) does not reach it: a save in a hook is an
+    ordinary save and a geometric decision in a hook is an ordinary decision.
+    """
+    token = _persisting.set(None)
+    try:
+        yield
+    finally:
+        _persisting.reset(token)
+
+
+def require_supported_model(model):
+    """``require_supported_input`` of every stored cylinder and cone face of ``model``, under trim membership.
+
+    Feature replay consumes the whole live model (its executors run on it), so it is a geometric decision:
+    an input outside the supported range refuses before any executor runs (decision 96). No save scope lifts it.
+    """
+    if not trim_membership_enabled():
+        return
+    with deciding_document():
+        for face_id, face in model.faces.items():
+            if type(face.surface) in (Cylinder, Cone):
+                require_supported_input(model, face_id, face)
+
+
+@contextmanager
 def stored_face_validation(model, face_id):
     """While persisting ``model``, accept a face outside the input range on either earlier verdict.
 

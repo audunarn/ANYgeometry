@@ -2293,6 +2293,9 @@ class FeatureHistory:
                 ),
             )
         dirty_index = 0 if dirty_index is None else dirty_index
+        # Every replay path below runs executors on (a clone of) this model or publishes into it.
+        from .r4_trim_membership import require_supported_model
+        require_supported_model(geometry)
         incremental = (
             None
             if force_full_replay
