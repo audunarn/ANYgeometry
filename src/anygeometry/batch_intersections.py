@@ -437,11 +437,13 @@ def _publish_topology(model, snapshot, plan):
     model._last_change_set = change_set
     model._notifying_hooks = True
     try:
-        for hook in tuple(hooks):
-            try:
-                hook(change_set)
-            except Exception:
-                continue
+        from .r4_trim_membership import observing_change
+        with observing_change():           # hooks run outside the publication scope
+            for hook in tuple(hooks):
+                try:
+                    hook(change_set)
+                except Exception:
+                    continue
     finally:
         model._notifying_hooks = False
 

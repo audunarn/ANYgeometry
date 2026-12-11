@@ -521,11 +521,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -617,11 +619,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -1694,13 +1698,15 @@ class GeometryModel:
             self._transaction_journal = None
             self._notifying_hooks = True
             try:
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        # A consumer callback cannot make a valid commit
-                        # partial or prevent other observers from running.
-                        continue
+                from .r4_trim_membership import observing_change
+                with observing_change():           # hooks run outside the publication scope
+                    for hook in tuple(self._change_hooks):
+                        try:
+                            hook(change_set)
+                        except Exception:
+                            # A consumer callback cannot make a valid commit
+                            # partial or prevent other observers from running.
+                            continue
             finally:
                 self._notifying_hooks = False
 
@@ -2301,11 +2307,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -2462,11 +2470,13 @@ class GeometryModel:
             # ChangeSet exactly once after both halves are installed.
             self._notifying_hooks = True
             try:
-                for hook in tuple(original_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
+                from .r4_trim_membership import observing_change
+                with observing_change():           # hooks run outside the publication scope
+                    for hook in tuple(original_hooks):
+                        try:
+                            hook(change_set)
+                        except Exception:
+                            continue
             finally:
                 self._notifying_hooks = False
 

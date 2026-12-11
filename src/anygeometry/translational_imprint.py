@@ -287,10 +287,12 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
     model._change_hooks = hooks
     model._notifying_hooks = True
     try:
-        for hook in notifications if model.revision != state['_revision'] else ():
-            try:
-                hook(model._last_change_set)
-            except BaseException:
-                continue
+        from .r4_trim_membership import observing_change
+        with observing_change():           # hooks run outside the publication scope
+            for hook in notifications if model.revision != state['_revision'] else ():
+                try:
+                    hook(model._last_change_set)
+                except BaseException:
+                    continue
     finally:
         model._notifying_hooks = False
