@@ -867,3 +867,18 @@ def test_every_accepted_cell_counts_against_the_curve_budget():
     assert model.cells == certificate._A3_CELLS
     with pytest.raises(certificate.NonparallelCylinderCertificateRefusal):
         model.piece_bound(True, Fraction(1), Fraction(2), lambda: None)
+
+
+def test_a5_takes_the_evaluator_decisions_per_scalar_parameter():
+    # Codex r17 medium: a 33-point batch rounds b one ulp differently from the scalar evaluation the published points
+    # use; the batch snapped t = 0 (root 0), the scalar evaluator did not (root 2.56e-7), and A5 compared the published
+    # point with the wrong model root.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    import numpy as np
+    vec = (.6749560745552177, .9853743274800565, .8819450972730667)
+    second = Cylinder((0., 0., 0.), vec, tuple(float(x) for x in np.cross(vec, (0., 0., 1.))), 1.0000000000000127, 8.)
+    first = Cylinder((0., 0., -1.540976256992437), (0., 0., 1.), (1., 0., 0.), 1., 8.)
+    curve = CylinderIntersectionCurve(first, second, 2.541022405398213, .125, 1)
+    assert certificate._evaluator_snaps(curve, np.arange(33)/32)[0] and not certificate._evaluator_snaps(curve, 0.)
+    prepared = certificate._prepared(first, second, lambda: None)
+    certificate._a5_samples(prepared, curve, 1e-8, lambda: None)

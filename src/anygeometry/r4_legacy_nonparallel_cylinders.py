@@ -2611,10 +2611,11 @@ class _CurveModel:
 
         from .exact_curves import _node_half
         e, curve = self.e, self.curve
-        floats = np.asarray([float(t) for t in ts])
-        float_angles = curve._angle(floats)[0]
-        snapped = _evaluator_snaps(curve, floats)
-        near = {node.sign: _node_half(curve, node, float_angles)[3] >= 0 for node in self.nodes}
+        # Codex r17: the evaluator's float decisions are taken per scalar parameter, as the published points are
+        # evaluated (``r4_published_span._singleton_points``); a batch can round differently.
+        snapped = [bool(np.ravel(_evaluator_snaps(curve, float(t)))[0]) for t in ts]
+        near = {node.sign: [bool(np.ravel(_node_half(curve, node, curve._angle(float(t))[0])[3] >= 0)[0]) for t in ts]
+                for node in self.nodes}
         form = curve.parameterization
         base = [[_fi(v) for v in (p[(0, 0)], p[(1, 0)], p[(0, 1)])] for p in self.base]
         b = [_fi(self.b.get(key, Box(_ZERO, _ZERO))) for key in ((0, 0), (1, 0), (0, 1))]
@@ -2659,7 +2660,8 @@ def _evaluator_snaps(curve, t):
     and ``double`` end masks, repeated in the same float operations; a snapped root is returned as 0)."""
     import numpy as np
 
-    from .exact_curves import _branch_constants
+    from .exact_curves import _branch_constants, _parameters
+    t = _parameters(t)
     angle = curve._angle(t)[0]
     _base, _dbase, _z, a, b, root, *_rest = curve._root(t)
     form = curve.parameterization
