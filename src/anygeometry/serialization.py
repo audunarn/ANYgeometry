@@ -660,7 +660,8 @@ def to_dict(
         _qualify_document(geometry, include_features=include_features, certified=certified)
     document = _serialized_model_state(geometry, include_features=include_features)
     if include_features and not unsupported:
-        _qualified_documents[geometry] = (document["checksum"]["value"], _incidence_binding(geometry))
+        _qualified_documents[geometry] = (document["checksum"]["value"], _incidence_binding(geometry),
+                                          _qualification_modes())
     return document
 
 
@@ -715,6 +716,17 @@ def _incidence_binding(geometry):
         raise GeometryError("query reverse incidence binding is malformed") from error
 
 
+def _qualification_modes():
+    """The decision contexts a qualification ran under (decision 99): a save with trim membership off checks
+    no input range, so its qualification is reused only by a query in the same contexts."""
+    from .r3_source_stations import enabled as source_stations_enabled
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_stored_ruling_join import enabled as stored_ruling_join_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return (bool(trim_membership_enabled()), bool(angular_patch_enabled()),
+            bool(source_stations_enabled()), bool(stored_ruling_join_enabled()))
+
+
 def _qualified_model_state(geometry, *, expected_checksum=None,
                            changed_message="query source binding changed"):
     """Read-only query snapshot with content-bound topology qualification.
@@ -728,7 +740,7 @@ def _qualified_model_state(geometry, *, expected_checksum=None,
     if expected_checksum is not None and checksum != expected_checksum:
         raise GeometryError(changed_message)
     incidence = _incidence_binding(geometry)
-    signature = (checksum, incidence)
+    signature = (checksum, incidence, _qualification_modes())
     if _qualified_documents.get(geometry) != signature:
         from .r4_trim_membership import deciding_document
         with deciding_document():
