@@ -2384,59 +2384,75 @@ _BOUNDARY_SUBDIVISION_BUDGET = 4096
 
 
 def _boundary_within(domain, point, radius):
-    """Whether some boundary curve of ``domain`` comes within ``radius`` of ``point``, judged on evaluated points:
-    each curve is cut into intervals, and an interval is discarded only when ``(d0 + d1 - arc) / 2 > radius`` (``d``
-    the endpoint distances, ``arc`` a 1.25x allowance over the two half-chords through its midpoint), else halved;
-    an interval still undecided at the depth limit or after the work budget counts as within (conservative).
-    Straight edges use the closed-form nearest point."""
-    from .arrangement_geometry import LinePath
+    """Whether some boundary curve of ``domain`` comes within ``radius`` of ``point``. Float tests establish NEAR
+    only (:func:`_float_curve_within`); a curve they pass over counts as FAR only when it is certified farther than
+    ``radius`` (:func:`_curve_clear_of_ball`: exact for a ``LinePath``, outward-rounded interval subdivision with the
+    Lipschitz bound for an ``EllipticArc``), else as within (conservative; any other curve type included).
+
+    R4 E6 contract A slice 5, Codex r8 HIGH 2 and the MEDIUM float-FAR class: the 1.25 chord allowance of the
+    subdivision, the float segment projection, the float norm at the box and sample exits each reported FAR where
+    the curve passes within ``radius``. Every float NEAR is kept as before."""
     point = np.asarray(point, dtype=float)
+    ball = None
     for loop in domain.boundaries:
         for path in loop:
-            curve = path.curve
-            if isinstance(curve, LinePath):
-                # Closed form (Codex K6 R5 M2: subdividing a straight edge that just misses the cutoff stalls).
-                start, end = np.asarray(curve.start, dtype=float), np.asarray(curve.end, dtype=float)
-                direction = end-start
-                length2 = float(direction @ direction)
-                t = 0. if length2 == 0 else min(1., max(0., float((point-start) @ direction)/length2))
-                if float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius:
-                    return True
-                continue
-            lo, hi = (np.asarray(value, dtype=float) for value in curve.bounds())
-            if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) > radius:
-                continue
-            # Quick exact-pass check (the projection's tolerance capped by the curve's extent: point_parameters is
-            # meant for small tolerances); the subdivision below decides the rest.
-            quick = min(radius, max(float(np.linalg.norm(hi-lo)), 1e-300))
-            if any(float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
-                   for t in point_parameters(curve, point, tolerance=quick)):
+            if _float_curve_within(path.curve, point, radius):
                 return True
-            distance = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point))
-            samples = np.linspace(0., 1., 65)
-            values = [distance(float(t)) for t in samples]
-            if min(values) <= radius:
+            if ball is None:
+                ball = _Ball(tuple(float(x) for x in point), float(radius), "FAR")
+            if not _curve_clear_of_ball(path.curve, ball, _BOUNDARY_SUBDIVISION_BUDGET):
                 return True
-            stack = [(float(samples[k]), float(samples[k+1]), values[k], values[k+1], 0) for k in range(64)]
-            budget = _BOUNDARY_SUBDIVISION_BUDGET
-            while stack:
-                budget -= 1
-                if budget < 0:
-                    return True                  # undecided within the work budget: conservative
-                t0, t1, d0, d1, depth = stack.pop()
-                tm = .5*(t0+t1)
-                pm = np.asarray(curve.evaluate(tm), dtype=float)
-                dm = float(np.linalg.norm(pm-point))
-                if dm <= radius:
-                    return True
-                p0, p1 = (np.asarray(curve.evaluate(t), dtype=float) for t in (t0, t1))
-                arc = 1.25*(float(np.linalg.norm(pm-p0))+float(np.linalg.norm(p1-pm)))
-                if .5*(d0+d1-arc) > radius:
-                    continue
-                if depth >= 60 or tm <= t0 or tm >= t1:
-                    return True
-                stack.append((t0, tm, d0, dm, depth+1))
-                stack.append((tm, t1, dm, d1, depth+1))
+    return False
+
+
+def _float_curve_within(curve, point, radius):
+    """Main's float near test of one curve (unchanged): True when it finds the curve within ``radius`` (or stays
+    undecided at the depth limit or after the work budget); False is NOT a certified FAR. Each curve is cut into
+    intervals, and an interval is passed over when ``(d0 + d1 - arc) / 2 > radius`` (``d`` the endpoint distances,
+    ``arc`` a 1.25x allowance over the two half-chords through its midpoint), else halved. Straight edges use the
+    closed-form nearest point."""
+    from .arrangement_geometry import LinePath
+    if isinstance(curve, LinePath):
+        # Closed form (Codex K6 R5 M2: subdividing a straight edge that just misses the cutoff stalls).
+        start, end = np.asarray(curve.start, dtype=float), np.asarray(curve.end, dtype=float)
+        direction = end-start
+        length2 = float(direction @ direction)
+        t = 0. if length2 == 0 else min(1., max(0., float((point-start) @ direction)/length2))
+        return float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
+    lo, hi = (np.asarray(value, dtype=float) for value in curve.bounds())
+    if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) > radius:
+        return False
+    # Quick exact-pass check (the projection's tolerance capped by the curve's extent: point_parameters is
+    # meant for small tolerances); the subdivision below decides the rest.
+    quick = min(radius, max(float(np.linalg.norm(hi-lo)), 1e-300))
+    if any(float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
+           for t in point_parameters(curve, point, tolerance=quick)):
+        return True
+    distance = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point))
+    samples = np.linspace(0., 1., 65)
+    values = [distance(float(t)) for t in samples]
+    if min(values) <= radius:
+        return True
+    stack = [(float(samples[k]), float(samples[k+1]), values[k], values[k+1], 0) for k in range(64)]
+    budget = _BOUNDARY_SUBDIVISION_BUDGET
+    while stack:
+        budget -= 1
+        if budget < 0:
+            return True                  # undecided within the work budget: conservative
+        t0, t1, d0, d1, depth = stack.pop()
+        tm = .5*(t0+t1)
+        pm = np.asarray(curve.evaluate(tm), dtype=float)
+        dm = float(np.linalg.norm(pm-point))
+        if dm <= radius:
+            return True
+        p0, p1 = (np.asarray(curve.evaluate(t), dtype=float) for t in (t0, t1))
+        arc = 1.25*(float(np.linalg.norm(pm-p0))+float(np.linalg.norm(p1-pm)))
+        if .5*(d0+d1-arc) > radius:
+            continue
+        if depth >= 60 or tm <= t0 or tm >= t1:
+            return True
+        stack.append((t0, tm, d0, dm, depth+1))
+        stack.append((tm, t1, dm, d1, depth+1))
     return False
 
 
@@ -2480,14 +2496,39 @@ def _undecidable_contact_support(first, second, tolerance):
     return contact.support
 
 
+def _box_certified_far(lo, hi, point, limit):
+    """Whether the exact distance from ``point`` to the box ``[lo, hi]`` (stored doubles) exceeds ``limit``; any
+    non-finite value needed is not certified."""
+    from fractions import Fraction
+    limit = float(limit)
+    if not math.isfinite(limit) or limit < 0:
+        return False
+    total = Fraction(0)
+    for low, high, value in zip(map(float, lo), map(float, hi), map(float, point)):
+        if not math.isfinite(value):
+            return False
+        if value < low:
+            if not math.isfinite(low):
+                return False
+            total += (Fraction(low)-Fraction(value))**2
+        elif value > high:
+            if not math.isfinite(high):
+                return False
+            total += (Fraction(value)-Fraction(high))**2
+    return total > Fraction(limit)**2
+
+
 def _required_contact_points(first, second, contact, tolerance):
     """Main's K6 gate: the ``(point, reach)`` of ``contact`` that both faces reach, by main's float tests (inside the
     scale gates :func:`_requires_witness`, outside them the boundary box within ``near_radius``)."""
     def near_box(domain, point):
         lo, hi = _domain_bounds(domain)
         point = np.asarray(point, dtype=float)
-        return (float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi))))
-                <= max(contact.near_radius, tolerance))
+        limit = max(contact.near_radius, tolerance)
+        # R4 E6 contract A slice 5 (Codex r8 MEDIUM, box exit): the float distance establishes NEAR only; FAR also
+        # needs the exact distance from the point to the box (of the stored doubles) beyond the limit.
+        return (float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit
+                or not _box_certified_far(lo, hi, point, limit))
 
     if contact.admitted:
         return [(point, reach) for point, reach in zip(contact.points, contact.reaches)

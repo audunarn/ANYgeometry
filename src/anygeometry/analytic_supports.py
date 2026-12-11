@@ -8,6 +8,7 @@ isolated. No display polyline defines the intersection.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 import math
 import numpy as np
 
@@ -374,6 +375,40 @@ _COORDINATE_LIMIT = 1e6
 _TOLERANCE_FLOOR = 1e-12
 
 
+def _exact_at_most(value, factor, scale):
+    """``value <= factor*scale`` decided exactly on the doubles (False when any of them is not finite)."""
+    values = (float(value), float(factor), float(scale))
+    if not all(math.isfinite(x) for x in values):
+        return False
+    return Fraction(values[0]) <= Fraction(values[1])*Fraction(values[2])
+
+
+def _exact_axes(first, second):
+    """``(|a1 x a2|^2, |a1|^2, |a2|^2)`` of the stored axis doubles, exact."""
+    a, b = ([Fraction(float(x)) for x in cylinder.axis] for cylinder in (first, second))
+    cross = (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
+    return sum(x*x for x in cross), sum(x*x for x in a), sum(x*x for x in b)
+
+
+#: Upward allowance on the residual bound's final float evaluation (at most six correctly rounded operations on
+#: non-negative terms: relative error below 2^-50).
+_RESIDUAL_ROUNDING = Fraction(1, 2**48)
+
+
+def _residual_admitted(residual, tolerance, magnitude, first, second):
+    """Mitre admission of one residual bound (R4 E6 contract A slice 5, Codex r8 MEDIUM): main's float test
+    ``residual <= tolerance |a1 x a2|``, and exactly ``residual (1 + 2^-48) <= tolerance sin`` with
+    ``sin = |a1 x a2| / (|a1| |a2|)`` of the stored axes (the bound rounded up against the sine, not its float)."""
+    if not residual <= tolerance*magnitude:
+        return False
+    values = (float(residual), float(tolerance))
+    if not all(math.isfinite(x) and x >= 0 for x in values):
+        return False
+    cross2, first2, second2 = _exact_axes(first, second)
+    upper = Fraction(values[0])*(1+_RESIDUAL_ROUNDING)
+    return upper*upper*first2*second2 <= Fraction(values[1])**2*cross2
+
+
 def undecidable_contact(first, second, *, tolerance=1e-10):
     """:class:`UndecidableContact` of two Cylinder supports, or None when no fold is undecidable in either order of
     the supports (every ordinary pair: main's path, bit-identical), or when either order has an exact double fold
@@ -433,17 +468,23 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     radius = min(float(first.radius), float(second.radius))
     largest = max(float(np.max(np.abs(np.concatenate([first.origin, second.origin, *map(np.asarray, points)])))),
                   0.)
+    # R4 E6 contract A slice 5 (Codex r8 MEDIUM, gates): each float comparison is kept and must also hold exactly
+    # on the stored doubles, so the rounding of a product can refuse admission but never grant it.
     admitted = (all(reach <= _REACH_LIMIT*radius for reach in reaches)
-                and largest <= _COORDINATE_LIMIT*radius and tolerance >= _TOLERANCE_FLOOR*radius)
+                and largest <= _COORDINATE_LIMIT*radius and tolerance >= _TOLERANCE_FLOOR*radius
+                and all(_exact_at_most(reach, _REACH_LIMIT, radius) for reach in reaches)
+                and _exact_at_most(largest, _COORDINATE_LIMIT, radius)
+                and _exact_at_most(-float(tolerance), -_TOLERANCE_FLOOR, radius))
     support = None
     if (admitted and any(order is not None and len(order[0]) == 2 for order in orders)
-            and magnitude*magnitude >= _MITRE_CONDITION_LIMIT):
+            and magnitude*magnitude >= _MITRE_CONDITION_LIMIT
+            and _exact_axes(first, second)[0] >= Fraction(_MITRE_CONDITION_LIMIT)):
         # Codex K6 R5 M1: built from a canonical order of the supports (the construction uses the first radius and
         # basis), so both face orders get the same ellipses and the same certificate decision.
         key = lambda cylinder: (float(cylinder.radius), *map(float, cylinder.origin), *map(float, cylinder.axis),
                                 *map(float, cylinder.radial_direction))
         ellipses = _mitre_ellipses(*sorted((first, second), key=key))
-        if all(_ellipse_cylinder_residual(ellipse, cylinder) <= tolerance*magnitude
+        if all(_residual_admitted(_ellipse_cylinder_residual(ellipse, cylinder), tolerance, magnitude, first, second)
                for ellipse in ellipses for cylinder in (first, second)):
             support = SupportIntersection(curves=tuple(ellipses))
     return UndecidableContact(tuple(points), tuple(reaches), admitted, .25*radius, support)
