@@ -894,12 +894,14 @@ def transform(
             return ()
         from .closure import extract_model_closure
 
-        closure = extract_model_closure(
-            geometry,
-            requested,
-            include_structural_closure=True,
-            include_features=False,
-        )
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # the selection feeds an edit, not an export
+            closure = extract_model_closure(
+                geometry,
+                requested,
+                include_structural_closure=True,
+                include_features=False,
+            )
         selected = tuple(
             EntityRef(handle.kind, handle.id)  # type: ignore[arg-type]
             for handle in closure.source_to_work

@@ -184,7 +184,7 @@ def _imprint_translational_ring_plane(model, wall_faces, plane_face):
 
 
 def _checksum(model):
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     return to_dict(model)['checksum']['value']
 
 
@@ -257,7 +257,9 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
     notifications = tuple(hooks)
     model._change_hooks = []
     try:
-        model.restore_topology(staged.topology_snapshot())
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # publishing a plan, not a load
+            model.restore_topology(staged.topology_snapshot())
         if _checksum(model) != checksum:
             raise GeometryError('ring publication changed qualified content')
         if register is None:

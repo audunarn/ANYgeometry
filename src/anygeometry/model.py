@@ -1503,6 +1503,8 @@ class GeometryModel:
         journal.rolling_back = False
 
     def _validate_incremental(self, journal: _TransactionJournal) -> tuple[str, ...]:
+        from .r4_trim_membership import stored_face_validation
+
         self._pending_structural_validation_diagnostics = (
             StructuralValidationDiagnostics()
         )
@@ -1585,7 +1587,8 @@ class GeometryModel:
                             errors.append(f"face {identifier} has a discontinuous loop")
                             break
                 if not errors:
-                    errors.extend(self._validate_face_geometry(identifier))
+                    with stored_face_validation(self, identifier):
+                        errors.extend(self._validate_face_geometry(identifier))
 
         for name in sorted(journal.group_changes):
             for reference in self._groups.get(name, ()):
@@ -2139,7 +2142,9 @@ class GeometryModel:
             raise GeometryError("solid regions require SI metres; cannot restore them into a "
                                 f"{self._units!r} document")
         from .solid_regions import validate_regions
-        problems = (*candidate.validate_topology(), *candidate._validate_structural(), *validate_regions(candidate))
+        from .r4_trim_membership import persisting_document
+        with persisting_document(candidate):
+            problems = (*candidate.validate_topology(), *candidate._validate_structural(), *validate_regions(candidate))
         if problems:
             raise GeometryError("invalid topology snapshot: " + "; ".join(problems))
 
@@ -5181,6 +5186,8 @@ class GeometryModel:
     def validate_topology(self) -> Tuple[str, ...]:
         """Return deterministic topology errors without mutating the model."""
 
+        from .r4_trim_membership import replay_interior_edges, stored_face_validation
+
         errors: List[str] = []
         for vertex_id, vertex in sorted(self.vertices.items()):
             if vertex.id != vertex_id:
@@ -5274,7 +5281,8 @@ class GeometryModel:
             if not any(
                 message.startswith(f"face {face_id} ") for message in errors
             ):
-                errors.extend(self._validate_face_geometry(face_id))
+                with stored_face_validation(self, face_id):
+                    errors.extend(self._validate_face_geometry(face_id))
         keys = self.entity_keys()
         for name, members in sorted(self.groups.items()):
             for reference in sorted(members, key=lambda item: (item.kind, item.id)):
@@ -5287,7 +5295,7 @@ class GeometryModel:
         from .solid_regions import validate_regions
         errors.extend(validate_regions(self))
         try:
-            self._validate_interior_edges()
+            replay_interior_edges(self, self._validate_interior_edges)
         except GeometryError as error:
             errors.append(str(error))
         return tuple(errors)

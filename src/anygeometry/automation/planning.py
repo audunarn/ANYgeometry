@@ -436,7 +436,7 @@ def _staged_preview(
 ) -> tuple[Mapping[str, int], Mapping[str, tuple[str, ...]], tuple[float, ...] | None, tuple[str, ...]]:
     """Preview exact owner operations on an unpublished schema clone."""
 
-    from ..serialization import from_dict, to_dict
+    from ..serialization import from_dict, _decision_document as to_dict
 
     staged = from_dict(to_dict(model, include_features=False))
     try:
@@ -748,7 +748,7 @@ def _execute_sequence(
 def _preflight_application(model: GeometryModel, plan: EditPlan) -> None:
     """Execute on an unpublished exact clone before touching live allocators."""
 
-    from ..serialization import from_dict, to_dict
+    from ..serialization import from_dict, _decision_document as to_dict
 
     try:
         staged = from_dict(to_dict(model, include_features=False))

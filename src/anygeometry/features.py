@@ -2217,12 +2217,14 @@ class FeatureHistory:
                 records=replayed,
                 next_id=self._next_id,
             )
-            geometry.restore_design(
-                {
-                    "topology": working.topology_snapshot(),
-                    "features": staged.snapshot(),
-                }
-            )
+            from .r4_trim_membership import deciding_document
+            with deciding_document():           # publishing a replay, not a load
+                geometry.restore_design(
+                    {
+                        "topology": working.topology_snapshot(),
+                        "features": staged.snapshot(),
+                    }
+                )
         return RegenerationReport(True, tuple(results), transitions)
 
     def regenerate(
@@ -2381,7 +2383,9 @@ class FeatureHistory:
             for record in self._records
             for key, reference in record.outputs.items()
         }
-        working = from_dict(deepcopy(baseline))
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # replay input, not a load
+            working = from_dict(deepcopy(baseline))
         working.reserve_id_state(geometry.id_state())
         replayed = deepcopy(self._records)
         def retain_prism_identity(record):
@@ -2556,12 +2560,14 @@ class FeatureHistory:
             records=replayed,
             next_id=self._next_id,
         )
-        geometry.restore_design(
-            {
-                "topology": working.topology_snapshot(),
-                "features": staged.snapshot(),
-            }
-        )
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # publishing a replay, not a load
+            geometry.restore_design(
+                {
+                    "topology": working.topology_snapshot(),
+                    "features": staged.snapshot(),
+                }
+            )
         return RegenerationReport(True, tuple(results), tuple(transitions))
 
 

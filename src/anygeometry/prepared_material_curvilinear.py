@@ -74,7 +74,7 @@ def _checksum(model):
     the ACTUAL stored native snapshot (which also validates the curve runtimes) differs from the last
     locally qualified pair. Unknown dependencies always use ``to_dict``.
     """
-    from .serialization import _qualified_model_state, to_dict
+    from .serialization import _qualified_model_state, _decision_document as to_dict
     from .native_support_snapshots import capture_native_supports
     checksum = _qualified_model_state(model)['checksum']['value']
     native = capture_native_supports(model)

@@ -17,7 +17,7 @@ from .exact_predicates import exact
 from .identity import EntityHandle
 from .material_arrangement import MaterialDomain, arrange_material
 from .member_arrangements import _support_roots
-from .serialization import to_dict, _serialized_model_state, _qualified_model_state
+from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .surfaces import Plane, Cylinder
 from .support_curves import PlaneNurbsCurve
 from .definition_binding import definition_checksum

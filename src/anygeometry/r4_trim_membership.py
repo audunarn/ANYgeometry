@@ -25,6 +25,8 @@ from .algebraic_trim_span import AlgebraicTrimSpan
 
 
 _coverage = ContextVar("r4_experimental_trim_coverage", default=None)
+_persisting = ContextVar("r4_persisting_document", default=None)
+_RANGE_LIFTED = "range lifted"      # one face validation of a save, see stored_face_validation
 
 
 @contextmanager
@@ -185,6 +187,8 @@ def require_supported_range(face_id, support, tolerance=None, positions=()):
     larger end radius) and |height| >= 8 tolerances. A chart without a tolerance gets B1, B2, B5 and B6.
     Comparisons are exact on the binary64 values (the tolerance factors are powers of two).
     """
+    if _persisting.get() is _RANGE_LIFTED:
+        return
     bound = _unsupported_bound(support, tolerance, positions)
     if bound is not None:
         raise TrimMembershipRefusal(face_id, "input_range", bound)
@@ -236,6 +240,106 @@ def require_supported_input(model, face_id, face=None):
                     vertices[vertex] = None
     require_supported_range(face_id, face.surface, model.tolerance.length,
                             tuple(model.vertex_position(vertex) for vertex in vertices))
+
+
+@contextmanager
+def persisting_document(model):
+    """Mark a save, export or load of ``model``: the input range limits geometric decisions only (decision 91).
+
+    Yields a list that receives the faces validated without trim membership, so the caller does not
+    reuse that qualification for a geometric query. Inside ``deciding_document`` this changes nothing.
+    """
+    unsupported = []
+    if _persisting.get() is False:
+        yield unsupported
+        return
+    token = _persisting.set((model, unsupported))
+    try:
+        yield unsupported
+    finally:
+        _persisting.reset(token)
+
+
+@contextmanager
+def deciding_document():
+    """Mark a serialization that gates a geometric decision: no save in it lifts the input range."""
+    token = _persisting.set(False)
+    try:
+        yield []
+    finally:
+        _persisting.reset(token)
+
+
+@contextmanager
+def stored_face_validation(model, face_id):
+    """While persisting ``model``, accept a face outside the input range on either earlier verdict.
+
+    R4 validation without the range (what a save did before the range existed) is used when it accepts the
+    face; otherwise the face is validated as with trim membership off. Every other face, and every call
+    outside ``persisting_document``, is left as it is.
+    """
+    scope = _persisting.get()
+    unsupported = scope[1] if type(scope) is tuple and scope[0] is model else None
+    if (unsupported is None or not trim_membership_enabled()
+            or type(model.faces[face_id].surface) not in (Cylinder, Cone)):
+        yield
+        return
+    try:
+        require_supported_input(model, face_id)
+    except TrimMembershipRefusal:
+        unsupported.append(face_id)
+    else:
+        yield
+        return
+    lifted = _persisting.set(_RANGE_LIFTED)
+    try:
+        accepted = _r4_accepts(model, face_id)
+        if accepted:
+            yield
+    finally:
+        _persisting.reset(lifted)
+    if accepted:
+        return
+    token = _coverage.set(None)
+    try:
+        yield
+    finally:
+        _coverage.reset(token)
+
+
+def replay_interior_edges(model, replay):
+    """``replay()`` the interior-edge records of ``model``; while persisting it, lift the input range alone (decision 94).
+
+    The replay runs unchanged first. Only if it refuses inside ``persisting_document(model)`` does it run once more
+    with the supported input range lifted; every other check of the proof still applies, and the original
+    refusal is raised if that replay also refuses. A replay that needed the lift marks the save as unsupported,
+    so its qualification never gates a geometric query.
+    """
+    try:
+        replay()
+        return
+    except GeometryError as error:
+        scope = _persisting.get()
+        if not (type(scope) is tuple and scope[0] is model):
+            raise
+        refusal = error
+    lifted = _persisting.set(_RANGE_LIFTED)
+    try:
+        replay()
+    except GeometryError:
+        raise refusal from None
+    finally:
+        _persisting.reset(lifted)
+    scope[1].append("interior_edges")
+
+
+def _r4_accepts(model, face_id):
+    from .r4_periodic_chart import validate_authored_angular_face
+
+    try:
+        return validate_authored_angular_face(model, face_id) == []
+    except (GeometryError, ArithmeticError, ValueError):
+        return False
 
 
 def certificate_for(model, face_id, *, material_holes=False):

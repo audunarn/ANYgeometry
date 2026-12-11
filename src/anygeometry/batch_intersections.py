@@ -64,7 +64,7 @@ from .material_arrangement import (ArrangementPath, ArrangementPoint, Arrangemen
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
-from .serialization import to_dict, _serialized_model_state, _qualified_model_state
+from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 from .transactions import AABBChange, ChangeSet
@@ -4952,7 +4952,9 @@ def _apply_intersections(model, plan, *, policy):
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
     try:
-        _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # publishing a plan, not a load
+            _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
         result = IntersectionApplication(plan,
             model.last_change_set if model.revision != before else ChangeSet(before, before),
             tuple(model.handle("edge", edge.id) for edge in outcome.joint_edges), model.revision == before)
@@ -5131,7 +5133,9 @@ def set_prepared_face_corners(model, updates):
     if actual == original:
         return
     edge_preimages = _finalize_edge_subcurve_preimages(candidate, edge_draft)
-    model.restore_topology(candidate.topology_snapshot())
+    from .r4_trim_membership import deciding_document
+    with deciding_document():           # publishing a preparation, not a load
+        model.restore_topology(candidate.topology_snapshot())
     plan, _revision, _checksum, coverage = receipt
     model._intersection_preparation_receipt = (
         plan, model.revision, to_dict(model)['checksum']['value'], coverage)

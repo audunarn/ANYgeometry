@@ -650,15 +650,25 @@ def to_dict(
     qualification API is available and refuses a non-certifiable report.
     """
 
+    from .r4_trim_membership import deciding_document, persisting_document
     from .solid_regions import validate_regions
     region_errors = validate_regions(geometry)
     if region_errors:
         raise GeometryError("; ".join(region_errors))
-    _qualify_document(geometry, include_features=include_features, certified=certified)
+    # A certificate is a geometric decision (the strict audit), so it is not relaxed.
+    with deciding_document() if certified else persisting_document(geometry) as unsupported:
+        _qualify_document(geometry, include_features=include_features, certified=certified)
     document = _serialized_model_state(geometry, include_features=include_features)
-    if include_features:
+    if include_features and not unsupported:
         _qualified_documents[geometry] = (document["checksum"]["value"], _incidence_binding(geometry))
     return document
+
+
+def _decision_document(geometry, **options):
+    """``to_dict`` as the gate of a geometric decision: the supported input range still refuses."""
+    from .r4_trim_membership import deciding_document
+    with deciding_document():
+        return to_dict(geometry, **options)
 
 
 def _qualify_document(geometry, *, include_features=True, certified=False):
@@ -720,7 +730,9 @@ def _qualified_model_state(geometry, *, expected_checksum=None,
     incidence = _incidence_binding(geometry)
     signature = (checksum, incidence)
     if _qualified_documents.get(geometry) != signature:
-        _qualify_document(geometry)
+        from .r4_trim_membership import deciding_document
+        with deciding_document():
+            _qualify_document(geometry)
         if (_serialized_model_state(geometry)["checksum"]["value"] != checksum
                 or _incidence_binding(geometry) != incidence):
             raise GeometryError("geometry changed during query qualification")
@@ -2145,7 +2157,9 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
     geometry._rebuild_incidence()  # noqa: SLF001
     geometry._rebuild_member_incidence()  # noqa: SLF001
     geometry._spatial_index = None  # noqa: SLF001
-    errors = geometry.validate_topology()
+    from .r4_trim_membership import persisting_document
+    with persisting_document(geometry):
+        errors = geometry.validate_topology()
     from .solid_regions import validate_regions
     errors = (*errors, *geometry._validate_structural(), *validate_regions(geometry))  # noqa: SLF001
     if errors:

@@ -26,7 +26,7 @@ from .arrangement_geometry import LinePath, BezierPath, freeze_edge
 from .curves import Arc
 from .definition_binding import definition_checksum
 from .errors import GeometryError
-from .serialization import to_dict, _checksum, _serialized_model_state, _qualified_model_state
+from .serialization import _decision_document as to_dict, _checksum, _serialized_model_state, _qualified_model_state
 
 
 class _SubcurveEnclosureUnavailable(GeometryError):

@@ -2148,7 +2148,7 @@ def _document_checksum(model) -> str:
     """Hash of the canonical model document. The library serialisation and the JSON encoding of the whole document are
     one bulk operation (design 6b): it is charged one unit per model entity before it starts and is followed
     immediately by a checkpoint."""
-    from ..serialization import to_dict
+    from ..serialization import _decision_document as to_dict
     for name in _MODEL_COLLECTIONS:
         try:
             count = len(getattr(model, name))
