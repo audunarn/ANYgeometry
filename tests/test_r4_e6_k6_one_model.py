@@ -1,7 +1,8 @@
 """R4 E6 contract A slice 5 (R4-E6S3-DESIGN-20261210.md section 7.5): K6 on one model, one-sided decisions.
 
 Codex review of slices 3c/3d: high 3 (an exact round double fold routed as a near miss), the 2^-30 tilt at the
-classification floor, the stored-edge predicate at 2^-27 (applied after the repin). The decision-43 pin (r2 = 1 + 2^-52) stays in
+classification floor, the stored-edge predicate at 2^-27 (applied after the repin) and the stored-edge candidate
+snapping at 2^-46 (Codex r8 medium). The decision-43 pin (r2 = 1 + 2^-52) stays in
 tests/test_r4_e6_k6_exact.py unchanged.
 """
 import math
@@ -61,3 +62,29 @@ def test_a_stored_edge_is_accepted_only_within_the_exact_distance(exponent):
     assert not _stored_edge_through(q, q, (0., 0., 0.), 1.)
     assert _stored_edge_through(q, q, (0., 0., 0.), math.nextafter(1., 2.))
 
+
+def _shared_line(start, end):
+    from anygeometry.arrangement_geometry import LinePath
+    curve = LinePath(start, end)
+    return SimpleNamespace(boundaries=((SimpleNamespace(curve=curve, source_edge="a"),),))
+
+
+@pytest.mark.parametrize("exponent", [46, 44])
+def test_a_stored_edge_candidate_is_not_lost_to_endpoint_snapping(exponent):
+    # Codex r8 medium: the edge reaches distance exactly 1 at t = d, but its end t = 0 (exact distance
+    # sqrt(1 + d^2) > 1) passed the float norm, so t = d was snapped to 0 and the edge was rejected.
+    from anygeometry.batch_intersections import _stored_edge_through
+    d = 2.**-exponent
+    q = _shared_line((1., d, 0.), (1., d-1., 0.))
+    assert _stored_edge_through(q, q, (0., 0., 0.), 1.)
+
+
+def test_a_stored_line_is_decided_on_its_exact_clamped_minimum():
+    # The exact segment from (1, d, 0) to (1, d - 1, 0) passes at exact distance 1 from the origin; a ball just
+    # under 1 misses it, and an edge that stops short of the foot (ends at distance sqrt(1 + d^2)) is rejected.
+    from anygeometry.batch_intersections import _stored_edge_through
+    d = 2.**-46
+    q = _shared_line((1., d, 0.), (1., d-1., 0.))
+    assert not _stored_edge_through(q, q, (0., 0., 0.), math.nextafter(1., 0.))
+    short = _shared_line((1., d, 0.), (1., 2*d, 0.))
+    assert not _stored_edge_through(short, short, (0., 0., 0.), 1.)
