@@ -376,6 +376,16 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     # Codex K6 R4 M4: an exact double in either order is K3's (main's path), never moved onto the witness path.
     if _certified_nodes(first, second) or _certified_nodes(second, first):
         return None
+    # R4 E6 contract A slice 5 (Codex high 3): one model. K6's discriminant reads the raw stored frame; the round model
+    # the certificate proves against can have an exact double fold K6 does not see. Such a pair is never a near miss:
+    # it takes main's path, where the certificate refuses node_identity. A verdict that refuses decides nothing here.
+    from .r4_legacy_nonparallel_cylinders import exact_nonparallel_verdict
+    from .r4_round_cylinder import RoundCylinderRefusal
+    try:
+        if exact_nonparallel_verdict(first, second).double_folds:
+            return None
+    except RoundCylinderRefusal:
+        pass
     points, reaches = [], []
     for order in orders:
         if order is not None:
