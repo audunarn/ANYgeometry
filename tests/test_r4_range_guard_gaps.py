@@ -7,12 +7,16 @@
 Ordinary results (in range, or trim membership off) are unchanged; saving keeps working (decisions 91, 94).
 """
 import json
+from math import pi
 
 import numpy as np
 import pytest
 
-from anygeometry import EntityRef, GeometryError, extract_model_closure
+from anygeometry import Cone, EntityRef, GeometryModel, GeometryError, extract_model_closure, query_intersection
+from anygeometry.entities import OrientedEdge
+from anygeometry.intersections import IntersectionKind
 from anygeometry.closure_source import qualify_model_closure_source
+from anygeometry.r4_query_trim import QueryTrim
 from anygeometry.r4_trim_membership import TrimMembershipRefusal, experimental_trim_membership
 from anygeometry.serialization import _qualified_model_state, to_dict
 from anygeometry.surfaces import Plane
@@ -120,3 +124,54 @@ def test_an_in_range_planar_parameterized_cone_answers_as_before(query):
     expected = _plain(QUERIES[query](model, face))
     with experimental_trim_membership():
         assert _plain(QUERIES[query](model, face)) == expected
+
+
+# Codex review round 1 (decision 99): three more instances of the two classes.
+
+class _ConeKind(Cone):
+    """A Cone subclass: outside the typed range check (B1 compares types by identity)."""
+
+
+def test_a_planar_parameterized_cone_subclass_answers_as_before():
+    model = GeometryModel()
+    a, b, c, d, e, f = model.add_points([(k*x, k*y, z) for k, z in ((1, 0), (2, 2)) for x, y in ((5, 0), (4, 3), (0, 5))])
+    edges = model.add_arc(a, b, c), model.add_line(c, f), model.add_arc(d, e, f), model.add_line(a, d)
+    loop = tuple(OrientedEdge(edge, on) for edge, on in zip(edges, (True, True, False, False)))
+    face = model.add_face_from_loop(loop, surface=_ConeKind((0, 0, 0), (0, 0, 1), (1, 0, 0), 5, 10, 2, 0, pi/2))
+    model.set_document_settings(tolerance=TIGHT)            # outside the range, if it were a Cone
+    model, face = _planar(model, face)
+    for query in sorted(QUERIES):
+        expected = _plain(QUERIES[query](model, face))
+        with experimental_trim_membership():
+            assert _plain(QUERIES[query](model, face)) == expected
+
+
+def test_a_warm_query_trim_rebinds_after_the_model_changes():
+    model, face = _sector()
+    warm = QueryTrim(model, face)
+    assert warm.contains((4., 3., 1.), model.tolerance.length)
+    model.set_document_settings(tolerance=TIGHT)
+    for trim in (QueryTrim(model, face), warm):
+        with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
+            with experimental_trim_membership():
+                trim.contains((4., 3., 1.), model.tolerance.length)
+
+
+def test_the_planar_boundary_shortcut_checks_the_stored_cone_range():
+    """Codex r1 third finding, not reproduced: the face-pair route refuses before the planar shortcut (also on ad59e1b)."""
+    model, cone = frustum()
+    a, b, c, d = model.add_points([(-2., -2., 0.), (12., -2., 0.), (12., 12., 0.), (-2., 12., 0.)])
+    square = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    operands = model.handle("face", square), model.handle("face", cone)
+    with experimental_trim_membership():
+        expected = (query_intersection(model, *operands).kind, query_intersection(model, *operands[::-1]).kind)
+    model.set_document_settings(tolerance=TIGHT)
+    for pair in (operands, operands[::-1]):                  # the face-pair refusal of query_intersection
+        with experimental_trim_membership():
+            refused = query_intersection(model, *pair)
+        assert refused.kind is IntersectionKind.UNCLASSIFIED
+        assert any("input_range: B3" in diagnostic for diagnostic in refused.diagnostics), refused.diagnostics
+    model.set_document_settings(tolerance=TolerancePolicy())
+    with experimental_trim_membership():                     # in range: as before
+        assert (query_intersection(model, *operands).kind,
+                query_intersection(model, *operands[::-1]).kind) == expected

@@ -7647,11 +7647,11 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, (Cylinder, Cone)):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
                 from .r4_cone_trim import project, model_certificate
-                if isinstance(face.surface, Cone) and not isinstance(evaluable, Cone):
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
                     # A stored cone answers through its other parameterization, inside the range only (decision 99).
                     from .r4_trim_membership import require_supported_input
                     require_supported_input(self, face_id, face)
@@ -7959,11 +7959,11 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, (Cylinder, Cone)):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
                 from .r4_cone_trim import project, model_certificate
-                if isinstance(face.surface, Cone) and not isinstance(evaluable, Cone):
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
                     # A stored cone answers through its other parameterization, inside the range only (decision 99).
                     from .r4_trim_membership import require_supported_input
                     require_supported_input(self, face_id, face)
@@ -8029,13 +8029,13 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, (Cylinder, Cone)):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
                 ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
             )
             if trim_membership_enabled():
                 from .r4_cone_trim import model_certificate, native_chart_contains
-                if isinstance(face.surface, Cone) and not isinstance(evaluable, Cone):
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
                     # A stored cone answers through its other parameterization, inside the range only (decision 99).
                     from .r4_trim_membership import require_supported_input
                     require_supported_input(self, face_id, face)
