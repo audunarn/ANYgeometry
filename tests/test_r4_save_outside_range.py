@@ -1,0 +1,118 @@
+"""R4 owner decision 91: a model outside the supported input range still saves, exports and loads;
+only geometric decisions refuse."""
+import json
+
+import pytest
+
+from anygeometry import EntityRef, r4_query_trim
+from anygeometry.closure import extract_model_closure, model_closure_from_dict, model_closure_to_dict
+from anygeometry.generators import structural
+from anygeometry.material_arrangement import MaterialDomain
+from anygeometry.model_transport import capture_model_transfer, restore_model_transfer
+from anygeometry.r4_angular_patch import experimental_angular_patch
+from anygeometry.r4_trim_membership import (TrimMembershipRefusal, certificate_for, experimental_trim_membership,
+                                            trim_membership_enabled)
+from anygeometry.serialization import _qualified_model_state, from_dict, read_geometry, to_dict, write_geometry
+from anygeometry.tolerance import TolerancePolicy
+from test_r4_cone_trim import frustum
+from test_r4_trim_membership import _sector, _sector_with_hole
+
+
+def _tube():
+    model = structural.cylinder(1.0, 2.0)
+    return model, min(model.faces)
+
+
+def _cone_tube():
+    model = structural.cone(1.0, 2.0, 2.0)
+    return model, min(model.faces)
+
+
+def _coarse(length):
+    return TolerancePolicy(length=length, relative_length=2.0**-72)
+
+
+CASES = [(build, 2.0**-60, "B3") for build in (_sector, _sector_with_hole, frustum, _tube, _cone_tube)]
+CASES += [(_sector, 0.3, "B4"), (frustum, 0.75, "B4")]
+
+
+def _outside(build, length):
+    model, face = build()
+    model.set_document_settings(tolerance=_coarse(length))
+    return model, face
+
+
+def _bytes(document):
+    return json.dumps(document, sort_keys=True, allow_nan=False)
+
+
+def _guards(patch):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    if patch:
+        stack.enter_context(experimental_angular_patch())
+    stack.enter_context(experimental_trim_membership())
+    return stack
+
+
+@pytest.mark.parametrize("patch", [False, True])
+@pytest.mark.parametrize("build, length, bound", CASES)
+def test_every_persistence_path_works_outside_the_range(tmp_path, build, length, bound, patch):
+    model, face = _outside(build, length)
+    expected = _bytes(to_dict(model))               # the unguarded document
+    with _guards(patch):
+        document = to_dict(model)
+        assert _bytes(document) == expected
+        assert _bytes(to_dict(from_dict(document))) == expected
+        for name in ("model.json", "model.json.gz"):
+            write_geometry(tmp_path/name, model)
+            assert _bytes(to_dict(read_geometry(tmp_path/name))) == expected
+        assert _bytes(to_dict(restore_model_transfer(capture_model_transfer(model)))) == expected
+        closure = extract_model_closure(model, [EntityRef("face", face)])
+        envelope = model_closure_to_dict(closure)
+        assert _bytes(model_closure_to_dict(model_closure_from_dict(envelope))) == _bytes(envelope)
+        model.restore_topology(model.topology_snapshot())
+        assert trim_membership_enabled()
+
+
+@pytest.mark.parametrize("patch", [False, True])
+@pytest.mark.parametrize("build, length, bound", CASES)
+def test_saving_leaves_every_geometric_decision_refused(build, length, bound, patch):
+    model, face = _outside(build, length)
+    with _guards(patch):
+        loaded = from_dict(to_dict(model))
+        for owner in (model, loaded):
+            refusal = f"input_range: {bound}"
+            with pytest.raises(TrimMembershipRefusal, match=refusal):
+                certificate_for(owner, face)
+            with pytest.raises(TrimMembershipRefusal, match=refusal):
+                MaterialDomain.from_model(owner, face)
+            with pytest.raises(TrimMembershipRefusal, match=refusal):
+                owner.face_contains_uv(face, (0.5, 0.5))
+            with pytest.raises(TrimMembershipRefusal, match=refusal):
+                r4_query_trim.QueryTrim(owner, face).state((4.0, 3.0, 1.0), length)
+            assert any(refusal in problem for problem in owner.validate_topology())
+            # The query snapshot must not inherit the save's qualification.
+            with pytest.raises(ValueError, match=refusal):
+                _qualified_model_state(owner)
+
+
+def test_certified_serialization_still_refuses_outside_the_range():
+    """A certificate is a geometric decision, so it is not part of "saving always works"."""
+    model, _ = _outside(_sector, 2.0**-60)
+    with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3|clean strict audit"):
+        to_dict(model, certified=True)
+
+
+def test_saving_keeps_the_r4_validation_of_a_face_inside_the_range(monkeypatch):
+    """Only the input range is lifted: any other R4 refusal of a face still stops the save."""
+    from anygeometry import r4_periodic_chart
+
+    def refuse(model, face_id, **kwargs):
+        raise TrimMembershipRefusal(face_id, "rational_cap_membership", "constructed")
+
+    model, _ = _sector()
+    monkeypatch.setattr(r4_periodic_chart, "certificate_for", refuse)
+    with experimental_trim_membership(), pytest.raises(ValueError, match="rational_cap_membership"):
+        to_dict(model)

@@ -25,6 +25,7 @@ from .algebraic_trim_span import AlgebraicTrimSpan
 
 
 _coverage = ContextVar("r4_experimental_trim_coverage", default=None)
+_persisting = ContextVar("r4_persisting_document", default=None)
 
 
 @contextmanager
@@ -236,6 +237,46 @@ def require_supported_input(model, face_id, face=None):
                     vertices[vertex] = None
     require_supported_range(face_id, face.surface, model.tolerance.length,
                             tuple(model.vertex_position(vertex) for vertex in vertices))
+
+
+@contextmanager
+def persisting_document():
+    """Mark a save, export or load: the input range limits geometric decisions only (owner decision 91).
+
+    Yields a list that receives the faces validated without trim membership, so the caller does not
+    reuse that qualification for a geometric query.
+    """
+    unsupported = []
+    token = _persisting.set(unsupported)
+    try:
+        yield unsupported
+    finally:
+        _persisting.reset(token)
+
+
+@contextmanager
+def stored_face_validation(model, face_id):
+    """While persisting, validate a cylinder or cone face outside the input range as with trim membership off.
+
+    Every other face, and every call outside ``persisting_document``, is left as it is.
+    """
+    unsupported = _persisting.get()
+    if (unsupported is None or not trim_membership_enabled()
+            or type(model.faces[face_id].surface) not in (Cylinder, Cone)):
+        yield
+        return
+    try:
+        require_supported_input(model, face_id)
+    except TrimMembershipRefusal:
+        unsupported.append(face_id)
+    else:
+        yield
+        return
+    token = _coverage.set(None)
+    try:
+        yield
+    finally:
+        _coverage.reset(token)
 
 
 def certificate_for(model, face_id, *, material_holes=False):

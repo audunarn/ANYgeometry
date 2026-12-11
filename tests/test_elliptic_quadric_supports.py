@@ -260,7 +260,7 @@ def test_r4_mixed_generator_limits_respect_the_model_tolerance(gap):
             assert not result.components
             diagnostic, = result.diagnostics
             assert diagnostic.startswith("r4_face_pair_refused:") and diagnostic.endswith("input_range: B3")
-    assert to_dict(model) == original   # serialized outside the R4 guards, which refuse this model
+        assert to_dict(model) == original
 
 
 def test_shared_generators_are_cut_by_the_patch_of_either_support():
