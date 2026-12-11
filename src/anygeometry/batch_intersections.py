@@ -2357,18 +2357,49 @@ UNSUPPORTED_CONTACT = ("cylinder pair fold contact is undecidable at stored prec
 def _stored_edge_through(first, second, point, tolerance):
     """Whether an edge stored in both domains' boundaries (same source edge) passes through ``point``: a parameter
     of its curve evaluates within ``tolerance`` of it (checked on the evaluated point, so a parameter clamped to the
-    curve's end does not count unless that end is itself within tolerance)."""
+    curve's end does not count unless that end is itself within tolerance). R4 E6 contract A slice 5 (Codex predicate
+    probe at 2^-27): the distance is compared exactly (rational square of the evaluated doubles), one-sided."""
     shared = ({path.source_edge for loop in first.boundaries for path in loop if path.source_edge is not None}
               & {path.source_edge for loop in second.boundaries for path in loop if path.source_edge is not None})
     point = np.asarray(point, dtype=float)
+    if not np.all(np.isfinite(point)):
+        return False  # no witness for a non-finite contact point (Codex r12: the inversion raised ValueError)
     for loop in first.boundaries:
         for path in loop:
             if path.source_edge not in shared:
                 continue
             for parameter in point_parameters(path.curve, point, tolerance=tolerance):
-                if float(np.linalg.norm(np.asarray(path.curve.evaluate(parameter), dtype=float)-point)) <= tolerance:
+                if _exactly_within(path.curve.evaluate(parameter), point, tolerance):
                     return True
+            if _stored_edge_recovered(path.curve, point, tolerance):
+                return True
     return False
+
+
+def _stored_edge_recovered(curve, point, tolerance):
+    """A stored ``LinePath`` that :func:`point_parameters` can lose, decided on the exact clamped minimum distance of
+    its stored segment (Codex r8 medium: with ``d = 2^-46`` the valid root ``t = d`` of
+    ``LinePath((1, d, 0), (1, d - 1, 0))`` at the origin, tolerance 1, was snapped to the end ``t = 0``, which lies
+    at exact distance ``sqrt(1 + d^2) > 1``). Only the segment itself certifies a witness: an unsnapped parameter
+    whose evaluation rounds onto the ball is no proof (Codex r12 high), so it is not tried. Reached only where the
+    snapped candidates found nothing, so a True there is unchanged. Other curve types recover nothing: a candidate
+    their inversion loses stays False, where the caller refuses typed (:data:`UNDECIDABLE_CONTACT`)."""
+    from fractions import Fraction
+    if not isinstance(curve, LinePath):
+        return False
+    values = [float(v) for value in (curve.start, curve.end, point) for v in value]+[float(tolerance)]
+    return (all(math.isfinite(v) for v in values) and values[-1] >= 0
+            and _point_segment_distance_squared(point, curve.start, curve.end) <= Fraction(values[-1])**2)
+
+
+def _exactly_within(evaluated, point, tolerance):
+    """``|evaluated - point| <= tolerance`` decided exactly on the doubles (False for non-finite values)."""
+    from fractions import Fraction
+    values = [float(v) for v in np.asarray(evaluated, dtype=float)]+[float(v) for v in point]+[float(tolerance)]
+    if not all(math.isfinite(v) for v in values) or values[-1] < 0:
+        return False
+    a, p = values[:3], values[3:6]
+    return sum((Fraction(x)-Fraction(y))**2 for x, y in zip(a, p)) <= Fraction(values[-1])**2
 
 
 def _corner_witness(first, second, point, radius, tolerance):
@@ -2384,59 +2415,78 @@ _BOUNDARY_SUBDIVISION_BUDGET = 4096
 
 
 def _boundary_within(domain, point, radius):
-    """Whether some boundary curve of ``domain`` comes within ``radius`` of ``point``, judged on evaluated points:
-    each curve is cut into intervals, and an interval is discarded only when ``(d0 + d1 - arc) / 2 > radius`` (``d``
-    the endpoint distances, ``arc`` a 1.25x allowance over the two half-chords through its midpoint), else halved;
-    an interval still undecided at the depth limit or after the work budget counts as within (conservative).
-    Straight edges use the closed-form nearest point."""
-    from .arrangement_geometry import LinePath
+    """Whether some boundary curve of ``domain`` comes within ``radius`` of ``point``. Float tests establish NEAR
+    only (:func:`_float_curve_within`); a curve they pass over counts as FAR only when it is certified farther than
+    ``radius`` (:func:`_curve_clear_of_ball`: exact for a ``LinePath``, outward-rounded interval subdivision with the
+    Lipschitz bound for an ``EllipticArc``), else as within (conservative; any other curve type included).
+
+    R4 E6 contract A slice 5, Codex r8 HIGH 2 and the MEDIUM float-FAR class: the 1.25 chord allowance of the
+    subdivision, the float segment projection, the float norm at the box and sample exits each reported FAR where
+    the curve passes within ``radius``. Every float NEAR is kept as before."""
     point = np.asarray(point, dtype=float)
+    ball = None
     for loop in domain.boundaries:
         for path in loop:
-            curve = path.curve
-            if isinstance(curve, LinePath):
-                # Closed form (Codex K6 R5 M2: subdividing a straight edge that just misses the cutoff stalls).
-                start, end = np.asarray(curve.start, dtype=float), np.asarray(curve.end, dtype=float)
-                direction = end-start
-                length2 = float(direction @ direction)
-                t = 0. if length2 == 0 else min(1., max(0., float((point-start) @ direction)/length2))
-                if float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius:
+            try:
+                if _float_curve_within(path.curve, point, radius):
                     return True
-                continue
-            lo, hi = (np.asarray(value, dtype=float) for value in curve.bounds())
-            if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) > radius:
-                continue
-            # Quick exact-pass check (the projection's tolerance capped by the curve's extent: point_parameters is
-            # meant for small tolerances); the subdivision below decides the rest.
-            quick = min(radius, max(float(np.linalg.norm(hi-lo)), 1e-300))
-            if any(float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
-                   for t in point_parameters(curve, point, tolerance=quick)):
+            except Exception:                       # noqa: BLE001 - an undecided float hint is not FAR (Codex r9)
                 return True
-            distance = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point))
-            samples = np.linspace(0., 1., 65)
-            values = [distance(float(t)) for t in samples]
-            if min(values) <= radius:
+            if ball is None:
+                ball = _Ball(tuple(float(x) for x in point), float(radius), "FAR")
+            if not _curve_clear_of_ball(path.curve, ball, _BOUNDARY_SUBDIVISION_BUDGET):
                 return True
-            stack = [(float(samples[k]), float(samples[k+1]), values[k], values[k+1], 0) for k in range(64)]
-            budget = _BOUNDARY_SUBDIVISION_BUDGET
-            while stack:
-                budget -= 1
-                if budget < 0:
-                    return True                  # undecided within the work budget: conservative
-                t0, t1, d0, d1, depth = stack.pop()
-                tm = .5*(t0+t1)
-                pm = np.asarray(curve.evaluate(tm), dtype=float)
-                dm = float(np.linalg.norm(pm-point))
-                if dm <= radius:
-                    return True
-                p0, p1 = (np.asarray(curve.evaluate(t), dtype=float) for t in (t0, t1))
-                arc = 1.25*(float(np.linalg.norm(pm-p0))+float(np.linalg.norm(p1-pm)))
-                if .5*(d0+d1-arc) > radius:
-                    continue
-                if depth >= 60 or tm <= t0 or tm >= t1:
-                    return True
-                stack.append((t0, tm, d0, dm, depth+1))
-                stack.append((tm, t1, dm, d1, depth+1))
+    return False
+
+
+def _float_curve_within(curve, point, radius):
+    """Main's float near test of one curve (unchanged): True when it finds the curve within ``radius`` (or stays
+    undecided at the depth limit or after the work budget); False is NOT a certified FAR. Each curve is cut into
+    intervals, and an interval is passed over when ``(d0 + d1 - arc) / 2 > radius`` (``d`` the endpoint distances,
+    ``arc`` a 1.25x allowance over the two half-chords through its midpoint), else halved. Straight edges use the
+    closed-form nearest point."""
+    from .arrangement_geometry import LinePath
+    if isinstance(curve, LinePath):
+        # Closed form (Codex K6 R5 M2: subdividing a straight edge that just misses the cutoff stalls).
+        start, end = np.asarray(curve.start, dtype=float), np.asarray(curve.end, dtype=float)
+        direction = end-start
+        length2 = float(direction @ direction)
+        t = 0. if length2 == 0 else min(1., max(0., float((point-start) @ direction)/length2))
+        return float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
+    lo, hi = (np.asarray(value, dtype=float) for value in curve.bounds())
+    if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) > radius:
+        return False
+    # Quick exact-pass check (the projection's tolerance capped by the curve's extent: point_parameters is
+    # meant for small tolerances); the subdivision below decides the rest.
+    quick = min(radius, max(float(np.linalg.norm(hi-lo)), 1e-300))
+    if any(float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point)) <= radius
+           for t in point_parameters(curve, point, tolerance=quick)):
+        return True
+    distance = lambda t: float(np.linalg.norm(np.asarray(curve.evaluate(t), dtype=float)-point))
+    samples = np.linspace(0., 1., 65)
+    values = [distance(float(t)) for t in samples]
+    if min(values) <= radius:
+        return True
+    stack = [(float(samples[k]), float(samples[k+1]), values[k], values[k+1], 0) for k in range(64)]
+    budget = _BOUNDARY_SUBDIVISION_BUDGET
+    while stack:
+        budget -= 1
+        if budget < 0:
+            return True                  # undecided within the work budget: conservative
+        t0, t1, d0, d1, depth = stack.pop()
+        tm = .5*(t0+t1)
+        pm = np.asarray(curve.evaluate(tm), dtype=float)
+        dm = float(np.linalg.norm(pm-point))
+        if dm <= radius:
+            return True
+        p0, p1 = (np.asarray(curve.evaluate(t), dtype=float) for t in (t0, t1))
+        arc = 1.25*(float(np.linalg.norm(pm-p0))+float(np.linalg.norm(p1-pm)))
+        if .5*(d0+d1-arc) > radius:
+            continue
+        if depth >= 60 or tm <= t0 or tm >= t1:
+            return True
+        stack.append((t0, tm, d0, dm, depth+1))
+        stack.append((tm, t1, dm, d1, depth+1))
     return False
 
 
@@ -2480,14 +2530,78 @@ def _undecidable_contact_support(first, second, tolerance):
     return contact.support
 
 
+def _outward_curve_box(curve):
+    """An axis box certified to contain ``curve`` (its stored doubles, real arithmetic), or None. A ``LinePath``: the
+    float box joined with its stored ends (the segment is their convex hull). An ``EllipticArc``: the float box
+    widened by ``(|u| + |v|) 8 eps (|start| + |sweep| + 1)`` per coordinate, which covers the rounding of the end
+    angles ``start + sweep t`` (the coordinate is ``|u| + |v|``-Lipschitz in the angle; its 16 eps evaluation margin
+    and the extremal angles, where the derivative vanishes, are the float box's own). Other curve types: None
+    (Codex r9: the stored end of a line and the end angle of a far-out arc fell outside the float box)."""
+    from .arrangement_geometry import LinePath
+    lo, hi = (np.array(value, dtype=float) for value in curve.bounds())
+    if type(curve) is LinePath:
+        ends = np.array([curve.start, curve.end], dtype=float)
+        return np.minimum(lo, ends.min(axis=0)), np.maximum(hi, ends.max(axis=0))
+    if type(curve) is EllipticArc:
+        eps = float(np.finfo(float).eps)
+        angle = 8*eps*(abs(float(curve.start_angle))+abs(float(curve.sweep_angle))+1.)
+        margin = np.nextafter((np.abs(np.asarray(curve.u_vector, dtype=float))
+                               + np.abs(np.asarray(curve.v_vector, dtype=float)))*angle*(1+4*eps), np.inf)
+        return np.nextafter(lo-margin, -np.inf), np.nextafter(hi+margin, np.inf)
+    return None
+
+
+def _outward_domain_box(domain):
+    """The join of :func:`_outward_curve_box` over the boundary curves of ``domain``, or None when one is None or
+    any bound is not finite."""
+    boxes = [_outward_curve_box(path.curve) for loop in domain.boundaries for path in loop]
+    if not boxes or any(box is None for box in boxes):
+        return None
+    lo, hi = np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
+    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+        return None
+    return lo, hi
+
+
+def _box_certified_far(lo, hi, point, limit):
+    """Whether the exact distance from ``point`` to the box ``[lo, hi]`` (stored doubles) exceeds ``limit``; any
+    non-finite value needed is not certified."""
+    from fractions import Fraction
+    limit = float(limit)
+    if not math.isfinite(limit) or limit < 0:
+        return False
+    total = Fraction(0)
+    for low, high, value in zip(map(float, lo), map(float, hi), map(float, point)):
+        if not math.isfinite(value):
+            return False
+        if value < low:
+            if not math.isfinite(low):
+                return False
+            total += (Fraction(low)-Fraction(value))**2
+        elif value > high:
+            if not math.isfinite(high):
+                return False
+            total += (Fraction(value)-Fraction(high))**2
+    return total > Fraction(limit)**2
+
+
 def _required_contact_points(first, second, contact, tolerance):
     """Main's K6 gate: the ``(point, reach)`` of ``contact`` that both faces reach, by main's float tests (inside the
     scale gates :func:`_requires_witness`, outside them the boundary box within ``near_radius``)."""
     def near_box(domain, point):
-        lo, hi = _domain_bounds(domain)
-        point = np.asarray(point, dtype=float)
-        return (float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi))))
-                <= max(contact.near_radius, tolerance))
+        # R4 E6 contract A slice 5 (Codex r8 MEDIUM, box exit): the float distance establishes NEAR only; FAR also
+        # needs the exact distance from the point to an outward box beyond the limit. Codex r10: an exception (a
+        # curve whose bounds() refuses) is not FAR either.
+        try:
+            lo, hi = _domain_bounds(domain)
+            point = np.asarray(point, dtype=float)
+            limit = max(contact.near_radius, tolerance)
+            if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit:
+                return True
+            box = _outward_domain_box(domain)
+            return box is None or not _box_certified_far(*box, point, limit)
+        except Exception:                           # noqa: BLE001 - undecided: the witness is required
+            return True
 
     if contact.admitted:
         return [(point, reach) for point, reach in zip(contact.points, contact.reaches)

@@ -526,7 +526,10 @@ def _fold_undecidable(first, second):
     dot = lambda u, v: sum(x*y for x, y in zip(u, v))
     a1, a2 = np.asarray(first.axis, dtype=float), np.asarray(second.axis, dtype=float)
     c = np.cross(a1, a2)
-    if not float(c @ c) >= _FOLD_CROSS_FLOOR:
+    # R4 E6 contract A slice 5 (Codex: a 2^-30 tilt whose float |a1 x a2|^2 rounds up to the floor): the floor is
+    # decided on the exact cross product of the stored axes.
+    exact_cross = cross(q(a1), q(a2))
+    if not dot(exact_cross, exact_cross) >= Fraction(_FOLD_CROSS_FLOOR):
         return {}
     magnitude = float(np.linalg.norm(c))
     e1 = np.asarray(first.radial_direction, dtype=float)
