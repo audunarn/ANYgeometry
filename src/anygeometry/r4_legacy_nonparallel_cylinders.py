@@ -1561,7 +1561,9 @@ def _certify(first, second, result, tolerance, check, nodes):
                           if ((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
                               and material[(k+1) % pieces][branch]) else None
                           for k in bridges]
-            if any(over is None for over in overshoots):
+            # Codex r15 medium: a bridge only joins material, so a curve that covers no material piece of its branch
+            # (for example one lying wholly inside the gap) is a curve on an empty piece.
+            if any(over is None for over in overshoots) or len(bridges) == last_piece-first_piece+1:
                 raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
             if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
@@ -1630,9 +1632,24 @@ def _end_info(prepared, branch, side, position, angle):
         return ("piece", angle, angles[index].hi, angles[index+1].lo)
     event = events[index % n]
     fold = "fold" in event.tags.get(branch, ()) and not event.node
-    piece = index-1 if side == "lo" else index
-    outward = (verdict.closed_turn or 0 <= piece < pieces) and material[piece % pieces][branch]
-    return ("event", angle, angles[index], fold, outward)
+    # Codex r15 high 2: the outward stretch may run past further events (a cluster's outer events): the pieces
+    # outward of the facing event, in order, each with the box of its far event and its material flag on the branch.
+    step = -1 if side == "lo" else 1
+    if verdict.closed_turn:
+        turn = Box(prepared.wrap.lo-prepared.src.window1[0], prepared.wrap.hi-prepared.src.window1[0])
+
+    def lifted(j):
+        """Event ``j``'s angle box, unwrapped across a closed turn's cut by whole turns."""
+        if 0 <= j < len(angles):
+            return angles[j]
+        k, j0 = divmod(j, n)
+        return Box(angles[j0].lo+k*turn.lo if k > 0 else angles[j0].lo+k*turn.hi,
+                   angles[j0].hi+k*turn.hi if k > 0 else angles[j0].hi+k*turn.lo)
+    outward, piece = [], index-1 if side == "lo" else index
+    while (verdict.closed_turn and len(outward) < pieces) or 0 <= piece < pieces:
+        outward.append((lifted(piece if side == "lo" else piece+1), material[piece % pieces][branch]))
+        piece += step
+    return ("event", angle, angles[index], fold, tuple(outward))
 
 
 def _counted(below, angles, spans_of, wrap):
@@ -2219,6 +2236,7 @@ class _CurveModel:
                 self.exact_tau[sigma] = -_signed_root_sign(src.c, -sigma*c2.r, src.mm)
         self.aa2_root = e.sqrt(Box(c2.aa, c2.aa))
         self._sample_forms = {}
+        self.cells = 0          # A3 cells spent on this curve (Codex r15 medium: one 64-cell budget per curve)
         self.nlin = {(0, 0): Box(self.n0, self.n0), (1, 0): Box(self.nc, self.nc), (0, 1): Box(self.ns, self.ns)}
         kappa = (self.nc**2+self.ns**2)/self.mf**2
         self.near_slack = 2*self.mf*abs(kappa-1)
@@ -2320,6 +2338,10 @@ class _CurveModel:
         forms = self.variants(anchor, c, s)
         values = [(_tp_eval(e, Dm, c, s), _tp_eval(e, _tp_deriv(e, Dm), c, s),
                    _tp_eval(e, _tp_add(e, _tp_scale(e, Dm, lam*lam), _tp_scale(e, self.D, -1)), c, s)) for Dm in forms]
+        # Codex r15 high 1: where ``Dm`` may be negative on the cell's own angles the evaluator returns the clamped
+        # point ``zeta = eps`` (``sqrt(max(Dm, 0))``), which is not a zero of ``Fm``: ``Fm`` there is ``lam^2 max(-Dm,
+        # 0)``. That residual is added to ``eta`` so the level-set bound covers clamped points too.
+        clamp = self._clamp(anchor, lo, hi, forms)*lam*lam
         root = lambda x: e.sqrt(Box(max(x.lo, _ZERO), max(x.hi, _ZERO)))
         low = root(DE).lo
         high = root(DE).hi
@@ -2330,7 +2352,7 @@ class _CurveModel:
         gE = e.add(e.square(Box(_mig(DEp), _mig(DEp))), e.square(Box(2*_mig(Z), 2*_mig(Z)))).lo
         delta = _ZERO
         for Dm, Dmp, gap in values:
-            eta = _mag(gap)+2*_mag(Z)*epsmax+epsmax*epsmax
+            eta = _mag(gap)+2*_mag(Z)*epsmax+epsmax*epsmax+clamp
             dz = e.sub(Z, eps)
             grad = e.add(e.mul(lam*lam, Dmp), e.mul(2, e.mul(dz, epsp)))
             gm = e.add(e.square(Box(_mig(grad), _mig(grad))), e.square(Box(2*_mig(dz), 2*_mig(dz)))).lo
@@ -2345,6 +2367,23 @@ class _CurveModel:
             if switch is None:
                 return None
         return delta, switch
+
+    def _clamp(self, anchor, lo, hi, forms):
+        """Upper bound of ``max(-Dm, 0)`` over ``[lo, hi]`` for each form ``Dm`` (the clamp's residual). At an anchor
+        ``Dm`` vanishes up to its enclosure, so the mean-value form from the anchor (``Dm(anchor) + Dm' (theta -
+        anchor)``, ``Dm'`` over the hull) is also used: inward of a simple fold it proves ``Dm >= 0``."""
+        e = self.e
+        c0, s0 = _trig_range(e, lo, hi)
+        worst = _ZERO
+        for Dm in forms:
+            low = _tp_eval(e, Dm, c0, s0).lo
+            if anchor is not None and low < 0:
+                ch, sh = _trig_range(e, min(lo, anchor), max(hi, anchor))
+                slope = _tp_eval(e, _tp_deriv(e, Dm), ch, sh)
+                at = _tp_eval(e, Dm, *_trig_range(e, anchor, anchor))
+                low = max(low, at.lo+min(x*(y-anchor) for x in (slope.lo, slope.hi) for y in (lo, hi)))
+            worst = max(worst, -low)
+        return worst
 
     def _choices(self, c, s):
         choices = [{}]
@@ -2469,8 +2508,9 @@ class _CurveModel:
 
     def piece_bound(self, anchor, lo, hi, check):
         """A3 over ``[lo, hi]`` (a model piece's angles widened to the exact run it covers): ``(space bound,
-        partner distance)``, at most ``_A3_CELLS`` cells, else a refusal."""
-        work, done, delta, switch = [(lo, hi)], 0, _ZERO, _ZERO
+        partner distance)``, at most ``_A3_CELLS`` cells over the whole curve (both halves of a ``both_sine``
+        curve share them), else a refusal."""
+        work, delta, switch = [(lo, hi)], _ZERO, _ZERO
         while work:
             check()
             a, b = work.pop()
@@ -2480,12 +2520,12 @@ class _CurveModel:
                 nu = self.vertical(anchor, c, s)
                 result = None if nu is None else (_ZERO, nu)
             if result is None:
-                if done+len(work)+2 > _A3_CELLS or not b > a:
+                if self.cells+len(work)+2 > _A3_CELLS or not b > a:
                     raise NonparallelCylinderCertificateRefusal("a3_not_certified", f"branch {self.beta}")
                 mid = (a+b)/2
                 work += [(mid, b), (a, mid)]
                 continue
-            done += 1
+            self.cells += 1
             delta, switch = max(delta, result[0]), max(switch, result[1])
         space = self.df+self.L*(3*delta+2*self.epsmax)+self.Lz*switch
         return space, delta
@@ -2587,7 +2627,9 @@ class _CurveModel:
                 form_poly = self.variants(anchor, None, None, choice)[0]
                 self._sample_forms[key] = {k: _fi(v) for k, v in form_poly.items()}
             Dm = _fi_trig(self._sample_forms[key], cosine, sine)
-            r = (0, 0) if roots[index] == 0 else _fi_sqrt(Dm)
+            # Codex r15 medium: only the evaluator's end snap (``regular``, t = 0 or 1) is a decision of M_c; a zero
+            # root elsewhere is the float result (cancellation or the clamp), and M_c takes sqrt(max(Dm, 0)).
+            r = (0, 0) if roots[index] == 0 and tt in (0, 1) else _fi_sqrt(Dm)
             z = _fi_mul(_fi_add(_fi_neg(_fi_trig({(0, 0): b[0], (1, 0): b[1], (0, 1): b[2]}, cosine, sine)),
                                 r if self.beta > 0 else _fi_neg(r)), inverse)
             out.append(tuple(_fi_box(_fi_add(_fi_trig({(0, 0): p[0], (1, 0): p[1], (0, 1): p[2]}, cosine, sine),
@@ -2747,7 +2789,15 @@ def _a3_a4_at(e, prepared, curve, ends, budget, check):
                 event, fold, material = info[2], info[3], info[4]
                 inner = event.lo if outward > 0 else event.hi
                 over = outward*(angle-inner)+reach
-                if over > 0 and not material:
+                # Every outward piece the stretch can reach must be material (Codex r15 high 2: not only the first);
+                # a piece is reached unless its near event lies wholly beyond the stretch.
+                reached, near = [], inner
+                for far, flag in material:
+                    if not (outward*(near-inner) < over):
+                        break
+                    reached.append(flag)
+                    near = far.lo if outward > 0 else far.hi
+                if over > 0 and not (reached and all(reached)):
                     span = (inner, inner+over) if outward > 0 else (inner-over, inner)
                     hull = (min(span[0], event.lo)-rho, max(span[1], event.hi)+rho)
                     if not (fold and model.fold_outward(anchor, *hull, outward, True)):
