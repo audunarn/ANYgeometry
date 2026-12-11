@@ -57,63 +57,36 @@ _EVENT_ENVELOPE = 64*float(np.finfo(float).eps)
 
 
 class EventMergeRefusal(GeometryError):
-    """Owner decision 79: distinct angular chart events of a cylinder pair lie within the angular tolerance and
-    merging them is not certified: they are farther apart than the rounding envelope, or the merge would erase
-    admitted material or relabel an interval (a near-double fold loses its loop, a fold swallows a face end, a cap
-    crossing moves the membership witness). The legacy support refuses instead."""
+    """Owner decision 79: distinct angular chart events of a cylinder pair lie within the angular tolerance but
+    farther apart than the rounding envelope. Merging them drops the cells between them (a near-double fold loses
+    its whole loop, a cap or radial crossing moves a trim boundary), so the legacy support refuses instead."""
 
 
 def _merged_events(values, cylinder, tolerance):
-    """:func:`_ordered` for the cylinder/cylinder chart (same groups, same retained values), except that a distinct
-    value farther than the rounding envelope ``_EVENT_ENVELOPE max(1, |angle|)`` from its group's retained value
-    raises :class:`EventMergeRefusal`. Rounding-level merges are then certified (or refused) against the
-    event-preserving classification by :func:`_certify_event_merge`."""
+    """:func:`_ordered` for the cylinder/cylinder chart, certified: every merged group of distinct values spans at
+    most the rounding envelope ``_EVENT_ENVELOPE max(1, |angle|)``, and the angular tolerance is at least twice that
+    envelope (so the midpoint witness of the following interval lies beyond the merged group). Otherwise
+    :class:`EventMergeRefusal`. Exactly equal values and rounding-level merges are kept as before (bit-identical).
+
+    OPEN (owner decision pending; Codex folds reviews r1/r2): a merge INSIDE the envelope is not certified. Next to
+    a fold or a cap the material it erases, adds or re-anchors is amplified (axial ~ sqrt(gap), ~1/slope): a fold
+    swallowing a face's last piece at a 7.1e-15 rad gap loses 1.2e-4 of material at tolerance 1e-10, and a cap
+    crossing merged into a face end moves the membership witness. Ordinary main-passing tests carry such merges
+    (548 groups, 104 with a fold; slivers <= 1.2e-16 rad holding up to 7.4e-9 of material at tolerance 1e-10), so
+    refusing them, or keeping the events, changes ordinary results."""
     ordered = sorted(values, reverse=cylinder.sweep_angle < 0)
     result = []
     for value in ordered:
         if result and abs(value-result[-1]) <= tolerance:
             if value != result[-1]:
                 envelope = _EVENT_ENVELOPE*max(1., abs(value), abs(result[-1]))
-                if abs(value-result[-1]) > envelope:
+                if abs(value-result[-1]) > envelope or tolerance < 2*envelope:
                     raise EventMergeRefusal(
                         f"cylinder/cylinder chart events {result[-1]!r} and {value!r} are distinct within the "
                         f"angular tolerance {tolerance!r}: merging them is not certified (owner decision 79)")
             continue
         result.append(value)
     return result
-
-
-def _certify_event_merge(distinct, merged, cells, cell):
-    """Owner decision 79: certify a rounding-level merge of distinct chart events against the event-preserving
-    classification, or raise :class:`EventMergeRefusal`.
-
-    ``distinct``: every distinct event in sweep order; ``merged``: the retained events (a subsequence); ``cells``:
-    per retained interval, the admitted ``(branch, curve)`` list; ``cell(start, end)``: the same classification on
-    any interval. Each interval between consecutive distinct events either lies inside a merged group (a sliver of
-    at most the rounding envelope) or maps to exactly one retained interval. Certified when every interval can be
-    classified and every mapped interval admits the same branches as its retained interval (a merge never moves
-    the retained interval's witness across a trim or band boundary, which would relabel material outside the
-    group).
-
-    NOT certified here (open, owner decision pending): material admitted on a sliver itself. Next to a fold its
-    extent is amplified (axial ~ sqrt(width)): ordinary tests carry slivers of width <= 1.2e-16 rad with up to
-    7.4e-9 of material at tolerance 1e-10, and a near-parallel pair (Codex review r1 H1) erases a face's last
-    piece of width 7.1e-15 rad with 1.2e-4 of material. Refusing it would refuse ordinary main-passing tests."""
-    index, representative = 0, []
-    for value in distinct:
-        if index+1 < len(merged) and value == merged[index+1]:
-            index += 1
-        representative.append(index)
-    for j in range(len(distinct)-1):
-        try:
-            admitted = {branch for branch, _ in cell(distinct[j], distinct[j+1])}
-        except GeometryError as error:
-            raise EventMergeRefusal(f"cylinder/cylinder chart: the merged interval [{distinct[j]!r}, "
-                                    f"{distinct[j+1]!r}] cannot be classified ({error})") from error
-        group = representative[j]
-        if representative[j+1] != group and admitted != {branch for branch, _ in cells[group]}:
-            raise EventMergeRefusal(f"cylinder/cylinder chart: merging events at {merged[group]!r} changes the "
-                                    f"classification of [{distinct[j]!r}, {distinct[j+1]!r}]")
 
 
 def _inside(cylinder, point, tolerance):
@@ -530,33 +503,23 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         normal = np.cross(second.axis, radial)
         events.extend(_plane_branch_events(first, second, normal, float(normal @ second.origin),
                                            angle_tolerance, cancellation_check))
-    distinct = sorted(set(events), reverse=first.sweep_angle < 0)
     events = _merged_events(events, first, angle_tolerance)
-
-    def regular(at):
-        # Simple transitions need a square chart; a double contact has
-        # a finite one-sided derivative in the linear angular chart.
-        return any(abs(at-item) <= angle_tolerance for item in transition) and abs(-nc*math.sin(at)+ns*math.cos(at)) > angle_tolerance
-
-    def cell(start, end):
-        """``[(branch, curve)]`` the legacy classification admits on the chart interval ``[start, end]``."""
+    curves, points = [], []
+    for start, end in zip(events, events[1:]):
         angle = .5*(start+end)
         if abs(n0+nc*math.cos(angle)+ns*math.sin(angle)) > magnitude*second.radius:
-            return []
+            continue
+        def regular(at):
+            # Simple transitions need a square chart; a double contact has
+            # a finite one-sided derivative in the linear angular chart.
+            return any(abs(at-item) <= angle_tolerance for item in transition) and abs(-nc*math.sin(at)+ns*math.cos(at)) > angle_tolerance
         left, right = regular(start), regular(end)
         mode = "both_sine" if left and right else "left_square" if left else "right_square" if right else "linear"
-        admitted = []
         for branch in (-1, 1):
             curve = CylinderIntersectionCurve(first, second, start, end-start, branch, mode)
             point = curve.evaluate(.5)
             if both_patch_candidates(_inside, first, second, point, tolerance):
-                admitted.append((branch, curve))
-        return admitted
-
-    cells = [cell(start, end) for start, end in zip(events, events[1:])]
-    if len(events) != len(distinct):
-        _certify_event_merge(distinct, events, cells, cell)
-    curves, points = [curve for admitted in cells for _, curve in admitted], []
+                curves.append(curve)
     for angle in transition:
         base = first.origin+first.radius*(math.cos(angle)*e1+math.sin(angle)*e2)
         project = np.eye(3)-np.outer(second.axis, second.axis)

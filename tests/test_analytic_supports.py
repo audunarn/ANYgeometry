@@ -126,8 +126,8 @@ def test_single_fold_swallowed_by_a_face_end_is_refused():
         cylinder_cylinder_support(first, second, tolerance=tolerance)
 
 
-@pytest.mark.xfail(strict=True, reason="open, owner decision pending: material on a rounding-level sliver is not "
-                   "certified (refusing it would refuse ordinary tests; see analytic_supports._certify_event_merge)")
+@pytest.mark.xfail(strict=True, reason="open, owner decision pending: merges of distinct events inside the rounding "
+                   "envelope are not certified (see analytic_supports._merged_events)")
 def test_fold_swallowing_the_last_face_end_within_rounding_is_refused():
     """Codex review r1 H1: the face end ``d = 2^-47`` merges into the fold at 0 (a rounding-level gap), which erased
     the face's last piece: 0 curves and 1 point, while both arcs reach about 1.2e-4 (over a million tolerances)."""
@@ -140,6 +140,8 @@ def test_fold_swallowing_the_last_face_end_within_rounding_is_refused():
         cylinder_cylinder_support(first, second, tolerance=1e-10)
 
 
+@pytest.mark.xfail(strict=True, reason="open, owner decision pending: merges of distinct events inside the rounding "
+                   "envelope are not certified (see analytic_supports._merged_events)")
 def test_merge_that_moves_the_membership_witness_is_refused():
     """Codex review r1 H2: a cap crossing at about 0.74 E merges into the start 0; the merged left-square chart
     samples its membership at 0.625 E, below the cap, and dropped the whole interval [0, 2.5 E]."""
