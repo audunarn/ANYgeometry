@@ -162,9 +162,18 @@ def test_a_sliver_below_resolution_is_accepted_and_counted():
 
 
 def test_a_constructed_piece_above_sixteen_ulps_refuses():
-    # A 1e-13 rad material piece at tolerance 1e-9: within tol / 2, above 16 ulp(L): not below resolution.
-    first, second = _quadric_pair(-1e-13)
+    # A 1e-14 rad material piece at tolerance 1e-9: inside the 64 eps event envelope, so the legacy chart still merges
+    # its events (owner decision 84, residual), and above 16 ulp(L): not below resolution, so the certificate refuses.
+    first, second = _quadric_pair(-1e-14)
     with pytest.raises(certificate.NonparallelCylinderCertificateRefusal, match="material_not_covered"):
+        cylinder_cylinder_support(first, second, tolerance=1e-9)
+
+
+def test_a_constructed_piece_beyond_the_event_envelope_refuses_the_merge():
+    # Owner decision 88: the earlier 1e-13 rad piece lies beyond the envelope; its merge is refused first (decision 79).
+    from anygeometry.analytic_supports import EventMergeRefusal
+    first, second = _quadric_pair(-1e-13)
+    with pytest.raises(EventMergeRefusal):
         cylinder_cylinder_support(first, second, tolerance=1e-9)
 
 

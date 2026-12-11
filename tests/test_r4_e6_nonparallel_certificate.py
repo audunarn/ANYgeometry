@@ -210,10 +210,22 @@ def test_equal_radius_tee_folds_are_exact_nodes():
 
 def test_a_cluster_over_an_empty_piece_beyond_reach_refuses():
     # Codex 3b r1 (high): one published end matched both sides of an empty piece on which the curve rises 0.25 above
-    # the first cylinder's cap; the cluster's whole stretch must lie within reach.
+    # the first cylinder's cap; the cluster's whole stretch must lie within reach. Owner decision 88: a first radius of
+    # 2^-4 puts the two cap crossings (+-0.0038 rad) farther apart than the angular tolerance (no chart merge) but
+    # 4.8e-4 apart in space, within reach (2^-9), while the curve between them rises about 0.24 above the cap.
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**-4, (2+2.**-4)*2.**19-.25, -.25, .5)
+    second = Cylinder((0., 0., 0.), (2.**-19, 0., 1.), (0., 1., 0.), 2., 2.**26)
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="features_not_separated"):
+        cylinder_cylinder_support(first, second, tolerance=2.**-8)
+
+
+def test_the_earlier_cluster_input_refuses_its_chart_merge():
+    # Owner decision 88: the earlier input of the test above merged chart events 5.6e-4 rad apart; that merge is now
+    # refused first (decision 79).
+    from anygeometry.analytic_supports import EventMergeRefusal
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**20-.25, -.01, .02)
     second = Cylinder((0., 0., 0.), (2.**-20, 0., 1.), (0., 1., 0.), 2., 2.**23)
-    with pytest.raises(NonparallelCylinderCertificateRefusal, match="features_not_separated"):
+    with pytest.raises(EventMergeRefusal):
         cylinder_cylinder_support(first, second, tolerance=2.**-8)
 
 
@@ -250,14 +262,28 @@ def test_repeated_certification_of_a_cached_pair_stays_typed():
         cylinder_cylinder_support(_main(), _quarter_branch(HALF_PI), tolerance=1e-9)
 
 
-def test_a_single_match_far_from_the_end_angle_refuses():
-    # Codex 3b r2 (high): the published end at angle ~-a lies within reach in 3D of the second-window event at ~+a only;
-    # between them the curve rises 0.0078 above the cap (reach 0.00195).
+def _single_match_pair():
     a = 7*2.**-13
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2**16-1/128, -10*a, 18*a)
     second = Cylinder((0., 0., 0.), (2.**-16, 0., 1.), (0., 1., 0.), 2., 2.**19, 0., math.pi/2-a/2)
-    with pytest.raises(NonparallelCylinderCertificateRefusal):
-        cylinder_cylinder_support(first, second, tolerance=2.**-8)
+    return first, second
+
+
+def test_a_single_match_far_from_the_end_angle_refuses():
+    # Codex 3b r2 (high): the published end at angle ~-a lies within reach in 3D of the second-window event at ~+a only;
+    # between them the curve rises 0.0078 above the cap (reach 0.00195). Owner decision 88: the legacy chart puts that
+    # end on two of its own plane events 7.8e-11 rad apart, a merge now refused first (decision 79), so the record it
+    # published before (one branch-1 curve from that end) is given to the certificate directly.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first, second = _single_match_pair()
+    curve = CylinderIntersectionCurve(first, second, -0.0008544922654893497, 0.007690429765489349, 1)
+    assert _refusal(first, second, [curve], tolerance=2.**-8) == "end_angle_not_at_event"
+
+
+def test_the_single_match_input_refuses_its_chart_merge():
+    from anygeometry.analytic_supports import EventMergeRefusal
+    with pytest.raises(EventMergeRefusal):
+        cylinder_cylinder_support(*_single_match_pair(), tolerance=2.**-8)
 
 
 def _linear(first, second, a, b, branch=1):
