@@ -1179,8 +1179,9 @@ def _with_caller(check, body):
     with a result or a typed refusal (``RoundCylinderRefusal``); a boundary entered from inside another one's callback
     hands them to that outer boundary, so nothing is memoised before the outermost call ends cleanly (Codex r6); a
     boundary that has ended takes nothing more: a call in a context a callback saved publishes as an outermost call
-    (Codex r7). A callback that runs the certificate itself in another context is outside the trusted-callback
-    contract: such a call is independent, and its clean result is memoised like any other."""
+    (Codex r7). Stated limit (owner decision 89): a callback that runs the certificate itself in another context
+    (``contextvars.copy_context().run``, another thread) is outside the trusted-callback contract: such a call is
+    independent, and its clean result is memoised like any other."""
     outer = _ACTIVE.get()
     if check is not None and check is outer:
         return body(check)

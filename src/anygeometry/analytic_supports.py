@@ -337,6 +337,10 @@ def _order_contacts(first, second, tolerance):
         (the radial travel plus the axial travel, slope at most ``r1 / sqrt(a)``).
       * The contact point's own float error: ``256 eps (L + r1 + r2) / a`` (L the largest origin coordinate;
         the axial solve divides by ``a = |w|^2``).
+
+    Stated limit (owner decision 89): the contact point is solved in floats (``atan2``, the projection and the axial
+    division above), and the ``256 eps (L + r1 + r2) / a`` term is an allowance, not a proved bound on that solve's
+    error. A proved enclosure of the contact point (and so of the reach) is left to a later slice.
     """
     from .exact_curves import _CylinderSupport, _fold_coefficient_bound, _fold_undecidable
     supports = (_CylinderSupport.from_surface(first), _CylinderSupport.from_surface(second))
