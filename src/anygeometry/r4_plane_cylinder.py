@@ -33,7 +33,12 @@ def _angle(engine, start, sweep, parameter):
 
 
 def _point(engine, data, angle):
-    sine, cosine = engine.sincos(angle)
+    try:
+        sine, cosine = engine.sincos(angle)
+    except _BudgetExhausted:
+        # Decision 102: every caller evaluates at the finest level, so an undecided quadrant is final here
+        # (e.g. a root exactly at an odd multiple of pi/4, where no level separates the two quadrants).
+        raise R4SupportRefusal("plane/cylinder event point is undecided at the finest level") from None
     center, u, v = data
     return tuple(engine.add(o, engine.add(engine.mul(x, cosine), engine.mul(y, sine)))
                  for o, x, y in zip(center, u, v, strict=True))

@@ -80,6 +80,8 @@ def _in_frame(first, second):
 
 def _bound_certificate(domain, model, bind_missing=False):
     prior = domain._r4_trim_certificate()
+    if domain.face_id not in model.faces:                    # decision 102: a domain of another model has no binding
+        raise TrimMembershipRefusal(domain.face_id, "coincident_rectangle", "missing live authored rectangle binding")
     face = model.faces[domain.face_id]
     if prior is None and bind_missing:
         # Default-route domains are built without the experimental contexts and carry no binding; the source

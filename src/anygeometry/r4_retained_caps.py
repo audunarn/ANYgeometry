@@ -55,6 +55,8 @@ def retained_cylinder_adjacency(model, domains, tolerance):
         raise TrimMembershipRefusal(first.face_id,"retained_cap",reason)
 
     for domain,trim in zip(domains,(a,b),strict=True):
+        if domain.face_id not in model.faces:                # decision 102: a domain of another model has no binding
+            refuse("missing live cylinder boundary certificate")
         face = model.faces[domain.face_id]
         if (type(trim) not in (CylinderTrim,OrthogonalCylinderTrim) or domain.support is not face.surface
                 or trim!=certificate_for(model,face.id,material_holes=True)):
