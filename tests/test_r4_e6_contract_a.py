@@ -681,3 +681,24 @@ def test_eviction_tolerates_a_concurrently_evicted_key(monkeypatch):
     guard.pending[("new",)] = "hit"
     certificate._publish(guard, None)
     assert memo[("new",)] == "hit"
+
+
+def test_a_saved_context_cannot_stage_into_a_finished_call():
+    # Codex r7 MEDIUM 2: a callback saves its context and raises; a later clean call in that context staged its entry
+    # into the finished guard instead of the memo.
+    import contextvars
+    first, second, result = _tee()
+    saved = []
+
+    class Late(Exception):
+        pass
+
+    def check():
+        saved.append(contextvars.copy_context())
+        raise Late
+    certificate._MEMO.clear()
+    with pytest.raises(Late):
+        certificate.certify_nonparallel_pair(first, second, result, 1e-9, check)
+    assert certificate._MEMO == {}
+    saved[0].run(certificate.certify_nonparallel_pair, first, second, result, 1e-9, lambda: None)
+    assert len(certificate._MEMO) == 1

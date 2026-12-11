@@ -1127,10 +1127,10 @@ class _Guarded:
     call as :class:`_CallerFailure`. ``pending``: memo entries computed under this guard, published to ``_MEMO`` only
     when the outermost boundary ends cleanly (owner decision 81)."""
 
-    __slots__ = ("check", "failed", "pending")
+    __slots__ = ("check", "failed", "pending", "closed")
 
     def __init__(self, check):
-        self.check, self.failed, self.pending = check, None, {}
+        self.check, self.failed, self.pending, self.closed = check, None, {}, False
 
     def __call__(self):
         if self.failed is None:
@@ -1159,7 +1159,10 @@ def _with_caller(check, body):
     is read once before the first call of ``check``, so a callback that mutates the caller's objects cannot change
     what is proved or published. Memo entries are published only when a boundary ends without a callback failure and
     with a result or a typed refusal (``RoundCylinderRefusal``); a boundary entered from inside another one's callback
-    hands them to that outer boundary, so nothing is memoised before the outermost call ends cleanly (Codex r6)."""
+    hands them to that outer boundary, so nothing is memoised before the outermost call ends cleanly (Codex r6); a
+    boundary that has ended takes nothing more: a call in a context a callback saved publishes as an outermost call
+    (Codex r7). A callback that runs the certificate itself in another context is outside the trusted-callback
+    contract: such a call is independent, and its clean result is memoised like any other."""
     outer = _ACTIVE.get()
     if check is not None and check is outer:
         return body(check)
@@ -1183,13 +1186,14 @@ def _with_caller(check, body):
         if clean:
             _publish(guard, outer)
         guard.pending.clear()
+        guard.closed = True
     if guard.failed is not None:
         raise guard.failed
     return out
 
 
 def _publish(guard, outer):
-    if outer is not None:
+    if outer is not None and not outer.closed:
         outer.pending.update(guard.pending)
         return
     for key, hit in guard.pending.items():
@@ -1239,7 +1243,7 @@ def _prepared(first, second, check):
 def _prepared_snapshot(first, second, check):
     key = (_stored_key(first), _stored_key(second))
     hit = _MEMO.get(key)
-    if hit is None:
+    if hit is None and not check.closed:
         hit = check.pending.get(key)
     if hit is None:
         try:
@@ -1259,7 +1263,8 @@ def _prepared_snapshot(first, second, check):
                                                             str(error) or type(error).__name__)))
         if check.failed is not None:
             raise _CallerFailure(check.failed)      # never memoise a call the caller's check took part in failing
-        check.pending[key] = hit                    # memoised when the outermost boundary returns cleanly (d81)
+        if not check.closed:
+            check.pending[key] = hit                # memoised when the outermost boundary returns cleanly (d81)
     if isinstance(hit, tuple):
         import sys
         module, name, reason, message = hit
