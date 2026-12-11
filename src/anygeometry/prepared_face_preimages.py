@@ -11,7 +11,7 @@ from uuid import UUID
 
 from .definition_binding import definition_checksum
 from .errors import GeometryError
-from .serialization import to_dict, _serialized_model_state
+from .serialization import _decision_document as to_dict, _serialized_model_state
 
 
 @dataclass(frozen=True, slots=True)

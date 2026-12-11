@@ -42,7 +42,7 @@ from .closure import ModelClosure, extract_model_closure
 from .curves import Arc, Spline, Straight
 from .entities import EntityRef
 from .errors import GeometryError
-from .serialization import to_dict
+from .serialization import _decision_document as to_dict
 from .structural import ConnectionIntent
 from .surfaces import Cylinder, Plane
 

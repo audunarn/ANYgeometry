@@ -64,7 +64,7 @@ from .material_arrangement import (ArrangementPath, ArrangementPoint, Arrangemen
 from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
                                   plan_member_arrangements)
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
-from .serialization import to_dict, _serialized_model_state, _qualified_model_state
+from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 from .transactions import AABBChange, ChangeSet

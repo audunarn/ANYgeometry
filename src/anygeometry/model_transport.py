@@ -199,7 +199,7 @@ def _restore_transfer(transfer, *, timings=None, classification_receipt=None):
         restore_done = perf_counter()
         if classification_receipt is None:
             from .r4_trim_membership import persisting_document
-            with persisting_document():
+            with persisting_document(model):
                 problems = (*model.validate_topology(), *model._validate_structural())
             if problems:
                 raise GeometryError('Invalid geometry runtime topology: ' + '; '.join(problems))

@@ -893,7 +893,7 @@ def _adopt(model, packet, *, policy, operands, job_id, expected_source_checksum,
     from .batch_intersections import (IntersectionBatchPolicy, _check_policy_in_place, _plan_content,
                                       _validate_policy, resolve_planning_mode, resolve_seam_policy)
     from .model import GeometryModel
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     from .intersections import _normalize_operand
     if not isinstance(model, GeometryModel):
         raise _Refuse("argument", "model must be a GeometryModel")

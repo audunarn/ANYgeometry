@@ -240,14 +240,17 @@ def require_supported_input(model, face_id, face=None):
 
 
 @contextmanager
-def persisting_document():
-    """Mark a save, export or load: the input range limits geometric decisions only (owner decision 91).
+def persisting_document(model):
+    """Mark a save, export or load of ``model``: the input range limits geometric decisions only (decision 91).
 
     Yields a list that receives the faces validated without trim membership, so the caller does not
-    reuse that qualification for a geometric query.
+    reuse that qualification for a geometric query. Inside ``deciding_document`` this changes nothing.
     """
     unsupported = []
-    token = _persisting.set(unsupported)
+    if _persisting.get() is False:
+        yield unsupported
+        return
+    token = _persisting.set((model, unsupported))
     try:
         yield unsupported
     finally:
@@ -255,12 +258,23 @@ def persisting_document():
 
 
 @contextmanager
+def deciding_document():
+    """Mark a serialization that gates a geometric decision: no save in it lifts the input range."""
+    token = _persisting.set(False)
+    try:
+        yield []
+    finally:
+        _persisting.reset(token)
+
+
+@contextmanager
 def stored_face_validation(model, face_id):
-    """While persisting, validate a cylinder or cone face outside the input range as with trim membership off.
+    """While persisting ``model``, validate a face outside the input range as with trim membership off.
 
     Every other face, and every call outside ``persisting_document``, is left as it is.
     """
-    unsupported = _persisting.get()
+    scope = _persisting.get()
+    unsupported = scope[1] if scope and scope[0] is model else None
     if (unsupported is None or not trim_membership_enabled()
             or type(model.faces[face_id].surface) not in (Cylinder, Cone)):
         yield

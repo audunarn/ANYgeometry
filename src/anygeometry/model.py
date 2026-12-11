@@ -2143,7 +2143,7 @@ class GeometryModel:
                                 f"{self._units!r} document")
         from .solid_regions import validate_regions
         from .r4_trim_membership import persisting_document
-        with persisting_document():
+        with persisting_document(candidate):
             problems = (*candidate.validate_topology(), *candidate._validate_structural(), *validate_regions(candidate))
         if problems:
             raise GeometryError("invalid topology snapshot: " + "; ".join(problems))

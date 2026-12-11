@@ -21,7 +21,7 @@ _IGNORED = ("model_id", "checksum", "revision")
 
 
 def _public(model):
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     return {k: v for k, v in to_dict(model).items() if k not in _IGNORED}
 
 

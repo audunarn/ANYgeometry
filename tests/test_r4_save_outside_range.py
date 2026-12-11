@@ -5,15 +5,18 @@ import json
 import pytest
 
 from anygeometry import EntityRef, r4_query_trim
+from anygeometry.automation.planning import plan_commands
 from anygeometry.closure import extract_model_closure, model_closure_from_dict, model_closure_to_dict
 from anygeometry.generators import structural
 from anygeometry.material_arrangement import MaterialDomain
 from anygeometry.model_transport import capture_model_transfer, restore_model_transfer
 from anygeometry.r4_angular_patch import experimental_angular_patch
 from anygeometry.r4_trim_membership import (TrimMembershipRefusal, certificate_for, experimental_trim_membership,
-                                            trim_membership_enabled)
+                                            persisting_document, trim_membership_enabled)
 from anygeometry.serialization import _qualified_model_state, from_dict, read_geometry, to_dict, write_geometry
 from anygeometry.tolerance import TolerancePolicy
+from anygeometry.volume_cut import BoxVolume, plan_volume_cut
+from test_automation_contract import symbolic_plate_batch
 from test_r4_cone_trim import frustum
 from test_r4_trim_membership import _sector, _sector_with_hole
 
@@ -116,3 +119,33 @@ def test_saving_keeps_the_r4_validation_of_a_face_inside_the_range(monkeypatch):
     monkeypatch.setattr(r4_periodic_chart, "certificate_for", refuse)
     with experimental_trim_membership(), pytest.raises(ValueError, match="rational_cap_membership"):
         to_dict(model)
+
+
+def _volume_cut(model):
+    plan_volume_cut(model, BoxVolume((-4, -4, -4), (4, 4, 4)))
+
+
+def _commands(model):
+    plan_commands(model, symbolic_plate_batch(model))
+
+
+@pytest.mark.parametrize("planner", [_volume_cut, _commands])
+def test_a_planner_that_serializes_its_input_still_refuses(planner):
+    model, _ = _outside(_sector, 2.0**-60)
+    with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3"):
+        planner(model)
+
+
+def test_a_save_scope_does_not_reach_a_query_a_certificate_or_another_model():
+    model, face = _outside(_sector, 2.0**-60)
+    other, _ = _outside(_sector, 2.0**-60)
+    with experimental_trim_membership(), persisting_document(model):
+        assert not model.validate_topology()
+        assert any("input_range: B3" in problem for problem in other.validate_topology())
+        with pytest.raises(ValueError, match="input_range: B3"):
+            _qualified_model_state(model)
+        with pytest.raises(ValueError, match="input_range: B3"):
+            to_dict(model, certified=True)
+        assert not model.validate_topology()
+    with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3"):
+        _qualified_model_state(model)

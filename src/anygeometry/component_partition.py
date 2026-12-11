@@ -17,7 +17,7 @@ from .exact_curves import EXACT_CURVES
 from .definition_binding import definition_checksum
 from .errors import GeometryError
 from .identity import EntityHandle
-from .serialization import to_dict, _serialized_model_state, _qualified_model_state
+from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .surfaces import Plane, Cylinder, Cone, CoonsSurface
 
 

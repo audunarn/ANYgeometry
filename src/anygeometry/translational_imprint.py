@@ -184,7 +184,7 @@ def _imprint_translational_ring_plane(model, wall_faces, plane_face):
 
 
 def _checksum(model):
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     return to_dict(model)['checksum']['value']
 
 

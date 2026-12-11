@@ -521,7 +521,7 @@ def extract_model_closure(
 
     from .r4_trim_membership import persisting_document
     # Extraction is an export of stored geometry (owner decision 91).
-    with persisting_document(), work.transaction():
+    with persisting_document(work), work.transaction():
         for source_id in sorted(vertices):
             position = geometry.vertices[source_id].position
             remember("vertex", source_id, work.add_point(*position))
