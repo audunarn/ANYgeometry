@@ -139,3 +139,59 @@ def test_the_mitre_residual_is_compared_upward_against_a_lower_sine(monkeypatch)
                         lambda ellipse, cylinder: tolerance*magnitude)
     contact = analytic_supports.undecidable_contact(first, second, tolerance=tolerance)
     assert contact is not None and contact.admitted and contact.support is None
+
+
+# ---- Codex r9 (the same class): exceptions of the float hint, outward boxes, the sine of the stored axes.
+
+def test_a_float_hint_exception_counts_as_within():
+    # Codex r9: a NaN radius raised from the inverse instead of requiring the witness.
+    circle = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., math.tau)
+    assert _boundary_within(_domain(circle), np.zeros(3), math.nan)
+
+
+def test_the_outside_gate_box_holds_the_stored_line_ends():
+    # Codex r9: evaluate(1) of LinePath((1,0,0),(-1e-17,0,0)) is 0 in x, so its box excludes the stored end.
+    end = (-1e-17, 0., 0.)
+    domain = _domain(LinePath((1., 0., 0.), end))
+    contact = SimpleNamespace(admitted=False, points=(end,), reaches=(math.inf,), near_radius=1e-18)
+    assert _required_contact_points(domain, domain, contact, 1e-19) == [(end, None)]
+
+
+def test_the_outside_gate_box_of_an_arc_covers_its_angle_rounding():
+    # Codex r9: start 32768, sweep 2^-39: both float end angles collapse to the start, so the float box misses the
+    # far end of the arc by about 1.8e-12.
+    start, sweep = 32768., 2.**-39
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), start, sweep)
+    c, s = math.cos(start), math.sin(start)
+    query = (c*math.cos(sweep)-s*math.sin(sweep), s*math.cos(sweep)+c*math.sin(sweep), 0.)
+    domain = _domain(arc)
+    contact = SimpleNamespace(admitted=False, points=(query,), reaches=(math.inf,), near_radius=sweep/10)
+    assert _required_contact_points(domain, domain, contact, 1e-30) == [(query, None)]
+
+
+def test_the_mitre_condition_is_the_sine_of_the_stored_axes():
+    # Codex r9: on the decision-43 fixture with this second axis the exact cross square is 2^-8 but the exact
+    # normalised sine square is below it.
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (0., 1., 0.), 1., 4., -.2, .4)
+    second = Cylinder((-2., 0., 0.), (.9999999999999987, 0., 15.968719422671292), (0., 1., 0.),
+                      float(np.nextafter(1., 2.)), 4., -.2, .4)
+    cross2, first2, second2 = (_exact_cross_squared(first, second), *(
+        sum(Fraction(float(x))**2 for x in cylinder.axis) for cylinder in (first, second)))
+    limit = Fraction(analytic_supports._MITRE_CONDITION_LIMIT)
+    if not (cross2 >= limit and cross2 < limit*first2*second2):
+        pytest.fail("precondition: the stored axes no longer separate the cross square from the sine square")
+    contact = analytic_supports.undecidable_contact(first, second, tolerance=5e-10)
+    assert contact is None or contact.support is None
+
+
+def test_the_mitre_residual_needs_unit_stored_axes():
+    # Codex r9: the residual bound projects with the stored axis as if it were unit; an input axis (0, 0, 2e-162)
+    # is stored with z about .8998, and a circle off the cylinder by about .018 was admitted at 1e-10.
+    from anygeometry.analytic_supports import _ellipse_cylinder_residual, _residual_admitted
+    z = float(Cylinder((0., 0., 0.), (0., 0., 2e-162), (1., 0., 0.), 1., 4.).axis[2])
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 2e-162), (1., 0., 0.), math.hypot(1., 1.-z*z), 4.)
+    other = Cylinder((0., 5., 0.), (1., 0., 0.), (0., 1., 0.), 1., 4.)
+    circle = EllipticArc((0., 0., 1.), (1., 0., 0.), (0., 1., 0.), 0., math.tau)
+    magnitude = float(np.linalg.norm(np.cross(cylinder.axis, other.axis)))
+    residual = _ellipse_cylinder_residual(circle, cylinder)
+    assert not _residual_admitted(residual, 1e-10, magnitude, cylinder, other)

@@ -2396,7 +2396,10 @@ def _boundary_within(domain, point, radius):
     ball = None
     for loop in domain.boundaries:
         for path in loop:
-            if _float_curve_within(path.curve, point, radius):
+            try:
+                if _float_curve_within(path.curve, point, radius):
+                    return True
+            except Exception:                       # noqa: BLE001 - an undecided float hint is not FAR (Codex r9)
                 return True
             if ball is None:
                 ball = _Ball(tuple(float(x) for x in point), float(radius), "FAR")
@@ -2496,6 +2499,39 @@ def _undecidable_contact_support(first, second, tolerance):
     return contact.support
 
 
+def _outward_curve_box(curve):
+    """An axis box certified to contain ``curve`` (its stored doubles, real arithmetic), or None. A ``LinePath``: the
+    float box joined with its stored ends (the segment is their convex hull). An ``EllipticArc``: the float box
+    widened by ``(|u| + |v|) 8 eps (|start| + |sweep| + 1)`` per coordinate, which covers the rounding of the end
+    angles ``start + sweep t`` (the coordinate is ``|u| + |v|``-Lipschitz in the angle; its 16 eps evaluation margin
+    and the extremal angles, where the derivative vanishes, are the float box's own). Other curve types: None
+    (Codex r9: the stored end of a line and the end angle of a far-out arc fell outside the float box)."""
+    from .arrangement_geometry import LinePath
+    lo, hi = (np.array(value, dtype=float) for value in curve.bounds())
+    if type(curve) is LinePath:
+        ends = np.array([curve.start, curve.end], dtype=float)
+        return np.minimum(lo, ends.min(axis=0)), np.maximum(hi, ends.max(axis=0))
+    if type(curve) is EllipticArc:
+        eps = float(np.finfo(float).eps)
+        angle = 8*eps*(abs(float(curve.start_angle))+abs(float(curve.sweep_angle))+1.)
+        margin = np.nextafter((np.abs(np.asarray(curve.u_vector, dtype=float))
+                               + np.abs(np.asarray(curve.v_vector, dtype=float)))*angle*(1+4*eps), np.inf)
+        return np.nextafter(lo-margin, -np.inf), np.nextafter(hi+margin, np.inf)
+    return None
+
+
+def _outward_domain_box(domain):
+    """The join of :func:`_outward_curve_box` over the boundary curves of ``domain``, or None when one is None or
+    any bound is not finite."""
+    boxes = [_outward_curve_box(path.curve) for loop in domain.boundaries for path in loop]
+    if not boxes or any(box is None for box in boxes):
+        return None
+    lo, hi = np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
+    if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
+        return None
+    return lo, hi
+
+
 def _box_certified_far(lo, hi, point, limit):
     """Whether the exact distance from ``point`` to the box ``[lo, hi]`` (stored doubles) exceeds ``limit``; any
     non-finite value needed is not certified."""
@@ -2527,8 +2563,10 @@ def _required_contact_points(first, second, contact, tolerance):
         limit = max(contact.near_radius, tolerance)
         # R4 E6 contract A slice 5 (Codex r8 MEDIUM, box exit): the float distance establishes NEAR only; FAR also
         # needs the exact distance from the point to the box (of the stored doubles) beyond the limit.
-        return (float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit
-                or not _box_certified_far(lo, hi, point, limit))
+        if float(np.linalg.norm(np.maximum(0., np.maximum(lo-point, point-hi)))) <= limit:
+            return True
+        box = _outward_domain_box(domain)
+        return box is None or not _box_certified_far(*box, point, limit)
 
     if contact.admitted:
         return [(point, reach) for point, reach in zip(contact.points, contact.reaches)

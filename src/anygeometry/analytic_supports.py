@@ -390,6 +390,16 @@ def _exact_axes(first, second):
     return sum(x*x for x in cross), sum(x*x for x in a), sum(x*x for x in b)
 
 
+def _sine_squared_at_least(first, second, limit):
+    """``sin^2 = |a1 x a2|^2 / (|a1|^2 |a2|^2) >= limit`` of the stored axes, exact (Codex r9)."""
+    cross2, first2, second2 = _exact_axes(first, second)
+    return cross2 >= Fraction(float(limit))*first2*second2
+
+
+#: The residual bound projects with the stored axis as a unit vector: admitted only when ``| |a|^2 - 1 | <= 2^-49``
+#: exactly (eight ulps of 1; a normalised float axis is within a few), Codex r9.
+_UNIT_AXIS_SLACK = Fraction(1, 2**49)
+
 #: Upward allowance on the residual bound's final float evaluation (at most six correctly rounded operations on
 #: non-negative terms: relative error below 2^-50).
 _RESIDUAL_ROUNDING = Fraction(1, 2**48)
@@ -405,6 +415,8 @@ def _residual_admitted(residual, tolerance, magnitude, first, second):
     if not all(math.isfinite(x) and x >= 0 for x in values):
         return False
     cross2, first2, second2 = _exact_axes(first, second)
+    if abs(first2-1) > _UNIT_AXIS_SLACK or abs(second2-1) > _UNIT_AXIS_SLACK:
+        return False
     upper = Fraction(values[0])*(1+_RESIDUAL_ROUNDING)
     return upper*upper*first2*second2 <= Fraction(values[1])**2*cross2
 
@@ -478,7 +490,7 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     support = None
     if (admitted and any(order is not None and len(order[0]) == 2 for order in orders)
             and magnitude*magnitude >= _MITRE_CONDITION_LIMIT
-            and _exact_axes(first, second)[0] >= Fraction(_MITRE_CONDITION_LIMIT)):
+            and _sine_squared_at_least(first, second, _MITRE_CONDITION_LIMIT)):
         # Codex K6 R5 M1: built from a canonical order of the supports (the construction uses the first radius and
         # basis), so both face orders get the same ellipses and the same certificate decision.
         key = lambda cylinder: (float(cylinder.radius), *map(float, cylinder.origin), *map(float, cylinder.axis),
