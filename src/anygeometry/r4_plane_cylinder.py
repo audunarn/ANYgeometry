@@ -19,8 +19,15 @@ def _error(value, box):
     return max(abs(exact-box.lo), abs(exact-box.hi))
 
 
+def _float(value):
+    try:
+        return float(value)
+    except OverflowError:                   # decision 102: an unrepresentable output is a typed refusal
+        return float("inf")
+
+
 def _rounded(point, tolerance):
-    result = tuple(float(_mid(value)) for value in point)
+    result = tuple(_float(_mid(value)) for value in point)
     if not all(isfinite(value) for value in result):
         raise R4SupportRefusal("nonfinite plane/cylinder output")
     if sum(_error(value, box) for value, box in zip(result, point, strict=True)) > tolerance:
@@ -48,9 +55,9 @@ def _rounded_arc(data, first, last, tolerance):
     data = tuple(tuple(value if isinstance(value,Box) else Box(value,value) for value in vector)
                  for vector in data)
     center, u, v = data
-    fc, fu, fv = (tuple(float(_mid(x)) for x in vector) for vector in (center, u, v))
-    start = float(_mid(first))
-    sweep = float(_mid(last)-_mid(first))
+    fc, fu, fv = (tuple(_float(_mid(x)) for x in vector) for vector in (center, u, v))
+    start = _float(_mid(first))
+    sweep = _float(_mid(last)-_mid(first))
     if not all(isfinite(value) for value in (*fc, *fu, *fv, start, sweep)) or sweep == 0:
         raise R4SupportRefusal("rounded output would collapse the angular event interval")
     rounded_end = Fraction(start)+Fraction(sweep)

@@ -54,3 +54,57 @@ def test_the_retained_cap_binding_refuses_domains_without_model_faces():
     domains = _foreign_domains()
     with experimental_trim_membership(), pytest.raises(TrimMembershipRefusal, match="retained_cap"):
         retained_cylinder_adjacency(GeometryModel(), domains, .01)
+
+
+# Codex review round 1 (decision 102): three more instances of the classes.
+
+def test_an_unrepresentable_plane_cylinder_output_refuses_typed():
+    """Rounding a ruling at x = 2e308 overflowed (OverflowError) before the finiteness check."""
+    cylinder = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., -.25, .5)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+        plane_cylinder_support(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), cylinder)
+
+
+def test_an_algebraic_trim_span_whose_bounds_box_is_undecided_is_added_with_valid_bounds():
+    """The level-4 enclosure of the positive denominator over [0, 1] contained zero: _BudgetExhausted from add_curve.
+    The split enclosure is a valid one, so the curve is added (a correct result, not a refusal)."""
+    from fractions import Fraction
+
+    from anygeometry.algebraic_trim_span import ONE, ZERO, AlgebraicTrimSpan, carrier_world
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.rational_conic_span import RationalConicSpan
+
+    carrier = RationalConicSpan((0, 0, 0), (1, 0, 0), (0, 1, 0), (2, 0))
+    span = AlgebraicTrimSpan(carrier, (ZERO, ONE), Fraction(1, 10**8))
+    ends = [tuple(float((box.lo+box.hi)/2) for box in carrier_world(Canonical(4), carrier, Box(t, t)))
+            for t in (Fraction(0), Fraction(1))]
+    model = GeometryModel()
+    start, end = model.add_points(ends)
+    edge = model.add_curve(start, end, span)
+    low, high = span.bounds()
+    samples = span.evaluate(np.linspace(0., 1., 33))
+    assert np.all(low <= samples.min(axis=0)) and np.all(samples.max(axis=0) <= high), edge
+
+
+def test_a_callback_that_removes_a_face_ends_r4_planning_typed():
+    """Codex repro: the first cancellation poll removes the second face; the tangent prepass raised KeyError."""
+    from anygeometry import plan_intersections
+    from anygeometry.batch_intersections import IntersectionBatchPolicy
+    from test_r4_coincident_cylinders import INNER
+
+    fixture = Sectors()
+    a = fixture.face(OUTER, (0, 4), radius=65)
+    b = fixture.face(INNER, (1, 3), radius=65)
+    removed = []
+
+    def cancel():
+        if not removed:
+            removed.append(b)
+            fixture.model.remove_face(b)
+        return False
+    policy = IntersectionBatchPolicy(max_candidate_pairs=10, cancellation_check=cancel)
+    handles = tuple(fixture.model.handle("face", face) for face in (a, b))
+    with experimental_trim_membership(), experimental_angular_patch():
+        with pytest.raises(GeometryError, match="geometry changed during intersection planning"):
+            plan_intersections(fixture.model, handles, policy=policy)
+    assert removed == [b]

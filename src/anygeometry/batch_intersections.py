@@ -3216,6 +3216,12 @@ def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages)
                                   _seam_policy=_seam_policy, _stages=_stages, _replay_poll=None)
 
 
+def _r4_routes_active():
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return trim_membership_enabled() or angular_patch_enabled()
+
+
 def _prepare_intersections(model, operands, *, policy, route,
                            _seam_policy, _stages, _replay_poll):
     from .intersections import _normalize_operand
@@ -3265,8 +3271,13 @@ def _prepare_intersections(model, operands, *, policy, route,
             # Host fallback retains its original absolute deadline and passive
             # signal; numerical counters and the caller policy are unchanged.
             _replay_poll()
-        elif policy.cancellation_check is not None and policy.cancellation_check():
-            raise GeometryError("intersection planning cancelled")
+        elif policy.cancellation_check is not None:
+            if policy.cancellation_check():
+                raise GeometryError("intersection planning cancelled")
+            if model.revision != revision and _r4_routes_active():
+                # Decision 102: the R4 routes read live model faces; a callback that edits the model ends the
+                # plan here, as the final source check would, instead of failing on the missing face.
+                raise GeometryError("geometry changed during intersection planning")
     def check_pair():
         nonlocal candidate_pairs
         check()
