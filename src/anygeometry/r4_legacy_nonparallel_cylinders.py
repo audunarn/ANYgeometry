@@ -1083,6 +1083,8 @@ def _verdict(first, second, check):
 #: publication error with a stated bound): the second arc starts at the legacy cut ``e``, the first ends at
 #: ``start + fl(e - start)``; both are within a few ulps of ``e``.
 _SEAM_ULPS = 16
+#: Parts of an empty piece's chart hull bisected by :func:`_overshoot_bound` (owner decision 93) before it refuses.
+_OVERSHOOT_PARTS = 512
 _EPS = Fraction(1, 1 << 52)
 
 
@@ -1421,8 +1423,11 @@ def certify_nonparallel_pair(first, second, result, tolerance, check, *, nodes=N
        (matched), or lies at an angle strictly inside one exact piece (a harmless subdivision); two exact features
        within reach of one end refuse (decision 42);
     2. each curve covers only pieces where its branch is material, or empty pieces between two material pieces of the
-       branch where the branch leaves a cap by at most ``tolerance / 2`` (owner decision 51: a stated
-       approximation, :func:`_overshoot_within_reach`), and
+       branch that are rounding gaps only (owner decision 93, replacing decision 51's ``tolerance / 2``): an exact
+       enclosure of the branch's overshoot of each patch over the piece is at most the A6 resolution
+       ``min(tolerance / 2, 16 ulp(L))`` (:func:`_overshoot_bound`). The cost over such a bridge is A3 plus that
+       overshoot, inside the one A budget; there the guarantee is "within that of each patch", not of the exact
+       intersection (which is empty on the piece), and
        crosses no fold; curves of one branch do not
        overlap; consecutive curves meet at one matched event or at one shared subdivision (ulp seam, coordinator row
        E6 Q2); every material piece is covered and uncovered stretches are bounded by matched events, except a
@@ -1548,11 +1553,15 @@ def _certify(first, second, result, tolerance, check, nodes):
                 raise NonparallelCylinderCertificateRefusal("curve_order", f"branch {branch}")
             first_piece, last_piece = lo[0], hi[0]-1 if hi[1] == 0 else hi[0]
             # Slice 3 (contract A): an empty piece under a curve only between two material pieces of the branch
-            # (Codex 3b r3), and its cost is A4's (the exact branch over it slid to a material end, within the one
-            # budget; decision 51's separate allowance is withdrawn).
+            # (Codex 3b r3), and only a rounding gap (owner decision 93): an exact enclosure of the branch's
+            # overshoot of each patch over it is at most the A6 resolution. Its cost is A3 plus that overshoot,
+            # inside the one A budget (decision 51's separate tolerance / 2 allowance is withdrawn).
             bridges = [k for k in range(first_piece, last_piece+1) if not material[k][branch]]
-            if not all((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
-                       and material[(k+1) % pieces][branch] for k in bridges):
+            overshoots = [_overshoot_bound(prepared, branch, k, resolution)
+                          if ((closed or 0 < k < pieces-1) and material[(k-1) % pieces][branch]
+                              and material[(k+1) % pieces][branch]) else None
+                          for k in bridges]
+            if any(over is None for over in overshoots):
                 raise NonparallelCylinderCertificateRefusal("curve_on_empty_piece", f"branch {branch}")
             if any("fold" in events[i % n].tags.get(branch, ()) for i in range(first_piece+1, last_piece+1)):
                 raise NonparallelCylinderCertificateRefusal("curve_crosses_fold", f"branch {branch}")
@@ -1564,7 +1573,8 @@ def _certify(first, second, result, tolerance, check, nodes):
             spans.append((lo, hi))
             info = {side: _end_info(prepared, branch, side, position, angle)
                     for side, position, angle in (("lo", lo, lo_angle), ("hi", hi, hi_angle))}
-            info["bridges"] = [(angles[k].lo, angles[k+1].hi) for k in bridges]
+            info["bridges"] = [(angles[k].lo, angles[k+1].hi, _sqrt_upper(over))
+                               for k, over in zip(bridges, overshoots, strict=True)]
             a_ends.append((curve, branch, info))
         spans.sort()
         # Event bounds of the uncovered stretch across a closed turn's cut: after the last curve's end (an end inside
@@ -2751,13 +2761,143 @@ def _a3_a4_at(e, prepared, curve, ends, budget, check):
                 if curve._root(_np.asarray([t]))[5][0] == 0:
                     cost += model.snap(anchor, angle)
             ends_cost = max(ends_cost, cost)
-        for a, b in ends.get("bridges", ()):
+        for a, b, overshoot in ends.get("bridges", ()):
+            # Owner decision 93: over a bridged rounding gap a published point is within A3 (``space``) of the exact
+            # branch, which is within ``overshoot`` of each patch (not of the exact, empty, intersection there).
             if a < hi and b > lo:
-                ends_cost = max(ends_cost, model.slide(anchor, a, b, exact_side=True))
+                ends_cost = max(ends_cost, overshoot)
         total = max(total, space+ends_cost)
     if total > budget:
         raise NonparallelCylinderCertificateRefusal("a3_a4_budget", f"branch {curve.branch}: {float(total):.3g}")
     return total
+
+
+def _overshoot_within_reach(prepared, branch, piece, limit):
+    """Whether a published span may cross the empty piece ``piece`` of ``branch`` with ``limit`` the squared bound
+    (:func:`_overshoot_bound` is not None)."""
+    return _overshoot_bound(prepared, branch, piece, limit) is not None
+
+
+def _overshoot_bound(prepared, branch, piece, limit):
+    """Squared spatial overshoot of ``branch`` over the empty piece ``piece``, or None (owner decision 93, "rounding
+    gaps only"; it replaces decision 51's ``tolerance / 2``).
+
+    A published span may cross an empty piece between two material pieces of its branch only when the exact branch
+    leaves each patch there by a rounding amount: an exact enclosure of the overshoot of each patch is at most the
+    A6 resolution ``min(tolerance / 2, 16 ulp(L))`` (``limit`` is its square). Example: the mitre pair of t2b cc_cross,
+    whose exact stored-double curve rises ``4.3e-17`` above the first cap ``1 + tan(beta)`` over a real ``3.05e-8``
+    rad gap at angle 0. Accepted only when, over the whole piece:
+
+    - the branch exists (the discriminant is positive at the piece's station; no fold lies inside a piece);
+    - the point lies strictly inside the second window (its status is constant on the open piece: window ends are
+      events), so only the cap (height) constraints may be violated;
+    - an enclosure of both axial parameters over the hull of the two events' chart boxes exceeds each cap by at most
+      the resolution in space (``overshoot^2 |a|^2 <= limit``): every point of the exact branch over the piece is
+      within that overshoot of each patch (the nearest patch point is the rim point on the same ruling).
+
+    Over such a bridge the guarantee is closeness to each patch, not to the exact intersection (the material set is
+    empty there): a published point is within A3 plus the returned overshoot of each patch, inside the one A budget
+    (:func:`_a3_a4_at`). Returns the largest ``overshoot^2 |a|^2`` of the accepted parts (an exact rational). A piece
+    across a chart boundary, an undecided sign or an enclosure that is too wide returns None."""
+    verdict = prepared.verdict
+    events, src = verdict.events, prepared.src
+    after = piece+1
+    if after >= len(events):
+        if not verdict.closed_turn:
+            return None
+        after = 0
+    (q, a), (q2, b) = events[piece].chart, events[after].chart
+    if q != q2 or not a.hi < b.lo:
+        return None
+    station = Box((a.hi+b.lo)/2, (a.hi+b.lo)/2)
+    e = Canonical(verdict.level)
+    try:
+        boxes = _Boxes(e, src.chart(verdict.rotation, q))
+        S = _horner(e, boxes.S, station)
+        nm = _horner(e, boxes.nm, station)
+        if _sign(e.sub(e.mul(src.c2.r*src.c2.r*src.mm, e.mul(S, S)), e.mul(nm, nm))) <= 0:
+            return None
+        if src.window2 is not None:
+            zs, S = _branch_z(e, src, boxes, station, branch)
+            z = e.div(zs, S)
+            offset = tuple(e.add(e.div(_horner(e, p, station), S), e.mul(z, x))
+                           for p, x in zip(boxes.num, src.c1.a, strict=True))
+            if not _in_window(e, src.c2, e.dot(offset, src.c2.w), e.dot(offset, src.c2.p1)):
+                return None
+    except (_Undecided, _BudgetExhausted):
+        return None
+    chart = src.chart(verdict.rotation, q)
+    c1, c2 = src.c1, src.c2
+    # The plain interval form of the axial parameters cancels (two terms of size O(1) per unit of tau): bisect the
+    # hull until every part's enclosure meets the bound, within a fixed budget of parts.
+    try:
+        e = Canonical(verdict.level)
+        boxes = _Boxes(e, chart)
+        fold = _pboxes(e, src.F, chart.fold)
+        work, budget, worst = [Box(a.lo, b.hi)], _OVERSHOOT_PARTS, _ZERO
+        while work:
+            hull = work.pop()
+            z, height = _axial_enclosure(e, src, boxes, fold, hull, branch)
+            over1 = max(_ZERO, z.hi-c1.upper, c1.lower-z.lo)
+            over2 = max(_ZERO, height.hi-c2.upper, c2.lower-height.lo)
+            square = max(over1*over1*c1.aa, over2*over2*c2.aa)
+            if square <= limit:
+                worst = max(worst, square)
+                continue
+            budget -= 2
+            if budget < 0:
+                return None
+            mid = (hull.lo+hull.hi)/2
+            work += [Box(hull.lo, mid), Box(mid, hull.hi)]
+    except (_Undecided, _BudgetExhausted):
+        return None
+    return worst
+
+
+def _axial_enclosure(engine, src, boxes, fold, hull, branch):
+    """Enclosures ``(z, height)`` of the first and second axial parameters of the branch point over the ``tau`` box
+    ``hull``: the plain interval form intersected with the mean-value form at the midpoint (the plain form cancels;
+    the mean-value form needs a discriminant bounded away from zero on ``hull``, otherwise only the plain form)."""
+    e = engine
+    c1, c2 = src.c1, src.c2
+
+    def axial(box, zs):
+        S = _horner(e, boxes.S, box)
+        z = e.div(zs, S)
+        offset = tuple(e.add(e.div(_horner(e, p, box), S), e.mul(z, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+        return z, e.div(e.dot(offset, c2.a), src.aa2)
+
+    z, height = axial(hull, _branch_z_taylor(e, src, boxes, fold, hull, branch))
+    Q = e.neg(_horner(e, fold, hull))
+    if Q.lo <= 0:
+        return z, height
+    mid = Box((hull.lo+hull.hi)/2, (hull.lo+hull.hi)/2)
+    d = Box(hull.lo-mid.lo, hull.hi-mid.lo)
+    z0, h0 = axial(mid, _branch_z_taylor(e, src, boxes, fold, mid, branch))
+    # Derivatives over the hull: zs = (-b + branch 2 sqrt(aa2) sqrt(Q)) / (2 mm), z = zs / S, offset = num / S + z a1.
+    root = e.sqrt(Q)
+    zs = e.div(e.add(e.neg(_horner(e, boxes.b, hull)), e.mul(branch, e.mul(2, e.mul(e.sqrt(src.aa2), root)))),
+               2*src.mm)
+    dQ = e.neg(_horner(e, _bderiv(e, fold), hull))
+    dzs = e.div(e.add(e.neg(_horner(e, _bderiv(e, boxes.b), hull)),
+                      e.mul(branch, e.div(e.mul(e.sqrt(src.aa2), dQ), root))), 2*src.mm)
+    S, dS = _horner(e, boxes.S, hull), _horner(e, _bderiv(e, boxes.S), hull)
+    SS = e.mul(S, S)
+    dz = e.div(e.sub(e.mul(dzs, S), e.mul(zs, dS)), SS)
+    doffset = tuple(e.add(e.div(e.sub(e.mul(_horner(e, _bderiv(e, p), hull), S), e.mul(_horner(e, p, hull), dS)), SS),
+                          e.mul(dz, x)) for p, x in zip(boxes.num, c1.a, strict=True))
+    dheight = e.div(e.dot(doffset, c2.a), src.aa2)
+    meet = lambda u, v: Box(max(u.lo, v.lo), min(u.hi, v.hi))
+    return meet(z, e.add(z0, e.mul(dz, d))), meet(height, e.add(h0, e.mul(dheight, d)))
+
+
+def _sqrt_upper(value):
+    """A rational upper bound of ``sqrt(value)`` (exact when ``value`` is a rational square)."""
+    exact_root = _rational_sqrt(value)
+    if exact_root is not None:
+        return exact_root
+    n, d = value.numerator, value.denominator
+    return Fraction(isqrt(n*d)+1, d)
 
 
 def _branch_z_taylor(engine, src, boxes, fold, hull, branch):
