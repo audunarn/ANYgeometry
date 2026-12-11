@@ -113,8 +113,10 @@ def qualify_model_closure_source(source, closure, *, cancellation_check=None):
     expected = None
     for structural in (True, False):             # the closure stores no option flag: try each exact variant
         try:
-            candidate = extract_model_closure(source, closure.source_handles,
-                                              include_structural_closure=structural, include_features=False)
+            from .r4_trim_membership import deciding_document
+            with deciding_document():           # qualification, not an export
+                candidate = extract_model_closure(source, closure.source_handles,
+                                                  include_structural_closure=structural, include_features=False)
         except GeometryError:
             continue
         check('closure source reconstruction')

@@ -26,6 +26,7 @@ from .algebraic_trim_span import AlgebraicTrimSpan
 
 _coverage = ContextVar("r4_experimental_trim_coverage", default=None)
 _persisting = ContextVar("r4_persisting_document", default=None)
+_RANGE_LIFTED = "range lifted"      # one face validation of a save, see stored_face_validation
 
 
 @contextmanager
@@ -186,6 +187,8 @@ def require_supported_range(face_id, support, tolerance=None, positions=()):
     larger end radius) and |height| >= 8 tolerances. A chart without a tolerance gets B1, B2, B5 and B6.
     Comparisons are exact on the binary64 values (the tolerance factors are powers of two).
     """
+    if _persisting.get() is _RANGE_LIFTED:
+        return
     bound = _unsupported_bound(support, tolerance, positions)
     if bound is not None:
         raise TrimMembershipRefusal(face_id, "input_range", bound)
@@ -269,12 +272,14 @@ def deciding_document():
 
 @contextmanager
 def stored_face_validation(model, face_id):
-    """While persisting ``model``, validate a face outside the input range as with trim membership off.
+    """While persisting ``model``, accept a face outside the input range on either earlier verdict.
 
-    Every other face, and every call outside ``persisting_document``, is left as it is.
+    R4 validation without the range (what a save did before the range existed) is used when it accepts the
+    face; otherwise the face is validated as with trim membership off. Every other face, and every call
+    outside ``persisting_document``, is left as it is.
     """
     scope = _persisting.get()
-    unsupported = scope[1] if scope and scope[0] is model else None
+    unsupported = scope[1] if type(scope) is tuple and scope[0] is model else None
     if (unsupported is None or not trim_membership_enabled()
             or type(model.faces[face_id].surface) not in (Cylinder, Cone)):
         yield
@@ -286,11 +291,29 @@ def stored_face_validation(model, face_id):
     else:
         yield
         return
+    lifted = _persisting.set(_RANGE_LIFTED)
+    try:
+        accepted = _r4_accepts(model, face_id)
+        if accepted:
+            yield
+    finally:
+        _persisting.reset(lifted)
+    if accepted:
+        return
     token = _coverage.set(None)
     try:
         yield
     finally:
         _coverage.reset(token)
+
+
+def _r4_accepts(model, face_id):
+    from .r4_periodic_chart import validate_authored_angular_face
+
+    try:
+        return validate_authored_angular_face(model, face_id) == []
+    except (GeometryError, ArithmeticError, ValueError):
+        return False
 
 
 def certificate_for(model, face_id, *, material_holes=False):

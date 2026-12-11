@@ -2,14 +2,18 @@
 only geometric decisions refuse."""
 import json
 
+import numpy as np
 import pytest
 
 from anygeometry import EntityRef, r4_query_trim
 from anygeometry.automation.planning import plan_commands
 from anygeometry.closure import extract_model_closure, model_closure_from_dict, model_closure_to_dict
+from anygeometry.editing import copy_entities
+from anygeometry.features import builtin_feature_registry
 from anygeometry.generators import structural
 from anygeometry.material_arrangement import MaterialDomain
 from anygeometry.model_transport import capture_model_transfer, restore_model_transfer
+from anygeometry.operations import transform
 from anygeometry.r4_angular_patch import experimental_angular_patch
 from anygeometry.r4_trim_membership import (TrimMembershipRefusal, certificate_for, experimental_trim_membership,
                                             persisting_document, trim_membership_enabled)
@@ -149,3 +153,52 @@ def test_a_save_scope_does_not_reach_a_query_a_certificate_or_another_model():
         assert not model.validate_topology()
     with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3"):
         _qualified_model_state(model)
+
+
+@pytest.mark.parametrize("edit", [copy_entities, transform])
+def test_an_edit_that_extracts_its_selection_still_refuses(edit):
+    """Codex r2: the closure that feeds an edit is not an export."""
+    model, face = _outside(_sector, 2.0**-60)
+    matrix = np.diag([2.0**-12]*3 + [1.0])          # the scaled output would be inside the range
+    original = to_dict(model)
+    with experimental_trim_membership(), pytest.raises(ValueError, match="input_range: B3"):
+        if edit is transform:
+            transform(model, matrix, [EntityRef("face", face)])
+        else:
+            copy_entities(model, [EntityRef("face", face)], matrix=matrix)
+    assert to_dict(model) == original
+
+
+def test_feature_replay_still_refuses():
+    """Codex r2: publishing a replayed design is not a load."""
+    model, _ = _sector()
+    model.features.capture_baseline(model)
+    record = model.features.append("geometry.point", parameters={"position": [0.0, 0.0, 9.0]})
+    assert model.features.regenerate(model, builtin_feature_registry()).success
+    model.features.set_suppressed(record.feature_id)
+    model.set_document_settings(tolerance=_coarse(2.0**-60))
+    vertices = set(model.vertices)
+    with experimental_trim_membership():
+        try:
+            report = model.features.regenerate(model, builtin_feature_registry())
+        except ValueError as error:
+            assert "input_range: B3" in str(error)
+        else:
+            assert not report.success
+    assert set(model.vertices) == vertices
+
+
+def test_a_seam_face_that_only_r4_validates_still_saves():
+    """Codex r2: the verdict R4 gave before the range existed is also accepted for a save."""
+    from math import atan2
+
+    from test_r4_cylinder_ordering import _sector as seam_sector
+
+    with experimental_trim_membership():
+        model, face = seam_sector(seam=True, full_turn=True, native_end_offsets=(atan2(3, 4),)*2)
+    model.set_document_settings(tolerance=_coarse(2.0**-50))
+    with experimental_trim_membership():
+        document = to_dict(model)
+        assert _bytes(to_dict(from_dict(document))) == _bytes(document)
+        with pytest.raises(TrimMembershipRefusal, match="input_range: B3"):
+            certificate_for(model, face)

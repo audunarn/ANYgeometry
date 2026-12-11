@@ -626,12 +626,14 @@ def _copy_closure(
     selected = tuple(references)
     if not selected:
         raise GeometryError("copy needs at least one entity")
-    return extract_model_closure(
-        geometry,
-        selected,
-        include_structural_closure=True,
-        include_features=False,
-    )
+    from .r4_trim_membership import deciding_document
+    with deciding_document():           # the selection feeds an edit, not an export
+        return extract_model_closure(
+            geometry,
+            selected,
+            include_structural_closure=True,
+            include_features=False,
+        )
 
 
 def _source_result(result: InsertResult, closure: ModelClosure) -> InsertResult:

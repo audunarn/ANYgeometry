@@ -257,7 +257,9 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
     notifications = tuple(hooks)
     model._change_hooks = []
     try:
-        model.restore_topology(staged.topology_snapshot())
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # publishing a plan, not a load
+            model.restore_topology(staged.topology_snapshot())
         if _checksum(model) != checksum:
             raise GeometryError('ring publication changed qualified content')
         if register is None:

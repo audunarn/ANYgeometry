@@ -770,7 +770,9 @@ def apply_volume_cut(model, plan: VolumeCutPlan) -> VolumeCutResult:
     # and keeps sheets complete, so it would pull the outside parts of split faces back
     # in.  Parts and sheets are rebuilt in the extract from their inside face uses (the
     # contract's remap onto inside descendants), and the closure is completed with them.
-    geometric = extract_model_closure(work, [EntityRef("face", f) for f in inside], include_structural_closure=False)
+    from .r4_trim_membership import deciding_document
+    with deciding_document():           # a cut, not an export
+        geometric = extract_model_closure(work, [EntityRef("face", f) for f in inside], include_structural_closure=False)
     extracted = geometric.working_model
     work_of = {handle.key: target.key for handle, target in geometric.source_to_work.items()}
     outside = {("face", f) for f in descendants if classification[f] == OUTSIDE} | {("face", f) for f in cutting_ids}
