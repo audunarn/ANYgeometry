@@ -153,3 +153,88 @@ def test_a_nonfinite_support_band_tolerance_refuses_typed(tolerance):
     support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.)
     with pytest.raises(GeometryError, match="tolerance must be finite"):
         polynomial_support_roots(((0., 0., 0.), (2., 0., 0.)), support, tolerance, lambda: None)
+
+
+# Codex review round 3 (decision 102).
+
+def _late_poll_plan(in_transaction_apply):
+    """Plan ``_plates`` with both contexts on inside a transaction; add an isolated point on the LAST planner poll."""
+    from contextlib import nullcontext
+
+    from anygeometry import apply_intersections, plan_intersections
+    from anygeometry.batch_intersections import IntersectionBatchPolicy, to_dict
+    from test_batch_intersections import _plates
+
+    def plan(model, faces, callback):
+        policy = IntersectionBatchPolicy(max_candidate_pairs=10, cancellation_check=callback)
+        return policy, plan_intersections(model, faces, policy=policy)
+
+    polls = []
+    model, faces = _plates()
+    with model.transaction(), experimental_angular_patch(), experimental_trim_membership():
+        plan(model, faces, lambda: polls.append(1) or False)
+    last = len(polls)
+    assert last > 0
+    model, faces = _plates()
+    seen = []
+
+    def add_on_last_poll():
+        seen.append(1)
+        if len(seen) == last:
+            model.add_point(100., 100., 100.)
+        return False
+    with experimental_angular_patch(), experimental_trim_membership():
+        with model.transaction():
+            policy, stale = plan(model, faces, add_on_last_poll)
+            assert len(seen) == last
+            assert stale.revision == model.revision                          # the revision does not move ...
+            assert stale.source_checksum != to_dict(model)["checksum"]["value"]  # ... but the source did
+            if in_transaction_apply:
+                with pytest.raises(GeometryError) as raised:
+                    apply_intersections(model, stale, policy=policy)
+                return model, raised.value
+        with pytest.raises(GeometryError) as raised:
+            apply_intersections(model, stale, policy=policy)
+        return model, raised.value
+
+
+def test_a_plan_made_stale_on_the_last_poll_inside_a_transaction_is_refused_by_apply():
+    """Codex r3 finding 1: the source check precedes the last polls, so a plan can leave planning with a checksum
+    that no longer matches the live model. Apply binds the checksum and refuses typed."""
+    model, error = _late_poll_plan(in_transaction_apply=True)
+    assert "intersection plan source binding changed" in str(error)
+
+
+def test_a_plan_made_stale_on_the_last_poll_is_refused_after_the_transaction_commits():
+    model, error = _late_poll_plan(in_transaction_apply=False)
+    assert "intersection plan is stale" in str(error)
+
+
+def test_an_arc_whose_bounds_overflow_refuses_typed():
+    """Codex r3 finding 2: radius float_info.max; the arc's bounds() upper x was +inf (margin overflow)."""
+    import sys
+
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), sys.float_info.max, 1., -.25, .5)
+    with experimental_angular_patch(), np.errstate(all="ignore"), \
+            pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+        plane_cylinder_support(plane, cylinder)
+
+
+def test_an_arc_whose_derivative_overflows_refuses_typed():
+    """Same class (Codex r3 probe): radius 1e308 with sweep 2 gave derivative(0) = (0, inf, 0)."""
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., 0., 2.)
+    with experimental_angular_patch(), np.errstate(all="ignore"), \
+            pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+        plane_cylinder_support(plane, cylinder)
+
+
+def test_an_unrepresentable_cylinder_cylinder_root_witness_refuses_typed():
+    """Class sweep (Codex r3 finding 2): a nonparallel pair at 1e308 raised OverflowError in world_witness."""
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+
+    first = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1e308)
+    second = Cylinder((1e308, 0., -.25e308), (1., 0., 0.), (0., 1., 0.), .5e308, 1e308)
+    with experimental_angular_patch(), np.errstate(all="ignore"),             pytest.raises(GeometryError, match="curve root witness is not finite"):
+        cylinder_cylinder_support(first, second)

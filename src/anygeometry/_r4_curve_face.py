@@ -378,16 +378,23 @@ def root_endpoint(parameter, tolerance):
     raise CurveFaceRootRefusal("root enclosure crosses the endpoint window")
 
 
+def _float_or_inf(value):
+    try:
+        return float(value)
+    except OverflowError:                   # decision 102: beyond the binary range; the caller refuses typed
+        return float("inf") if value > 0 else float("-inf")
+
+
 def world_witness(enclosure, tolerance):
     """Round a certified world box and bound the resulting positional error."""
-    point = tuple(float((component.lo + component.hi)/2) for component in enclosure)
+    point = tuple(_float_or_inf((component.lo + component.hi)/2) for component in enclosure)
     if not all(isfinite(value) for value in point):
         raise CurveFaceRootRefusal("curve root witness is not finite")
     error = sum(
         max(abs(Fraction(x) - component.lo), abs(Fraction(x) - component.hi))
         for x, component in zip(point, enclosure, strict=True)
     )
-    output_error = float(error)
+    output_error = _float_or_inf(error)
     if isfinite(output_error) and Fraction(output_error) < error:
         output_error = nextafter(output_error, float("inf"))
     if not isfinite(output_error) or output_error > tolerance:
