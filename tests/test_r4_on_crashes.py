@@ -9,6 +9,8 @@ with the experimental context managers.
 Switches off: unchanged (the off routes do not reach either site).
 """
 import math
+import sys
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -238,3 +240,68 @@ def test_an_unrepresentable_cylinder_cylinder_root_witness_refuses_typed():
     second = Cylinder((1e308, 0., -.25e308), (1., 0., 0.), (0., 1., 0.), .5e308, 1e308)
     with experimental_angular_patch(), np.errstate(all="ignore"),             pytest.raises(GeometryError, match="curve root witness is not finite"):
         cylinder_cylinder_support(first, second)
+
+
+# Codex review round 4 (decision 102).
+
+_Z0 = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+
+
+@pytest.mark.parametrize("field", ["tolerance", "start_angle"])
+@pytest.mark.parametrize("value", [math.inf, math.nan])
+def test_a_nonfinite_plane_cylinder_tolerance_or_angle_refuses_typed(field, value):
+    """Fraction(inf) / Fraction(nan) raised OverflowError / ValueError in plane_cylinder_geometry."""
+    start = value if field == "start_angle" else 0.
+    tolerance = value if field == "tolerance" else 1e-10
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., start, 2.)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="must be finite"):
+        plane_cylinder_support(_Z0, cylinder, tolerance=tolerance)
+
+
+def test_a_far_start_angle_that_collapses_the_published_arc_refuses_typed():
+    """start 2**56, sweep 2: the double start+sweep equals start, so both published endpoints coincided while the
+    error check used the exact sum."""
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**56, 2.)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="positional tolerance"):
+        plane_cylinder_support(_Z0, cylinder)
+
+
+@pytest.mark.parametrize("center", [(0, 0, 0), (2*Fraction(sys.float_info.max), 0, 0)])
+def test_a_generated_cap_arc_beyond_the_binary_range_refuses_typed(center):
+    """r4_generated_event._output_curve: radius float_info.max published infinite derivative/bounds; a centre beyond
+    the binary range raised OverflowError while rounding."""
+    from types import SimpleNamespace
+
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_generated_event import _output_curve
+
+    one, zero = Fraction(1), Fraction(0)
+    trim = SimpleNamespace(radius=Fraction(sys.float_info.max), frame=((one, zero, zero), (zero, one, zero)))
+    angles = (Box(zero, zero), Box(Fraction(2), Fraction(2)))
+    center = tuple(Fraction(x) for x in center)
+    with pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+        _output_curve(trim, center, angles, (zero, Fraction(2)), 1.)
+
+
+def test_native_cylinder_branch_bounds_that_overflow_refuse_typed():
+    """The skew pair of test_r4_native_cylinders scaled by 2**1019 and moved to x = 1.5e308: finite endpoint
+    witnesses, but bounds()[1][0] was inf."""
+    s, shift = 2.**1019, 1.5e308
+    first = Cylinder((shift, 0., -4*s), (0., 0., 1.), (1., 0., 0.), 5*s, 8*s, 0., math.pi/2)
+    second = Cylinder((shift-10*s, s, 0.), (1., 0., 0.), (0., 1., 0.), 3*s, 20*s, -1.5, 3.)
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    with experimental_angular_patch(), np.errstate(all="ignore"), \
+            pytest.raises(GeometryError, match="bounds are not finite"):
+        result = cylinder_cylinder_support(first, second, tolerance=1e-10*s)
+        for curve in result.curves:                 # old code: returned; the test fails on an infinite bound
+            assert np.all(np.isfinite(curve.bounds())), "infinite published bound"
+        raise AssertionError("no refusal")
+
+
+def test_a_native_cylinder_tolerance_beyond_the_binary_range_refuses_typed():
+    """Unscaled skew pair with tolerance 10**400 (an int): float(tolerance) raised OverflowError."""
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from test_r4_native_cylinders import _skew
+
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="must be finite"):
+        cylinder_cylinder_support(*_skew(), tolerance=10**400)

@@ -14,7 +14,7 @@ from .predicates import IntersectionComponent
 from .r3_source_stations import enabled as source_station_identity_enabled
 from .r4_angular_patch import patch_frame_coordinates
 from .r4_periodic_chart import full_turn_sector, native_parameter, ray_angles, require_extent
-from .r4_support_events import R4SupportRefusal
+from .r4_support_events import R4SupportRefusal, require_representable_arc
 from .r4_trim_membership import (CylinderTrim, OrthogonalCylinderTrim, TrimMembershipRefusal, _decide_local,
                                  oblique_trim_bound, record_trim_coverage, trim_membership_enabled)
 from .surfaces import Cylinder, Plane
@@ -394,7 +394,11 @@ def _output_error(vectors, angles, curve):
 
 def _output_curve(trim, center, angles, source_angles, available_error):
     vectors = _coefficients(trim,center)
-    rounded = tuple(tuple(map(float,v)) for v in vectors)
+    try:
+        rounded = tuple(tuple(map(float,v)) for v in vectors)
+    except OverflowError:               # decision 102: beyond the binary range
+        raise R4SupportRefusal("nonfinite plane/cylinder output") from None
+    require_representable_arc(*rounded)
     # Preserve the existing native record when it also represents the exact
     # *clipped* interval to the owning error bound. It is purely an output
     # choice made after both source rays passed the finite-interval test.

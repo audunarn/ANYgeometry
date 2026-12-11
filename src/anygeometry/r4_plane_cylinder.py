@@ -7,7 +7,7 @@ from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact_cross, exact_dot, exact_vector
 from .r4_angular_patch import patch_frame_coordinates, require_single_turn
-from .r4_support_events import R4SupportRefusal, lifted_harmonic_roots
+from .r4_support_events import R4SupportRefusal, finite_exact, lifted_harmonic_roots, require_representable_arc
 
 
 def _mid(box):
@@ -60,12 +60,12 @@ def _rounded_arc(data, first, last, tolerance):
     sweep = _float(_mid(last)-_mid(first))
     if not all(isfinite(value) for value in (*fc, *fu, *fv, start, sweep)) or sweep == 0:
         raise R4SupportRefusal("rounded output would collapse the angular event interval")
-    if not all(isfinite(8.0*(abs(c)+abs(x)+abs(y))) for c, x, y in zip(fc, fu, fv, strict=True)):
-        # Decision 102: |c + x cos + y sin| <= |c|+|x|+|y| = s per coordinate. The published arc's evaluate()
-        # stays below s, derivative() below |sweep|(|x|+|y|) <= tau*s and bounds() below s(1+16eps) plus one
-        # ulp, so 8s finite keeps all three finite (Codex r3: radius float_info.max gave an infinite bound).
-        raise R4SupportRefusal("nonfinite plane/cylinder output")
-    rounded_end = Fraction(start)+Fraction(sweep)
+    require_representable_arc(fc, fu, fv)
+    # The published arc evaluates its end angle as the double start+sweep (EllipticArc.evaluate at 1); bind that
+    # value, not the exact sum (Codex r4: start 2**56, sweep 2 collapsed both endpoints onto one point).
+    if not isfinite(start+sweep):
+        raise R4SupportRefusal("rounded output would collapse the angular event interval")
+    rounded_end = Fraction(start+sweep)
     angular_error = max(_error(start, first), _error(rounded_end, last))
     coefficient_error = sum(
         _error(rounded,value)
@@ -110,7 +110,7 @@ def plane_cylinder_geometry(plane, cylinder, tolerance, check):
     o = exact_vector(cylinder.origin)
     patch_frame_coordinates(cylinder, o)
     axis = exact_vector(cylinder.axis)
-    r = Fraction(cylinder.radius)
+    r = finite_exact(cylinder.radius, "cylinder radius")
     u, v = (
         tuple(r*value for value in exact_vector(vector))
         for vector in (cylinder.radial_direction, cylinder.circumferential_direction)
@@ -120,10 +120,11 @@ def plane_cylinder_geometry(plane, cylinder, tolerance, check):
         raise R4SupportRefusal("plane normal is zero")
     relative = tuple(a-b for a, b in zip(o, exact_vector(plane.origin), strict=True))
     c0, c1, c2, slope = (exact_dot(n, vector) for vector in (relative, u, v, axis))
-    start, sweep = Fraction(cylinder.start_angle), Fraction(cylinder.sweep_angle)
+    start = finite_exact(cylinder.start_angle, "cylinder start angle")
+    sweep = finite_exact(cylinder.sweep_angle, "cylinder sweep angle")
     require_single_turn(sweep,())
-    lower, upper = sorted((Fraction(0), Fraction(cylinder.height)))
-    tolerance = Fraction(tolerance)
+    lower, upper = sorted((Fraction(0), finite_exact(cylinder.height, "cylinder height")))
+    tolerance = finite_exact(tolerance, "plane/cylinder tolerance")
     check()
     final = Canonical(L_MAX)
     if slope and not (c1 or c2):

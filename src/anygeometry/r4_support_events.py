@@ -91,6 +91,27 @@ def _distinct_output_stations(intervals):
     return tuple(stations)
 
 
+def finite_exact(value, what):
+    """Decision 102: the exact value of a caller-supplied finite number; inf, NaN or a value beyond the binary range
+    refuses typed (Fraction raised OverflowError/ValueError, float() of a huge int OverflowError)."""
+    try:
+        result = Fraction(value)
+        float(result)
+    except (OverflowError, ValueError, TypeError):
+        raise R4SupportRefusal(f"{what} must be finite") from None
+    return result
+
+
+def require_representable_arc(center, u_vector, v_vector):
+    """Decision 102: per coordinate s = |c|+|x|+|y| bounds |c + x cos + y sin|. An EllipticArc's evaluate() stays below
+    s, derivative() below |sweep|(|x|+|y|) <= tau*s and bounds() below s(1+16eps) plus one ulp, so 8s finite keeps
+    all three finite. Refuses typed otherwise (Codex r3/r4: radius float_info.max gave infinite bounds)."""
+    from math import isfinite
+
+    if not all(isfinite(8.0*(abs(c)+abs(x)+abs(y))) for c, x, y in zip(center, u_vector, v_vector, strict=True)):
+        raise R4SupportRefusal("nonfinite plane/cylinder output")
+
+
 def _exact_tolerance(tolerance):
     """The exact band tolerance; decision 102: a nonfinite tolerance refuses typed (Fraction raised Overflow/ValueError)."""
     try:
