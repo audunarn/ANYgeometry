@@ -158,10 +158,11 @@ def test_a_warm_query_trim_rebinds_after_the_model_changes():
 
 
 def test_the_planar_boundary_shortcut_checks_the_stored_cone_range():
-    """Codex r1 third finding, not reproduced: the face-pair route refuses before the planar shortcut (also on ad59e1b)."""
+    """Codex r1/r2: with a Plane-supported square the shortcut certified the cap arc as contained, unguarded."""
     model, cone = frustum()
     a, b, c, d = model.add_points([(-2., -2., 0.), (12., -2., 0.), (12., 12., 0.), (-2., 12., 0.)])
-    square = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    square = model.add_face([model.add_line(a, b), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)],
+                            surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
     operands = model.handle("face", square), model.handle("face", cone)
     with experimental_trim_membership():
         expected = (query_intersection(model, *operands).kind, query_intersection(model, *operands[::-1]).kind)

@@ -2974,6 +2974,14 @@ def _query_planar_support_boundary_curve(
             tolerance_used=tolerance,
         )
     edge_id, certificate = certified[0]
+    from .r4_trim_membership import require_supported_input, trim_membership_enabled
+    if trim_membership_enabled() and type(geometry.faces[curved_face_id].surface) in (Cylinder, Cone):
+        # A certified boundary curve is a geometric decision about the stored support (decision 99).
+        try:
+            require_supported_input(geometry, curved_face_id)
+        except GeometryError as error:
+            return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                     diagnostics=(f"r4_face_pair_refused:{error}",), tolerance_used=tolerance)
     component = _boundary_curve_component(
         geometry,
         first,
