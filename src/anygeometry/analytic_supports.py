@@ -51,6 +51,37 @@ def _ordered(values, cylinder, tolerance):
     return result
 
 
+#: Relative angular envelope inside which distinct chart events are one event: the same ``64 eps max(1, |angle|)``
+#: that ``CylinderIntersectionCurve`` accepts as a transition landing on its chart end (rounding of the event roots).
+_EVENT_ENVELOPE = 64*float(np.finfo(float).eps)
+
+
+class EventMergeRefusal(GeometryError):
+    """Owner decision 79: distinct angular chart events of a cylinder pair lie within the angular tolerance but
+    farther apart than the rounding envelope. Merging them drops the cells between them (a near-double fold loses
+    its whole loop, a cap or radial crossing moves a trim boundary), so the legacy support refuses instead."""
+
+
+def _merged_events(values, cylinder, tolerance):
+    """:func:`_ordered` for the cylinder/cylinder chart, certified: every merged group of distinct values spans at
+    most the rounding envelope ``_EVENT_ENVELOPE max(1, |angle|)``, and the angular tolerance is at least twice that
+    envelope (so the midpoint witness of the following interval lies beyond the merged group). Otherwise
+    :class:`EventMergeRefusal`. Exactly equal values and rounding-level merges are kept as before (bit-identical)."""
+    ordered = sorted(values, reverse=cylinder.sweep_angle < 0)
+    result = []
+    for value in ordered:
+        if result and abs(value-result[-1]) <= tolerance:
+            if value != result[-1]:
+                envelope = _EVENT_ENVELOPE*max(1., abs(value), abs(result[-1]))
+                if abs(value-result[-1]) > envelope or tolerance < 2*envelope:
+                    raise EventMergeRefusal(
+                        f"cylinder/cylinder chart events {result[-1]!r} and {value!r} are distinct within the "
+                        f"angular tolerance {tolerance!r}: merging them is not certified (owner decision 79)")
+            continue
+        result.append(value)
+    return result
+
+
 def _inside(cylinder, point, tolerance):
     return angular_patch_contains(cylinder, point, tolerance)
 
@@ -465,7 +496,7 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         normal = np.cross(second.axis, radial)
         events.extend(_plane_branch_events(first, second, normal, float(normal @ second.origin),
                                            angle_tolerance, cancellation_check))
-    events = _ordered(events, first, angle_tolerance)
+    events = _merged_events(events, first, angle_tolerance)
     curves, points = [], []
     for start, end in zip(events, events[1:]):
         angle = .5*(start+end)
