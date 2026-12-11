@@ -88,3 +88,21 @@ def test_a_stored_line_is_decided_on_its_exact_clamped_minimum():
     assert not _stored_edge_through(q, q, (0., 0., 0.), math.nextafter(1., 0.))
     short = _shared_line((1., d, 0.), (1., 2*d, 0.))
     assert not _stored_edge_through(short, short, (0., 0., 0.), 1.)
+
+
+def test_a_rounded_evaluation_off_the_stored_segment_is_no_witness():
+    # Codex r12 high: the unsnapped parameter of this line evaluates onto the unit ball by rounding, but the exact
+    # minimum squared distance of the stored segment exceeds 1 (by about 6e-30).
+    from anygeometry.batch_intersections import _stored_edge_through
+    q = _shared_line((1., 8., 0.), (1.+2.**-52, 7., 0.))
+    assert not _stored_edge_through(q, q, (0., 8.-2.**-46, 0.), 1.)
+
+
+def test_a_non_finite_contact_point_has_no_stored_edge_witness():
+    # Codex r12 medium: the ellipse inversion raised ValueError on a NaN query; no witness exists (the caller refuses
+    # typed).
+    from anygeometry.arrangement_geometry import EllipticArc
+    from anygeometry.batch_intersections import _stored_edge_through
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1.)
+    q = SimpleNamespace(boundaries=((SimpleNamespace(curve=arc, source_edge="a"),),))
+    assert not _stored_edge_through(q, q, (math.nan, 0., 0.), 1.)

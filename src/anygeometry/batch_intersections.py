@@ -2362,6 +2362,8 @@ def _stored_edge_through(first, second, point, tolerance):
     shared = ({path.source_edge for loop in first.boundaries for path in loop if path.source_edge is not None}
               & {path.source_edge for loop in second.boundaries for path in loop if path.source_edge is not None})
     point = np.asarray(point, dtype=float)
+    if not np.all(np.isfinite(point)):
+        return False  # no witness for a non-finite contact point (Codex r12: the inversion raised ValueError)
     for loop in first.boundaries:
         for path in loop:
             if path.source_edge not in shared:
@@ -2375,24 +2377,19 @@ def _stored_edge_through(first, second, point, tolerance):
 
 
 def _stored_edge_recovered(curve, point, tolerance):
-    """The candidates :func:`point_parameters` can lose, each still accepted only on an exact decision (Codex r8
-    medium: with ``d = 2^-46`` the valid root ``t = d`` of ``LinePath((1, d, 0), (1, d - 1, 0))`` at the origin,
-    tolerance 1, was snapped to the end ``t = 0``, which lies at exact distance ``sqrt(1 + d^2) > 1``). A ``LinePath``
-    is decided on the exact clamped minimum distance of its stored segment; any curve also tries its unsnapped
-    roots and both ends on their evaluated doubles. Reached only where the snapped candidates found nothing, so a
-    True there is unchanged; what is still missed (float gates of an ellipse inversion) stays False, where the
-    caller refuses typed (:data:`UNDECIDABLE_CONTACT`)."""
+    """A stored ``LinePath`` that :func:`point_parameters` can lose, decided on the exact clamped minimum distance of
+    its stored segment (Codex r8 medium: with ``d = 2^-46`` the valid root ``t = d`` of
+    ``LinePath((1, d, 0), (1, d - 1, 0))`` at the origin, tolerance 1, was snapped to the end ``t = 0``, which lies
+    at exact distance ``sqrt(1 + d^2) > 1``). Only the segment itself certifies a witness: an unsnapped parameter
+    whose evaluation rounds onto the ball is no proof (Codex r12 high), so it is not tried. Reached only where the
+    snapped candidates found nothing, so a True there is unchanged. Other curve types recover nothing: a candidate
+    their inversion loses stays False, where the caller refuses typed (:data:`UNDECIDABLE_CONTACT`)."""
     from fractions import Fraction
-    from .arrangement_geometry import _point_parameters
-    if isinstance(curve, LinePath):
-        values = [float(v) for value in (curve.start, curve.end, point) for v in value]+[float(tolerance)]
-        if (all(math.isfinite(v) for v in values) and values[-1] >= 0
-                and _point_segment_distance_squared(point, curve.start, curve.end) <= Fraction(values[-1])**2):
-            return True
-    for parameter in (*_point_parameters(curve, point, tolerance=tolerance), 0., 1.):
-        if _exactly_within(curve.evaluate(parameter), point, tolerance):
-            return True
-    return False
+    if not isinstance(curve, LinePath):
+        return False
+    values = [float(v) for value in (curve.start, curve.end, point) for v in value]+[float(tolerance)]
+    return (all(math.isfinite(v) for v in values) and values[-1] >= 0
+            and _point_segment_distance_squared(point, curve.start, curve.end) <= Fraction(values[-1])**2)
 
 
 def _exactly_within(evaluated, point, tolerance):
