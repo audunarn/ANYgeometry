@@ -3182,7 +3182,7 @@ def _query_face_face(
             if ({type(s) for s in surfaces} <= {Plane, Cylinder, Cone}
                     and any(type(s) in (Cylinder, Cone) for s in surfaces)):
                 from .r4_support_events import admit_r4_inputs
-                admit_r4_inputs(surfaces, what="query pair")             # decision 104
+                admit_r4_inputs(surfaces, what="query pair", with_tolerance=False)             # decision 104
             for surface in (first_surface, second_surface) if angular_patch_enabled() else ():
                 if type(surface) in (Cylinder, Cone):
                     patch_frame_coordinates(surface, surface.origin,

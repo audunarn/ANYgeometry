@@ -361,8 +361,8 @@ def test_a_skew_contact_tolerance_beyond_the_admitted_range_refuses_at_admission
             make_contact(model, (a, b), tolerance, lambda: None)
 
 
-@pytest.mark.parametrize("value", [math.nan, math.inf, 2.**129, 10**400, 0., -1e-10],
-                         ids=["nan", "inf", "2_129", "int_10_400", "zero", "negative"])
+@pytest.mark.parametrize("value", [math.nan, math.inf, 2.**129, 10**400, -1e-10],
+                         ids=["nan", "inf", "2_129", "int_10_400", "negative"])
 def test_the_admission_check_refuses_only_with_an_r4_context_on(value):
     from anygeometry.r4_support_events import R4SupportRefusal, admit_r4_inputs
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
@@ -373,6 +373,7 @@ def test_the_admission_check_refuses_only_with_an_r4_context_on(value):
             admit_r4_inputs((cylinder,), value)
         with context():
             admit_r4_inputs((cylinder,), 1e-10)             # the boundary values are admitted
+            admit_r4_inputs((cylinder,), 0.)                # zero is decided by the exact routes
             admit_r4_inputs((Cylinder((2.**128, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**128, 2.**128,
                                       -2.**20, 2.),), 2.**128)
 

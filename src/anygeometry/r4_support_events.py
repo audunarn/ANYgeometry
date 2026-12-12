@@ -106,9 +106,6 @@ ADMITTED_MAGNITUDE = 2**128        # owner decision 104: as material_arrangement
 ADMITTED_ANGLE = 2**20
 
 
-_NO_TOLERANCE = object()
-
-
 def _admitted(value, limit):
     from numbers import Real
 
@@ -133,13 +130,14 @@ def _admission_fields(surface):
     return (), (), ()
 
 
-def admit_r4_inputs(surfaces=(), tolerance=_NO_TOLERANCE, *, what="R4 support"):
+def admit_r4_inputs(surfaces=(), tolerance=None, *, what="R4 support", with_tolerance=True):
     """Owner decision 104: the one admission check of the R4 public entry points.
 
     Active only while an R4 context (angular patch or trim membership) is on; otherwise a no-op, so contexts-off
     results are unchanged. Every coordinate, length and radius of a Plane, Cylinder or Cone support must be finite with
-    magnitude <= 2**128, every native angle finite with magnitude <= 2**20, and the tolerance (when given) finite,
-    positive and <= 2**128 (a real number, not a bool or string; omit it only where the entry takes none).
+    magnitude <= 2**128, every native angle finite with magnitude <= 2**20, and the tolerance (unless
+    ``with_tolerance=False``, for entries that take none) a finite real number (not a bool, string or None) with
+    0 <= tolerance <= 2**128.
     Comparisons are exact (a 10**400 int is refused, not rounded). Anything else is a typed
     ``R4SupportRefusal`` before any decision site runs.
     """
@@ -162,8 +160,9 @@ def admit_r4_inputs(surfaces=(), tolerance=_NO_TOLERANCE, *, what="R4 support"):
         for name in angles:
             if not _admitted(getattr(surface, name), ADMITTED_ANGLE):
                 raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**20")
-    if tolerance is not _NO_TOLERANCE and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) > 0):
-        raise R4SupportRefusal(f"R4 input admission: {what} tolerance must be finite and positive with "
+    # Zero stays admitted: the exact routes decide it (or refuse it typed) as before; ten ordinary R4 tests use it.
+    if with_tolerance and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) >= 0):
+        raise R4SupportRefusal(f"R4 input admission: {what} tolerance must be finite and nonnegative with "
                                "magnitude <= 2**128")
 
 

@@ -38,7 +38,7 @@ def axis_normal_source(plane, cylinder):
     """Bind the exact plane equation and the cylinder's oriented native interval."""
     if type(plane) is not Plane or type(cylinder) is not Cylinder:
         return None
-    admit_r4_inputs((plane, cylinder), what="cap source")                  # decision 104; no-op with R4 off
+    admit_r4_inputs((plane, cylinder), what="cap source", with_tolerance=False)                  # decision 104; no-op with R4 off
     n = exact_cross(exact_vector(plane.u_vector), exact_vector(plane.v_vector))
     axis = exact_vector(cylinder.axis)
     if any(exact_cross(n, axis)):
