@@ -258,6 +258,8 @@ def tangent_contact(model, face_ids, tolerance, check, *, include_spans=False):
         raise GeometryError("cylinder tangent contacts require active R4 trim membership")
 
     a,b = (model.faces[face_id].surface for face_id in face_ids)
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs((a,b),tolerance,what="tangent contact")                 # decision 104
     two_cylinders = type(a) is type(b) is Cylinder
     if two_cylinders:
         overlap = _cylinder_tangent_overlap(model,face_ids,check)

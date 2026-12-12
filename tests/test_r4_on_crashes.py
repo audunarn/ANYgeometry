@@ -63,7 +63,7 @@ def test_the_retained_cap_binding_refuses_domains_without_model_faces():
 def test_an_unrepresentable_plane_cylinder_output_refuses_typed():
     """Rounding a ruling at x = 2e308 overflowed (OverflowError) before the finiteness check."""
     cylinder = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., -.25, .5)
-    with experimental_angular_patch(), pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="R4 input admission"):
         plane_cylinder_support(Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)), cylinder)
 
 
@@ -117,7 +117,7 @@ def test_a_callback_that_removes_a_face_ends_r4_planning_typed():
 def test_an_unrepresentable_plane_cylinder_arc_refuses_typed():
     """Finite arc coefficients whose points are not representable: the arc evaluated to (inf, 0, 0)."""
     cylinder = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., -.25, .5)
-    with experimental_angular_patch(), pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="R4 input admission"):
         plane_cylinder_support(Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), cylinder)
 
 
@@ -219,7 +219,7 @@ def test_an_arc_whose_bounds_overflow_refuses_typed():
     plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), sys.float_info.max, 1., -.25, .5)
     with experimental_angular_patch(), np.errstate(all="ignore"), \
-            pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+            pytest.raises(GeometryError, match="R4 input admission"):
         plane_cylinder_support(plane, cylinder)
 
 
@@ -228,7 +228,7 @@ def test_an_arc_whose_derivative_overflows_refuses_typed():
     plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1., 0., 2.)
     with experimental_angular_patch(), np.errstate(all="ignore"), \
-            pytest.raises(GeometryError, match="nonfinite plane/cylinder output"):
+            pytest.raises(GeometryError, match="R4 input admission"):
         plane_cylinder_support(plane, cylinder)
 
 
@@ -238,7 +238,7 @@ def test_an_unrepresentable_cylinder_cylinder_root_witness_refuses_typed():
 
     first = Cylinder((1e308, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1e308, 1e308)
     second = Cylinder((1e308, 0., -.25e308), (1., 0., 0.), (0., 1., 0.), .5e308, 1e308)
-    with experimental_angular_patch(), np.errstate(all="ignore"),             pytest.raises(GeometryError, match="curve root witness is not finite"):
+    with experimental_angular_patch(), np.errstate(all="ignore"),             pytest.raises(GeometryError, match="R4 input admission"):
         cylinder_cylinder_support(first, second)
 
 
@@ -262,7 +262,7 @@ def test_a_far_start_angle_that_collapses_the_published_arc_refuses_typed():
     """start 2**56, sweep 2: the double start+sweep equals start, so both published endpoints coincided while the
     error check used the exact sum."""
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**56, 2.)
-    with experimental_angular_patch(), pytest.raises(GeometryError, match="positional tolerance"):
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="R4 input admission"):
         plane_cylinder_support(_Z0, cylinder)
 
 
@@ -291,7 +291,7 @@ def test_native_cylinder_branch_bounds_that_overflow_refuse_typed():
     second = Cylinder((shift-10*s, s, 0.), (1., 0., 0.), (0., 1., 0.), 3*s, 20*s, -1.5, 3.)
     from anygeometry.analytic_supports import cylinder_cylinder_support
     with experimental_angular_patch(), np.errstate(all="ignore"), \
-            pytest.raises(GeometryError, match="bounds are not finite"):
+            pytest.raises(GeometryError, match="R4 input admission"):
         result = cylinder_cylinder_support(first, second, tolerance=1e-10*s)
         for curve in result.curves:                 # old code: returned; the test fails on an infinite bound
             assert np.all(np.isfinite(curve.bounds())), "infinite published bound"
@@ -305,3 +305,73 @@ def test_a_native_cylinder_tolerance_beyond_the_binary_range_refuses_typed():
 
     with experimental_angular_patch(), pytest.raises(GeometryError, match="must be finite"):
         cylinder_cylinder_support(*_skew(), tolerance=10**400)
+
+
+# Decision 104: the seven extreme-input tests above (1e308, float max, 2**56, 2**1019 scales) are now refused by the
+# shared admission check before their decision-102 site guards; their match names the admission refusal.
+
+# Owner decision 104: one shared admission check at the R4 public entry points (r4_support_events.admit_r4_inputs).
+# With an R4 context on, only finite inputs with magnitude <= 2**128, native angles with magnitude <= 2**20 and a
+# finite positive tolerance are admitted; anything else is a typed R4SupportRefusal before any decision site.
+
+def test_a_plane_cylinder_start_angle_beyond_the_admitted_range_refuses_at_admission():
+    """Codex r5: start 2.**53, sweep 2 published an arc that passed the endpoint check but missed the exact section
+    midpoint by about 0.959 (interior angles round to the double grid of spacing 2)."""
+    from anygeometry.r4_support_events import R4SupportRefusal
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**53, 2.)
+    with experimental_angular_patch(), pytest.raises(R4SupportRefusal, match="admission.*start_angle"):
+        plane_cylinder_support(_Z0, cylinder)
+
+
+def test_a_cap_source_with_angles_beyond_the_admitted_range_refuses_at_admission():
+    """Codex r5: r4_generated_event._output_curve with endpoint angles 2**56 and 2**56+2 certified zero error while
+    evaluate(0) == evaluate(1). Every public cap entry now admits its source first, so such angles never reach it."""
+    from anygeometry.r4_generated_event import axis_normal_source
+    from anygeometry.r4_support_events import R4SupportRefusal
+    plane = Plane((0., 0., .5), (1., 0., 0.), (0., 1., 0.))
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**56, 2.)
+    with experimental_angular_patch(), experimental_trim_membership(), \
+            pytest.raises(R4SupportRefusal, match="admission.*start_angle"):
+        axis_normal_source(plane, cylinder)
+
+
+@pytest.mark.parametrize("other", ["parallel", "nonparallel"])
+def test_a_nan_start_angle_on_the_cylinder_cylinder_routes_refuses_at_admission(other):
+    """Codex r5: checksum serialization raised plain ValueError (nan is not JSON compliant) before angle validation
+    (r4_parallel_cylinders.py:163, r4_native_cylinders.py:344)."""
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.r4_support_events import R4SupportRefusal
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., math.nan, 2.)
+    second = (Cylinder((.5, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.) if other == "parallel"
+              else Cylinder((-2., 0., 1.), (1., 0., 0.), (0., 1., 0.), .5, 4.))
+    with experimental_angular_patch(), pytest.raises(R4SupportRefusal, match="admission.*start_angle"):
+        cylinder_cylinder_support(first, second)
+
+
+@pytest.mark.parametrize("tolerance", [10**400, math.inf], ids=["int_10_400", "inf"])
+def test_a_skew_contact_tolerance_beyond_the_admitted_range_refuses_at_admission(tolerance):
+    """Codex r5: make_contact with tolerance 10**400 raised OverflowError in float(tolerance) (r4_skew_incidence.py:74)."""
+    from anygeometry.r4_skew_incidence import make_contact
+    from anygeometry.r4_support_events import R4SupportRefusal
+    from test_r4_nonparallel_cylinders import _skew
+
+    with experimental_angular_patch(), experimental_trim_membership():
+        model, a, b = _skew(-1.)
+        with pytest.raises(R4SupportRefusal, match="admission.*tolerance"):
+            make_contact(model, (a, b), tolerance, lambda: None)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, 2.**129, 10**400, 0., -1e-10],
+                         ids=["nan", "inf", "2_129", "int_10_400", "zero", "negative"])
+def test_the_admission_check_refuses_only_with_an_r4_context_on(value):
+    from anygeometry.r4_support_events import R4SupportRefusal, admit_r4_inputs
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    admit_r4_inputs((cylinder,), value)                     # contexts off: a no-op
+    admit_r4_inputs((cylinder,), 2.**128)
+    for context in (experimental_angular_patch, experimental_trim_membership):
+        with context(), pytest.raises(R4SupportRefusal, match="admission.*tolerance"):
+            admit_r4_inputs((cylinder,), value)
+        with context():
+            admit_r4_inputs((cylinder,), 1e-10)             # the boundary values are admitted
+            admit_r4_inputs((Cylinder((2.**128, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**128, 2.**128,
+                                      -2.**20, 2.),), 2.**128)

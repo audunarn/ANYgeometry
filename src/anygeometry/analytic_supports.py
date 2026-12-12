@@ -105,6 +105,8 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
     """All exact intersections within a Cylinder's native finite rectangle."""
     if not isinstance(plane, Plane) or not isinstance(cylinder, Cylinder):
         raise GeometryError("analytic plane/cylinder intersection needs Plane and Cylinder")
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs((plane, cylinder), tolerance, what="plane/cylinder")      # decision 104; no-op with R4 off
     if angular_patch_enabled():
         from .r4_generated_event import axis_normal_source
         from .r4_plane_cylinder import plane_cylinder_geometry
@@ -514,6 +516,8 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     """All analytic nonparallel branches, or parallel generators/coincidence."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs((first, second), tolerance, what="cylinder/cylinder")    # decision 104; no-op with R4 off
     def check():
         if cancellation_check is not None and cancellation_check():
             raise GeometryError("R4 cylinder/cylinder support intersection cancelled")

@@ -14,7 +14,7 @@ from .predicates import IntersectionComponent
 from .r3_source_stations import enabled as source_station_identity_enabled
 from .r4_angular_patch import patch_frame_coordinates
 from .r4_periodic_chart import full_turn_sector, native_parameter, ray_angles, require_extent
-from .r4_support_events import R4SupportRefusal, require_representable_arc
+from .r4_support_events import R4SupportRefusal, admit_r4_inputs, require_representable_arc
 from .r4_trim_membership import (CylinderTrim, OrthogonalCylinderTrim, TrimMembershipRefusal, _decide_local,
                                  oblique_trim_bound, record_trim_coverage, trim_membership_enabled)
 from .surfaces import Cylinder, Plane
@@ -38,6 +38,7 @@ def axis_normal_source(plane, cylinder):
     """Bind the exact plane equation and the cylinder's oriented native interval."""
     if type(plane) is not Plane or type(cylinder) is not Cylinder:
         return None
+    admit_r4_inputs((plane, cylinder), what="cap source")                  # decision 104; no-op with R4 off
     n = exact_cross(exact_vector(plane.u_vector), exact_vector(plane.v_vector))
     axis = exact_vector(cylinder.axis)
     if any(exact_cross(n, axis)):
@@ -422,6 +423,7 @@ def validate_event(event, certificate, curve, tolerance, check):
     """Validate the exact endpoint keys and their paired binary output witness."""
     if not trim_membership_enabled() and not source_station_identity_enabled():
         raise GeometryError("cap event validation requires active R4 trim membership or R3 source stations")
+    admit_r4_inputs((getattr(certificate, "support", None),), tolerance, what="cap event")    # decision 104
     check()
     if (type(event) is not CapTraceEvent or certificate is None or event.face_id != certificate.face_id
             or event.cylinder_digest != definition_checksum(certificate.support)
@@ -510,6 +512,7 @@ def clip_axis_normal_cap_sections(plane_domain, cylinder_domain, source, toleran
     """
     if not trim_membership_enabled() and not source_station_identity_enabled():
         raise GeometryError("cap section clipping requires active R4 trim membership or R3 source stations")
+    admit_r4_inputs((plane_domain.support, cylinder_domain.support), tolerance, what="cap section")  # decision 104
     check()
     trim = cylinder_domain._r4_trim_certificate()
     if (source is None or trim is None

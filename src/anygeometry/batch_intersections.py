@@ -2839,6 +2839,11 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     (:func:`_corner_witness_plan`); a witnessed pair leaves only through :func:`_checked_return` or with
     ``_WitnessRefusal``, and the route is not consulted again. Where no witness is attempted, or the recomputed gate
     does not reach main's refusal, main's refusal propagates (the same exception object)."""
+    supports = (first.support, second.support)
+    if ({type(s) for s in supports} <= {Plane, Cylinder, Cone}
+            and any(type(s) in (Cylinder, Cone) for s in supports)):
+        from .r4_support_events import admit_r4_inputs
+        admit_r4_inputs(supports, tolerance, what="planner pair")         # decision 104; no-op with R4 off
     try:
         if not cap_events and {type(first.support), type(second.support)} == {Plane, Cylinder}:
             from .r4_default_ordering import require_plane_seam

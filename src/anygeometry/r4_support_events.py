@@ -102,6 +102,64 @@ def finite_exact(value, what):
     return result
 
 
+ADMITTED_MAGNITUDE = 2**128        # owner decision 104: as material_arrangement._MAGNITUDE_RANGE
+ADMITTED_ANGLE = 2**20
+
+
+def _admitted(value, limit):
+    try:
+        return abs(Fraction(value)) <= limit
+    except (OverflowError, ValueError, TypeError):
+        return False
+
+
+def _admission_fields(surface):
+    from .surfaces import Cone, Cylinder, Plane
+
+    kind = type(surface)
+    if kind is Plane:
+        return ("origin", "u_vector", "v_vector"), (), ()
+    if kind is Cylinder:
+        return ("origin", "axis", "radial_direction"), ("radius", "height"), ("start_angle", "sweep_angle")
+    if kind is Cone:
+        return (("origin", "axis", "radial_direction"), ("radius_start", "radius_end", "height"),
+                ("start_angle", "sweep_angle"))
+    return (), (), ()
+
+
+def admit_r4_inputs(surfaces=(), tolerance=None, *, what="R4 support"):
+    """Owner decision 104: the one admission check of the R4 public entry points.
+
+    Active only while an R4 context (angular patch or trim membership) is on; otherwise a no-op, so contexts-off
+    results are unchanged. Every coordinate, length and radius of a Plane, Cylinder or Cone support must be finite with
+    magnitude <= 2**128, every native angle finite with magnitude <= 2**20, and the tolerance (when given) finite,
+    positive and <= 2**128. Comparisons are exact (a 10**400 int is refused, not rounded). Anything else is a typed
+    ``R4SupportRefusal`` before any decision site runs.
+    """
+    from .r4_angular_patch import angular_patch_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()):
+        return
+    for surface in surfaces:
+        vectors, lengths, angles = _admission_fields(surface)
+        for name in vectors:
+            try:
+                values = tuple(getattr(surface, name))
+            except TypeError:
+                values = (None,)
+            if not all(_admitted(value, ADMITTED_MAGNITUDE) for value in values):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**128")
+        for name in lengths:
+            if not _admitted(getattr(surface, name), ADMITTED_MAGNITUDE):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**128")
+        for name in angles:
+            if not _admitted(getattr(surface, name), ADMITTED_ANGLE):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**20")
+    if tolerance is not None and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) > 0):
+        raise R4SupportRefusal(f"R4 input admission: {what} tolerance must be finite and positive with "
+                               "magnitude <= 2**128")
+
+
 def require_representable_arc(center, u_vector, v_vector):
     """Decision 102: per coordinate s = |c|+|x|+|y| bounds |c + x cos + y sin|. An EllipticArc's evaluate() stays below
     s, derivative() below |sweep|(|x|+|y|) <= tau*s and bounds() below s(1+16eps) plus one ulp, so 8s finite keeps
@@ -165,6 +223,7 @@ def _outside_band_polynomial(controls, support, tolerance, check):
 
 def polynomial_support_roots(controls, support, tolerance, check):
     """Decide the implicit support band before returning a finite root set."""
+    admit_r4_inputs((support,), tolerance, what="member support")          # decision 104
     coefficients = _outside_band_polynomial(controls, support, tolerance, check)
     if coefficients is None:
         return None
@@ -306,6 +365,7 @@ def lifted_harmonic_roots(coefficients, start, sweep, check):
 
 
 def arc_support_roots(curve, support, tolerance, check):
+    admit_r4_inputs((support,), tolerance, what="member support")          # decision 104
     check()
     origin, axis, norm, radius = _radial_data(support)
     coefficients = _harmonic_coefficients(curve, origin, axis, norm, radius)
@@ -370,6 +430,7 @@ def arc_member_roots(curve, support, tolerance, check, *, arc_vertices=None):
 
     if not trim_membership_enabled():
         raise GeometryError("arc member roots require active R4 trim membership")
+    admit_r4_inputs((support,), tolerance, what="member support")              # decision 104
     check()
     if type(support) is Cone:
         return _cone_arc_member_roots(curve, support, tolerance, check, arc_vertices)
