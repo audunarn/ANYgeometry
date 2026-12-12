@@ -3147,7 +3147,7 @@ def _same_face_admission(surface: object) -> str | None:
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import trim_membership_enabled
 
-    if not (angular_patch_enabled() or trim_membership_enabled()) or type(surface) not in (Cylinder, Cone):
+    if not (angular_patch_enabled() or trim_membership_enabled()) or not isinstance(surface, (Cylinder, Cone)):
         return None
     from .r4_support_events import admit_r4_inputs
     try:
@@ -3199,8 +3199,8 @@ def _query_face_face(
     if angular_patch_enabled() or trim_membership_enabled():
         try:
             surfaces = (first_surface, second_surface)
-            if ({type(s) for s in surfaces} <= {Plane, Cylinder, Cone}
-                    and any(type(s) in (Cylinder, Cone) for s in surfaces)):
+            if (all(isinstance(s, (Plane, Cylinder, Cone)) for s in surfaces)       # subclasses too (decision 107)
+                    and any(isinstance(s, (Cylinder, Cone)) for s in surfaces)):
                 from .r4_support_events import admit_r4_inputs
                 admit_r4_inputs(surfaces, what="query pair", with_tolerance=False)             # decision 104
             for surface in (first_surface, second_surface) if angular_patch_enabled() else ():
@@ -4392,6 +4392,33 @@ def _swap_component_parents(component: IntersectionComponent) -> IntersectionCom
     )
 
 
+def _query_admission(geometry: GeometryModel, handles: tuple[EntityHandle, ...]) -> str | None:
+    """Decision 107 (Codex round): the decision-104 admission for every query that names a cylindrical or conical
+    face (or a sheet holding one), before any shortcut. A no-op with both R4 contexts off; the refusal message, or
+    None when admitted."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()):
+        return None
+    face_ids = []
+    for handle in handles:
+        if handle.kind == "face":
+            face_ids.append(handle.id)
+        elif handle.kind == "sheet" and handle.id in geometry.sheets:
+            face_ids.extend(_sheet_face_ids(geometry, handle.id))
+    surfaces = tuple(geometry.faces[i].surface for i in face_ids if i in geometry.faces)
+    if not any(isinstance(s, (Cylinder, Cone)) for s in surfaces):
+        return None
+    from .r4_support_events import admit_r4_inputs
+    try:
+        admit_r4_inputs(tuple(s for s in surfaces if isinstance(s, (Plane, Cylinder, Cone))), what="query pair",
+                        with_tolerance=False)
+    except GeometryError as error:
+        return str(error)
+    return None
+
+
 def query_intersection(
     geometry: GeometryModel,
     first: EntityHandle | EntityRef | tuple[str, int] | int,
@@ -4421,7 +4448,11 @@ def query_intersection(
     first_handle = _normalize_operand(geometry, first)
     second_handle = _normalize_operand(geometry, second)
     pair = (first_handle.kind, second_handle.kind)
-    if pair == ("face", "face"):
+    refusal = _query_admission(geometry, (first_handle, second_handle))
+    if refusal is not None:
+        result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
+                                   diagnostics=("r4_support_precondition", refusal))
+    elif pair == ("face", "face"):
         from .bounded_nurbs import handles_bounded, query_pair
         bounded = handles_bounded(geometry, (first_handle, second_handle))
         result = (query_pair(geometry, first_handle, second_handle, qualified_policy) if bounded else

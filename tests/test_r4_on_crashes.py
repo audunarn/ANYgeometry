@@ -441,12 +441,12 @@ def test_a_support_subclass_beyond_the_admitted_range_refuses_at_admission():
 
 # Decision 107 (Codex decision-104 round 2 Mediums).
 
-def _far_start_cylinder_face():
+def _far_start_cylinder_face(kind=Cylinder):
     from anygeometry import GeometryModel
     from anygeometry.entities import OrientedEdge
 
     model = GeometryModel()
-    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**21, .5)
+    cylinder = kind((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**21, .5)
     low, high = (model.add_points(tuple(cylinder.evaluate(u, v) for u in (0., .5, 1.))) for v in (0., 1.))
     edges = (model.add_arc(*low), model.add_line(low[-1], high[-1]), model.add_arc(*high), model.add_line(low[0], high[0]))
     uses = tuple(OrientedEdge(e, s) for e, s in zip(edges, (True, True, False, False)))
@@ -518,3 +518,28 @@ def test_cap_event_validation_refuses_a_curve_error_below_the_binary_evaluation_
             validate_event(candidate, trim, candidate.curve, 1e-8, lambda: None)
         with pytest.raises(R4SupportRefusal, match="output witness"):
             validate_event(dc_replace(event, curve_error=understated), trim, curve, 1e-8, lambda: None)
+
+
+# Decision 107, Codex review round 1.
+
+def test_queries_on_a_far_start_cylinder_subclass_or_with_a_distant_edge_refuse_at_admission():
+    """A Cylinder subclass skipped the exact-type admission of the same-face shortcut (COINCIDENT), and a spline far
+    from the face returned DISJOINT from the bounds shortcut before the face's 2**21 start angle was checked."""
+    from anygeometry import IntersectionKind, query_intersection
+
+    class Sub(Cylinder):
+        pass
+
+    sub_model, sub_face = _far_start_cylinder_face(Sub)
+    model, face = _far_start_cylinder_face()
+    a, b, c = model.add_points(((20., 0., .5), (21., 1., .5), (22., 0., .5)))
+    edge = model.handle("edge", model.add_spline(a, (b,), c))
+    assert query_intersection(sub_model, sub_face, sub_face).kind is IntersectionKind.COINCIDENT    # contexts off
+    assert query_intersection(model, edge, face).kind is IntersectionKind.DISJOINT
+    for context in (experimental_angular_patch, experimental_trim_membership):
+        with context():
+            results = (query_intersection(sub_model, sub_face, sub_face), query_intersection(model, edge, face),
+                       query_intersection(model, face, edge))
+        for result in results:
+            assert result.kind is IntersectionKind.UNCLASSIFIED
+            assert result.diagnostics[0] == "r4_support_precondition" and "admission" in result.diagnostics[1]
