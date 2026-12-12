@@ -375,3 +375,39 @@ def test_the_admission_check_refuses_only_with_an_r4_context_on(value):
             admit_r4_inputs((cylinder,), 1e-10)             # the boundary values are admitted
             admit_r4_inputs((Cylinder((2.**128, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**128, 2.**128,
                                       -2.**20, 2.),), 2.**128)
+
+
+# Decision 104, Codex review round 1.
+
+@pytest.mark.parametrize("tolerance", ["1e-12", "1/100", True, None], ids=["str", "str_ratio", "bool", "none"])
+def test_a_non_numeric_tolerance_refuses_at_admission(tolerance):
+    """Fraction() parsed the strings and True was a tolerance of 1: all four published a section."""
+    from anygeometry.r4_support_events import R4SupportRefusal
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 2.)
+    with experimental_angular_patch(), pytest.raises(R4SupportRefusal, match="admission.*tolerance"):
+        plane_cylinder_support(_Z0, cylinder, tolerance=tolerance)
+
+
+def test_an_admitted_arc_whose_double_angle_grid_exceeds_the_tolerance_refuses_typed():
+    """start 2**20, sweep 2**-32, tolerance 1e-12: evaluate(.25) == evaluate(0) (the double angle grid at 2**20 has
+    spacing 2**-32), so the published point set misses the section by about 5.8e-11."""
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**20, 2.**-32)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="positional tolerance"):
+        plane_cylinder_support(_Z0, cylinder, tolerance=1e-12)
+
+
+def test_a_generated_cap_record_on_a_collapsed_double_angle_grid_refuses_typed():
+    """_output_curve with exact angles 2**20 and 2**20+2**-33 published a record with evaluate(0) == evaluate(1) and
+    reported error 0 (the exact start+sweep was compared, not the double one evaluate() forms)."""
+    from types import SimpleNamespace
+
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_generated_event import _output_curve
+    from anygeometry.r4_support_events import R4SupportRefusal
+
+    one, zero = Fraction(1), Fraction(0)
+    trim = SimpleNamespace(radius=one, frame=((one, zero, zero), (zero, one, zero), (zero, zero, one)))
+    start = Fraction(2**20)
+    end = start+Fraction(1, 2**33)
+    with pytest.raises(R4SupportRefusal, match="binary record misses"):
+        _output_curve(trim, (zero, zero, zero), (Box(start, start), Box(end, end)), (start, end), Fraction(1, 10**12))

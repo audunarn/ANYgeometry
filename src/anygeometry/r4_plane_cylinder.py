@@ -1,7 +1,7 @@
 """Canonical plane/cylinder events for the bounded R4 experiment."""
 
 from fractions import Fraction
-from math import isfinite
+from math import isfinite, ulp
 
 from .errors import GeometryError
 from .exact_curves import EllipticArc
@@ -76,7 +76,11 @@ def _rounded_arc(data, first, last, tolerance):
     # endpoints is bounded by the coefficient errors plus the endpoint angle
     # errors propagated through the sine/cosine 1-Lipschitz bounds.
     curve_speed = sum(max(abs(value.lo),abs(value.hi)) for value in (*u, *v))
-    if coefficient_error+curve_speed*angular_error > tolerance:
+    # Decision 104 (Codex r1): evaluate() forms start+sweep*t in binary64, so its angles lie on a grid of spacing at
+    # most ulp(max |angle|); every exact angle of the interval is within half of it of the published point set.
+    # Refusal only: the published record is unchanged.
+    grid = Fraction(ulp(max(abs(start), abs(start+sweep))))/2
+    if coefficient_error+curve_speed*(angular_error+grid) > tolerance:
         raise R4SupportRefusal("rounded section arc exceeds its positional tolerance")
     return EllipticArc(fc, fu, fv, start, sweep)
 

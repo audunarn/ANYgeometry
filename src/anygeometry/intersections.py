@@ -3175,9 +3175,15 @@ def _query_face_face(
     first_surface = geometry.faces[first.id].surface
     second_surface = geometry.faces[second.id].surface
     from .r4_angular_patch import angular_patch_enabled, patch_frame_coordinates
-    if angular_patch_enabled():
+    from .r4_trim_membership import trim_membership_enabled
+    if angular_patch_enabled() or trim_membership_enabled():
         try:
-            for surface in (first_surface, second_surface):
+            surfaces = (first_surface, second_surface)
+            if ({type(s) for s in surfaces} <= {Plane, Cylinder, Cone}
+                    and any(type(s) in (Cylinder, Cone) for s in surfaces)):
+                from .r4_support_events import admit_r4_inputs
+                admit_r4_inputs(surfaces, what="query pair")             # decision 104
+            for surface in (first_surface, second_surface) if angular_patch_enabled() else ():
                 if type(surface) in (Cylinder, Cone):
                     patch_frame_coordinates(surface, surface.origin,
                                             entities=tuple(sorted((first.id, second.id))))

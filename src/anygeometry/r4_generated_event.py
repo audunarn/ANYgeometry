@@ -393,6 +393,27 @@ def _output_error(vectors, angles, curve):
     return coefficient_error+phase_error*sum(abs(k) for v in vectors[1:] for k in v)
 
 
+def _published_error(vectors, angles, curve):
+    """Decision 104 (Codex r1): the error of the binary record as evaluate() forms it, a refusal bound only. The end
+    angle is the double start+sweep, and the double angle grid (spacing <= ulp(max |angle|)) adds half a spacing."""
+    from math import isfinite, ulp
+
+    start, end = float(curve.start_angle), float(curve.start_angle)+float(curve.sweep_angle)
+    if not isfinite(end):
+        return None
+    phase_error = max(max(abs(value-box.lo),abs(value-box.hi))
+                      for value,box in zip((exact(start),exact(end)),angles,strict=True))
+    phase_error += exact(ulp(max(abs(start),abs(end))))/2
+    coefficient_error = sum(abs(exact(a)-b) for v,w in zip(
+        (curve.center,curve.u_vector,curve.v_vector),vectors,strict=True) for a,b in zip(v,w,strict=True))
+    return coefficient_error+phase_error*sum(abs(k) for v in vectors[1:] for k in v)
+
+
+def _published_within(vectors, angles, curve, available_error):
+    error = _published_error(vectors, angles, curve)
+    return error is not None and error <= available_error
+
+
 def _output_curve(trim, center, angles, source_angles, available_error):
     vectors = _coefficients(trim,center)
     try:
@@ -406,7 +427,7 @@ def _output_curve(trim, center, angles, source_angles, available_error):
     native_start, native_end = source_angles
     native = EllipticArc(*rounded,float(native_start),float(native_end-native_start))
     native_error = _output_error(vectors,angles,native)
-    if native_error <= available_error:
+    if native_error <= available_error and _published_within(vectors,angles,native,available_error):
         return native,native_error
     a,b = angles
     if float(a.lo) != float(a.hi) or float(b.lo-a.hi) != float(b.hi-a.lo):
@@ -416,7 +437,10 @@ def _output_curve(trim, center, angles, source_angles, available_error):
     if not sweep:
         raise R4SupportRefusal("cap trace endpoint angles collapse in the binary curve record")
     curve = EllipticArc(*rounded, start, sweep)
-    return curve, _output_error(vectors,angles,curve)
+    error = _output_error(vectors,angles,curve)
+    if error <= available_error and not _published_within(vectors,angles,curve,available_error):
+        raise R4SupportRefusal("cap trace binary record misses its exact angular interval")
+    return curve, error
 
 
 def validate_event(event, certificate, curve, tolerance, check):

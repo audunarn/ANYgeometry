@@ -106,7 +106,14 @@ ADMITTED_MAGNITUDE = 2**128        # owner decision 104: as material_arrangement
 ADMITTED_ANGLE = 2**20
 
 
+_NO_TOLERANCE = object()
+
+
 def _admitted(value, limit):
+    from numbers import Real
+
+    if not isinstance(value, Real) or isinstance(value, bool):    # no strings ("1e-12"), bools or None
+        return False
     try:
         return abs(Fraction(value)) <= limit
     except (OverflowError, ValueError, TypeError):
@@ -127,13 +134,14 @@ def _admission_fields(surface):
     return (), (), ()
 
 
-def admit_r4_inputs(surfaces=(), tolerance=None, *, what="R4 support"):
+def admit_r4_inputs(surfaces=(), tolerance=_NO_TOLERANCE, *, what="R4 support"):
     """Owner decision 104: the one admission check of the R4 public entry points.
 
     Active only while an R4 context (angular patch or trim membership) is on; otherwise a no-op, so contexts-off
     results are unchanged. Every coordinate, length and radius of a Plane, Cylinder or Cone support must be finite with
     magnitude <= 2**128, every native angle finite with magnitude <= 2**20, and the tolerance (when given) finite,
-    positive and <= 2**128. Comparisons are exact (a 10**400 int is refused, not rounded). Anything else is a typed
+    positive and <= 2**128 (a real number, not a bool or string; omit it only where the entry takes none).
+    Comparisons are exact (a 10**400 int is refused, not rounded). Anything else is a typed
     ``R4SupportRefusal`` before any decision site runs.
     """
     from .r4_angular_patch import angular_patch_enabled
@@ -155,7 +163,7 @@ def admit_r4_inputs(surfaces=(), tolerance=None, *, what="R4 support"):
         for name in angles:
             if not _admitted(getattr(surface, name), ADMITTED_ANGLE):
                 raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**20")
-    if tolerance is not None and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) > 0):
+    if tolerance is not _NO_TOLERANCE and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) > 0):
         raise R4SupportRefusal(f"R4 input admission: {what} tolerance must be finite and positive with "
                                "magnitude <= 2**128")
 
