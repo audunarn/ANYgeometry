@@ -528,7 +528,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             ('validate_periodic_face','validate_authored_angular_face','ray_angles','native_parameter'),
         ),
         'anygeometry.r4_generated_event': (
-            'bb19f0a47fce60359efc0151e8b2adb45f2c9f3f5767ff68140cf91388c3e0f4',
+            '3dbd85bf7a6ba9b68418d3c05fb59a5afeb365057187e50e4a1d52d81da967d8',
             ('validate_event','clip_axis_normal_cap_sections'),
         ),
         'anygeometry.r4_cone_graph_projection': (
