@@ -7,12 +7,13 @@ from math import dist
 
 from .analytic_roots import IsolatedRoot, _value
 from .definition_binding import definition_checksum
+from .errors import GeometryError
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
 from .r4_angular_patch import _certified_axes, require_single_turn
 from .r4_nonparallel_cylinders import (
     Branch, Station, _box_eval, _chart, _events, _sign, _sign_at_event, _support_gap, _world, plane_gate,
 )
-from .r4_support_events import R4SupportRefusal
+from .r4_support_events import R4SupportRefusal, finite_exact
 from .retained_cylinder_branch import RetainedCylinderBranch
 
 
@@ -302,10 +303,24 @@ def _trace(patches, tolerance, check, level):
                     if dist(a,b) <= float(tolerance)+ea+eb:
                         raise R4SupportRefusal("native cylinder interval reaches its endpoint output tolerance")
                     curve = RetainedCylinderBranch.from_source(branch)
+                    _require_finite_bounds(curve)
                     curves.append(NativeCylinderCurve(curve,(cuts[active].seams,cuts[last].seams)))
                     active = None
     points = tuple(witness(station)[0] for key,station in admitted.items() if key not in covered)
     return tuple(curves),points
+
+
+def _require_finite_bounds(curve):
+    """Decision 102 (Codex r4): finite endpoint witnesses do not bound the published branch; its bounds() can still
+    overflow near the binary range. Refuse typed then. An undecided bounds() is left to its consumers (unchanged)."""
+    from math import isfinite
+
+    try:
+        lower, upper = curve.bounds()
+    except (GeometryError, _BudgetExhausted):
+        return
+    if not all(isfinite(float(x)) for x in (*lower, *upper)):
+        raise R4SupportRefusal("native cylinder branch bounds are not finite")
 
 
 def _finite_boxes_clear(first, second, tolerance):
@@ -328,7 +343,7 @@ def native_nonparallel_geometry(first, second, tolerance, check):
     check()
     ordered = sorted((first,second),key=lambda patch:(-patch.radius,definition_checksum(patch)))
     patches = tuple(map(_patch,ordered))
-    tolerance = exact(tolerance)
+    tolerance = finite_exact(exact(tolerance), "native cylinder tolerance")
     if tolerance < 0:
         raise R4SupportRefusal("negative native cylinder tolerance")
     if _support_gap(*patches,tolerance) or _finite_boxes_clear(*patches,tolerance):

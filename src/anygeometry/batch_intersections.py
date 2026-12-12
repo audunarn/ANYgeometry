@@ -2839,6 +2839,11 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     (:func:`_corner_witness_plan`); a witnessed pair leaves only through :func:`_checked_return` or with
     ``_WitnessRefusal``, and the route is not consulted again. Where no witness is attempted, or the recomputed gate
     does not reach main's refusal, main's refusal propagates (the same exception object)."""
+    supports = (first.support, second.support)
+    if ({type(s) for s in supports} <= {Plane, Cylinder, Cone}
+            and any(type(s) in (Cylinder, Cone) for s in supports)):
+        from .r4_support_events import admit_r4_inputs
+        admit_r4_inputs(supports, tolerance, what="planner pair")         # decision 104; no-op with R4 off
     try:
         if not cap_events and {type(first.support), type(second.support)} == {Plane, Cylinder}:
             from .r4_default_ordering import require_plane_seam
@@ -3216,6 +3221,12 @@ def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages)
                                   _seam_policy=_seam_policy, _stages=_stages, _replay_poll=None)
 
 
+def _r4_routes_active():
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return trim_membership_enabled() or angular_patch_enabled()
+
+
 def _prepare_intersections(model, operands, *, policy, route,
                            _seam_policy, _stages, _replay_poll):
     from .intersections import _normalize_operand
@@ -3256,6 +3267,9 @@ def _prepare_intersections(model, operands, *, policy, route,
     face_contacts=[]
     examined = 0
     candidate_pairs = 0
+    # Decision 102: with an R4 context on, the planned faces as read here; a poll whose callback edits one of them
+    # (committed, or inside an open transaction, where the revision does not move) ends the plan.
+    r4_faces = {face_id: model.faces[face_id] for face_id in faces} if _r4_routes_active() else None
     def check_cancellation():
         if _stages is not None:
             # Host-only polling wraps caller errors so they cannot become a
@@ -3265,8 +3279,15 @@ def _prepare_intersections(model, operands, *, policy, route,
             # Host fallback retains its original absolute deadline and passive
             # signal; numerical counters and the caller policy are unchanged.
             _replay_poll()
-        elif policy.cancellation_check is not None and policy.cancellation_check():
-            raise GeometryError("intersection planning cancelled")
+        elif policy.cancellation_check is not None:
+            if policy.cancellation_check():
+                raise GeometryError("intersection planning cancelled")
+            if r4_faces is not None and (model.revision != revision or any(
+                    face_id not in model.faces or model.faces[face_id] is not face
+                    for face_id, face in r4_faces.items())):
+                # The R4 routes read live model faces: end here, with the final source check's error, instead of
+                # failing on a missing face.
+                raise GeometryError("geometry changed during intersection planning")
     def check_pair():
         nonlocal candidate_pairs
         check()

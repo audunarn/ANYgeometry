@@ -9,7 +9,7 @@ import numpy as np
 
 from .analytic_roots import _derivative, _value
 from .errors import GeometryError
-from .exact_predicates import Box, Canonical, exact, exact_dot, exact_vector
+from .exact_predicates import Box, Canonical, _BudgetExhausted, exact, exact_dot, exact_vector
 from .line_ranges import LineRange
 from .rational_conic_span import RationalConicSpan
 
@@ -51,6 +51,21 @@ def carrier_world(engine, carrier, parameter):
     return tuple(engine.div(_box_eval(engine,row,parameter),den) for row in numerators)
 
 
+def carrier_world_enclosure(carrier, parameter, depth=0):
+    """``carrier_world`` at the fixed level 4; where one box is undecided (its denominator enclosure meets zero although
+    the denominator is positive), the union of the halves' enclosures. Decision 102: a typed refusal, never the
+    internal budget signal, when even the finest split is undecided."""
+    try:
+        return carrier_world(Canonical(4),carrier,parameter)
+    except _BudgetExhausted:
+        if depth >= 16 or parameter.lo == parameter.hi:
+            raise GeometryError("algebraic trim carrier enclosure is undecided at the finest level") from None
+    middle = (parameter.lo+parameter.hi)/2
+    halves = (carrier_world_enclosure(carrier,Box(parameter.lo,middle),depth+1),
+              carrier_world_enclosure(carrier,Box(middle,parameter.hi),depth+1))
+    return tuple(Box(min(a.lo,b.lo),max(a.hi,b.hi)) for a,b in zip(*halves,strict=True))
+
+
 @dataclass(frozen=True, slots=True)
 class AlgebraicTrimSpan:
     carrier: object
@@ -85,8 +100,7 @@ class AlgebraicTrimSpan:
         from ._r4_curve_face import world_witness
 
         values = np.asarray(parameters)
-        engine = Canonical(4)
-        points = [world_witness(carrier_world(engine,self.carrier,self.station_interval(t)),
+        points = [world_witness(carrier_world_enclosure(self.carrier,self.station_interval(t)),
                                 self.tolerance)[0] for t in values.flat]
         return np.asarray(points,dtype=float).reshape(values.shape+(3,))
 
@@ -95,8 +109,11 @@ class AlgebraicTrimSpan:
 
         values = np.asarray(parameters)
         engine = Canonical(4)
-        rows = [world_witness(self.source_jet(engine,value)[1],self.tolerance)[0]
-                for value in values.flat]
+        try:
+            rows = [world_witness(self.source_jet(engine,value)[1],self.tolerance)[0]
+                    for value in values.flat]
+        except _BudgetExhausted:
+            raise GeometryError("algebraic trim derivative is undecided at the finest level") from None
         return np.asarray(rows,dtype=float).reshape(values.shape+(3,))
 
     def source_jet(self, engine, value):
@@ -122,7 +139,7 @@ class AlgebraicTrimSpan:
         if lower > upper:
             raise GeometryError("algebraic trim bound interval is reversed")
         a,b = (self.station_interval(value) for value in (lower,upper))
-        boxes = carrier_world(Canonical(4),self.carrier,Box(min(a.lo,b.lo),max(a.hi,b.hi)))
+        boxes = carrier_world_enclosure(self.carrier,Box(min(a.lo,b.lo),max(a.hi,b.hi)))
         return (np.asarray([_float_down(box.lo) for box in boxes]),
                 np.asarray([_float_up(box.hi) for box in boxes]))
 

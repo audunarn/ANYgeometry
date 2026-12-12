@@ -91,6 +91,99 @@ def _distinct_output_stations(intervals):
     return tuple(stations)
 
 
+def finite_exact(value, what):
+    """Decision 102: the exact value of a caller-supplied finite number; inf, NaN or a value beyond the binary range
+    refuses typed (Fraction raised OverflowError/ValueError, float() of a huge int OverflowError)."""
+    try:
+        result = Fraction(value)
+        float(result)
+    except (OverflowError, ValueError, TypeError):
+        raise R4SupportRefusal(f"{what} must be finite") from None
+    return result
+
+
+ADMITTED_MAGNITUDE = 2**128        # owner decision 104: as material_arrangement._MAGNITUDE_RANGE
+ADMITTED_ANGLE = 2**20
+
+
+def _admitted(value, limit):
+    from numbers import Real
+
+    if not isinstance(value, Real) or isinstance(value, bool):    # no strings ("1e-12"), bools or None
+        return False
+    try:
+        return abs(Fraction(value)) <= limit
+    except (OverflowError, ValueError, TypeError):
+        return False
+
+
+def _admission_fields(surface):
+    from .surfaces import Cone, Cylinder, Plane
+
+    if isinstance(surface, Plane):                      # subclasses too (Codex r2)
+        return ("origin", "u_vector", "v_vector"), (), ()
+    if isinstance(surface, Cylinder):
+        return ("origin", "axis", "radial_direction"), ("radius", "height"), ("start_angle", "sweep_angle")
+    if isinstance(surface, Cone):
+        return (("origin", "axis", "radial_direction"), ("radius_start", "radius_end", "height"),
+                ("start_angle", "sweep_angle"))
+    return (), (), ()
+
+
+def admit_r4_inputs(surfaces=(), tolerance=None, *, what="R4 support", with_tolerance=True):
+    """Owner decision 104: the one admission check of the R4 public entry points.
+
+    Active only while an R4 context (angular patch or trim membership) is on; otherwise a no-op, so contexts-off
+    results are unchanged. Every coordinate, length and radius of a Plane, Cylinder or Cone support must be finite with
+    magnitude <= 2**128, every native angle finite with magnitude <= 2**20, and the tolerance (unless
+    ``with_tolerance=False``, for entries that take none) a finite real number (not a bool, string or None) with
+    0 <= tolerance <= 2**128.
+    Comparisons are exact (a 10**400 int is refused, not rounded). Anything else is a typed
+    ``R4SupportRefusal`` before any decision site runs.
+    """
+    from .r4_angular_patch import angular_patch_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()):
+        return
+    for surface in surfaces:
+        vectors, lengths, angles = _admission_fields(surface)
+        for name in vectors:
+            try:
+                values = tuple(getattr(surface, name))
+            except TypeError:
+                values = (None,)
+            if not all(_admitted(value, ADMITTED_MAGNITUDE) for value in values):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**128")
+        for name in lengths:
+            if not _admitted(getattr(surface, name), ADMITTED_MAGNITUDE):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**128")
+        for name in angles:
+            if not _admitted(getattr(surface, name), ADMITTED_ANGLE):
+                raise R4SupportRefusal(f"R4 input admission: {what} {name} must be finite with magnitude <= 2**20")
+    # Zero stays admitted: the exact routes decide it (or refuse it typed) as before; ten ordinary R4 tests use it.
+    if with_tolerance and not (_admitted(tolerance, ADMITTED_MAGNITUDE) and Fraction(tolerance) >= 0):
+        raise R4SupportRefusal(f"R4 input admission: {what} tolerance must be finite and nonnegative with "
+                               "magnitude <= 2**128")
+
+
+def require_representable_arc(center, u_vector, v_vector):
+    """Decision 102: per coordinate s = |c|+|x|+|y| bounds |c + x cos + y sin|. An EllipticArc's evaluate() stays below
+    s, derivative() below |sweep|(|x|+|y|) <= tau*s and bounds() below s(1+16eps) plus one ulp, so 8s finite keeps
+    all three finite. Refuses typed otherwise (Codex r3/r4: radius float_info.max gave infinite bounds)."""
+    from math import isfinite
+
+    if not all(isfinite(8.0*(abs(c)+abs(x)+abs(y))) for c, x, y in zip(center, u_vector, v_vector, strict=True)):
+        raise R4SupportRefusal("nonfinite plane/cylinder output")
+
+
+def _exact_tolerance(tolerance):
+    """The exact band tolerance; decision 102: a nonfinite tolerance refuses typed (Fraction raised Overflow/ValueError)."""
+    try:
+        return Fraction(tolerance)
+    except (OverflowError, ValueError):
+        raise R4SupportRefusal("support band tolerance must be finite") from None
+
+
 def _outside_band_polynomial(controls, support, tolerance, check):
     """Return the radial polynomial, or None for a certified in-band curve."""
     check()
@@ -99,7 +192,7 @@ def _outside_band_polynomial(controls, support, tolerance, check):
     if len(radial) > 4:
         raise R4SupportRefusal("member support polynomial degree exceeds the admitted cubic")
     coefficients = _power_coefficients(radial, radius)
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if sum(map(abs, coefficients)) <= threshold:
         return None
 
@@ -136,6 +229,7 @@ def _outside_band_polynomial(controls, support, tolerance, check):
 
 def polynomial_support_roots(controls, support, tolerance, check):
     """Decide the implicit support band before returning a finite root set."""
+    admit_r4_inputs((support,), tolerance, what="member support")          # decision 104
     coefficients = _outside_band_polynomial(controls, support, tolerance, check)
     if coefficients is None:
         return None
@@ -149,6 +243,7 @@ def polynomial_support_roots(controls, support, tolerance, check):
 
 def line_member_face_hits(curve, domain, tolerance, check, *, include_root=False):
     """Classify source line roots on finite material before creating output stations."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")     # decision 104 (Codex r2)
     from ._r4_curve_face import cylinder_line_roots
 
     if _outside_band_polynomial((curve.start, curve.end), domain.support, tolerance, check) is None:
@@ -159,6 +254,7 @@ def line_member_face_hits(curve, domain, tolerance, check, *, include_root=False
 
 def bezier_member_face_hits(curve, domain, tolerance, check):
     """Keep the exact Bezier support equation through the material decision."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")     # decision 104 (Codex r2)
     from ._r4_curve_face import ruled_bezier_roots
 
     coefficients = _outside_band_polynomial(curve.controls, domain.support, tolerance, check)
@@ -277,12 +373,13 @@ def lifted_harmonic_roots(coefficients, start, sweep, check):
 
 
 def arc_support_roots(curve, support, tolerance, check):
+    admit_r4_inputs((support,), tolerance, what="member support")          # decision 104
     check()
     origin, axis, norm, radius = _radial_data(support)
     coefficients = _harmonic_coefficients(curve, origin, axis, norm, radius)
     start, sweep = Fraction(curve.start_angle), Fraction(curve.sweep_angle)
     lower, upper = sorted((start, start+sweep))
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if _harmonic_band(coefficients, lower, upper, threshold, check):
         return None
     return _distinct_output_stations((root.lo, root.hi)
@@ -341,11 +438,12 @@ def arc_member_roots(curve, support, tolerance, check, *, arc_vertices=None):
 
     if not trim_membership_enabled():
         raise GeometryError("arc member roots require active R4 trim membership")
+    admit_r4_inputs((support,), tolerance, what="member support")              # decision 104
     check()
     if type(support) is Cone:
         return _cone_arc_member_roots(curve, support, tolerance, check, arc_vertices)
     origin, axis, norm, radius = _radial_data(support)
-    threshold = Fraction(tolerance)*(2*radius+Fraction(tolerance))
+    threshold = _exact_tolerance(tolerance)*(2*radius+_exact_tolerance(tolerance))
     if arc_vertices is None:
         from .r4_elliptic_curve import elliptic_carrier_roots
 
@@ -388,7 +486,7 @@ def _cone_band_polynomial(numerator, weights, support, tolerance):
                      for value,radius in zip(residual, radius_squared, strict=True))
     gradient = _polynomial_mul(_polynomial_mul(weights, weights), gradient)
     squared = _polynomial_mul(residual, residual)
-    scale = Fraction(tolerance)**2
+    scale = _exact_tolerance(tolerance)**2
     band = tuple(scale*bound-value for bound,value in zip(gradient,squared,strict=True))
     return residual, band
 
@@ -439,6 +537,7 @@ def _cone_arc_member_roots(curve, support, tolerance, check, arc_vertices):
 
 def cone_polynomial_member_face_hits(curve, domain, tolerance, check):
     """Classify finite line or Bezier contacts on an authored cone."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")         # decision 104 (Codex r2)
     from ._r4_curve_face import ruled_bezier_roots, ruled_line_roots
     from .arrangement_geometry import LinePath
 

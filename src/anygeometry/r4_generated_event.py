@@ -14,7 +14,7 @@ from .predicates import IntersectionComponent
 from .r3_source_stations import enabled as source_station_identity_enabled
 from .r4_angular_patch import patch_frame_coordinates
 from .r4_periodic_chart import full_turn_sector, native_parameter, ray_angles, require_extent
-from .r4_support_events import R4SupportRefusal
+from .r4_support_events import R4SupportRefusal, admit_r4_inputs, require_representable_arc
 from .r4_trim_membership import (CylinderTrim, OrthogonalCylinderTrim, TrimMembershipRefusal, _decide_local,
                                  oblique_trim_bound, record_trim_coverage, trim_membership_enabled)
 from .surfaces import Cylinder, Plane
@@ -38,6 +38,7 @@ def axis_normal_source(plane, cylinder):
     """Bind the exact plane equation and the cylinder's oriented native interval."""
     if type(plane) is not Plane or type(cylinder) is not Cylinder:
         return None
+    admit_r4_inputs((plane, cylinder), what="cap source", with_tolerance=False)                  # decision 104; no-op with R4 off
     n = exact_cross(exact_vector(plane.u_vector), exact_vector(plane.v_vector))
     axis = exact_vector(cylinder.axis)
     if any(exact_cross(n, axis)):
@@ -121,11 +122,25 @@ class CapTraceEvent:
         return self.source.source_angles
 
     def reversed(self):
+        from math import ulp
+
         curve = self.curve.subcurve(1., 0.)
         # Reversing the stored affine parameter rounds start+sweep to binary.
         # This phase shift applies uniformly over the reversed arc.
-        phase = abs(exact(curve.start_angle)-exact(self.curve.start_angle)-exact(self.curve.sweep_angle))
+        start, sweep = exact(self.curve.start_angle), exact(self.curve.sweep_angle)
+        phase = abs(exact(curve.start_angle)-start-sweep)
+        # Decision 107: the reversed record's double end angle start'+sweep' and its grid half-spacing may also move
+        # away from the original start; bound that growth of the binary-evaluation error (_published_error).
+        old_end = self.curve.start_angle+self.curve.sweep_angle
+        new_end = curve.start_angle+curve.sweep_angle
+        old_grid = exact(ulp(max(abs(self.curve.start_angle), abs(old_end))))
+        new_grid = exact(ulp(max(abs(curve.start_angle), abs(new_end))))
         speed = sum(abs(exact(v)) for v in (*curve.u_vector, *curve.v_vector))
+        if _r4_context_on():                            # decision 109: R3-only records stay bit-identical
+            phase = max(phase, abs(exact(new_end)-start)+max(F(0), new_grid-old_grid)/2)
+            # The exact coefficients differ from the stored doubles by at most a relative 2**-52 (plus subnormal
+            # spacing).
+            speed = speed*(1+F(2)**-51)+F(2)**-1070
         return replace(self, endpoints=self.endpoints[::-1],
                        curve=curve, curve_digest=definition_checksum(curve), curve_error=self.curve_error+phase*speed)
 
@@ -392,17 +407,61 @@ def _output_error(vectors, angles, curve):
     return coefficient_error+phase_error*sum(abs(k) for v in vectors[1:] for k in v)
 
 
+def _published_error(vectors, angles, curve):
+    """Decision 104 (Codex r1): the error of the binary record as evaluate() forms it, a refusal bound only. The end
+    angle is the double start+sweep; the double angle grid (spacing <= ulp(max |angle|)) adds half a spacing and the
+    rounded product sweep*t adds ulp(|sweep|) (as r4_plane_cylinder._rounded_arc)."""
+    from math import isfinite, ulp
+
+    start, end = float(curve.start_angle), float(curve.start_angle)+float(curve.sweep_angle)
+    if not isfinite(end):
+        return None
+    phase_error = max(max(abs(value-box.lo),abs(value-box.hi))
+                      for value,box in zip((exact(start),exact(end)),angles,strict=True))
+    phase_error += exact(ulp(max(abs(start),abs(end))))/2+exact(ulp(abs(float(curve.sweep_angle))))
+    coefficient_error = sum(abs(exact(a)-b) for v,w in zip(
+        (curve.center,curve.u_vector,curve.v_vector),vectors,strict=True) for a,b in zip(v,w,strict=True))
+    return coefficient_error+phase_error*sum(abs(k) for v in vectors[1:] for k in v)
+
+
+def _published_within(vectors, angles, curve, available_error):
+    error = _published_error(vectors, angles, curve)
+    return error is not None and error <= available_error
+
+
+def _r4_context_on():
+    from .r4_angular_patch import angular_patch_enabled
+
+    return angular_patch_enabled() or trim_membership_enabled()
+
+
+def _record_error(vectors, angles, curve):
+    """Decision 107: the reported and replayed error of a cap record, the larger of the exact-interval error and the
+    binary-evaluation bound (_published_error); None (no finite bound) where the double end angle is not finite.
+    Decision 109: only with an R4 context on; otherwise (R3 source stations alone) the exact-interval error as
+    before, so R3-only records stay bit-identical. Decision 108: neither bound covers the libm cos/sin and Cartesian
+    rounding inside evaluate() (a documented limit)."""
+    if not _r4_context_on():
+        return _output_error(vectors, angles, curve)
+    published = _published_error(vectors, angles, curve)
+    return None if published is None else max(_output_error(vectors, angles, curve), published)
+
+
 def _output_curve(trim, center, angles, source_angles, available_error):
     vectors = _coefficients(trim,center)
-    rounded = tuple(tuple(map(float,v)) for v in vectors)
+    try:
+        rounded = tuple(tuple(map(float,v)) for v in vectors)
+    except OverflowError:               # decision 102: beyond the binary range
+        raise R4SupportRefusal("nonfinite plane/cylinder output") from None
+    require_representable_arc(*rounded)
     # Preserve the existing native record when it also represents the exact
     # *clipped* interval to the owning error bound. It is purely an output
     # choice made after both source rays passed the finite-interval test.
     native_start, native_end = source_angles
     native = EllipticArc(*rounded,float(native_start),float(native_end-native_start))
     native_error = _output_error(vectors,angles,native)
-    if native_error <= available_error:
-        return native,native_error
+    if native_error <= available_error and _published_within(vectors,angles,native,available_error):
+        return native,_record_error(vectors,angles,native)                        # decision 107: honest error
     a,b = angles
     if float(a.lo) != float(a.hi) or float(b.lo-a.hi) != float(b.hi-a.lo):
         raise _BudgetExhausted()
@@ -411,13 +470,20 @@ def _output_curve(trim, center, angles, source_angles, available_error):
     if not sweep:
         raise R4SupportRefusal("cap trace endpoint angles collapse in the binary curve record")
     curve = EllipticArc(*rounded, start, sweep)
-    return curve, _output_error(vectors,angles,curve)
+    error = _output_error(vectors,angles,curve)
+    if error <= available_error and not _published_within(vectors,angles,curve,available_error):
+        raise R4SupportRefusal("cap trace binary record misses its exact angular interval")
+    honest = _record_error(vectors,angles,curve)                                  # decision 107: honest error
+    if honest is None:
+        raise R4SupportRefusal("cap trace binary record has no finite end angle")
+    return curve, honest
 
 
 def validate_event(event, certificate, curve, tolerance, check):
     """Validate the exact endpoint keys and their paired binary output witness."""
     if not trim_membership_enabled() and not source_station_identity_enabled():
         raise GeometryError("cap event validation requires active R4 trim membership or R3 source stations")
+    admit_r4_inputs((getattr(certificate, "support", None),), tolerance, what="cap event")    # decision 104
     check()
     if (type(event) is not CapTraceEvent or certificate is None or event.face_id != certificate.face_id
             or event.cylinder_digest != definition_checksum(certificate.support)
@@ -479,8 +545,8 @@ def validate_event(event, certificate, curve, tolerance, check):
                           center,actual.authored_vertex,tolerance)
     except _BudgetExhausted as exc:
         raise R4SupportRefusal("cap event station enclosure cannot be reproduced") from exc
-    if (endpoints != event.endpoints or
-            _output_error(_coefficients(certificate,center),event.angles,curve) > event.curve_error):
+    record_error = _record_error(_coefficients(certificate,center),event.angles,curve)        # decision 107
+    if endpoints != event.endpoints or record_error is None or record_error > event.curve_error:
         raise R4SupportRefusal("cap event endpoint or output witness differs from its source")
     low,high = certificate.heights
     if (not low+tolerance+certificate.boundary_error < event.height < high-tolerance-certificate.boundary_error
@@ -506,6 +572,7 @@ def clip_axis_normal_cap_sections(plane_domain, cylinder_domain, source, toleran
     """
     if not trim_membership_enabled() and not source_station_identity_enabled():
         raise GeometryError("cap section clipping requires active R4 trim membership or R3 source stations")
+    admit_r4_inputs((plane_domain.support, cylinder_domain.support), tolerance, what="cap section")  # decision 104
     check()
     trim = cylinder_domain._r4_trim_certificate()
     if (source is None or trim is None

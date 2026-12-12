@@ -7647,11 +7647,17 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
                 from .r4_cone_trim import project, model_certificate
-                certificate = model_certificate(self, face_id, evaluable)
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
                     return project(certificate, target, self.tolerance.length)
         trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
@@ -7953,11 +7959,17 @@ class GeometryModel:
         )
         from .r4_angular_patch import require_trim_decision_frame
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import trim_membership_enabled
             if trim_membership_enabled():
                 from .r4_cone_trim import project, model_certificate
-                certificate = model_certificate(self, face_id, evaluable)
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
                     rows = [project(certificate, point, self.tolerance.length) for point in points]
                     return tuple(np.asarray(column) for column in zip(*rows))
@@ -8017,13 +8029,19 @@ class GeometryModel:
         from .r4_angular_patch import require_trim_decision_frame
         evaluable = face.parameterization if face.parameterization is not None else face.surface
         require_trim_decision_frame(evaluable, face_id)
-        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder):
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
             from .r4_trim_membership import (
                 ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
             )
             if trim_membership_enabled():
                 from .r4_cone_trim import model_certificate, native_chart_contains
-                certificate = model_certificate(self, face_id, evaluable)
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
                 if certificate is not None:
                     return native_chart_contains(certificate, uv, self.tolerance.length)
             elif (type(evaluable) in (Cylinder, Cone) and evaluable is face.surface

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from .algebraic_trim_span import AlgebraicTrimSpan, ONE, ZERO, TrimStation, carrier_polynomials, carrier_world
+from .algebraic_trim_span import AlgebraicTrimSpan, ONE, ZERO, TrimStation, carrier_polynomials, carrier_world_enclosure
 from .analytic_roots import _integer_row, _value
 from .curves import Arc, Straight
 from .entities import Edge, EntityRef, OrientedEdge
@@ -202,7 +202,7 @@ def coalesce_loop(model, face):
             previous = end
             for root,vertex in ((start,endpoint(use,False)),(end,endpoint(use,True))):
                 point = exact_vector(model.vertex_position(vertex))
-                world = carrier_world(Canonical(4),carrier,Box(root.lower,root.upper))
+                world = carrier_world_enclosure(carrier,Box(root.lower,root.upper))
                 if sum(max(abs(p-box.lo),abs(p-box.hi)) for p,box in zip(point,world,strict=True)) > curve.tolerance:
                     return None
         if (first,previous) not in ((ZERO,ONE),(ONE,ZERO)):

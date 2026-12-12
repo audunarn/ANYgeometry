@@ -428,6 +428,8 @@ def plane_cone_support(plane, cone, *, tolerance=1e-10, cancellation_check=None)
     """
     if not isinstance(plane, Plane) or not isinstance(cone, Cone):
         raise GeometryError("analytic plane/cone intersection needs a Plane and a Cone")
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs((plane, cone), tolerance, what="plane/cone")              # decision 104; no-op with R4 off
     active = angular_patch_enabled()
     if active:
         from .r4_cone_support import certified_plane_section
@@ -657,6 +659,8 @@ def cone_support(a, b, *, tolerance=1e-10, cancellation_check=None):
         return plane_cone_support(b, a, tolerance=tolerance, cancellation_check=cancellation_check)
     if not isinstance(b, (Cylinder, Cone)):
         raise GeometryError("a Cone meets a Plane, Cylinder or Cone")
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs((a, b), tolerance, what="cone pair")                     # decision 104; no-op with R4 off
     if angular_patch_enabled():
         from .r4_cone_support import certified_parallel_section
 

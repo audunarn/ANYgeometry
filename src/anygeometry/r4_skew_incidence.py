@@ -163,6 +163,9 @@ def _ports(model, faces, curves, isolated, tolerance, check):
 
 
 def make_contact(model, faces, tolerance, check):
+    from .r4_support_events import admit_r4_inputs
+    admit_r4_inputs(tuple(model.faces[face].surface for face in faces if face in model.faces), tolerance,
+                    what="skew contact")                                    # decision 104
     faces = tuple(sorted(faces))
     tolerance = exact(tolerance)
     records = tuple(record for record in model.interior_edges.values()

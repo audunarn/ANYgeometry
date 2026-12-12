@@ -39,18 +39,22 @@ def applies(model, face_id) -> bool:
 class QueryTrim:
     """Per-query binding of one face; the binding is computed at most once."""
 
-    __slots__ = ("model", "face_id", "_bound", "_certificate", "_loops", "_refusal", "_memo")
+    __slots__ = ("model", "face_id", "_bound", "_certificate", "_loops", "_refusal", "_memo", "_revision")
 
     def __init__(self, model, face_id):
         self.model, self.face_id = model, face_id
         self._bound = False
         self._certificate = self._loops = self._refusal = None
         self._memo = {}
+        self._revision = None
 
     def _bind(self):
-        if self._bound:
+        if self._bound and self._revision == self.model.revision:
             return
-        self._bound = True
+        # A changed model (e.g. its tolerance) is bound afresh: range check included (decision 99).
+        self._certificate = self._loops = self._refusal = None
+        self._memo = {}
+        self._bound, self._revision = True, self.model.revision
         reasons = []
         try:
             self._certificate = certificate_for(self.model, self.face_id, material_holes=True)

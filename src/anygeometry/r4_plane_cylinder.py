@@ -1,13 +1,13 @@
 """Canonical plane/cylinder events for the bounded R4 experiment."""
 
 from fractions import Fraction
-from math import isfinite
+from math import isfinite, ulp
 
 from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact_cross, exact_dot, exact_vector
 from .r4_angular_patch import patch_frame_coordinates, require_single_turn
-from .r4_support_events import R4SupportRefusal, lifted_harmonic_roots
+from .r4_support_events import R4SupportRefusal, finite_exact, lifted_harmonic_roots, require_representable_arc
 
 
 def _mid(box):
@@ -19,8 +19,15 @@ def _error(value, box):
     return max(abs(exact-box.lo), abs(exact-box.hi))
 
 
+def _float(value):
+    try:
+        return float(value)
+    except OverflowError:                   # decision 102: an unrepresentable output is a typed refusal
+        return float("inf")
+
+
 def _rounded(point, tolerance):
-    result = tuple(float(_mid(value)) for value in point)
+    result = tuple(_float(_mid(value)) for value in point)
     if not all(isfinite(value) for value in result):
         raise R4SupportRefusal("nonfinite plane/cylinder output")
     if sum(_error(value, box) for value, box in zip(result, point, strict=True)) > tolerance:
@@ -33,7 +40,12 @@ def _angle(engine, start, sweep, parameter):
 
 
 def _point(engine, data, angle):
-    sine, cosine = engine.sincos(angle)
+    try:
+        sine, cosine = engine.sincos(angle)
+    except _BudgetExhausted:
+        # Decision 102: every caller evaluates at the finest level, so an undecided quadrant is final here
+        # (e.g. a root exactly at an odd multiple of pi/4, where no level separates the two quadrants).
+        raise R4SupportRefusal("plane/cylinder event point is undecided at the finest level") from None
     center, u, v = data
     return tuple(engine.add(o, engine.add(engine.mul(x, cosine), engine.mul(y, sine)))
                  for o, x, y in zip(center, u, v, strict=True))
@@ -43,12 +55,17 @@ def _rounded_arc(data, first, last, tolerance):
     data = tuple(tuple(value if isinstance(value,Box) else Box(value,value) for value in vector)
                  for vector in data)
     center, u, v = data
-    fc, fu, fv = (tuple(float(_mid(x)) for x in vector) for vector in (center, u, v))
-    start = float(_mid(first))
-    sweep = float(_mid(last)-_mid(first))
+    fc, fu, fv = (tuple(_float(_mid(x)) for x in vector) for vector in (center, u, v))
+    start = _float(_mid(first))
+    sweep = _float(_mid(last)-_mid(first))
     if not all(isfinite(value) for value in (*fc, *fu, *fv, start, sweep)) or sweep == 0:
         raise R4SupportRefusal("rounded output would collapse the angular event interval")
-    rounded_end = Fraction(start)+Fraction(sweep)
+    require_representable_arc(fc, fu, fv)
+    # The published arc evaluates its end angle as the double start+sweep (EllipticArc.evaluate at 1); bind that
+    # value, not the exact sum (Codex r4: start 2**56, sweep 2 collapsed both endpoints onto one point).
+    if not isfinite(start+sweep):
+        raise R4SupportRefusal("rounded output would collapse the angular event interval")
+    rounded_end = Fraction(start+sweep)
     angular_error = max(_error(start, first), _error(rounded_end, last))
     coefficient_error = sum(
         _error(rounded,value)
@@ -59,7 +76,12 @@ def _rounded_arc(data, first, last, tolerance):
     # endpoints is bounded by the coefficient errors plus the endpoint angle
     # errors propagated through the sine/cosine 1-Lipschitz bounds.
     curve_speed = sum(max(abs(value.lo),abs(value.hi)) for value in (*u, *v))
-    if coefficient_error+curve_speed*angular_error > tolerance:
+    # Decision 104 (Codex r1, r2): evaluate() forms start+fl(sweep*t) in binary64. The product rounds by at most
+    # ulp(|sweep|)/2 and t's own spacing moves it by at most |sweep|*2**-53 <= ulp(|sweep|)/2; the sum lies on a
+    # grid of spacing at most ulp(max |angle|). Every exact angle of the interval is within that sum of the
+    # published point set. Refusal only: the published record is unchanged.
+    grid = Fraction(ulp(max(abs(start), abs(start+sweep))))/2+Fraction(ulp(abs(sweep)))
+    if coefficient_error+curve_speed*(angular_error+grid) > tolerance:
         raise R4SupportRefusal("rounded section arc exceeds its positional tolerance")
     return EllipticArc(fc, fu, fv, start, sweep)
 
@@ -93,7 +115,7 @@ def plane_cylinder_geometry(plane, cylinder, tolerance, check):
     o = exact_vector(cylinder.origin)
     patch_frame_coordinates(cylinder, o)
     axis = exact_vector(cylinder.axis)
-    r = Fraction(cylinder.radius)
+    r = finite_exact(cylinder.radius, "cylinder radius")
     u, v = (
         tuple(r*value for value in exact_vector(vector))
         for vector in (cylinder.radial_direction, cylinder.circumferential_direction)
@@ -103,10 +125,11 @@ def plane_cylinder_geometry(plane, cylinder, tolerance, check):
         raise R4SupportRefusal("plane normal is zero")
     relative = tuple(a-b for a, b in zip(o, exact_vector(plane.origin), strict=True))
     c0, c1, c2, slope = (exact_dot(n, vector) for vector in (relative, u, v, axis))
-    start, sweep = Fraction(cylinder.start_angle), Fraction(cylinder.sweep_angle)
+    start = finite_exact(cylinder.start_angle, "cylinder start angle")
+    sweep = finite_exact(cylinder.sweep_angle, "cylinder sweep angle")
     require_single_turn(sweep,())
-    lower, upper = sorted((Fraction(0), Fraction(cylinder.height)))
-    tolerance = Fraction(tolerance)
+    lower, upper = sorted((Fraction(0), finite_exact(cylinder.height, "cylinder height")))
+    tolerance = finite_exact(tolerance, "plane/cylinder tolerance")
     check()
     final = Canonical(L_MAX)
     if slope and not (c1 or c2):

@@ -831,6 +831,12 @@ def qualified_line_cylinder(
 
     if bounded and not isinstance(cylinder, Cylinder):
         return _unclassified("unsupported_angular_support")
+    if bounded:
+        from .r4_support_events import R4SupportRefusal, admit_r4_inputs
+        try:                                            # decision 107: decision-104 admission; no-op with R4 off
+            admit_r4_inputs((cylinder,), what="line/cylinder", with_tolerance=False)
+        except R4SupportRefusal as error:
+            return _unclassified(str(error))
 
     def admit(witness: np.ndarray) -> bool | IntersectionResult:
         if not bounded:
