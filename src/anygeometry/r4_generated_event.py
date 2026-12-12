@@ -135,9 +135,12 @@ class CapTraceEvent:
         new_end = curve.start_angle+curve.sweep_angle
         old_grid = exact(ulp(max(abs(self.curve.start_angle), abs(old_end))))
         new_grid = exact(ulp(max(abs(curve.start_angle), abs(new_end))))
-        phase = max(phase, abs(exact(new_end)-start)+max(F(0), new_grid-old_grid)/2)
-        # The exact coefficients differ from the stored doubles by at most a relative 2**-52 (plus subnormal spacing).
-        speed = sum(abs(exact(v)) for v in (*curve.u_vector, *curve.v_vector))*(1+F(2)**-51)+F(2)**-1070
+        speed = sum(abs(exact(v)) for v in (*curve.u_vector, *curve.v_vector))
+        if _r4_context_on():                            # decision 109: R3-only records stay bit-identical
+            phase = max(phase, abs(exact(new_end)-start)+max(F(0), new_grid-old_grid)/2)
+            # The exact coefficients differ from the stored doubles by at most a relative 2**-52 (plus subnormal
+            # spacing).
+            speed = speed*(1+F(2)**-51)+F(2)**-1070
         return replace(self, endpoints=self.endpoints[::-1],
                        curve=curve, curve_digest=definition_checksum(curve), curve_error=self.curve_error+phase*speed)
 
@@ -426,9 +429,20 @@ def _published_within(vectors, angles, curve, available_error):
     return error is not None and error <= available_error
 
 
+def _r4_context_on():
+    from .r4_angular_patch import angular_patch_enabled
+
+    return angular_patch_enabled() or trim_membership_enabled()
+
+
 def _record_error(vectors, angles, curve):
     """Decision 107: the reported and replayed error of a cap record, the larger of the exact-interval error and the
-    binary-evaluation bound (_published_error); None (no finite bound) where the double end angle is not finite."""
+    binary-evaluation bound (_published_error); None (no finite bound) where the double end angle is not finite.
+    Decision 109: only with an R4 context on; otherwise (R3 source stations alone) the exact-interval error as
+    before, so R3-only records stay bit-identical. Decision 108: neither bound covers the libm cos/sin and Cartesian
+    rounding inside evaluate() (a documented limit)."""
+    if not _r4_context_on():
+        return _output_error(vectors, angles, curve)
     published = _published_error(vectors, angles, curve)
     return None if published is None else max(_output_error(vectors, angles, curve), published)
 

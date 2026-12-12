@@ -492,10 +492,12 @@ def test_a_generated_cap_record_reports_its_binary_evaluation_error():
     trim = SimpleNamespace(radius=one, frame=((one, zero, zero), (zero, one, zero), (zero, zero, one)))
     start = Fraction(2**20)
     end = start+Fraction(1, 2**33)
-    curve, error = _output_curve(trim, (zero, zero, zero), (Box(start, start), Box(end, end)), (start, end),
-                                 Fraction(1, 10**9))
+    arguments = (trim, (zero, zero, zero), (Box(start, start), Box(end, end)), (start, end), Fraction(1, 10**9))
+    with experimental_trim_membership():
+        curve, error = _output_curve(*arguments)
     assert tuple(curve.evaluate(0.)) == tuple(curve.evaluate(1.))
     assert error >= Fraction(1, 2**34)
+    assert _output_curve(*arguments)[1] == 0            # decision 109: both R4 contexts off, the base value
 
 
 def test_cap_event_validation_refuses_a_curve_error_below_the_binary_evaluation_error():
@@ -543,3 +545,25 @@ def test_queries_on_a_far_start_cylinder_subclass_or_with_a_distant_edge_refuse_
         for result in results:
             assert result.kind is IntersectionKind.UNCLASSIFIED
             assert result.diagnostics[0] == "r4_support_precondition" and "admission" in result.diagnostics[1]
+
+
+# Decision 109: the honest cap curve_error is gated to an R4 context.
+
+def test_an_r3_only_cap_plan_is_bit_identical_to_the_base(monkeypatch):
+    """With only R3 source stations on (both R4 contexts off) the model_pair() cap error rose from 6.12e-16 to
+    3.94e-15 and the plan checksum changed (decision 107 at 00c946d). Base 723ddf0 values, model id fixed."""
+    from uuid import UUID
+
+    import anygeometry.model as model_module
+    from anygeometry import plan_intersections
+    from anygeometry.r3_source_stations import experimental_source_station_identity
+    from test_r4_generated_event import model_pair
+
+    monkeypatch.setattr(model_module, "uuid4", lambda: UUID(int=107))
+    model, plate, side = model_pair()
+    with experimental_source_station_identity():
+        plan = plan_intersections(model, (plate, side), policy="connect")
+    errors = [path.cap_source.curve_error for arrangement in plan.arrangements for path in arrangement.paths
+              if getattr(path, "cap_source", None) is not None]
+    assert errors == [Fraction(185064175, 302231454903657293676544)]*2
+    assert plan.content_checksum == "72168df1389eddc133e4d04c9516135c3d86f33b3080ec631575ff43ed690b18"
