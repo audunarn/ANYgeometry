@@ -76,10 +76,11 @@ def _rounded_arc(data, first, last, tolerance):
     # endpoints is bounded by the coefficient errors plus the endpoint angle
     # errors propagated through the sine/cosine 1-Lipschitz bounds.
     curve_speed = sum(max(abs(value.lo),abs(value.hi)) for value in (*u, *v))
-    # Decision 104 (Codex r1): evaluate() forms start+sweep*t in binary64, so its angles lie on a grid of spacing at
-    # most ulp(max |angle|); every exact angle of the interval is within half of it of the published point set.
-    # Refusal only: the published record is unchanged.
-    grid = Fraction(ulp(max(abs(start), abs(start+sweep))))/2
+    # Decision 104 (Codex r1, r2): evaluate() forms start+fl(sweep*t) in binary64. The product rounds by at most
+    # ulp(|sweep|)/2 and t's own spacing moves it by at most |sweep|*2**-53 <= ulp(|sweep|)/2; the sum lies on a
+    # grid of spacing at most ulp(max |angle|). Every exact angle of the interval is within that sum of the
+    # published point set. Refusal only: the published record is unchanged.
+    grid = Fraction(ulp(max(abs(start), abs(start+sweep))))/2+Fraction(ulp(abs(sweep)))
     if coefficient_error+curve_speed*(angular_error+grid) > tolerance:
         raise R4SupportRefusal("rounded section arc exceeds its positional tolerance")
     return EllipticArc(fc, fu, fv, start, sweep)

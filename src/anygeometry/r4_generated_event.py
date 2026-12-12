@@ -395,7 +395,8 @@ def _output_error(vectors, angles, curve):
 
 def _published_error(vectors, angles, curve):
     """Decision 104 (Codex r1): the error of the binary record as evaluate() forms it, a refusal bound only. The end
-    angle is the double start+sweep, and the double angle grid (spacing <= ulp(max |angle|)) adds half a spacing."""
+    angle is the double start+sweep; the double angle grid (spacing <= ulp(max |angle|)) adds half a spacing and the
+    rounded product sweep*t adds ulp(|sweep|) (as r4_plane_cylinder._rounded_arc)."""
     from math import isfinite, ulp
 
     start, end = float(curve.start_angle), float(curve.start_angle)+float(curve.sweep_angle)
@@ -403,7 +404,7 @@ def _published_error(vectors, angles, curve):
         return None
     phase_error = max(max(abs(value-box.lo),abs(value-box.hi))
                       for value,box in zip((exact(start),exact(end)),angles,strict=True))
-    phase_error += exact(ulp(max(abs(start),abs(end))))/2
+    phase_error += exact(ulp(max(abs(start),abs(end))))/2+exact(ulp(abs(float(curve.sweep_angle))))
     coefficient_error = sum(abs(exact(a)-b) for v,w in zip(
         (curve.center,curve.u_vector,curve.v_vector),vectors,strict=True) for a,b in zip(v,w,strict=True))
     return coefficient_error+phase_error*sum(abs(k) for v in vectors[1:] for k in v)

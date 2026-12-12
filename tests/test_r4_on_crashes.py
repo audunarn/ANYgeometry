@@ -411,3 +411,28 @@ def test_a_generated_cap_record_on_a_collapsed_double_angle_grid_refuses_typed()
     end = start+Fraction(1, 2**33)
     with pytest.raises(R4SupportRefusal, match="binary record misses"):
         _output_curve(trim, (zero, zero, zero), (Box(start, start), Box(end, end)), (start, end), Fraction(1, 10**12))
+
+
+# Decision 104, Codex review round 2.
+
+def test_an_admitted_arc_whose_rounded_sweep_product_exceeds_the_tolerance_refuses_typed():
+    """R = 2**30, plane z = R*y, start -.75, sweep 1.25, tolerance (R+2)*2**-54: the published arc skipped the exact
+    angle .25 + 2**-53 by about 1.01e-7 in z (above 5.96e-8); the grid bound omitted the rounding of sweep*t."""
+    big = 2.**30
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., big))
+    cylinder = Cylinder((0., 0., -2*big), (0., 0., 1.), (1., 0., 0.), 1., 4*big, -.75, 1.25)
+    with experimental_angular_patch(), pytest.raises(GeometryError, match="positional tolerance"):
+        plane_cylinder_support(plane, cylinder, tolerance=(big+2)*2.**-54)
+
+
+def test_a_support_subclass_beyond_the_admitted_range_refuses_at_admission():
+    """A Plane subclass with origin 2**129 skipped the exact-type admission and published an ellipse."""
+    from anygeometry.r4_support_events import R4SupportRefusal
+
+    class Sub(Plane):
+        pass
+
+    plane = Sub((2.**129, 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 2.)
+    with experimental_angular_patch(), pytest.raises(R4SupportRefusal, match="admission.*origin"):
+        plane_cylinder_support(plane, cylinder)

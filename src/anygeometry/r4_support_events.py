@@ -123,12 +123,11 @@ def _admitted(value, limit):
 def _admission_fields(surface):
     from .surfaces import Cone, Cylinder, Plane
 
-    kind = type(surface)
-    if kind is Plane:
+    if isinstance(surface, Plane):                      # subclasses too (Codex r2)
         return ("origin", "u_vector", "v_vector"), (), ()
-    if kind is Cylinder:
+    if isinstance(surface, Cylinder):
         return ("origin", "axis", "radial_direction"), ("radius", "height"), ("start_angle", "sweep_angle")
-    if kind is Cone:
+    if isinstance(surface, Cone):
         return (("origin", "axis", "radial_direction"), ("radius_start", "radius_end", "height"),
                 ("start_angle", "sweep_angle"))
     return (), (), ()
@@ -245,6 +244,7 @@ def polynomial_support_roots(controls, support, tolerance, check):
 
 def line_member_face_hits(curve, domain, tolerance, check, *, include_root=False):
     """Classify source line roots on finite material before creating output stations."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")     # decision 104 (Codex r2)
     from ._r4_curve_face import cylinder_line_roots
 
     if _outside_band_polynomial((curve.start, curve.end), domain.support, tolerance, check) is None:
@@ -255,6 +255,7 @@ def line_member_face_hits(curve, domain, tolerance, check, *, include_root=False
 
 def bezier_member_face_hits(curve, domain, tolerance, check):
     """Keep the exact Bezier support equation through the material decision."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")     # decision 104 (Codex r2)
     from ._r4_curve_face import ruled_bezier_roots
 
     coefficients = _outside_band_polynomial(curve.controls, domain.support, tolerance, check)
@@ -537,6 +538,7 @@ def _cone_arc_member_roots(curve, support, tolerance, check, arc_vertices):
 
 def cone_polynomial_member_face_hits(curve, domain, tolerance, check):
     """Classify finite line or Bezier contacts on an authored cone."""
+    admit_r4_inputs((domain.support,), tolerance, what="member face")         # decision 104 (Codex r2)
     from ._r4_curve_face import ruled_bezier_roots, ruled_line_roots
     from .arrangement_geometry import LinePath
 
