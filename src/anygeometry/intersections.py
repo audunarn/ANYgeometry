@@ -3141,6 +3141,22 @@ def _exact_extrusion_result(
     return result if result.classified else None
 
 
+def _same_face_admission(surface: object) -> str | None:
+    """Decision 107: the same-face shortcut applies the decision-104 admission of the face-pair path (a no-op with
+    both R4 contexts off); the refusal message, or None when admitted."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()) or type(surface) not in (Cylinder, Cone):
+        return None
+    from .r4_support_events import admit_r4_inputs
+    try:
+        admit_r4_inputs((surface, surface), what="query pair", with_tolerance=False)
+    except GeometryError as error:
+        return str(error)
+    return None
+
+
 def _query_face_face(
     geometry: GeometryModel,
     first: EntityHandle,
@@ -3148,6 +3164,10 @@ def _query_face_face(
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
     if first.id == second.id:
+        refusal = _same_face_admission(geometry.faces[first.id].surface)              # decision 107
+        if refusal is not None:
+            return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                     diagnostics=("r4_support_precondition", refusal))
         component = IntersectionComponent(
             (
                 tuple(

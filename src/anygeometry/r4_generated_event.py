@@ -122,11 +122,22 @@ class CapTraceEvent:
         return self.source.source_angles
 
     def reversed(self):
+        from math import ulp
+
         curve = self.curve.subcurve(1., 0.)
         # Reversing the stored affine parameter rounds start+sweep to binary.
         # This phase shift applies uniformly over the reversed arc.
-        phase = abs(exact(curve.start_angle)-exact(self.curve.start_angle)-exact(self.curve.sweep_angle))
-        speed = sum(abs(exact(v)) for v in (*curve.u_vector, *curve.v_vector))
+        start, sweep = exact(self.curve.start_angle), exact(self.curve.sweep_angle)
+        phase = abs(exact(curve.start_angle)-start-sweep)
+        # Decision 107: the reversed record's double end angle start'+sweep' and its grid half-spacing may also move
+        # away from the original start; bound that growth of the binary-evaluation error (_published_error).
+        old_end = self.curve.start_angle+self.curve.sweep_angle
+        new_end = curve.start_angle+curve.sweep_angle
+        old_grid = exact(ulp(max(abs(self.curve.start_angle), abs(old_end))))
+        new_grid = exact(ulp(max(abs(curve.start_angle), abs(new_end))))
+        phase = max(phase, abs(exact(new_end)-start)+max(F(0), new_grid-old_grid)/2)
+        # The exact coefficients differ from the stored doubles by at most a relative 2**-52 (plus subnormal spacing).
+        speed = sum(abs(exact(v)) for v in (*curve.u_vector, *curve.v_vector))*(1+F(2)**-51)+F(2)**-1070
         return replace(self, endpoints=self.endpoints[::-1],
                        curve=curve, curve_digest=definition_checksum(curve), curve_error=self.curve_error+phase*speed)
 
@@ -415,6 +426,13 @@ def _published_within(vectors, angles, curve, available_error):
     return error is not None and error <= available_error
 
 
+def _record_error(vectors, angles, curve):
+    """Decision 107: the reported and replayed error of a cap record, the larger of the exact-interval error and the
+    binary-evaluation bound (_published_error); None (no finite bound) where the double end angle is not finite."""
+    published = _published_error(vectors, angles, curve)
+    return None if published is None else max(_output_error(vectors, angles, curve), published)
+
+
 def _output_curve(trim, center, angles, source_angles, available_error):
     vectors = _coefficients(trim,center)
     try:
@@ -429,7 +447,7 @@ def _output_curve(trim, center, angles, source_angles, available_error):
     native = EllipticArc(*rounded,float(native_start),float(native_end-native_start))
     native_error = _output_error(vectors,angles,native)
     if native_error <= available_error and _published_within(vectors,angles,native,available_error):
-        return native,native_error
+        return native,_record_error(vectors,angles,native)                        # decision 107: honest error
     a,b = angles
     if float(a.lo) != float(a.hi) or float(b.lo-a.hi) != float(b.hi-a.lo):
         raise _BudgetExhausted()
@@ -441,7 +459,10 @@ def _output_curve(trim, center, angles, source_angles, available_error):
     error = _output_error(vectors,angles,curve)
     if error <= available_error and not _published_within(vectors,angles,curve,available_error):
         raise R4SupportRefusal("cap trace binary record misses its exact angular interval")
-    return curve, error
+    honest = _record_error(vectors,angles,curve)                                  # decision 107: honest error
+    if honest is None:
+        raise R4SupportRefusal("cap trace binary record has no finite end angle")
+    return curve, honest
 
 
 def validate_event(event, certificate, curve, tolerance, check):
@@ -510,8 +531,8 @@ def validate_event(event, certificate, curve, tolerance, check):
                           center,actual.authored_vertex,tolerance)
     except _BudgetExhausted as exc:
         raise R4SupportRefusal("cap event station enclosure cannot be reproduced") from exc
-    if (endpoints != event.endpoints or
-            _output_error(_coefficients(certificate,center),event.angles,curve) > event.curve_error):
+    record_error = _record_error(_coefficients(certificate,center),event.angles,curve)        # decision 107
+    if endpoints != event.endpoints or record_error is None or record_error > event.curve_error:
         raise R4SupportRefusal("cap event endpoint or output witness differs from its source")
     low,high = certificate.heights
     if (not low+tolerance+certificate.boundary_error < event.height < high-tolerance-certificate.boundary_error

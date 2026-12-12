@@ -437,3 +437,84 @@ def test_a_support_subclass_beyond_the_admitted_range_refuses_at_admission():
     cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., 2.)
     with experimental_angular_patch(), pytest.raises(R4SupportRefusal, match="admission.*origin"):
         plane_cylinder_support(plane, cylinder)
+
+
+# Decision 107 (Codex decision-104 round 2 Mediums).
+
+def _far_start_cylinder_face():
+    from anygeometry import GeometryModel
+    from anygeometry.entities import OrientedEdge
+
+    model = GeometryModel()
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 2.**21, .5)
+    low, high = (model.add_points(tuple(cylinder.evaluate(u, v) for u in (0., .5, 1.))) for v in (0., 1.))
+    edges = (model.add_arc(*low), model.add_line(low[-1], high[-1]), model.add_arc(*high), model.add_line(low[0], high[0]))
+    uses = tuple(OrientedEdge(e, s) for e, s in zip(edges, (True, True, False, False)))
+    return model, model.add_face_from_loop(uses, (0, 1, 2, 3), surface=cylinder)
+
+
+def test_a_same_face_query_beyond_the_admitted_angle_range_refuses_at_admission():
+    """query_intersection(face, face) answered COINCIDENT for a cylindrical face with start 2**21 under either context:
+    the same-face shortcut ran before the admission check of the face-pair path."""
+    from anygeometry import IntersectionKind, query_intersection
+
+    model, face = _far_start_cylinder_face()
+    assert query_intersection(model, face, face).kind is IntersectionKind.COINCIDENT       # contexts off: unchanged
+    for context in (experimental_angular_patch, experimental_trim_membership):
+        with context():
+            result = query_intersection(model, face, face)
+        assert result.kind is IntersectionKind.UNCLASSIFIED
+        assert result.diagnostics[0] == "r4_support_precondition" and "admission" in result.diagnostics[1]
+
+
+def test_a_line_cylinder_query_beyond_the_admitted_height_refuses_at_admission():
+    """qualified_line_cylinder answered OVERLAP_CURVE for a unit cylinder of height 2**129 under the angular patch."""
+    from anygeometry import IntersectionKind
+    from anygeometry.predicates import qualified_line_cylinder
+
+    cylinder = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.**129, -.25, .5)
+    assert qualified_line_cylinder((1., 0., 0.), (0., 0., 1.), cylinder).kind is IntersectionKind.OVERLAP_CURVE
+    for context in (experimental_angular_patch, experimental_trim_membership):
+        with context():
+            result = qualified_line_cylinder((1., 0., 0.), (0., 0., 1.), cylinder)
+        assert result.kind is IntersectionKind.UNCLASSIFIED and "admission" in result.diagnostics[0]
+
+
+def test_a_generated_cap_record_reports_its_binary_evaluation_error():
+    """_output_curve with exact angles 2**20 and 2**20+2**-33 at tolerance 1e-9 published a record whose two endpoint
+    evaluations coincide (evaluate(1) misses the exact end by about 2**-33) and reported error 0."""
+    from types import SimpleNamespace
+
+    from anygeometry.exact_predicates import Box
+    from anygeometry.r4_generated_event import _output_curve
+
+    one, zero = Fraction(1), Fraction(0)
+    trim = SimpleNamespace(radius=one, frame=((one, zero, zero), (zero, one, zero), (zero, zero, one)))
+    start = Fraction(2**20)
+    end = start+Fraction(1, 2**33)
+    curve, error = _output_curve(trim, (zero, zero, zero), (Box(start, start), Box(end, end)), (start, end),
+                                 Fraction(1, 10**9))
+    assert tuple(curve.evaluate(0.)) == tuple(curve.evaluate(1.))
+    assert error >= Fraction(1, 2**34)
+
+
+def test_cap_event_validation_refuses_a_curve_error_below_the_binary_evaluation_error():
+    """validate_event accepted a cap event whose curve_error omitted the double start+sweep and sweep*t rounding."""
+    from dataclasses import replace as dc_replace
+
+    from anygeometry.r4_generated_event import _coefficients, _output_error, _published_error, validate_event
+    from anygeometry.r4_support_events import R4SupportRefusal
+    from test_r4_generated_event import clipping, model_pair
+
+    with experimental_angular_patch(), experimental_trim_membership():
+        (curve, event), domain = clipping(*model_pair())
+        trim = domain._r4_trim_certificate()
+        center = tuple(o+event.height*a for o, a in zip(trim.origin, trim.frame[2], strict=True))
+        vectors = _coefficients(trim, center)
+        understated = _output_error(vectors, event.angles, curve)
+        assert understated < _published_error(vectors, event.angles, curve) <= event.curve_error
+        validate_event(event, trim, curve, 1e-8, lambda: None)
+        for candidate in (event, event.reversed()):
+            validate_event(candidate, trim, candidate.curve, 1e-8, lambda: None)
+        with pytest.raises(R4SupportRefusal, match="output witness"):
+            validate_event(dc_replace(event, curve_error=understated), trim, curve, 1e-8, lambda: None)

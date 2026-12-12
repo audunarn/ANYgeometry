@@ -10,7 +10,7 @@ from .errors import GeometryError
 from .exact_curves import EllipticArc
 from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
 from .r4_elliptic_curve import _clip, _slabs
-from .r4_generated_event import CapEndpoint, CapTraceEvent, _coefficients, _output_curve, _output_error
+from .r4_generated_event import CapEndpoint, CapTraceEvent, _coefficients, _output_curve, _record_error
 from .r4_support_events import R4SupportRefusal
 from .r4_trim_membership import (_linear, _local_point, _sqrt, classify_point, record_trim_coverage,
                                  trim_membership_enabled)
@@ -227,8 +227,9 @@ def validate_oblique_event(event, trim, center, tolerance, check):
     forward = (event.curve.sweep_angle>0)==(event.source_angles[1]>event.source_angles[0])
     matches = tuple(candidate for _,candidate in expected
                     if event.endpoints==(candidate.endpoints if forward else candidate.endpoints[::-1]))
-    if (len(matches)!=1 or event.level!=L_MAX or event.curve_error<0
-            or _output_error(_coefficients(trim,center),event.angles,event.curve)>event.curve_error
+    record_error = _record_error(_coefficients(trim,center),event.angles,event.curve)        # decision 107
+    if (len(matches)!=1 or event.level!=L_MAX or event.curve_error<0 or record_error is None
+            or record_error>event.curve_error
             or event.curve_error+trim.boundary_error>tolerance):
         raise R4SupportRefusal("oblique section differs from its live authored ports or output allowance")
     return event
