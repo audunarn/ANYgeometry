@@ -689,7 +689,9 @@ def _curve_station(engine, certificate, curve, parameter):
         controls = tuple(exact_vector(p) for p in curve.controls)
         degree = len(controls)-1
         derivatives = tuple(tuple(degree*(b-a) for a, b in zip(p, q, strict=True)) for p, q in zip(controls, controls[1:]))
-        return tuple(tuple(engine.box(x) for x in _bezier_value(points, parameter)) for points in (controls, derivatives))
+        # A degree-0 (constant) Bezier has an empty difference net: zero velocity.
+        return tuple(tuple(engine.box(x) for x in (_bezier_value(points, parameter) if points else (0, 0, 0)))
+                     for points in (controls, derivatives))
     if type(curve) is RationalConicSpan:
         return tuple(tuple(engine.box(x) for x in row) for row in curve.exact_jet(parameter)[:2])
     if type(curve) is AlgebraicTrimSpan:

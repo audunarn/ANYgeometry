@@ -406,9 +406,30 @@ def _violates_polynomial_band(coefficients, check, *, interval=(0, 1)):
             raise R4SupportRefusal("arc support band roots do not separate")
         if left < right and _value(coefficients, (Fraction(left)+Fraction(right))/2) < 0:
             return True
-        if left == right and _value(coefficients, left) < 0:
-            return True
+        if left == right:
+            # A shared enclosure endpoint lies in the gap unless it is itself
+            # a root; then each gap next to it takes the exact one-sided sign
+            # there, so a negative run between it and the next root is seen.
+            value = _value(coefficients, left)
+            if value < 0 or value == 0 and _negative_beside_root(coefficients, Fraction(left), low, high):
+                return True
     return False
+
+
+def _negative_beside_root(coefficients, root, low, high):
+    """Whether the polynomial is negative just left or right of its exact root inside [low, high]."""
+    derivative, order = tuple(coefficients), 0
+    while True:
+        derivative, order = tuple(i*derivative[i] for i in range(1, len(derivative))), order+1
+        if not derivative:
+            return False  # Unreachable for a nonzero polynomial.
+        value = _value(derivative, root)
+        if value:
+            break
+    # Near the root p(root+h) has the sign of value*h**order.
+    right = value < 0
+    left = (value < 0) == (order % 2 == 0)
+    return root < high and right or root > low and left
 
 
 def _authored_arc_is_in_band(circle, end, support, threshold, check):

@@ -144,7 +144,7 @@ _MODEL_CALLER_SOURCE_PINS = {'anygeometry.arrangement_geometry': '732a639f0c1c81
 # tools/planning_source_pins.py checks every row against that module's source.
 _FILE_SOURCE_PINS = {
     'anygeometry.r4_angular_patch': 'c3a418d0aa35d3d25fd081f5c593628f6019d03dee6f0ce2ae730a3f790937a7',
-    'anygeometry.r4_trim_membership': '5b6982c357decaba25ea527022cff4d6de029f54a3516843a87c037d747ca5d1',
+    'anygeometry.r4_trim_membership': 'e76c207a01a85a39eead7219dba4932cff3262e0670a53b8ca6699f4e14407a6',
     'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
     'anygeometry._planning_executor': 'd7f31b54cccf4fedc2d2adc46f3006f291d16a8d539bb39ac437ced63a53535b',
     'anygeometry._planning_stages': '6b6e076b106d068be16d689a0a6ba5c30010b3b0b3c0b9fc8e15468ec5901d4c',
@@ -477,7 +477,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '6ac207425749dabb05bc21790ac5f2faa4d35124a90e0dc6a489b1b281ff8bdd', ('_authored_member_arc_vertices',),
         ),
         'anygeometry.r4_support_events': (
-            '2ceadf9a9d8600ce0b4e500fbe9a124ea14214ddc1cf738fbafd1017409590c7', ('arc_member_roots','cone_polynomial_member_face_hits'),
+            'd258828825656d78c679b97e27b68265e802a5b006d64c495b88121527fbb389', ('arc_member_roots','cone_polynomial_member_face_hits'),
         ),
         'anygeometry.r4_cone_support': (
             '4d2dda27de383292983795c9e73c8aa340f80b7560ab065d05ecd3c5bf33b6a9', ('certified_plane_section','certified_parallel_section'),
@@ -497,7 +497,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             '9067593a0892b4b9c1cf59f0e6bf5b6d140ba00e073a8be98a263fa1570901f9',('clip_coincident_curve',),
         ),
         'anygeometry.r4_trim_membership': (
-            '5b6982c357decaba25ea527022cff4d6de029f54a3516843a87c037d747ca5d1',('oblique_trim_bound',),
+            'e76c207a01a85a39eead7219dba4932cff3262e0670a53b8ca6699f4e14407a6',('oblique_trim_bound',),
         ),
         'anygeometry.r4_cone_cell_ordering': (
             '7362bf63d469333df4497ab40bd0db45213dbbceb3d1946f225244c9e196cf76',('arrange_cone_graphs',),
@@ -506,7 +506,7 @@ def _bind_dormant_r4_entry(function, checks, evidence):
             'c369c15e6fdbb5f5cda2285f418df9b6532a5a5adc0efeaa9432ae05ce931cae',('quadric_station',),
         ),
         'anygeometry.r4_oblique_trim': (
-            'badc9b88fbc0d3fcc3d7a819f2c453d66d96da77e28a8d4ebf838e481dfb772b',
+            '023908426586730090ae08184f58ee3fb9c0ac707f6bb89762125e9118d62dc1',
             ('arrange_authored_cell','certificate_for_loop','decide','project','validate_model_chart'),
         ),
         'anygeometry.r4_oblique_sections': (

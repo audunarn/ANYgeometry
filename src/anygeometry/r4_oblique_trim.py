@@ -332,8 +332,12 @@ def _cap_candidates(cert, piece, target):
     stationary = [Fraction(0)]*6
     for row,coord in zip(zip(*chart.numerator,strict=True),target,strict=True):
         residual = tuple(a-coord*b for a,b in zip(row,base,strict=True))
-        velocity = tuple(a-b for a,b in zip(_mul(_derivative(residual),base),
-                                           _mul(residual,derivative),strict=True))
+        # ``_derivative`` drops vanishing leading coefficients, so the two
+        # products can differ in length: subtract them as polynomials.
+        first,second = _mul(_derivative(residual),base),_mul(residual,derivative)
+        size = max(len(first),len(second))
+        velocity = tuple(a-b for a,b in zip(first+(0,)*(size-len(first)),
+                                           second+(0,)*(size-len(second)),strict=True))
         for i,value in enumerate(_mul(residual,velocity)):
             stationary[i] += value
     if any(stationary):
