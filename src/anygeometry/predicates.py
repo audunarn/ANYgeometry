@@ -829,8 +829,14 @@ def qualified_line_cylinder(
     from .r4_angular_patch import AngularPatchRefusal, angular_patch_contains
     from .surfaces import Cylinder
 
-    if bounded and not isinstance(cylinder, Cylinder):
-        return _unclassified("unsupported_angular_support")
+    # A duck-typed cylinder has no stored angular patch. With both R4 contexts
+    # off it keeps main's float chart range admission (decision 111).
+    legacy_admission = bounded and not isinstance(cylinder, Cylinder)
+    if legacy_admission:
+        from .r4_angular_patch import angular_patch_enabled
+        from .r4_trim_membership import trim_membership_enabled
+        if angular_patch_enabled() or trim_membership_enabled():
+            return _unclassified("unsupported_angular_support")
     if bounded:
         from .r4_support_events import R4SupportRefusal, admit_r4_inputs
         try:                                            # decision 107: decision-104 admission; no-op with R4 off
@@ -841,6 +847,16 @@ def qualified_line_cylinder(
     def admit(witness: np.ndarray) -> bool | IntersectionResult:
         if not bounded:
             return True
+        if legacy_admission:
+            try:
+                u, v = getattr(cylinder, "local_uv")(witness)
+            except (AttributeError, ValueError, GeometryError, np.linalg.LinAlgError):
+                return _unclassified("cylinder_parameterization_failed")
+            u, v = float(u), float(v)
+            if not np.isfinite(u) or not np.isfinite(v):
+                return _unclassified("cylinder_parameterization_failed")
+            return (-parameter_tolerance <= u <= 1.0 + parameter_tolerance
+                    and -parameter_tolerance <= v <= 1.0 + parameter_tolerance)
         try:
             return angular_patch_contains(cylinder, witness, parameter_tolerance, parameter_space=True)
         except (AngularPatchRefusal, DegenerateWithinBound) as error:

@@ -224,6 +224,19 @@ class StructuralValidationDiagnostics:
         return len(self.visited_keys)
 
 
+def _r4_model_contexts_on() -> bool:
+    """Whether an opt-in R4 context (trim membership or angular patch) is active.
+
+    With both contexts off, a route the R4 projection does not support falls
+    back to main's sampled trim polygons (owner decision 111).
+    """
+
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    return bool(trim_membership_enabled() or angular_patch_enabled())
+
+
 def _rotate_about_axis(
     point: np.ndarray,
     origin: np.ndarray,
@@ -7854,8 +7867,14 @@ class GeometryModel:
             from .r4_trim_membership import TrimMembershipRefusal
 
             domain = MaterialDomain.from_model(self, face_id)
-            if domain.support is not surface:
+            if domain.support is not surface and not _r4_model_contexts_on():
+                # An equal copy of the chart (document round trip, replace())
+                # is unsupported here; with both R4 contexts off it keeps
+                # main's sampled-trim route (decision 111, A1/D5).
+                trim_loops = self.face_trim_loops_uv(face_id)
+            elif domain.support is not surface:
                 raise TrimMembershipRefusal(face_id, "projection_chart", "projection and material charts are not identical")
+        if trim_loops is None:
             # A foot in the boundary band goes to the bounded edge search.
             # The band alone cannot certify the foot's material side.
             inside_trim = np.asarray([domain.contains_uv(candidate, self.tolerance.length, boundary=False)
