@@ -297,7 +297,10 @@ def _match(published, roots, tolerance, radius, residual, check):
                 # own 32 eps end window (no station is owed to it) may also stand behind any station within the
                 # bound: main's float root of a contact 5e-18 past the end lands at 1 - 2 ulp, its point 2e-16
                 # from the exact contact.  Farther exterior roots keep the clamp rule (Codex r1).
-                beyond = -END_WINDOW <= root.lo and root.hi < 0 or 1 < root.lo and root.hi <= 1+END_WINDOW
+                # The station itself must lie in the same end window (Codex R2): a coordinate-scaled distance
+                # allowance alone would let an interior station stand for the exterior root.
+                beyond = (-END_WINDOW <= root.lo and root.hi < 0 and station <= END_WINDOW
+                          or 1 < root.lo and root.hi <= 1+END_WINDOW and station >= 1-END_WINDOW)
                 cache[i, j] = beyond and _r4_contexts_off() and within(station, root)
             else:
                 cache[i, j] = within(station, root)
@@ -1405,8 +1408,17 @@ def _prove_branch_gradient_band(data, world_form, other_form, references, tol, c
     is that support), or ``Q = A s^2 + B s + C`` on the exact rulings of an angular first support, whose
     trigonometric coefficients are small when the cone is that support.  The gradient ``2 (M x + l)``
     is enclosed at the world branch point.  The chart is bisected (to ``2^-BAND_DEPTH``) where an
-    enclosure is too wide; an undecided piece is the typed refusal."""
+    enclosure is too wide; an undecided piece is the typed refusal.
+
+    The first-order band alone is no distance bound (Codex R2: a remote quadric passes it), so the proved
+    test carries the exact second-order remainder: along the unit gradient direction ``n`` from ``x``,
+    ``Q(x - sign(Q) t n) = Q(x) - t |grad Q| + t^2 n.M n`` with ``|n.M n| <= N``, ``N`` the largest absolute
+    row sum of the symmetric ``M`` (a bound of its spectral norm).  So ``|Q| + tol^2 N <= tol |grad Q|``
+    puts a real point of the quadric within Euclidean ``tol`` of ``x``; a branch point where that is not
+    proved is the typed refusal."""
     m_world, l_world, _c = world_form
+    curvature = max(sum(abs(Fraction(v)) for v in row) for row in m_world)
+    remainder = tol*tol*curvature
     flat3 = [v for row in other_form[0] for v in row]+list(other_form[1])+[other_form[2]]
     differences = []
     for form in references:
@@ -1435,7 +1447,7 @@ def _prove_branch_gradient_band(data, world_form, other_form, references, tol, c
         if harmonics is not None:
             a, b, c = (_harmonic_box(engine, h, u) for h in harmonics)
             values.append(engine.add(engine.mul(engine.add(engine.mul(a, s), b), s), c))
-        return any(max(value.lo*value.lo, value.hi*value.hi) <= limit for value in values)
+        return any((max(abs(value.lo), abs(value.hi))+remainder)**2 <= limit for value in values)
     pending = [(0, Fraction(0), Fraction(1))]
     while pending:
         depth, lo, hi = pending.pop()
@@ -1543,8 +1555,10 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
             reference.append(_support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin))
         if any(_proportional(form, other_form) for form in reference):
             return None
+        # only the second support is exact on the branch: the first support's stored quadric form need not
+        # vanish on its exact rulings (a rounded frame, Codex R2), whose own values are the harmonics
         _prove_branch_band(data, other, other_form, tol, check,    # nine samples are not a certificate
-                           references=reference)
+                           references=[data.second_form])
         return None
     a3, b3, c3 = data.abc_polynomials(other_form)
     data.linear3 = _pzero(a3)
