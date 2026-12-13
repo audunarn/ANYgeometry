@@ -597,10 +597,15 @@ def _coaxial_rings(a, b, relation, tolerance, check):
     if section is None:
         entities = tuple(sorted((definition_checksum(a), definition_checksum(b))))
         raise AngularPatchRefusal("uncertified_coaxial_support", entities)
+    if not _r4_contexts_off():
+        # A context on: main's ring is never published, so it is not built (its construction can raise on a
+        # section the exact route has proved empty).
+        return section
+    # Owner decision 111 (A8): with both R4 contexts off main's ring is built as main builds it (raising where
+    # main raises) and published unchanged (its bits) when the exact section has the same single ring over the
+    # same stored angles within the tolerance.
     legacy = _legacy_coaxial_ring(a, b, sigma, along, ka, ra, constant, denominator, tolerance)
-    if legacy is not None and _r4_contexts_off() and _same_ring(legacy, section, tolerance):
-        # Owner decision 111 (A8): with both R4 contexts off main's ring is published unchanged (its bits) when
-        # the exact section has the same single ring over the same stored angles within the tolerance.
+    if legacy is not None and _same_ring(legacy, section, tolerance):
         return legacy
     return section
 
