@@ -3030,6 +3030,14 @@ def _trace_segments(segments, quantum: float):
     return paths
 
 
+# Default (contexts-off) axial-end refusals pinned by tests/test_r4_parallel_crossing.py
+# (an axial gap within the pair tolerance; authored bounds beyond the native support).
+_PINNED_AXIAL_END_REFUSALS = (
+    "axial cylinder gap reaches the pair tolerance",
+    "authored axial bounds leave finite cylinder support",
+)
+
+
 def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
     """Return a finite axis-normal intersection with its certified stations."""
     from ._r4_curve_face import world_witness
@@ -3111,8 +3119,12 @@ def qualified_face_face(
     if default_cylinders:
         # Surface bounds and sampled traces can miss a singleton cap contact.
         crossing = query_parallel_crossing(model, first, second, policy, axial_ends_only=True)
-        if crossing is not None:
+        if crossing is not None and (crossing.kind is not IntersectionKind.UNCLASSIFIED or any(
+                pinned in diagnostic for diagnostic in crossing.diagnostics for pinned in _PINNED_AXIAL_END_REFUSALS)):
             return crossing
+        # Owner decision 111: with both R4 contexts off a refusal of the R4
+        # producer (unsupported trims, generator, budget) falls back to main's
+        # route; only the pinned axial-end refusals above stay (decision 112).
 
     first_raw = model.conservative_face_bounds(first.id)
     second_raw = model.conservative_face_bounds(second.id)
