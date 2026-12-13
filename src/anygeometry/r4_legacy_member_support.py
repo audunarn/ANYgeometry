@@ -535,7 +535,7 @@ def _polynomial_sum(length, *terms):
 
 def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check, *, authored=None):
     return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
-                                                    origin, guarded, authored), check)
+                                                    origin, guarded, authored), _contexts_off_check(check))
 
 
 def authored_cone_relative(quadric, authored, frame_origin):
@@ -711,7 +711,28 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
 
     if published is not None and not certify_roots:
         return published
-    return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded), check)
+    return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
+                   _contexts_off_check(check))
+
+
+#: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
+#: internal proof checks, so a proof that ends within the stride adds no poll to main's count (main ran no proof;
+#: Codex finding 4 pins the poll count); a long proof is still cancelled at every stride-th check.  With a
+#: context on the callback is polled at every check, as before.
+OFF_POLL_STRIDE = 1024
+
+
+def _contexts_off_check(check):
+    """``check`` itself with a context on; with both contexts off every ``OFF_POLL_STRIDE``-th call of it."""
+    if not _r4_contexts_off():
+        return check
+    calls = [0]
+
+    def strided():
+        calls[0] += 1
+        if calls[0] % OFF_POLL_STRIDE == 0:
+            check()
+    return strided
 
 
 def _certify_cylinder(curve, support, tolerance, published, check):
@@ -1490,7 +1511,7 @@ def certify_branch_support(curve, other, tolerance, published, check, *, authore
             from .quadric_events import _authored_cone
             cone = _authored_cone(other)
         return _certify_branch(curve, other, tolerance, published, guarded, cone)
-    return _proved(body, check)
+    return _proved(body, _contexts_off_check(check))
 
 
 def _certify_branch(curve, other, tolerance, published, check, authored=None):
