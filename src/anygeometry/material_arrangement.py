@@ -13,6 +13,7 @@ import heapq
 import itertools
 import math
 from contextlib import nullcontext
+from contextvars import ContextVar
 import numpy as np
 from ._fixed_sums import weighted_sum
 
@@ -41,6 +42,62 @@ from . import r4_angular_loop
 from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
+
+# Owner decision 111 (contexts-off = main): with both R4 contexts off, a refusal of the default angular route
+# (stored-chart loops, probes and outgoing order on a Cylinder/Cone domain) on a domain without an admitted
+# partial-trim certificate runs main's float route instead. "r4" marks a default-route attempt (nested calls
+# propagate their refusal to the outermost entry point); "main" forces main's route for the retry. Refusals of
+# an admitted certificate (NativePartialLoop, CylinderTrim, ConeTrim, AuthoredAngularLoops) and input-range
+# refusals are never replaced (decision 112: pinned default routes stay).
+_CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
+
+
+def _main_route(domain) -> bool:
+    """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry)."""
+    return _CONTEXTS_OFF_ROUTE.get() == "main" and type(domain.support) in (Cylinder, Cone)
+
+
+def _fallback_eligible(domain, *, admitted_too=False) -> bool:
+    """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call only)."""
+    if _CONTEXTS_OFF_ROUTE.get() is not None or type(domain.support) not in (Cylinder, Cone):
+        return False
+    from .r4_angular_patch import angular_patch_enabled
+    if _r4_trim.trim_membership_enabled() or angular_patch_enabled() or getattr(domain, "_r4_binding", None) is not None:
+        return False
+    partial = getattr(domain, "_default_partial_trim", None)
+    return admitted_too or partial is None or partial[0] is None
+
+
+def _with_main_fallback(attempt, fallback, eligible_error):
+    """``attempt()`` as a default-route attempt; ``fallback()`` on main's route when it refuses with an error
+    ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the refusal)."""
+    token = _CONTEXTS_OFF_ROUTE.set("r4")
+    try:
+        return attempt()
+    except GeometryError as error:
+        if not eligible_error(error):
+            raise
+    finally:
+        _CONTEXTS_OFF_ROUTE.reset(token)
+    token = _CONTEXTS_OFF_ROUTE.set("main")
+    try:
+        return fallback()
+    finally:
+        _CONTEXTS_OFF_ROUTE.reset(token)
+
+
+def _unsupported_default_refusal(error) -> bool:
+    """An unsupported-source refusal of the default angular route: the stored-chart loop cannot bind a boundary
+    (``angular_loop_source``) or a partial face has no admitted certificate. Membership-band, closure, lift and
+    input-range refusals of a bound default route are owner-approved and pinned (decision 112): never replaced."""
+    if not isinstance(error, _r4_trim.TrimMembershipRefusal):
+        return False
+    return error.predicate == "angular_loop_source" or (
+        error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
+
+
+_PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
+
 
 # Domain of the T2-0 vertex-junction rule (contract decision, 2026-10-29).
 #
@@ -827,6 +884,30 @@ class MaterialDomain:
         return bound
 
     def uv(self, curve, parameter):
+        if _main_route(self):
+            return self._uv_main(curve, parameter)
+        return self._uv_default(curve, parameter)
+
+    def _uv_main(self, curve, parameter):
+        """Main's float chart point on a Cylinder/Cone support (the contexts-off fallback route)."""
+        point = curve.evaluate(parameter)
+        uv = np.asarray(self.support.local_uv(point))
+        if self.at_apex(point):
+            # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
+            direction = np.asarray(curve.derivative(parameter))*(-1. if parameter >= .5 else 1.)
+            support = self.support
+            angle = math.atan2(float(direction @ support.circumferential_direction),
+                               float(direction @ support.radial_direction))
+            uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
+        # Native seam events split curves before arrangement. Select the endpoint's side using the interior
+        # chart, not a display path.
+        middle = np.asarray(self.support.local_uv(curve.evaluate(.5)))
+        period = math.tau/self.support.sweep_angle
+        if abs(abs(self.support.sweep_angle)-math.tau) <= 1e-12:
+            uv[0] += round((middle[0]-uv[0])/period)*period
+        return uv
+
+    def _uv_default(self, curve, parameter):
         if _r4_trim.trim_membership_enabled() and (isinstance(self.support, Cone) or
                 (self._r4_binding is not None and (
                     isinstance(self._r4_binding[0],(_r4_trim.RationalChildTrim,_r4_trim.AlgebraicChildTrim,
@@ -988,12 +1069,21 @@ class MaterialDomain:
         certificate, boundaries = self._default_partial_trim
         if certificate is None:
             raise _r4_trim.TrimMembershipRefusal(self.face_id, "partial_trim_source",
-                                                "partial material loop lacks an admitted source certificate")
+                                                _PARTIAL_SOURCE_MISSING)
         if certificate.support is not self.support or certificate.face_id != self.face_id or boundaries is not self.boundaries:
             raise _r4_trim.TrimMembershipRefusal(self.face_id, "domain_binding", "support, face or boundary identity changed")
         return certificate
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
+        if _main_route(self):
+            return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+        if _fallback_eligible(self):
+            return _with_main_fallback(
+                lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary),
+                lambda: self._contains_loop_main(loop, uv, tolerance, boundary=boundary), _unsupported_default_refusal)
+        return self._contains_loop_default(loop, uv, tolerance, boundary=boundary)
+
+    def _contains_loop_default(self, loop, uv, tolerance, *, boundary=True):
         certificate = self._r4_trim_certificate(require_cylinder=True)
         if certificate is None and any(loop is source for source in self.boundaries):
             certificate = self._partial_trim_certificate()
@@ -1039,6 +1129,10 @@ class MaterialDomain:
             # D1: the float ray parity below is not a certified angular decision (a subclassed support).
             raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_support",
                                                 "float ray parity is not certified on an angular chart")
+        return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+
+    def _contains_loop_main(self, loop, uv, tolerance, *, boundary=True):
+        """Main's membership route (planar, NURBS and float ray parity)."""
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -1185,6 +1279,16 @@ class MaterialDomain:
         return 1 if before <= 0 else -1
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
+        if _main_route(self):
+            return self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary)
+        if _fallback_eligible(self):
+            return _with_main_fallback(
+                lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary),
+                lambda: self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary),
+                _unsupported_default_refusal)
+        return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+
+    def _contains_default(self, curve, parameter, tolerance, *, boundary=True):
         certificate = self._r4_trim_certificate(require_cylinder=True)
         if certificate is None and isinstance(self.support, (Cylinder, Cone)):
             from .r4_angular_patch import require_trim_decision_frame
@@ -3135,6 +3239,9 @@ def _parameters(values, tolerance, curve=None):
 ARRANGEMENT_SEAM_POLICIES = (None, "baseline", "ring_split")
 
 
+_UNRESOLVED_BRIDGE = "arrangement contains an unresolved bridge"
+
+
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
     """Return complete cells, preserving explicit predicate-budget semantics.
@@ -3149,10 +3256,21 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         raise GeometryError(f"arrangement seam_policy must be one of {ARRANGEMENT_SEAM_POLICIES}")
     context = _junction_bounds_policy(False) if max_predicates is not None else nullcontext()
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
-    with context:
-        return _arrange_material(domain, traces, tolerance=tolerance,
-                                 cancellation_check=cancellation_check, max_predicates=max_predicates,
-                                 area_tolerance=area_tolerance, points=points, **options)
+    traces = tuple(traces)
+
+    def run():
+        with context:
+            return _arrange_material(domain, traces, tolerance=tolerance,
+                                     cancellation_check=cancellation_check, max_predicates=max_predicates,
+                                     area_tolerance=area_tolerance, points=points, **options)
+    if not _fallback_eligible(domain, admitted_too=True):
+        return run()
+    # Decision 111: with both R4 contexts off, an unsupported-source refusal of the default angular route (no
+    # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
+    # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
+    unadmitted = _fallback_eligible(domain)
+    return _with_main_fallback(run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
+                               or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE))
 
 
 #: OPT-S refusal-only retry: (cosine, sine) of the seam-direction rotation, the nearest doubles to the
@@ -3161,7 +3279,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
 _SEAM_RETRY_ROTATION = (0.6, 0.8)
 #: The refusals that may stem from the seam directions (decomposition seams made tangent to a trace at its
 #: own end, two seams collinear within tol whose boundary hits are not, seam-carried conservation gaps).
-_SEAM_RETRY_REFUSALS = ("arrangement contains an unresolved bridge", "arrangement failed material conservation")
+_SEAM_RETRY_REFUSALS = (_UNRESOLVED_BRIDGE, "arrangement failed material conservation")
 #: Module-level switch of the OPT-S retry (default on). CAP-1's snap fallback runs inside each attempt, so it
 #: decides first and the retry is the second chance; tests set this to False to observe CAP-1's own refusals.
 _SEAM_RETRY_ENABLED = True
@@ -3669,7 +3787,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
-    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone)
+    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone) and not _main_route(domain)
     if ordering is not None:
         entries = cylinder_entries
     elif default_angular_order:
@@ -3772,7 +3890,7 @@ def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolera
 
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
     """The outgoing-order entries ``(angle, curvature, edge, forward)`` of edge ``index`` at its start and end."""
-    if isinstance(domain.support, (Cylinder, Cone)):
+    if isinstance(domain.support, (Cylinder, Cone)) and not _main_route(domain):
         # D2: the atan2 / 64-eps order is not a certified angular decision (a subclassed support).
         raise _r4_trim.TrimMembershipRefusal(domain.face_id, "angular_order_support",
                                             "atan2 ordering is not certified on an angular chart")
@@ -3856,7 +3974,7 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
                 # Bridges indicate an unresolved interior endpoint; returning
                 # an accepted face with a retraced boundary is prohibited.
                 if len(chain) > 2:
-                    raise GeometryError("arrangement contains an unresolved bridge")
+                    raise GeometryError(_UNRESOLVED_BRIDGE)
                 continue
             visit(tuple(chain))
 
@@ -3903,7 +4021,8 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
-    if (type(domain.support) in (Cylinder, Cone) and domain._r4_trim_certificate(require_cylinder=True) is None
+    if (type(domain.support) in (Cylinder, Cone) and not _main_route(domain)
+            and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
         # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
         # and midpoint are not decisions of this route. Owner decision 15 (probe session, open item 1): the step
@@ -3947,7 +4066,8 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
     """Cells (hole ownership), retained and original area of the float route; ``areas`` reuses the domain's."""
     positive = [item for item in cycles if item[2] > 0]
     holes = [[] for _ in positive]
-    angular_chart = domain._stored_angular_chart() if type(domain.support) in (Cylinder, Cone) else None
+    angular_chart = (domain._stored_angular_chart()
+                     if type(domain.support) in (Cylinder, Cone) and not _main_route(domain) else None)
     bounds = None
     for chain, loop, area in cycles:
         if area >= 0:
