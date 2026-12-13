@@ -57,6 +57,13 @@ def _ordered(values, cylinder, tolerance):
 _EVENT_ENVELOPE = 64*float(np.finfo(float).eps)
 
 
+def _r4_contexts_on():
+    """Whether an opt-in R4 context (angular patch or trim membership) is active (owner decision 111: with both
+    off the legacy routes answer as on main where the R4 certificate supports, or certifies, main's answer)."""
+    from .r4_trim_membership import trim_membership_enabled
+    return bool(angular_patch_enabled() or trim_membership_enabled())
+
+
 class EventMergeRefusal(GeometryError):
     """Owner decision 79: distinct angular chart events of a cylinder pair lie within the angular tolerance but
     farther apart than the rounding envelope. Merging them drops the cells between them (a near-double fold loses
@@ -549,6 +556,8 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         # consistency condition), or the pair refuses.
         from .r4_legacy_parallel_cylinders import certify_parallel_pair
         if all(frame == inverse for frame, inverse in frames):
+            # A7 (decision 111) kept, decision 112: with orthonormal frames the r4 producer's record (its order and
+            # bits) is the default route pinned by tests/test_r4_parallel_cylinders.py; main's order is not restored.
             result = parallel_cylinder_geometry(first, second, tolerance, check)
             certify_parallel_pair(first, second, result, tolerance, check)
             return result
@@ -627,10 +636,19 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
 
     # R4 E6 slice 3b: the records are proved against the exact verdict of the round supports (owner decision B), or
     # the pair refuses (NonparallelCylinderCertificateRefusal).
-    from .r4_legacy_nonparallel_cylinders import certified_support
+    from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal, certified_support
     # Owner decision 72 (a stated changed result): a refused record is repaired once from the exact events the float
     # event list misses; owner decision 76: the proved record is what is published.
-    return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check, nodes)
+    try:
+        return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check,
+                                 nodes)
+    except NonparallelCylinderCertificateRefusal as refusal:
+        # Owner decision 111 (C5): the exact verdict does not support a descending full turn (it cuts a closed
+        # turn at the stored start and runs upward). That is an unsupported input, not a disproof: with both R4
+        # contexts off main's record is published unproved, as on main; with a context on the refusal stands.
+        if refusal.reason != "descending_full_turn" or _r4_contexts_on():
+            raise
+        return records(events, transition)
 
 
 def _parallel(first, second, tolerance, candidates=None):

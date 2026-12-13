@@ -597,7 +597,52 @@ def _coaxial_rings(a, b, relation, tolerance, check):
     if section is None:
         entities = tuple(sorted((definition_checksum(a), definition_checksum(b))))
         raise AngularPatchRefusal("uncertified_coaxial_support", entities)
+    legacy = _legacy_coaxial_ring(a, b, sigma, along, ka, ra, constant, denominator, tolerance)
+    if legacy is not None and _r4_contexts_off() and _same_ring(legacy, section, tolerance):
+        # Owner decision 111 (A8): with both R4 contexts off main's ring is published unchanged (its bits) when
+        # the exact section has the same single ring over the same stored angles within the tolerance.
+        return legacy
     return section
+
+
+def _r4_contexts_off():
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return not (angular_patch_enabled() or trim_membership_enabled())
+
+
+def _legacy_coaxial_ring(a, b, sigma, along, ka, ra, constant, denominator, tolerance):
+    """Main's ``_coaxial_rings`` ring (``a`` the Cone), or None where main published no single ring."""
+    z = -constant / denominator
+    radius = ra + ka * z
+    if radius <= tolerance:
+        return None
+    za_lo, za_hi = _axial_range(a)
+    zb = sigma * (z - along)
+    zb_lo, zb_hi = _axial_range(b)
+    if not (za_lo - tolerance <= z <= za_hi + tolerance and zb_lo - tolerance <= zb <= zb_hi + tolerance):
+        return None
+    center = np.asarray(a.origin) + z * np.asarray(a.axis)
+    arc = EllipticArc(tuple(center), tuple(radius * np.asarray(a.radial_direction)),
+                      tuple(radius * np.asarray(a.circumferential_direction)),
+                      float(a.start_angle), float(a.sweep_angle))
+    return SupportIntersection(curves=(arc,))
+
+
+def _same_ring(legacy, section, tolerance):
+    """Exactly: ``section`` is one arc over the same stored angles as main's, and every point of main's arc is
+    within ``tolerance`` of the section's point at the same angle (the L1 sum of the center and both semi-axis
+    differences bounds that distance)."""
+    if section.coincident or section.points or section.segments or len(section.curves) != 1:
+        return False
+    (mine,), (theirs,) = legacy.curves, section.curves
+    if not isinstance(theirs, EllipticArc):
+        return False
+    if (float(mine.start_angle), float(mine.sweep_angle)) != (float(theirs.start_angle), float(theirs.sweep_angle)):
+        return False
+    gap = sum(abs(x - y) for field in ("center", "u_vector", "v_vector")
+              for x, y in zip(exact_vector(getattr(mine, field)), exact_vector(getattr(theirs, field)), strict=True))
+    return gap <= exact(tolerance)
 
 
 _FIRST_CHOICE = {}

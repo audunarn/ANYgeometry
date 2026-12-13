@@ -60,6 +60,8 @@ UNIT_ROUNDOFF = Fraction(1, 2**53)
 ROUNDING_ULPS = 64
 ROOT_WIDTH = Fraction(1, 2**90)
 BAND_DEPTH = 12
+#: Main's end window of the member roots (32 eps): a root this close beyond an end was main's to publish.
+END_WINDOW = Fraction(32, 2**52)
 #: Chart boxes the branch band proof (decision 61) may examine before it refuses (the 16 pieces included).
 BAND_BOXES = 4096
 
@@ -70,6 +72,13 @@ class R4MemberSupportRefusal(R4SupportRefusal):
 
 def _refuse(reason):
     raise R4MemberSupportRefusal(f"member support: {reason}")
+
+
+def _r4_contexts_off():
+    """Both opt-in R4 contexts (angular patch, trim membership) are off: owner decision 111 scope."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return not (angular_patch_enabled() or trim_membership_enabled())
 
 
 def _poll(check):
@@ -284,7 +293,12 @@ def _match(published, roots, tolerance, radius, residual, check):
             station, root = published[i], roots[j]
             # a root that may lie beyond an end is only matched by main's clamp station
             if (root.lo < 0 and station != 0) or (root.hi > 1 and station != 1):
-                cache[i, j] = False
+                # Owner decision 111: with both R4 contexts off, a contact wholly beyond an end but inside main's
+                # own 32 eps end window (no station is owed to it) may also stand behind any station within the
+                # bound: main's float root of a contact 5e-18 past the end lands at 1 - 2 ulp, its point 2e-16
+                # from the exact contact.  Farther exterior roots keep the clamp rule (Codex r1).
+                beyond = -END_WINDOW <= root.lo and root.hi < 0 or 1 < root.lo and root.hi <= 1+END_WINDOW
+                cache[i, j] = beyond and _r4_contexts_off() and within(station, root)
             else:
                 cache[i, j] = within(station, root)
         return cache[i, j]
@@ -1142,7 +1156,7 @@ def _form_value(engine, form, y):
     return total
 
 
-def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
+def _prove_branch_band(data, other, other_form, tol, check, pieces=16, references=None):
     """``None`` without declared identity (slice 1's contract): the exact branch lies within ``tol``
     of ``other`` over the whole chart.
 
@@ -1151,6 +1165,11 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
     small and its enclosure over the branch's own enclosure is sharp.  ``Q3`` is the exact pullback of
     ``other``'s stored equation: a plane ``a.(x-o)`` (distance ``|Q3|/|a|``) or a cylinder
     ``radial^2 - r^2`` (``|radial - r| = |Q3|/(radial + r) <= |Q3|/r``).  Other kinds are refused.
+
+    Owner decision 111 (C7): with both R4 contexts off, another kind (a cone without authored data, a
+    sphere or any general quadric) is proved against main's own ``None`` test, the first-order band
+    ``|Q| <= tol*|grad Q|`` of ``other``'s stored world equation at every branch point
+    (:func:`_prove_branch_gradient_band`, as decision 64 and the quadric route of lines and arcs).
 
     Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
     through a ruling-line branch), R4 decision 61: the resultant quotient (:class:`_BandQuotient`) on
@@ -1161,6 +1180,10 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16):
         limit = tol*tol*sum(Fraction(v)**2 for v in other.axis)       # bound of Q3^2
     elif other.kind == "cylinder" and Fraction(other.radius) > 0:
         limit = (tol*Fraction(other.radius))**2
+    elif references is not None and _r4_contexts_off():
+        world = _symmetric_form(other.exact_relative((0., 0., 0.)))
+        _prove_branch_gradient_band(data, world, other_form, references, tol, check)
+        return
     else:
         _refuse("a branch lies on a support only by declared identity, or within a proved plane/cylinder band")
     flat2 = [v for row in data.second_form[0] for v in row]+list(data.second_form[1])+[data.second_form[2]]
@@ -1499,7 +1522,8 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
             reference.append(_support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin))
         if any(_proportional(form, other_form) for form in reference):
             return None
-        _prove_branch_band(data, other, other_form, tol, check)    # nine samples are not a certificate
+        _prove_branch_band(data, other, other_form, tol, check,    # nine samples are not a certificate
+                           references=reference)
         return None
     a3, b3, c3 = data.abc_polynomials(other_form)
     data.linear3 = _pzero(a3)
