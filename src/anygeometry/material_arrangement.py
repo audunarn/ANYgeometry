@@ -52,25 +52,36 @@ _EPS = float(np.finfo(float).eps)
 _CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
 
 
+def _contexts_off(domain) -> bool:
+    """Both R4 contexts are off at call time and ``domain`` carries no authored R4 binding."""
+    from .r4_angular_patch import angular_patch_enabled
+    return (not _r4_trim.trim_membership_enabled() and not angular_patch_enabled()
+            and getattr(domain, "_r4_binding", None) is None)
+
+
 def _main_route(domain) -> bool:
-    """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry)."""
-    return _CONTEXTS_OFF_ROUTE.get() == "main" and type(domain.support) in (Cylinder, Cone)
+    """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry). The retry is bound to
+    the domain it was taken for and holds only while both contexts are still off at call time (G11: a callback
+    that enables a context, or queries another domain, must not inherit the retry)."""
+    route = _CONTEXTS_OFF_ROUTE.get()
+    return (type(route) is tuple and route[0] == "main" and route[1] is domain
+            and type(domain.support) in (Cylinder, Cone) and _contexts_off(domain))
 
 
 def _fallback_eligible(domain, *, admitted_too=False) -> bool:
     """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call only)."""
     if _CONTEXTS_OFF_ROUTE.get() is not None or type(domain.support) not in (Cylinder, Cone):
         return False
-    from .r4_angular_patch import angular_patch_enabled
-    if _r4_trim.trim_membership_enabled() or angular_patch_enabled() or getattr(domain, "_r4_binding", None) is not None:
+    if not _contexts_off(domain):
         return False
     partial = getattr(domain, "_default_partial_trim", None)
     return admitted_too or partial is None or partial[0] is None
 
 
-def _with_main_fallback(attempt, fallback, eligible_error):
-    """``attempt()`` as a default-route attempt; ``fallback()`` on main's route when it refuses with an error
-    ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the refusal)."""
+def _with_main_fallback(domain, attempt, fallback, eligible_error):
+    """``attempt()`` as a default-route attempt; ``fallback()`` on main's route for ``domain`` when it refuses with
+    an error ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the
+    refusal)."""
     token = _CONTEXTS_OFF_ROUTE.set("r4")
     try:
         return attempt()
@@ -79,7 +90,7 @@ def _with_main_fallback(attempt, fallback, eligible_error):
             raise
     finally:
         _CONTEXTS_OFF_ROUTE.reset(token)
-    token = _CONTEXTS_OFF_ROUTE.set("main")
+    token = _CONTEXTS_OFF_ROUTE.set(("main", domain))
     try:
         return fallback()
     finally:
@@ -87,16 +98,35 @@ def _with_main_fallback(attempt, fallback, eligible_error):
 
 
 def _unsupported_default_refusal(error) -> bool:
-    """An unsupported-source refusal of the default angular route: the stored-chart loop cannot bind a boundary
-    (``angular_loop_source``) or a partial face has no admitted certificate. Membership-band, closure, lift and
-    input-range refusals of a bound default route are owner-approved and pinned (decision 112): never replaced."""
+    """An unsupported-source refusal of the default angular route: the stored-chart loop cannot bind a
+    CylinderIntersectionCurve boundary span (``angular_loop_source``, no published-output bound) or a partial face
+    has no admitted certificate. Only these exact refusals qualify (G11): a query whose own carrier does not
+    match the face (``angular_loop_source`` on the query station), membership-band, closure, lift and
+    input-range refusals of a bound default route are never replaced (decision 112)."""
     if not isinstance(error, _r4_trim.TrimMembershipRefusal):
         return False
-    return error.predicate == "angular_loop_source" or (
+    return (error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND) or (
         error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
 
 
+def _query_on_face_carrier(domain, curve) -> bool:
+    """Whether a query curve may take main's projected route on ``domain``: a CylinderIntersectionCurve query must
+    have the face's own Cylinder as an identical carrier (the default route's exact field test); otherwise its
+    projection may land inside the face from off the surface, so the refusal stands (G11, fail closed)."""
+    if type(curve) is not CylinderIntersectionCurve:
+        return True
+    support = domain.support
+    if type(support) is not Cylinder:
+        return False
+    from .exact_predicates import exact
+    return any(exact(source.radius) == exact(support.radius)
+               and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
+                       for name in ("origin", "axis", "radial_direction"))
+               for source in (curve.first, curve.second))
+
+
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
+_LOOP_SPAN_UNBOUND = "CylinderIntersectionCurve span has no published-output bound"
 
 
 # Domain of the T2-0 vertex-junction rule (contract decision, 2026-10-29).
@@ -1079,7 +1109,7 @@ class MaterialDomain:
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             return _with_main_fallback(
-                lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary),
+                self, lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary),
                 lambda: self._contains_loop_main(loop, uv, tolerance, boundary=boundary), _unsupported_default_refusal)
         return self._contains_loop_default(loop, uv, tolerance, boundary=boundary)
 
@@ -1283,9 +1313,9 @@ class MaterialDomain:
             return self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary)
         if _fallback_eligible(self):
             return _with_main_fallback(
-                lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary),
+                self, lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary),
                 lambda: self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary),
-                _unsupported_default_refusal)
+                lambda error: _unsupported_default_refusal(error) and _query_on_face_carrier(self, curve))
         return self._contains_default(curve, parameter, tolerance, boundary=boundary)
 
     def _contains_default(self, curve, parameter, tolerance, *, boundary=True):
@@ -3254,12 +3284,12 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
         raise GeometryError(f"arrangement seam_policy must be one of {ARRANGEMENT_SEAM_POLICIES}")
-    context = _junction_bounds_policy(False) if max_predicates is not None else nullcontext()
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
     traces = tuple(traces)
 
     def run():
-        with context:
+        # A fresh policy per attempt: the generator context manager cannot be re-entered by the retry (G11).
+        with _junction_bounds_policy(False) if max_predicates is not None else nullcontext():
             return _arrange_material(domain, traces, tolerance=tolerance,
                                      cancellation_check=cancellation_check, max_predicates=max_predicates,
                                      area_tolerance=area_tolerance, points=points, **options)
@@ -3269,7 +3299,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
     # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
     unadmitted = _fallback_eligible(domain)
-    return _with_main_fallback(run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
+    return _with_main_fallback(domain, run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
                                or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE))
 
 
