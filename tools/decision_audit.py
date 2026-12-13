@@ -152,7 +152,7 @@ INVENTORY: tuple[InventoryEntry, ...] = (
     _e("B7", "batch_intersections", r"_apply_intersections_in_place",
        region=(r"for fraction in sorted\(values\)", r"len\(stations\) != 1|unique")),
     _e("B8", "arrangement_geometry", r"line_curve_junctions|ellipse_curve_junctions"),
-    _e("B9", "member_arrangements", r"_support_roots", text=r"root\.witness|32\*np\.finfo"),
+    _e("B9", "member_arrangements", r"(?:_support_roots|_legacy_cylinder_roots)", text=r"root\.witness|32\*np\.finfo"),
     _e("B10", "arrangement_geometry", r"_point_parameters", region=(r"isinstance\(curve, BezierPath\)", r"raise GeometryError")),
     _e("B11", "batch_intersections", r"_apply_intersections_in_place\.edge", text=r"evaluate\(0\.\)"),
     _e("B11", "material_arrangement", r"(?:arrange_material|_arrange_material_once)",

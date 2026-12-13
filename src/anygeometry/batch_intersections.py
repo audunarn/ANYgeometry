@@ -3216,9 +3216,9 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
 
 
 def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
-    policy = _preparation_policy(policy, _seam_policy)
-    return _prepare_intersections(model, operands, policy=policy, route=None,
-                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=None)
+    # The qualified candidate enters the same planner frame as the serial call (main's route).
+    return _plan_intersections(model, operands, policy=policy, _planning_mode="exact",
+                               _seam_policy=_seam_policy, _stages=_stages)
 
 
 def _r4_routes_active():
