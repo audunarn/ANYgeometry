@@ -86,8 +86,25 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     extra = {} if authored is None else {"authored": authored}      # the call is unchanged for other supports
     quadric = QuadricSupport.from_surface(quadric)
     # the proof's acceptance depends on the R4 contexts (owner decision 111: contexts-off-only routes), so an
-    # answer is remembered per context state and never read under the other (Codex R7)
+    # answer is remembered per context state and never read under the other (Codex R7).  The state is
+    # snapshotted ONCE here: the solve and its certification read only the snapshot, and an answer is stored
+    # only when the live state still equals it at the end (a callback that toggles a context mid-solve must
+    # not poison the memo, Codex round 7)
+    from .r4_legacy_member_support import solve_contexts
     contexts = _r4_context_state()
+
+    def solve(**options):
+        with solve_contexts(contexts):
+            return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **options, **extra)
+
+    def store(entry, result):
+        with _MEMO_LOCK:
+            if _live_r4_context_state() != contexts:
+                return                                      # the state changed during the solve: keep nothing
+            if len(_MEMO) >= _MEMO_SIZE:
+                _MEMO.pop(next(iter(_MEMO)), None)          # oldest first: plans are local in time
+            _MEMO[entry] = result
+
     if not certify_roots:
         key = ((curve, quadric, tolerance, contexts) if authored is None
                else (curve, quadric, tolerance, authored, contexts))
@@ -99,39 +116,38 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
             except KeyError:
                 pass
         except TypeError:
-            return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False,
-                                        **extra)
-        result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, certify_roots=False, **extra)
-        with _MEMO_LOCK:
-            # a proved None is the certified answer; main's unproved tuple is kept under
-            # its own key, never read by a certified query
-            if len(_MEMO) >= _MEMO_SIZE:
-                _MEMO.pop(next(iter(_MEMO)), None)
-            _MEMO[key if result is None else ("unproved", key)] = result
+            return solve(certify_roots=False)
+        result = solve(certify_roots=False)
+        # a proved None is the certified answer; main's unproved tuple is kept under
+        # its own key, never read by a certified query
+        store(key if result is None else ("unproved", key), result)
         return result
     try:
         key = ((curve, quadric, tolerance, contexts) if authored is None
                else (curve, quadric, tolerance, authored, contexts))
         hash(key)
     except TypeError:
-        return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **extra)
+        return solve()
     try:
         return _MEMO[key]
     except KeyError:
         pass
-    result = _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **extra)
-    with _MEMO_LOCK:
-        if len(_MEMO) >= _MEMO_SIZE:
-            _MEMO.pop(next(iter(_MEMO)), None)             # oldest first: plans are local in time
-        _MEMO[key] = result
+    result = solve()
+    store(key, result)
     return result
 
 
 def _r4_context_state():
-    """``(angular patch, trim membership)`` switch state, part of every memo key."""
-    from .r4_angular_patch import angular_patch_enabled
-    from .r4_trim_membership import trim_membership_enabled
-    return bool(angular_patch_enabled()), bool(trim_membership_enabled())
+    """``(angular patch, trim membership)`` switch state, part of every memo key: the active solve's snapshot
+    when this query runs inside one, else the live state."""
+    from .r4_legacy_member_support import r4_contexts
+    return tuple(r4_contexts())
+
+
+def _live_r4_context_state():
+    """The live ``(angular patch, trim membership)`` switch state."""
+    from .r4_legacy_member_support import live_r4_contexts
+    return tuple(live_r4_contexts())
 
 
 def _authored_cone(surface):

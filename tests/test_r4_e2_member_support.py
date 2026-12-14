@@ -41,16 +41,29 @@ def roots(curve, support=C, tolerance=0.):
     return result if result is None else tuple(result)
 
 
+class _Refused:
+    """Expected outcome: the typed refusal (owner decision 123)."""
+
+    def __repr__(self):
+        return "REFUSED"
+
+
+REFUSED = _Refused()
+
+
 @pytest.mark.parametrize("curve, tolerance, expected", [
-    # end windows: main clamps a root within 32 eps of an end onto the end
-    (L(1+2**-50, 2), 0., (0.,)),
-    (L(0, 1-2**-50), 0., (1.,)),
-    (B([0, .5, math.nextafter(1, 0)]), 0., (1.,)),
-    (A(0, 2, 1, 0, math.pi/2), 0., (1.,)),
-    (A(0, 2, 1, math.pi/2, -math.pi/2), 0., (0.,)),
-    (A(0, 1, 2, 0, math.tau), 0., (0., .5, 1.)),
-    (A(0, 1, 2, 0, -math.tau), 0., (0., .5, 1.)),
-    (L(0, 1, 2**-30), 0., (1.,)),
+    # end windows: main clamps a root within 32 eps of an end onto the end.
+    # Owner decision 123 (rule S1-b, decisions 120-122): at tolerance exactly 0 main's stations, 1e-16..1e-15
+    # off the exact contact's binary64 rounding cell, are typed refusals; main's answers were, in order:
+    # (0.,), (1.,), (1.,), (1.,), (0.,), (0., .5, 1.), (0., .5, 1.), (1.,)
+    (L(1+2**-50, 2), 0., REFUSED),
+    (L(0, 1-2**-50), 0., REFUSED),
+    (B([0, .5, math.nextafter(1, 0)]), 0., REFUSED),
+    (A(0, 2, 1, 0, math.pi/2), 0., REFUSED),
+    (A(0, 2, 1, math.pi/2, -math.pi/2), 0., REFUSED),
+    (A(0, 1, 2, 0, math.tau), 0., REFUSED),
+    (A(0, 1, 2, 0, -math.tau), 0., REFUSED),
+    (L(0, 1, 2**-30), 0., REFUSED),
     (L(.99, 1.01), .02, (0.5000000000000003,)),
     (B([1.09375, 1.1875, 1]), .125, (0.9999999999999998,)),
     (B([0, .25, .5, .75, 2], 0, .5), 1e-10, (0.7244919590005154,)),
@@ -59,6 +72,10 @@ def roots(curve, support=C, tolerance=0.):
     (LinePath((1, 0, 0), (1, 0, 1)), 1e-9, None),
 ])
 def test_main_answers_are_kept_bit_identical(curve, tolerance, expected):
+    if expected is REFUSED:     # owner decision 123: tolerance 0 only
+        with pytest.raises(R4MemberSupportRefusal, match="do not correspond"):
+            roots(curve, tolerance=tolerance)
+        return
     assert roots(curve, tolerance=tolerance) == expected
 
 
@@ -138,8 +155,11 @@ def _random_cases():
 def test_random_differential_answers_are_main_or_refused_at_zero_tolerance():
     """1536 seeded cases (the handover's 768 plus two cones): identical to main or refused.
 
-    The one refusal is at tolerance 0, where main's float world point misses the
-    exact contact by more than 64 ulp of the contact.
+    Every refusal is at tolerance exactly 0, and every case at tolerance > 0 equals
+    main's answer.  Owner decision 123 / coordinator decision 124 (rule S1-b): at
+    tolerance 0 main's station points lie off the exact contact's binary64 rounding
+    cell, so they refuse (measured: 239 of the 240 tolerance-0 cases with stations;
+    before S1-b the pin was 1 refusal).
     """
     from anygeometry.quadric_events import _legacy_curve_quadric_roots
     from anygeometry.quadric_algebra import QuadricSupport
@@ -157,7 +177,8 @@ def test_random_differential_answers_are_main_or_refused_at_zero_tolerance():
             refused += 1
             continue
         assert result == main
-    assert refused == 1
+    # decisions 123/124: the structural fact (refusals only at tolerance 0, checked above), not a count
+    assert refused > 0
 
 
 # -- Codex round 1 (GPT 6.2 Sol) repros ------------------------------------------------------------

@@ -21,12 +21,22 @@ cylinder:
   curve point from the run's first to its last root, so no excursion is
   hidden); a root whose enclosure reaches below 0 (above 1) may only be matched
   by the station 0 (1), which is main's clamp to the end.  Each published station ``p`` and its root
-  ``rho`` satisfy ``|C(p)_published - C(rho)|_1 <= tol + ROUNDING_ULPS*u*scale``,
-  holds for every root of the station's run, where ``C(p)_published`` is the float evaluation of the curve at ``p`` (the
-  world point the member route publishes) and ``scale`` is the larger of the
-  cylinder radius (0 on other quadrics) and a lower bound of the largest
-  coordinate magnitude of the exact contact ``C(rho)`` (a rounding bound of the
-  contact itself, not of the curve's extent).
+  ``rho`` satisfy, for every root of the station's run, the rounding-cell rule
+  (owner decisions 120-123, rule S1-b)
+  ``sum_i max(0, |C_i(p)_published - C_i(rho)| - ulp(C_i(rho))/2) <= tol``,
+  evaluated exactly (``Fraction``; the contact ``C(rho)`` by a proved
+  enclosure, each coordinate's half ulp taken at the enclosure's smallest
+  magnitude), where ``C(p)_published`` is the float evaluation of the curve at
+  ``p`` (the world point the member route publishes) read as a rational: the
+  published point lies within ``tol`` (L1) of the binary64 rounding cell of the
+  exact contact.  Each coordinate forgives only its own half ulp; there is no
+  scale-wide rounding allowance, so no coordinate (axial or otherwise) pays for
+  another's error.  The branch matcher uses the same rule with its reach
+  (``scale*tol``, the fold/grazing window ``FOLD_GRAZING_BOUND_SCALE*tol``).
+  Consequence (owner decision 123): at ``tol == 0`` a station that main
+  rounded off the exact contact's rounding cell is refused, not published.
+  The same snapshot of the R4 context state (``solve_contexts``) is read by a
+  whole solve and its certification.
 
 Publication approximation of the quadric route (``curve_quadric_roots``): there
 ``None`` is proved against main's first-order band ``|Q(C)| <= tol*|grad Q(C)|``,
@@ -46,6 +56,8 @@ No float midpoint of a root bracket is published: the published stations are
 main's floats, only checked here.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from fractions import Fraction
 from math import comb
@@ -74,11 +86,44 @@ def _refuse(reason):
     raise R4MemberSupportRefusal(f"member support: {reason}")
 
 
-def _r4_contexts_off():
-    """Both opt-in R4 contexts (angular patch, trim membership) are off: owner decision 111 scope."""
+#: ``(angular patch, trim membership)`` state snapshotted once at the entry of a solve (``solve_contexts``).
+#: Every context read of the solve and of its certification uses it, so a cancellation callback that toggles
+#: a context mid-solve cannot mix the two states' acceptance rules (Codex round 7).  A ContextVar: per thread,
+#: and a worker run under ``copy_context`` inherits the snapshot only while the solve runs.
+_SOLVE_CONTEXTS = ContextVar("r4_member_solve_contexts", default=None)
+
+
+def live_r4_contexts():
+    """The live ``(angular patch, trim membership)`` switch state (no snapshot)."""
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import trim_membership_enabled
-    return not (angular_patch_enabled() or trim_membership_enabled())
+    return bool(angular_patch_enabled()), bool(trim_membership_enabled())
+
+
+def r4_contexts():
+    """The solve's snapshot when one is active, else the live state."""
+    snapshot = _SOLVE_CONTEXTS.get()
+    return live_r4_contexts() if snapshot is None else snapshot
+
+
+@contextmanager
+def solve_contexts(state=None):
+    """Snapshot the R4 context state for one solve (``state`` or the live one); an active snapshot is kept."""
+    if _SOLVE_CONTEXTS.get() is not None:
+        yield _SOLVE_CONTEXTS.get()
+        return
+    snapshot = live_r4_contexts() if state is None else tuple(state)
+    token = _SOLVE_CONTEXTS.set(snapshot)
+    try:
+        yield snapshot
+    finally:
+        _SOLVE_CONTEXTS.reset(token)
+
+
+def _r4_contexts_off():
+    """Both opt-in R4 contexts (angular patch, trim membership) are off: owner decision 111 scope (read from
+    the solve's snapshot when one is active)."""
+    return not any(r4_contexts())
 
 
 def _poll(check):
@@ -262,12 +307,51 @@ def _arc_point_boxes(center, u, v, angle, hi=None):
 
 # -- correspondence ---------------------------------------------------------------
 
-def _match(published, roots, tolerance, radius, residual, check, inert=(False, False, False)):
+def _half_ulp(magnitude):
+    """Exactly half the binary64 ulp at the magnitude ``magnitude >= 0`` (subnormal spacing below 2^-1022)."""
+    m = Fraction(magnitude)
+    if m < Fraction(1, 2**1022):
+        return Fraction(1, 2**1075)
+    exponent = m.numerator.bit_length()-m.denominator.bit_length()
+    if Fraction(2)**exponent > m:
+        exponent -= 1                                   # floor(log2 m)
+    return Fraction(2)**(min(exponent, 1023)-53)
+
+
+class _Residual:
+    """A station's residual to an exact contact (enclosure): per world coordinate an upper bound ``errors[i]``
+    of ``|P_i - C_i|`` and a lower bound ``magnitudes[i]`` of ``|C_i|`` over the enclosure, plus an L1
+    ``slack`` the enclosure adds on top of the coordinates (e.g. the curve's motion across a root bracket).
+    A plain slotted class without annotations: the planning ledger admits no annotation closures."""
+    __slots__ = ("slack", "errors", "magnitudes")
+
+    def __init__(self, slack, errors, magnitudes):
+        self.slack, self.errors, self.magnitudes = slack, tuple(errors), tuple(magnitudes)
+
+    def distance(self):
+        """Upper bound of the L1 distance ``|P - C|_1``."""
+        return self.slack+sum(self.errors)
+
+    def excess(self):
+        """Upper bound of ``sum_i max(0, |P_i - C_i| - ulp(C_i)/2)``: how far (L1) ``P`` lies beyond the
+        binary64 rounding cell of the exact contact.  Each coordinate forgives only its own half ulp, taken
+        at the smallest magnitude of the enclosure (fail closed)."""
+        return self.slack+sum(max(Fraction(0), e-_half_ulp(m)) for e, m in zip(self.errors, self.magnitudes))
+
+
+def _excess(bound):
+    """``_Residual.excess``; a plain ``(distance, ...)`` residual has no per-coordinate data: its distance."""
+    return bound.excess() if isinstance(bound, _Residual) else Fraction(bound[0])
+
+
+def _match(published, roots, tolerance, radius, residual, check):
     """Order-preserving one-to-one correspondence of main's stations and exact roots.
 
-    ``residual(station, root)`` returns an upper bound of the L1 distance from the
-    published world point at ``station`` to the exact contact, and a lower bound
-    of the contact's largest coordinate magnitude.
+    ``residual(station, root)`` returns a ``_Residual`` of the published world point
+    at ``station`` against the exact contact (or a plain ``(distance, ...)`` tuple,
+    then read without rounding forgiveness).  A pairing is accepted iff
+    ``_Residual.excess() <= tolerance`` exactly (owner decision 122a, rule S1-b).
+    ``radius`` is unused (kept for the call signature).
     """
     published = tuple(published)
     if any(not 0 <= station <= 1 for station in published):
@@ -285,21 +369,9 @@ def _match(published, roots, tolerance, radius, residual, check, inert=(False, F
             bound = residual(station, box)
         except R4MemberSupportRefusal:
             return False  # no enclosure for this pairing: another pairing may still prove the answer
-        distance, magnitude = bound[:2]
-        if not distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude):
-            return False
-        if not any(inert):
-            return True
-        if len(bound) != 4:
-            return False                # no per-coordinate bound: fail closed
-        errors, magnitudes = bound[2:]
-        # Codex R7: a world coordinate that does not enter the support's equation (the axial one of an axis-aligned
-        # cylinder) forgives only its own error, by its own magnitude; the others share the scale of the coordinates
-        # that enter the equation, so a far axial coordinate cannot pay for a radial error.  Never looser than above.
-        scale = max([radius]+[m for m, skip in zip(magnitudes, inert, strict=True) if not skip])
-        forgiven = sum(min(e, ROUNDING_ULPS*UNIT_ROUNDOFF*m)
-                       for e, m, skip in zip(errors, magnitudes, inert, strict=True) if skip)
-        return distance-forgiven <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*scale
+        # rule S1-b: the published point lies within ``tol`` (L1) of the binary64 rounding cell of the exact
+        # contact; no scale-wide allowance, so no coordinate (axial or not) pays for another's error
+        return _excess(bound) <= tolerance
 
     def fits(i, j):
         if (i, j) not in cache:
@@ -407,7 +479,7 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         _refuse("published station lies outside the curve")
     if any(not a < b for a, b in zip(published, published[1:])):
         _refuse("published stations are not strictly increasing")
-    bound = scale*tolerance
+    bound = scale*Fraction(tolerance)
 
     def optional(root):
         return root.hi < 0 or root.lo > 1 or id(root) in ghosts
@@ -420,10 +492,10 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
 
     def within(station, box, reach=bound):
         try:
-            distance, magnitude = residual(station, box)
+            excess = _excess(residual(station, box))
         except R4MemberSupportRefusal:
             return False
-        return distance <= reach+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude
+        return excess <= reach              # rule S1-b with the branch reach, as in ``_match``
 
     def fits_wide(i, j):
         if (i, j, "wide") not in cache:
@@ -432,7 +504,7 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
             named = fold_end is not None and fold_end(station) and (not ghost or at_end(station, roots[j]))
             if not named and not ghost:
                 named = grazing is not None and grazing(station)
-            cache[i, j, "wide"] = (named and within(station, roots[j], FOLD_GRAZING_BOUND_SCALE*tolerance)
+            cache[i, j, "wide"] = (named and within(station, roots[j], FOLD_GRAZING_BOUND_SCALE*Fraction(tolerance))
                                    and nearest is not None and nearest(station, roots[j]))
         return cache[i, j, "wide"]
 
@@ -551,8 +623,9 @@ def _polynomial_sum(length, *terms):
 
 
 def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check, *, authored=None):
-    return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
-                                                    origin, guarded, authored), _contexts_off_check(check))
+    with solve_contexts():
+        return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
+                                                        origin, guarded, authored), _contexts_off_check(check))
 
 
 def authored_cone_relative(quadric, authored, frame_origin):
@@ -627,8 +700,7 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
                                  (-1, _harmonic_product(value, value)))
             _prove_nonnegative_harmonic(band, *sorted((start, start+sweep)), check)
             return None
-        _certify_arc_roots(curve, tuple(coefficients), center, u, v, start, sweep, tol, published, check,
-                           Fraction(0), _inert_quadric(matrix, linear))
+        _certify_arc_roots(curve, tuple(coefficients), center, u, v, start, sweep, tol, published, check)
         return published
     # Owner decision 79 part 2 (stated, not fixed): the first-order band below is not a
     # length band.  On a cone it can accept a line up to 1.0165*tol off (measured).
@@ -648,46 +720,30 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
                                    (-1, _polynomial_product(value, value)))
             _prove_polynomial_band(band, Fraction(0), None, check)
             return None
-        _certify_polynomial_roots(controls, tuple(coefficients), tol, curve, published, check,
-                                  inert=_inert_quadric(matrix, linear))
+        _certify_polynomial_roots(controls, tuple(coefficients), tol, curve, published, check)
         return published
     _refuse("the member curve type has no certified quadric support proof")
 
 
-def _charged(distance, errors, magnitudes):
-    """``(distance, magnitude, errors, magnitudes)`` of a residual: the largest coordinate magnitude of the
-    contact (the contract's rounding scale) and, per world coordinate, the error and contact magnitude (Codex R7)."""
-    return distance, max(magnitudes), tuple(errors), tuple(magnitudes)
+def _box_residual(position, boxes, slack=Fraction(0)):
+    """``_Residual`` of the exact point ``position`` against per-coordinate contact enclosures ``boxes``."""
+    errors = tuple(max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes, strict=True))
+    magnitudes = tuple(min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else Fraction(0)
+                       for box in boxes)
+    return _Residual(slack, errors, magnitudes)
 
 
-def _inert_quadric(matrix, linear):
-    """World coordinates the exact quadric equation does not depend on (zero row and linear term)."""
-    return tuple(linear[i] == 0 and all(matrix[i][j] == 0 and matrix[j][i] == 0 for j in range(3))
-                 for i in range(3))
-
-
-def _inert_cylinder(axis):
-    """The axial world coordinate of a cylinder whose axis is a coordinate axis (it enters no radial term)."""
-    nonzero = [i for i in range(3) if axis[i] != 0]
-    return tuple(len(nonzero) == 1 and i == nonzero[0] for i in range(3))
-
-
-def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check, radius,
-                       inert=(False, False, False)):
+def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check):
     roots = _arc_roots(coefficients, start, sweep, check)
 
     def residual(station, root):
         position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
         low, high = sorted((start+sweep*root.lo, start+sweep*root.hi))
-        boxes = _arc_point_boxes(center, u, v, low, high)
-        errors = [max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes)]
-        magnitudes = [min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else 0 for box in boxes]
-        return _charged(sum(errors), errors, magnitudes)
-    _match(published, roots, tol, radius, residual, check, inert)
+        return _box_residual(position, _arc_point_boxes(center, u, v, low, high))
+    _match(published, roots, tol, Fraction(0), residual, check)
 
 
-def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check, radius=Fraction(0),
-                              inert=(False, False, False)):
+def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check):
     roots = _polynomial_roots(coefficients, check)
     power = bezier_power(controls)
 
@@ -703,9 +759,11 @@ def _certify_polynomial_roots(controls, coefficients, tol, curve, published, che
         speed = sum(k*_l1(vector)*reach**(k-1) for k, vector in enumerate(power) if k)
         slack = speed*(root.hi-root.lo)
         contact = point(root.lo)
-        errors = [abs(a-b) for a, b in zip(position, contact, strict=True)]
-        return _charged(sum(errors)+slack, errors, [max(Fraction(0), abs(c)-slack) for c in contact])
-    _match(published, roots, tol, radius, residual, check, inert)
+        # every contact of the bracket lies within ``slack`` (L1) of ``contact``: its coordinates are charged
+        # in full, and each coordinate's half ulp is read at the bracket's smallest magnitude
+        return _Residual(slack, tuple(abs(a-b) for a, b in zip(position, contact, strict=True)),
+                         tuple(max(Fraction(0), abs(c)-slack) for c in contact))
+    _match(published, roots, tol, Fraction(0), residual, check)
 
 
 class _CheckRaised(Exception):
@@ -749,8 +807,9 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
 
     if published is not None and not certify_roots:
         return published
-    return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
-                   _contexts_off_check(check))
+    with solve_contexts():
+        return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
+                       _contexts_off_check(check))
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
@@ -791,7 +850,7 @@ def _certify_cylinder(curve, support, tolerance, published, check):
         center, u, v = (exact_vector(curve.center), exact_vector(curve.u_vector),
                         exact_vector(curve.v_vector))
         _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, _scalar(tolerance),
-                           published, check, radius, _inert_cylinder(axis))
+                           published, check)
         return published
     if isinstance(curve, (LinePath, BezierPath)):
         points = (curve.start, curve.end) if isinstance(curve, LinePath) else curve.controls
@@ -801,8 +860,7 @@ def _certify_cylinder(curve, support, tolerance, published, check):
         if published is None:
             _prove_polynomial_band(coefficients, lower, upper, check)
             return None
-        _certify_polynomial_roots(controls, coefficients, _scalar(tolerance), curve, published, check,
-                                  radius, _inert_cylinder(axis))
+        _certify_polynomial_roots(controls, coefficients, _scalar(tolerance), curve, published, check)
         return published
     _refuse("the member curve type has no certified cylinder support proof")
 
@@ -1570,7 +1628,8 @@ def certify_branch_support(curve, other, tolerance, published, check, *, authore
             from .quadric_events import _authored_cone
             cone = _authored_cone(other)
         return _certify_branch(curve, other, tolerance, published, guarded, cone)
-    return _proved(body, _contexts_off_check(check))
+    with solve_contexts():
+        return _proved(body, _contexts_off_check(check))
 
 
 def _certify_branch(curve, other, tolerance, published, check, authored=None):
@@ -1701,10 +1760,10 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
                 world = data.world(engine, reference)
             except _BudgetExhausted:
                 continue
-            distance = spread+sum(max(abs(value-b.lo), abs(value-b.hi)) for value, b in zip(position, world))
-            magnitude = max(min(abs(b.lo), abs(b.hi)) if b.lo > 0 or b.hi < 0 else 0 for b in world)
-            if best is None or distance < best[0]:
-                best = (distance, magnitude)
+            bound = _box_residual(position, world, spread)
+            distance = bound.distance()
+            if best is None or distance < best.distance():
+                best = bound
             if distance <= tol:
                 break
         if best is None:
@@ -1719,8 +1778,8 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         value = sum(matrix[i][j]*x[i]*x[j] for i in range(3) for j in range(3))
         value += 2*sum(linear[i]*x[i] for i in range(3))+constant
         gradient = [sum((matrix[i][j]+matrix[j][i])*x[j] for j in range(3))+2*linear[i] for i in range(3)]
-        reach = tol+ROUNDING_ULPS*UNIT_ROUNDOFF*max(map(abs, x))
-        return value*value <= reach*reach*sum(g*g for g in gradient)
+        # eligibility only (the bound is proved by ``within``): exact first-order band at ``tol``, no allowance
+        return value*value <= tol*tol*sum(g*g for g in gradient)
     everywhere = []                             # every resultant root, not only those near the chart
 
     def nearest(station, root):
@@ -1731,7 +1790,7 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
             if data.angular and len(_ptrim(polynomial))-1 < 4*factors:
                 everywhere.append(None)         # u = pi
         position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
-        reach = NEAREST_SLACK*residual(station, root)[0]
+        reach = NEAREST_SLACK*residual(station, root).distance()
         return all(_apart(data, position, source, other_form, reach, check, paired=source == root.source)
                    for source in everywhere
                    if not (one_point(source) if source == root.source else infinite(source)))
