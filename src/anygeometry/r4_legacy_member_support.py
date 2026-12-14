@@ -1545,16 +1545,22 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         _prove_branch_gradient_band(data, world_form, other_form, [data.second_form], tol, check)
         return None
     if published is None:
-        parents = [curve.second]
-        if data.angular:
-            parents.append(curve.first.quadric())
-        if _identity_transform(curve.transform) and other in parents:
+        # Identity and proportionality are proofs only for the second support, on which the branch lies
+        # exactly.  The first support's stored quadric is its nominal equation, which need not vanish on its
+        # exact rulings (a rounded frame, Codex R2/R3): equality with it or a multiple of it falls through to
+        # the distance proof below, as any other quadric.
+        if _identity_transform(curve.transform) and other == curve.second:
             return None
-        reference = [data.second_form]
-        if data.angular:
-            reference.append(_support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin))
-        if any(_proportional(form, other_form) for form in reference):
+        if _proportional(data.second_form, other_form):
             return None
+        if data.angular:
+            first = _support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin)
+            if other == curve.first.quadric() or _proportional(first, other_form):
+                # the first support's nominal equation: its exact values on the branch are the ruling
+                # harmonics (small up to the frame rounding), so the second-order distance proof is sharp
+                world = _symmetric_form(other.exact_relative((0., 0., 0.)))
+                _prove_branch_gradient_band(data, world, other_form, [data.second_form], tol, check)
+                return None
         # only the second support is exact on the branch: the first support's stored quadric form need not
         # vanish on its exact rulings (a rounded frame, Codex R2), whose own values are the harmonics
         _prove_branch_band(data, other, other_form, tol, check,    # nine samples are not a certificate
