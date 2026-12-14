@@ -75,12 +75,21 @@ class _RouteFrame:
         self.domain, self.route, self.parent = domain, route, parent
 
 
-def _active_route(domain):
-    """The route ("r4" attempt or "main" retry) of the innermost open frame for ``domain``; None outside one."""
+def _active_route(domain, *, callbacks_outside=True):
+    """The route ("r4" attempt or "main" retry) of the innermost open frame for ``domain``; None outside one.
+
+    G26: the caller's cancellation callback of ``arrange_material`` runs under a ``"callback"`` frame for the
+    arranged domain: a query the callback makes about that domain is a standalone query (its own default attempt,
+    fallback and agreement guard), not part of the arrangement's attempt or retry, so with ``callbacks_outside``
+    (every routing decision) the walk stops there as outside any frame. ``callbacks_outside=False`` (the
+    introspection ``_main_route``) skips the marker and reports the arrangement's own route."""
     frame = _CONTEXTS_OFF_ROUTE.get()
     while frame is not None:
         if frame.domain is domain and frame.route is not None:
-            return frame.route
+            if frame.route != "callback":
+                return frame.route
+            if callbacks_outside:
+                return None
         frame = frame.parent
     return None
 
@@ -102,11 +111,19 @@ def _contexts_off(domain) -> bool:
             and getattr(domain, "_r4_binding", None) is None)
 
 
-def _main_route(domain) -> bool:
+def _on_main_route(domain) -> bool:
     """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry). The retry is bound to
     the domain it was taken for and holds only while both contexts are still off at call time (G11: a callback
-    that enables a context, or queries another domain, must not inherit the retry)."""
+    that enables a context, or queries another domain, must not inherit the retry; G26: nor does a callback that
+    queries the same domain, ``_active_route``)."""
     return (_active_route(domain) == "main" and type(domain.support) in (Cylinder, Cone) and _contexts_off(domain))
+
+
+def _main_route(domain) -> bool:
+    """Introspection: whether a main retry of an arrangement of ``domain`` is open, also seen from inside that
+    arrangement's cancellation callback (whose own queries still take the standalone route, G26)."""
+    return (_active_route(domain, callbacks_outside=False) == "main" and type(domain.support) in (Cylinder, Cone)
+            and _contexts_off(domain))
 
 
 def _fallback_eligible(domain, *, admitted_too=False) -> bool:
@@ -277,6 +294,114 @@ def _branch_on_carrier(curve, support, tolerance) -> bool:
     return all(cross2*lower <= least and most <= cross2*upper for least, most in map(squares, anchors))
 
 
+_CLAMP_BOXES = 4096         # parameter boxes one clamped-radical proof may use before it refuses
+_CLAMP_DEPTH = 80
+
+
+def _clamped_radical_on_face(curve, support, tolerance) -> bool:
+    """G26: every point a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart publishes where its exact ruling
+    quadratic has no real root lies within ``tolerance`` of the Cylinder/Cone ``support`` (True also when no such
+    point exists); False when that is not proved (the caller refuses).
+
+    The evaluator clamps a negative discriminant ``B^2 - 4AC`` of the second support's ruling quadratic to 0 and
+    publishes ``s = -B/(2A)`` (BezierQuadricCurve; QuadricIntersectionCurve also ``-2C/B``, by the sign of ``B``
+    and the branch). Those points are off the second support, so neither its identity nor any proof about the
+    real branch (``certify_branch_support``) covers them. On bisected chart boxes: a box on which the exact
+    discriminant (a polynomial in ``x = tan(u/2)``, or in ``t``) has nonnegative Bernstein coefficients is clamp
+    free; otherwise every clamp candidate over the box is enclosed (``Canonical``) and its distance from
+    ``support`` bounded above by the distance to the generator line in its axial half-plane,
+    ``|rho - r(h)| |height| / sqrt(height^2 + (r1 - r0)^2)``, which must be at most ``tolerance``."""
+    from fractions import Fraction as _F
+    from .exact_predicates import Box, Canonical, _BudgetExhausted, exact
+    from .r4_legacy_member_support import _Branch, _bernstein, _padd, _pmul, _pscale, _sincos_box
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
+        return True
+    if curve.parameterization != "linear" or curve.plan().linear:
+        return True         # anchored charts refuse elsewhere; a plane second support has s = -C/B, no radical
+    t = exact(tolerance)
+    if t < 0 or type(support) not in (Cylinder, Cone):
+        return False
+    origin, axis = exact_vector(support.origin), exact_vector(support.axis)
+    if type(support) is Cylinder:
+        r0 = r1 = exact(support.radius)
+    else:
+        r0, r1 = exact(support.radius_start), exact(support.radius_end)
+    height = exact(support.height)
+    if not height or not exact_dot(axis, axis):
+        return False
+    # (rho - r(h))^2 height^2 <= t^2 (height^2 + (r1 - r0)^2)
+    limit = t*t*(height*height+(r1-r0)**2)/(height*height)
+    data = _Branch(curve)
+    a2, b2, c2 = data.abc_polynomials(data.second_form)
+    disc = _padd(_pmul(b2, b2), _pscale(_pmul(a2, c2), -4))
+    quadric = type(curve) is QuadricIntersectionCurve
+
+    def variable(engine, lo, hi):
+        if not data.angular:
+            return lo, hi
+        _sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+        if engine.add(1, cosine).lo <= 0:
+            raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
+        ends = []
+        for angle in (lo, hi):
+            sine, cosine = engine.sincos(engine.box(angle))
+            ends.append(engine.div(sine, engine.add(1, cosine)))
+        return ends[0].lo, ends[1].hi
+
+    def clamp_free(engine, lo, hi):
+        first, last = variable(engine, lo, hi)
+        shifted = [_F(0)]
+        for coefficient in reversed(disc):
+            shifted = _padd(_pmul(shifted, [first, last-first]), [coefficient])
+        return min(_bernstein(shifted)) >= 0
+
+    def near(engine, lo, hi):
+        p, d = data.ruling_boxes(engine, engine.box(lo, hi))
+        a, b, c = data.abc_boxes(engine, data.second_form, p, d)
+        candidates = [engine.neg(engine.div(b, engine.mul(2, a)))]
+        if quadric:
+            candidates.append(engine.neg(engine.div(engine.mul(2, c), b)))
+        for s in candidates:
+            point = data.world(engine, [engine.add(p[i], engine.mul(s, d[i])) for i in range(3)])
+            v = [engine.sub(point[i], origin[i]) for i in range(3)]
+            cross = (engine.sub(engine.mul(v[1], axis[2]), engine.mul(v[2], axis[1])),
+                     engine.sub(engine.mul(v[2], axis[0]), engine.mul(v[0], axis[2])),
+                     engine.sub(engine.mul(v[0], axis[1]), engine.mul(v[1], axis[0])))
+            norm = exact_dot(axis, axis)
+            rho = engine.sqrt(engine.div(engine.add(engine.square(cross[0]), engine.add(
+                engine.square(cross[1]), engine.square(cross[2]))), norm))
+            along = engine.div(engine.add(engine.mul(v[0], axis[0]), engine.add(
+                engine.mul(v[1], axis[1]), engine.mul(v[2], axis[2]))), engine.sqrt(engine.box(norm)))
+            radius = engine.add(r0, engine.mul(engine.div(along, height), r1-r0))
+            gap = engine.square(engine.sub(rho, radius))
+            if gap.hi > limit:
+                return False
+        return True
+    start, sweep = data.start, data.sweep
+    pending, spent = [(0, _F(0), _F(1))], 0
+    while pending:
+        depth, lo, hi = pending.pop()
+        spent += 1
+        if spent > _CLAMP_BOXES:
+            return False
+        ends = sorted((start+sweep*lo, start+sweep*hi))
+        decided = False
+        for test in (clamp_free, near):
+            try:
+                if test(Canonical(1), *ends):
+                    decided = True
+                    break
+            except (_BudgetExhausted, ZeroDivisionError):
+                pass
+        if decided:
+            continue
+        if depth >= _CLAMP_DEPTH:
+            return False
+        middle = (lo+hi)/2
+        pending.extend(((depth+1, middle, hi), (depth+1, lo, middle)))
+    return True
+
+
 def _exact_station(domain, curve, parameter):
     """``(chart, uv, error)``: the stored chart, a proved ``Canonical`` box of the chart point of the exact station of
     ``curve`` at ``parameter`` (the curve's stored binary64 data read as rationals) and an exact bound ``error`` on
@@ -359,16 +484,89 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
     return answer if answer == verdict else None
 
 
+def _bindable_spans_state(domain, loop, uv, tolerance):
+    """G26: the chart point ``uv`` (read as rationals) against every span of ``loop`` the stored-chart walk binds
+    (all but its CylinderIntersectionCurve spans): ``"Boundary"`` when one of them is proved within the walk's
+    boundary band (``tolerance`` less the station error), ``"Clear"`` when every one is proved beyond its clearance
+    band (``tolerance`` plus the station error), else ``None`` (undecided: the caller refuses). Each span is
+    bisected as ``AngularLoop._classify`` walks it (the same enclosures, ``_clear`` and ``_on_boundary``, the same
+    witness rule and depth), without the loop's polygon or closure, which need every span."""
+    from dataclasses import replace as _replace
+    from .exact_predicates import Canonical, _BudgetExhausted, exact
+    from .line_ranges import LineRange
+    from .r4_published_span import stored_geometry
+    loops = r4_angular_loop
+    chart = domain._stored_angular_chart()
+    error = loops._metric_error(chart.support)
+    if error >= 1:
+        return None
+    engine = Canonical(1)
+    scale = engine.sqrt(1+error).hi
+    spans = []
+    for path in loop:
+        if type(path.curve) is CylinderIntersectionCurve:
+            continue
+        if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+            stored_geometry(path.curve)                 # binary64 storage, as the bind requires
+        spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+    walk = loops.AngularLoop(chart, tuple(spans), error)
+    station = loops._station_error()
+    band, outer = exact(tolerance)-station, exact(tolerance)+station
+    if band < 0:
+        return None
+    query = tuple(engine.box(exact(value)) for value in uv)
+    target = loops._local_patch(engine, chart, query)
+    undecided = False
+    for position, span in enumerate(spans):
+        engine = loops._renewed(engine)
+        ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
+        if any(walk._on_boundary(engine, query, target, end, band, end_error)
+               for end, end_error in ((first, first_error), (last, last_error))):
+            return "Boundary"
+        todo, visited = [(Fraction(0), Fraction(1), first, last, 0)], 0
+        while todo:
+            visited += 1
+            if visited > 4096:
+                undecided = True
+                break
+            if engine.operations > loops._RENEW_OPERATIONS:
+                engine = Canonical(engine.level)
+            lower, upper, left, right, depth = todo.pop()
+            try:
+                box, _error, rho, extra = span.uv_rho(engine, engine.box(lower, upper), radial=False)
+                if walk._clear(engine, query, loops._hull(box, left, right), outer, extra, radii=rho):
+                    continue
+            except _BudgetExhausted:
+                pass
+            middle = (lower+upper)/2
+            point, point_error, point_rho, point_extra = span.uv_rho(engine, engine.box(middle))
+            if span.witnessed(middle):
+                if walk._on_boundary(engine, query, target, point, band, point_error):
+                    return "Boundary"
+                if not walk._clear(engine, query, point, outer,
+                                   point_error if point_rho is None else point_extra, radii=point_rho):
+                    undecided = True        # a published point neither within the band nor clear of it
+                    break
+            if depth == 54:
+                undecided = True
+                break
+            todo.append((middle, upper, point, right, depth+1))
+            todo.append((lower, middle, left, point, depth+1))
+    return None if undecided else "Clear"
+
+
 def _main_loop_answer(domain, loop, uv, tolerance, boundary):
     """G25: main's float ray answer for the chart point ``uv`` against ``loop`` once it equals the exact decision of
     that point (``uv`` read as rationals) by the stored-chart loop walk (``AngularLoop.classify``: the exact nearest
     boundary distance against the exact tolerance), else ``None`` (the default route's refusal stands). Main tests
     the distance only at its horizontal ray crossings, so a point nearer to a boundary span elsewhere would be
-    answered as strict interior. A loop the walk binds but does not decide refuses. OPEN LIMIT (owner question,
-    G25): a loop the walk cannot bind because it has a CylinderIntersectionCurve span (decision 26, no published-
-    output bound) keeps main's float answer unproved, as before G25: refusing it would change ordinary main answers
-    (test_material_arrangement cylinder_tip, G9 tip domain at tolerance 1e-9), and no exact nearest-distance
-    enclosure of such a span exists yet."""
+    answered as strict interior. A loop the walk binds but does not decide refuses. A loop the walk cannot bind
+    because it has a CylinderIntersectionCurve span (decision 26, no published-output bound): G26 decides the
+    point against every OTHER span exactly (``_bindable_spans_state``): a span within the band makes it Boundary
+    (main's answer must agree, so a strict-interior True refuses); main's answer is kept only when every such span
+    is proved clear of the band. OPEN LIMIT (owner question, G25/G26): the distance to the
+    CylinderIntersectionCurve spans themselves stays unproved (refusing it would change ordinary main answers:
+    test_material_arrangement cylinder_tip, G9 tip domain at tolerance 1e-9)."""
     from .exact_predicates import _BudgetExhausted, exact
     try:
         if exact(tolerance) < 0:
@@ -377,7 +575,11 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
             walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
         except _r4_trim.TrimMembershipRefusal as error:
             if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
-                return domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+                state = _bindable_spans_state(domain, loop, uv, tolerance)
+                if state is None:
+                    return None
+                answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
+                return answer if state == "Clear" or answer == boundary else None
             raise
         state = walk.classify(uv, tolerance)
         verdict = state == "Interior" or (state == "Boundary" and boundary)
@@ -430,6 +632,8 @@ def _require_trace_on_face(domain, curve, tolerance, check):
                                          cancellation_check=lambda: (guarded() or False)) is None
         else:
             proved = False
+        # G26: the points a linear chart publishes where its radicand is negative (clamped) are no branch points.
+        proved = proved and _clamped_radical_on_face(curve, support, tolerance)
     except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError) as error:
         if escaped:
             raise
@@ -1232,7 +1436,7 @@ class MaterialDomain:
         return bound
 
     def uv(self, curve, parameter):
-        if _main_route(self):
+        if _on_main_route(self):
             return self._uv_main(curve, parameter)
         return self._uv_default(curve, parameter)
 
@@ -1423,7 +1627,7 @@ class MaterialDomain:
         return certificate
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
-        if _main_route(self):
+        if _on_main_route(self):
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             try:
@@ -1636,7 +1840,7 @@ class MaterialDomain:
         return 1 if before <= 0 else -1
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
-        if _main_route(self):
+        if _on_main_route(self):
             # The retry applies the first path's station proof too (G14): a station main's answer is not proved
             # for takes the default route, whose refusal stands.
             answer = _main_station_answer(self, curve, parameter, tolerance, boundary)
@@ -2077,7 +2281,7 @@ def _clip_intervals(domain,curve,tolerance,check,*,isolated_contacts=None):
                         if domain.contains(curve, .5*(a+b), tolerance))
     finally:
         _MAIN_ANSWERS.reset(token)
-    if intervals and (_main_route(domain) or any(d is domain and c is curve for d, c in answers)):
+    if intervals and (_on_main_route(domain) or any(d is domain and c is curve for d, c in answers)):
         # G21: main's route keeps a trace only once it is proved on the face's surface over its whole interval.
         # G23: also when this call is not inside a main-route frame but a station was answered by main's route
         # (a standalone clipping: the fallback frame of ``contains`` closes before this test).
@@ -3663,7 +3867,8 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
 
             def cancellation_check():
                 try:
-                    return caller_check()
+                    # G26: the callback's own queries of ``domain`` are standalone queries (``_active_route``).
+                    return _run_in_frame(domain, "callback", caller_check)
                 except BaseException as error:
                     escaped.append(error)
                     raise
@@ -4210,7 +4415,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
-    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone) and not _main_route(domain)
+    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
     if ordering is not None:
         entries = cylinder_entries
     elif default_angular_order:
@@ -4313,7 +4518,7 @@ def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolera
 
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
     """The outgoing-order entries ``(angle, curvature, edge, forward)`` of edge ``index`` at its start and end."""
-    if isinstance(domain.support, (Cylinder, Cone)) and not _main_route(domain):
+    if isinstance(domain.support, (Cylinder, Cone)) and not _on_main_route(domain):
         # D2: the atan2 / 64-eps order is not a certified angular decision (a subclassed support).
         raise _r4_trim.TrimMembershipRefusal(domain.face_id, "angular_order_support",
                                             "atan2 ordering is not certified on an angular chart")
@@ -4444,7 +4649,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
-    if (type(domain.support) in (Cylinder, Cone) and not _main_route(domain)
+    if (type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
             and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
         # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
@@ -4490,7 +4695,7 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
     positive = [item for item in cycles if item[2] > 0]
     holes = [[] for _ in positive]
     angular_chart = (domain._stored_angular_chart()
-                     if type(domain.support) in (Cylinder, Cone) and not _main_route(domain) else None)
+                     if type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain) else None)
     bounds = None
     for chain, loop, area in cycles:
         if area >= 0:
