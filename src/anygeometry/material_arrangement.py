@@ -50,6 +50,9 @@ _EPS = float(np.finfo(float).eps)
 # an admitted certificate (NativePartialLoop, CylinderTrim, ConeTrim, AuthoredAngularLoops) and input-range
 # refusals are never replaced (decision 112: pinned default routes stay).
 _CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
+# The domains with an active default-route attempt or main-route retry (G14: the outermost-call rule is per domain;
+# a callback that queries another domain during a retry keeps that domain's own fallback).
+_CONTEXTS_OFF_DOMAINS = ContextVar("r4_contexts_off_domains", default=())
 
 
 def _contexts_off(domain) -> bool:
@@ -69,8 +72,9 @@ def _main_route(domain) -> bool:
 
 
 def _fallback_eligible(domain, *, admitted_too=False) -> bool:
-    """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call only)."""
-    if _CONTEXTS_OFF_ROUTE.get() is not None or type(domain.support) not in (Cylinder, Cone):
+    """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call per domain: a
+    marker of another domain, e.g. a callback querying a second face during a retry, does not apply; G14)."""
+    if any(active is domain for active in _CONTEXTS_OFF_DOMAINS.get()) or type(domain.support) not in (Cylinder, Cone):
         return False
     if not _contexts_off(domain):
         return False
@@ -82,19 +86,23 @@ def _with_main_fallback(domain, attempt, fallback, eligible_error):
     """``attempt()`` as a default-route attempt; ``fallback()`` on main's route for ``domain`` when it refuses with
     an error ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the
     refusal)."""
-    token = _CONTEXTS_OFF_ROUTE.set("r4")
+    domains = _CONTEXTS_OFF_DOMAINS.set((*_CONTEXTS_OFF_DOMAINS.get(), domain))
     try:
-        return attempt()
-    except GeometryError as error:
-        if not eligible_error(error):
-            raise
+        token = _CONTEXTS_OFF_ROUTE.set("r4")
+        try:
+            return attempt()
+        except GeometryError as error:
+            if not eligible_error(error):
+                raise
+        finally:
+            _CONTEXTS_OFF_ROUTE.reset(token)
+        token = _CONTEXTS_OFF_ROUTE.set(("main", domain))
+        try:
+            return fallback()
+        finally:
+            _CONTEXTS_OFF_ROUTE.reset(token)
     finally:
-        _CONTEXTS_OFF_ROUTE.reset(token)
-    token = _CONTEXTS_OFF_ROUTE.set(("main", domain))
-    try:
-        return fallback()
-    finally:
-        _CONTEXTS_OFF_ROUTE.reset(token)
+        _CONTEXTS_OFF_DOMAINS.reset(domains)
 
 
 def _unsupported_default_refusal(error) -> bool:
@@ -109,20 +117,36 @@ def _unsupported_default_refusal(error) -> bool:
         error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
 
 
-def _query_on_face_carrier(domain, curve) -> bool:
+def _query_on_face_carrier(domain, curve, parameter, tolerance) -> bool:
     """Whether a query curve may take main's projected route on ``domain``: a CylinderIntersectionCurve query must
-    have the face's own Cylinder as an identical carrier (the default route's exact field test); otherwise its
-    projection may land inside the face from off the surface, so the refusal stands (G11, fail closed)."""
+    have the face's own Cylinder as an identical carrier (the default route's exact field test) with the identity
+    transform (an affine image moves the branch off the stored carrier, G14), and its evaluated station must lie on
+    the face's cylinder within the tolerance; otherwise its projection may land inside the face from off the
+    surface, so the refusal stands (G11, fail closed). The same check guards the first path and the retry."""
     if type(curve) is not CylinderIntersectionCurve:
         return True
     support = domain.support
     if type(support) is not Cylinder:
         return False
     from .exact_predicates import exact
-    return any(exact(source.radius) == exact(support.radius)
+    from .quadric_curves import IDENTITY
+    if curve.transform != IDENTITY:
+        return False
+    if not any(exact(source.radius) == exact(support.radius)
                and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
                        for name in ("origin", "axis", "radial_direction"))
-               for source in (curve.first, curve.second))
+               for source in (curve.first, curve.second)):
+        return False
+    try:
+        point = np.asarray(curve.evaluate(float(parameter)), dtype=float)
+        origin, axis = np.asarray(support.origin, dtype=float), np.asarray(support.axis, dtype=float)
+        offset = point-origin
+        radial = offset-(offset @ axis)*axis
+        scale = float(np.max(np.abs(point)))+float(np.max(np.abs(origin)))+abs(float(support.radius))
+        distance = abs(float(np.linalg.norm(radial))-float(support.radius))
+        return bool(distance <= float(tolerance)+64*_EPS*scale)       # False on NaN
+    except _ADMISSION_ERRORS:
+        return False
 
 
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
@@ -1310,12 +1334,17 @@ class MaterialDomain:
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
         if _main_route(self):
-            return self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary)
+            # The retry applies the first path's carrier check too (G14): a query off the face's carrier takes the
+            # default route, whose refusal stands.
+            if _query_on_face_carrier(self, curve, parameter, tolerance):
+                return self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary)
+            return self._contains_default(curve, parameter, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             return _with_main_fallback(
                 self, lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary),
                 lambda: self.contains_uv(self.uv(curve, parameter), tolerance, boundary=boundary),
-                lambda error: _unsupported_default_refusal(error) and _query_on_face_carrier(self, curve))
+                lambda error: (_unsupported_default_refusal(error)
+                               and _query_on_face_carrier(self, curve, parameter, tolerance)))
         return self._contains_default(curve, parameter, tolerance, boundary=boundary)
 
     def _contains_default(self, curve, parameter, tolerance, *, boundary=True):
@@ -3270,6 +3299,9 @@ ARRANGEMENT_SEAM_POLICIES = (None, "baseline", "ring_split")
 
 
 _UNRESOLVED_BRIDGE = "arrangement contains an unresolved bridge"
+# The predicate count of one arrange_material call with an explicit budget across its default-route attempt and
+# main-route retry (G14); None outside such a call.
+_PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
 
 
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
@@ -3293,14 +3325,23 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
             return _arrange_material(domain, traces, tolerance=tolerance,
                                      cancellation_check=cancellation_check, max_predicates=max_predicates,
                                      area_tolerance=area_tolerance, points=points, **options)
-    if not _fallback_eligible(domain, admitted_too=True):
-        return run()
-    # Decision 111: with both R4 contexts off, an unsupported-source refusal of the default angular route (no
-    # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
-    # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
-    unadmitted = _fallback_eligible(domain)
-    return _with_main_fallback(domain, run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
-                               or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE))
+    retry = _fallback_eligible(domain, admitted_too=True)
+    # G14: the retry reads ``points`` again, so a one-shot iterable is read once here; an explicit predicate budget
+    # bounds both attempts together (one ledger per call, not a renewed limit per attempt; a nested call has its own).
+    if retry:
+        points = tuple(points)
+    ledger = _PREDICATE_LEDGER.set([0] if retry and max_predicates is not None else None)
+    try:
+        if not retry:
+            return run()
+        # Decision 111: with both R4 contexts off, an unsupported-source refusal of the default angular route (no
+        # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
+        # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
+        unadmitted = _fallback_eligible(domain)
+        return _with_main_fallback(domain, run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
+                                   or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE))
+    finally:
+        _PREDICATE_LEDGER.reset(ledger)
 
 
 #: OPT-S refusal-only retry: (cosine, sine) of the seam-direction rotation, the nearest doubles to the
@@ -3423,12 +3464,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     only when they replaced the baseline seams)."""
     native_area_tolerance = (tolerance if area_tolerance is None else area_tolerance/domain.area_jacobian)
     examined = 0
+    ledger = _PREDICATE_LEDGER.get() if max_predicates is not None else None
     def check():
         nonlocal examined
         examined += 1
+        total = examined
+        if ledger is not None:                  # the arrangement's main-route retry: one budget for both attempts
+            ledger[0] += 1
+            total = ledger[0]
         if cancellation_check is not None and cancellation_check():
             raise GeometryError("intersection arrangement cancelled")
-        if max_predicates is not None and examined > max_predicates:
+        if max_predicates is not None and total > max_predicates:
             raise GeometryError("intersection arrangement predicate budget exhausted")
 
     if _r4_trim.trim_membership_enabled() and isinstance(domain.support, Cone):
