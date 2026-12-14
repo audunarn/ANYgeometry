@@ -49,10 +49,38 @@ _EPS = float(np.finfo(float).eps)
 # propagate their refusal to the outermost entry point); "main" forces main's route for the retry. Refusals of
 # an admitted certificate (NativePartialLoop, CylinderTrim, ConeTrim, AuthoredAngularLoops) and input-range
 # refusals are never replaced (decision 112: pinned default routes stay).
+# G16: the marker is a chain of per-domain frames, innermost first. Each frame names its domain and route and is
+# closed (route None) when its attempt or retry ends, so a nested call for another domain keeps the outer domain's
+# own frame, and a callback that captured the context (asyncio call_soon, copy_context) and runs after the call
+# sees only closed frames, as a direct query does. The outermost-call rule is per domain (G14).
 _CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
-# The domains with an active default-route attempt or main-route retry (G14: the outermost-call rule is per domain;
-# a callback that queries another domain during a retry keeps that domain's own fallback).
-_CONTEXTS_OFF_DOMAINS = ContextVar("r4_contexts_off_domains", default=())
+
+
+class _RouteFrame:
+    __slots__ = ("domain", "route", "parent")
+
+    def __init__(self, domain, route, parent):
+        self.domain, self.route, self.parent = domain, route, parent
+
+
+def _active_route(domain):
+    """The route ("r4" attempt or "main" retry) of the innermost open frame for ``domain``; None outside one."""
+    frame = _CONTEXTS_OFF_ROUTE.get()
+    while frame is not None:
+        if frame.domain is domain and frame.route is not None:
+            return frame.route
+        frame = frame.parent
+    return None
+
+
+def _run_in_frame(domain, route, call):
+    frame = _RouteFrame(domain, route, _CONTEXTS_OFF_ROUTE.get())
+    token = _CONTEXTS_OFF_ROUTE.set(frame)
+    try:
+        return call()
+    finally:
+        frame.route = None
+        _CONTEXTS_OFF_ROUTE.reset(token)
 
 
 def _contexts_off(domain) -> bool:
@@ -66,15 +94,13 @@ def _main_route(domain) -> bool:
     """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry). The retry is bound to
     the domain it was taken for and holds only while both contexts are still off at call time (G11: a callback
     that enables a context, or queries another domain, must not inherit the retry)."""
-    route = _CONTEXTS_OFF_ROUTE.get()
-    return (type(route) is tuple and route[0] == "main" and route[1] is domain
-            and type(domain.support) in (Cylinder, Cone) and _contexts_off(domain))
+    return (_active_route(domain) == "main" and type(domain.support) in (Cylinder, Cone) and _contexts_off(domain))
 
 
 def _fallback_eligible(domain, *, admitted_too=False) -> bool:
     """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call per domain: a
     marker of another domain, e.g. a callback querying a second face during a retry, does not apply; G14)."""
-    if any(active is domain for active in _CONTEXTS_OFF_DOMAINS.get()) or type(domain.support) not in (Cylinder, Cone):
+    if _active_route(domain) is not None or type(domain.support) not in (Cylinder, Cone):
         return False
     if not _contexts_off(domain):
         return False
@@ -86,23 +112,12 @@ def _with_main_fallback(domain, attempt, fallback, eligible_error):
     """``attempt()`` as a default-route attempt; ``fallback()`` on main's route for ``domain`` when it refuses with
     an error ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the
     refusal)."""
-    domains = _CONTEXTS_OFF_DOMAINS.set((*_CONTEXTS_OFF_DOMAINS.get(), domain))
     try:
-        token = _CONTEXTS_OFF_ROUTE.set("r4")
-        try:
-            return attempt()
-        except GeometryError as error:
-            if not eligible_error(error):
-                raise
-        finally:
-            _CONTEXTS_OFF_ROUTE.reset(token)
-        token = _CONTEXTS_OFF_ROUTE.set(("main", domain))
-        try:
-            return fallback()
-        finally:
-            _CONTEXTS_OFF_ROUTE.reset(token)
-    finally:
-        _CONTEXTS_OFF_DOMAINS.reset(domains)
+        return _run_in_frame(domain, "r4", attempt)
+    except GeometryError as error:
+        if not eligible_error(error):
+            raise
+    return _run_in_frame(domain, "main", fallback)
 
 
 def _unsupported_default_refusal(error) -> bool:
@@ -144,7 +159,10 @@ def _query_on_face_carrier(domain, curve, parameter, tolerance) -> bool:
         radial = offset-(offset @ axis)*axis
         scale = float(np.max(np.abs(point)))+float(np.max(np.abs(origin)))+abs(float(support.radius))
         distance = abs(float(np.linalg.norm(radial))-float(support.radius))
-        return bool(distance <= float(tolerance)+64*_EPS*scale)       # False on NaN
+        # G16: the rounding allowance (relative to the world coordinates the station is evaluated in) is charged
+        # against the tolerance, never added to it: a far origin cannot widen the requested band, and a station
+        # whose float evaluation cannot resolve the tolerance there is refused (fail closed).
+        return bool(distance+64*_EPS*scale <= float(tolerance))       # False on NaN
     except _ADMISSION_ERRORS:
         return False
 
