@@ -53,6 +53,9 @@ _EPS = float(np.finfo(float).eps)
 # closed (route None) when its attempt or retry ends, so a nested call for another domain keeps the outer domain's
 # own frame, and a callback that captured the context (asyncio call_soon, copy_context) and runs after the call
 # sees only closed frames, as a direct query does. The outermost-call rule is per domain (G14).
+# Documented limits (G20, round 7): a context copied inside a call keeps its frames (and their domains and parent
+# chain) reachable for the copy's lifetime, and a worker running under such a copy after the call returns sees the
+# frame closed and takes the default route (which may refuse) instead of the retry.
 _CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
 
 
@@ -137,45 +140,50 @@ def _query_on_face_carrier(domain, curve, parameter, tolerance) -> bool:
     have the face's own Cylinder as an identical carrier (the default route's exact field test) with the identity
     transform (an affine image moves the branch off the stored carrier, G14), and its evaluated station must lie on
     the face's cylinder within the tolerance; otherwise its projection may land inside the face from off the
-    surface, so the refusal stands (G11, fail closed). The same check guards the first path and the retry."""
-    if type(curve) is not CylinderIntersectionCurve:
-        return True
+    surface, so the refusal stands (G11, fail closed). The same check guards the first path and the retry.
+    G20: every other query curve type (QuadricIntersectionCurve, EllipticArc, LinePath, sampled curves, ...) must
+    also evaluate on the face's surface at the queried station (Cylinder: radial distance; Cone: the radial
+    offset from the cone's radius at that height, which bounds the surface distance from above); a curve that
+    cannot be evaluated is refused (fail closed). G18's axial exclusion from the rounding scale is withdrawn (an
+    axial coordinate near 2**30 rounds an exterior station onto the face boundary): every world coordinate is
+    charged, so a large axial translation can over-refuse (documented fail-closed limit)."""
     support = domain.support
-    if type(support) is not Cylinder:
-        return False
-    from .exact_predicates import exact
-    from .quadric_curves import IDENTITY
-    if curve.transform != IDENTITY:
-        return False
-    if not any(exact(source.radius) == exact(support.radius)
-               and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
-                       for name in ("origin", "axis", "radial_direction"))
-               for source in (curve.first, curve.second)):
+    if type(curve) is CylinderIntersectionCurve:
+        if type(support) is not Cylinder:
+            return False
+        from .exact_predicates import exact
+        from .quadric_curves import IDENTITY
+        if curve.transform != IDENTITY:
+            return False
+        if not any(exact(source.radius) == exact(support.radius)
+                   and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
+                           for name in ("origin", "axis", "radial_direction"))
+                   for source in (curve.first, curve.second)):
+            return False
+    elif type(support) not in (Cylinder, Cone):
         return False
     try:
         point = np.asarray(curve.evaluate(float(parameter)), dtype=float)
+        if point.shape != (3,):
+            return False
         origin, axis = np.asarray(support.origin, dtype=float), np.asarray(support.axis, dtype=float)
         offset = point-origin
-        radial = offset-(offset @ axis)*axis
-        # G18: only coordinates that enter the radial distance are charged. When the face's cylinder is the curve's
-        # own first carrier (the station is built on it, base + z axis) and its axis is exactly a signed unit
-        # coordinate vector, the axial world component neither enters the other components of the station (z * 0)
-        # nor the radial vector (its own component cancels exactly), so it is left out of the scale; any other
-        # axis, or a station built on the other carrier, keeps every world component (fail closed).
-        radial_plane = np.ones(3, dtype=bool)
-        if support is curve.first or all(exact_vector(getattr(curve.first, name)) == exact_vector(getattr(support, name))
-                                         for name in ("origin", "axis", "radial_direction"))                 and exact(curve.first.radius) == exact(support.radius):
-            nonzero = np.flatnonzero(axis != 0)
-            if nonzero.size == 1 and abs(float(axis[nonzero[0]])) == 1.:
-                radial_plane[nonzero[0]] = False
-        scale = (float(np.max(np.abs(point[radial_plane])))+float(np.max(np.abs(origin[radial_plane])))
-                 + abs(float(support.radius)))
-        distance = abs(float(np.linalg.norm(radial))-float(support.radius))
+        height = float(offset @ axis)
+        radial = offset-height*axis
+        if type(support) is Cylinder:
+            radius = float(support.radius)
+            reach = abs(radius)
+        else:
+            start, end, length = float(support.radius_start), float(support.radius_end), float(support.height)
+            radius = start+(end-start)*(height/length)
+            reach = abs(start)+abs(end-start)*abs(height/length)
+        scale = float(np.max(np.abs(point)))+float(np.max(np.abs(origin)))+reach
+        distance = abs(float(np.linalg.norm(radial))-radius)
         # G16: the rounding allowance (relative to the world coordinates the station is evaluated in) is charged
         # against the tolerance, never added to it: a far origin cannot widen the requested band, and a station
         # whose float evaluation cannot resolve the tolerance there is refused (fail closed).
         return bool(distance+64*_EPS*scale <= float(tolerance))       # False on NaN
-    except _ADMISSION_ERRORS:
+    except (*_ADMISSION_ERRORS, AttributeError, GeometryError):
         return False
 
 
@@ -3358,8 +3366,29 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     retry = _fallback_eligible(domain, admitted_too=True)
     # G14: the retry reads ``points`` again, so a one-shot iterable is read once here; an explicit predicate budget
     # bounds both attempts together (one ledger per call, not a renewed limit per attempt; a nested call has its own).
+    escaped = []
     if retry:
         points = tuple(points)
+        if cancellation_check is not None:
+            # G20: an exception escaping the caller's callback (e.g. another domain's refusal raised inside it) is
+            # the caller's, never this call's own default-route refusal, so it is never retried.
+            caller_check = cancellation_check
+
+            def cancellation_check():
+                try:
+                    return caller_check()
+                except BaseException as error:
+                    escaped.append(error)
+                    raise
+
+    def own_refusal(error):
+        seen, link = set(), error
+        while link is not None and id(link) not in seen:
+            if any(link is item for item in escaped):
+                return False
+            seen.add(id(link))
+            link = link.__cause__ or link.__context__
+        return True
     ledger = _PREDICATE_LEDGER.set([0] if retry and max_predicates is not None else None)
     try:
         if not retry:
@@ -3368,8 +3397,9 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
         # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
         unadmitted = _fallback_eligible(domain)
-        return _with_main_fallback(domain, run, run, lambda error: (unadmitted and _unsupported_default_refusal(error))
-                                   or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE))
+        return _with_main_fallback(domain, run, run, lambda error: own_refusal(error) and (
+            (unadmitted and _unsupported_default_refusal(error))
+            or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE)))
     finally:
         _PREDICATE_LEDGER.reset(ledger)
 
