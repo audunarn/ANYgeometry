@@ -376,6 +376,78 @@ def _bernstein_power(values):
     return [sum(values[j]*math.comb(m, j)*math.comb(m-j, k-j)*(-1)**(k-j) for j in range(k+1)) for k in range(m+1)]
 
 
+def _mag(value):
+    """``|value|`` of an exact rational, or the largest absolute value of a ``Box``."""
+    return abs(value) if isinstance(value, (Fraction, int)) else _magnitude(value)
+
+
+def _tp_exact(values, size):
+    return [Fraction(v) for v in values]+[Fraction(0)]*(size-len(values))
+
+
+def _tp_mul_exact(p, q):
+    """Exact product of trigonometric polynomials ``(c0, a1, b1, ..., an, bn)`` (``quadric_algebra.tp_mul``)."""
+    n, m = (len(p)-1)//2, (len(q)-1)//2
+    cosine, sine = [Fraction(0)]*(n+m+1), [Fraction(0)]*(n+m+1)
+
+    def harmonics(values, count):
+        return [(values[0], Fraction(0))]+[(values[2*k-1], values[2*k]) for k in range(1, count+1)]
+    for j, (aj, bj) in enumerate(harmonics(p, n)):
+        for k, (ak, bk) in enumerate(harmonics(q, m)):
+            cosine[j+k] += (aj*ak-bj*bk)/2
+            cosine[abs(j-k)] += (aj*ak+bj*bk)/2
+            sine[j+k] += (bj*ak+aj*bk)/2
+            if j != k:
+                sine[abs(j-k)] += ((1 if j > k else -1)*bj*ak+(1 if k > j else -1)*aj*bk)/2
+    out = [cosine[0]]
+    for k in range(1, n+m+1):
+        out.extend((cosine[k], sine[k]))
+    return out
+
+
+def _tp_add_exact(*items):
+    size = max(len(item) for item in items)
+    return [sum((item[i] if i < len(item) else Fraction(0)) for item in items) for i in range(size)]
+
+
+def _face_quadric(engine, support):
+    """G28: the face's implicit function ``F(v) = v.M.v + 2 l.v + c`` about its origin, ``rho^2 - r(h)^2`` exactly
+    (``rho`` the distance from the axis line, ``h`` the axial coordinate, ``r(h)`` the Cylinder radius or the Cone's
+    linear radius): ``M`` and ``c`` exact rationals, ``l`` exact (Cylinder) or ``Box`` enclosures (Cone, ``1/|a|``)."""
+    axis = exact_vector(support.axis)
+    norm = exact_dot(axis, axis)
+    if type(support) is Cylinder:
+        r0, slope = Fraction(support.radius), Fraction(0)
+        inverse = None
+    else:
+        r0 = Fraction(support.radius_start)
+        slope = (Fraction(support.radius_end)-r0)/Fraction(support.height)
+        inverse = engine.div(1, engine.sqrt(engine.box(norm)))
+    matrix = [[Fraction(int(i == j))-(1+slope*slope)*axis[i]*axis[j]/norm for j in range(3)] for i in range(3)]
+    if inverse is None or not slope:
+        linear = [Fraction(0)]*3
+    else:
+        linear = [engine.mul(-r0*slope*axis[i], inverse) for i in range(3)]
+    return matrix, linear, -r0*r0
+
+
+def _quadric_value_bound(engine, matrix, linear, constant, box):
+    """An upper bound of ``|x.M.x + 2 l.x + c|`` over the point box ``box`` (term magnitudes)."""
+    size = [_mag(v) for v in box]
+    return (sum(_mag(matrix[i][j])*size[i]*size[j] for i in range(3) for j in range(3))
+            + 2*sum(_mag(linear[i])*size[i] for i in range(3))+_mag(constant))
+
+
+def _quadric_gradient_bound(engine, matrix, linear, box, error):
+    """An upper bound of ``|F(x + e) - F(x)|`` for ``x`` in ``box`` and ``|e_i| <= error[i]``."""
+    total = Fraction(0)
+    for i in range(3):
+        gradient = engine.mul(2, engine.add(linear[i], engine.add(engine.mul(matrix[i][0], box[0]), engine.add(
+            engine.mul(matrix[i][1], box[1]), engine.mul(matrix[i][2], box[2])))))
+        total += _mag(gradient)*error[i]
+    return total+sum(abs(matrix[i][j])*error[i]*error[j] for i in range(3) for j in range(3))
+
+
 def _clamped_radical_on_face(curve, support, tolerance) -> bool:
     """G26/G27: every point a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart PUBLISHES where its evaluator
     clamps the radicand of the second support's ruling quadratic lies within ``tolerance`` of the Cylinder/Cone
@@ -388,8 +460,10 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
     FLOAT discriminant, which can be negative where the exact one is positive, so the proof reads the evaluator's own
     stored coefficients (``plan().floats()``) on bisected parameter boxes, each widened to every binary64 chart
     variable the evaluator forms there (``_float_window``):
-    - clamp free: the float discriminant's enclosure (exact, plus ``_FLOAT_ALLOWANCE``) is positive and the exact
-      discriminant's Bernstein coefficients are nonnegative (the published point is a real branch point);
+    - positive (G28): the float discriminant's enclosure (exact, plus ``_FLOAT_ALLOWANCE``) is positive and the
+      published point's distance from the face, including every cancellation of the evaluator's float root, is
+      proved within ``tolerance`` (``positive``); on the curve's first support (its ruling carrier) the G27 rule
+      stands: the exact discriminant's Bernstein coefficients are nonnegative;
     - clamped: the float discriminant's enclosure is negative and every candidate the evaluator can publish (the
       evaluator's selection mirrored; its ``A, B, C``, the point and the transform enclosed from its own stored
       coefficients with the same allowance) is within ``tolerance`` of ``support``: its distance to the generator
@@ -399,7 +473,10 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
       proved within ``tolerance`` exactly; one that is not refuses.
     Fail-closed limits: chart variables in boxes too wide to enumerate near an undecided discriminant (e.g. a
     transition at angle 0, where binary64 values are dense) and budgets (``_CLAMP_BOXES``, ``_CLAMP_DEPTH``,
-    ``_CLAMP_EVALUATIONS``) refuse; libm sine/cosine are taken within 4 ulp (decision 108)."""
+    ``_CLAMP_EVALUATIONS``) refuse; libm sine/cosine are taken within 4 ulp (decision 108). G28: a trace whose
+    float root error bound exceeds the tolerance refuses (large coordinates against a small second radius or a
+    tolerance near the coordinates' rounding, e.g. radius 1024 against 1/128 at 1e-9), and so does a face that is
+    neither the curve's first support nor (up to a small quadric difference) its second one."""
     from fractions import Fraction as _F
     from .exact_predicates import Canonical, _BudgetExhausted, exact
     from .quadric_curves import IDENTITY
@@ -486,16 +563,96 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         d_poly = [_F(v) for v in fs.disc[0]]
         b_zero = not any(b_poly)
 
-        def trig(engine, coefficients, lo, hi):
-            """The evaluator's trigonometric polynomial over ``[lo, hi]``, widened by the rounding allowance."""
+        def exact_trig(engine, coefficients, lo, hi):
+            """The exact value of the stored trigonometric polynomial over ``[lo, hi]`` (no rounding)."""
             value = engine.box(coefficients[0])
             for k in range(1, (len(coefficients)-1)//2+1):
                 if coefficients[2*k-1] or coefficients[2*k]:
                     sine, cosine = _sincos_box(engine, engine.box(k*lo, k*hi))
                     value = engine.add(value, engine.add(engine.mul(coefficients[2*k-1], cosine),
                                                          engine.mul(coefficients[2*k], sine)))
-            slack = _FLOAT_ALLOWANCE*(1+max(abs(lo), abs(hi)))*sum(abs(c) for c in coefficients)
-            return _widened(value, slack)
+            return value
+
+        def trig_slack(coefficients, lo, hi):
+            return _FLOAT_ALLOWANCE*(1+max(abs(lo), abs(hi)))*sum(abs(c) for c in coefficients)
+
+        def trig(engine, coefficients, lo, hi):
+            """The evaluator's trigonometric polynomial over ``[lo, hi]``, widened by the rounding allowance."""
+            return _widened(exact_trig(engine, coefficients, lo, hi), trig_slack(coefficients, lo, hi))
+
+        # G28: the exact quadratic of the plan's second quadric along the evaluator's own rulings (its stored rows
+        # read as rationals) and its exact differences from the stored coefficients the evaluator rounds.
+        m_q, l_q, c0_q = curve.plan().second.exact_relative(curve.first.origin)
+        plan_quadric = (m_q, l_q, c0_q)
+        rows_p = [[p_rows[k][i] for k in range(3)] for i in range(3)]
+        rows_d = [[d_rows[k][i] for k in range(3)] for i in range(3)]
+        md = [_tp_add_exact(*([m_q[i][j]*v for v in rows_d[j]] for j in range(3))) for i in range(3)]
+        mp = [_tp_add_exact(*([m_q[i][j]*v for v in rows_p[j]] for j in range(3))) for i in range(3)]
+        a_q = _tp_add_exact(*(_tp_mul_exact(rows_d[i], md[i]) for i in range(3)))
+        b_q = [2*v for v in _tp_add_exact(*(_tp_mul_exact(rows_p[i], md[i]) for i in range(3)),
+                                          *([l_q[i]*v for v in rows_d[i]] for i in range(3)))]
+        c_q = _tp_add_exact(*(_tp_mul_exact(rows_p[i], mp[i]) for i in range(3)),
+                            *([2*l_q[i]*v for v in rows_p[i]] for i in range(3)), [c0_q])
+        stored = [_tp_exact(poly, 5) for poly in (a_poly, b_poly, c_poly)]
+        coefficient_gaps = [sum(abs(x-y) for x, y in zip(_tp_exact(exact_poly, 5), poly))
+                            for exact_poly, poly in zip((a_q, b_q, c_q), stored)]
+        residual = _tp_add_exact(_tp_exact(d_poly, 9), [-v for v in _tp_mul_exact(stored[1], stored[1])],
+                                 [4*v for v in _tp_mul_exact(stored[0], stored[2])])
+        residual_bound = sum(abs(v) for v in residual)
+
+        def evaluation_slack(coefficients_, lo, hi):
+            """G28: a per-term bound of the evaluator's rounding of ``sum c_k trig_k(theta)`` for a binary64 theta in
+            ``[lo, hi]`` (``FloatSystem.abc_scalar``, ``discriminant_scalar`` and ``tp_eval``): libm sine/cosine within
+            4 ulp (decision 108; ``4u`` absolute, ``u = 2^-53``), ``fl(k theta)`` exact for ``k = 1, 2, 4`` and within
+            ``3u|theta|`` for ``k = 3``, the scalar second harmonic ``c1^2 - s1^2``/``2 s1 c1`` within ``20u``; one
+            rounding per nonzero product and per addition of the nonzero terms (a coefficient that is exactly zero adds
+            an exact zero). The whole bound carries a ``1 + 2^-40`` margin for second-order terms."""
+            u = _F(1, 2**53)
+            reach = max(abs(lo), abs(hi))
+            nonzero = [abs(v) for v in coefficients_ if v]
+            total = sum(nonzero)
+            own = _F(0)
+            for k in range(1, (len(coefficients_)-1)//2+1):
+                weight = abs(coefficients_[2*k-1])+abs(coefficients_[2*k])
+                own += weight*((4*u if k == 1 else 20*u+3*u*reach)+u)
+            worst = 1+20*u+3*u*reach
+            return (own+max(len(nonzero)-1, 0)*u*total*worst)*(1+_F(1, 2**40))
+
+        def coefficients(engine, lo, hi):
+            """``(exact, slack)`` per evaluator quantity ``A, B, C, Delta`` over the chart window ``[lo, hi]``."""
+            return [(exact_trig(engine, poly, lo, hi), evaluation_slack(poly, lo, hi))
+                    for poly in (a_poly, b_poly, c_poly, d_poly)]
+
+        def root_forms(b):
+            """``(sigma, restricted b, form)`` the evaluator can select (``_quadratic_root``)."""
+            forms = []
+            if b.hi >= 0:
+                forms.append((1, (max(b.lo, _F(0)), b.hi), "small" if curve.branch > 0 else "big"))
+            if b.lo < 0:
+                forms.append((-1, (b.lo, min(b.hi, _F(0))), "big" if curve.branch > 0 else "small"))
+            return forms
+
+        def local_point(engine, lo, hi, s):
+            """``(X0, eta)``: the exact ruling point ``P(theta) + s V(theta)`` relative to the plan origin and the
+            per-coordinate bound of the evaluator's rounding of the published point."""
+            sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+            point, error = [], []
+            for i in range(3):
+                p = engine.add(p_rows[0][i], engine.add(engine.mul(p_rows[1][i], cosine),
+                                                        engine.mul(p_rows[2][i], sine)))
+                d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
+                                                        engine.mul(d_rows[2][i], sine)))
+                point.append(engine.add(p, engine.mul(s, d)))
+                # G28: ``o + p0 + ct p1 + st p2 + s (d0 + ct d1 + st d2)`` (scalar; the array path associates
+                # ``(o + P) + s D``): libm ``ct, st`` within 4u, one rounding per product, at most four additions
+                # outside and two inside the ruling direction (per-term magnitudes, ``1 + 2^-40`` margin).
+                u, size = _F(1, 2**53), _magnitude(s)
+                trig_p = abs(p_rows[1][i])+abs(p_rows[2][i])
+                trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
+                inner = sum(abs(row[i]) for row in d_rows)
+                terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
+            return point, error
 
         def float_disc(engine, lo, hi):
             return trig(engine, d_poly, lo, hi)
@@ -563,6 +720,67 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         def float_disc(engine, lo, hi):
             return bernstein(engine, d_power, lo, hi)
 
+        # G28: the exact quadratic of the plan's second quadric along the evaluator's own rulings: its point
+        # ``origin + P(t) + s d`` relative to the plan's exact origin, and its exact differences from the plan's
+        # polynomials (whose rounded Bernstein forms the evaluator evaluates, ``bernstein``) and from ``a0``.
+        from .r4_legacy_member_support import _padd as _pa, _pmul as _pm
+        c_power = [_F(v) for v in plan.C]
+        m_q, l_q, c_q = plan.second.exact_relative(first_support.origin)
+        shift = [base[i]-_F(first_support.origin[i]) for i in range(3)]
+        rows_p = [_pa(list(p_power[i]), [shift[i]]) for i in range(3)]
+        md = [sum(m_q[i][j]*direction[j] for j in range(3)) for i in range(3)]
+        a_q = sum(direction[i]*md[i] for i in range(3))
+        b_q = [_F(0)]
+        for i in range(3):
+            b_q = _pa(b_q, [2*v*md[i] for v in rows_p[i]])
+        b_q = _pa(b_q, [2*sum(l_q[i]*direction[i] for i in range(3))])
+        plan_quadric = (m_q, l_q, c_q)
+        c_q = [c_q]
+        for i in range(3):
+            for j in range(3):
+                if m_q[i][j]:
+                    c_q = _pa(c_q, [m_q[i][j]*v for v in _pm(rows_p[i], rows_p[j])])
+            c_q = _pa(c_q, [2*l_q[i]*v for v in rows_p[i]])
+        coefficient_gaps = [abs(a_q-a0), sum(abs(v) for v in _pa(b_q, [-v for v in b_power])),
+                            sum(abs(v) for v in _pa(c_q, [-v for v in c_power]))]
+        a_exact = _F(plan.A[0]) if plan.A else _F(0)
+
+        def bernstein_slack(power):
+            whole = _bernstein(power) if len(power) > 1 else [power[0] if power else _F(0)]
+            return _FLOAT_ALLOWANCE*(len(whole)+1)*max(abs(v) for v in whole)
+
+        slacks = [bernstein_slack(poly) for poly in (b_power, c_power, d_power)]
+
+        def coefficients(engine, lo, hi):
+            """``(exact, slack)`` per evaluator quantity ``A, B, C, Delta`` over the chart window ``[lo, hi]``."""
+            return [(engine.box(a0), _F(0))]+[(engine.box(*_bernstein_range(poly, lo, hi)), slack)
+                                              for poly, slack in zip((b_power, c_power, d_power), slacks)]
+
+        # Delta = B^2 - 4 A C exactly, so Delta - (B^2 - 4 a0 C) = -4 (A - a0) C.
+        residual_bound = 4*abs(a_exact-a0)*sum(abs(v) for v in c_power)
+
+        def root_forms(b):
+            """``(sigma, restricted b, form)`` the evaluator can select (``_evaluate_scalar``: the quotient
+            ``c / q`` is replaced by the direct formula on a float test, so both are taken)."""
+            forms = []
+            for sigma, part in ((1, (max(b.lo, _F(0)), b.hi)), (-1, (b.lo, min(b.hi, _F(0))))):
+                if (sigma > 0 and b.hi < 0) or (sigma < 0 and b.lo >= 0):
+                    continue
+                if sigma*curve.branch < 0:
+                    forms.append((sigma, part, "big"))
+                else:
+                    forms.extend(((sigma, part, "small"), (sigma, part, "direct")))
+            return forms
+
+        def local_point(engine, lo, hi, s):
+            point, error = [], []
+            for i in range(3):
+                least, most = _bernstein_range(rows_p[i], lo, hi)
+                point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
+                scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
+            return point, error
+
         def near(engine, lo, hi):
             if not a0:
                 raise ZeroDivisionError
@@ -576,6 +794,126 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
                 scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
                 point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
             return within(engine, world(engine, point))
+
+    # G28: the face's own implicit function pulled back to the evaluator's frame (``x`` relative to the plan
+    # origin, through the curve's transform), ``F'(x) = mu Q(x) + D(x)`` with ``Q`` the plan's second quadric and
+    # ``mu`` the ratio of the traces of their matrices (1 for the face's own Cylinder, untransformed).
+    on_first = False
+    if quadric:
+        from .quadric_algebra import RuledSupport
+        try:
+            on_first = RuledSupport.from_surface(support) == curve.first
+        except GeometryError:
+            on_first = False
+    face_engine = Canonical(1)
+    m_f, l_f, c_f = _face_quadric(face_engine, support)
+    plan_origin = [_F(v) for v in (curve.first.origin if quadric else first_support.origin)]
+    face_origin = exact_vector(support.origin)
+    if matrix is None:
+        linear_map = [[_F(int(i == j)) for j in range(3)] for i in range(3)]
+        translation = [_F(0)]*3
+    else:
+        linear_map = [row[:3] for row in matrix]
+        translation = [row[3] for row in matrix]
+    u0 = [sum(linear_map[i][j]*plan_origin[j] for j in range(3))+translation[i]-face_origin[i] for i in range(3)]
+    pulled = [[sum(linear_map[k][i]*m_f[k][l]*linear_map[l][j] for k in range(3) for l in range(3))
+               for j in range(3)] for i in range(3)]
+    mf_u0 = [sum(m_f[i][j]*u0[j] for j in range(3)) for i in range(3)]
+    pulled_l = [face_engine.add(sum(linear_map[k][i]*mf_u0[k] for k in range(3)), face_engine.add(
+        face_engine.mul(linear_map[0][i], l_f[0]), face_engine.add(face_engine.mul(linear_map[1][i], l_f[1]),
+                                                                   face_engine.mul(linear_map[2][i], l_f[2]))))
+                for i in range(3)]
+    pulled_c = face_engine.add(sum(u0[i]*mf_u0[i] for i in range(3))+c_f, face_engine.mul(2, face_engine.add(
+        face_engine.mul(l_f[0], u0[0]), face_engine.add(face_engine.mul(l_f[1], u0[1]), face_engine.mul(l_f[2], u0[2])))))
+    m_q, l_q, c_q = plan_quadric
+    trace_q = sum(m_q[i][i] for i in range(3))
+    mu = sum(pulled[i][i] for i in range(3))/trace_q if trace_q else None
+    if mu is not None:
+        gap_m = [[pulled[i][j]-mu*m_q[i][j] for j in range(3)] for i in range(3)]
+        gap_l = [face_engine.sub(pulled_l[i], mu*l_q[i]) for i in range(3)]
+        gap_c = face_engine.sub(pulled_c, mu*c_q)
+    radius_start = r0
+
+    def positive(engine, lo, hi):
+        """G28: every point the evaluator PUBLISHES over the chart window ``[lo, hi]`` with a positive float
+        radicand is proved within ``tolerance`` of the face, by an exact bound of its float computation including
+        every cancellation (not by the exact branch, which the float root need not follow).
+
+        With the evaluator's values ``a, b, c, Delta`` (enclosed: exact value of the stored coefficients plus the
+        rounding allowance ``e``), ``E = Delta - (b^2 - 4ac)`` is the stored residual (exact) plus terms of the
+        errors only, and the selected root ``s`` of the exact formula satisfies ``Q_f(s) = E / (4a)`` (``q/a`` and
+        the direct root) or ``c E / (4 q^2)`` (``c/q``), ``2as + b = sigma R`` or ``sigma R + E/(2q)``; its rounding
+        ``ds`` adds ``|2as + b| ds + |a| ds^2``. The exact quadric along the rulings differs from ``Q_f`` by the
+        evaluation errors and the exact stored-coefficient gaps, the published point from the ruling point by its
+        rounding (gradient bound), and the face's function from ``mu Q`` by ``D`` (term magnitudes). The face
+        distance is at most ``|F| / r(h)`` (``F = rho^2 - r(h)^2``)."""
+        if mu is None or mu <= 0:
+            return False
+        (a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed) = coefficients(engine, lo, hi)
+        a, b, c, radicand = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed)))
+        if radicand.lo <= 0:
+            return False
+        root = engine.sqrt(radicand)
+        r_max = root.hi
+        residual = (residual_bound+ed+2*_magnitude(b_e)*eb+eb*eb
+                    + 4*(_magnitude(a_e)*ec+_magnitude(c_e)*ea+ea*ec))
+        a_low = min(abs(a.lo), abs(a.hi)) if not a.lo <= 0 <= a.hi else _F(0)
+        unit = _F(1, 2**53)    # IEEE sqrt, one addition of like signs and one quotient: |ds| <= 4u|s| (+margin)
+        gap_a, gap_b, gap_c_ = coefficient_gaps
+        for sigma, (b_lo, b_hi), form in root_forms(b):
+            part = engine.box(b_lo, b_hi)
+            q = engine.mul(_F(-1, 2), engine.add(part, engine.mul(sigma, root)))
+            q_low = min(abs(q.lo), abs(q.hi))
+            if q.lo <= 0 <= q.hi or not q_low:
+                return False
+            if form in ("big", "direct"):
+                if not a_low:
+                    return False
+                if form == "big":
+                    s = engine.div(q, a)
+                    ds = 5*unit*_magnitude(s)
+                else:
+                    s = engine.div(engine.add(engine.neg(part), engine.mul(curve.branch, root)), engine.mul(2, a))
+                    ds = 5*unit*(_magnitude(s)+(max(abs(b_lo), abs(b_hi))+r_max)/(2*a_low))
+                value, slope = residual/(4*a_low), r_max
+            else:
+                s = engine.div(c, q)
+                ds = 5*unit*_magnitude(s)
+                value, slope = _magnitude(c)*residual/(4*q_low*q_low), r_max+residual/(2*q_low)
+            s = _widened(s, ds)
+            size = _magnitude(s)
+            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                     + gap_a*size*size+gap_b*size+gap_c_)
+            point, error = local_point(engine, lo, hi, s)
+            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+            moved = [_widened(point[i], error[i]) for i in range(3)]
+            bound = mu*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved)
+            absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
+            world_point, world_error = [], []
+            for i in range(3):
+                value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
+                    engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
+                world_point.append(engine.sub(value_, face_origin[i]))
+                world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
+                    abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+            if matrix is not None:
+                bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
+            if type(support) is Cylinder:
+                radius_low = radius_start
+            else:
+                axis_ = exact_vector(support.axis)
+                height_ = engine.div(engine.add(engine.mul(axis_[0], world_point[0]), engine.add(
+                    engine.mul(axis_[1], world_point[1]), engine.mul(axis_[2], world_point[2]))),
+                    engine.sqrt(engine.box(exact_dot(axis_, axis_))))
+                spread = [_widened(v, e) for v, e in ((height_, sum(world_error)),)][0]
+                radius_low = engine.add(r0, engine.mul(engine.div(spread, height), r1-r0)).lo
+            # F = (rho - r)(rho + r) and rho + r >= 2r - |rho - r|: |rho - r| <= |F| / (r + sqrt(r^2 - |F|)).
+            if radius_low <= 0 or bound >= radius_low*radius_low:
+                return False
+            distance = bound/(radius_low+engine.sqrt(engine.box(radius_low*radius_low-bound)).lo)
+            if distance*distance > limit:
+                return False
+        return True
 
     spent_evaluations = [0]
 
@@ -606,7 +944,10 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         try:
             engine = Canonical(1)
             radicand = float_disc(engine, first, last)
-            if radicand.lo > 0 and clamp_free(engine, first, last):
+            # G28: a positive float radicand publishes a real root of the FLOAT quadratic; cancellation in its
+            # evaluation can still move it off the face, so its distance is bounded (``positive``). On the first
+            # support (the ruling carrier) the root only moves the point along a ruling (G27 rule kept).
+            if radicand.lo > 0 and (clamp_free(engine, first, last) if on_first else positive(engine, first, last)):
                 return True
             if radicand.hi < 0 and near(engine, first, last):
                 return True
@@ -647,7 +988,7 @@ _CIC_DEPTH = 60
 _CIC_ALLOWANCE = Fraction(1, 2**40)
 
 
-def _cic_span_state(chart, curve, target, band, outer):
+def _cic_span_state(chart, curve, target, band, outer, query=None):
     """G27: the chart point ``query`` (its exact patch point ``target``) against the PUBLISHED points of the linear
     CylinderIntersectionCurve span ``curve`` (identity transform): ``"Boundary"`` when a point the evaluator publishes
     at a binary64 parameter is proved within ``band`` of the patch point, ``"Clear"`` when every published point is
@@ -685,8 +1026,13 @@ def _cic_span_state(chart, curve, target, band, outer):
     reach = abs(r2)*sum(abs(v) for v in cross)
     disc_slack = _CIC_ALLOWANCE*4*(abs(rem)+4*m*m+4*abs(n0)*m+(abs(n0)+reach+2*m)**2)
     base_scale = [abs(o1[i])+abs(r1)*(abs(e1[i])+abs(e2[i])) for i in range(3)]
-    b_slack = _CIC_ALLOWANCE*2*sum(abs(v) for v in w)*3*(max(base_scale)+max(abs(v) for v in o2))*(
-        1+3*max(abs(v) for v in other)**2)
+    # G28: ``b = 2 w.q``, ``q = offset - (offset.other) other``, ``offset = base - o2``: the rounding of each quantity
+    # is charged to the magnitudes of the terms that actually enter it (per coordinate), so a coordinate ``b``
+    # does not read (a translation along ``other`` or off ``w``) charges nothing.
+    offset_terms = [base_scale[i]+abs(o2[i]) for i in range(3)]
+    along_terms = sum(abs(other[j])*offset_terms[j] for j in range(3))
+    q_terms = [offset_terms[i]+abs(other[i])*along_terms for i in range(3)]
+    b_slack = _CIC_ALLOWANCE*2*sum(abs(w[i])*q_terms[i] for i in range(3))
     error = r4_angular_loop._metric_error(chart.support)
     if error >= 1:
         return None
@@ -734,6 +1080,21 @@ def _cic_span_state(chart, curve, target, band, outer):
                 return "Boundary"
         return None
 
+    vertex_boxes = {}
+
+    def vertex(engine, parameter):
+        """G28: the chart (uv) box of every point the span stands for at ``parameter`` (published points at the
+        binary64 chart variables of its window and the exact formula's point)."""
+        if parameter not in vertex_boxes:
+            low, high = _float_window(start, sweep, parameter, parameter)
+            vertex_boxes[parameter] = r4_angular_loop._lift(
+                engine, chart, _local_point(chart, enclosure(engine, low, high, parameter in (0, 1))))
+        return vertex_boxes[parameter]
+
+    def excluded(*boxes):
+        hull = r4_angular_loop._hull(*boxes)
+        return not all(hull[i].lo <= query[i] <= hull[i].hi for i in range(2))
+
     engine = Canonical(1)
     for parameter in (F(0), F(1)):
         try:
@@ -741,6 +1102,12 @@ def _cic_span_state(chart, curve, target, band, outer):
                 return "Boundary"
         except (GeometryError, ArithmeticError, ValueError):
             pass
+    vertices = []
+    if query is not None:
+        try:
+            vertices.append(tuple(r4_angular_loop._midpoint(b) for b in vertex(engine, F(0))))
+        except (_BudgetExhausted, ZeroDivisionError):
+            return None
     pending, spent = [(0, F(0), F(1))], 0
     while pending:
         depth, lo, hi = pending.pop()
@@ -751,12 +1118,21 @@ def _cic_span_state(chart, curve, target, band, outer):
             engine = Canonical(1)
         first, last = _float_window(start, sweep, lo, hi)
         if first > last:
+            if query is not None:
+                return None
             continue
         try:
             point = enclosure(engine, first, last, lo == 0 or hi == 1)
             local = _local_point(chart, point)
             if (1-error)*_squared(engine, local, target).lo > outer*outer:
-                continue
+                if query is None:
+                    continue
+                # G28: the piece's chart box, with both end boxes, must not hold the query (the chord between the
+                # end boxes' midpoints then stands for the piece in the ray parity, as ``AngularLoop`` builds it).
+                right = vertex(engine, hi)
+                if excluded(r4_angular_loop._lift(engine, chart, local), vertex(engine, lo), right):
+                    vertices.append(tuple(r4_angular_loop._midpoint(b) for b in right))
+                    continue
         except (_BudgetExhausted, ZeroDivisionError):
             pass
         middle = (lo+hi)/2
@@ -769,7 +1145,9 @@ def _cic_span_state(chart, curve, target, band, outer):
         if depth >= _CIC_DEPTH:
             return None
         pending.extend(((depth+1, middle, hi), (depth+1, lo, middle)))
-    return "Clear"
+    if query is None:
+        return "Clear"
+    return "Clear", (vertex(engine, F(0)), vertices, vertex(engine, F(1)))
 
 
 def _exact_station(domain, curve, parameter):
@@ -860,7 +1238,16 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
     boundary band (``tolerance`` less the station error), ``"Clear"`` when every one is proved beyond its clearance
     band (``tolerance`` plus the station error), else ``None`` (undecided: the caller refuses). Each span is
     bisected as ``AngularLoop._classify`` walks it (the same enclosures, ``_clear`` and ``_on_boundary``, the same
-    witness rule and depth), without the loop's polygon or closure, which need every span."""
+    witness rule and depth), without the loop's polygon or closure, which need every span.
+
+    G28: "Clear" alone does not decide membership: main's horizontal-ray parity crosses the
+    CylinderIntersectionCurve spans by float roots, which can miss or add a crossing (a ray through a span's
+    tangent end). So a clear point is classified exactly: every span (the bound ones as ``AngularLoop._classify``
+    walks them, the CylinderIntersectionCurve ones by ``_cic_span_state``) is cut into pieces whose chart box,
+    with both end boxes, does not hold the point, and the connectors between consecutive spans likewise; the point
+    is then on the same side of the loop as of the polygon of the end boxes' midpoints (each chord is homotopic to
+    its piece in a box that avoids the point), decided by ``point_in_polygon``: ``"Interior"``/``"Exterior"``.
+    A full-turn chart (seam copies) or an undecided polygon side returns ``None`` (fail-closed limit)."""
     from dataclasses import replace as _replace
     from .exact_predicates import Canonical, _BudgetExhausted, exact
     from .line_ranges import LineRange
@@ -872,11 +1259,15 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         return None
     engine = Canonical(1)
     scale = engine.sqrt(1+error).hi
-    spans, branches = [], []
+    if abs(chart.sweep) >= exact(math.tau):
+        return None                                     # G28: seam copies (full turn), no single polygon
+    spans, branches, order = [], [], []
     for path in loop:
         if type(path.curve) is CylinderIntersectionCurve:
             branches.append(path.curve)
+            order.append(("branch", len(branches)-1))
             continue
+        order.append(("span", len(spans)))
         if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
             stored_geometry(path.curve)                 # binary64 storage, as the bind requires
         spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
@@ -886,14 +1277,23 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
     if band < 0:
         return None
     query = tuple(engine.box(exact(value)) for value in uv)
+    point_q = tuple(exact(value) for value in uv)
     target = loops._local_patch(engine, chart, query)
     undecided = False
-    for curve in branches:
+
+    def excluded(*boxes):
+        hull = loops._hull(*boxes)
+        return not all(hull[i].lo <= point_q[i] <= hull[i].hi for i in range(2))
+    pieces = {}
+    for index, curve in enumerate(branches):
         # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``).
-        state = _cic_span_state(chart, curve, target, band, outer)
+        state = _cic_span_state(chart, curve, target, band, outer, point_q)
         if state == "Boundary":
             return "Boundary"
-        undecided = undecided or state is None
+        if state is None:
+            undecided = True
+        else:
+            pieces[("branch", index)] = state[1]
     for position, span in enumerate(spans):
         engine = loops._renewed(engine)
         ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
@@ -901,6 +1301,7 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
                for end, end_error in ((first, first_error), (last, last_error))):
             return "Boundary"
         todo, visited = [(Fraction(0), Fraction(1), first, last, 0)], 0
+        vertices = [tuple(loops._midpoint(b) for b in first)]
         while todo:
             visited += 1
             if visited > 4096:
@@ -911,7 +1312,9 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
             lower, upper, left, right, depth = todo.pop()
             try:
                 box, _error, rho, extra = span.uv_rho(engine, engine.box(lower, upper), radial=False)
-                if walk._clear(engine, query, loops._hull(box, left, right), outer, extra, radii=rho):
+                if (walk._clear(engine, query, loops._hull(box, left, right), outer, extra, radii=rho)
+                        and excluded(box, left, right)):
+                    vertices.append(tuple(loops._midpoint(b) for b in right))
                     continue
             except _BudgetExhausted:
                 pass
@@ -929,7 +1332,21 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
                 break
             todo.append((middle, upper, point, right, depth+1))
             todo.append((lower, middle, left, point, depth+1))
-    return None if undecided else "Clear"
+        pieces[("span", position)] = (first, vertices, last)
+    if undecided:
+        return None
+    # G28: the exact side of the clear point (connectors between consecutive spans must avoid it too).
+    from .exact_predicates import Outcome, point_in_polygon
+    chain = [pieces[key] for key in order]
+    polygon = []
+    for index, (start_box, vertices, end_box) in enumerate(chain):
+        if not excluded(end_box, chain[(index+1) % len(chain)][0]):
+            return None
+        polygon.extend(vertices)
+    verdict = point_in_polygon(point_q, polygon)
+    if verdict is Outcome.EQUAL:
+        return None
+    return "Interior" if verdict is Outcome.ABOVE else "Exterior"
 
 
 def _main_loop_answer(domain, loop, uv, tolerance, boundary):
@@ -942,7 +1359,10 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
     point against every OTHER span exactly (``_bindable_spans_state``): a span within the band makes it Boundary
     (main's answer must agree, so a strict-interior True refuses); main's answer is kept only when every such span
     is proved clear of the band. G27: the CylinderIntersectionCurve spans themselves are decided the same way from
-    enclosures of their published points (``_cic_span_state``); one not proved clear (nor within the band) refuses."""
+    enclosures of their published points (``_cic_span_state``); one not proved clear (nor within the band) refuses.
+    G28: clearance does not prove main's float ray parity (a ray through a span's tangent end); a clear point is
+    classified exactly (``_bindable_spans_state``: Interior/Exterior by the polygon of span pieces that avoid it)
+    and main's answer is kept only when it agrees (fail-closed limit: full-turn charts with such a span)."""
     from .exact_predicates import _BudgetExhausted, exact
     try:
         if exact(tolerance) < 0:
@@ -955,7 +1375,8 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
                 if state is None:
                     return None
                 answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
-                return answer if state == "Clear" or answer == boundary else None
+                verdict = state == "Interior" or (state == "Boundary" and boundary)
+                return answer if answer == verdict else None
             raise
         state = walk.classify(uv, tolerance)
         verdict = state == "Interior" or (state == "Boundary" and boundary)
