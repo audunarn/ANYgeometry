@@ -36,7 +36,8 @@ cylinder:
   Consequence (owner decision 123): at ``tol == 0`` a station that main
   rounded off the exact contact's rounding cell is refused, not published.
   The same snapshot of the R4 context state (``solve_contexts``) is read by a
-  whole solve and its certification.
+  whole solve and its certification; it ends with the solve (also in contexts
+  copied during it), and the caller's callbacks run without it.
 
 Publication approximation of the quadric route (``curve_quadric_roots``): there
 ``None`` is proved against main's first-order band ``|Q(C)| <= tol*|grad Q(C)|``,
@@ -88,9 +89,20 @@ def _refuse(reason):
 
 #: ``(angular patch, trim membership)`` state snapshotted once at the entry of a solve (``solve_contexts``).
 #: Every context read of the solve and of its certification uses it, so a cancellation callback that toggles
-#: a context mid-solve cannot mix the two states' acceptance rules (Codex round 7).  A ContextVar: per thread,
-#: and a worker run under ``copy_context`` inherits the snapshot only while the solve runs.
+#: a context mid-solve cannot mix the two states' acceptance rules (Codex round 7).  A ContextVar: per thread.
+#: The variable holds a per-solve ``_SolveSnapshot`` object, never a bare state: the solve marks it finished on
+#: exit, and a finished snapshot is ignored, so a context copied during the solve (``copy_context``) does not
+#: carry the solve's state past its end (Codex round 8).  The caller's callbacks (``outside_solve``) run with no
+#: snapshot at all: a query the callback makes is a new solve that reads the live state.
 _SOLVE_CONTEXTS = ContextVar("r4_member_solve_contexts", default=None)
+
+
+class _SolveSnapshot:
+    """One solve's ``(angular patch, trim membership)`` state; ``finished`` once the solve has returned."""
+    __slots__ = ("state", "finished")
+
+    def __init__(self, state):
+        self.state, self.finished = tuple(state), False
 
 
 def live_r4_contexts():
@@ -100,24 +112,48 @@ def live_r4_contexts():
     return bool(angular_patch_enabled()), bool(trim_membership_enabled())
 
 
-def r4_contexts():
-    """The solve's snapshot when one is active, else the live state."""
+def _active_snapshot():
     snapshot = _SOLVE_CONTEXTS.get()
-    return live_r4_contexts() if snapshot is None else snapshot
+    return None if snapshot is None or snapshot.finished else snapshot
+
+
+def r4_contexts():
+    """The running solve's snapshot when one is active, else the live state."""
+    snapshot = _active_snapshot()
+    return live_r4_contexts() if snapshot is None else snapshot.state
 
 
 @contextmanager
 def solve_contexts(state=None):
     """Snapshot the R4 context state for one solve (``state`` or the live one); an active snapshot is kept."""
-    if _SOLVE_CONTEXTS.get() is not None:
-        yield _SOLVE_CONTEXTS.get()
+    active = _active_snapshot()
+    if active is not None:
+        yield active.state
         return
-    snapshot = live_r4_contexts() if state is None else tuple(state)
+    snapshot = _SolveSnapshot(live_r4_contexts() if state is None else state)
     token = _SOLVE_CONTEXTS.set(snapshot)
     try:
-        yield snapshot
+        yield snapshot.state
     finally:
+        snapshot.finished = True                    # copies of this context made during the solve drop it too
         _SOLVE_CONTEXTS.reset(token)
+
+
+def outside_solve(callback):
+    """``callback`` run with no solve snapshot: a caller's cancellation check is not part of the solve, so a
+    query it makes (reentrant) reads the live state, and a context it copies holds no snapshot."""
+    if callback is None:
+        return None
+
+    def unsnapshotted(*args, **kwargs):
+        if _SOLVE_CONTEXTS.get() is None:
+            return callback(*args, **kwargs)
+        token = _SOLVE_CONTEXTS.set(None)
+        try:
+            return callback(*args, **kwargs)
+        finally:
+            _SOLVE_CONTEXTS.reset(token)
+    return unsnapshotted
 
 
 def _r4_contexts_off():
@@ -625,7 +661,8 @@ def _polynomial_sum(length, *terms):
 def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check, *, authored=None):
     with solve_contexts():
         return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
-                                                        origin, guarded, authored), _contexts_off_check(check))
+                                                        origin, guarded, authored),
+                       _contexts_off_check(outside_solve(check)))
 
 
 def authored_cone_relative(quadric, authored, frame_origin):
@@ -809,7 +846,7 @@ def certify_cylinder_support(curve, support, tolerance, published, check, *, cer
         return published
     with solve_contexts():
         return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
-                       _contexts_off_check(check))
+                       _contexts_off_check(outside_solve(check)))
 
 
 #: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
@@ -1629,7 +1666,7 @@ def certify_branch_support(curve, other, tolerance, published, check, *, authore
             cone = _authored_cone(other)
         return _certify_branch(curve, other, tolerance, published, guarded, cone)
     with solve_contexts():
-        return _proved(body, _contexts_off_check(check))
+        return _proved(body, _contexts_off_check(outside_solve(check)))
 
 
 def _certify_branch(curve, other, tolerance, published, check, authored=None):

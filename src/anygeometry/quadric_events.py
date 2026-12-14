@@ -90,8 +90,11 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     # snapshotted ONCE here: the solve and its certification read only the snapshot, and an answer is stored
     # only when the live state still equals it at the end (a callback that toggles a context mid-solve must
     # not poison the memo, Codex round 7)
-    from .r4_legacy_member_support import solve_contexts
+    from .r4_legacy_member_support import outside_solve, solve_contexts
     contexts = _r4_context_state()
+    # the caller's check is not part of the solve: it runs without the snapshot, so a query it makes reads the
+    # live state and a context it copies keeps no snapshot past the solve (Codex round 8)
+    cancellation_check = outside_solve(cancellation_check)
 
     def solve(**options):
         with solve_contexts(contexts):
