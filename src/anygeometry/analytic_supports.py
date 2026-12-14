@@ -525,9 +525,20 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
     from .r4_support_events import admit_r4_inputs
     admit_r4_inputs((first, second), tolerance, what="cylinder/cylinder")    # decision 104; no-op with R4 off
+    # every failure of the caller's callback (a raise, or a cancel), so the descending-turn fallback below never
+    # mistakes the caller's exception for the producer's refusal (Codex R7)
+    caller_failed = []
+
     def check():
-        if cancellation_check is not None and cancellation_check():
-            raise GeometryError("R4 cylinder/cylinder support intersection cancelled")
+        if cancellation_check is not None:
+            try:
+                cancelled = cancellation_check()
+            except BaseException:
+                caller_failed.append(True)
+                raise
+            if cancelled:
+                caller_failed.append(True)
+                raise GeometryError("R4 cylinder/cylinder support intersection cancelled")
 
     if angular_patch_enabled():
         from .exact_predicates import exact_cross, exact_vector
@@ -646,7 +657,8 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         # Owner decision 111 (C5): the exact verdict does not support a descending full turn (it cuts a closed
         # turn at the stored start and runs upward). That is an unsupported input, not a disproof: with both R4
         # contexts off main's record is published unproved, as on main; with a context on the refusal stands.
-        if refusal.reason != "descending_full_turn" or _r4_contexts_on():
+        # A refusal raised by (or after a failure of) the caller's callback is the caller's, never the producer's.
+        if refusal.reason != "descending_full_turn" or _r4_contexts_on() or caller_failed:
             raise
         return records(events, transition)
 

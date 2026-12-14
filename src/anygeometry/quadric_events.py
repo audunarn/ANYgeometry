@@ -85,8 +85,12 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
     authored = _authored_cone(quadric)
     extra = {} if authored is None else {"authored": authored}      # the call is unchanged for other supports
     quadric = QuadricSupport.from_surface(quadric)
+    # the proof's acceptance depends on the R4 contexts (owner decision 111: contexts-off-only routes), so an
+    # answer is remembered per context state and never read under the other (Codex R7)
+    contexts = _r4_context_state()
     if not certify_roots:
-        key = (curve, quadric, tolerance) if authored is None else (curve, quadric, tolerance, authored)
+        key = ((curve, quadric, tolerance, contexts) if authored is None
+               else (curve, quadric, tolerance, authored, contexts))
         try:
             return _MEMO[key]
         except KeyError:
@@ -106,7 +110,8 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
             _MEMO[key if result is None else ("unproved", key)] = result
         return result
     try:
-        key = (curve, quadric, tolerance) if authored is None else (curve, quadric, tolerance, authored)
+        key = ((curve, quadric, tolerance, contexts) if authored is None
+               else (curve, quadric, tolerance, authored, contexts))
         hash(key)
     except TypeError:
         return _curve_quadric_roots(curve, quadric, tolerance, cancellation_check, **extra)
@@ -120,6 +125,13 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
             _MEMO.pop(next(iter(_MEMO)), None)             # oldest first: plans are local in time
         _MEMO[key] = result
     return result
+
+
+def _r4_context_state():
+    """``(angular patch, trim membership)`` switch state, part of every memo key."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return bool(angular_patch_enabled()), bool(trim_membership_enabled())
 
 
 def _authored_cone(surface):

@@ -262,7 +262,7 @@ def _arc_point_boxes(center, u, v, angle, hi=None):
 
 # -- correspondence ---------------------------------------------------------------
 
-def _match(published, roots, tolerance, radius, residual, check):
+def _match(published, roots, tolerance, radius, residual, check, inert=(False, False, False)):
     """Order-preserving one-to-one correspondence of main's stations and exact roots.
 
     ``residual(station, root)`` returns an upper bound of the L1 distance from the
@@ -282,10 +282,24 @@ def _match(published, roots, tolerance, radius, residual, check):
 
     def within(station, box):
         try:
-            distance, magnitude = residual(station, box)
+            bound = residual(station, box)
         except R4MemberSupportRefusal:
             return False  # no enclosure for this pairing: another pairing may still prove the answer
-        return distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude)
+        distance, magnitude = bound[:2]
+        if not distance <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*max(radius, magnitude):
+            return False
+        if not any(inert):
+            return True
+        if len(bound) != 4:
+            return False                # no per-coordinate bound: fail closed
+        errors, magnitudes = bound[2:]
+        # Codex R7: a world coordinate that does not enter the support's equation (the axial one of an axis-aligned
+        # cylinder) forgives only its own error, by its own magnitude; the others share the scale of the coordinates
+        # that enter the equation, so a far axial coordinate cannot pay for a radial error.  Never looser than above.
+        scale = max([radius]+[m for m, skip in zip(magnitudes, inert, strict=True) if not skip])
+        forgiven = sum(min(e, ROUNDING_ULPS*UNIT_ROUNDOFF*m)
+                       for e, m, skip in zip(errors, magnitudes, inert, strict=True) if skip)
+        return distance-forgiven <= tolerance+ROUNDING_ULPS*UNIT_ROUNDOFF*scale
 
     def fits(i, j):
         if (i, j) not in cache:
@@ -614,7 +628,7 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
             _prove_nonnegative_harmonic(band, *sorted((start, start+sweep)), check)
             return None
         _certify_arc_roots(curve, tuple(coefficients), center, u, v, start, sweep, tol, published, check,
-                           Fraction(0))
+                           Fraction(0), _inert_quadric(matrix, linear))
         return published
     # Owner decision 79 part 2 (stated, not fixed): the first-order band below is not a
     # length band.  On a cone it can accept a line up to 1.0165*tol off (measured).
@@ -634,25 +648,46 @@ def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin,
                                    (-1, _polynomial_product(value, value)))
             _prove_polynomial_band(band, Fraction(0), None, check)
             return None
-        _certify_polynomial_roots(controls, tuple(coefficients), tol, curve, published, check)
+        _certify_polynomial_roots(controls, tuple(coefficients), tol, curve, published, check,
+                                  inert=_inert_quadric(matrix, linear))
         return published
     _refuse("the member curve type has no certified quadric support proof")
 
 
-def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check, radius):
+def _charged(distance, errors, magnitudes):
+    """``(distance, magnitude, errors, magnitudes)`` of a residual: the largest coordinate magnitude of the
+    contact (the contract's rounding scale) and, per world coordinate, the error and contact magnitude (Codex R7)."""
+    return distance, max(magnitudes), tuple(errors), tuple(magnitudes)
+
+
+def _inert_quadric(matrix, linear):
+    """World coordinates the exact quadric equation does not depend on (zero row and linear term)."""
+    return tuple(linear[i] == 0 and all(matrix[i][j] == 0 and matrix[j][i] == 0 for j in range(3))
+                 for i in range(3))
+
+
+def _inert_cylinder(axis):
+    """The axial world coordinate of a cylinder whose axis is a coordinate axis (it enters no radial term)."""
+    nonzero = [i for i in range(3) if axis[i] != 0]
+    return tuple(len(nonzero) == 1 and i == nonzero[0] for i in range(3))
+
+
+def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check, radius,
+                       inert=(False, False, False)):
     roots = _arc_roots(coefficients, start, sweep, check)
 
     def residual(station, root):
         position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
         low, high = sorted((start+sweep*root.lo, start+sweep*root.hi))
         boxes = _arc_point_boxes(center, u, v, low, high)
-        distance = sum(max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes))
-        magnitude = max(min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else 0 for box in boxes)
-        return distance, magnitude
-    _match(published, roots, tol, radius, residual, check)
+        errors = [max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes)]
+        magnitudes = [min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else 0 for box in boxes]
+        return _charged(sum(errors), errors, magnitudes)
+    _match(published, roots, tol, radius, residual, check, inert)
 
 
-def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check, radius=Fraction(0)):
+def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check, radius=Fraction(0),
+                              inert=(False, False, False)):
     roots = _polynomial_roots(coefficients, check)
     power = bezier_power(controls)
 
@@ -668,9 +703,9 @@ def _certify_polynomial_roots(controls, coefficients, tol, curve, published, che
         speed = sum(k*_l1(vector)*reach**(k-1) for k, vector in enumerate(power) if k)
         slack = speed*(root.hi-root.lo)
         contact = point(root.lo)
-        distance = _l1(tuple(a-b for a, b in zip(position, contact, strict=True)))+slack
-        return distance, max(Fraction(0), max(map(abs, contact))-slack)
-    _match(published, roots, tol, radius, residual, check)
+        errors = [abs(a-b) for a, b in zip(position, contact, strict=True)]
+        return _charged(sum(errors)+slack, errors, [max(Fraction(0), abs(c)-slack) for c in contact])
+    _match(published, roots, tol, radius, residual, check, inert)
 
 
 class _CheckRaised(Exception):
@@ -756,7 +791,7 @@ def _certify_cylinder(curve, support, tolerance, published, check):
         center, u, v = (exact_vector(curve.center), exact_vector(curve.u_vector),
                         exact_vector(curve.v_vector))
         _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, _scalar(tolerance),
-                           published, check, radius)
+                           published, check, radius, _inert_cylinder(axis))
         return published
     if isinstance(curve, (LinePath, BezierPath)):
         points = (curve.start, curve.end) if isinstance(curve, LinePath) else curve.controls
@@ -767,7 +802,7 @@ def _certify_cylinder(curve, support, tolerance, published, check):
             _prove_polynomial_band(coefficients, lower, upper, check)
             return None
         _certify_polynomial_roots(controls, coefficients, _scalar(tolerance), curve, published, check,
-                                  radius)
+                                  radius, _inert_cylinder(axis))
         return published
     _refuse("the member curve type has no certified cylinder support proof")
 
