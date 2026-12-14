@@ -42,14 +42,15 @@ def test_axial_coordinate_cannot_round_an_exterior_station_onto_the_face():
         domain.contains(branch, 0., 1e-8)                           # was (b9e9852): True
 
 
-def test_large_axial_translation_over_refuses_documented_limit():
+def test_large_axial_translation_limit_is_resolved():
+    # G21 (decision 122c): the exact station check charges no axial coordinate, so this former documented
+    # fail-closed limit (a refusal on afde2e3) now gets main's answer.
     shift = (0., 0., 2.**20)
     domain = _sector(shift, start=-.4)
     branch = CylinderIntersectionCurve(domain.support, Cylinder((0., 0., 2.**20+.5), (1, 0, 0), (0, 1, 0), .25, 1),
                                        0., .1, 1)
     assert tuple(branch.evaluate(0.)) == (1., 0., 2.**20+.75)
-    with pytest.raises(TrimMembershipRefusal):                      # fail-closed limit (4b6ff08 behaviour)
-        domain.contains(branch, 0., 1e-8)
+    assert domain.contains(branch, 0., 1e-8) is True
 
 
 def _off_face_quadric():

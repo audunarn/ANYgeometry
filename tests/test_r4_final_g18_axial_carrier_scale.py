@@ -31,10 +31,8 @@ def _branch(domain, shift):
                                      .35, .1, 1)
 
 
-@pytest.mark.xfail(strict=True, raises=TrimMembershipRefusal, reason=(
-    "G20 (Codex R7 on b9e9852): G18's axial exclusion was unsound (an axial coordinate near 2**30 rounds an "
-    "exterior station onto the face boundary) and is withdrawn; the over-refusal of a 2**20 axial translation is a "
-    "documented fail-closed limit (tests/test_r4_final_g20_carrier_and_retry.py)."))
+# G21 (decision 122c): G20's xfail (a documented over-refusal limit) is lifted: the exact station check charges
+# no axial coordinate and still refuses the rounding finding of G20 (tests/test_r4_final_g21_exact_carrier.py).
 def test_axial_translation_does_not_shrink_the_carrier_tolerance():
     shift = (0., 0., 2.**20)
     domain = _sector(shift)
