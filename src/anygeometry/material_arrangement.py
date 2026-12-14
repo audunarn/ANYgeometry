@@ -799,7 +799,7 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
     # origin, through the curve's transform), ``F'(x) = mu Q(x) + D(x)`` with ``Q`` the plan's second quadric and
     # ``mu`` the ratio of the traces of their matrices (1 for the face's own Cylinder, untransformed).
     on_first = False
-    if quadric:
+    if quadric and matrix is None:     # G29: a transformed trace's root error moves it OFF the first support
         from .quadric_algebra import RuledSupport
         try:
             on_first = RuledSupport.from_surface(support) == curve.first
@@ -847,7 +847,7 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         evaluation errors and the exact stored-coefficient gaps, the published point from the ruling point by its
         rounding (gradient bound), and the face's function from ``mu Q`` by ``D`` (term magnitudes). The face
         distance is at most ``|F| / r(h)`` (``F = rho^2 - r(h)^2``)."""
-        if mu is None or mu <= 0:
+        if mu is None or not mu:      # G29: F' = mu Q + D, so |F'| <= |mu| |Q| + |D| for either sign of mu
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed) = coefficients(engine, lo, hi)
         a, b, c, radicand = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed)))
@@ -887,7 +887,7 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
             point, error = local_point(engine, lo, hi, s)
             bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
             moved = [_widened(point[i], error[i]) for i in range(3)]
-            bound = mu*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved)
+            bound = abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved)
             absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
             world_point, world_error = [], []
             for i in range(3):
