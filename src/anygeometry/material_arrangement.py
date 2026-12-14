@@ -157,7 +157,19 @@ def _query_on_face_carrier(domain, curve, parameter, tolerance) -> bool:
         origin, axis = np.asarray(support.origin, dtype=float), np.asarray(support.axis, dtype=float)
         offset = point-origin
         radial = offset-(offset @ axis)*axis
-        scale = float(np.max(np.abs(point)))+float(np.max(np.abs(origin)))+abs(float(support.radius))
+        # G18: only coordinates that enter the radial distance are charged. When the face's cylinder is the curve's
+        # own first carrier (the station is built on it, base + z axis) and its axis is exactly a signed unit
+        # coordinate vector, the axial world component neither enters the other components of the station (z * 0)
+        # nor the radial vector (its own component cancels exactly), so it is left out of the scale; any other
+        # axis, or a station built on the other carrier, keeps every world component (fail closed).
+        radial_plane = np.ones(3, dtype=bool)
+        if support is curve.first or all(exact_vector(getattr(curve.first, name)) == exact_vector(getattr(support, name))
+                                         for name in ("origin", "axis", "radial_direction"))                 and exact(curve.first.radius) == exact(support.radius):
+            nonzero = np.flatnonzero(axis != 0)
+            if nonzero.size == 1 and abs(float(axis[nonzero[0]])) == 1.:
+                radial_plane[nonzero[0]] = False
+        scale = (float(np.max(np.abs(point[radial_plane])))+float(np.max(np.abs(origin[radial_plane])))
+                 + abs(float(support.radius)))
         distance = abs(float(np.linalg.norm(radial))-float(support.radius))
         # G16: the rounding allowance (relative to the world coordinates the station is evaluated in) is charged
         # against the tolerance, never added to it: a far origin cannot widen the requested band, and a station
