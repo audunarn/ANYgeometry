@@ -1415,7 +1415,14 @@ def _prove_branch_gradient_band(data, world_form, other_form, references, tol, c
     ``Q(x - sign(Q) t n) = Q(x) - t |grad Q| + t^2 n.M n`` with ``|n.M n| <= N``, ``N`` the largest absolute
     row sum of the symmetric ``M`` (a bound of its spectral norm).  So ``|Q| + tol^2 N <= tol |grad Q|``
     puts a real point of the quadric within Euclidean ``tol`` of ``x``; a branch point where that is not
-    proved is the typed refusal."""
+    proved is the typed refusal.
+
+    The step is the one needed, not ``tol`` itself (Codex R4): ``h(t) = |Q| - t |grad Q| + t^2 N`` bounds
+    the moved value, ``h(0) >= 0``, and any ``t`` in ``[0, tol]`` with ``h(t) <= 0`` gives a root within
+    ``t``.  The convex ``h`` is least on ``[0, tol]`` at ``t* = min(tol, |grad Q|/(2N))``: with
+    ``tol <= |grad Q|/(2N)`` the test is the one above; otherwise ``h(t*) <= 0`` is
+    ``4 N |Q| <= |grad Q|^2``, which proves a root within ``t* < tol``.  So a branch with a near-zero
+    residual is not refused because the tolerance grew, and a remote quadric is still refused."""
     m_world, l_world, _c = world_form
     curvature = max(sum(abs(Fraction(v)) for v in row) for row in m_world)
     remainder = tol*tol*curvature
@@ -1442,12 +1449,17 @@ def _prove_branch_gradient_band(data, world_form, other_form, references, tol, c
                 if m_world[i][j]:
                     g = engine.add(g, engine.mul(m_world[i][j], x[j]))
             gradient += 0 if g.lo <= 0 <= g.hi else min(g.lo*g.lo, g.hi*g.hi)
+        # ``gradient`` is a lower bound of ``|grad Q|^2 / 4``; the least of h on [0, tol] (see above)
         limit = 4*tol*tol*gradient
+        short = tol*tol*curvature*curvature > gradient      # |grad Q|/(2N) < tol: the vertex step
         values = [_form_value(engine, difference, y) for difference in differences]
         if harmonics is not None:
             a, b, c = (_harmonic_box(engine, h, u) for h in harmonics)
             values.append(engine.add(engine.mul(engine.add(engine.mul(a, s), b), s), c))
-        return any((max(abs(value.lo), abs(value.hi))+remainder)**2 <= limit for value in values)
+        bounds = [max(abs(value.lo), abs(value.hi)) for value in values]
+        if short:
+            return any(curvature*bound <= gradient for bound in bounds)
+        return any((bound+remainder)**2 <= limit for bound in bounds)
     pending = [(0, Fraction(0), Fraction(1))]
     while pending:
         depth, lo, hi = pending.pop()
