@@ -57,6 +57,15 @@ _EPS = float(np.finfo(float).eps)
 # chain) reachable for the copy's lifetime, and a worker running under such a copy after the call returns sees the
 # frame closed and takes the default route (which may refuse) instead of the retry.
 _CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
+# G23: the (domain, curve) pairs whose membership ``MaterialDomain.contains`` answered with main's answer, recorded
+# for the trace clipping that opened the list (``_clip_intervals``), whatever frame state the answer came from.
+_MAIN_ANSWERS = ContextVar("r4_main_station_answers", default=None)
+
+
+def _record_main_answer(domain, curve):
+    answers = _MAIN_ANSWERS.get()
+    if answers is not None:
+        answers.append((domain, curve))
 
 
 class _RouteFrame:
@@ -135,84 +144,195 @@ def _unsupported_default_refusal(error) -> bool:
         error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
 
 
+def _identical_carrier(support, source) -> bool:
+    """``source`` is the face's own Cylinder field for field (radius, origin, axis, radial direction)."""
+    from .exact_predicates import exact
+    return (exact(source.radius) == exact(support.radius)
+            and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
+                    for name in ("origin", "axis", "radial_direction")))
+
+
 def _carrier_identical(domain, curve) -> bool:
     """A CylinderIntersectionCurve has the face's own Cylinder as an identical carrier (the default route's exact
-    field test) and the identity transform (an affine image moves the branch off the stored carrier, G14)."""
+    field test) and the identity transform (an affine image moves the branch off the stored carrier, G14). A
+    precondition only: field identity does not put an anchored fold chart on its second carrier (G23,
+    ``_branch_on_carrier``)."""
     support = domain.support
     if type(support) is not Cylinder:
         return False
-    from .exact_predicates import exact
     from .quadric_curves import IDENTITY
     if curve.transform != IDENTITY:
         return False
-    return any(exact(source.radius) == exact(support.radius)
-               and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
-                       for name in ("origin", "axis", "radial_direction"))
-               for source in (curve.first, curve.second))
+    return any(_identical_carrier(support, source) for source in (curve.first, curve.second))
 
 
-def _float_below(value) -> float:
-    """The largest double not above the rational ``value``."""
-    result = float(value)
-    return math.nextafter(result, -math.inf) if Fraction(result) > value else result
+_BRANCH_BOXES = 4096        # angle boxes one whole-sweep bound of |N| may use before it refuses
 
 
-def _float_above(value) -> float:
-    """The smallest double not below the rational ``value``."""
-    result = float(value)
-    return math.nextafter(result, math.inf) if Fraction(result) < value else result
+def _sinusoid_bounded(engine, normal, start, end, limit) -> bool:
+    """Whether ``N(theta)^2 <= limit`` for every theta between ``start`` and ``end`` (exact rationals), with
+    ``N = n0 + nc cos + ns sin``: proved by outward ``Canonical`` enclosures (the whole-turn extremum
+    ``|n0| + sqrt(nc^2 + ns^2)``, then angle boxes: a box whose enclosure fits, or on which ``N`` is monotone and
+    both ends fit, is proved). False when the box budget runs out (undecided: the caller refuses)."""
+    from .exact_predicates import Box
+    from .r4_cylinder_branch import _trig
+    n0, nc, ns = normal
+    amplitude = engine.sqrt(engine.box(nc*nc+ns*ns)).hi
+    if (abs(n0)+amplitude)**2 <= limit:
+        return True
+
+    def value(sine, cosine):
+        return engine.add(n0, engine.add(engine.mul(nc, cosine), engine.mul(ns, sine)))
+
+    def fits(box):
+        return max(box.lo*box.lo, box.hi*box.hi) <= limit
+
+    def at(angle):
+        return fits(value(*_trig(engine, Box(angle, angle))))
+    lo, hi = min(start, end), max(start, end)
+    pending, spent = [(lo, hi)], 0
+    while pending:
+        a, b = pending.pop()
+        spent += 1
+        if spent > _BRANCH_BOXES:
+            return False
+        sine, cosine = _trig(engine, Box(a, b))
+        if fits(value(sine, cosine)):
+            continue
+        rate = engine.add(engine.mul(-nc, sine), engine.mul(ns, cosine))
+        if (rate.lo > 0 or rate.hi < 0) and at(a) and at(b):
+            continue
+        if a == b:
+            return False
+        middle = (a+b)/2
+        pending.extend(((a, middle), (middle, b)))
+    return True
 
 
-def _station_offset(domain, curve, parameter, uv):
-    """An exact (``Fraction``) upper bound on the world distance from the exact station of ``curve`` at
-    ``parameter`` (the curve's stored binary64 data read as rationals) to the face's surface point at main's chart
-    point ``uv``: the station's radial distance to its lift on the face's surface (a proved ``Canonical``
-    enclosure) plus the chart-metric length between that lift and ``uv``. Raises when it cannot be bounded."""
-    from .exact_predicates import Box, Canonical, exact
+def _branch_on_carrier(curve, support, tolerance) -> bool:
+    """G23 (decision 122): every point of the CylinderIntersectionCurve ``curve`` (its exact definition from the
+    stored binary64 fields, every anchored half of a fold chart included) lies within ``tolerance`` of the Cylinder
+    ``support``; False when that is not proved (the caller refuses). Field identity alone proves nothing for an
+    anchored fold chart: its halves subtract different anchor discriminants and leave the second carrier.
+
+    First carrier: the station is ``O + r (cos rho + sin tau) + z a`` with ``tau = a x rho`` (exact), so its
+    squared distance from the axis line is ``r^2 (cos^2 alpha + sin^2 beta)``, ``alpha = |rho|^2 - (rho.a)^2/|a|^2``,
+    ``beta = |tau|^2``: exact rationals for every angle. Second carrier: with ``C = a x b``, ``N(theta) = (P - O2).C``
+    and ``reach = r2^2 C.C``, a point whose axial offset from the closest approach solves the quadratic with radicand
+    ``K - N^2`` (``K = reach`` on the linear chart, ``N_a^2`` on a half anchored at ``a``; the evaluator clamps a
+    negative radicand to 0) has squared distance ``max(K, N^2)/C.C`` from the second axis. So the curve is within
+    ``tolerance`` iff ``(r2 - t)^2 C.C <= K`` (anchored halves), ``K <= (r2 + t)^2 C.C`` and ``N^2 <= (r2 + t)^2 C.C``
+    over the whole sweep (proved by ``_sinusoid_bounded``), and every end the evaluator snaps to the closest
+    approach (a published double transition) keeps ``N^2 >= (r2 - t)^2 C.C``. Charts with a double-node treatment,
+    snapped free fold ends (``r4_fold_station._published``) and other parameterizations refuse."""
+    from .exact_curves import _node_treatment
+    from .exact_predicates import Box, Canonical, exact, exact_cross, exact_dot
+    from .quadric_curves import IDENTITY
+    from .r4_cylinder_branch import _trig, definition
+    from .r4_fold_station import FOLD_PARAMETERIZATIONS, _LinearView, _published
+    if type(support) is not Cylinder or curve.transform != IDENTITY:
+        return False
+    t, radius = exact(tolerance), exact(support.radius)
+    if t < 0 or radius <= 0:
+        return False
+    lower = (radius-t)**2 if radius > t else 0
+    upper = (radius+t)**2
+    if _identical_carrier(support, curve.first):
+        axis, radial = exact_vector(curve.first.axis), exact_vector(curve.first.radial_direction)
+        a2, r2, ar = exact_dot(axis, axis), exact_dot(radial, radial), exact_dot(axis, radial)
+        if not a2:
+            return False
+        alpha, beta = r2-ar*ar/a2, a2*r2-ar*ar
+        return radius*radius*min(alpha, beta) >= lower and radius*radius*max(alpha, beta) <= upper
+    if not _identical_carrier(support, curve.second):
+        return False
+    kind = curve.parameterization
+    if kind not in ("linear", *FOLD_PARAMETERIZATIONS) or (kind != "linear" and _node_treatment(curve)):
+        return False
+    cross = exact_cross(exact_vector(curve.first.axis), exact_vector(curve.second.axis))
+    cross2 = exact_dot(cross, cross)
+    if not cross2:
+        return False
+    _frame, _center, normal, _reach, _factor = definition(_LinearView(curve))
+    n0, nc, ns = normal
+    start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+    end = start+sweep
+    engine = Canonical(1)
+
+    def squares(angle):
+        sine, cosine = _trig(engine, Box(angle, angle))
+        value = engine.add(n0, engine.add(engine.mul(nc, cosine), engine.mul(ns, sine)))
+        least = 0 if value.lo <= 0 <= value.hi else min(value.lo*value.lo, value.hi*value.hi)
+        return least, max(value.lo*value.lo, value.hi*value.hi)
+    if not _sinusoid_bounded(engine, normal, start, end, cross2*upper):
+        return False
+    if kind == "linear":
+        import numpy as np
+        with np.errstate(all="ignore"):
+            roots = curve._root(np.array([0.0, 1.0]))[5]
+        # An end published at the closest approach (a double transition) is |N|/|C| from the second axis.
+        return all(squares(angle)[0] >= cross2*lower for angle, root in zip((start, end), roots) if root == 0.0)
+    _published(curve, 0, 1)
+    anchors = {"left_square": (start,), "right_square": (end,), "both_sine": (start, end)}[kind]
+    return all(cross2*lower <= least and most <= cross2*upper for least, most in map(squares, anchors))
+
+
+def _exact_station(domain, curve, parameter):
+    """``(chart, uv, radial)``: the stored chart, a proved ``Canonical`` box of the chart point of the exact station of
+    ``curve`` at ``parameter`` (the curve's stored binary64 data read as rationals) and an exact bound on the
+    station's world distance from its lift on the face's surface. Raises when it cannot be enclosed."""
+    from .exact_predicates import Canonical, exact
     chart = domain._stored_angular_chart()
-    support = domain.support
     engine = Canonical(1)
     parameter = exact(parameter)
     if type(curve) is CylinderIntersectionCurve:
-        (u, v), radial = r4_angular_loop._Span.bind(chart, curve).cylinder_uv(
+        uv, radial = r4_angular_loop._Span.bind(chart, curve).cylinder_uv(
             engine, engine.box(parameter), measure_projection=True)
     else:
-        u, v = r4_angular_loop.station_uv(chart, curve, parameter)
+        uv = r4_angular_loop.station_uv(chart, curve, parameter)
         local = r4_angular_loop._station_point(engine, chart, curve, parameter)
         x, y, _z = local
         rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
         radial = r4_angular_loop._radial_error(engine, chart, local, rho)
-    main_u, main_v = (exact(value) for value in uv)
-    # Main's chart copy: a shift by whole periods (2 pi / sweep) names the same surface point.
-    period = r4_angular_loop._period(engine, chart)
-    turns = round((main_u-(u.lo+u.hi)/2)/((period.lo+period.hi)/2))
-    if turns:
-        shift = (turns*period.lo, turns*period.hi)
-        u = Box(u.lo+min(shift), u.hi+max(shift))
-    du = max(abs(main_u-u.lo), abs(main_u-u.hi))
-    dv = max(abs(main_v-v.lo), abs(main_v-v.hi))
-    r0, r1 = r4_angular_loop._radii(support)
-    radius = max(abs(r0+(r1-r0)*value) for value in (main_v, v.lo, v.hi))      # r(v) is linear in v
-    slant = engine.sqrt(chart.height**2+(r1-r0)**2).hi
-    scale = engine.sqrt(1+r4_angular_loop._metric_error(support)).hi
-    return exact(radial)+scale*(radius*abs(chart.sweep)*du+slant*dv)
+    return chart, tuple(uv), exact(radial)
+
+
+def _exact_station_membership(domain, chart, uv, band, boundary, curve):
+    """Membership of every chart point in the box ``uv`` at the exact band ``band``, decided exactly against the
+    stored boundary loops (``AngularLoop.classify`` on the stored chart, certified for each point of the box;
+    the same combination of outer loop and holes as ``contains_uv``). A loop that has the query ``curve`` itself
+    as a span holds the exact station on its boundary (distance 0, inside every band): Boundary without a walk.
+    Raises when a loop is not decided."""
+    def state(loop):
+        if any(path.curve is curve for path in loop):
+            return "Boundary"
+        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band)
+    outer = state(domain.boundaries[0])
+    if not (outer == "Interior" or (outer == "Boundary" and boundary)):
+        return False
+    for hole in domain.boundaries[1:]:
+        inner = state(hole)
+        if inner == "Interior" or (inner == "Boundary" and not boundary):
+            return False
+    return True
 
 
 def _main_station_answer(domain, curve, parameter, tolerance, boundary):
     """Main's membership answer for the query station of ``curve`` at ``parameter`` once it is proved, else
     ``None`` (the caller's refusal stands); runs on main's route for ``domain`` (the contexts-off fallback).
 
-    Main projects its float station to its chart point ``uv`` and answers ``contains_uv(uv, tolerance)``. That
-    answer is returned unchanged (main-identical) only when it holds for the exact station: ``delta``, the exact
-    bound of ``_station_offset`` (radial distance of the exact station from the face's surface plus the chart
-    distance from its lift to ``uv``), is at most the tolerance, and main's answer at ``tolerance -+ delta`` (the
-    nearest doubles outside) is the same, so every surface point within ``delta`` of ``uv`` gets it. There is no
-    rounding allowance: the exact station is evaluated from the stored data and compared with the tolerance as an
-    exact Fraction (G21, decision 122), so a query curve off the face's surface (e.g. a far point whose float
-    evaluation cancels its radial offset) or a station whose float chart point rounds across a boundary is refused,
-    while a large world coordinate charges only the error it actually causes. A CylinderIntersectionCurve query
-    must also have the face's own Cylinder as an identical carrier with the identity transform (G14). Curve types
-    without an exact station on the stored chart are refused (documented fail-closed limit)."""
+    G23 (decision 122): main's answer (``contains_uv`` of its float chart point, float ray parity) is returned
+    unchanged (main-identical) only when it equals the EXACT decision of the exact station (the curve's stored
+    binary64 data read as rationals) against the exact stored boundary geometry: the station's chart box and its
+    exact radial distance ``e`` from the face's surface (``_exact_station``; ``e`` at most the tolerance) are
+    classified by the stored-chart loop walk at ``tolerance -+ e`` (``_exact_station_membership``), which must
+    agree. Agreement of main's float answer at nearby tolerances proves nothing (its own rounding can move a ray
+    crossing across the station), so it is not used. No rounding allowance appears: a query curve off the face's
+    surface, a station whose float chart point rounds across a boundary, and a station main misclassifies are
+    refused. A CylinderIntersectionCurve query must also have the face's own Cylinder as an identical carrier
+    with the identity transform (G14). Documented fail-closed limits: curve types without an exact station on
+    the stored chart, and boundary loops the stored-chart walk does not bind (CylinderIntersectionCurve spans,
+    decision 26) or decide, unless the query curve is itself a span of that loop."""
     from .exact_predicates import _BudgetExhausted, exact
     if type(domain.support) not in (Cylinder, Cone):
         return None
@@ -222,25 +342,25 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
         bound, station = exact(tolerance), exact(parameter)
         if bound < 0 or not 0 <= station <= 1:
             return None
-        uv = domain.uv(curve, parameter)                    # main's own chart point (main's route)
-        delta = _station_offset(domain, curve, parameter, uv)
+        chart, uv, radial = _exact_station(domain, curve, parameter)
+        if radial > bound:
+            return None
+        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve)
+        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve) != verdict:
+            return None
+        answer = domain.contains_uv(domain.uv(curve, parameter), tolerance, boundary=boundary)   # main's route
     except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
         return None
-    if delta > bound:
-        return None
-    answer = domain.contains_uv(uv, tolerance, boundary=boundary)
-    if delta and (domain.contains_uv(uv, _float_below(bound-delta), boundary=boundary) != answer
-                  or domain.contains_uv(uv, _float_above(bound+delta), boundary=boundary) != answer):
-        return None
-    return answer
+    return answer if answer == verdict else None
 
 
 def _require_trace_on_face(domain, curve, tolerance, check):
     """G21 (decision 122): a trace that main's route retains on a Cylinder/Cone face must lie on the face's surface
     within the tolerance over its WHOLE parameter interval, proved exactly from its stored data (not sampled):
     Cylinder: LinePath/BezierPath/EllipticArc by the exact radial band proof (``certify_cylinder_support``),
-    QuadricIntersectionCurve/BezierQuadricCurve by ``certify_branch_support``, CylinderIntersectionCurve by an
-    identical carrier with the identity transform; Cone: ``curve_quadric_roots(...) is None`` (main's whole-curve
+    QuadricIntersectionCurve/BezierQuadricCurve by ``certify_branch_support``, CylinderIntersectionCurve by
+    ``_branch_on_carrier`` (identity transform and an identical carrier, then the exact distance of every point of
+    every anchored half from that carrier, G23); Cone: ``curve_quadric_roots(...) is None`` (main's whole-curve
     answer, proved). Anything else, or an unproved curve, raises the typed refusal (documented fail-closed limits:
     traces only partly on the face's surface, and curve types without an exact proof). Exceptions escaping the
     caller's ``check`` pass through unchanged."""
@@ -258,7 +378,7 @@ def _require_trace_on_face(domain, curve, tolerance, check):
     cause = None
     try:
         if type(curve) is CylinderIntersectionCurve:
-            proved = _carrier_identical(domain, curve)
+            proved = _branch_on_carrier(curve, support, tolerance)
         elif type(support) is Cylinder and type(curve) in (LinePath, BezierPath, EllipticArc):
             proved = certify_cylinder_support(curve, support, tolerance, None, guarded) is None
         elif type(support) is Cylinder and type(curve) in (QuadricIntersectionCurve, BezierQuadricCurve):
@@ -1472,6 +1592,7 @@ class MaterialDomain:
             # for takes the default route, whose refusal stands.
             answer = _main_station_answer(self, curve, parameter, tolerance, boundary)
             if answer is not None:
+                _record_main_answer(self, curve)
                 return answer
             return self._contains_default(curve, parameter, tolerance, boundary=boundary)
         if _fallback_eligible(self):
@@ -1488,6 +1609,7 @@ class MaterialDomain:
                 self, "main", lambda: _main_station_answer(self, curve, parameter, tolerance, boundary))
             if answer is None:
                 raise refusal
+            _record_main_answer(self, curve)
             return answer
         return self._contains_default(curve, parameter, tolerance, boundary=boundary)
 
@@ -1899,10 +2021,17 @@ def _clip_intervals(domain,curve,tolerance,check,*,isolated_contacts=None):
             parameters.extend(a for a, _b in curve_junctions(curve, boundary.curve, tolerance=tolerance,
                               cancellation_check=lambda:(check() or False)))
     parameters = _parameters(parameters, tolerance, curve)
-    intervals=tuple((a,b) for a, b in zip(parameters, parameters[1:])
-                    if domain.contains(curve, .5*(a+b), tolerance))
-    if intervals and _main_route(domain):
+    answers = []
+    token = _MAIN_ANSWERS.set(answers)
+    try:
+        intervals=tuple((a,b) for a, b in zip(parameters, parameters[1:])
+                        if domain.contains(curve, .5*(a+b), tolerance))
+    finally:
+        _MAIN_ANSWERS.reset(token)
+    if intervals and (_main_route(domain) or any(d is domain and c is curve for d, c in answers)):
         # G21: main's route keeps a trace only once it is proved on the face's surface over its whole interval.
+        # G23: also when this call is not inside a main-route frame but a station was answered by main's route
+        # (a standalone clipping: the fallback frame of ``contains`` closes before this test).
         _require_trace_on_face(domain, curve, tolerance, check)
     if isolated_contacts is not None:
         for parameter in parameters:
