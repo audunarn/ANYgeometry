@@ -278,9 +278,12 @@ def _branch_on_carrier(curve, support, tolerance) -> bool:
 
 
 def _exact_station(domain, curve, parameter):
-    """``(chart, uv, radial)``: the stored chart, a proved ``Canonical`` box of the chart point of the exact station of
-    ``curve`` at ``parameter`` (the curve's stored binary64 data read as rationals) and an exact bound on the
-    station's world distance from its lift on the face's surface. Raises when it cannot be enclosed."""
+    """``(chart, uv, error)``: the stored chart, a proved ``Canonical`` box of the chart point of the exact station of
+    ``curve`` at ``parameter`` (the curve's stored binary64 data read as rationals) and an exact bound ``error`` on
+    the world distance from that lift on the face's surface of every point the station stands for: the station's own
+    radial distance plus the proved world distance between the point the evaluator PUBLISHES at ``parameter`` (its
+    float cancellation, a snapped double-transition end of a CylinderIntersectionCurve, any anchored half) and the
+    exact station (``r4_angular_loop._publication_error``, G25). Raises when it cannot be enclosed."""
     from .exact_predicates import Canonical, exact
     chart = domain._stored_angular_chart()
     engine = Canonical(1)
@@ -294,7 +297,8 @@ def _exact_station(domain, curve, parameter):
         x, y, _z = local
         rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
         radial = r4_angular_loop._radial_error(engine, chart, local, rho)
-    return chart, tuple(uv), exact(radial)
+    publication, _published = r4_angular_loop._publication_error(engine, chart, curve, parameter)
+    return chart, tuple(uv), exact(radial)+exact(publication)
 
 
 def _exact_station_membership(domain, chart, uv, band, boundary, curve):
@@ -324,9 +328,10 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
     G23 (decision 122): main's answer (``contains_uv`` of its float chart point, float ray parity) is returned
     unchanged (main-identical) only when it equals the EXACT decision of the exact station (the curve's stored
     binary64 data read as rationals) against the exact stored boundary geometry: the station's chart box and its
-    exact radial distance ``e`` from the face's surface (``_exact_station``; ``e`` at most the tolerance) are
-    classified by the stored-chart loop walk at ``tolerance -+ e`` (``_exact_station_membership``), which must
-    agree. Agreement of main's float answer at nearby tolerances proves nothing (its own rounding can move a ray
+    exact radial distance from the face's surface plus the proved distance of the PUBLISHED point from the exact
+    station (G25: ``e``, ``_exact_station``; at most the tolerance, so the published point, e.g. an isolated contact,
+    is within the tolerance of the face's surface) are classified by the stored-chart loop walk at
+    ``tolerance -+ e`` (``_exact_station_membership``), which must agree. Agreement of main's float answer at nearby tolerances proves nothing (its own rounding can move a ray
     crossing across the station), so it is not used. No rounding allowance appears: a query curve off the face's
     surface, a station whose float chart point rounds across a boundary, and a station main misclassifies are
     refused. A CylinderIntersectionCurve query must also have the face's own Cylinder as an identical carrier
@@ -354,6 +359,34 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
     return answer if answer == verdict else None
 
 
+def _main_loop_answer(domain, loop, uv, tolerance, boundary):
+    """G25: main's float ray answer for the chart point ``uv`` against ``loop`` once it equals the exact decision of
+    that point (``uv`` read as rationals) by the stored-chart loop walk (``AngularLoop.classify``: the exact nearest
+    boundary distance against the exact tolerance), else ``None`` (the default route's refusal stands). Main tests
+    the distance only at its horizontal ray crossings, so a point nearer to a boundary span elsewhere would be
+    answered as strict interior. A loop the walk binds but does not decide refuses. OPEN LIMIT (owner question,
+    G25): a loop the walk cannot bind because it has a CylinderIntersectionCurve span (decision 26, no published-
+    output bound) keeps main's float answer unproved, as before G25: refusing it would change ordinary main answers
+    (test_material_arrangement cylinder_tip, G9 tip domain at tolerance 1e-9), and no exact nearest-distance
+    enclosure of such a span exists yet."""
+    from .exact_predicates import _BudgetExhausted, exact
+    try:
+        if exact(tolerance) < 0:
+            return None
+        try:
+            walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
+        except _r4_trim.TrimMembershipRefusal as error:
+            if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
+                return domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+            raise
+        state = walk.classify(uv, tolerance)
+        verdict = state == "Interior" or (state == "Boundary" and boundary)
+        answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)      # main's route
+    except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
+        return None
+    return answer if answer == verdict else None
+
+
 def _require_trace_on_face(domain, curve, tolerance, check):
     """G21 (decision 122): a trace that main's route retains on a Cylinder/Cone face must lie on the face's surface
     within the tolerance over its WHOLE parameter interval, proved exactly from its stored data (not sampled):
@@ -363,7 +396,8 @@ def _require_trace_on_face(domain, curve, tolerance, check):
     every anchored half from that carrier, G23); Cone: ``curve_quadric_roots(...) is None`` (main's whole-curve
     answer, proved). Anything else, or an unproved curve, raises the typed refusal (documented fail-closed limits:
     traces only partly on the face's surface, and curve types without an exact proof). Exceptions escaping the
-    caller's ``check`` pass through unchanged."""
+    caller's ``check`` pass through unchanged. G25: an anchored (``left_square``/``right_square``/``both_sine``)
+    QuadricIntersectionCurve/BezierQuadricCurve trace refuses (its second-support identity is no proof)."""
     from .r4_legacy_member_support import certify_branch_support, certify_cylinder_support
     from .exact_predicates import _BudgetExhausted
     support = domain.support
@@ -377,7 +411,13 @@ def _require_trace_on_face(domain, curve, tolerance, check):
             raise
     cause = None
     try:
-        if type(curve) is CylinderIntersectionCurve:
+        if (type(curve) in (QuadricIntersectionCurve, BezierQuadricCurve)
+                and getattr(curve, "parameterization", "linear") != "linear"):
+            # G25: an anchored (fold) chart subtracts its anchor's discriminant, so its halves leave the second
+            # support; ``certify_branch_support`` takes that support's identity as a proof (it models the linear
+            # radical), so an anchored trace has no exact proof here (fail-closed limit).
+            proved = False
+        elif type(curve) is CylinderIntersectionCurve:
             proved = _branch_on_carrier(curve, support, tolerance)
         elif type(support) is Cylinder and type(curve) in (LinePath, BezierPath, EllipticArc):
             proved = certify_cylinder_support(curve, support, tolerance, None, guarded) is None
@@ -1386,9 +1426,18 @@ class MaterialDomain:
         if _main_route(self):
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
-            return _with_main_fallback(
-                self, lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary),
-                lambda: self._contains_loop_main(loop, uv, tolerance, boundary=boundary), _unsupported_default_refusal)
+            try:
+                return _run_in_frame(
+                    self, "r4", lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary))
+            except GeometryError as error:
+                if not _unsupported_default_refusal(error):
+                    raise
+                refusal = error
+            # G25: main's float ray answer is returned only when the exact stored-chart walk agrees.
+            answer = _run_in_frame(self, "main", lambda: _main_loop_answer(self, loop, uv, tolerance, boundary))
+            if answer is None:
+                raise refusal
+            return answer
         return self._contains_loop_default(loop, uv, tolerance, boundary=boundary)
 
     def _contains_loop_default(self, loop, uv, tolerance, *, boundary=True):
