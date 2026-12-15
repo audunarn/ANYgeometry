@@ -450,13 +450,48 @@ def _quadric_gradient_bound(engine, matrix, linear, box, error):
 
 def _ruled_quadric(first):
     """G30: the exact implicit function ``x.M.x + 2 l.x + c`` of the RuledSupport ``first`` about its own origin
-    (``|x_perp|^2 - (r + slope s)^2`` with ``s = x.a / |a|^2`` the ruling parameter), rationals only."""
+    (``|x_perp|^2 - (r + slope s)^2`` with ``s = x.a / |a|^2`` the ruling parameter), rationals only. G31: an
+    EllipticRuledSupport (an oblique or elliptic base: its ``radius`` is no radius of the surface) uses its own exact
+    implicit cylinder ``w.M.w - 1`` (``QuadricSupport('elliptic').exact_relative``) about its origin."""
+    from .quadric_algebra import EllipticRuledSupport
+    if type(first) is EllipticRuledSupport:
+        m, l, c = first.quadric().exact_relative(first.origin)
+        return [list(row) for row in m], list(l), c
     axis = [Fraction(v) for v in first.axis]
     norm = sum(v*v for v in axis)
     slope, radius = Fraction(first.slope), Fraction(first.radius)
     matrix = [[Fraction(int(i == j))-axis[i]*axis[j]/norm-slope*slope*axis[i]*axis[j]/(norm*norm) for j in range(3)]
               for i in range(3)]
     return matrix, [-radius*slope*axis[i]/norm for i in range(3)], -radius*radius
+
+
+def _similarity_square(linear):
+    """G31: ``s^2`` when the exact rational 3x3 ``linear`` satisfies ``L^T L = s^2 I`` exactly, else None."""
+    gram = [[sum(linear[k][i]*linear[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    scale = gram[0][0]
+    if scale and all(gram[i][j] == (scale if i == j else 0) for i in range(3) for j in range(3)):
+        return scale
+    return None
+
+
+def _ratio_candidates(pulled, target, extra=()):
+    """G31: nonzero exact ratios ``mu`` with ``pulled ~ mu target`` (3x3 rationals): the trace ratio, the Frobenius
+    least-squares ratio ``<P, T> / <T, T>`` (no cancelling denominator: a sum of squares) and ``extra`` (e.g. a
+    similarity's exact ``s^2``). Any ``mu`` is sound (``F' = mu Q + D`` with ``D`` the exact remainder); the
+    candidates only make ``D`` small, and the caller takes the least bound."""
+    found = []
+    trace = sum(target[i][i] for i in range(3))
+    if trace:
+        found.append(sum(pulled[i][i] for i in range(3))/trace)
+    norm = sum(target[i][j]*target[i][j] for i in range(3) for j in range(3))
+    if norm:
+        found.append(sum(pulled[i][j]*target[i][j] for i in range(3) for j in range(3))/norm)
+    found.extend(extra)
+    unique = []
+    for value in found:
+        if value and value not in unique:
+            unique.append(value)
+    return unique
 
 
 def _carrier_preserved(matrix, first, support) -> bool:
@@ -470,8 +505,9 @@ def _carrier_preserved(matrix, first, support) -> bool:
     - Cone: ``first`` is the face's own carrier, ``L a = a``, ``M(o) = o`` and ``t = 0`` (a rotation about the axis).
     Anything else (rotations by angles whose sine/cosine round, scales, off-axis translations) is not preserved."""
     from .quadric_algebra import RuledSupport
-    linear = [row[:3] for row in matrix]
-    offset = [row[3] for row in matrix]
+    # G31: only the three affine rows (the homogeneous row ``(0, 0, 0, 1)`` is no signed-permutation row)
+    linear = [row[:3] for row in matrix[:3]]
+    offset = [row[3] for row in matrix[:3]]
     for row in linear:
         if sorted(abs(v) for v in row) != [0, 0, 1]:
             return False
@@ -909,23 +945,23 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     pulled_c = face_engine.add(sum(u0[i]*mf_u0[i] for i in range(3))+c_f, face_engine.mul(2, face_engine.add(
         face_engine.mul(l_f[0], u0[0]), face_engine.add(face_engine.mul(l_f[1], u0[1]), face_engine.mul(l_f[2], u0[2])))))
     m_q, l_q, c_q = plan_quadric
-    trace_q = sum(m_q[i][i] for i in range(3))
-    mu = sum(pulled[i][i] for i in range(3))/trace_q if trace_q else None
-    if mu is not None:
-        gap_m = [[pulled[i][j]-mu*m_q[i][j] for j in range(3)] for i in range(3)]
-        gap_l = [face_engine.sub(pulled_l[i], mu*l_q[i]) for i in range(3)]
-        gap_c = face_engine.sub(pulled_c, mu*c_q)
-    # G30: the same pull-back against the first support (the ruling carrier): ``F'(x) = mu1 Q1(x) + D1(x)``.
-    first_gaps = None
-    if first_form is not None and matrix is not None:
+
+    def remainders(mu_, m_, l_, c_):
+        """``(mu, D)``: the exact remainder ``D = F' - mu Q`` of the pull-back against ``Q = (m_, l_, c_)``."""
+        return (mu_, [[pulled[i][j]-mu_*m_[i][j] for j in range(3)] for i in range(3)],
+                [face_engine.sub(pulled_l[i], mu_*l_[i]) for i in range(3)], face_engine.sub(pulled_c, mu_*c_))
+    # G31: ``mu`` is chosen among exact candidates (``_ratio_candidates``), never only as a ratio of traces that can
+    # cancel (a Cone of slope near sqrt 2 has a trace near zero); each candidate gives a sound bound, the least wins.
+    second_gaps = [remainders(mu_, m_q, l_q, c_q) for mu_ in _ratio_candidates(pulled, m_q)]
+    # G30: the same pull-back against the first support (the ruling carrier): ``F'(x) = mu1 Q1(x) + D1(x)``. G31: also
+    # untransformed (a face equal to the carrier in another representation, e.g. an EllipticRuledSupport of circular
+    # section), and with the transform's exact similarity scale ``s^2`` (``L^T L = s^2 I``) as a candidate.
+    first_gaps = []
+    if first_form is not None:
         (m_1, l_1, c_1), _first_coefficients = first_form
-        trace_1 = sum(m_1[i][i] for i in range(3))
-        if trace_1:
-            mu_1 = sum(pulled[i][i] for i in range(3))/trace_1
-            if mu_1:
-                first_gaps = (mu_1, [[pulled[i][j]-mu_1*m_1[i][j] for j in range(3)] for i in range(3)],
-                              [face_engine.sub(pulled_l[i], mu_1*l_1[i]) for i in range(3)],
-                              face_engine.sub(pulled_c, mu_1*c_1))
+        similarity = _similarity_square(linear_map)
+        first_gaps = [remainders(mu_, m_1, l_1, c_1) for mu_ in _ratio_candidates(
+            pulled, m_1, () if similarity is None else (similarity,))]
     radius_start = r0
 
     def positive(engine, lo, hi):
@@ -941,8 +977,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         evaluation errors and the exact stored-coefficient gaps, the published point from the ruling point by its
         rounding (gradient bound), and the face's function from ``mu Q`` by ``D`` (term magnitudes). The face
         distance is at most ``|F| / r(h)`` (``F = rho^2 - r(h)^2``)."""
-        second_ok = mu is not None and bool(mu)    # G29: F' = mu Q + D, |F'| <= |mu| |Q| + |D| for either sign
-        if not second_ok and first_gaps is None:
+        # G29: F' = mu Q + D, |F'| <= |mu| |Q| + |D| for either sign (G31: over every candidate mu)
+        if not second_gaps and not first_gaps:
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed) = coefficients(engine, lo, hi)
         a, b, c, radicand = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed)))
@@ -980,21 +1016,22 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             point, error = local_point(engine, lo, hi, s)
             moved = [_widened(point[i], error[i]) for i in range(3)]
             bounds = []
-            if second_ok:
+            if second_gaps:
                 bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
                          + gap_a*size*size+gap_b*size+gap_c_)
                 bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
-                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
-            if first_gaps is not None:
+                for mu, gap_m, gap_l, gap_c in second_gaps:
+                    bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+            if first_gaps:
                 # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
                 # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
                 # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
-                mu_1, gap_m1, gap_l1, gap_c1 = first_gaps
                 (m_1, l_1, _c_1), first_coefficients = first_form
                 a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
                 bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
                          + _quadric_gradient_bound(engine, m_1, l_1, point, error))
-                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+                for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
+                    bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
             bound = min(bounds)
             absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
             world_point, world_error = [], []
