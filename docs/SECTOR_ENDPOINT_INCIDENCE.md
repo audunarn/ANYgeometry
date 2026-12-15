@@ -39,7 +39,11 @@ Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), 
    the tolerance would need a snap: owner decision). Nothing is moved.
 6. Scope: the legacy route only. Active angular-patch or trim-membership contexts turn the convention off. The
    single-pair `query_intersection` classifier keeps its default-off answers whatever the opt-in (on the centred web
-   it still gives DISJOINT on the ending sectors and UNCLASSIFIED on the starting ones; test_single_pair_*). `query_exact_pair` and the batch
+   it still gives DISJOINT on the ending sectors and UNCLASSIFIED on the starting ones; test_single_pair_*). Known limit (Codex r4, Medium, left open by design): when a single-pair query
+   falls back to `query_exact_pair` (for example under a trace-segment budget), that helper applies the opt-in, so
+   `query_intersection(g, web, sector, qualification=...)` can answer CROSS under the opt-in where default gives
+   UNCLASSIFIED; the reverse argument order is unchanged. The answer is the convention's own, not a wrong one, but
+   the isolation is not complete; owner decision whether to carry the flag into the fallback. `query_exact_pair` and the batch
    planner use it (both adjacent sectors certify, CROSS for both). Process-parallel planning does not carry the
    ContextVar; workers run the default (off), so a parallel plan refuses where serial plans (fail closed).
    `intersections.py` is re-pinned in `_planning_manifest.py` for the added keyword.
@@ -47,7 +51,7 @@ Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), 
 ## Acceptance (tests/test_sector_endpoint_incidence.py)
 
 adjacent sectors, either plane orientation and sector orientation: both certify one ruling at offsets 0, 1e-17,
-`+-2^-60`, `+-3 eps`; `+-8 eps` and `+-1e-3`: one owner; `+-1e-12`: planner refuses; centred web (x = 0) and angle-0
+`+-2^-60`, `+-1 eps` (`+-3 eps`, beyond `E`, is a fail-closed refusal); `+-8 eps` and `+-1e-3`: one owner; `+-1e-12`: planner refuses; centred web (x = 0) and angle-0
 web plan with owners `(3,4,web)`, `(7,8,web)` / `(2,9,web)`, `(5,6,web)`; default off keeps the refusal; near-complete
 sweeps, closed turns, near-tangent planes, large radius, and other R4 contexts are not widened. Ordinary plans on the
 276-case matrix (`ordinary fixtures`, context off): 267 identical, 9 prior refusals of this class now plan only
