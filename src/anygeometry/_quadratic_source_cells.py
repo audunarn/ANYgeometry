@@ -292,10 +292,16 @@ def reference_footprint(element, chart_clamp, depth=3, uv_rows=None):
             m = uv_rows[3+k]
             pts.append(tuple(2*m[a]-(c[i][a]+c[j][a])/2 for a in (0, 1)))
         return chart_clamp(tuple((min(p[a] for p in pts), max(p[a] for p in pts)) for a in (0, 1)))
-    pieces = [element.root]
-    for _ in range(depth):
-        pieces = [child for piece in pieces for child in element.pieces(piece)]
-    boxes = [chart_clamp(element.uv_box(element.box(piece))) for piece in pieces]
+    boxes, pending = [], [(element.root, 0)]
+    while pending:
+        piece, level = pending.pop()
+        raw = element.uv_box(element.box(piece))
+        clamped = chart_clamp(raw)
+        # refine while the enclosure is cut by the chart clamp (looseness, not geometry, usually causes that)
+        if level < depth or (clamped != raw and level < depth+5):
+            pending.extend((child, level+1) for child in element.pieces(piece))
+        else:
+            boxes.append(clamped)
     return tuple((min(b[k][0] for b in boxes), max(b[k][1] for b in boxes)) for k in (0, 1))
 
 

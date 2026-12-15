@@ -655,3 +655,10 @@ def test_offset_nurbs_patch_t6_pair_and_edge_aligned_rectangle_are_not_refused_b
     assert certify(local, t6_pair(*local), error=.05).station_correspondence
     strip = patch(0., 1., corners=((0., .1), (1., .1), (1., .9), (0., .9)))
     assert certify(strip, (q8(*strip),), error=.05).cells
+
+
+def test_q8_offset_patch_with_asymmetric_stations_is_not_refused_by_a_loose_enclosure():
+    local = patch(corners=((.1, .25), (.9, .25), (.9, .75), (.1, .75)),
+                  per_edge=((.6875,), (.5,), (.3125,), (.5,)))
+    receipt = certify(local, (q8(*local),), error=.05)
+    assert receipt.cells and receipt.station_correspondence
