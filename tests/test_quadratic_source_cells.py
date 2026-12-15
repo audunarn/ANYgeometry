@@ -33,10 +33,10 @@ def quarter_cylinder():
     return NurbsSurface(2, 1, knots, v_knots, controls, weights=weights)
 
 
-def patch(low=.4375, high=.5625, chord_error=1.0, stations=(.5,), surface=None, per_edge=None):
+def patch(low=.4375, high=.5625, chord_error=1.0, stations=(.5,), surface=None, per_edge=None,
+          corners=((0., 0.), (1., 0.), (1., 1.), (0., 1.))):
     """Square patch of ``surface`` (default paraboloid); every edge is sampled at ``stations``."""
     support = replace(paraboloid() if surface is None else surface, u_range=(low, high), v_range=(low, high))
-    corners = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
     xyz = tuple(tuple(float(x) for x in support.exact_point(*p)) for p in corners)
     model = GeometryModel()
     vertices = model.add_points(xyz)
@@ -58,6 +58,8 @@ def station(chords, k):
 
 
 def surface_row(support, uv):
+    if not hasattr(support, 'exact_point'):      # Plane with the identity chart
+        return (float(uv[0]), float(uv[1]), 0.)
     return tuple(float(x) for x in support.exact_point(*uv))
 
 
@@ -519,3 +521,137 @@ def test_non_representable_boundary_station_is_refused_not_rounded():
         return
     # if the owner's literal happens to lie inside the true station box the certificate is legitimate
     assert receipt.cells
+
+
+# ---- true rational stations beside rounded literal rows (docs/QUADRATIC_STATION_DESIGN.md) ----
+
+def offset_plate(clockwise=False):
+    """Plane rectangle with y in [.1, 1.1]: the y midside of the x edges is an odd multiple of 2**-57 inside
+    [.5, 1), so no binary64 equals its true value (the mesher's offset plate/opening case)."""
+    from anygeometry import Plane
+    model = GeometryModel()
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    corners = ((0., .1), (1., .1), (1., 1.1), (0., 1.1))
+    if clockwise:
+        corners = corners[::-1]
+    vertices = model.add_points(tuple((*p, 0.) for p in corners))
+    edges = [model.add_line(vertices[i], vertices[(i + 1) % 4]) for i in range(4)]
+    face = model.add_face(edges, surface=plane)
+    regions = query_material_surface_regions(model, [face])
+    chords = query_prepared_material_boundary_chords(model, regions, tuple((model.handle('edge', e), a, b)
+        for e in edges for a, b in ((0., .5), (.5, 1.))), chord_error=.001)
+    return model, regions, chords, plane, model.handle('face', face)
+
+
+def test_offset_plate_q8_with_non_binary_midside_certifies_with_correspondence():
+    from fractions import Fraction as F
+    local = offset_plate()
+    receipt = certify(local, (q8(*local),), error=.01)
+    validate_prepared_material_curvilinear_cells_binding(local[0], local[1], receipt)
+    rows = receipt.station_correspondence
+    assert rows and all(row[-1] > 0 for row in rows)
+    for face, node, edge, t, true_uv, literal_uv, delta in rows:
+        assert t == F(1, 2) and true_uv[1] == (F(.1) + F(1.1)) / 2 and 0 < abs(literal_uv[1] - true_uv[1]) < F(1, 2**52)
+        assert delta <= F(1, 2**53)
+    assert 0 <= receipt.source_map_bounds[0][-1] <= .01
+
+
+def test_offset_plate_t6_pair_and_clockwise_traversal_certify():
+    for clockwise in (False, True):
+        local = offset_plate(clockwise)
+        cells = (q8(*local),) if clockwise else t6_pair(*local)
+        receipt = certify(local, cells, error=.01)
+        assert receipt.station_correspondence
+
+
+def test_rounding_rule_is_one_predicate_accepting_both_neighbours_only():
+    import math
+    from fractions import Fraction as F
+    from anygeometry._quadratic_source_cells import is_faithful_binary64
+    true = (F(.1) + F(1.1)) / 2
+    lower = .6
+    upper = math.nextafter(.6, 2.)
+    assert F(lower) < true < F(upper)
+    assert is_faithful_binary64(true, lower) and is_faithful_binary64(true, upper)       # both neighbours
+    assert not is_faithful_binary64(true, math.nextafter(lower, 0.))                     # a full ulp further
+    assert not is_faithful_binary64(true, math.nextafter(upper, 2.))
+    assert is_faithful_binary64(F(1, 2), .5) and not is_faithful_binary64(F(1, 2), math.nextafter(.5, 1.))
+
+
+def test_rounding_charge_enters_the_published_bound(monkeypatch):
+    import anygeometry._quadratic_source_cells as qc
+    local = offset_plate()
+    ceiling = 10. * 2. ** -56            # between the uncharged need (~5 * 2**-56) and the charged one (~14 * 2**-56)
+    with pytest.raises(GeometryError):
+        certify(local, (q8(*local),), error=ceiling)
+    monkeypatch.setattr(qc, 'displacement_bounds', lambda element, deltas: (0, 0))      # drop the charge
+    assert certify(local, (q8(*local),), error=ceiling).source_map_bounds[0][-1] <= ceiling
+    monkeypatch.undo()
+    wide = certify(local, (q8(*local),), error=.01)
+    assert wide.source_map_bounds[0][-1] > max(row[-1] for row in wide.station_correspondence) > 0
+
+
+def test_publisher_row_that_is_not_a_faithful_rounding_reaches_the_rounding_gate():
+    from anygeometry import Plane
+    model = GeometryModel()
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    corners = ((0., -.7), (1., -.7), (1., .9), (0., .9))
+    vertices = model.add_points(tuple((*p, 0.) for p in corners))
+    edges = [model.add_line(vertices[i], vertices[(i + 1) % 4]) for i in range(4)]
+    face = model.add_face(edges, surface=plane)
+    regions = query_material_surface_regions(model, [face])
+    chords = query_prepared_material_boundary_chords(model, regions, tuple((model.handle('edge', e), a, b)
+        for e in edges for a, b in ((0., .5), (.5, 1.))), chord_error=.001)
+    local = (model, regions, chords, plane, model.handle('face', face))
+    with pytest.raises(GeometryError, match='faithful rounding'):
+        certify(local, (q8(*local),), error=.01)
+
+
+def test_station_correspondence_cannot_be_forged_or_copied():
+    local = offset_plate()
+    receipt = certify(local, (q8(*local),), error=.01)
+    import copy
+    for forged in (replace(receipt, station_correspondence=()), copy.copy(receipt)):
+        with pytest.raises(GeometryError):
+            validate_prepared_material_curvilinear_cells_binding(local[0], local[1], forged)
+
+
+def test_existing_representable_stations_have_an_empty_correspondence(setup):
+    receipt = certify(setup, (q8(*setup),))
+    assert receipt.station_correspondence == ()
+
+
+def test_offset_plate_midside_off_the_station_is_refused():
+    local = offset_plate()
+    cell = q8(*local)
+    uv = list(cell.uv)
+    uv[5] = (1., float(uv[5][1]) + 2.**-53)
+    with pytest.raises(GeometryError):
+        certify(local, (replace(cell, uv=tuple(uv)),), error=.01)
+
+
+def test_offset_nurbs_patch_opening_with_non_binary_midside_certifies():
+    from fractions import Fraction as F
+    local = patch(0., 1., corners=((.1, .1), (.9, .1), (.9, .9), (.1, .9)))
+    cell = q8(*local)
+    assert F(cell.uv[4][0]) != (F(.1) + F(.9)) / 2        # the exact midside is not what the chord publishes
+    receipt = certify(local, (cell,), error=.05)
+    validate_prepared_material_curvilinear_cells_binding(local[0], local[1], receipt)
+    assert receipt.station_correspondence and all(0 < row[-1] < F(1, 2**52) for row in receipt.station_correspondence)
+
+
+def test_mismatched_midpoint_is_refused_even_next_to_a_rounded_station():
+    import math
+    local = offset_plate()
+    cell = q8(*local)
+    uv = list(cell.uv)
+    uv[5] = (1., math.nextafter(math.nextafter(float(uv[5][1]), 2.), 2.))      # two ulps away from the station
+    with pytest.raises(GeometryError):
+        certify(local, (replace(cell, uv=tuple(uv)),), error=.01)
+
+
+def test_offset_nurbs_patch_t6_pair_and_edge_aligned_rectangle_are_not_refused_by_the_chart_enclosure():
+    local = patch(0., 1., corners=((.1, .1), (.9, .1), (.9, .9), (.1, .9)))
+    assert certify(local, t6_pair(*local), error=.05).station_correspondence
+    strip = patch(0., 1., corners=((0., .1), (1., .1), (1., .9), (0., .9)))
+    assert certify(strip, (q8(*strip),), error=.05).cells

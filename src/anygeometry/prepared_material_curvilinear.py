@@ -158,6 +158,7 @@ class PreparedMaterialCurvilinearCells:
     local_field_fingerprint: tuple = ()
     surface_errors_by_cell: tuple = ()
     local_footprints_by_cell: tuple = ()
+    station_correspondence: tuple = ()
 
 
 _LOCAL_CHORD_ALLOCATIONS = WeakKeyDictionary()
@@ -2079,6 +2080,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
     limits=dict(local_limits)
     if local_limits and any(cell.face.id not in limits for cell in live_rows):raise GeometryError('cell missing local field allocation')
     local_errors, local_footprints = (), ()
+    stations = ()
     local_query = None
     if local_approximation is not None:
         from .local_approximation_field import prepare_local_cell_limit_query
@@ -2107,9 +2109,11 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
         _check(cancellation_check, 'curvilinear source-cell receipt reuse')
         nodes, reference_uv, bounds, boundaries = (previous.reference_nodes, previous.reference_uv_by_cell,
                                                    previous.source_map_bounds, previous.boundary_correspondence)
+        stations = previous.station_correspondence
     else:
         from .source_cell_complex import certify_source_cells
         allocation_records = {}
+        station_records = {}
         callback_failures = []
         def proof_check():
             try:
@@ -2125,7 +2129,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                 nodes, reference_uv, bounds, boundaries = certify_source_cells(model, regions, chords, rows, Q(error),
                     closed_check if closed_check is not None else proof_check,
                     face_error_limits=local_limits, local_limit_query=local_query,
-                    local_allocation_records=allocation_records)
+                    local_allocation_records=allocation_records, station_records=station_records)
         except Exception as failure:
             from .errors import SourceCellRefinementRequired, SourceCellApproximationInconclusive
             if (local_approximation is not None and
@@ -2138,6 +2142,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                         ref(failure), _literal(tuple(sorted(vars(failure).items()))), input_signature, ref(chords),
                         allocation_records[key][0])
             raise
+        stations = tuple(sorted(station_records.values(), key=lambda row: (row[0].id, row[1])))
         if local_query is not None:
             ordered = tuple(allocation_records[(cell.face.id, tuple(cell.node_ids))] for cell in rows)
             local_errors = tuple(row[0] for row in ordered)
@@ -2156,7 +2161,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
     if previous is not None:
         validate_prepared_material_curvilinear_cells_binding(model, regions, previous, expected_revision=revision)
     result = PreparedMaterialCurvilinearCells(model.model_id, revision, checksum, rows, error,
-                                              nodes, reference_uv, bounds, boundaries, local_fingerprint, local_errors, local_footprints)
+                                              nodes, reference_uv, bounds, boundaries, local_fingerprint, local_errors, local_footprints, stations)
     if local_approximation is not None:
         validate_local_approximation_allocation(model,local_approximation)
         _LOCAL_CELL_ALLOCATIONS[result]=local_approximation

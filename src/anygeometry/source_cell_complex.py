@@ -440,7 +440,7 @@ def _boundary_failure_kind(cell, cell_index, fans, boundary_sides, error_limit, 
     return 'interior_only' if not found or complete else 'unresolved'
 
 
-def _quadratic_structure(face_cells, boundary_sides, half_parameters, sides):
+def _quadratic_structure(face_cells, boundary_sides, half_parameters, sides, true_uv):
     """Half-side pairing, straight-uv monotone sides and one midside per shared corner pair.
 
     Returns the corner-only complex for ``_manifold`` and its boundary sides.
@@ -470,7 +470,7 @@ def _quadratic_structure(face_cells, boundary_sides, half_parameters, sides):
                 half = sides[(ci, h)]
                 if type(half) is not SourceSide or half.curve is not None:
                     raise GeometryError('quadratic cells require straight source-uv boundary sides')
-            ua, um, ub = (tuple(Q(x) for x in cell.uv[i]) for i in (k, n+k, (k+1) % n))
+            ua, um, ub = (true_uv.get(cell.node_ids[i]) or tuple(Q(x) for x in cell.uv[i]) for i in (k, n+k, (k+1) % n))
             dx, dy = ub[0]-ua[0], ub[1]-ua[1]
             cross = dx*(um[1]-ua[1])-dy*(um[0]-ua[0])
             along = dx*(um[0]-ua[0])+dy*(um[1]-ua[1])
@@ -481,7 +481,7 @@ def _quadratic_structure(face_cells, boundary_sides, half_parameters, sides):
     return corner_cells, corner_boundary
 
 
-def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, sides, orientation, surface_error,
+def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, sides, orientation, true_uv, surface_error,
                     requested_surface_error, check, local_limit_query, local_allocation_records):
     """Whole-element proof of one T6/Q8 cell. Returns (surface_error, certified bound, F(centroid))."""
     from . import _quadratic_source_cells as qc
@@ -490,7 +490,12 @@ def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, si
     from .plane_nurbs import charge_box, charge_split, depth_limit
     from .surfaces import Plane
     support = chart.support
-    element = qc.Element(tuple(_row(r, 2) for r in cell.uv), tuple(_row(r, 3) for r in cell.xyz))
+    literal_uv = tuple(_row(r, 2) for r in cell.uv)
+    # F* (proof map) is built on the true rational rows; the rounded literal rows are only published targets
+    element = qc.Element(tuple(true_uv.get(n) or row for n, row in zip(cell.node_ids, literal_uv)),
+                         tuple(_row(r, 3) for r in cell.xyz))
+    deltas = tuple(tuple(a-b for a, b in zip(row, true_uv[n])) if n in true_uv else (Q(0), Q(0))
+                   for n, row in zip(cell.node_ids, literal_uv))
     transport = Q(0)
     for h in range(len(cell.node_ids)):
         if (cell_index, h) in sides:
@@ -506,8 +511,23 @@ def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, si
             if any(lo > hi for lo, hi in out):
                 raise GeometryError('quadratic cell reference map leaves its declared support chart')
             return out
+    footprint = qc.reference_footprint(element, clamp, uv_rows=tuple(true_uv.get(n) or row for n, row in zip(cell.node_ids, literal_uv)))
+    rounding = Q(0)
+    if any(any(row) for row in deltas):
+        # |F_lit - F*| <= d over the element; the source moves by at most (|S_u|+|S_v|)*d between the two readings
+        d_u, d_v = qc.displacement_bounds(element, deltas)
+        widened = ((footprint[0][0]-d_u, footprint[0][1]+d_u), (footprint[1][0]-d_v, footprint[1][1]+d_v))
+        if not isinstance(support, Plane) and any(lo < 0 or hi > 1 for lo, hi in widened):
+            raise GeometryError('quadratic literal chart rows leave the declared support chart')
+        du, dv = derivative_intervals(support, widened)
+        rounding = (_norm_upper(max(abs(a), abs(b)) for a, b in du)*d_u
+                    + _norm_upper(max(abs(a), abs(b)) for a, b in dv)*d_v)
+        footprint = widened
+        if transport+rounding > Q(chart.world_tolerance):
+            raise GeometryError('quadratic literal rounding exceeds the existing precision contract')
+    transport += rounding
     if local_limit_query is not None:
-        limit, mapped = local_limit_query(face_id, (qc.reference_footprint(element, clamp),)*len(cell.node_ids))
+        limit, mapped = local_limit_query(face_id, (footprint,)*len(cell.node_ids))
         surface_error = min(requested_surface_error, limit)
         if local_allocation_records is not None:
             key = (face_id, tuple(cell.node_ids))
@@ -536,7 +556,7 @@ def _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, si
     return surface_error, error+transport, tuple(float(x) for x in uv_centroid)
 
 
-def certify_source_cells(model, regions, chords, cells, surface_error, check, *, face_error_limits=(), local_limit_query=None, local_allocation_records=None):
+def certify_source_cells(model, regions, chords, cells, surface_error, check, *, face_error_limits=(), local_limit_query=None, local_allocation_records=None, station_records=None):
     from .prepared_material_curvilinear import CurvilinearMaterialCell
     sources = {chart.face.id: chart for region in regions.regions for chart in region.sources}
     if any(len(region.sources) != 1 for region in regions.regions):
@@ -590,7 +610,7 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
         plane_reference = PlaneReference(owner, face) if isinstance(chart.support, Plane) else NurbsReference(owner, face)
         source_edges = set(directions)
         boundary_sides, intervals, nodes, sides, source_station_nodes = {}, defaultdict(list), {}, {}, {}
-        half_parameters = {}
+        half_parameters, true_uv = {}, {}
         quadratic_face = len(face_cells[0].node_ids) > 4
         orientation = None
         for cell_index, cell in enumerate(face_cells):
@@ -651,11 +671,20 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
                         raise GeometryError('source-cell boundary node has incompatible true algebraic identities')
                     nodes[node] = true
                     if quadratic:
-                        # exact tiling needs the literal boundary chart row inside the true station box
-                        # (no rounding allowance: a non-representable station is refused, fail closed)
-                        for (lo, hi), x in zip(true.box, ring_uv[(side+offset) % len(ring)]):
-                            if not lo <= Q(x) <= hi:
-                                raise GeometryError('quadratic boundary station row is not inside its true source station')
+                        # the proof runs on the TRUE rational station; the literal row is only its published rounding
+                        literal = ring_uv[(side+offset) % len(ring)]
+                        if all(lo == hi for lo, hi in true.box):
+                            from ._quadratic_source_cells import is_faithful_binary64
+                            if not all(is_faithful_binary64(lo, x) for (lo, _hi), x in zip(true.box, literal)):
+                                raise GeometryError('quadratic boundary station row is not a faithful rounding of its true source station')
+                            true_uv[node] = tuple(lo for lo, _hi in true.box)
+                            if any(Q(x) != lo for (lo, _hi), x in zip(true.box, literal)) and station_records is not None:
+                                known = station_records.get((face_id, node))
+                                if known is None or (edge_id, parameter) < (known[2], known[3]):   # canonical incident edge
+                                    station_records[(face_id, node)] = (chart.face, node, edge_id, parameter, true_uv[node],
+                                        tuple(Q(x) for x in literal), max(abs(Q(x)-lo) for (lo, _hi), x in zip(true.box, literal)))
+                        elif not all(lo <= Q(x) <= hi for (lo, hi), x in zip(true.box, literal)):
+                            raise GeometryError('quadratic boundary station row is not inside its true source station')
                     endpoint_nodes.append(true)
                 sides[(cell_index, side)] = (plane_reference.side(edge_id, parameters, *endpoint_nodes)
                     if plane_reference is not None else source_side(curve, parameters, *endpoint_nodes))
@@ -674,7 +703,7 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
         for edge_id in source_edges:
             partition_records.extend((edge_id, face_id, quadratic_face, interval) for interval in intervals[edge_id])
         if quadratic_face:
-            corner_cells, corner_boundary = _quadratic_structure(face_cells, boundary_sides, half_parameters, sides)
+            corner_cells, corner_boundary = _quadratic_structure(face_cells, boundary_sides, half_parameters, sides, true_uv)
             _manifold(corner_cells, corner_boundary, len(face.holes))
         else:
             _manifold(face_cells, boundary_sides, len(face.holes))
@@ -712,7 +741,7 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
                     point = _row(uv, 2)
                     nodes[node] = SourceNode(('interior_node', face_id, node), tuple((x, x) for x in point))
             if quadratic_face:
-                surface_error, error, centre = _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, sides, orientation,
+                surface_error, error, centre = _quadratic_cell(model, regions, chords, chart, face_id, cell, cell_index, sides, orientation, true_uv,
                     surface_error, requested_surface_error, check, local_limit_query, local_allocation_records)
                 reference_uv.append((cell.face, cell.node_ids, centre))
                 bounds.append((cell.face, cell.node_ids, error))

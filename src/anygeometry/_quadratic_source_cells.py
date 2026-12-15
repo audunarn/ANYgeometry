@@ -23,6 +23,24 @@ def ring_storage(count, position):
     return position//2 if position % 2 == 0 else corners+position//2
 
 
+def is_faithful_binary64(true, literal):
+    """The ONE rounding rule: ``literal`` is a binary64 neighbour (faithful rounding) of the exact ``true`` value.
+
+    Exact in Fractions: ``literal`` must equal the true value or be one of the two adjacent binary64 numbers
+    bracketing it (so |literal - true| < 1 ulp). Change this predicate to change the rule.
+    """
+    from math import nextafter, inf
+    true, literal = Q(true), Q(literal)
+    nearest = float(true)
+    if Q(nearest) == true:
+        candidates = {Q(nearest)}
+    elif Q(nearest) < true:
+        candidates = {Q(nearest), Q(nextafter(nearest, inf))}
+    else:
+        candidates = {Q(nearest), Q(nextafter(nearest, -inf))}
+    return literal in candidates
+
+
 def global_node_checks(cells):
     """Submission-wide node roles and one midside per corner pair (shared by certification and transfer).
 
@@ -261,9 +279,31 @@ def certify_orientation(element, orientation, charge_box, charge_split, check, d
     return examined
 
 
-def reference_footprint(element, chart_clamp):
-    box = element.uv_box(element.box(element.root))
-    return chart_clamp(box)
+def reference_footprint(element, chart_clamp, depth=3, uv_rows=None):
+    """Clamped uv enclosure of the element image.
+
+    T6: the exact quadratic Bezier hull (corners and ``2*mid - (a+b)/2`` edge points, all convex-hull points of the
+    image). Q8: union of the uv enclosures of the reference pieces at ``depth``.
+    """
+    if element.triangle and uv_rows is not None:
+        c = uv_rows[:3]
+        pts = list(c)
+        for k, (i, j) in enumerate(((0, 1), (1, 2), (2, 0))):
+            m = uv_rows[3+k]
+            pts.append(tuple(2*m[a]-(c[i][a]+c[j][a])/2 for a in (0, 1)))
+        return chart_clamp(tuple((min(p[a] for p in pts), max(p[a] for p in pts)) for a in (0, 1)))
+    pieces = [element.root]
+    for _ in range(depth):
+        pieces = [child for piece in pieces for child in element.pieces(piece)]
+    boxes = [chart_clamp(element.uv_box(element.box(piece))) for piece in pieces]
+    return tuple((min(b[k][0] for b in boxes), max(b[k][1] for b in boxes)) for k in (0, 1))
+
+
+def displacement_bounds(element, deltas):
+    """Exact sup bounds ``(d_u, d_v)`` of ``F_lit - F*`` over the reference element (per uv coordinate)."""
+    du_poly, dv_poly = component_polynomials(len(deltas), deltas)
+    root = element.box(element.root)
+    return tuple(max(abs(a), abs(b)) for a, b in (interval_evaluate(du_poly, root), interval_evaluate(dv_poly, root)))
 
 
 def certify_error(element, support, surface_error, check, charge_box, charge_split, depth_limit, norm_upper,
