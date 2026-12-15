@@ -1,5 +1,16 @@
 # Sector endpoint incidence for plane/cylinder rulings
 
+## Open owner questions (yes/no, recommended answer first)
+
+1. Snap in-tolerance offsets (a web within tolerance, about 1e-12, of a sector seam but not at binary64
+   distance) onto the seam so the opt-in also plans them? **Recommend NO.** That moves the web / reinterprets the
+   tolerance; they stay a typed refusal (pinned by tests).
+2. Carry the opt-in into process-parallel workers? **Recommend YES, but as a separate slice**: today workers run
+   default-off (ContextVars are not inherited), which fails closed (refusal, never a wrong plan).
+3. Make the convention the default (replace decision A; rewrite the four pinned
+   `tests/test_t2b_planning_route.py` refusals)? **Recommend NO for now.** Keep it opt-in until the mesher
+   consumes it in production and question 2 is settled.
+
 Status: design for slice "sector-incidence" (2026-12-15). Applies to the default (legacy) plane/cylinder
 support certificate (`r4_legacy_plane_cylinder.certify_parallel`) and the planner's seam guard
 (`r4_default_ordering.require_plane_seam`). R4 opt-in contexts are untouched.
