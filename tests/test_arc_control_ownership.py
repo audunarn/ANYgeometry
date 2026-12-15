@@ -487,3 +487,64 @@ def test_a_copied_retired_point_is_a_plain_authored_point():
     assert not dest.retired_controls
     copy = result.mapped(EntityRef("vertex", via)).id
     assert dest.vertex_role(copy) is VertexRole.TOPOLOGICAL
+
+
+# ---- Codex round 4 on decision 135
+def _plain_split(t=.5):
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    via = m.add_point(1, 1, 0)
+    top = m.add_arc(a, via, b)
+    _, kids = m.split_edge(top, t)
+    return m, top, kids, via
+
+
+def test_later_edits_of_the_replaced_seam_make_the_retirement_inert_not_corrupt():
+    m, top, kids, via = _plain_split(.3)   # the old via lies on the second child
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    m.remove_edge(kids[1])
+    assert to_dict(m)  # no commit/serialise inconsistency
+    assert m.vertex_role(via) is not VertexRole.RETIRED_CONTROL
+
+
+def test_moving_the_retired_point_off_the_arc_makes_it_inert():
+    m, top, kids, via = _plain_split()
+    m.move_point(via, 7., 7., 7.)
+    assert to_dict(m)
+    assert m.vertex_role(via) is not VertexRole.RETIRED_CONTROL
+
+
+def test_loading_rejects_empty_leaves_for_an_unrelated_vertex():
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    line = m.add_line(a, b)
+    _, (c1, c2) = m.split_edge(line, .5)
+    m.remove_edge(c1)
+    m.remove_edge(c2)
+    stray = m.add_point(5, 5, 5)
+    doc = to_dict(m)
+    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
+    doc["version"] = 15
+    with pytest.raises(GeometryError):
+        from_dict(_resign(doc))
+
+
+@pytest.mark.parametrize("use", ("member", "attachment"))
+def test_restore_rejects_a_record_on_a_point_that_has_a_use(use):
+    from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind,
+                             ParameterRange)
+    m, top, _, via, _ = _split_with_tags(False)
+    record = dict(m.retired_controls)
+    if use == "member":
+        a, b = m.add_point(5., 5., 9.), m.add_point(6., 5., 9.)
+        m.add_member([m.add_line(a, b)], orientation_reference=("vertex", via))
+    else:
+        m.add_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE,
+                         next(iter(m.faces)), ParameterRange.point(0.),
+                         (ParameterRange.point(.5), ParameterRange.point(.5)),
+                         source_kind="vertex", source_id=via, evidence=AttachmentEvidence.EXACT)
+    assert not m.retired_controls
+    snap = m.topology_snapshot()
+    snap["retired_controls"] = record
+    with pytest.raises(GeometryError):
+        GeometryModel().restore_topology(snap)

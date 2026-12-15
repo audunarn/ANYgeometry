@@ -1990,7 +1990,7 @@ def _decode_retired_controls(raw_records: object, geometry: GeometryModel) -> No
         geometry._retired_controls[vertex_id] = edges  # noqa: SLF001
     errors = [
         message for vertex_id in sorted(seen)
-        for message in geometry._retired_control_errors(vertex_id)  # noqa: SLF001
+        for message in geometry._retired_control_errors(vertex_id, geometric=True)  # noqa: SLF001
     ]
     if errors:
         raise GeometryError("; ".join(errors))

@@ -1417,12 +1417,14 @@ class GeometryModel:
         if self._transaction_journal is not None:
             self._transaction_journal.ownership_changes.add(("vertex", vertex_id))
 
-    def _retired_control_errors(self, vertex_id: int) -> List[str]:
+    def _retired_control_errors(self, vertex_id: int, *, geometric: bool = False) -> List[str]:
         errors: List[str] = []
         if vertex_id not in self.vertices:
             return [f"retired control references missing vertex {vertex_id}"]
-        if self._vertex_edges.get(vertex_id):
-            errors.append(f"retired control vertex {vertex_id} is used by an edge")
+        if not self._retired_control_is_clean(vertex_id):
+            errors.append(
+                f"retired control vertex {vertex_id} is used by an edge, attachment or orientation"
+            )
         if vertex_id in self._construction_vertices:
             errors.append(f"retired control vertex {vertex_id} is also construction geometry")
         edges = self._retired_controls[vertex_id]
@@ -1439,8 +1441,19 @@ class GeometryModel:
                     f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
                 )
             else:
-                errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
+                if geometric:
+                    errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
         return errors
+
+    def _retired_control_is_effective(self, vertex_id: int) -> bool:
+        """Clean and still on the live arcs that replaced its edge (else inert, audited)."""
+
+        if not self._retired_control_is_clean(vertex_id):
+            return False
+        edges = self._retired_controls.get(vertex_id, ())
+        return bool(edges) and all(
+            not self._retired_provenance_errors(vertex_id, edge_id) for edge_id in edges
+        )
 
     def _retired_provenance_errors(self, vertex_id: int, edge_id: int) -> List[str]:
         """The replaced edge must trace to live arcs that the retired point lies on."""
@@ -1466,7 +1479,9 @@ class GeometryModel:
                 f"retired control vertex {vertex_id} names edge {edge_id}, which was not an arc"
             ]
         if not leaves:
-            return []  # the seam no longer exists; nothing is left to suppress
+            return [
+                f"retired control vertex {vertex_id}: no live arc remains from edge {edge_id}"
+            ]
         position = self.vertex_position(vertex_id)
         for leaf in leaves:
             _closest, _parameter, distance = self.closest_edge_point(leaf, position)
@@ -4628,7 +4643,7 @@ class GeometryModel:
             return VertexRole.CURVE_CONTROL
         if construction:
             return VertexRole.CONSTRUCTION
-        if vertex_id in self._retired_controls and self._retired_control_is_clean(vertex_id):
+        if vertex_id in self._retired_controls and self._retired_control_is_effective(vertex_id):
             return VertexRole.RETIRED_CONTROL
         return VertexRole.TOPOLOGICAL
 
