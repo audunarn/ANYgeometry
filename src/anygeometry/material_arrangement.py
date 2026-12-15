@@ -617,6 +617,19 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     else:
         start, sweep = curve.start, curve.sweep
     matrix = None if curve.transform == IDENTITY else [[_F(v) for v in row] for row in curve.transform]
+    # G35: every rounding model below is relative to the magnitudes of the terms the evaluator sums; it holds only
+    # while no binary64 intermediate can overflow. A term-magnitude scale (an upper bound of every partial sum and
+    # product the model charges) at or above ``2^1000`` is not modelled: the box refuses (``decide``), whichever
+    # candidate would bound it (an intermediate ``inf`` can publish ``inf`` or cancel to ``nan``).
+    scale_limit = _F(2**1000)
+
+    class Overflow(Exception):
+        pass
+
+    def bounded(scale):
+        if scale >= scale_limit:
+            raise Overflow()
+        return scale
 
     def variable(engine, lo, hi):
         if not data.angular:
@@ -660,7 +673,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         for row in matrix:
             value = engine.add(row[3], engine.add(engine.mul(row[0], local[0]), engine.add(
                 engine.mul(row[1], local[1]), engine.mul(row[2], local[2]))))
-            scale = abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3))
+            scale = bounded(abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3)))
             result.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
         return result
 
@@ -770,7 +783,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 trig_p = abs(p_rows[1][i])+abs(p_rows[2][i])
                 trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
                 inner = sum(abs(row[i]) for row in d_rows)
-                terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                terms = bounded(abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner+size)
                 error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
             return point, error
 
@@ -808,8 +821,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
                                                             engine.mul(d_rows[2][i], sine)))
                     value = engine.add(base[i], engine.add(p, engine.mul(s, d)))
-                    scale = (abs(base[i])+sum(abs(row[i]) for row in p_rows)
-                             + _magnitude(s)*sum(abs(row[i]) for row in d_rows))
+                    scale = bounded(abs(base[i])+sum(abs(row[i]) for row in p_rows)
+                                    + _magnitude(s)*sum(abs(row[i]) for row in d_rows)+_magnitude(s))
                     point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
                 if not within(engine, world(engine, point)):
                     return False
@@ -898,7 +911,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             for i in range(3):
                 least, most = _bernstein_range(rows_p[i], lo, hi)
                 point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
-                scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                scale = bounded(abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])+_magnitude(s))
                 error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
             return point, error
 
@@ -912,7 +925,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 least, most = _bernstein_range(p_power[i], lo, hi)
                 p = engine.box(least-_FLOAT_ALLOWANCE*p_slack[i], most+_FLOAT_ALLOWANCE*p_slack[i])
                 value = engine.add(base[i], engine.add(p, engine.mul(s, direction[i])))
-                scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
+                scale = bounded(abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])+_magnitude(s))
                 point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
             return within(engine, world(engine, point))
 
@@ -1106,9 +1119,12 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
                 engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
             world_point.append(engine.sub(value_, face_origin[i]))
-            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
-                abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+            world_scale = bounded(abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j])
+                                                          for j in range(3)))
+            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*world_scale)
         if matrix is not None:
+            # G35: a Cylinder face's function does not depend on the axial coordinate, so its (finite, ``bounded``)
+            # axial rounding has a zero gradient there; a Cone's is charged through ``radius_low`` below
             bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
         if type(support) is Cylinder:
             radius_low = radius_start
@@ -1189,6 +1205,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     return True
                 if radicand.hi < 0 and near(engine, first, last):
                     return True
+        except Overflow:
+            return False        # G35: a reachable binary64 intermediate may overflow (not modelled): refuse
         except (_BudgetExhausted, ZeroDivisionError):
             pass
         values = _doubles(first, last, _CLAMP_DOUBLES)
@@ -1202,6 +1220,17 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 return False
         return True
 
+    try:
+        # G35: the evaluator's coefficient sums (and the quadratic-root terms they feed) must stay far from overflow
+        if quadric:
+            for poly in (a_poly, b_poly, c_poly, d_poly):
+                bounded(2*sum(abs(v) for v in poly))
+        else:
+            bounded(2*abs(a0))
+            for power in (b_power, c_power, d_power):
+                bounded(2*max([abs(v) for v in (_bernstein(power) if len(power) > 1 else power)]+[_F(0)]))
+    except Overflow:
+        return False
     pending, spent = [(0, _F(0), _F(1))], 0
     while pending:
         depth, lo, hi = pending.pop()
