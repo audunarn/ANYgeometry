@@ -345,3 +345,64 @@ def test_vanishing_radical_at_the_sector_edge_is_a_typed_refusal():
     assert domain(.4).contains_uv((.5, .1), 1e-8) is False
     with pytest.raises(TrimMembershipRefusal):
         domain(asin(.5)).contains_uv((.5, .375), 1e-8)
+
+
+def _large_angle_slot(flip):
+    """A slot hole on a cylinder whose axis angle is -5.7 rad: the halves of each cap meet to the rounding of angles
+    of that size (ulp 8.9e-16 times the radius), which a cap that ignores the angle magnitude would refuse."""
+    C, R, e, r = -5.697369953321067, 10.0, 1.5236098139739643, .9265878652046879
+    m = GeometryModel()
+    s0, span = C-.6, 1.2
+    main = Cylinder((0., 0., -10.), (0., 0., 1.), (1., 0., 0.), R, 50., s0, span)
+    z0, z1 = -9.9, 39.9
+    P = m.add_points([(R*cos(s0), R*sin(s0), z0), (R*cos(s0+span), R*sin(s0+span), z0),
+                      (R*cos(s0+span), R*sin(s0+span), z1), (R*cos(s0), R*sin(s0), z1)])
+    bot = m.add_curve(P[0], P[1], EllipticArc((0., 0., z0), (R, 0., 0.), (0., R, 0.), s0, span))
+    right = m.add_line(P[1], P[2])
+    top = m.add_curve(P[3], P[2], EllipticArc((0., 0., z1), (R, 0., 0.), (0., R, 0.), s0, span))
+    left = m.add_line(P[0], P[3])
+    face = m.add_face_from_loop((OrientedEdge(bot, True), OrientedEdge(right, True), OrientedEdge(top, False),
+                                 OrientedEdge(left, False)), surface=main)
+    a, b = C+asin((e-r)/R), C+asin((e+r)/R)
+    ax, n = (cos(C), sin(C), 0.), (-sin(C), cos(C), 0.)
+    h_hi = 1.0607859126374453
+    h_lo = h_hi-3.
+    p, q, rp, s = m.add_points([(R*cos(t), R*sin(t), hh) for t, hh in ((a, h_lo), (a, h_hi), (b, h_hi), (b, h_lo))])
+
+    def cap(height, sign):
+        tool = Cylinder((n[0]*e, n[1]*e, height), ax, n, r, 3*R, 0., 2*pi)
+        return CylinderIntersectionCurve(main, tool, a, b-a, sign, "both_sine")
+    loop = (OrientedEdge(m.add_line(q, p), False), OrientedEdge(m.add_curve(q, rp, cap(h_hi, 1)), True),
+            OrientedEdge(m.add_line(rp, s), True), OrientedEdge(m.add_curve(p, s, cap(h_lo, -1)), False))
+    if flip:
+        loop = tuple(OrientedEdge(u.edge, not u.forward) for u in reversed(loop))
+    trim_face(m, face, (loop,))
+    return m, face, C, R
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_both_sine_halves_meet_to_the_rounding_of_a_large_angle(flip):
+    m, face, C, R = _large_angle_slot(flip)
+    for z in (5., -6.):
+        assert m.project_to_face_many(face, [(R*cos(C), R*sin(C), z)]) is not None
+
+
+def test_fold_gap_is_refused_at_a_large_angle_too():
+    """The angle factor scales the cap with the anchors' rounding only: a 1.5e-8 gap at band 1.8e-8 still refuses."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from anygeometry.material_arrangement import ArrangementPath
+
+    shift = 6.
+    first = Cylinder((0, 0, -4096), (0, 0, 1), (1, 0, 0), 1., 8192., -.6+shift, 1.2)
+    c, sn = cos(shift), sin(shift)
+    second = Cylinder((0, 0, 0), (c, sn, 0), (-sn, c, 0), sin(.5), 4., -1., 2.)
+    upper = CylinderIntersectionCurve(first, second, -.5+shift, .999999983, 1, "both_sine")
+    lower = EllipticArc((0, 0, -1), (c, sn, 0), (-sn, c, 0), .499999983-.5, -.999999983)
+    loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
+    for band in (1e-8, 1.8e-8):
+        with pytest.raises(TrimMembershipRefusal) as caught:
+            AngularLoop.bind(StoredChart.bind(1, first), loop)._check_fold_continuity(Canonical(1), band)
+        assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason

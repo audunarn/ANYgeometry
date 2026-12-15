@@ -1291,7 +1291,9 @@ class AngularLoop:
             # The halves are one curve: they must agree to the rounding of the stored anchors, whatever band the
             # query widens (a query off the support widens it), and within the band itself.
             scale = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point)
-            rounding = scale*Fraction(1, 2**50)
+            # The anchors' rounding grows with the angle magnitude too (ulp(theta)*R at theta ~ 2*pi*k).
+            angle = max(1, abs(Fraction(curve.start_angle)), abs(Fraction(curve.start_angle)+Fraction(curve.sweep_angle)))
+            rounding = scale*angle*Fraction(1, 2**50)
             limit = min(margin, rounding)
             if margin < 0 or (1+self.metric_error)*gap.hi > limit*limit:
                 chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")

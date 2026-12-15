@@ -110,3 +110,16 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
   traces against every adjacent face. Previously such stations refused.
 * The `both_sine` continuity check caps its band at `2^-50 (8 ulps of the coordinate scale) * (1 + max|coord|)` regardless of the requested
   or query-offset-widened tolerance, so a widened band cannot admit an open fold.
+
+## Fold-continuity cap: Opus review and the angle factor (2026-12-16)
+
+Opus review of the design (owner-requested): sound. `limit = min(margin, rounding)` bounds any admitted fold
+gap by the (radial-error-reduced) band whatever the offset, radius or widened tolerance, so the earlier
+Highs were a contract question, not a fail-open. All 7 owner questions: yes.
+
+Its one Medium (M1) is fixed: the cap `2^-50 * scale` ignored the angle magnitude, but the gap between the
+anchored halves is about R*dtheta and dtheta grows with |theta| (ulp 8.9e-16 at 2*pi, 1.8e-15 at 4*pi), so
+legitimate slot caps at ordinary scale on a cylinder with a large axis angle were refused (about 2% of random
+caps for |C| < 13). The cap is now `2^-50 * (1 + max|coord|) * max(1, |start|, |start+sweep|)`, still under
+`min(margin, .)`, so soundness is unchanged. Regressions: `test_both_sine_halves_meet_to_the_rounding_of_a_large_angle`
+(both orientations, C = -5.697369953321067) and `test_fold_gap_is_refused_at_a_large_angle_too`.
