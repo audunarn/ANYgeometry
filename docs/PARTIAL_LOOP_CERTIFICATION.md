@@ -98,5 +98,5 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
 * Neighbour-sector station lift (round 4): `contains_cylinder_station` always lifts by whole turns
   (`_turn_lift`, unique representative only, else a refusal), since planning clips neighbour-sector CIC
   traces against every adjacent face. Previously such stations refused.
-* The `both_sine` continuity check caps its band at `2^-36 * (1 + max|coord|)` regardless of the requested
+* The `both_sine` continuity check caps its band at `2^-44 * (1 + max|coord|)` regardless of the requested
   or query-offset-widened tolerance, so a widened band cannot admit an open fold.

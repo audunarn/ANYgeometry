@@ -260,14 +260,15 @@ def test_fold_gap_is_not_admitted_by_a_widened_band():
 
     first = Cylinder((0, 0, -4096), (0, 0, 1), (1, 0, 0), 1., 8192., -.6, 1.2)
     second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), sin(.5), 4., -1., 2.)
-    upper = CylinderIntersectionCurve(first, second, -.5, .499999983, 1, "both_sine")
-    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), .499999983-.5, -.499999983)
+    upper = CylinderIntersectionCurve(first, second, -.5, .999999983, 1, "both_sine")
+    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), .499999983-.5, -.999999983)
     loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
     walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
     engine = Canonical(1)
     for band in (1e-8, 1.8e-8):
-        with pytest.raises(TrimMembershipRefusal):
+        with pytest.raises(TrimMembershipRefusal) as caught:
             walk._check_fold_continuity(engine, band)
+        assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
 
 
 def test_projected_fold_continuity_measures_the_lifted_patch_points():
