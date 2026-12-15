@@ -4475,7 +4475,10 @@ class GeometryModel:
         topological = bool(self._vertex_topology_edges.get(vertex_id))
         control = bool(self._vertex_control_edges.get(vertex_id))
         construction = vertex_id in self._construction_vertices
-        if sum((topological, control, construction)) > 1:
+        # A kernel-owned construction mark on a point that only serves as
+        # curve control is the same role as an authored control point: the
+        # mark records ownership, not a second geometric use.
+        if topological and (control or construction):
             return VertexRole.MIXED
         if control:
             return VertexRole.CURVE_CONTROL
