@@ -47,7 +47,8 @@ def patch(low=.4375, high=.5625, chord_error=1.0, exact_stations=True, stations=
     per_edge = per_edge or (stations,) * 4
     intervals = tuple((model.handle('edge', e), a, b) for e, st in zip(edges, per_edge)
                       for a, b in zip((0., *st), (*st, 1.)))
-    chords = query_prepared_material_boundary_chords(model, regions, intervals, chord_error=chord_error)
+    chords = query_prepared_material_boundary_chords(model, regions, intervals, chord_error=chord_error,
+                                                  exact_stations=exact_stations)
     return model, regions, chords, support, model.handle('face', face)
 
 
@@ -576,6 +577,16 @@ def test_rounding_rule_is_one_predicate_requiring_the_nearest_binary64():
     assert is_nearest_binary64(F(1, 2), .5) and not is_nearest_binary64(F(1, 2), math.nextafter(.5, 1.))
 
 
+def test_default_published_nurbs_xyz_that_is_not_the_nearest_is_refused_even_when_uv_agrees():
+    default = patch(low=.1, high=.9, exact_stations=False)
+    exact = patch(low=.1, high=.9, exact_stations=True)
+    differs = [(a.xyz, b.xyz) for a, b in zip(default[2].intervals, exact[2].intervals) if a.xyz != b.xyz]
+    assert differs, 'fixture must expose a default-published xyz that is not the nearest rounding'
+    with pytest.raises(GeometryError, match='nearest binary64'):
+        certify(default, (q8(*default),), error=.5)
+    certify(exact, (q8(*exact),), error=.5)
+
+
 def test_rounding_charge_enters_the_published_bound(monkeypatch):
     import anygeometry._quadratic_source_cells as qc
     local = offset_plate()
@@ -626,7 +637,9 @@ def test_translated_plane_station_is_published_from_the_exact_rational_station()
     validate_prepared_material_curvilinear_cells_binding(local[0], local[1], receipt)
     row = next(r for r in receipt.station_correspondence if r[3] == t)
     assert row[5][0] == float(row[4][0])                                   # literal is the nearest of the exact true U
-    assert F(float(F(3.61)) + t * (F(3.23) - F(3.61)) - 3) != row[4][0]    # (float arithmetic would differ)
+    expected = F(3.61) + t * (F(3.23) - F(3.61))                            # independent rational station, world X
+    assert any(x == float(expected) for r in local[2].intervals for x in (r.xyz[0][0], r.xyz[1][0]))
+    assert row[5][0] == float(expected - 3)
 
 
 def test_station_correspondence_cannot_be_forged_or_copied():

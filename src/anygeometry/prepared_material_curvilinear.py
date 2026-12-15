@@ -821,25 +821,23 @@ def _exact_station_uv(reference, edge_id, t):
 
 
 def _exact_station_xyz(model, source_faces, plane_references, edge_id, t, default):
-    """Nearest binary64 of the exact world point of the true station, from the first face that can give it."""
+    """Nearest binary64 of the exact world point of the true station, from the first face that can give it.
+    A supported (Plane/NurbsSurface) point station whose exact evaluation fails is refused, never floated."""
     if t in (0, 1):
         return default
+    from ._quadratic_source_cells import exact_world_point
     for face_id in model.faces_using_edge(edge_id):
         if face_id not in source_faces:
             continue
-        if _exact_station_uv(plane_references[face_id], edge_id, t) is None:
+        uv = _exact_station_uv(plane_references[face_id], edge_id, t)
+        if uv is None:
             continue
         box = plane_references[face_id].node(edge_id, t, None).box
-        support = source_faces[face_id].support
         try:
-            if isinstance(support, Plane):
-                from .planar_exact import ExactPlane
-                world = ExactPlane.from_plane(support).world(*(lo for lo, _hi in box))
-            elif isinstance(support, NurbsSurface):
-                world = support.exact_point(*(lo for lo, _hi in box))
-            else:
-                continue
-        except (GeometryError, ValueError, ArithmeticError):
+            world = exact_world_point(source_faces[face_id].support, tuple(lo for lo, _hi in box))
+        except (GeometryError, ValueError, ArithmeticError) as exc:
+            raise GeometryError('exact station world point could not be evaluated') from exc
+        if world is None:
             continue
         return tuple(float(x) for x in world)
     return default

@@ -23,6 +23,19 @@ def ring_storage(count, position):
     return position//2 if position % 2 == 0 else corners+position//2
 
 
+def exact_world_point(support, uv):
+    """Exact world point (Fractions) of rational ``uv`` on a Plane or NurbsSurface support; ``None`` for any other
+    support. An evaluation failure on a supported support raises (never falls back to floats)."""
+    from .nurbs import NurbsSurface
+    from .planar_exact import ExactPlane
+    from .surfaces import Plane
+    if isinstance(support, Plane):
+        return tuple(ExactPlane.from_plane(support).world(*uv))
+    if isinstance(support, NurbsSurface):
+        return tuple(support.exact_point(*uv))
+    return None
+
+
 def is_nearest_binary64(true, literal):
     """The ONE rounding rule: ``literal`` is the nearest binary64 of the exact ``true`` value (Fractions, exact).
 
