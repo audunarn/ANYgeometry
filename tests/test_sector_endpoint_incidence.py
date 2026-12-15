@@ -43,7 +43,7 @@ def _rulings(plane, sector):
 
 @pytest.mark.parametrize("flipped", [False, True])
 @pytest.mark.parametrize("sign", [1, -1])
-@pytest.mark.parametrize("x", [0., 2.**-60, -2.**-60, 1e-17, 3*2.**-52, -3*2.**-52])
+@pytest.mark.parametrize("x", [0., 2.**-60, -2.**-60, 1e-17, 2.**-52, -2.**-52])
 def test_shared_endpoint_is_incident_to_both_sectors(x, sign, flipped, on):
     # angle pi / 2 is the end of sector 1 and the start of sector 2
     plane = _web(x, flipped)
@@ -169,12 +169,37 @@ def test_closed_turn_is_never_incident(on):
         require_plane_seam(plane, closed, 1e-9, (1, 2), incident=True)
 
 
-def test_single_pair_query_keeps_its_refusal(on):
-    # Codex r1 finding 3: the single-pair classifier does not implement the convention; it must not answer DISJOINT.
+def test_single_pair_query_never_gains_the_convention(on):
+    # Codex r1/r3: the single-pair classifier keeps its default-off answers whatever the opt-in says.
     from anygeometry import query_intersection
     g, web = _centered_model()
-    result = query_intersection(g, 4, web)
-    assert result.kind.name not in ("DISJOINT", "CROSS")
+    answers = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
+    from anygeometry.r4_legacy_plane_cylinder import _INCIDENT
+    token = _INCIDENT.set(None)
+    try:
+        default = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
+    finally:
+        _INCIDENT.reset(token)
+    assert answers == default
+
+
+def test_producer_root_coverage_matches_the_incident_proof(on):
+    # Codex r3 M2: wherever the proof says incident, the producer's roots must cover it (else it is a refusal).
+    from anygeometry.r4_legacy_plane_cylinder import start_edge_incident
+    sector = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., 5*math.pi/4, math.pi/4)
+    plane = Plane((-0.7071067811865482, 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    incident = start_edge_incident(plane, sector, 1e-9)
+    try:
+        plane_cylinder_support(plane, sector, tolerance=1e-9)
+        certified = True
+    except GeometryError:
+        certified = False
+    assert certified or not incident
+
+
+def test_idle_context_variable_is_none_for_the_planning_ledger():
+    from anygeometry.r4_legacy_plane_cylinder import _INCIDENT
+    assert _INCIDENT.get() is None
 
 
 @pytest.mark.parametrize("offset", [2.**-49, -2.**-49])

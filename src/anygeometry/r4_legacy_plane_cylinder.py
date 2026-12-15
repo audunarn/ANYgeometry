@@ -53,16 +53,20 @@ class LegacyPlaneCylinderRefusal(RoundCylinderRefusal):
     subject = "plane/cylinder support certificate"
 
 
-_INCIDENT = ContextVar("anygeometry_sector_endpoint_incidence", default=False)
+# None (off) when idle: the planning ledger requires an idle context variable to be None.
+_INCIDENT = ContextVar("anygeometry_sector_endpoint_incidence", default=None)
 
-#: The producer's own root slack is ``min(tolerance / max(radius, 1), 4 eps)`` (``analytic_supports._events``); the
-#: allowance equals it, so published roots cover every event the certificate counts as incident.
-ENDPOINT_ROUNDING_EPS = 4
+#: Storage-rounding allowance in units of the machine epsilon (absolute radians), the SAME at every decision site. The
+#: producer's root slack is ``min(tolerance / max(radius, 1), 4 eps)`` (``analytic_supports._events``): the convention
+#: applies only where that slack is the full ``4 eps`` (``_gated``), so the allowance leaves a margin of ``2 eps`` for the
+#: producer's root rounding. A tolerance/radius below the gate keeps the exact-window refusal (fail closed).
+ENDPOINT_ROUNDING_EPS = 2
+_SLACK_GATE_EPS = 4
 
 
 def sector_endpoint_incidence_enabled():
     """The opt-in is active and no other R4 context is (their support routes do not implement the convention)."""
-    if not _INCIDENT.get():
+    if _INCIDENT.get() is not True:
         return False
     from .analytic_supports import _r4_contexts_on
     return not _r4_contexts_on()
@@ -80,33 +84,35 @@ def experimental_sector_endpoint_incidence():
         _INCIDENT.reset(token)
 
 
-def endpoint_allowance(tolerance, radius):
+def endpoint_allowance():
     """Storage-rounding allowance (radians, exact rational) of a stored sector endpoint.
 
     A stored window end is the double nearest the intended boundary angle, not the real boundary. An exact event within
-    this allowance of an open window end is incident to the closed end (the shared endpoint of adjacent sectors).
-    The model tolerance never enters."""
-    return min(Fraction(ENDPOINT_ROUNDING_EPS, 2**52), exact(tolerance)/max(exact(radius), 1))
+    this allowance of an open window end is incident to the closed end (the shared endpoint of adjacent sectors). The
+    model tolerance enters only through the gate ``_gated`` (producer slack not reduced), never as a larger allowance."""
+    return Fraction(ENDPOINT_ROUNDING_EPS, 2**52)
+
+
+def _gated(tolerance, radius):
+    return exact(tolerance)/max(exact(radius), 1) >= Fraction(_SLACK_GATE_EPS, 2**52)
 
 
 class _IncidentWindow(RoundCylinder):
     """The round cylinder with each open window end widened by the endpoint allowance (rulings of a parallel plane)."""
-
-    tolerance = None
 
     def window(self, engine):
         ends = super().window(engine)
         if self.closed:
             return ends
         lower, upper = ends
-        allowance = endpoint_allowance(self.tolerance, self.r)
+        allowance = endpoint_allowance()
         return lower - allowance, upper + allowance
 
 
 def _widens(round_, tolerance):
     """Widening applies to a partial sweep that stays a partial turn after widening (no periodic copies)."""
-    return (sector_endpoint_incidence_enabled() and not round_.closed
-            and abs(round_.sweep) + 2*endpoint_allowance(tolerance, round_.r) < exact(_TAU_FLOAT))
+    return (sector_endpoint_incidence_enabled() and _gated(tolerance, round_.r) and not round_.closed
+            and abs(round_.sweep) + 2*endpoint_allowance() < exact(_TAU_FLOAT))
 
 
 def start_edge_incident(plane, cylinder, tolerance):
@@ -122,8 +128,7 @@ def start_edge_incident(plane, cylinder, tolerance):
         rho2, y, x = round_.harmonic(n)
         view = object.__new__(_IncidentWindow)
         view.__dict__.update(round_.__dict__)
-        view.tolerance = tolerance
-        allowance = endpoint_allowance(tolerance, round_.r)
+        allowance = endpoint_allowance()
 
         def near(engine):
             for event in _events(engine, view, rho2, y, x, c0):
@@ -233,7 +238,6 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
     if _widens(round_, tolerance):
         incident = object.__new__(_IncidentWindow)
         incident.__dict__.update(round_.__dict__)
-        incident.tolerance = tolerance
         round_ = incident
     rho2, y, x = round_.harmonic(n)
     width = tolerance/64

@@ -503,7 +503,7 @@ def require_plane_seam(plane, cylinder, tolerance, entities, *, incident=True):
             return
         if all(max(box.lo**2, box.hi**2) <= limit_squared for box in (first, last)):
             break
-    # Sector endpoint incidence (docs/SECTOR_ENDPOINT_INCIDENCE.md; opt-in, batch planner only): an exactly axial plane
+    # Sector endpoint incidence (docs/SECTOR_ENDPOINT_INCIDENCE.md; opt-in; planner pair stage and query_exact_pair, not the single-pair classifier): an exactly axial plane
     # with an exact ruling within the storage-rounding allowance of the stored start edge is incident to that closed
     # end, the shared edge of the adjacent sectors; the certificate accepts the same interval.
     if incident:

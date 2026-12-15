@@ -26,9 +26,10 @@ Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), 
 1. A shared sector endpoint is a *closed* end of both neighbouring windows. The ruling at it is incident to both
    sectors (both own it with the web); a ruling strictly inside a window has one owner sector.
 2. "At the endpoint" means the exact ruling angle is within the **storage-rounding allowance**
-   `E = min(4 eps, tolerance / max(radius, 1))` of the stored end angle: exactly the producer's own root slack
-   (`analytic_supports._events`), so published roots cover every event the certificate calls incident. Model
-   tolerance never decides incidence beyond that existing slack.
+   `E = 2 eps` (absolute, one value at every decision site) of the stored end angle. The producer's root slack is
+   `min(tolerance / max(radius, 1), 4 eps)` (`analytic_supports._events`); the convention is gated on it being the
+   full `4 eps`, so published roots cover `E` with a margin of `2 eps`; otherwise the exact-window refusal stays.
+   The tolerance is never a larger allowance.
 3. Only open ends of a partial sweep are widened, and only if `|sweep| + 2E < 2 pi` (no periodic copies); closed
    turns are never widened.
 4. The certificate (`certify_parallel`, exactly axial plane) widens its exact window by `E`; the planner's seam
@@ -37,7 +38,8 @@ Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), 
 5. Ruling inside the tolerance band but outside `E` (e.g. `x = 1e-12`): unchanged typed refusal (a sliver below
    the tolerance would need a snap: owner decision). Nothing is moved.
 6. Scope: the legacy route only. Active angular-patch or trim-membership contexts turn the convention off. The
-   single-pair `query_intersection` classifier keeps its refusal (`incident=False`). `query_exact_pair` and the batch
+   single-pair `query_intersection` classifier keeps its default-off answers whatever the opt-in (on the centred web
+   it still gives DISJOINT on the ending sectors and UNCLASSIFIED on the starting ones; test_single_pair_*). `query_exact_pair` and the batch
    planner use it (both adjacent sectors certify, CROSS for both). Process-parallel planning does not carry the
    ContextVar; workers run the default (off), so a parallel plan refuses where serial plans (fail closed).
    `intersections.py` is re-pinned in `_planning_manifest.py` for the added keyword.
