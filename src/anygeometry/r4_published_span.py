@@ -404,7 +404,7 @@ def stored_geometry(curve):
     import numpy as np
 
     from .arrangement_geometry import BezierPath, LinePath
-    from .exact_curves import EllipticArc
+    from .exact_curves import CylinderIntersectionCurve, EllipticArc
     from .line_ranges import LineRange
 
     kind = type(curve)
@@ -426,6 +426,8 @@ def stored_geometry(curve):
         rows = (curve.center, curve.u_vector, curve.v_vector, (curve.start_angle, curve.sweep_angle, 0.0))
     elif kind is LineRange:
         rows = (curve.a, curve.b)
+    elif kind is CylinderIntersectionCurve:
+        return _cylinder_snapshot(curve)
     else:
         raise _BudgetExhausted()
     values, kinds = [], []
@@ -441,6 +443,25 @@ def stored_geometry(curve):
     if kind is LineRange:
         key += (curve.domain,)
     return key
+
+
+def _cylinder_snapshot(curve):
+    """Bitwise snapshot of every stored field a ``CylinderIntersectionCurve`` evaluates from (after the supported
+    range check of ``_cylinder_storage``): equal snapshots mean equal published output."""
+    import struct
+
+    _cylinder_storage(curve)
+    values, kinds = [], []
+    fields = [curve.start_angle, curve.sweep_angle, *(v for row in curve.transform for v in row)]
+    for support in (curve.first, curve.second):
+        for name in ("origin", "axis", "radial_direction"):
+            fields += list(getattr(support, name))
+        fields += [support.radius, support.height, support.start_angle, support.sweep_angle]
+    for value in fields:
+        values.append(_binary64(value))
+        kinds.append(type(value).__name__)
+    return ("CylinderIntersectionCurve", curve.branch, curve.parameterization, tuple(kinds),
+            struct.pack(f"<{len(values)}d", *values))
 
 
 def _singleton(curve, t):

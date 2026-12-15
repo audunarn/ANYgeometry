@@ -1,0 +1,86 @@
+# Partial material loops in bounded projection and intersection planning
+
+Status: design and acceptance criteria for slice GAP1 (2026-12-15). Requirement:
+ANYmesher integration note, priority 1 ("certify partial material loops"). Base: `origin/main` 1372aae
+(R4 merged). Nothing here changes a default: the new route is reached only where the old code
+already refused with `partial_trim_source`.
+
+## What a partial material loop is here
+
+A face on a `Cylinder` whose sweep is below one turn (`sweep_angle < tau`) and whose boundary loops
+contain at least one `CylinderIntersectionCurve` (CIC) edge: rounded slots (`both_sine` caps joined
+by straight generators), saddles (`linear` CIC rim), pierced tubes (`left_square` / `right_square`
+quarter curves), branch windows (two `linear` CIC branches). `MaterialDomain.from_model` binds such a
+face to a certificate in `_default_partial_trim`. `AuthoredAngularLoops` is the admitted certificate
+for authored angular loops; it needs one `AngularLoop` per boundary loop, and
+`AngularLoop._bind` refused every CIC span ("no published-output bound", owner decision 26). So
+the face got `(None, boundaries)` and every membership query raised `partial_trim_source`
+(`_partial_trim_certificate`), after the G21/G26-G28 main-route fallbacks (point queries: only for
+a `linear` CIC span and only when `_cic_span_state` could prove it; station queries: only when the
+query curve was itself a span of the loop) also returned `None`.
+
+Diagnosis on the seven probe decisions (R4 base `bdfb23b`, same on `1372aae`):
+
+| case | old refusal | cause |
+| --- | --- | --- |
+| long, pair (slots) | `partial_trim_source` | hole loops hold `both_sine` CIC spans: no span bind; G27 fallback is `linear` only |
+| pierced, branch (closed), saddle | `partial_trim_source` | CIC spans in the outer loop: no span bind; station queries of the neighbouring sector's curves have no certified fallback |
+| web (priority 4) | `ruling_count` | not a partial loop; separate task |
+| strict (priority 3) | `spatial_index_inconsistent` | not a partial loop; separate task |
+
+## Evidence that certifies membership
+
+Reuse of the existing `AngularLoop` walk, which already decides `Interior`/`Boundary`/`Exterior` of
+a chart point or a station against a bound loop using exact (`Fraction`/`Canonical` interval)
+enclosures and a certified band. The walk needs three facts about a CIC span that were missing:
+
+1. **Binding.** A CIC span of a partial chart binds when its stored data is binary64 and in the
+   supported range (`_cylinder_storage`, owner decision 46) and its carrier is the face's own
+   cylinder (`_cylinder_branch`; existing). The span keeps its `source` so that
+   non-projected queries enclose the evaluator's published output (owner decision 26) with
+   `cylinder_published_range`, hulled with the exact branch; its radial distance from the support is
+   the span's radial error. Projected point queries (decisions 28, 60) use the exact trim (`source`
+   dropped), as for every other span kind.
+2. **`both_sine` boxes across 1/2.** The exact curve is the same point from both anchors at 1/2, so
+   the exact enclosure of a parameter box that holds 1/2 is the hull of its two anchored halves
+   (`fold_ranges(..., meeting=True)`, used only by this binding). The published-output bound has its
+   own treatment of the halves.
+3. **Stations on the periodic neighbour.** A station of another sector's curve is expressed in
+   angles a whole number of turns away. For a partial chart the representative within half a turn
+   of the chart centre (strictly: the box lies in `(centre - pi, centre + pi)` after shifting by a
+   certified whole number of turns) is its lift; a box that holds none refuses
+   (`angular_loop_station`). A station inside the chart range is unchanged (bit-identical).
+
+Full-turn charts keep the old refusal for CIC spans (no seam lift of the published points yet).
+
+Stale inputs: the bound loop is cached by identity plus a bitwise snapshot of every stored field.
+`stored_geometry` now snapshots CIC curves (angles, transform, both carriers), so a mutated
+curve or carrier is a stale bind and is re-bound (or refused) instead of reusing the old enclosure.
+
+## Acceptance criteria
+
+A. (point membership) `project_to_face_many(face, [(cos(pi/8), sin(pi/8), z)])` on `_slots(LONG)`
+   and `_slots(PAIR)`: z = .6 (below all openings) and z = 1.6 on PAIR (the narrow web between the
+   slots) are accepted at the query point, with the chart point (0.5, ...). Points in an opening
+   (z = 1.6 on LONG, 1.25 on PAIR) are not material: they do not project as interior material; they
+   never return the query as a material point.
+B. (planning) `plan_intersections(model, all faces, "connect")` is accepted for the closed saddle,
+   pierced and branch-window assemblies. The plan holds one arrangement per authored face, no
+   contact, no new edge; the eight shared generators keep their single incidence per owner.
+C. Both edge orientations: the generators alternate orientation in the fixtures; the slot caps run
+   backwards (`OrientedEdge(..., False)`); a copy of each fixture with every loop reversed gives the
+   same decisions.
+D. Refusals stay: a CIC span with non-binary64 storage, a mutated carrier after bind (stale), a
+   full-turn chart, a station whose angle box straddles the chart's antipode, a query within the
+   band of a span the enclosure cannot separate.
+E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
+   `angular_loop_source (no published-output bound)` refusals; the full suite equals the base
+   failure set by test id.
+
+## Owner questions
+
+* Decision 26/61 wording: this slice extends "loop spans enclose their evaluator's published
+  output" to CIC spans on partial charts. The owner confirms (or restates) that as decision 26's
+  intended scope.
+* `meeting=True` reads a box that starts at 1/2 on the end anchor for the exact curve only. It
+  relies on the both_sine chart reaching the same point from both anchors.

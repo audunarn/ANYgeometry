@@ -613,8 +613,14 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
     a, b = _point(curve, 0.0), _point(curve, 1.0)
     paths = (curve, LinePath(b, a))
     if kind == "cylinder":
+        # docs/PARTIAL_LOOP_CERTIFICATION.md: on a partial chart the span binds and encloses its published output
+        # (cylinder_published_range); only a full-turn chart (no seam lift of the published points) refuses.
+        loop = _closed(chart, paths)
+        assert loop.spans[0].source is curve
+        full = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, 0, 2*math.pi)
+        full_curve = CylinderIntersectionCurve(full, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
         with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
-            _closed(chart, paths)
+            _closed(StoredChart.bind(1, full), (full_curve, LinePath(_point(full_curve, 1.0), _point(full_curve, 0.0))))
     else:
         # Owner decision 61: BezierQuadricCurve spans enclose their proved published output and bind.
         try:

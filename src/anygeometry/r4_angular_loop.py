@@ -211,7 +211,7 @@ class _Span:
             return cls(chart, (center, u, v, exact(curve.start_angle), exact(curve.sweep_angle)), "ellipse",
                        source=curve)
         if type(curve) is CylinderIntersectionCurve:
-            return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
+            return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch", source=curve)
         if type(curve) is BezierQuadricCurve:
             return cls(chart, (curve,), "bezier_quadric", source=curve)
         if type(curve) is QuadricIntersectionCurve:
@@ -220,7 +220,7 @@ class _Span:
 
     def uv(self, engine, t):
         if self.kind == "cylinder_branch":
-            u, v = self.cylinder_uv(engine, t)[0]
+            u, v = self._cylinder_box(engine, t)[0]
         else:
             u, v = self._lifted(engine, self._point(engine, t))
         if self.copy:
@@ -244,12 +244,44 @@ class _Span:
         ``radial=False`` leaves the radial error out (``None``): the walk measures clearance
         from ``rho`` itself."""
         if self.kind == "cylinder_branch":
-            return self.uv(engine, t), 0, None, 0
+            uv, error, rho, extra = self._cylinder_box(engine, t)
+            if self.copy:
+                uv = (interval._add(uv[0], interval._scale(_period(engine, self.chart), self.copy)), uv[1])
+            return uv, error, rho, extra
         key = ("uv_rho", engine.level, type(t.lo), t.lo, type(t.hi), t.hi, radial)
         found = self._memo.get(key)
         if found is None:
             found = self._remember(key, self._uv_rho(engine, t, radial))
         return found
+
+    def _cylinder_box(self, engine, t):
+        """``(uv, radial error, rho, extra)`` of a cylinder-branch span over ``t``.
+
+        The exact branch lies on the support (no radial part). A span that keeps its ``source`` also encloses the
+        points its evaluator publishes for every binary64 parameter in ``t`` (owner decision 26;
+        ``cylinder_published_range``): their chart box is hulled with the exact one, and the radial distance of the
+        published points from the support is the span's radial error. Where the published output cannot be
+        bounded (a full-turn chart, a point on the axis, an unsupported range) the enclosure is refused."""
+        uv = self.cylinder_uv(engine, t)[0]
+        error, rho = 0, None
+        if self.source is not None:
+            from .r4_published_span import cylinder_published_range
+
+            chart = self.chart
+            if abs(chart.sweep) >= exact(tau):
+                raise _BudgetExhausted()
+            world = cylinder_published_range(engine, self.source, t)
+            if world is not None:
+                point = _local_point(chart, world)
+                lifted = _lift(engine, chart, point)
+                uv = _hull(uv, lifted)
+                x, y, _z = point
+                rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                error = _radial_error(engine, chart, point, rho, self.metric_scale(engine))
+                # The exact branch lies on the support: its radius is part of the enclosed radii.
+                radius = exact(chart.support.radius)
+                rho = Box(min(rho.lo, radius), max(rho.hi, radius))
+        return uv, error, rho, 0
 
     def _remember(self, key, value):
         if len(self._memo) >= _SPAN_MEMO:
@@ -502,7 +534,7 @@ class _Span:
         if type(bound) is not tuple:
             from .r4_fold_station import fold_ranges
 
-            fold = fold_ranges(engine, bound, t)
+            fold = _cylinder_fold(engine, bound, t)
             theta = fold[0]
         else:
             theta = interval._add(engine.box(angle), interval._scale(t, sweep))
@@ -519,9 +551,42 @@ class _Span:
         native_start = exact(chart.support.start_angle)
         center = native_start+chart.sweep/2
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
-            theta = _gap_lift(engine, chart, native_start, theta)
+            if abs(chart.support.sweep_angle) < tau:
+                theta = _turn_lift(engine, center, theta)
+            else:
+                theta = _gap_lift(engine, chart, native_start, theta)
         return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
                  interval._scale(fold[1] if fold else axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+
+
+def _cylinder_fold(engine, curve, t):
+    """``fold_ranges`` of the exact CylinderIntersectionCurve over ``t``; a both_sine box across 1/2 is the hull of
+    its two anchored halves. A box that starts at 1/2 also takes the start-anchor point at 1/2: the stored binary64
+    anchors need not give the same point there, so both are enclosed."""
+    from .r4_fold_station import fold_ranges
+
+    half = Fraction(1, 2)
+    if curve.parameterization != "both_sine" or not t.lo <= half < t.hi:
+        return fold_ranges(engine, curve, t)
+    pieces = [fold_ranges(engine, curve, Box(t.lo, half))]
+    pieces.append(fold_ranges(engine, curve, Box(half, t.hi), meeting=True))
+    return tuple(Box(min(b.lo for b in boxes), max(b.hi for b in boxes)) if isinstance(boxes[0], Box)
+                 else tuple(Box(min(b.lo for b in c), max(b.hi for b in c)) for c in zip(*boxes, strict=True))
+                 for boxes in zip(*pieces, strict=True))
+
+
+def _turn_lift(engine, center, theta):
+    """The angle box ``theta`` of a native station read on the representative within half a turn of the centre of a
+    partial chart (``center``): the whole number of turns that does so is the one that puts every angle of the
+    box strictly inside ``(center - pi, center + pi)``. A box that holds no such representative (it straddles the
+    antipode of the chart) has no unique lift and refuses."""
+    period = engine.mul(2, engine.pi())
+    pi = engine.pi()
+    turns = round(((theta.lo+theta.hi)/2-center)/((period.lo+period.hi)/2))
+    value = engine.sub(theta, engine.mul(turns, period)) if turns else theta
+    if value.lo-center > -pi.lo and value.hi-center < pi.lo:
+        return value
+    raise _BudgetExhausted()
 
 
 def _gap_lift(engine, chart, start, theta):
@@ -572,7 +637,7 @@ def _snapshot_keys(curves):
 
     keys = []
     for curve in curves:
-        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve):
             try:
                 keys.append(stored_geometry(curve))
             except _BudgetExhausted:
@@ -1007,12 +1072,12 @@ class AngularLoop:
         scale = engine.sqrt(1+error).hi
         for path in loop:
             # Supported-range limit (owner decision 66): projected queries refuse these loops too.
-            if type(path.curve) is CylinderIntersectionCurve:
-                # Owner decision 26 asks loop spans to enclose their evaluator's published output;
-                # this evaluator has no published-output bound in a loop yet (no ordinary test reaches
-                # it in a loop), so its loops refuse instead. (BezierQuadricCurve: decision 61.)
+            if type(path.curve) is CylinderIntersectionCurve and abs(chart.sweep) >= exact(tau):
+                # Owner decision 26 asks loop spans to enclose their evaluator's published output. The
+                # published-output bound (``cylinder_published_range``) is lifted on a partial chart only; a
+                # full-turn chart needs the seam lift of the published points and still refuses.
                 chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
-            if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+            if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve):
                 from .r4_published_span import stored_geometry
 
                 try:
@@ -1905,6 +1970,8 @@ _CLEARANCE_DEPTH = 60
 def _curve_spans(chart, curve):
     """Spans of one boundary curve, lifted continuously through a full-turn seam."""
     span = _Span.bind(chart, curve)
+    if span.kind == "cylinder_branch":
+        span = replace(span, source=None)       # probes use the exact branch, as before the published bound
     spans = ([replace(span, fold_side=side) for side in (0, 1)]
              if type(curve) is BezierQuadricCurve and curve.parameterization == "both_sine" else [span])
     if abs(chart.sweep) < exact(tau):
