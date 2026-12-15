@@ -240,18 +240,40 @@ def test_both_sine_halves_that_do_not_meet_are_not_a_boundary():
 
     first = Cylinder((0, 0, -2e6), (0, 0, 1), (1, 0, 0), 1., 4e6, -.5, .98)
     second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .48, 4.)
-    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), -.5, .98)
+    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), .48, -.98)          # runs back: true generators
     domain = _single_cic_domain(first, lower, CylinderIntersectionCurve(first, second, -.5, .98, 1, "both_sine"))
     v = (2e6+.47)/4e6
     for u in (.49999, .50001):
         with pytest.raises(TrimMembershipRefusal) as caught:
             domain.contains_uv((u, v), 1e-9)
-        assert caught.value.predicate == "angular_loop_closure"
+        assert caught.value.predicate == "angular_loop_closure" and "both_sine" in caught.value.reason
+
+
+def test_fold_gap_is_not_admitted_by_a_widened_band():
+    """A query off the support widens the walk's band (QueryTrim adds its offset); a gap of 1.5e-8 between the
+    anchored halves must still refuse at the widened 1.8e-8."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from anygeometry.material_arrangement import ArrangementPath
+
+    first = Cylinder((0, 0, -4096), (0, 0, 1), (1, 0, 0), 1., 8192., -.6, 1.2)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), sin(.5), 4., -1., 2.)
+    upper = CylinderIntersectionCurve(first, second, -.5, .499999983, 1, "both_sine")
+    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), .499999983-.5, -.499999983)
+    loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
+    walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
+    engine = Canonical(1)
+    for band in (1e-8, 1.8e-8):
+        with pytest.raises(TrimMembershipRefusal):
+            walk._check_fold_continuity(engine, band)
 
 
 def test_projected_fold_continuity_measures_the_lifted_patch_points():
     """The two halves of this branch are 4.0e-6 apart in space but 4.7e-5 apart between the patch points of their
-    lifts on the second carrier's chart: the projected check refuses at 5e-6 and passes at 1e-4."""
+    lifts on the second carrier's chart: the projected check refuses at 5e-6 (and, being beyond the rounding of the
+    stored anchors, at any wider band)."""
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_angular_loop import AngularLoop
     from anygeometry.r4_default_ordering import StoredChart
@@ -268,23 +290,21 @@ def test_projected_fold_continuity_measures_the_lifted_patch_points():
     with pytest.raises(TrimMembershipRefusal) as caught:
         walk._check_fold_continuity(engine, 5e-6, projected=True)
     assert caught.value.predicate == "angular_loop_closure" and "both_sine" in caught.value.reason
-    walk._check_fold_continuity(engine, 1e-4, projected=True)
+    with pytest.raises(TrimMembershipRefusal):          # beyond the anchors' rounding, whatever the band
+        walk._check_fold_continuity(engine, 1e-4, projected=True)
 
 
-def test_station_turn_lift_is_scoped_to_faces_with_branch_spans():
-    """A neighbour's station is lifted by whole turns only where the face's loops hold a CylinderIntersectionCurve
-    span; an ordinary face (arcs and generators only) keeps its refusal."""
-    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+def test_neighbour_sector_station_lifts_on_an_ordinary_face():
+    """Changed result (owner question 2): the station of a CylinderIntersectionCurve of another sector, read a whole
+    turn away, lifts to the representative within half a turn of the face's centre instead of refusing with
+    ``station has no unique angular lift``. Planning clips such traces against every adjacent face."""
+    from anygeometry.material_arrangement import MaterialDomain
 
     m, _ = _oblique_shell()
     face = min(m.faces)
     tool = Cylinder((0., 0., 1.), (1., 0., 0.), (0., 1., 0.), .9, 4., 0., 2*pi)
     curve = CylinderIntersectionCurve(m.faces[face].surface, tool, .25+2*pi, .25, 1)
-    from anygeometry.material_arrangement import MaterialDomain
-
-    domain = MaterialDomain.from_model(m, face)
-    with pytest.raises(TrimMembershipRefusal):
-        domain.contains(curve, .5, 1e-9)
+    assert MaterialDomain.from_model(m, face).contains(curve, .5, 1e-9) is True
 
 
 def test_projected_hole_classification_keeps_the_fold_split():

@@ -91,3 +91,12 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
   limit; the bound loop is reused only for the same carrier objects with bitwise equal storage.
 * Carriers outside the native-carrier contract (translated origin along the common axis) keep the old
   `no published-output bound` refusal, so the G26-G28 fallbacks still answer them.
+* Fail-closed change (round 3): a CIC loop that binds but whose walk cannot decide a query (for example
+  a radical vanishing at a sector edge) now refuses with its typed reason instead of retrying through
+  the G26-G28 route. This is a changed result versus 1372aae in that rare case; the retry was removed
+  because it could answer from an unbound enclosure.
+* Neighbour-sector station lift (round 4): `contains_cylinder_station` always lifts by whole turns
+  (`_turn_lift`, unique representative only, else a refusal), since planning clips neighbour-sector CIC
+  traces against every adjacent face. Previously such stations refused.
+* The `both_sine` continuity check caps its band at `2^-36 * (1 + max|coord|)` regardless of the requested
+  or query-offset-widened tolerance, so a widened band cannot admit an open fold.

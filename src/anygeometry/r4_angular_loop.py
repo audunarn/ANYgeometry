@@ -1272,8 +1272,11 @@ class AngularLoop:
             if check is not None:
                 check()
             engine = _renewed(engine)
-            sides = (fold_ranges(engine, curve, Box(half, half)),
-                     fold_ranges(engine, curve, Box(half, half+Fraction(1, 2**100)), meeting=True))
+            try:
+                sides = (fold_ranges(engine, curve, Box(half, half)),
+                         fold_ranges(engine, curve, Box(half, half+Fraction(1, 2**100)), meeting=True))
+            except _BudgetExhausted:
+                chart.refuse("angular_loop_closure", "both_sine halves cannot be enclosed at 1/2")
             points = [_local_point(chart, side[2]) for side in sides]
             if projected:
                 points = [_local_patch(engine, chart, _lift(engine, chart, point)) for point in points]
@@ -1285,7 +1288,12 @@ class AngularLoop:
                     errors.append(_radial_error(engine, chart, (x, y, _z), rho))
                 margin = tolerance-sum(errors)
             gap = _squared(engine, points[0], points[1])
-            if margin < 0 or (1+self.metric_error)*gap.hi > margin*margin:
+            # The halves are one curve: they must agree to the rounding of the stored anchors, whatever band the
+            # query widens (a query off the support widens it), and within the band itself.
+            scale = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point)
+            rounding = scale*Fraction(1, 2**36)
+            limit = min(margin, rounding)
+            if margin < 0 or (1+self.metric_error)*gap.hi > limit*limit:
                 chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")
         if sum(type(item) is tuple and item[0] == "fold continuity" for item in self._memo) >= 64:
             for item in [item for item in self._memo if type(item) is tuple and item[0] == "fold continuity"]:
@@ -1926,11 +1934,10 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     if not 0 <= parameter <= 1 or tolerance < 0:
         chart.refuse("angular_loop_station", "invalid finite station or membership band")
     try:
-        # A station of a neighbouring sector's curve reads on the representative within half a turn of the chart
-        # centre (``_turn_lift``) where the face's own loops hold a CylinderIntersectionCurve span.
-        turn = any(type(path.curve) is CylinderIntersectionCurve for loop in domain.boundaries for path in loop)
+        # The station of a CylinderIntersectionCurve of a neighbouring sector reads on the representative within half
+        # a turn of the chart centre (``_turn_lift``): planning clips such traces against every adjacent face.
         uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
-                                                        measure_projection=True, turn_lift=turn)
+                                                        measure_projection=True, turn_lift=True)
         publication, published = _publication_error(engine, chart, curve, parameter)
         error += publication
     except _BudgetExhausted:
