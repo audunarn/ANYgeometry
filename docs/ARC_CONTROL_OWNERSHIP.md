@@ -43,7 +43,19 @@ authored directly as two arcs has plain (unmarked) via points: role
      written only when non-empty (ordinary documents are byte-identical).
      Loading rejects duplicates, missing vertices, vertices used by edges, live
      or unknown replaced edges, and the key in a version below 15.
-   - Commit-time validation fails closed on the same conditions.
+   - The role is a derived gate: `RETIRED_CONTROL` only while the point is clean
+     (no edge, attachment or orientation use) and still lies on live arcs that
+     descend from the replaced edge. If the seam is edited or the point moved the
+     record is inert (role `topological`, audited again) and is not written to
+     documents. Commit and restore validate structure (uses, uniqueness,
+     replacement record, allocated ids); document load also validates the geometry.
+   - A later split of an arc that the point controls again records the new
+     replaced edge (re-retirement is deliberate: the point is again the control
+     of a replaced arc).
+   - Limits: insertion/copy into another model carries no retirement (the replaced
+     edge is not copied; the point arrives as a plain authored point); splines and
+     the r4 split sites are not covered; an attachment removal exposes a point to
+     incremental audit via a vertex ownership change.
 
 ## Owner questions (open)
 
@@ -53,8 +65,7 @@ authored directly as two arcs has plain (unmarked) via points: role
   takes version 15 conflicts.
 - Reuse ends retirement for good and loses the via-to-edge link (the edge's
   replacement stays in `replacement_history`).
-- Splines and the r4 split sites are not changed (their old controls are not
-  retired).
+- Splines, the r4 split sites and model insertion/copy are not covered (see limits above).
 
 ## Acceptance criteria
 

@@ -548,3 +548,28 @@ def test_restore_rejects_a_record_on_a_point_that_has_a_use(use):
     snap["retired_controls"] = record
     with pytest.raises(GeometryError):
         GeometryModel().restore_topology(snap)
+
+
+# ---- Codex round 5 on decision 135 (last round of the cap)
+@pytest.mark.parametrize("edit", ("move", "remove_child"))
+def test_inert_records_are_not_written_so_every_emitted_document_loads(edit):
+    m, top, kids, via = _plain_split(.3)
+    if edit == "move":
+        m.move_point(via, 7., 7., 7.)
+    else:
+        m.remove_edge(kids[1])
+    doc = to_dict(m)
+    assert "retired_controls" not in doc
+    assert from_dict(doc).vertex_role(via) is not VertexRole.RETIRED_CONTROL
+
+
+@pytest.mark.parametrize("breakage", ("empty_history", "zero_id"))
+def test_restore_enforces_structural_provenance(breakage):
+    m, top, kids, via = _plain_split()
+    snap = m.topology_snapshot()
+    if breakage == "empty_history":
+        snap["replacement_history"] = {**snap["replacement_history"], EntityRef("edge", top): ()}
+    else:
+        snap["retired_controls"] = {via: (0,)}
+    with pytest.raises(GeometryError):
+        GeometryModel().restore_topology(snap)

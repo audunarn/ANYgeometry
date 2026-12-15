@@ -1436,13 +1436,16 @@ class GeometryModel:
         if not edges or len(set(edges)) != len(edges):
             errors.append(f"retired control vertex {vertex_id} has invalid replaced edges")
         for edge_id in edges:
-            if edge_id in self.edges or edge_id >= self._next_id["edge"]:
+            if edge_id < 1 or edge_id in self.edges or edge_id >= self._next_id["edge"]:
                 errors.append(
                     f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
                 )
-            else:
-                if geometric:
-                    errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
+            elif not self._replacement_history.get(EntityRef("edge", edge_id)):
+                errors.append(
+                    f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
+                )
+            elif geometric:
+                errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
         return errors
 
     def _retired_control_is_effective(self, vertex_id: int) -> bool:

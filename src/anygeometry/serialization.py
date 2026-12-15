@@ -951,10 +951,16 @@ def _serialized_model_state(
         from .interior_edges import interior_edge_document
         document["interior_edges"] = [interior_edge_document(geometry.interior_edges[i]) for i in sorted(geometry.interior_edges)]
         document["version"] = max(document["version"],required_version(document["interior_edges"]))
-    if geometry.retired_controls:
+    # inert records (the point moved, the supporting arc was edited away, ...) have no
+    # effect on any role or audit; they are not written, so every document loads
+    effective = {
+        vertex_id: edges for vertex_id, edges in geometry.retired_controls.items()
+        if geometry._retired_control_is_effective(vertex_id)  # noqa: SLF001
+    }
+    if effective:
         document["retired_controls"] = [
             {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
-            for vertex_id, edges in sorted(geometry.retired_controls.items())
+            for vertex_id, edges in sorted(effective.items())
         ]
         document["version"] = max(document["version"], _RETIRED_CONTROL_VERSION)
     document["checksum"] = _checksum(document)
