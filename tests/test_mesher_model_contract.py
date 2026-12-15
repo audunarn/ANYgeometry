@@ -653,6 +653,9 @@ def test_builtin_projection_is_batched_and_builds_trim_once(
 
     monkeypatch.setattr(GeometryModel, "face_trim_loops_uv", counted)
     monkeypatch.setattr(MaterialDomain, "from_model", classmethod(counted_domain))
+    # The batch builds the domain once from a cold model; the warm-up projections above would
+    # otherwise leave it in the domain cache (reuse is pinned in test_r4_perf_domain_cache).
+    geometry._material_domain_cache.clear()
     projected, made_uv, distances = geometry.project_to_face_many(
         face,
         points,
