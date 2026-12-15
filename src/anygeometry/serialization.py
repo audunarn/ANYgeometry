@@ -94,7 +94,7 @@ _RETAINED_CYLINDER_VERSION = 11
 _ALGEBRAIC_TRIM_VERSION = 12
 _CONE_GRAPH_VERSION = 13
 _TANGENT_GENERATOR_VERSION = 14
-_RETIRED_CONTROL_VERSION = 15
+_RETIRED_CONTROLS_EXTENSION = "anygeometry:retired_controls"
 _RECORD_VERSIONS = {
     "cone_cylinder_graph": _CONE_GRAPH_VERSION,
     "tangent_generator": _TANGENT_GENERATOR_VERSION,
@@ -124,8 +124,6 @@ def required_version(record: object) -> int:
                 version = max(version, _SOLID_VERSION)
             if value.get("schema") == SCHEMA and value.get("interior_edges"):
                 version = max(version, _INTERIOR_EDGE_VERSION)
-            if value.get("schema") == SCHEMA and "retired_controls" in value:
-                version = max(version, _RETIRED_CONTROL_VERSION)
             kind = value.get("type")
             if isinstance(kind, str):
                 version = max(version, _RECORD_VERSIONS.get(kind, VERSION))
@@ -808,6 +806,21 @@ def _serialized_model_state(
 
     extensions = deepcopy(getattr(geometry, "_serialization_extensions", {}))
     extensions = _object(extensions, "extensions")
+    # Owner decision 135: retired arc controls travel as a kernel extension record
+    # (no schema-version bump; an older reader keeps it opaque and, fail closed,
+    # audits the old point again). Inert records (moved point, edited seam) are
+    # not written, so every document loads.
+    effective = {
+        vertex_id: edges for vertex_id, edges in geometry.retired_controls.items()
+        if geometry._retired_control_is_effective(vertex_id)  # noqa: SLF001
+    }
+    if effective:
+        if _RETIRED_CONTROLS_EXTENSION in extensions:
+            raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} is reserved by the kernel")
+        extensions[_RETIRED_CONTROLS_EXTENSION] = {"records": [
+            {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
+            for vertex_id, edges in sorted(effective.items())
+        ]}
     for namespace, value in extensions.items():
         if not namespace or ":" not in namespace:
             raise GeometryError("extension keys must be non-empty namespaces containing ':'")
@@ -957,12 +970,6 @@ def _serialized_model_state(
         vertex_id: edges for vertex_id, edges in geometry.retired_controls.items()
         if geometry._retired_control_is_effective(vertex_id)  # noqa: SLF001
     }
-    if effective:
-        document["retired_controls"] = [
-            {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
-            for vertex_id, edges in sorted(effective.items())
-        ]
-        document["version"] = max(document["version"], _RETIRED_CONTROL_VERSION)
     document["checksum"] = _checksum(document)
     return document
 
@@ -2069,10 +2076,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
     version = _integer(document.get("version", 1), "version")
     if version not in (1, 2, 3, 4, VERSION, _QUADRIC_VERSION, _NURBS_VERSION,
                        _LINE_RANGE_VERSION, _SOLID_VERSION, _INTERIOR_EDGE_VERSION, _RATIONAL_CONIC_VERSION,
-                       _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION, _RETIRED_CONTROL_VERSION):
+                       _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION):
         raise GeometryError(f"unsupported ANYgeometry version {version}")
-    if "retired_controls" in document and version < _RETIRED_CONTROL_VERSION:
-        raise GeometryError("retired_controls requires schema version 15")
     strict_document = version >= 3
     # Schemas 4 and 5 share identity, tolerance and additive semantic fields.
     # Schema 5 adds analytic edge definitions; old schema-4 state must not be
@@ -2084,8 +2089,7 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
             required=_CURRENT_REQUIRED_FIELDS | ({"interior_edges"}
                 if version in (_INTERIOR_EDGE_VERSION,_CONE_GRAPH_VERSION,_TANGENT_GENERATOR_VERSION) else set()),
             optional=(_CURRENT_OPTIONAL_FIELDS | ({"solid_regions"} if version >= _SOLID_VERSION else set())
-                      | ({"interior_edges"} if version >= _RATIONAL_CONIC_VERSION else set())
-                      | ({"retired_controls"} if version >= _RETIRED_CONTROL_VERSION else set())),
+                      | ({"interior_edges"} if version >= _RATIONAL_CONIC_VERSION else set())),
             name=f"schema-{version} geometry document",
         )
     elif version == 3:
@@ -2200,8 +2204,13 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
         _decode_semantics(document, geometry, strict=strict_document)
         if current:
             _decode_additive_kernel_state(document, geometry)
-        if "retired_controls" in document:
-            _decode_retired_controls(document["retired_controls"], geometry)
+        if current and _RETIRED_CONTROLS_EXTENSION in geometry._serialization_extensions:  # noqa: SLF001
+            record = _object(
+                geometry._serialization_extensions.pop(_RETIRED_CONTROLS_EXTENSION),  # noqa: SLF001
+                "retired-controls extension",
+            )
+            _exact_fields(record, required={"records"}, name="retired-controls extension")
+            _decode_retired_controls(record["records"], geometry)
         if version >= 2 and "features" in document:
             geometry._install_feature_history(  # noqa: SLF001
                 _decode_feature_history(

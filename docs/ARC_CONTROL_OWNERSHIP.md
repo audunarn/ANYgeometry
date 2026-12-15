@@ -39,10 +39,14 @@ authored directly as two arcs has plain (unmarked) via points: role
      `topological`/`curve_control`/`mixed` from its real uses and audited as
      such; deleting that edge does not re-retire it). The author may still
      `remove_vertex` it, which drops the record. The cleaner never removes it.
-   - Persistence: schema version 15 adds an optional `retired_controls` list,
-     written only when non-empty (ordinary documents are byte-identical).
-     Loading rejects duplicates, missing vertices, vertices used by edges, live
-     or unknown replaced edges, and the key in a version below 15.
+   - Persistence: a kernel extension `anygeometry:retired_controls` (`{"records":
+     [{"vertex_id", "replaced_edges"}]}`) written only when an effective record
+     exists; no schema-version bump, so models whose splits retire a via keep
+     their version (a first attempt at schema 15 changed the version of existing
+     cone/pipe models and was dropped). An older reader keeps the extension
+     opaque and audits the old point again (fail closed). Loading rejects
+     duplicates, missing vertices, vertices with uses, live/unknown/unrecorded
+     replaced edges, non-arc or off-arc provenance.
    - The role is a derived gate: `RETIRED_CONTROL` only while the point is clean
      (no edge, attachment or orientation use) and still lies on live arcs that
      descend from the replaced edge. If the seam is edited or the point moved the
@@ -59,10 +63,9 @@ authored directly as two arcs has plain (unmarked) via points: role
 
 ## Owner questions (open)
 
-- Schema 15 versus an `anygeometry:` extension record (no version bump, older
-  readers would drop the record and report the stray again). Chosen: schema 15,
-  following the solid-regions/interior-edges precedent. Another branch that also
-  takes version 15 conflicts.
+- Extension record (chosen) versus a schema-version bump: the extension adds a key
+  to the document of every model that splits an arc with an authored via (extensions
+  object only; topology and version unchanged).
 - Reuse ends retirement for good and loses the via-to-edge link (the edge's
   replacement stays in `replacement_history`).
 - Splines, the r4 split sites and model insertion/copy are not covered (see limits above).

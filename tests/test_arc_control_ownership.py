@@ -64,6 +64,17 @@ def _stray(m):
             if not m.edges_using_vertex(v) and not m.control_edges_using_vertex(v)]
 
 
+_RC = "anygeometry:retired_controls"
+
+
+def _rc(doc):
+    return doc["extensions"][_RC]["records"]
+
+
+def _set_rc(doc, records):
+    doc["extensions"][_RC] = {"records": records}
+
+
 def _reload(m):
     return from_dict(to_dict(m))
 
@@ -251,11 +262,12 @@ def test_clone_and_topology_snapshot_keep_the_record():
 
 def test_serialization_adds_the_record_only_when_present():
     ordinary, _ = _tube("authored")
-    assert "retired_controls" not in to_dict(ordinary)
+    assert _RC not in to_dict(ordinary)["extensions"]
     m, top, _, via, _ = _split_with_tags(False)
     doc = to_dict(m)
-    assert doc["retired_controls"] == [{"vertex_id": via, "replaced_edges": [top]}]
-    assert doc["version"] >= 15
+    assert _rc(doc) == [{"vertex_id": via, "replaced_edges": [top]}]
+    # an extension record: the schema version is the one an ordinary model gets
+    assert doc["version"] == to_dict(_tube("authored")[0])["version"]
     assert to_dict(from_dict(doc)) == doc
 
 
@@ -270,12 +282,11 @@ def test_loading_rejects_inconsistent_records():
         with pytest.raises(GeometryError):
             from_dict(doc)
 
-    bad(lambda d: d["retired_controls"].append(dict(d["retired_controls"][0])))   # duplicate
-    bad(lambda d: d["retired_controls"][0].update(vertex_id=10 ** 6))             # missing vertex
-    bad(lambda d: d["retired_controls"][0].update(replaced_edges=[top_edges[0]]))  # live edge
-    bad(lambda d: d["retired_controls"][0].update(replaced_edges=[10 ** 6]))       # unknown edge
-    bad(lambda d: d["retired_controls"][0].update(vertex_id=m.edges[top_edges[0]].start))  # used vertex
-    bad(lambda d: d.update(version=14))                                           # key before its version
+    bad(lambda d: _rc(d).append(dict(_rc(d)[0])))   # duplicate
+    bad(lambda d: _rc(d)[0].update(vertex_id=10 ** 6))             # missing vertex
+    bad(lambda d: _rc(d)[0].update(replaced_edges=[top_edges[0]]))  # live edge
+    bad(lambda d: _rc(d)[0].update(replaced_edges=[10 ** 6]))       # unknown edge
+    bad(lambda d: _rc(d)[0].update(vertex_id=m.edges[top_edges[0]].start))  # used vertex
 
 
 def test_cleaner_and_author_removal():
@@ -323,21 +334,13 @@ def test_loading_rejects_records_without_a_replacement_or_with_shared_edges():
     gone = m.add_line(stray, other)
     m.remove_edge(gone)  # a deleted edge whose replacement list is empty
     doc = to_dict(m)
-    doc["retired_controls"].append({"vertex_id": stray, "replaced_edges": [gone]})
+    _rc(doc).append({"vertex_id": stray, "replaced_edges": [gone]})
     with pytest.raises(GeometryError):
         from_dict(_resign(doc))
     doc = to_dict(m)
-    doc["retired_controls"].append({"vertex_id": stray, "replaced_edges": [top]})
+    _rc(doc).append({"vertex_id": stray, "replaced_edges": [top]})
     with pytest.raises(GeometryError):  # two points claim the same replaced arc
         from_dict(_resign(doc))
-
-
-def test_the_key_is_rejected_below_schema_15():
-    from anygeometry.serialization import SCHEMA
-    for version in (1, 2, 3, 4, 5, 14):
-        with pytest.raises(GeometryError, match="retired_controls"):
-            from_dict({"schema": SCHEMA, "version": version,
-                       "retired_controls": [{"vertex_id": 1, "replaced_edges": [1]}]})
 
 
 def test_a_retired_point_cannot_be_marked_construction():
@@ -345,7 +348,7 @@ def test_a_retired_point_cannot_be_marked_construction():
     with pytest.raises(GeometryError):
         m.mark_construction_vertices((via,))
     assert via in m.retired_controls and via not in m.construction_vertices
-    assert to_dict(m)["retired_controls"]  # still serializable
+    assert _rc(to_dict(m))  # still serializable
 
 
 def test_restore_copies_records_as_immutable_tuples():
@@ -358,12 +361,6 @@ def test_restore_copies_records_as_immutable_tuples():
     assert isinstance(other.retired_controls[via], tuple)
     snap["retired_controls"][via].append(99)
     assert other.retired_controls[via] == (top,)
-
-
-def test_required_version_reports_the_record():
-    from anygeometry.serialization import required_version
-    m, *_ = _split_with_tags(False)
-    assert required_version(to_dict(m)) >= 15
 
 
 def test_scope_inventory_is_unchanged_for_ordinary_models():
@@ -406,8 +403,7 @@ def test_loading_rejects_a_record_that_names_a_replaced_line():
     m.split_edge(line, .5)
     stray = m.add_point(.5, 0, 0)
     doc = to_dict(m)
-    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
-    doc["version"] = 15
+    _set_rc(doc, [{"vertex_id": stray, "replaced_edges": [line]}])
     with pytest.raises(GeometryError):
         from_dict(_resign(doc))
 
@@ -420,11 +416,6 @@ def test_restore_rejects_non_integral_ids():
         snap["retired_controls"] = bad
         with pytest.raises(GeometryError):
             other.restore_topology(snap)
-
-
-def test_required_version_counts_an_empty_record_list():
-    from anygeometry.serialization import SCHEMA, required_version
-    assert required_version({"schema": SCHEMA, "retired_controls": []}) >= 15
 
 
 def test_incremental_audit_sees_an_attachment_or_member_leave_a_vertex():
@@ -452,15 +443,14 @@ def test_loading_traces_provenance_to_live_arcs_and_checks_the_via_lies_on_them(
     m.split_edge(c2, .5)           # the original line now has only grand-children
     stray = m.add_point(.5, 0, 0)
     doc = to_dict(m)
-    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
-    doc["version"] = 15
+    _set_rc(doc, [{"vertex_id": stray, "replaced_edges": [line]}])
     with pytest.raises(GeometryError):
         from_dict(_resign(doc))
     # a genuine replaced arc attributed to a point that is not on it
     m2, top, _, via, _ = _split_with_tags(False)
     far = m2.add_point(7., 7., 7.)
     doc = to_dict(m2)
-    doc["retired_controls"].append({"vertex_id": far, "replaced_edges": [top]})
+    _rc(doc).append({"vertex_id": far, "replaced_edges": [top]})
     with pytest.raises(GeometryError):
         from_dict(_resign(doc))
 
@@ -523,8 +513,7 @@ def test_loading_rejects_empty_leaves_for_an_unrelated_vertex():
     m.remove_edge(c2)
     stray = m.add_point(5, 5, 5)
     doc = to_dict(m)
-    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
-    doc["version"] = 15
+    _set_rc(doc, [{"vertex_id": stray, "replaced_edges": [line]}])
     with pytest.raises(GeometryError):
         from_dict(_resign(doc))
 
@@ -559,7 +548,7 @@ def test_inert_records_are_not_written_so_every_emitted_document_loads(edit):
     else:
         m.remove_edge(kids[1])
     doc = to_dict(m)
-    assert "retired_controls" not in doc
+    assert _RC not in doc["extensions"]
     assert from_dict(doc).vertex_role(via) is not VertexRole.RETIRED_CONTROL
 
 
