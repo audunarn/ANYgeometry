@@ -149,14 +149,6 @@ def _with_main_fallback(domain, attempt, fallback, eligible_error):
     return _run_in_frame(domain, "main", fallback)
 
 
-def _cic_loop_refusal(loop, error) -> bool:
-    """A membership or closure refusal of the default walk over a loop that holds a CylinderIntersectionCurve span:
-    these loops had no default walk before their spans were bound and answered through the G26-G28 route."""
-    return (isinstance(error, _r4_trim.TrimMembershipRefusal)
-            and error.predicate in ("angular_loop_membership", "angular_loop_closure")
-            and any(type(path.curve) is CylinderIntersectionCurve for path in loop))
-
-
 def _unsupported_default_refusal(error) -> bool:
     """An unsupported-source refusal of the default angular route: the stored-chart loop cannot bind a
     CylinderIntersectionCurve boundary span (``angular_loop_source``, no published-output bound) or a partial face
@@ -1562,29 +1554,18 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
     try:
         if exact(tolerance) < 0:
             return None
-        def spans_answer():
-            state = _bindable_spans_state(domain, loop, uv, tolerance)
-            if state is None:
-                return None
-            answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
-            verdict = state == "Interior" or (state == "Boundary" and boundary)
-            return answer if answer == verdict else None
-
         try:
             walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
         except _r4_trim.TrimMembershipRefusal as error:
             if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
-                return spans_answer()
+                state = _bindable_spans_state(domain, loop, uv, tolerance)
+                if state is None:
+                    return None
+                answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
+                verdict = state == "Interior" or (state == "Boundary" and boundary)
+                return answer if answer == verdict else None
             raise
-        try:
-            state = walk.classify(uv, tolerance)
-        except _r4_trim.TrimMembershipRefusal as error:
-            # A loop with CylinderIntersectionCurve spans that the walk binds but cannot decide (its enclosure or
-            # closure band) keeps the G26-G28 route it had before the spans were bound.
-            if (error.predicate in ("angular_loop_membership", "angular_loop_closure")
-                    and any(type(path.curve) is CylinderIntersectionCurve for path in loop)):
-                return spans_answer()
-            raise
+        state = walk.classify(uv, tolerance)
         verdict = state == "Interior" or (state == "Boundary" and boundary)
         answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)      # main's route
     except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
@@ -2646,7 +2627,7 @@ class MaterialDomain:
                 return _run_in_frame(
                     self, "r4", lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary))
             except GeometryError as error:
-                if not (_unsupported_default_refusal(error) or _cic_loop_refusal(loop, error)):
+                if not _unsupported_default_refusal(error):
                     raise
                 refusal = error
             # G25: main's float ray answer is returned only when the exact stored-chart walk agrees.

@@ -529,7 +529,7 @@ class _Span:
             return point
         return _hull(point, _local_point(self.chart, world))
 
-    def cylinder_uv(self, engine, t, *, measure_projection=False, split_fold=False):
+    def cylinder_uv(self, engine, t, *, measure_projection=False, split_fold=False, turn_lift=False):
         from .r4_cylinder_branch import axial_range, world_range
 
         chart = self.chart
@@ -555,7 +555,7 @@ class _Span:
         native_start = exact(chart.support.start_angle)
         center = native_start+chart.sweep/2
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
-            if abs(chart.support.sweep_angle) < tau:
+            if turn_lift and abs(chart.support.sweep_angle) < tau:
                 theta = _turn_lift(engine, center, theta)
             else:
                 theta = _gap_lift(engine, chart, native_start, theta)
@@ -1253,36 +1253,43 @@ class AngularLoop:
 
     def _check_fold_continuity(self, engine, tolerance, check=None, projected=False):
         """Refuse unless the two anchored halves of every both_sine cylinder branch meet at 1/2 within ``tolerance``
-        less the radial errors: the enclosure of a box across 1/2 hulls both halves, which stands for one continuous
-        curve only if they do (stored binary64 anchors can leave a gap)."""
+        (less the radial errors; ``projected``: measured between the patch points of their lifts, as the projected
+        closure does): the enclosure of a box across 1/2 hulls both halves, which stands for one continuous curve
+        only if they do (stored binary64 anchors can leave a gap)."""
+        folds = [span.coefficients[2] for span in self._chain(engine, check, projected)
+                 if span.kind == "cylinder_branch" and type(span.coefficients[2]) is not tuple
+                 and span.coefficients[2].parameterization == "both_sine"]
+        if not folds:
+            return
         key = ("fold continuity", tolerance, projected)
         if self._memo.get(key):
             return
+        from .r4_fold_station import fold_ranges
+
         chart = self.chart
         half = Fraction(1, 2)
-        for span in self._chain(engine, check, projected):
-            if span.kind != "cylinder_branch" or span.coefficients[2] is None or type(span.coefficients[2]) is tuple:
-                continue
-            curve = span.coefficients[2]
-            if curve.parameterization != "both_sine":
-                continue
+        for curve in folds:
             if check is not None:
                 check()
             engine = _renewed(engine)
-            from .r4_fold_station import fold_ranges
-
             sides = (fold_ranges(engine, curve, Box(half, half)),
                      fold_ranges(engine, curve, Box(half, half+Fraction(1, 2**100)), meeting=True))
             points = [_local_point(chart, side[2]) for side in sides]
-            errors = []
-            for point in points:
-                x, y, _z = point
-                rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
-                errors.append(_radial_error(engine, chart, point, rho))
-            margin = tolerance if projected else tolerance-sum(errors)
+            if projected:
+                points = [_local_patch(engine, chart, _lift(engine, chart, point)) for point in points]
+                margin = tolerance
+            else:
+                errors = []
+                for x, y, _z in points:
+                    rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                    errors.append(_radial_error(engine, chart, (x, y, _z), rho))
+                margin = tolerance-sum(errors)
             gap = _squared(engine, points[0], points[1])
             if margin < 0 or (1+self.metric_error)*gap.hi > margin*margin:
                 chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")
+        if sum(type(item) is tuple and item[0] == "fold continuity" for item in self._memo) >= 64:
+            for item in [item for item in self._memo if type(item) is tuple and item[0] == "fold continuity"]:
+                del self._memo[item]
         self._memo[key] = True
 
     def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):
@@ -1919,8 +1926,11 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     if not 0 <= parameter <= 1 or tolerance < 0:
         chart.refuse("angular_loop_station", "invalid finite station or membership band")
     try:
+        # A station of a neighbouring sector's curve reads on the representative within half a turn of the chart
+        # centre (``_turn_lift``) where the face's own loops hold a CylinderIntersectionCurve span.
+        turn = any(type(path.curve) is CylinderIntersectionCurve for loop in domain.boundaries for path in loop)
         uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
-                                                        measure_projection=True)
+                                                        measure_projection=True, turn_lift=turn)
         publication, published = _publication_error(engine, chart, curve, parameter)
         error += publication
     except _BudgetExhausted:

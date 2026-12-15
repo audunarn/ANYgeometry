@@ -215,22 +215,28 @@ def test_cylinder_storage_snapshot_sees_carrier_identity():
     assert stored_geometry(other) != key                       # numerically equal, but another carrier object
 
 
-# --- Codex round 2 -------------------------------------------------------------------------------------------
+# --- Codex rounds 2 and 3 ----------------------------------------------------------------------------------
 
 def _single_cic_domain(support, lower, upper):
+    """A one-face domain (lower curve, generators, upper CylinderIntersectionCurve) with the authored-loops
+    certificate ``from_model`` builds for a partial cylinder face."""
     from anygeometry.arrangement_geometry import LinePath
     from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+    from anygeometry.r4_angular_loop import AngularLoop, AuthoredAngularLoops
+    from anygeometry.r4_default_ordering import StoredChart
 
     edges = (lower, LinePath(tuple(lower.evaluate(1)), tuple(upper.evaluate(0))), upper,
              LinePath(tuple(upper.evaluate(1)), tuple(lower.evaluate(0))))
     loops = (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),)
-    return MaterialDomain(1, support, loops, _default_partial_trim=(None, loops))
+    chart = StoredChart.bind(1, support)
+    certificate = AuthoredAngularLoops(chart, loops, tuple(AngularLoop.bind(chart, loop) for loop in loops))
+    return MaterialDomain(1, support, loops, _default_partial_trim=(certificate, loops))
 
 
 def test_both_sine_halves_that_do_not_meet_are_not_a_boundary():
     """Stored anchors that leave a gap at t = 1/2 (here .0177 between the two anchored midpoints) must not
     certify material across the gap: the loop is open there, so the walk refuses instead of answering."""
-    from anygeometry.errors import GeometryError
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
 
     first = Cylinder((0, 0, -2e6), (0, 0, 1), (1, 0, 0), 1., 4e6, -.5, .98)
     second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .48, 4.)
@@ -238,8 +244,47 @@ def test_both_sine_halves_that_do_not_meet_are_not_a_boundary():
     domain = _single_cic_domain(first, lower, CylinderIntersectionCurve(first, second, -.5, .98, 1, "both_sine"))
     v = (2e6+.47)/4e6
     for u in (.49999, .50001):
-        with pytest.raises(GeometryError):
+        with pytest.raises(TrimMembershipRefusal) as caught:
             domain.contains_uv((u, v), 1e-9)
+        assert caught.value.predicate == "angular_loop_closure"
+
+
+def test_projected_fold_continuity_measures_the_lifted_patch_points():
+    """The two halves of this branch are 4.0e-6 apart in space but 4.7e-5 apart between the patch points of their
+    lifts on the second carrier's chart: the projected check refuses at 5e-6 and passes at 1e-4."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from anygeometry.material_arrangement import ArrangementPath
+
+    first = Cylinder((0, -0.006407992821472791, -2e6), (0, 0, 1), (1, 0, 0), .01, 4e6)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .2, 1., -.1, pi+.2)
+    upper = CylinderIntersectionCurve(first, second, .6, .2, 1, "both_sine")
+    lower = EllipticArc((.1, 0, 0), (0, .2, 0), (0, 0, .2), 0., pi)
+    loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
+    walk = AngularLoop.bind(StoredChart.bind(1, second), loop)
+    engine = Canonical(1)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        walk._check_fold_continuity(engine, 5e-6, projected=True)
+    assert caught.value.predicate == "angular_loop_closure" and "both_sine" in caught.value.reason
+    walk._check_fold_continuity(engine, 1e-4, projected=True)
+
+
+def test_station_turn_lift_is_scoped_to_faces_with_branch_spans():
+    """A neighbour's station is lifted by whole turns only where the face's loops hold a CylinderIntersectionCurve
+    span; an ordinary face (arcs and generators only) keeps its refusal."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    m, _ = _oblique_shell()
+    face = min(m.faces)
+    tool = Cylinder((0., 0., 1.), (1., 0., 0.), (0., 1., 0.), .9, 4., 0., 2*pi)
+    curve = CylinderIntersectionCurve(m.faces[face].surface, tool, .25+2*pi, .25, 1)
+    from anygeometry.material_arrangement import MaterialDomain
+
+    domain = MaterialDomain.from_model(m, face)
+    with pytest.raises(TrimMembershipRefusal):
+        domain.contains(curve, .5, 1e-9)
 
 
 def test_projected_hole_classification_keeps_the_fold_split():
@@ -249,20 +294,24 @@ def test_projected_hole_classification_keeps_the_fold_split():
 
     m = _slots(LONG)
     domain = MaterialDomain.from_model(m, min(m.faces))
-    chart = domain._stored_angular_chart()
-    hole = AngularLoop.bind(chart, domain.boundaries[1])
+    hole = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[1])
     assert hole.classify((.5, .32), 1e-8, projected=True) == "Exterior"
     assert hole.classify((.5, .32), 1e-8) == "Exterior"
 
 
-@pytest.mark.parametrize("a", [asin(.5), np.nextafter(asin(.5), 0), .4])
-def test_native_linear_branch_keeps_the_fallback_answers(a):
-    """A linear branch whose radical vanishes at the sector edge (exact margin ~ -4.6e-17) was answered by the
-    G26-G28 route; the default walk's enclosure or closure refusal must not take that answer away."""
-    a = float(a)
-    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., -a, 2*a)
-    tool = Cylinder((0, 0, 1), (1, 0, 0), (0, 1, 0), .5, 2.)
-    lower = EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, .1), -a, 2*a)
-    domain = _single_cic_domain(first, lower, CylinderIntersectionCurve(first, tool, a, -2*a, 1))
-    assert domain.contains_uv((.5, .375), 1e-8) is True           # (1, 0, .75): below the upper cut, above the lower
-    assert domain.contains_uv((.5, .1), 1e-8) is False            # (1, 0, .2): below the lower boundary
+def test_vanishing_radical_at_the_sector_edge_is_a_typed_refusal():
+    """Limit (owner question 3 in the design note): a linear branch whose radical vanishes at the sector edge
+    (exact margin -4.6e-17) binds but cannot be enclosed within the band; the walk refuses with a typed
+    membership refusal. The interior of the same domain one step inside the edge is decided."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    def domain(a):
+        first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., -a, 2*a)
+        tool = Cylinder((0, 0, 1), (1, 0, 0), (0, 1, 0), .5, 2.)
+        lower = EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, .1), -a, 2*a)
+        return _single_cic_domain(first, lower, CylinderIntersectionCurve(first, tool, a, -2*a, 1))
+
+    assert domain(.4).contains_uv((.5, .375), 1e-8) is True
+    assert domain(.4).contains_uv((.5, .1), 1e-8) is False
+    with pytest.raises(TrimMembershipRefusal):
+        domain(asin(.5)).contains_uv((.5, .375), 1e-8)
