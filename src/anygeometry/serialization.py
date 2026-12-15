@@ -124,6 +124,8 @@ def required_version(record: object) -> int:
                 version = max(version, _SOLID_VERSION)
             if value.get("schema") == SCHEMA and value.get("interior_edges"):
                 version = max(version, _INTERIOR_EDGE_VERSION)
+            if value.get("schema") == SCHEMA and value.get("retired_controls"):
+                version = max(version, _RETIRED_CONTROL_VERSION)
             kind = value.get("type")
             if isinstance(kind, str):
                 version = max(version, _RECORD_VERSIONS.get(kind, VERSION))
@@ -2063,6 +2065,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
                        _LINE_RANGE_VERSION, _SOLID_VERSION, _INTERIOR_EDGE_VERSION, _RATIONAL_CONIC_VERSION,
                        _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION, _RETIRED_CONTROL_VERSION):
         raise GeometryError(f"unsupported ANYgeometry version {version}")
+    if "retired_controls" in document and version < _RETIRED_CONTROL_VERSION:
+        raise GeometryError("retired_controls requires schema version 15")
     strict_document = version >= 3
     # Schemas 4 and 5 share identity, tolerance and additive semantic fields.
     # Schema 5 adds analytic edge definitions; old schema-4 state must not be

@@ -294,3 +294,93 @@ def test_split_at_the_middle_matches_authored_middle():
     new_vertex, _ = m.split_edge(top, .5)
     assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
     assert new_vertex in m.vertices
+
+
+# ---- Codex round 1 on decision 135 (each failed on the first implementation)
+def _resign(doc):
+    from anygeometry.serialization import _checksum
+    doc.pop("checksum", None)
+    doc["checksum"] = _checksum(doc)
+    return doc
+
+
+def test_incremental_audit_sees_the_end_of_a_retirement():
+    m, top, top_edges, via, _ = _split_with_tags(False)
+    other = m.add_point(0.1, 0.2, 9.)
+    with m.transaction():
+        line = m.add_line(via, other)
+        m.remove_edge(line)
+    assert ("vertex_face_interior", via) in _vertex_issues(m)  # full audit
+    changed = m.audit_changed_region(m.last_change_set)
+    found = {(i.code.value, e.id) for i in changed.issues for e in i.entities if e.kind == "vertex"}
+    assert ("vertex_face_interior", via) in found
+
+
+def test_loading_rejects_records_without_a_replacement_or_with_shared_edges():
+    m, top, top_edges, via, _ = _split_with_tags(False)
+    stray = m.add_point(cos(.3), sin(.3), 3.5)
+    other = m.add_point(0.1, 0.2, 9.)
+    gone = m.add_line(stray, other)
+    m.remove_edge(gone)  # a deleted edge whose replacement list is empty
+    doc = to_dict(m)
+    doc["retired_controls"].append({"vertex_id": stray, "replaced_edges": [gone]})
+    with pytest.raises(GeometryError):
+        from_dict(_resign(doc))
+    doc = to_dict(m)
+    doc["retired_controls"].append({"vertex_id": stray, "replaced_edges": [top]})
+    with pytest.raises(GeometryError):  # two points claim the same replaced arc
+        from_dict(_resign(doc))
+
+
+def test_the_key_is_rejected_below_schema_15():
+    from anygeometry.serialization import SCHEMA
+    for version in (1, 2, 3, 4, 5, 14):
+        with pytest.raises(GeometryError, match="retired_controls"):
+            from_dict({"schema": SCHEMA, "version": version,
+                       "retired_controls": [{"vertex_id": 1, "replaced_edges": [1]}]})
+
+
+def test_a_retired_point_cannot_be_marked_construction():
+    m, top, _, via, _ = _split_with_tags(False)
+    with pytest.raises(GeometryError):
+        m.mark_construction_vertices((via,))
+    assert via in m.retired_controls and via not in m.construction_vertices
+    assert to_dict(m)["retired_controls"]  # still serializable
+
+
+def test_restore_copies_records_as_immutable_tuples():
+    m, top, _, via, _ = _split_with_tags(False)
+    snap = m.topology_snapshot()
+    snap["retired_controls"] = {via: [top]}
+    other = GeometryModel()
+    other.restore_topology(snap)
+    assert other.retired_controls[via] == (top,)
+    assert isinstance(other.retired_controls[via], tuple)
+    snap["retired_controls"][via].append(99)
+    assert other.retired_controls[via] == (top,)
+
+
+def test_required_version_reports_the_record():
+    from anygeometry.serialization import required_version
+    m, *_ = _split_with_tags(False)
+    assert required_version(to_dict(m)) >= 15
+
+
+def test_scope_inventory_is_unchanged_for_ordinary_models():
+    from anygeometry import authored_constraint_scope as scope
+    ordinary, _ = _tube("authored")
+    doc = to_dict(ordinary)
+    inventory = scope._document_inventory(doc) if hasattr(scope, "_document_inventory") else None
+    if inventory is not None:
+        assert "retired_controls" not in inventory["opaque_unqualified"]
+
+
+def test_an_attachment_on_a_retired_point_ends_the_retirement():
+    from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind,
+                             ParameterRange)
+    m, top, _, via, _ = _split_with_tags(False)
+    face = next(iter(m.faces))
+    m.add_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, face,
+                     ParameterRange.point(0.), (ParameterRange.point(.5), ParameterRange.point(.5)),
+                     source_kind="vertex", source_id=via, evidence=AttachmentEvidence.EXACT)
+    assert via not in m.retired_controls

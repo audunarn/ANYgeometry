@@ -1295,6 +1295,8 @@ class _StrictAuditState:
                         add_sheet(sheet_id)
                     for member_id in part.member_ids:
                         add_member(member_id)
+            elif kind == "vertex":
+                add_vertex(identifier, dependants=False)
             elif kind == "sheet":
                 add_sheet(identifier)
             elif kind == "face_use":

@@ -1426,6 +1426,11 @@ class GeometryModel:
         if vertex_id in self._construction_vertices:
             errors.append(f"retired control vertex {vertex_id} is also construction geometry")
         edges = self._retired_controls[vertex_id]
+        for other, other_edges in self._retired_controls.items():
+            if other != vertex_id and set(other_edges) & set(edges):
+                errors.append(
+                    f"retired control vertices {vertex_id} and {other} claim the same replaced edge"
+                )
         if not edges or len(set(edges)) != len(edges):
             errors.append(f"retired control vertex {vertex_id} has invalid replaced edges")
         for edge_id in edges:
@@ -1433,7 +1438,7 @@ class GeometryModel:
                 errors.append(
                     f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
                 )
-            elif EntityRef("edge", edge_id) not in self._replacement_history:
+            elif not self._replacement_history.get(EntityRef("edge", edge_id)):
                 errors.append(
                     f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
                 )
@@ -2471,7 +2476,10 @@ class GeometryModel:
         self._construction_vertices = dict(  # type: ignore[arg-type]
             snapshot.get("construction_vertices", {})
         )
-        self._retired_controls = dict(snapshot.get("retired_controls", {}))  # type: ignore[arg-type]
+        self._retired_controls = {
+            int(vertex): tuple(int(edge) for edge in edges)
+            for vertex, edges in dict(snapshot.get("retired_controls", {})).items()  # type: ignore[arg-type]
+        }
         self._replacements = list(snapshot.get("replacements", []))  # type: ignore[arg-type]
         structural = snapshot.get("structural", {})
         if isinstance(structural, Mapping):
@@ -2847,6 +2855,10 @@ class GeometryModel:
             assert isinstance(value, Attachment)
             self._target_attachments.setdefault(value.target_key, set()).add(value.id)
             self._source_attachments.setdefault(value.source_key, set()).add(value.id)
+            if self._retired_controls:
+                for key in (value.target_key, value.source_key):
+                    if key[0] == "vertex" and key[1] in self._retired_controls:
+                        self._drop_retired_control(key[1])
             if value.member_id is not None:
                 self._member_attachments.setdefault(value.member_id, set()).add(value.id)
             if value.sheet_id is not None:
@@ -4585,6 +4597,11 @@ class GeometryModel:
             raise GeometryError(f"no part {part_id}")
         for vertex_id in tuple(int(value) for value in vertex_ids):
             self._require_vertex(vertex_id)
+            if vertex_id in self._retired_controls:
+                raise GeometryError(
+                    f"vertex {vertex_id} is a retired arc control of authored data; "
+                    "it cannot become kernel-owned construction geometry"
+                )
             self._capture_mapping(
                 "construction_vertex",
                 vertex_id,
