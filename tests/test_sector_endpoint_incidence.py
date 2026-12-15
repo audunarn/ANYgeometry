@@ -1,4 +1,6 @@
 """Sector endpoint incidence of plane/cylinder rulings (docs/SECTOR_ENDPOINT_INCIDENCE.md)."""
+import math
+
 import numpy as np
 import pytest
 
@@ -6,9 +8,16 @@ from anygeometry import GeometryError, GeometryModel, OrientedEdge, plan_interse
 from anygeometry.analytic_supports import plane_cylinder_support
 from anygeometry.generators import cylinder
 from anygeometry.operations import trim_face
+from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
 from anygeometry.surfaces import Cylinder, Plane
 
 SEGMENTS = 8
+
+
+@pytest.fixture
+def on():
+    with experimental_sector_endpoint_incidence():
+        yield
 STEP = 2*np.pi/SEGMENTS
 
 
@@ -35,7 +44,7 @@ def _rulings(plane, sector):
 @pytest.mark.parametrize("flipped", [False, True])
 @pytest.mark.parametrize("sign", [1, -1])
 @pytest.mark.parametrize("x", [0., 2.**-60, -2.**-60, 1e-17])
-def test_shared_endpoint_is_incident_to_both_sectors(x, sign, flipped):
+def test_shared_endpoint_is_incident_to_both_sectors(x, sign, flipped, on):
     # angle pi / 2 is the end of sector 1 and the start of sector 2
     plane = _web(x, flipped)
     for i in (1, 2):
@@ -89,7 +98,7 @@ def _owned(plan, web):
     return owners
 
 
-def test_centered_web_plans_with_both_incident_owners():
+def test_centered_web_plans_with_both_incident_owners(on):
     g, web = _centered_model()
     plan = plan_intersections(g, tuple(g.faces), policy="connect")
     owned = _owned(plan, web)
@@ -98,7 +107,7 @@ def test_centered_web_plans_with_both_incident_owners():
     assert shared == {(3, 4, web), (7, 8, web)}
 
 
-def test_web_through_the_angle_zero_seam_plans_with_both_incident_owners():
+def test_web_through_the_angle_zero_seam_plans_with_both_incident_owners(on):
     # y = 0 contains angle 0 (sector 1 start, sector 8 end) and the stored pi (sectors 3 and 4, faces 5 and 6)
     g, web = _centered_model(y=0.)
     plan = plan_intersections(g, tuple(g.faces), policy="connect")
@@ -106,14 +115,71 @@ def test_web_through_the_angle_zero_seam_plans_with_both_incident_owners():
 
 
 @pytest.mark.parametrize("x", [.5, 1e-6, -1e-6, .3])
-def test_off_seam_webs_keep_one_owner(x):
+def test_off_seam_webs_keep_one_owner(x, on):
     g, web = _centered_model(x)
     plan = plan_intersections(g, tuple(g.faces), policy="connect")
-    assert all(len(faces) == 1 for faces in _owned(plan, web).values()) or not _owned(plan, web)
+    sectors = set(range(2, 10))
+    tuples = {tuple(p.owners) for a in plan.arrangements for p in a.paths if web in p.owners}
+    assert any(sectors & set(t) for t in tuples)                    # the web does meet the cylinder
+    assert all(len(sectors & set(t)) <= 1 for t in tuples)          # and never at two sectors at once
 
 
-def test_in_tolerance_planner_offset_still_refuses():
+def test_in_tolerance_planner_offset_still_refuses(on):
     for x in (1e-12, -1e-12):
         g, _ = _centered_model(x)
         with pytest.raises(GeometryError):
             plan_intersections(g, tuple(g.faces), policy="connect")
+
+
+def test_default_off_keeps_the_exact_window_end_refusal():
+    # Owner decision 2026-12-09 option A: without the opt-in the stored window ends are read exactly.
+    g, _ = _centered_model()
+    with pytest.raises(GeometryError, match=r"ruling_count \(published 1, exact 0\)"):
+        plan_intersections(g, tuple(g.faces), policy="connect")
+
+
+def test_near_complete_sweep_is_not_widened_into_periodic_copies(on):
+    # Codex r1 finding 1: widening past one revolution must not certify a third ruling.
+    cylinder_ = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2., 5e-16, math.nextafter(math.tau, 0))
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.))
+    try:
+        result = plane_cylinder_support(plane, cylinder_, tolerance=7e-16)
+    except GeometryError:
+        return
+    assert len(result.segments) <= 2
+
+
+def test_near_tangent_plane_is_not_incident_by_a_distance_bound(on):
+    # Codex r1 finding 2: the seam residual is tiny but the true ruling is 1.8e-12 rad away (500x the allowance).
+    from anygeometry.r4_default_ordering import require_plane_seam
+    from anygeometry.r4_angular_patch import AngularPatchRefusal
+    sector = _sector(0)
+    sector = Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 2., 0., STEP)
+    plane = Plane((1.+2.**-49, 0., 0.), (-1./1024, 1., 0.), (0., 0., 1.))
+    with pytest.raises(AngularPatchRefusal):
+        require_plane_seam(plane, sector, 1e-9, (1, 2), incident=True)
+
+
+def test_closed_turn_is_never_incident(on):
+    from anygeometry.r4_default_ordering import require_plane_seam
+    from anygeometry.r4_angular_patch import AngularPatchRefusal
+    closed = Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 2., 0., math.tau)
+    plane = Plane((0., 2.**-60, 0.), (1., 0., 0.), (0., 0., 1.))
+    with pytest.raises(AngularPatchRefusal):
+        require_plane_seam(plane, closed, 1e-9, (1, 2), incident=True)
+
+
+def test_single_pair_query_keeps_its_refusal(on):
+    # Codex r1 finding 3: the single-pair classifier does not implement the convention; it must not answer DISJOINT.
+    from anygeometry import query_intersection
+    g, web = _centered_model()
+    result = query_intersection(g, 4, web)
+    assert result.kind.name not in ("DISJOINT", "CROSS")
+
+
+@pytest.mark.parametrize("offset", [2.**-49, -2.**-49])
+def test_offsets_just_outside_the_allowance_are_consistent(offset, on):
+    # Codex r1 finding 4: published and exact agree outside the allowance.
+    owner = 1 if offset > 0 else 2
+    assert len(_rulings(_web(offset), _sector(owner))) == 1
+    assert len(_rulings(_web(offset), _sector(3-owner))) == 0

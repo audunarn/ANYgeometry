@@ -2850,7 +2850,7 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
 
             plane, cylinder = (first, second) if type(first.support) is Plane else (second, first)
             require_plane_seam(plane.support, cylinder.support, model.tolerance.length,
-                               tuple(sorted((first.face_id, second.face_id))))
+                               tuple(sorted((first.face_id, second.face_id))), incident=True)
         if cap_events and route is not None and {type(first.support),type(second.support)} == {Plane,Cylinder}:
             from .r4_generated_event import axis_normal_source
             plane, cylinder = (first,second) if type(first.support) is Plane else (second,first)
