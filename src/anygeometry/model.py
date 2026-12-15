@@ -8349,19 +8349,52 @@ class GeometryModel:
     ) -> np.ndarray:
         target = np.asarray(point, dtype=float)
         face = self._require_face(face_id)
-        best_distance = float("inf")
-        best_point: np.ndarray | None = None
-        for loop in (face.loop,) + face.holes:
-            for item in loop:
-                candidate, _parameter, distance = self.closest_edge_point(
-                    item.edge, target
-                )
-                if distance < best_distance:
-                    best_distance = distance
-                    best_point = candidate
-        if best_point is None:
+        # Same winner as visiting the edges in loop order and keeping the first
+        # strictly nearest.  An arc is searched only if the distance from the
+        # point to its full circle (a lower bound of every distance the arc
+        # search can return, less a margin far above rounding) does not exceed
+        # the best distance found so far; the other edges are cheap and go first.
+        items = [item for loop in (face.loop,) + face.holes for item in loop]
+        best = None                                   # (distance, order, point)
+        deferred = []
+        for order, item in enumerate(items):
+            edge = self._require_edge(item.edge)
+            if isinstance(edge.curve, Arc) and isinstance(target, np.ndarray) and target.shape == (3,):
+                bound = self._arc_circle_distance_bound(edge, target)
+                if bound is not None:
+                    deferred.append((bound, order, item))
+                    continue
+            candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if best is None or (distance, order) < best[:2]:
+                best = (distance, order, candidate)
+        for bound, order, item in sorted(deferred, key=lambda entry: (entry[0], entry[1])):
+            if best is not None and bound > best[0]:
+                break                                 # sorted: no later arc can win either
+            candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if best is None or (distance, order) < best[:2]:
+                best = (distance, order, candidate)
+        if best is None:
             raise GeometryError(f"face {face_id} has no boundary")
-        return best_point
+        return best[2]
+
+    def _arc_circle_distance_bound(self, edge: Edge, target: np.ndarray) -> float | None:
+        """A rigorous lower bound of the distance from ``target`` to the arc, or ``None``.
+
+        The distance to the full circle of the arc's orthonormal frame, reduced
+        by a margin of 1e-9 of the geometry's scale (rounding is ~1e-16)."""
+
+        frame = self._arc_frame(edge)
+        e1, e2 = frame.e1, frame.e2
+        if not (abs(float(e1 @ e1) - 1.0) < 1e-12 and abs(float(e2 @ e2) - 1.0) < 1e-12
+                and abs(float(e1 @ e2)) < 1e-12 and np.isfinite(frame.radius) and frame.radius > 0.0):
+            return None
+        offset = target - frame.center
+        x, y = float(offset @ e1), float(offset @ e2)
+        out_of_plane_squared = max(float(offset @ offset) - x * x - y * y, 0.0)
+        scale = float(np.linalg.norm(offset)) + float(frame.radius) + 1.0
+        bound = float(np.sqrt(out_of_plane_squared + (np.hypot(x, y) - float(frame.radius)) ** 2))
+        # out_of_plane_squared is a difference of squares: allow its cancellation error too.
+        return max(bound - 1e-6 * scale, 0.0) if np.isfinite(bound) else None
 
     def face_normal(self, face_id: int, u: float, v: float) -> np.ndarray:
         """Deterministic unit normal, including topology-backed Coons faces."""

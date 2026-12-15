@@ -68,3 +68,18 @@ def test_an_active_r4_context_never_uses_the_cache():
         except Exception:
             inside = None
     assert inside is not first
+
+
+def test_the_pruned_boundary_search_returns_the_loop_order_winner():
+    for model in (make_cone(.5, 1.5, 3., circumferential_segments=8), make_cylinder(1., 3., circumferential_segments=5)):
+        points = np.random.default_rng(11).uniform(-3., 3., (40, 3))
+        for face_id in sorted(model.faces):
+            face = model.faces[face_id]
+            for point in points:
+                best = None
+                for loop in (face.loop,) + face.holes:
+                    for item in loop:
+                        candidate, _t, distance = model.closest_edge_point(item.edge, point)
+                        if best is None or distance < best[0]:
+                            best = (distance, candidate)
+                assert np.array_equal(model._closest_face_boundary_point(face_id, point), best[1])
