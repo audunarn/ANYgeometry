@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Quadratic material source cells: `certify_source_cells` (via `validate_prepared_material_curvilinear_cells`) now certifies literal
+  T6 (6 ids) and serendipity Q8 (8 ids) cells, corner-first order with one shared midside per side, each quadratic boundary side
+  bound by two half-interval references and checked for coverage over both halves; the whole quadratic reference map (strict
+  Jacobian) and the physical approximation (existing error ceiling, local field, source binding) are certified by exact
+  interval proof over the element. Straight-uv boundary sides only; curved trim sides, mixed linear/quadratic faces and
+  periodic seams are refused. Linear T3/Q4 behaviour and results are unchanged. Design: `docs/QUADRATIC_MATERIAL_CONTRACT_DESIGN.md`.
 - R4 supported input range: a cylinder or cone outside it is refused at entry
   (`TrimMembershipRefusal`, predicate `input_range`, reason `B1`-`B6`): binary64 storage; lengths, coordinates and
   tolerance in [2^-64, 2^64]; extent at most 2^52 tolerances; radius and height at least 8 tolerances; start angle at

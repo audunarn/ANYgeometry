@@ -6,6 +6,7 @@ whole-material publications below can compose it.
 """
 from dataclasses import dataclass, fields
 from fractions import Fraction as Q
+from ._quadratic_source_cells import ring_storage as _ring_storage
 from weakref import WeakKeyDictionary, ref
 
 from .errors import GeometryError
@@ -549,6 +550,10 @@ def query_prepared_material_source_transfer(source, prepared, cell_receipts, *,
     local_fingerprints=[];local_boundary_errors=[]
     cells, source_cells, references, prepared_refs, maps, errors, bounds = [], [], [], [], [], [], []
     covered, station_nodes, xyz_nodes, operands = set(), {}, {}, []
+    from ._quadratic_source_cells import global_node_checks, partition_conformity
+    roles = global_node_checks(cell for owner_receipt in receipts for cell in owner_receipt.cells)
+    midside_stations = {}
+    partition_records = []
     for receipt in receipts:
         check('source transfer cell binding')
         regions, chords = _source_transfer_cell_inputs(prepared, receipt)
@@ -623,12 +628,15 @@ def query_prepared_material_source_transfer(source, prepared, cell_receipts, *,
                         raise GeometryError('source boundary transport exceeds local interval allowance')
                     local_boundary_errors.append((chord.edge,chord.parameter_range,target,limit,chord_transport))
                 parameters = chord.parameter_range if forward else chord.parameter_range[::-1]
+                partition_records.append((edge.id, cell.face.id, len(cell.node_ids) > 4, tuple(sorted(parameters))))
                 for offset, t in enumerate(parameters):
                     key = ('vertex', edge.start if t == 0 else edge.end) if t in (0, 1) else ('edge', edge.id, t)
-                    node = cell.node_ids[(side+offset)%len(cell.node_ids)]
+                    node = cell.node_ids[_ring_storage(len(cell.node_ids), (side+offset) % len(cell.node_ids))]
                     if key in station_nodes and station_nodes[key] != node:
                         raise GeometryError('source transfer shared station has different global node IDs')
                     station_nodes[key] = node
+                    if roles.get(node) and midside_stations.setdefault(node, key) != key:
+                        raise GeometryError('one quadratic midside node is bound to two source stations')
                     station = (chord.edge, t, target, first_parameter+(last_parameter-first_parameter)*t if target is not None else None, owners)
                     prior = stations.get((edge.id, t))
                     if prior is not None:
@@ -651,6 +659,7 @@ def query_prepared_material_source_transfer(source, prepared, cell_receipts, *,
             if combined > Q(local_error):
                 raise GeometryError('source edge transport exceeds supplied surface approximation error')
             bounds.append((source_face, cell.node_ids, _float_up(combined)))
+    partition_conformity(partition_records)
     if not covered or any(covered.intersection(children) and not set(children) <= covered for parent, children in mapping):
         raise GeometryError('source transfer omits required material descendants')
     selected = tuple((source.handle('face', parent), tuple(prepared.handle('face', child) for child in children))

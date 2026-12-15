@@ -24,7 +24,7 @@ class SourceCellRefinementRequired(GeometryError):
     def __init__(self, face_id, node_ids, error_limit, lower_error_squared, *, requested_error=None):
         from fractions import Fraction
         if (type(face_id) is not int or face_id < 0 or type(node_ids) is not tuple
-                or len(node_ids) not in (3, 4) or any(type(n) is not int or n < 0 for n in node_ids)
+                or len(node_ids) not in (3, 4, 6, 8) or any(type(n) is not int or n < 0 for n in node_ids)
                 or len(set(node_ids)) != len(node_ids)):
             raise GeometryError('source-cell refinement connectivity is malformed')
         try:

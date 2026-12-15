@@ -57,7 +57,7 @@ def test_adopted_error_and_fresh_cos_pins_and_other_primitives_still_match():
     # Fixed reviewed LF identities, not hashes inferred from the current files.
     # The tolerance identity is the explicitly adopted current-source candidate;
     # equivalence to the unavailable dirty baseline is not asserted.
-    assert dict(PINS)['errors.py']=='a6da540fff83f27e8f4fc5cc2b187f8413da6d2d3460461fa64b820429e04c89'
+    assert dict(PINS)['errors.py']=='d2a2350a5796d3125352d734326460fdaf335de71f8a5a38d5fac801f9072a9b'
     assert dict(PINS)['nurbs.py']=='fb0550ff48f5fae8e346f672183744a5dd9c6e981276286cccc074799ba5db06'
     assert dict(PINS)['_cert_exact_runtime.py']=='68427a0294a160c10c32af712fb374eb4ac95d249fc719940f629e2a798c4afa'
     assert dict(PINS)['plane_nurbs.py']=='77c8155418b33b7c1dbb22b5ee7f831ea43ef25ef89db206150b8fdf137868aa'
