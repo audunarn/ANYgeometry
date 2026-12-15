@@ -51,6 +51,29 @@ class LegacyPlaneCylinderRefusal(RoundCylinderRefusal):
     subject = "plane/cylinder support certificate"
 
 
+ENDPOINT_ROUNDING_ULPS = 32
+
+
+def endpoint_allowance(angle):
+    """Storage-rounding allowance (radians, exact rational) of a stored sector endpoint (docs/SECTOR_ENDPOINT_INCIDENCE.md).
+
+    A stored window end is the double nearest the intended boundary angle, not the real boundary. An exact event within
+    this allowance of an open window end is incident to the closed end (the shared endpoint of adjacent sectors).
+    The model tolerance never enters."""
+    return Fraction(ENDPOINT_ROUNDING_ULPS, 2**53)*max(1, abs(exact(angle)))
+
+
+class _IncidentWindow(RoundCylinder):
+    """The round cylinder with each open window end widened by the endpoint allowance (rulings of a parallel plane)."""
+
+    def window(self, engine):
+        ends = super().window(engine)
+        if self.closed:
+            return ends
+        lower, upper = ends
+        return lower - endpoint_allowance(lower), upper + endpoint_allowance(upper)
+
+
 def _events(engine, cylinder, rho2, y, x, c):
     """Angle boxes of ``c + rho cos(t - phi) = 0`` lifted into the window (strictly inside or exactly on an end).
 
@@ -142,6 +165,9 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
     round_, n, c0, slope = _source(plane, cylinder)
     if slope:
         raise LegacyPlaneCylinderRefusal("parallel_route_mismatch")
+    incident = object.__new__(_IncidentWindow)
+    incident.__dict__.update(round_.__dict__)
+    round_ = incident
     tolerance = exact(tolerance)
     rho2, y, x = round_.harmonic(n)
     width = tolerance/64
