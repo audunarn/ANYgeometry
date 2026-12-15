@@ -448,7 +448,73 @@ def _quadric_gradient_bound(engine, matrix, linear, box, error):
     return total+sum(abs(matrix[i][j])*error[i]*error[j] for i in range(3) for j in range(3))
 
 
-def _clamped_radical_on_face(curve, support, tolerance) -> bool:
+def _ruled_quadric(first):
+    """G30: the exact implicit function ``x.M.x + 2 l.x + c`` of the RuledSupport ``first`` about its own origin
+    (``|x_perp|^2 - (r + slope s)^2`` with ``s = x.a / |a|^2`` the ruling parameter), rationals only."""
+    axis = [Fraction(v) for v in first.axis]
+    norm = sum(v*v for v in axis)
+    slope, radius = Fraction(first.slope), Fraction(first.radius)
+    matrix = [[Fraction(int(i == j))-axis[i]*axis[j]/norm-slope*slope*axis[i]*axis[j]/(norm*norm) for j in range(3)]
+              for i in range(3)]
+    return matrix, [-radius*slope*axis[i]/norm for i in range(3)], -radius*radius
+
+
+def _carrier_preserved(matrix, first, support) -> bool:
+    """G30: decided EXACTLY on the stored binary64 data, the curve transform ``matrix`` (rational rows, not None) maps
+    the ruling carrier ``first`` onto the surface of the face ``support`` and its float application
+    (``points @ L.T + t``) cannot move a published point's distance from that surface: ``L`` is a signed permutation
+    (the only exactly orthogonal binary64 matrices), and
+    - Cylinder: equal radius, ``L a1`` parallel to the face axis ``a``, ``M(o1) - o`` on the face axis line, and every
+      row with a nonzero offset ``t_i`` is the face's axial coordinate (``a`` exactly along ``e_i``: its rounding
+      moves the point along the face's own rulings);
+    - Cone: ``first`` is the face's own carrier, ``L a = a``, ``M(o) = o`` and ``t = 0`` (a rotation about the axis).
+    Anything else (rotations by angles whose sine/cosine round, scales, off-axis translations) is not preserved."""
+    from .quadric_algebra import RuledSupport
+    linear = [row[:3] for row in matrix]
+    offset = [row[3] for row in matrix]
+    for row in linear:
+        if sorted(abs(v) for v in row) != [0, 0, 1]:
+            return False
+    try:
+        face = RuledSupport.from_surface(support)
+    except GeometryError:
+        return False
+    a = [Fraction(v) for v in face.axis]
+    o = [Fraction(v) for v in face.origin]
+    a1 = [Fraction(v) for v in first.axis]
+    o1 = [Fraction(v) for v in first.origin]
+    mapped_axis = [sum(linear[i][j]*a1[j] for j in range(3)) for i in range(3)]
+    mapped_origin = [sum(linear[i][j]*o1[j] for j in range(3))+offset[i] for i in range(3)]
+
+    def parallel(u, v):
+        return not any(u[(i+1) % 3]*v[(i+2) % 3]-u[(i+2) % 3]*v[(i+1) % 3] for i in range(3))
+
+    if type(support) is Cylinder:
+        if face.slope or first.slope or Fraction(face.radius) != Fraction(first.radius):
+            return False
+        if not parallel(mapped_axis, a) or not parallel([mapped_origin[i]-o[i] for i in range(3)], a):
+            return False
+        return all(not offset[i] or all(not a[j] for j in range(3) if j != i) for i in range(3))
+    if type(support) is Cone:
+        return (face == first and not any(offset) and mapped_axis == a1
+                and mapped_origin == o1)
+    return False
+
+
+def _published_proof_applies(curve, support) -> bool:
+    """G30: ``curve`` is a transformed LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart with a nonlinear
+    ruling quadratic on a Cylinder/Cone face (``_clamped_radical_on_face(..., published=True)`` bounds all of its
+    published points); untransformed traces keep the exact-branch certificate alone (unchanged)."""
+    from .quadric_curves import IDENTITY
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve) or type(support) not in (Cylinder, Cone):
+        return False
+    try:
+        return (curve.transform != IDENTITY and curve.parameterization == "linear" and not curve.plan().linear)
+    except (GeometryError, *_ADMISSION_ERRORS, AttributeError):
+        return False
+
+
+def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool:
     """G26/G27: every point a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart PUBLISHES where its evaluator
     clamps the radicand of the second support's ruling quadratic lies within ``tolerance`` of the Cylinder/Cone
     ``support`` (True also when no such point exists); False when that is not proved (the caller refuses).
@@ -593,6 +659,17 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
                                           *([l_q[i]*v for v in rows_d[i]] for i in range(3)))]
         c_q = _tp_add_exact(*(_tp_mul_exact(rows_p[i], mp[i]) for i in range(3)),
                             *([2*l_q[i]*v for v in rows_p[i]] for i in range(3)), [c0_q])
+        # G30: the first support's own function ``Q1`` (the ruling carrier) along the same float rulings: it vanishes
+        # on exact rulings, so ``Q1(P + s V) = a1 s^2 + b1 s + c1`` only carries the rows' own rounding (exact).
+        m_1, l_1, c0_1 = _ruled_quadric(curve.first)
+        md_1 = [_tp_add_exact(*([m_1[i][j]*v for v in rows_d[j]] for j in range(3))) for i in range(3)]
+        mp_1 = [_tp_add_exact(*([m_1[i][j]*v for v in rows_p[j]] for j in range(3))) for i in range(3)]
+        first_form = ((m_1, l_1, c0_1), [_tp_exact(poly, 5) for poly in (
+            _tp_add_exact(*(_tp_mul_exact(rows_d[i], md_1[i]) for i in range(3))),
+            [2*v for v in _tp_add_exact(*(_tp_mul_exact(rows_p[i], md_1[i]) for i in range(3)),
+                                        *([l_1[i]*v for v in rows_d[i]] for i in range(3)))],
+            _tp_add_exact(*(_tp_mul_exact(rows_p[i], mp_1[i]) for i in range(3)),
+                          *([2*l_1[i]*v for v in rows_p[i]] for i in range(3)), [c0_1]))])
         stored = [_tp_exact(poly, 5) for poly in (a_poly, b_poly, c_poly)]
         coefficient_gaps = [sum(abs(x-y) for x, y in zip(_tp_exact(exact_poly, 5), poly))
                             for exact_poly, poly in zip((a_q, b_q, c_q), stored)]
@@ -697,6 +774,7 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
     else:
         plan = curve.plan()
         first_support = curve.first
+        first_form = None          # G30: the first support is a Bezier extrusion, never a Cylinder/Cone face
         relative = getattr(first_support, "relative_controls", None)
         if relative is not None:
             controls = [[_F(point[axis_]) for point in relative()] for axis_ in range(3)]
@@ -799,12 +877,17 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
     # origin, through the curve's transform), ``F'(x) = mu Q(x) + D(x)`` with ``Q`` the plan's second quadric and
     # ``mu`` the ratio of the traces of their matrices (1 for the face's own Cylinder, untransformed).
     on_first = False
-    if quadric and matrix is None:     # G29: a transformed trace's root error moves it OFF the first support
+    if quadric and matrix is None:
         from .quadric_algebra import RuledSupport
         try:
             on_first = RuledSupport.from_surface(support) == curve.first
         except GeometryError:
             on_first = False
+    elif quadric and not published:
+        # G29/G30: a transformed trace keeps the first-support rule only when the transform maps the ruling carrier
+        # onto the face exactly and applies exactly in every coordinate that moves the face distance (decided on
+        # rationals, ``_carrier_preserved``); any other transform is charged in the face frame (``positive``).
+        on_first = _carrier_preserved(matrix, curve.first, support)
     face_engine = Canonical(1)
     m_f, l_f, c_f = _face_quadric(face_engine, support)
     plan_origin = [_F(v) for v in (curve.first.origin if quadric else first_support.origin)]
@@ -832,6 +915,17 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         gap_m = [[pulled[i][j]-mu*m_q[i][j] for j in range(3)] for i in range(3)]
         gap_l = [face_engine.sub(pulled_l[i], mu*l_q[i]) for i in range(3)]
         gap_c = face_engine.sub(pulled_c, mu*c_q)
+    # G30: the same pull-back against the first support (the ruling carrier): ``F'(x) = mu1 Q1(x) + D1(x)``.
+    first_gaps = None
+    if first_form is not None and matrix is not None:
+        (m_1, l_1, c_1), _first_coefficients = first_form
+        trace_1 = sum(m_1[i][i] for i in range(3))
+        if trace_1:
+            mu_1 = sum(pulled[i][i] for i in range(3))/trace_1
+            if mu_1:
+                first_gaps = (mu_1, [[pulled[i][j]-mu_1*m_1[i][j] for j in range(3)] for i in range(3)],
+                              [face_engine.sub(pulled_l[i], mu_1*l_1[i]) for i in range(3)],
+                              face_engine.sub(pulled_c, mu_1*c_1))
     radius_start = r0
 
     def positive(engine, lo, hi):
@@ -847,7 +941,8 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
         evaluation errors and the exact stored-coefficient gaps, the published point from the ruling point by its
         rounding (gradient bound), and the face's function from ``mu Q`` by ``D`` (term magnitudes). The face
         distance is at most ``|F| / r(h)`` (``F = rho^2 - r(h)^2``)."""
-        if mu is None or not mu:      # G29: F' = mu Q + D, so |F'| <= |mu| |Q| + |D| for either sign of mu
+        second_ok = mu is not None and bool(mu)    # G29: F' = mu Q + D, |F'| <= |mu| |Q| + |D| for either sign
+        if not second_ok and first_gaps is None:
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed) = coefficients(engine, lo, hi)
         a, b, c, radicand = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed)))
@@ -882,12 +977,25 @@ def _clamped_radical_on_face(curve, support, tolerance) -> bool:
                 value, slope = _magnitude(c)*residual/(4*q_low*q_low), r_max+residual/(2*q_low)
             s = _widened(s, ds)
             size = _magnitude(s)
-            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
-                     + gap_a*size*size+gap_b*size+gap_c_)
             point, error = local_point(engine, lo, hi, s)
-            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
             moved = [_widened(point[i], error[i]) for i in range(3)]
-            bound = abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved)
+            bounds = []
+            if second_ok:
+                bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                         + gap_a*size*size+gap_b*size+gap_c_)
+                bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+            if first_gaps is not None:
+                # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
+                # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
+                # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
+                mu_1, gap_m1, gap_l1, gap_c1 = first_gaps
+                (m_1, l_1, _c_1), first_coefficients = first_form
+                a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
+                bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
+                         + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+            bound = min(bounds)
             absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
             world_point, world_error = [], []
             for i in range(3):
@@ -1435,6 +1543,15 @@ def _require_trace_on_face(domain, curve, tolerance, check):
         if escaped:
             raise
         proved, cause = False, error
+    if not proved and _published_proof_applies(curve, support):
+        # G30: a TRANSFORMED linear trace whose exact-branch certificate refused (the transform takes the branch off
+        # the stored carrier, so no identity applies) is proved by its PUBLISHED points instead: every point the
+        # evaluator publishes at a binary64 parameter is bounded in the face frame (``_clamped_radical_on_face``
+        # with the first-support shortcut off: ``positive``/``near``/the evaluator itself on every box).
+        try:
+            proved = _clamped_radical_on_face(curve, support, tolerance, published=True)
+        except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
+            proved = False
     if proved:
         return
     partial = getattr(domain, "_default_partial_trim", None)
