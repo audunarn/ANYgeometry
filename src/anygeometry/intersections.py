@@ -3259,7 +3259,7 @@ def _query_face_face(
         for plane, angular in planes:
             if plane is not None and type(angular) is Cylinder:
                 require_plane_seam(plane, angular, geometry.tolerance.length,
-                                   tuple(sorted((first.id, second.id))))
+                                   tuple(sorted((first.id, second.id))), incident=False)
     except AngularPatchRefusal as error:
         return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
                                  diagnostics=("r4_support_precondition", str(error)))

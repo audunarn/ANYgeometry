@@ -474,7 +474,7 @@ def periodic_coordinates(chart, curve, parameter):
         "copy": "source midpoint does not select a unique chart copy"}[failure])
 
 
-def require_plane_seam(plane, cylinder, tolerance, entities, *, incident=False):
+def require_plane_seam(plane, cylinder, tolerance, entities, *, incident=True):
     """Refuse a candidate seam ruling whose planar incidence is uncertified."""
     from .exact_predicates import exact_cross
     from .r4_angular_patch import AngularPatchRefusal
@@ -508,6 +508,6 @@ def require_plane_seam(plane, cylinder, tolerance, entities, *, incident=False):
     # end, the shared edge of the adjacent sectors; the certificate accepts the same interval.
     if incident:
         from .r4_legacy_plane_cylinder import start_edge_incident
-        if start_edge_incident(plane, cylinder):
+        if start_edge_incident(plane, cylinder, tolerance):
             return
     raise AngularPatchRefusal("uncertified_seam_ruling", entities)

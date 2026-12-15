@@ -43,7 +43,7 @@ def _rulings(plane, sector):
 
 @pytest.mark.parametrize("flipped", [False, True])
 @pytest.mark.parametrize("sign", [1, -1])
-@pytest.mark.parametrize("x", [0., 2.**-60, -2.**-60, 1e-17])
+@pytest.mark.parametrize("x", [0., 2.**-60, -2.**-60, 1e-17, 3*2.**-52, -3*2.**-52])
 def test_shared_endpoint_is_incident_to_both_sectors(x, sign, flipped, on):
     # angle pi / 2 is the end of sector 1 and the start of sector 2
     plane = _web(x, flipped)
@@ -183,3 +183,26 @@ def test_offsets_just_outside_the_allowance_are_consistent(offset, on):
     owner = 1 if offset > 0 else 2
     assert len(_rulings(_web(offset), _sector(owner))) == 1
     assert len(_rulings(_web(offset), _sector(3-owner))) == 0
+
+
+def test_allowance_never_exceeds_the_producer_root_slack(on):
+    # Codex r2 finding M3: large radius / tiny tolerance shrink the producer slack; the allowance follows it.
+    from anygeometry.r4_legacy_plane_cylinder import start_edge_incident
+    radius = 1e6
+    sector = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), radius, 1., 0., math.pi/4)
+    plane = Plane((0., -2*2.**-52*radius, 0.), (1., 0., 0.), (0., 0., 1.))
+    incident = start_edge_incident(plane, sector, 1e-10)
+    try:
+        plane_cylinder_support(plane, sector, tolerance=1e-10)
+        certified = True
+    except GeometryError:
+        certified = False
+    assert certified or not incident
+
+
+def test_other_r4_contexts_do_not_inherit_the_convention(on):
+    # Codex r2 finding H1: the angular-patch support route does not implement it; it keeps its refusal.
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    g, web = _centered_model()
+    with experimental_angular_patch(), pytest.raises(GeometryError):
+        plan_intersections(g, (3, 4, web), policy="connect")

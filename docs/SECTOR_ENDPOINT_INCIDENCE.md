@@ -17,32 +17,36 @@ records, which admit window ends with the angular tolerance, give a ruling to bo
 starts there, although the plan is correct once both guards are bypassed (both sectors own the shared edge with
 the web: owners `(3, 10)`, `(4, 10)`, web `(3, 4, 10)`).
 
-## Convention
+## Convention (opt-in)
 
-1. A shared sector endpoint is a *closed* end of both neighbouring windows. The physical ruling at it is
-   incident to both sectors (both are incident owners with the web); a ruling strictly inside a window has exactly
-   one owner sector.
-2. The stored endpoint is the double nearest the intended angle, so "at the endpoint" means: the exact event lies
-   within the **storage rounding allowance** `E = 32 * 2^-53 * max(1, |t_end|)` rad of the stored end angle `t_end`
-   (about 32 half-ulps). `E` has nothing to do with the model tolerance: tolerance never decides this incidence.
-   It covers the error of `start_angle = 2 pi i / n` style endpoints for the generators (`n <= ~16`); larger
-   windows counts or hand-authored endpoints further than `E` from the real boundary keep the old behaviour.
-3. Open ends (the ends of a non-closed sweep) are the only ends widened. A closed turn has no ends.
-4. Ruling within the tolerance band but outside `E` (for example `x = 1e-12`): unchanged typed refusal. The
-   interval is not established (a sliver below the tolerance would need a snap, which is a result-changing
-   contract decision for the owner) and nothing is moved or reinterpreted.
-5. Published and exact paths use the same rule: the exact event set of the certificate is computed for the window
-   widened by `E` at its open ends (parallel plane only, rulings). The published records are not changed.
-6. The planner's seam guard accepts the start-edge incidence only when the plane is exactly parallel to the axis
-   and both seam stations are within `E * radius` of the plane (exact arithmetic); otherwise the old refusal.
+Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), default OFF. Off, owner decision
+2026-12-09 option A (stored window ends are read exactly) and its refusals stay byte-identical, including
+`tests/test_t2b_planning_route.py`, which pins that refusal on the strips-and-fin fixture (the same class).
 
-## Acceptance
+1. A shared sector endpoint is a *closed* end of both neighbouring windows. The ruling at it is incident to both
+   sectors (both own it with the web); a ruling strictly inside a window has one owner sector.
+2. "At the endpoint" means the exact ruling angle is within the **storage-rounding allowance**
+   `E = min(4 eps, tolerance / max(radius, 1))` of the stored end angle: exactly the producer's own root slack
+   (`analytic_supports._events`), so published roots cover every event the certificate calls incident. Model
+   tolerance never decides incidence beyond that existing slack.
+3. Only open ends of a partial sweep are widened, and only if `|sweep| + 2E < 2 pi` (no periodic copies); closed
+   turns are never widened.
+4. The certificate (`certify_parallel`, exactly axial plane) widens its exact window by `E`; the planner's seam
+   guard (`require_plane_seam`) accepts the stored start edge only on an *angular* proof
+   (`start_edge_incident`: an exact ruling event box inside `[start - E, start + E]`), never a distance bound.
+5. Ruling inside the tolerance band but outside `E` (e.g. `x = 1e-12`): unchanged typed refusal (a sliver below
+   the tolerance would need a snap: owner decision). Nothing is moved.
+6. Scope: the legacy route only. Active angular-patch or trim-membership contexts turn the convention off. The
+   single-pair `query_intersection` classifier keeps its refusal (`incident=False`). `query_exact_pair` and the batch
+   planner use it (both adjacent sectors certify, CROSS for both). Process-parallel planning does not carry the
+   ContextVar; workers run the default (off), so a parallel plan refuses where serial plans (fail closed).
+   `intersections.py` is re-pinned in `_planning_manifest.py` for the added keyword.
 
-* adjacent sectors, plane through the shared endpoint, either plane orientation and either sector orientation
-  (negative sweep): each of the two sectors certifies exactly one ruling, no refusal;
-* offsets of `2^-60` and `-2^-60` (inside `E`): the same;
-* offsets of `+-1e-3` (outside the band): exactly the sector containing the angle owns the ruling, the other has none;
-* offsets `+-1e-12` (inside the tolerance, outside `E`): typed refusal retained;
-* centred web in `tests/test_planar_imprint.py` of ANYmesher plans: the shared edge has owners `(3, 10)`, `(4, 10)`
-  and the web owners `(3, 4, 10)` (and the same at the opposite side);
-* ordinary plans bit-identical to base 1372aae (276-case matrix: 267 identical, 9 previous refusals of this class now plan).
+## Acceptance (tests/test_sector_endpoint_incidence.py)
+
+adjacent sectors, either plane orientation and sector orientation: both certify one ruling at offsets 0, 1e-17,
+`+-2^-60`, `+-3 eps`; `+-8 eps` and `+-1e-3`: one owner; `+-1e-12`: planner refuses; centred web (x = 0) and angle-0
+web plan with owners `(3,4,web)`, `(7,8,web)` / `(2,9,web)`, `(5,6,web)`; default off keeps the refusal; near-complete
+sweeps, closed turns, near-tangent planes, large radius, and other R4 contexts are not widened. Ordinary plans on the
+276-case matrix (`ordinary fixtures`, context off): 267 identical, 9 prior refusals of this class now plan only
+with the opt-in.
