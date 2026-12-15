@@ -262,25 +262,26 @@ class _Span:
         ``cylinder_published_range``): their chart box is hulled with the exact one, and the radial distance of the
         published points from the support is the span's radial error. Where the published output cannot be
         bounded (a full-turn chart, a point on the axis, an unsupported range) the enclosure is refused."""
-        uv = self.cylinder_uv(engine, t)[0]
-        error, rho = 0, None
-        if self.source is not None:
-            from .r4_published_span import cylinder_published_range
+        uv, error = self.cylinder_uv(engine, t, split_fold=self.source is not None, measure_projection=True)
+        if self.source is None:
+            return uv, 0, None, 0
+        chart = self.chart
+        if abs(chart.sweep) >= exact(tau):
+            raise _BudgetExhausted()
+        # The exact branch: an anchored (fold) branch can leave the support by the stored anchor's residual, which
+        # ``cylinder_uv`` measures (zero on a native first carrier).
+        radius = exact(chart.support.radius)
+        rho = Box(radius-error, radius+error)
+        from .r4_published_span import cylinder_published_range
 
-            chart = self.chart
-            if abs(chart.sweep) >= exact(tau):
-                raise _BudgetExhausted()
-            world = cylinder_published_range(engine, self.source, t)
-            if world is not None:
-                point = _local_point(chart, world)
-                lifted = _lift(engine, chart, point)
-                uv = _hull(uv, lifted)
-                x, y, _z = point
-                rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
-                error = _radial_error(engine, chart, point, rho, self.metric_scale(engine))
-                # The exact branch lies on the support: its radius is part of the enclosed radii.
-                radius = exact(chart.support.radius)
-                rho = Box(min(rho.lo, radius), max(rho.hi, radius))
+        world = cylinder_published_range(engine, self.source, t)
+        if world is not None:
+            point = _local_point(chart, world)
+            uv = _hull(uv, _lift(engine, chart, point))
+            x, y, _z = point
+            published = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+            error = max(error, _radial_error(engine, chart, point, published, self.metric_scale(engine)))
+            rho = Box(min(rho.lo, published.lo), max(rho.hi, published.hi))
         return uv, error, rho, 0
 
     def _remember(self, key, value):
@@ -525,7 +526,7 @@ class _Span:
             return point
         return _hull(point, _local_point(self.chart, world))
 
-    def cylinder_uv(self, engine, t, *, measure_projection=False):
+    def cylinder_uv(self, engine, t, *, measure_projection=False, split_fold=False):
         from .r4_cylinder_branch import axial_range, world_range
 
         chart = self.chart
@@ -534,7 +535,7 @@ class _Span:
         if type(bound) is not tuple:
             from .r4_fold_station import fold_ranges
 
-            fold = _cylinder_fold(engine, bound, t)
+            fold = _cylinder_fold(engine, bound, t) if split_fold else fold_ranges(engine, bound, t)
             theta = fold[0]
         else:
             theta = interval._add(engine.box(angle), interval._scale(t, sweep))
@@ -1086,7 +1087,15 @@ class AngularLoop:
                     # The published-output model needs binary64 storage (Codex r10 HIGH 2).
                     chart.refuse("angular_loop_source",
                                  f"{type(path.curve).__name__} span is not stored as binary64")
-            spans.append(replace(_Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+            try:
+                bound = _Span.bind(chart, path.curve)
+            except TrimMembershipRefusal:
+                if type(path.curve) is not CylinderIntersectionCurve:
+                    raise
+                # A branch outside the native-carrier contract keeps the old refusal, which selects the G26-G28
+                # main-route fallback (``_unsupported_default_refusal``).
+                chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
+            spans.append(replace(bound, scale=scale).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None, far_runs=False, projected=False):

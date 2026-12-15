@@ -460,8 +460,10 @@ def _cylinder_snapshot(curve):
     for value in fields:
         values.append(_binary64(value))
         kinds.append(type(value).__name__)
+    # The evaluator's branch constants and node caches are keyed by the carriers' identity: a bind is reused only for
+    # the very carriers it was formed from.
     return ("CylinderIntersectionCurve", curve.branch, curve.parameterization, tuple(kinds),
-            struct.pack(f"<{len(values)}d", *values))
+            struct.pack(f"<{len(values)}d", *values), id(curve.first), id(curve.second))
 
 
 def _singleton(curve, t):

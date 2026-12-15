@@ -617,6 +617,22 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
         # (cylinder_published_range); only a full-turn chart (no seam lift of the published points) refuses.
         loop = _closed(chart, paths)
         assert loop.spans[0].source is curve
+        # the span encloses every point the evaluator publishes (hull of exact and published output)
+        from fractions import Fraction
+        from anygeometry.exact_predicates import Canonical
+        from anygeometry.r4_angular_loop import _lift
+        from anygeometry.r4_trim_membership import _local_point
+
+        engine = Canonical(1)
+        (u, v), _, _, _ = loop.spans[0].uv_rho(engine, engine.box(Fraction(0), Fraction(1)))
+        for k in range(21):
+            local = _local_point(chart, tuple(engine.box(Fraction(float(c))) for c in curve.evaluate(k/20)))
+            pu, pv = _lift(engine, chart, local)
+            assert u.lo <= pu.lo and pu.hi <= u.hi and v.lo <= pv.lo and pv.hi <= v.hi, k
+        stale = CylinderIntersectionCurve(support, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
+        object.__setattr__(stale, "start_angle", Fraction(-1, 2))          # not binary64 storage
+        with pytest.raises(TrimMembershipRefusal, match="not stored as binary64"):
+            _closed(chart, (stale, LinePath(_point(curve, 1.0), _point(curve, 0.0))))
         full = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, 0, 2*math.pi)
         full_curve = CylinderIntersectionCurve(full, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
         with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):

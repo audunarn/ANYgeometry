@@ -41,10 +41,13 @@ enclosures and a certified band. The walk needs three facts about a CIC span tha
    `cylinder_published_range`, hulled with the exact branch; its radial distance from the support is
    the span's radial error. Projected point queries (decisions 28, 60) use the exact trim (`source`
    dropped), as for every other span kind.
-2. **`both_sine` boxes across 1/2.** The exact curve is the same point from both anchors at 1/2, so
-   the exact enclosure of a parameter box that holds 1/2 is the hull of its two anchored halves
-   (`fold_ranges(..., meeting=True)`, used only by this binding). The published-output bound has its
-   own treatment of the halves.
+2. **`both_sine` boxes across 1/2.** The stored binary64 anchors need not give the same point at 1/2 (the
+   two anchored radicals differ by their rounding), so the exact enclosure of a parameter box that holds 1/2 is
+   the hull of the start-anchored piece `[lo, 1/2]` and the end-anchored piece `[1/2, hi]`
+   (`fold_ranges(..., meeting=True)` reads a box that starts at 1/2 on the end anchor and is one-sided on its
+   own; `_cylinder_fold` always adds the start-anchor piece). Only the new loop binding uses it
+   (`cylinder_uv(split_fold=True)`); other callers keep their refusal. The published-output bound has its own
+   treatment of the halves.
 3. **Stations on the periodic neighbour.** A station of another sector's curve is expressed in
    angles a whole number of turns away. For a partial chart the representative within half a turn
    of the chart centre (strictly: the box lies in `(centre - pi, centre + pi)` after shifting by a
@@ -82,5 +85,9 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
 * Decision 26/61 wording: this slice extends "loop spans enclose their evaluator's published
   output" to CIC spans on partial charts. The owner confirms (or restates) that as decision 26's
   intended scope.
-* `meeting=True` reads a box that starts at 1/2 on the end anchor for the exact curve only. It
-  relies on the both_sine chart reaching the same point from both anchors.
+* `meeting=True` is one-sided; the caller hulls the start-anchor point at 1/2. Whether the stored anchors
+  should be required to agree (a refusal) instead is the owner's call.
+* In-place mutation of a carrier after the evaluator's id-keyed constants were cached is an evaluator-level
+  limit; the bound loop is reused only for the same carrier objects with bitwise equal storage.
+* Carriers outside the native-carrier contract (translated origin along the common axis) keep the old
+  `no published-output bound` refusal, so the G26-G28 fallbacks still answer them.

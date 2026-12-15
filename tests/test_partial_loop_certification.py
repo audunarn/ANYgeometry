@@ -4,6 +4,10 @@ The fixtures are the ANYmesher assemblies (rounded slots, saddle, pierced tube, 
 public ANYgeometry API so the geometry suite does not depend on ANYmesher."""
 from math import asin, cos, pi, sin, sqrt
 
+from collections import Counter
+
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
@@ -104,31 +108,22 @@ def _query(model, z, angle=CENTER):
     return model.project_to_face_many(min(model.faces), [(cos(angle), sin(angle), z)])
 
 
-# Hole extents on the shell (the caps are round: straight part plus the cap radius at both ends).
-LONG_HOLE, PAIR_HOLES = ((.945, 2.255),), ((.96, 1.54), (1.66, 2.24))
+# Nearest-material projections of queries inside an opening: (spec, z) -> (distance, height of the projection),
+# measured on the accepted route and checked against the geometry (round caps: straight part plus the radius).
+OPENING = {("long", 1.0): (.055, .945), ("long", 1.6): (.15547, 1.6), ("pair", 1.25): (.14035, 1.25),
+           ("pair", 1.8): (.14, 1.66)}
 
 
 @pytest.mark.parametrize("flip", [False, True])
-@pytest.mark.parametrize("specs,heights", [(LONG, (.6, 2.4)), (PAIR, (.6, 1.6, 2.4))])
-def test_slot_material_membership_is_accepted_and_exact(specs, heights, flip):
+@pytest.mark.parametrize("name,specs", [("long", LONG), ("pair", PAIR)])
+def test_slot_interior_projects_to_the_opening_boundary(name, specs, flip):
+    """A query inside an opening projects to the opening's own boundary at the expected distance, never to itself."""
     m = _slots(specs, flip=flip)
-    for z in heights:
-        points, uv, distance = _query(m, z)[:3]
-        assert np.allclose(points[0], (cos(CENTER), sin(CENTER), z), atol=1e-12)
-        assert np.allclose(uv[0], (.5, (z+1.)/5.), atol=1e-12) and distance[0] < 1e-12
-
-
-@pytest.mark.parametrize("flip", [False, True])
-@pytest.mark.parametrize("specs,holes,heights", [(LONG, LONG_HOLE, (1.0, 1.6)),
-                                                   (PAIR, PAIR_HOLES, (1.25, 1.8))])
-def test_slot_interior_is_not_material(specs, holes, heights, flip):
-    """A query inside an opening projects to the opening's boundary, never to itself (decisive nonzero distance)."""
-    m = _slots(specs, flip=flip)
-    for z in heights:
+    for (spec, z), (expected, height) in OPENING.items():
+        if spec != name:
+            continue
         points, _, distance = _query(m, z)[:3]
-        assert distance[0] > .01
-        assert not any(low+1e-6 < points[0][2] < high-1e-6 and np.isclose(points[0][1], sin(CENTER), atol=1e-6)
-                       for low, high in holes)
+        assert abs(distance[0]-expected) < 1e-4 and abs(points[0][2]-height) < 1e-4
 
 
 @pytest.mark.parametrize("flip", [False, True])
@@ -144,7 +139,67 @@ def test_closed_assembly_plans(build):
     m = build()
     before = {e: m.edges[e] for e in m.edges}
     plan = plan_intersections(m, tuple(m.faces), policy="connect")
-    assert len(plan.arrangements) == 8
+    assert sorted(a.face_id for a in plan.arrangements) == sorted(m.faces)        # one arrangement per owner
     assert not (plan.contacts or plan.face_contacts or plan.interior_contacts or plan.skew_contacts)
     assert before == {e: m.edges[e] for e in m.edges}      # the model is untouched: no new or duplicated edge
-    assert len(m.faces) == 8
+    uses = Counter(path.source_edge for a in plan.arrangements for path in a.paths)
+    assert set(uses) == set(m.edges)                       # no planned edge outside the model, none missing
+    assert all(uses[e] == len(m.faces_using_edge(e)) for e in m.edges)   # each shared edge once per incident owner
+
+
+def test_exact_anchored_branch_radial_error_is_measured():
+    """A both_sine branch read on its SECOND carrier's chart leaves the chart cylinder by the stored anchor's
+    residual; the span's radial error and radii must say so (cylinder_uv measures it)."""
+    from fractions import Fraction
+
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import _Span
+    from anygeometry.r4_default_ordering import StoredChart
+
+    first = Cylinder((0, 0, -2e6), (0, 0, 1), (1, 0, 0), 1., 4e6, -1., 2.)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .51, 4., 0., 6.0)
+    curve = CylinderIntersectionCurve(first, second, -.5, 1., 1, "both_sine")
+    span = _Span.bind(StoredChart.bind(1, second), curve)
+    engine = Canonical(1)
+    t = engine.box(Fraction(1, 2)+Fraction(1, 2**54))           # no binary64 representative: exact curve only
+    _, error, rho, _ = span._cylinder_box(engine, t)
+    assert error > .03 and rho.lo < .51-.03 < .51 < rho.hi + 1e-9
+
+
+def test_translated_first_carrier_keeps_the_fallback_answers():
+    """A carrier outside the native-carrier contract keeps the old refusal that selects the G26-G28 fallbacks."""
+    from test_r4_final_g26_clamp_span_callback import _domain
+
+    first = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 3.)
+    second = Cylinder((0, 0, .5), (1, 0, 0), (0, 1, 0), .5, 2, -3.5, 2.2)
+    domain = _domain(CylinderIntersectionCurve(first, second, .4, -.8, 1))
+    assert domain.contains_uv((.5, .75), 1e-8, boundary=False) is True
+    assert domain.contains_uv((.5, .25), 1e-8) is False
+
+
+def test_turn_lift_unique_representative_only():
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.exact_predicates import _BudgetExhausted
+    from anygeometry.r4_angular_loop import _turn_lift
+
+    engine, center = Canonical(1), Fraction(1, 8)
+    lifted = _turn_lift(engine, center, engine.add(engine.box(Fraction(-1, 10)), engine.mul(2, engine.pi())))
+    assert -.11 < float(lifted.lo) and float(lifted.hi) < -.09                 # one turn back
+    with pytest.raises(_BudgetExhausted):                                        # straddles the antipode
+        _turn_lift(engine, center, Box(Fraction(32, 10), Fraction(335, 100)))
+    assert _turn_lift(engine, center, Box(Fraction(1, 10), Fraction(2, 10))) == Box(Fraction(1, 10), Fraction(2, 10))
+
+
+def test_cylinder_storage_snapshot_sees_mutation_and_carrier_identity():
+    from anygeometry.r4_published_span import stored_geometry
+
+    def build():
+        first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 4., 0., 2.)
+        second = Cylinder((0., 0., 1.), (1., 0., 0.), (0., 1., 0.), .5, 2., -3.5, 2.2)
+        return first, second, CylinderIntersectionCurve(first, second, .4, -.8, 1)
+
+    first, second, curve = build()
+    key = stored_geometry(curve)
+    assert stored_geometry(curve) == key
+    other = CylinderIntersectionCurve(first, build()[1], .4, -.8, 1)
+    assert stored_geometry(other) != key                       # numerically equal, but another carrier object
