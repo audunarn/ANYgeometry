@@ -969,6 +969,46 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         similarity = _similarity_square(linear_map)
         first_gaps = [remainders(mu_, m_1, l_1, c_1) for mu_ in _ratio_candidates(
             pulled, m_1, () if similarity is None else (similarity,))]
+    # G34: a PLANE second support ``L2(x) = 2 l.x + c`` (zero matrix): the face may lie in the ideal of the carrier and
+    # the plane (``F' = mu1 Q1 + L2 M``, e.g. tilted rulings over a circular section cut by a plane parallel to it), and
+    # then the termwise bound of ``D1 = F' - mu1 Q1`` loses the cancellation the plane imposes. ``D1`` is split exactly
+    # along the plane: with ``k`` the plane's largest normal coordinate and ``y = x - delta e_k`` on the plane
+    # (``delta = L2(x) / (2 l_k)``), ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk`` where ``R(x) = D1(y)`` is the
+    # exact restriction of ``D1`` to the plane (rationals, zero in the ideal case); ``mu1`` is also taken from the
+    # restrictions of ``F'`` and ``Q1`` to the plane. ``|L2|`` at the published point is the second support's own
+    # charged bound (``charged``).
+    plane_gaps = []
+
+    def sum_boxes(engine, items):
+        total = items[0]
+        for item in items[1:]:
+            total = engine.add(total, item)
+        return total
+    if first_form is not None and linear_plan and not any(any(row) for row in m_q):
+        k = max(range(3), key=lambda i: abs(l_q[i]))
+        if l_q[k]:
+            # x = P x + t on the plane (row k replaced by the solved coordinate, column k zero)
+            beta = [_F(0) if j == k else -l_q[j]/l_q[k] for j in range(3)]
+            project = [[beta[j] if i == k else _F(int(i == j and j != k)) for j in range(3)] for i in range(3)]
+            shift = [-c_q/(2*l_q[k]) if i == k else _F(0) for i in range(3)]
+
+            def restricted(m_):
+                return [[sum(project[a][i]*m_[a][b]*project[b][j] for a in range(3) for b in range(3))
+                         for j in range(3)] for i in range(3)]
+            (m_1, l_1, c_1), _first_coefficients = first_form
+            mus = [gap[0] for gap in first_gaps]
+            for mu_ in _ratio_candidates(restricted(pulled), restricted(m_1)):
+                if mu_ not in mus:
+                    mus.append(mu_)
+            for mu_ in mus:
+                _mu, d_m, d_l, d_c = remainders(mu_, m_1, l_1, c_1)
+                dm_t = [sum(d_m[i][j]*shift[j] for j in range(3)) for i in range(3)]
+                r_l = [face_engine.add(sum(project[a][i]*dm_t[a] for a in range(3)), sum_boxes(
+                    face_engine, [face_engine.mul(project[a][i], d_l[a]) for a in range(3)])) for i in range(3)]
+                r_c = face_engine.add(sum(shift[i]*dm_t[i] for i in range(3)), face_engine.add(
+                    d_c, face_engine.mul(2, sum_boxes(face_engine, [face_engine.mul(shift[i], d_l[i])
+                                                                    for i in range(3)]))))
+                plane_gaps.append((mu_, (restricted(d_m), r_l, r_c), (d_m, d_l), k, abs(2*l_q[k])))
     radius_start = r0
 
     def positive(engine, lo, hi):
@@ -1032,22 +1072,33 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         point, error = local_point(engine, lo, hi, s)
         moved = [_widened(point[i], error[i]) for i in range(3)]
         bounds = []
-        if second_gaps:
-            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
-                     + gap_a*size*size+gap_b*size+gap_c_)
-            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+        if second_gaps or plane_gaps:
+            # ``|Q|`` at every published point of the box (``Q`` the plan's second quadric)
+            second_bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                            + gap_a*size*size+gap_b*size+gap_c_)
+            second_bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
             for mu, gap_m, gap_l, gap_c in second_gaps:
-                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
-        if first_gaps:
+                bounds.append(abs(mu)*second_bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+        if first_gaps or plane_gaps:
             # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
             # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
             # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
             (m_1, l_1, _c_1), first_coefficients = first_form
             a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
-            bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
-                     + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+            first_bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s),
+                                                                                                c_1)))
+                           + _quadric_gradient_bound(engine, m_1, l_1, point, error))
             for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
-                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+                bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+        for mu_1, (r_m, r_l, r_c), (d_m, d_l), k, normal in plane_gaps:
+            # G34: ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk``, ``|delta| <= |L2(x)| / |2 l_k|`` and ``y``
+            # within ``|delta|`` of ``x`` along ``e_k``
+            delta = second_bound/normal
+            near_plane = [_widened(moved[i], delta) if i == k else moved[i] for i in range(3)]
+            derivative = engine.mul(2, engine.add(d_l[k], engine.add(engine.mul(d_m[k][0], near_plane[0]), engine.add(
+                engine.mul(d_m[k][1], near_plane[1]), engine.mul(d_m[k][2], near_plane[2])))))
+            bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, r_m, r_l, r_c, moved)
+                          + delta*_magnitude(derivative)+delta*delta*abs(d_m[k][k]))
         bound = min(bounds)
         absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
         world_point, world_error = [], []
@@ -1082,7 +1133,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         ``s* = -c/b`` its quadratic is ``a s*^2`` (``b s* + c = 0``; ``a`` is the stored leading coefficient, zero for
         a plane), with derivative ``2 a s* + b``, and the quotient's rounding is at most ``u |s*|`` (charged as
         ``5u``). A box where ``b`` may vanish is undecided (the caller bisects or runs the evaluator itself)."""
-        if not second_gaps and not first_gaps:
+        if not second_gaps and not first_gaps and not plane_gaps:
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), _radicand = coefficients(engine, lo, hi)
         a, b, c = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec)))
