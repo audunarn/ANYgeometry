@@ -389,14 +389,18 @@ def test_both_sine_halves_meet_to_the_rounding_of_a_large_angle(flip):
 
 def test_fold_gap_is_refused_at_a_large_angle_too():
     """The angle factor scales the cap with the anchors' rounding only: a 1.5e-8 gap at band 1.8e-8 still refuses."""
+    for shift, offset in ((6., 4096.), (12., 2e6)):        # a large angle must not amplify an axial offset
+        _large_angle_open_fold(shift, offset)
+
+
+def _large_angle_open_fold(shift, offset):
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_angular_loop import AngularLoop
     from anygeometry.r4_default_ordering import StoredChart
     from anygeometry.r4_trim_membership import TrimMembershipRefusal
     from anygeometry.material_arrangement import ArrangementPath
 
-    shift = 6.
-    first = Cylinder((0, 0, -4096), (0, 0, 1), (1, 0, 0), 1., 8192., -.6+shift, 1.2)
+    first = Cylinder((0, 0, -offset), (0, 0, 1), (1, 0, 0), 1., 2*offset, -.6+shift, 1.2)
     c, sn = cos(shift), sin(shift)
     second = Cylinder((0, 0, 0), (c, sn, 0), (-sn, c, 0), sin(.5), 4., -1., 2.)
     upper = CylinderIntersectionCurve(first, second, -.5+shift, .999999983, 1, "both_sine")

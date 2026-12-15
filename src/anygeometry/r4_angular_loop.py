@@ -1293,7 +1293,9 @@ class AngularLoop:
             scale = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point)
             # The anchors' rounding grows with the angle magnitude too (ulp(theta)*R at theta ~ 2*pi*k).
             angle = max(1, abs(Fraction(curve.start_angle)), abs(Fraction(curve.start_angle)+Fraction(curve.sweep_angle)))
-            rounding = scale*angle*Fraction(1, 2**50)
+            # ...through the radius only (x, y), not an axial offset: coordinate rounding plus angular rounding.
+            radial = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point[:2])
+            rounding = (scale+radial*angle)*Fraction(1, 2**50)
             limit = min(margin, rounding)
             if margin < 0 or (1+self.metric_error)*gap.hi > limit*limit:
                 chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")

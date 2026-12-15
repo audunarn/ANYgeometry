@@ -3,7 +3,7 @@
 ## Owner questions (answer yes/no)
 
 1. Extend decision 26 ("loop spans enclose the evaluator's published output") to CIC spans on partial charts? **Recommend yes**: it is what makes the five probe cases certifiable; full-turn charts keep the refusal.
-2. Accept the one-sided `meeting=True` read at 1/2 with the fold-continuity check (anchors must meet within min(band, 2^-50 (8 ulps of the coordinate scale) x scale))? **Recommend yes**; the alternative (require stored anchors to agree) would refuse legitimate binary64 anchors.
+2. Accept the one-sided `meeting=True` read at 1/2 with the fold-continuity check (anchors must meet within min(band, the 2^-50-ulp cap of the last section x scale))? **Recommend yes**; the alternative (require stored anchors to agree) would refuse legitimate binary64 anchors.
 3. Accept the fail-closed removal of the G26-G28 retry after a bound walk cannot decide (rare: radical vanishing at a sector edge)? **Recommend yes**: the retry answered from an unbound enclosure.
 4. Accept the unconditional neighbour-sector turn lift (unique whole-turn representative, else refusal)? **Recommend yes**: planning needs it; old behaviour was a refusal.
 5. Keep carriers outside the native contract (translated along the common axis) on the old `no published-output bound` refusal and fallbacks? **Recommend yes**; widen only with its own proof.
@@ -108,7 +108,7 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
 * Neighbour-sector station lift (round 4): `contains_cylinder_station` always lifts by whole turns
   (`_turn_lift`, unique representative only, else a refusal), since planning clips neighbour-sector CIC
   traces against every adjacent face. Previously such stations refused.
-* The `both_sine` continuity check caps its band at `2^-50 (8 ulps of the coordinate scale) * (1 + max|coord|)` regardless of the requested
+* The `both_sine` continuity check caps its band at `2^-50 * (1 + max|coord|)` (plus an angle term, see the last section) regardless of the requested
   or query-offset-widened tolerance, so a widened band cannot admit an open fold.
 
 ## Fold-continuity cap: Opus review and the angle factor (2026-12-16)
@@ -120,6 +120,6 @@ Highs were a contract question, not a fail-open. All 7 owner questions: yes.
 Its one Medium (M1) is fixed: the cap `2^-50 * scale` ignored the angle magnitude, but the gap between the
 anchored halves is about R*dtheta and dtheta grows with |theta| (ulp 8.9e-16 at 2*pi, 1.8e-15 at 4*pi), so
 legitimate slot caps at ordinary scale on a cylinder with a large axis angle were refused (about 2% of random
-caps for |C| < 13). The cap is now `2^-50 * (1 + max|coord|) * max(1, |start|, |start+sweep|)`, still under
+caps for |C| < 13). The cap is now `2^-50 * ((1 + max|coord|) + (1 + max|x,y|) * max(1, |start|, |start+sweep|))` (coordinate rounding plus angular rounding through the radius only, so a large angle does not amplify an axial offset; Codex confirmation Medium), still under
 `min(margin, .)`, so soundness is unchanged. Regressions: `test_both_sine_halves_meet_to_the_rounding_of_a_large_angle`
 (both orientations, C = -5.697369953321067) and `test_fold_gap_is_refused_at_a_large_angle_too`.
