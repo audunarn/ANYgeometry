@@ -624,11 +624,18 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
         from anygeometry.r4_trim_membership import _local_point
 
         engine = Canonical(1)
-        (u, v), _, _, _ = loop.spans[0].uv_rho(engine, engine.box(Fraction(0), Fraction(1)))
-        for k in range(21):
-            local = _local_point(chart, tuple(engine.box(Fraction(float(c))) for c in curve.evaluate(k/20)))
-            pu, pv = _lift(engine, chart, local)
-            assert u.lo <= pu.lo and pu.hi <= u.hi and v.lo <= pv.lo and pv.hi <= v.hi, k
+        for k in range(21):                    # singleton and narrow boxes: only the published bound can contain these
+            for width in (0, 2**-12):
+                lo = k/20
+                hi = min(1.0, lo+width)
+                (u, v), _, rho, _ = loop.spans[0].uv_rho(engine, engine.box(Fraction(lo), Fraction(hi)))
+                for t in {lo, hi}:
+                    local = _local_point(chart, tuple(engine.box(Fraction(float(c))) for c in curve.evaluate(t)))
+                    pu, pv = _lift(engine, chart, local)
+                    assert u.lo <= pu.lo and pu.hi <= u.hi and v.lo <= pv.lo and pv.hi <= v.hi, (k, width)
+                    x, y, _ = local
+                    radius = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                    assert rho.lo <= radius.lo and radius.hi <= rho.hi, (k, width)
         stale = CylinderIntersectionCurve(support, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
         object.__setattr__(stale, "start_angle", Fraction(-1, 2))          # not binary64 storage
         with pytest.raises(TrimMembershipRefusal, match="not stored as binary64"):

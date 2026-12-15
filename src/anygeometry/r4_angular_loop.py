@@ -188,6 +188,9 @@ class _Span:
     # Per chart-local coordinate, the published deviation from the exact curve (``None``:
     # not computed yet; polynomial and elliptic loop spans get it at bind).
     widths: tuple | None = None
+    # A span of a bound loop splits a both_sine branch box across 1/2 (``cylinder_uv(split_fold=True)``); the loop's
+    # closure check certifies that the two anchored halves meet within the band.
+    split: bool = False
     # Enclosures already formed, by engine level, parameter box with its endpoint types (a
     # float and a Fraction box of equal value enclose apart; Codex r12 LOW) and ``radial``: a walk
     # revisits the same boxes for every query on a loop. Each one depends only on the span and
@@ -262,7 +265,7 @@ class _Span:
         ``cylinder_published_range``): their chart box is hulled with the exact one, and the radial distance of the
         published points from the support is the span's radial error. Where the published output cannot be
         bounded (a full-turn chart, a point on the axis, an unsupported range) the enclosure is refused."""
-        uv, error = self.cylinder_uv(engine, t, split_fold=self.source is not None, measure_projection=True)
+        uv, error = self.cylinder_uv(engine, t, split_fold=self.split, measure_projection=True)
         if self.source is None:
             return uv, 0, None, 0
         chart = self.chart
@@ -1089,13 +1092,13 @@ class AngularLoop:
                                  f"{type(path.curve).__name__} span is not stored as binary64")
             try:
                 bound = _Span.bind(chart, path.curve)
-            except TrimMembershipRefusal:
+            except (TrimMembershipRefusal, _BudgetExhausted):
                 if type(path.curve) is not CylinderIntersectionCurve:
                     raise
                 # A branch outside the native-carrier contract keeps the old refusal, which selects the G26-G28
                 # main-route fallback (``_unsupported_default_refusal``).
                 chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
-            spans.append(replace(bound, scale=scale).with_widths(engine))
+            spans.append(replace(bound, scale=scale, split=True).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
     def classify(self, uv, tolerance, *, check=None, far_runs=False, projected=False):
@@ -1248,6 +1251,40 @@ class AngularLoop:
                            for position in range(len(spans)))
         return spans, partitions, connectors
 
+    def _check_fold_continuity(self, engine, tolerance, check=None, projected=False):
+        """Refuse unless the two anchored halves of every both_sine cylinder branch meet at 1/2 within ``tolerance``
+        less the radial errors: the enclosure of a box across 1/2 hulls both halves, which stands for one continuous
+        curve only if they do (stored binary64 anchors can leave a gap)."""
+        key = ("fold continuity", tolerance, projected)
+        if self._memo.get(key):
+            return
+        chart = self.chart
+        half = Fraction(1, 2)
+        for span in self._chain(engine, check, projected):
+            if span.kind != "cylinder_branch" or span.coefficients[2] is None or type(span.coefficients[2]) is tuple:
+                continue
+            curve = span.coefficients[2]
+            if curve.parameterization != "both_sine":
+                continue
+            if check is not None:
+                check()
+            engine = _renewed(engine)
+            from .r4_fold_station import fold_ranges
+
+            sides = (fold_ranges(engine, curve, Box(half, half)),
+                     fold_ranges(engine, curve, Box(half, half+Fraction(1, 2**100)), meeting=True))
+            points = [_local_point(chart, side[2]) for side in sides]
+            errors = []
+            for point in points:
+                x, y, _z = point
+                rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                errors.append(_radial_error(engine, chart, point, rho))
+            margin = tolerance if projected else tolerance-sum(errors)
+            gap = _squared(engine, points[0], points[1])
+            if margin < 0 or (1+self.metric_error)*gap.hi > margin*margin:
+                chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")
+        self._memo[key] = True
+
     def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):
         """Refuse unless every connector of the loop closes within ``tolerance`` less the radial errors of its two
         ends. ``certified``: connectors (by the position of the span they leave) whose closure the far runs proved
@@ -1327,6 +1364,7 @@ class AngularLoop:
         groups, certified = [[position] for position in range(len(spans))], frozenset()
         if far_runs and not full_turn and not cut:
             groups, certified = self._far_runs(spans, uv[1], tolerance, outer, check)
+        self._check_fold_continuity(engine, tolerance, check, projected)
         self._check_closure(engine, tolerance, check, certified, projected)
         # The projected measure (``classify``) drops every radial error, ray extra and off-support radius.
         keep = (lambda value: 0) if projected else (lambda value: value)

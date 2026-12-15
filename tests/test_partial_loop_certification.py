@@ -108,6 +108,16 @@ def _query(model, z, angle=CENTER):
     return model.project_to_face_many(min(model.faces), [(cos(angle), sin(angle), z)])
 
 
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("specs,heights", [(LONG, (.6, 2.4)), (PAIR, (.6, 1.6, 2.4))])
+def test_slot_material_membership_is_accepted_and_exact(specs, heights, flip):
+    m = _slots(specs, flip=flip)
+    for z in heights:
+        points, uv, distance = _query(m, z)[:3]
+        assert np.allclose(points[0], (cos(CENTER), sin(CENTER), z), rtol=0, atol=1e-12)
+        assert np.allclose(uv[0], (.5, (z+1.)/5.), rtol=0, atol=1e-12) and distance[0] < 1e-12
+
+
 # Nearest-material projections of queries inside an opening: (spec, z) -> (distance, height of the projection),
 # measured on the accepted route and checked against the geometry (round caps: straight part plus the radius).
 OPENING = {("long", 1.0): (.055, .945), ("long", 1.6): (.15547, 1.6), ("pair", 1.25): (.14035, 1.25),
@@ -142,9 +152,9 @@ def test_closed_assembly_plans(build):
     assert sorted(a.face_id for a in plan.arrangements) == sorted(m.faces)        # one arrangement per owner
     assert not (plan.contacts or plan.face_contacts or plan.interior_contacts or plan.skew_contacts)
     assert before == {e: m.edges[e] for e in m.edges}      # the model is untouched: no new or duplicated edge
-    uses = Counter(path.source_edge for a in plan.arrangements for path in a.paths)
-    assert set(uses) == set(m.edges)                       # no planned edge outside the model, none missing
-    assert all(uses[e] == len(m.faces_using_edge(e)) for e in m.edges)   # each shared edge once per incident owner
+    for a in plan.arrangements:                            # per owner: exactly its own authored edges, once each
+        authored = Counter(use.edge for loop in (m.faces[a.face_id].loop, *m.faces[a.face_id].holes) for use in loop)
+        assert Counter(path.source_edge for path in a.paths) == authored
 
 
 def test_exact_anchored_branch_radial_error_is_measured():
@@ -190,7 +200,7 @@ def test_turn_lift_unique_representative_only():
     assert _turn_lift(engine, center, Box(Fraction(1, 10), Fraction(2, 10))) == Box(Fraction(1, 10), Fraction(2, 10))
 
 
-def test_cylinder_storage_snapshot_sees_mutation_and_carrier_identity():
+def test_cylinder_storage_snapshot_sees_carrier_identity():
     from anygeometry.r4_published_span import stored_geometry
 
     def build():
@@ -203,3 +213,56 @@ def test_cylinder_storage_snapshot_sees_mutation_and_carrier_identity():
     assert stored_geometry(curve) == key
     other = CylinderIntersectionCurve(first, build()[1], .4, -.8, 1)
     assert stored_geometry(other) != key                       # numerically equal, but another carrier object
+
+
+# --- Codex round 2 -------------------------------------------------------------------------------------------
+
+def _single_cic_domain(support, lower, upper):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+
+    edges = (lower, LinePath(tuple(lower.evaluate(1)), tuple(upper.evaluate(0))), upper,
+             LinePath(tuple(upper.evaluate(1)), tuple(lower.evaluate(0))))
+    loops = (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),)
+    return MaterialDomain(1, support, loops, _default_partial_trim=(None, loops))
+
+
+def test_both_sine_halves_that_do_not_meet_are_not_a_boundary():
+    """Stored anchors that leave a gap at t = 1/2 (here .0177 between the two anchored midpoints) must not
+    certify material across the gap: the loop is open there, so the walk refuses instead of answering."""
+    from anygeometry.errors import GeometryError
+
+    first = Cylinder((0, 0, -2e6), (0, 0, 1), (1, 0, 0), 1., 4e6, -.5, .98)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .48, 4.)
+    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), -.5, .98)
+    domain = _single_cic_domain(first, lower, CylinderIntersectionCurve(first, second, -.5, .98, 1, "both_sine"))
+    v = (2e6+.47)/4e6
+    for u in (.49999, .50001):
+        with pytest.raises(GeometryError):
+            domain.contains_uv((u, v), 1e-9)
+
+
+def test_projected_hole_classification_keeps_the_fold_split():
+    """The projected walk (point queries) decides a both_sine slot cap exactly as the published walk does."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    m = _slots(LONG)
+    domain = MaterialDomain.from_model(m, min(m.faces))
+    chart = domain._stored_angular_chart()
+    hole = AngularLoop.bind(chart, domain.boundaries[1])
+    assert hole.classify((.5, .32), 1e-8, projected=True) == "Exterior"
+    assert hole.classify((.5, .32), 1e-8) == "Exterior"
+
+
+@pytest.mark.parametrize("a", [asin(.5), np.nextafter(asin(.5), 0), .4])
+def test_native_linear_branch_keeps_the_fallback_answers(a):
+    """A linear branch whose radical vanishes at the sector edge (exact margin ~ -4.6e-17) was answered by the
+    G26-G28 route; the default walk's enclosure or closure refusal must not take that answer away."""
+    a = float(a)
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2., -a, 2*a)
+    tool = Cylinder((0, 0, 1), (1, 0, 0), (0, 1, 0), .5, 2.)
+    lower = EllipticArc((0, 0, .5), (1, 0, 0), (0, 1, .1), -a, 2*a)
+    domain = _single_cic_domain(first, lower, CylinderIntersectionCurve(first, tool, a, -2*a, 1))
+    assert domain.contains_uv((.5, .375), 1e-8) is True           # (1, 0, .75): below the upper cut, above the lower
+    assert domain.contains_uv((.5, .1), 1e-8) is False            # (1, 0, .2): below the lower boundary
