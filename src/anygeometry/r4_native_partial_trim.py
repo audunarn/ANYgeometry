@@ -36,6 +36,9 @@ class NativePartialLoop:
     corners: tuple
     metric_error: object
     boundary_error: object
+    # Both native rulings have a length enclosure that excludes zero, so ``_segment_squared``
+    # cannot exhaust its level; set by ``bind``. Gates the lazy band check in ``contains``.
+    rulings_divisible: bool = False
 
     @property
     def support(self):
@@ -120,7 +123,8 @@ class NativePartialLoop:
         else:
             projection = max(2, 1+slope)
         error = 2*projection*residual
-        return cls(chart, start, radii, corners, metric_error, error)
+        divisible = all(_divisible(_ruling_length_squared(engine, first, second)) for first, second in ((a, c), (b, d)))
+        return cls(chart, start, radii, corners, metric_error, error, divisible)
 
     def contains(self, tolerance, *, uv=None, curve=None, parameter=None, boundary=True):
         chart = self.chart
@@ -157,7 +161,19 @@ class NativePartialLoop:
                     if (1-self.metric_error)*end_distance**2 > (tolerance+error)**2:
                         return False
                     continue
-                distances = self._boundary_distances(engine, (x, y, z), u, radius)
+                if uv is not None and self.rulings_divisible:
+                    # The verdict below uses only min(hi) for the band and min(lo) for a side; every
+                    # distance is exact box arithmetic that cannot raise once both rulings are
+                    # divisible (bind). (1+metric_error) > 0 is monotone, so the band verdict holds
+                    # as soon as one distance meets it: return it then, nearest native side first;
+                    # otherwise the same complete list follows.
+                    distances = []
+                    for items in self._lazy_boundary_distances(engine, (x, y, z), u, v, radius):
+                        distances.extend(items)
+                        if any((1+self.metric_error)*value.hi <= (tolerance-error)**2 for value in items):
+                            return boundary
+                else:
+                    distances = self._boundary_distances(engine, (x, y, z), u, radius)
                 lower = (1-self.metric_error)*min(value.lo for value in distances)
                 upper = (1+self.metric_error)*min(value.hi for value in distances)
                 if upper <= (tolerance-error)**2:
@@ -186,6 +202,36 @@ class NativePartialLoop:
                 squared.append(Box(min(cap.lo, *(value.lo for value in endpoints)),
                                    min(value.hi for value in endpoints)))
         return squared
+
+    def _lazy_boundary_distances(self, engine, point, u, v, radius):
+        """The items of ``_boundary_distances`` grouped by native side, nearest side (by u, v) first."""
+        a, b, c, d = self.corners
+
+        def cap(radius_at_cap, ends):
+            value = order._add(order._square(order._sub(engine.box(radius_at_cap), radius)),
+                               order._square(order._sub(ends[0][2], point[2])))
+            if 0 <= u.lo <= u.hi <= 1:
+                return [value]
+            endpoints = [_squared(engine, point, end) for end in ends]
+            if u.hi < 0 or u.lo > 1:
+                return endpoints
+            return [Box(min(value.lo, *(item.lo for item in endpoints)), min(item.hi for item in endpoints))]
+
+        sides = ((u.lo, 0, lambda: [_segment_squared(engine, point, a, c)]),
+                 (1-u.hi, 1, lambda: [_segment_squared(engine, point, b, d)]),
+                 (v.lo, 2, lambda: cap(self.radii[0], (a, b))),
+                 (1-v.hi, 3, lambda: cap(self.radii[1], (c, d))))
+        for _key, _order, side in sorted(sides, key=lambda entry: entry[:2]):
+            yield side()
+
+
+def _ruling_length_squared(engine, a, b):
+    delta = tuple(order._sub(y, x) for x, y in zip(a, b, strict=True))
+    return _sum_box(engine, (order._square(x) for x in delta))
+
+
+def _divisible(box):
+    return box.lo > 0 or box.hi < 0
 
 
 def _edge_error(engine, chart, curve, native, direction):

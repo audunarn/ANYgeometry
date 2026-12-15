@@ -178,3 +178,44 @@ def test_the_pruned_boundary_search_near_caps_and_vertices_returns_the_loop_orde
                     if best is None or distance < best[0]:
                         best = (distance, candidate)
                 assert np.array_equal(model._closest_face_boundary_point(face_id, point), best[1])
+
+
+def _native_partial_loop(model, face_id):
+    from anygeometry.r4_native_partial_trim import NativePartialLoop
+    certificate = model._material_domain(face_id)._partial_trim_certificate()
+    assert isinstance(certificate, NativePartialLoop)
+    return certificate
+
+
+def _verdict(certificate, uv, tolerance):
+    try:
+        return certificate.contains(tolerance, uv=uv, boundary=False), certificate.contains(tolerance, uv=uv)
+    except GeometryError as error:
+        return type(error).__name__, str(error)
+
+
+def test_a_foot_on_a_native_ruling_needs_one_ruling_distance(monkeypatch):
+    from anygeometry import r4_native_partial_trim as npt
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    certificate = _native_partial_loop(model, sorted(model.faces)[0])
+    calls = []
+    original = npt._segment_squared
+    monkeypatch.setattr(npt, "_segment_squared", lambda *args: calls.append(1) or original(*args))
+    assert certificate.contains(model.tolerance.length, uv=(0.0, 0.4), boundary=False) is False
+    assert certificate.contains(model.tolerance.length, uv=(0.0, 0.4)) is True
+    assert len(calls) == 2                          # one ruling per call, not both
+
+
+def test_the_lazy_band_check_gives_the_complete_verdict():
+    from dataclasses import replace
+    for model in (make_cone(.5, 1.5, 3., circumferential_segments=8), make_cone(1., .2, 2., circumferential_segments=3)):
+        tolerance = model.tolerance.length
+        for face_id in sorted(model.faces):
+            certificate = _native_partial_loop(model, face_id)
+            assert certificate.rulings_divisible
+            complete = replace(certificate, rulings_divisible=False)
+            rng = np.random.default_rng(face_id)
+            points = [*rng.uniform(-.2, 1.2, (40, 2)), (0, 0), (1, 1), (0, 1), (1, 0), (0, .5), (1, .5), (.5, 0), (.5, 1),
+                      (1e-12, .5), (-1e-12, .5), (1+1e-12, .3), (.3, -1e-10), (.3, 1+1e-9), (-.3, .5), (2.5, .5)]
+            for uv in points:
+                assert _verdict(certificate, tuple(map(float, uv)), tolerance) == _verdict(complete, tuple(map(float, uv)), tolerance)
