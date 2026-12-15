@@ -1,5 +1,15 @@
 # Partial material loops in bounded projection and intersection planning
 
+## Owner questions (answer yes/no)
+
+1. Extend decision 26 ("loop spans enclose the evaluator's published output") to CIC spans on partial charts? **Recommend yes**: it is what makes the five probe cases certifiable; full-turn charts keep the refusal.
+2. Accept the one-sided `meeting=True` read at 1/2 with the fold-continuity check (anchors must meet within min(band, 2^-50 (8 ulps of the coordinate scale) x scale))? **Recommend yes**; the alternative (require stored anchors to agree) would refuse legitimate binary64 anchors.
+3. Accept the fail-closed removal of the G26-G28 retry after a bound walk cannot decide (rare: radical vanishing at a sector edge)? **Recommend yes**: the retry answered from an unbound enclosure.
+4. Accept the unconditional neighbour-sector turn lift (unique whole-turn representative, else refusal)? **Recommend yes**: planning needs it; old behaviour was a refusal.
+5. Keep carriers outside the native contract (translated along the common axis) on the old `no published-output bound` refusal and fallbacks? **Recommend yes**; widen only with its own proof.
+6. Accept the evaluator id-keyed cache limit on in-place carrier mutation (bound loops are reused only for the same objects with bitwise-equal storage)? **Recommend yes**; fix belongs at evaluator level.
+7. Leave the slow `closest_edge_point` for in-hole projections (pre-existing) for a separate task? **Recommend yes**.
+
 Status: design and acceptance criteria for slice GAP1 (2026-12-15). Requirement:
 ANYmesher integration note, priority 1 ("certify partial material loops"). Base: `origin/main` 1372aae
 (R4 merged). Nothing here changes a default: the new route is reached only where the old code
@@ -98,5 +108,5 @@ E. Ordinary behaviour: no result changes outside the old `partial_trim_source` /
 * Neighbour-sector station lift (round 4): `contains_cylinder_station` always lifts by whole turns
   (`_turn_lift`, unique representative only, else a refusal), since planning clips neighbour-sector CIC
   traces against every adjacent face. Previously such stations refused.
-* The `both_sine` continuity check caps its band at `2^-44 * (1 + max|coord|)` regardless of the requested
+* The `both_sine` continuity check caps its band at `2^-50 (8 ulps of the coordinate scale) * (1 + max|coord|)` regardless of the requested
   or query-offset-widened tolerance, so a widened band cannot admit an open fold.

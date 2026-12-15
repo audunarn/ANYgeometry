@@ -265,6 +265,15 @@ def test_fold_gap_is_not_admitted_by_a_widened_band():
     loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
     walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
     engine = Canonical(1)
+    for offset in (4096., 524288., 2e6):          # the cap is a few ulps of the coordinates: no offset inflates it
+        first = Cylinder((0, 0, -offset), (0, 0, 1), (1, 0, 0), 1., 2*offset, -.6, 1.2)
+        upper = CylinderIntersectionCurve(first, second, -.5, .999999983, 1, "both_sine")
+        loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
+        walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
+        for band in (1e-8, 1.8e-8):
+            with pytest.raises(TrimMembershipRefusal) as caught:
+                walk._check_fold_continuity(Canonical(1), band)
+            assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
     for band in (1e-8, 1.8e-8):
         with pytest.raises(TrimMembershipRefusal) as caught:
             walk._check_fold_continuity(engine, band)
