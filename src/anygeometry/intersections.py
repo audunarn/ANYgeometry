@@ -3259,7 +3259,7 @@ def _query_face_face(
         for plane, angular in planes:
             if plane is not None and type(angular) is Cylinder:
                 require_plane_seam(plane, angular, geometry.tolerance.length,
-                                   tuple(sorted((first.id, second.id))))
+                                   tuple(sorted((first.id, second.id))), incident=False)
     except AngularPatchRefusal as error:
         return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
                                  diagnostics=("r4_support_precondition", str(error)))
@@ -4467,7 +4467,9 @@ def query_intersection(
             except GeometryError:
                 pass
             else:
-                result = query_exact_pair(geometry,first_handle,second_handle)
+                from .r4_legacy_plane_cylinder import sector_endpoint_incidence_suspended
+                with sector_endpoint_incidence_suspended():
+                    result = query_exact_pair(geometry,first_handle,second_handle)
     elif pair == ("edge", "edge"):
         result = _query_edge_edge(
             geometry, first_handle, second_handle, qualified_policy
