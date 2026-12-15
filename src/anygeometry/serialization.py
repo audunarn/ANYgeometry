@@ -94,6 +94,7 @@ _RETAINED_CYLINDER_VERSION = 11
 _ALGEBRAIC_TRIM_VERSION = 12
 _CONE_GRAPH_VERSION = 13
 _TANGENT_GENERATOR_VERSION = 14
+_RETIRED_CONTROL_VERSION = 15
 _RECORD_VERSIONS = {
     "cone_cylinder_graph": _CONE_GRAPH_VERSION,
     "tangent_generator": _TANGENT_GENERATOR_VERSION,
@@ -948,6 +949,12 @@ def _serialized_model_state(
         from .interior_edges import interior_edge_document
         document["interior_edges"] = [interior_edge_document(geometry.interior_edges[i]) for i in sorted(geometry.interior_edges)]
         document["version"] = max(document["version"],required_version(document["interior_edges"]))
+    if geometry.retired_controls:
+        document["retired_controls"] = [
+            {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
+            for vertex_id, edges in sorted(geometry.retired_controls.items())
+        ]
+        document["version"] = max(document["version"], _RETIRED_CONTROL_VERSION)
     document["checksum"] = _checksum(document)
     return document
 
@@ -1963,6 +1970,30 @@ def _decode_semantics(
         geometry._replacement_history[old] = replacements  # noqa: SLF001
 
 
+def _decode_retired_controls(raw_records: object, geometry: GeometryModel) -> None:
+    """Owner decision 135: retired arc controls with replaced-edge provenance."""
+
+    seen: set[int] = set()
+    for raw in _list(raw_records, "retired controls"):
+        item = _object(raw, "retired-control record")
+        _exact_fields(item, required={"vertex_id", "replaced_edges"}, name="retired-control record")
+        vertex_id = _positive_integer(item["vertex_id"], "retired control vertex ID")
+        if vertex_id in seen:
+            raise GeometryError(f"duplicate retired control {vertex_id}")
+        seen.add(vertex_id)
+        edges = tuple(
+            _positive_integer(value, "retired control edge ID")
+            for value in _list(item["replaced_edges"], "retired control edges")
+        )
+        geometry._retired_controls[vertex_id] = edges  # noqa: SLF001
+    errors = [
+        message for vertex_id in sorted(seen)
+        for message in geometry._retired_control_errors(vertex_id)  # noqa: SLF001
+    ]
+    if errors:
+        raise GeometryError("; ".join(errors))
+
+
 def _decode_additive_kernel_state(
     document: Mapping[str, object], geometry: GeometryModel
 ) -> None:
@@ -2030,7 +2061,7 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
     version = _integer(document.get("version", 1), "version")
     if version not in (1, 2, 3, 4, VERSION, _QUADRIC_VERSION, _NURBS_VERSION,
                        _LINE_RANGE_VERSION, _SOLID_VERSION, _INTERIOR_EDGE_VERSION, _RATIONAL_CONIC_VERSION,
-                       _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION):
+                       _RETAINED_CYLINDER_VERSION, _ALGEBRAIC_TRIM_VERSION, _CONE_GRAPH_VERSION, _TANGENT_GENERATOR_VERSION, _RETIRED_CONTROL_VERSION):
         raise GeometryError(f"unsupported ANYgeometry version {version}")
     strict_document = version >= 3
     # Schemas 4 and 5 share identity, tolerance and additive semantic fields.
@@ -2043,7 +2074,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
             required=_CURRENT_REQUIRED_FIELDS | ({"interior_edges"}
                 if version in (_INTERIOR_EDGE_VERSION,_CONE_GRAPH_VERSION,_TANGENT_GENERATOR_VERSION) else set()),
             optional=(_CURRENT_OPTIONAL_FIELDS | ({"solid_regions"} if version >= _SOLID_VERSION else set())
-                      | ({"interior_edges"} if version >= _RATIONAL_CONIC_VERSION else set())),
+                      | ({"interior_edges"} if version >= _RATIONAL_CONIC_VERSION else set())
+                      | ({"retired_controls"} if version >= _RETIRED_CONTROL_VERSION else set())),
             name=f"schema-{version} geometry document",
         )
     elif version == 3:
@@ -2158,6 +2190,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
         _decode_semantics(document, geometry, strict=strict_document)
         if current:
             _decode_additive_kernel_state(document, geometry)
+        if "retired_controls" in document:
+            _decode_retired_controls(document["retired_controls"], geometry)
         if version >= 2 and "features" in document:
             geometry._install_feature_history(  # noqa: SLF001
                 _decode_feature_history(

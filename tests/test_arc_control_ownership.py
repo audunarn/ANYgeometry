@@ -3,7 +3,7 @@ from collections import Counter
 from math import cos, pi, sin
 
 import pytest
-from anygeometry import (Cylinder, GeometryError, GeometryModel, OrientedEdge,
+from anygeometry import (Cylinder, EntityRef, GeometryError, GeometryModel, OrientedEdge,
                          VertexRole, from_dict, to_dict)
 
 CUT = 0.55
@@ -59,6 +59,11 @@ def _vertex_issues(m):
             for e in i.entities if e.kind == "vertex"}
 
 
+def _stray(m):
+    return [v for v in m.vertices
+            if not m.edges_using_vertex(v) and not m.control_edges_using_vertex(v)]
+
+
 def _reload(m):
     return from_dict(to_dict(m))
 
@@ -77,23 +82,9 @@ def test_split_arcs_match_authored_arcs(reverse_top, reload):
         reports[mode] = _report(m, edges)
     assert reports["authored"] == (["curve_control"] * 2, True, Counter())
     assert reports["split"][0] == reports["authored"][0]
-    # the retained user via point (original rim control) is the only residue,
-    # and it is still reported (fail closed), by identity
-    m, edges = _tube("split", reverse_top)
-    if reload:
-        reloaded = _reload(m)
-        assert set(m.construction_vertices) == set(reloaded.construction_vertices)
-        assert set(_controls(m, edges)) <= set(reloaded.construction_vertices)
-        m = reloaded
-    stray = [v for v in m.vertices if not m.edges_using_vertex(v)
-             and not m.control_edges_using_vertex(v)]
-    assert len(stray) == 1
-    assert not reports["split"][1]
-    assert _vertex_issues(m) == {("vertex_edge_t_junction", stray[0]),
-                                 ("vertex_face_interior", stray[0])}
-    # no issue other than those two, by code
-    assert set(reports["split"][2]) == {"vertex_edge_t_junction", "vertex_face_interior"}
-    assert sum(reports["split"][2].values()) == 2
+    # owner decision 135: the replaced via is retired, so the split model audits
+    # exactly like the directly authored seam
+    assert reports["split"] == reports["authored"]
 
 
 @pytest.mark.parametrize("reverse_top", (False, True))
@@ -101,11 +92,10 @@ def test_split_arcs_match_authored_arcs(reverse_top, reload):
 def test_split_then_caller_retires_its_own_unused_via(reverse_top, reload):
     """Caller owns authored points: it removes the old via on its own copy."""
     m2, edges = _tube("split", reverse_top)
-    # find the unreferenced original via (user authored, no uses)
-    stray = [v for v in m2.vertices
-             if not m2.edges_using_vertex(v) and not m2.control_edges_using_vertex(v)]
+    stray = _stray(m2)
     assert len(stray) == 1
     m2.remove_vertex(stray[0])
+    assert not m2.retired_controls
     if reload:
         m2 = _reload(m2)
     roles, certifiable, issues = _report(m2, edges)
@@ -145,3 +135,162 @@ def test_construction_alone_and_control_alone_unchanged():
     m.mark_construction_vertices((p,))
     assert m.vertex_role(p) is VertexRole.CONSTRUCTION
     assert m.vertex_role(m.add_point(1, 1, 1)) is VertexRole.TOPOLOGICAL
+
+
+# ---- owner decision 135: split retires the replaced control role, keeps provenance
+def _split_with_tags(reverse_top):
+    m = GeometryModel()
+    # build as _tube("split") but tag/group the original via before the split
+    pipe = Cylinder((0., 0., 3.), (0., 0., 1.), (1., 0., 0.), 1., 1., 0., pi / 2)
+    pt = lambda a, z: m.add_point(cos(a), sin(a), 3. + z)  # noqa: E731
+    b0, b1, t0, t1 = pt(0, 0), pt(pi / 2, 0), pt(0, 1), pt(pi / 2, 1)
+    bottom = m.add_arc(b0, pt(pi / 4, 0), b1)
+    s0, s1 = m.add_line(b0, t0), m.add_line(b1, t1)
+    a0, a1 = (t1, t0) if reverse_top else (t0, t1)
+    old_via = pt(pi / 4, 1)
+    top = m.add_arc(a0, old_via, a1)
+    m.tag(EntityRef("vertex", old_via), "authored-rim-control")
+    m.add_to_group("rim", [EntityRef("vertex", old_via)])
+    position = tuple(m.vertex_position(old_via))
+    _, top_edges = m.split_edge(top, CUT)
+    top_edges = list(top_edges)
+    loop = [OrientedEdge(bottom, True), OrientedEdge(s1, True)]
+    loop += ([OrientedEdge(e, True) for e in top_edges] if reverse_top
+             else [OrientedEdge(e, False) for e in reversed(top_edges)])
+    loop += [OrientedEdge(s0, False)]
+    m.add_sheet((m.add_face_from_loop(tuple(loop), surface=pipe),))
+    return m, top, top_edges, old_via, position
+
+
+@pytest.mark.parametrize("reverse_top", (False, True))
+@pytest.mark.parametrize("reload", (False, True))
+def test_split_retires_old_via_with_provenance(reverse_top, reload):
+    m, top, top_edges, via, position = _split_with_tags(reverse_top)
+    if reload:
+        m = _reload(m)
+    assert via in m.vertices and tuple(m.vertex_position(via)) == position
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    assert m.retired_controls[via] == (top,)
+    assert m.replacement_history()[EntityRef("edge", top)] == tuple(
+        EntityRef("edge", e) for e in top_edges)
+    assert "authored-rim-control" in m.tags[EntityRef("vertex", via)]
+    assert via in {r.id for r in m.groups["rim"]}
+    audit = m.strict_audit()
+    assert audit.certifiable and not audit.issues
+    assert [m.vertex_role(v).value for v in _controls(m, top_edges)] == ["curve_control"] * 2
+
+
+def test_retirement_is_incremental_audit_clean():
+    m, top, top_edges, via, _ = _split_with_tags(False)
+    assert not m.strict_audit().issues
+
+
+def test_reusing_a_retired_point_ends_the_retirement():
+    m, top, top_edges, via, _ = _split_with_tags(False)
+    other = m.add_point(0.1, 0.2, 9.)
+    line = m.add_line(via, other)
+    assert via not in m.retired_controls
+    assert m.vertex_role(via) is VertexRole.TOPOLOGICAL
+    assert ("vertex_face_interior", via) in _vertex_issues(m)
+    m.remove_edge(line)
+    assert via not in m.retired_controls  # never silently re-retired
+    assert m.vertex_role(via) is VertexRole.TOPOLOGICAL
+    # as a control of a new arc: curve_control, still not retired
+    m2, _, _, via2, _ = _split_with_tags(True)
+    p, q = m2.add_point(0., 0., 9.), m2.add_point(1., 0., 9.)
+    arc = m2.add_arc(p, via2, q)
+    assert via2 not in m2.retired_controls
+    assert m2.vertex_role(via2) is VertexRole.CURVE_CONTROL
+    m2.remove_edge(arc)
+    assert m2.vertex_role(via2) is VertexRole.TOPOLOGICAL
+
+
+@pytest.mark.parametrize("use", ("endpoint", "control"))
+def test_a_shared_old_via_is_not_retired(use):
+    m = GeometryModel()
+    a, b, c, d = (m.add_point(float(i), 0., 0.) for i in range(4))
+    via = m.add_point(1., 1., 0.)
+    top = m.add_arc(a, via, b)
+    if use == "endpoint":
+        m.add_line(via, c)
+    else:
+        m.add_arc(c, via, d)
+    m.split_edge(top, .5)
+    assert via not in m.retired_controls
+    # the replaced arc no longer controls it: only its other (real) use remains
+    expected = VertexRole.TOPOLOGICAL if use == "endpoint" else VertexRole.CURVE_CONTROL
+    assert m.vertex_role(via) is expected
+
+
+def test_split_rollback_leaves_no_record():
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    via = m.add_point(1, 1, 0)
+    top = m.add_arc(a, via, b)
+    before = to_dict(m)
+    with pytest.raises(RuntimeError):
+        with m.transaction():
+            m.split_edge(top, .5)
+            assert via in m.retired_controls
+            raise RuntimeError
+    assert not m.retired_controls
+    after = to_dict(m)
+    # id counters are not rolled back (pre-existing); everything else is restored
+    for doc in (before, after):
+        doc.pop("checksum"), doc.pop("id_state", None)
+    assert after == before
+
+
+def test_clone_and_topology_snapshot_keep_the_record():
+    m, top, _, via, _ = _split_with_tags(False)
+    assert m.clone().retired_controls == {via: (top,)}
+    other = GeometryModel()
+    other.restore_topology(m.topology_snapshot())
+    assert other.retired_controls == {via: (top,)}
+
+
+def test_serialization_adds_the_record_only_when_present():
+    ordinary, _ = _tube("authored")
+    assert "retired_controls" not in to_dict(ordinary)
+    m, top, _, via, _ = _split_with_tags(False)
+    doc = to_dict(m)
+    assert doc["retired_controls"] == [{"vertex_id": via, "replaced_edges": [top]}]
+    assert doc["version"] >= 15
+    assert to_dict(from_dict(doc)) == doc
+
+
+def test_loading_rejects_inconsistent_records():
+    import copy
+    m, top, top_edges, via, _ = _split_with_tags(False)
+    good = to_dict(m)
+
+    def bad(mutate):
+        doc = copy.deepcopy(good)
+        mutate(doc)
+        with pytest.raises(GeometryError):
+            from_dict(doc)
+
+    bad(lambda d: d["retired_controls"].append(dict(d["retired_controls"][0])))   # duplicate
+    bad(lambda d: d["retired_controls"][0].update(vertex_id=10 ** 6))             # missing vertex
+    bad(lambda d: d["retired_controls"][0].update(replaced_edges=[top_edges[0]]))  # live edge
+    bad(lambda d: d["retired_controls"][0].update(replaced_edges=[10 ** 6]))       # unknown edge
+    bad(lambda d: d["retired_controls"][0].update(vertex_id=m.edges[top_edges[0]].start))  # used vertex
+    bad(lambda d: d.update(version=14))                                           # key before its version
+
+
+def test_cleaner_and_author_removal():
+    from anygeometry import cleaner
+    m, top, _, via, _ = _split_with_tags(False)
+    assert not cleaner._unused_vertex(m, via)
+    m.remove_vertex(via)  # authored data: the author may delete it
+    assert via not in m.vertices and via not in m.retired_controls
+
+
+def test_split_at_the_middle_matches_authored_middle():
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    via = m.add_point(1, 1, 0)
+    top = m.add_arc(a, via, b)
+    new_vertex, _ = m.split_edge(top, .5)
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    assert new_vertex in m.vertices

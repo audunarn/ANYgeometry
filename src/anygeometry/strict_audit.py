@@ -1405,7 +1405,7 @@ class _StrictAuditState:
         if callable(role_getter):
             role = role_getter(vertex_id)
             value = getattr(role, "value", role)
-            if str(value) in {"curve_control", "construction"}:
+            if str(value) in {"curve_control", "construction", "retired_control"}:
                 return True
             if str(value) in {"topological", "mixed"}:
                 return False

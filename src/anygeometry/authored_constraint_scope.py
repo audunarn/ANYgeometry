@@ -95,6 +95,7 @@ def _document_inventory(document):
             'groups': document['groups'], 'tags': document['tags'],
             'features': document.get('features', {}), 'extensions': document['extensions'],
             'metadata': metadata, 'construction_vertices': document['construction_vertices'],
+            'retired_controls': document.get('retired_controls', []),
             'coordinates': document['coordinates'],
         },
     }

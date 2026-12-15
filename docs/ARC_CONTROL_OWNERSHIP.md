@@ -24,28 +24,44 @@ authored directly as two arcs has plain (unmarked) via points: role
 2. **Audit.** `_is_control_only_vertex` is unchanged; it follows the role.
    A genuinely unshared vertex (no control use) remains `TOPOLOGICAL` and is
    audited.
-3. **Retirement of the replaced via point.** The kernel does not delete
-   user-authored data: the original via point of the replaced arc is not
-   construction-marked, so it is retained as an isolated point. An isolated
-   point lying on a seam is a real T-junction/interior-vertex ambiguity, so the
-   strict audit keeps reporting it (fail closed). The caller that authored the
-   point owns its retirement: record `via_vertex` before splitting, then
-   `remove_vertex` it on its own (disposable) model once
-   `edges_using_vertex` and `control_edges_using_vertex` are empty.
-   Kernel-owned via points are retired by the existing
-   `_retire_unreferenced_owned_control` path.
+3. **Retirement of the replaced via point (owner decision 135).** The split
+   operation retires the replaced arc's control role and keeps provenance; it
+   never deletes an authored point (deletion stays with the model author).
+   - `GeometryModel.retired_controls`: vertex id -> ids of the replaced edges it
+     controlled. The edge's replacements stay in `replacement_history()`.
+   - `VertexRole.RETIRED_CONTROL`; the strict audit treats it as control-only,
+     so a split model audits like the directly authored two-arc seam.
+   - Only arcs; only when the old via has no other edge use, attachment or
+     orientation member and is not construction-marked (kernel-owned vias are
+     still deleted by `_retire_unreferenced_owned_control`). Position, id, tags
+     and groups are untouched.
+   - Any later edge use of the point ends the retirement permanently (it is then
+     `topological`/`curve_control`/`mixed` from its real uses and audited as
+     such; deleting that edge does not re-retire it). The author may still
+     `remove_vertex` it, which drops the record. The cleaner never removes it.
+   - Persistence: schema version 15 adds an optional `retired_controls` list,
+     written only when non-empty (ordinary documents are byte-identical).
+     Loading rejects duplicates, missing vertices, vertices used by edges, live
+     or unknown replaced edges, and the key in a version below 15.
+   - Commit-time validation fails closed on the same conditions.
 
-## Owner question (open)
+## Owner questions (open)
 
-Should `split_edge` offer an opt-in (e.g. `retire_released_controls=True`)
-that removes the replaced arc's original via point when it is unused, untagged,
-ungrouped and unattached? Default stays "retain"; nothing is implemented.
+- Schema 15 versus an `anygeometry:` extension record (no version bump, older
+  readers would drop the record and report the stray again). Chosen: schema 15,
+  following the solid-regions/interior-edges precedent. Another branch that also
+  takes version 15 conflicts.
+- Reuse ends retirement for good and loses the via-to-edge link (the edge's
+  replacement stays in `replacement_history`).
+- Splines and the r4 split sites are not changed (their old controls are not
+  retired).
 
 ## Acceptance criteria
 
 - `tests/test_arc_control_ownership.py`: split arcs and directly authored arcs
   give identical roles and strict-audit results in both orientations, with and
-  without a save/reload round trip, once the caller retired its own old via.
+  without a save/reload round trip; the retired old via keeps id, position, tags, groups
+  and a provenance record, and the audit passes with no caller action.
 - Control that is also an endpoint, construction mark on an endpoint, and a
   genuinely unshared vertex still error / stay `MIXED`/`TOPOLOGICAL`.
 - Ordinary results bit-identical: an instrumented full-suite run records every

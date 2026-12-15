@@ -47,6 +47,7 @@ class VertexRole(StrEnum):
     TOPOLOGICAL = "topological"
     CURVE_CONTROL = "curve_control"
     CONSTRUCTION = "construction"
+    RETIRED_CONTROL = "retired_control"
     MIXED = "mixed"
 
 

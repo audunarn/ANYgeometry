@@ -116,6 +116,7 @@ def _unused_vertex(model, vertex, protected=None):
         protected = _protected_refs(model)
     return (not model.edges_using_vertex(vertex)
             and vertex not in model.construction_vertices
+            and vertex not in model.retired_controls
             and EntityRef('vertex', vertex) not in protected)
 
 def _polygon_data(model, face):
