@@ -80,15 +80,20 @@ def test_split_arcs_match_authored_arcs(reverse_top, reload):
     # the retained user via point (original rim control) is the only residue,
     # and it is still reported (fail closed), by identity
     m, edges = _tube("split", reverse_top)
+    if reload:
+        reloaded = _reload(m)
+        assert set(m.construction_vertices) == set(reloaded.construction_vertices)
+        assert set(_controls(m, edges)) <= set(reloaded.construction_vertices)
+        m = reloaded
     stray = [v for v in m.vertices if not m.edges_using_vertex(v)
              and not m.control_edges_using_vertex(v)]
     assert len(stray) == 1
     assert not reports["split"][1]
     assert _vertex_issues(m) == {("vertex_edge_t_junction", stray[0]),
                                  ("vertex_face_interior", stray[0])}
-    if reload:
-        assert set(m.construction_vertices) == set(_reload(m).construction_vertices)
-        assert set(_controls(m, edges)) <= set(_reload(m).construction_vertices)
+    # no issue other than those two, by code
+    assert set(reports["split"][2]) == {"vertex_edge_t_junction", "vertex_face_interior"}
+    assert sum(reports["split"][2].values()) == 2
 
 
 @pytest.mark.parametrize("reverse_top", (False, True))
