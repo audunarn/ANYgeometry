@@ -365,6 +365,8 @@ class GeometryModel:
         # face ID -> (revision, Face, sides, corners) of a topology Coons map;
         # same validity rule as ``_trim_loops_cache``.
         self._topology_corner_cache: Dict[int, Tuple[int, Face, Any, Any]] = {}
+        # face ID -> (key, Face, MaterialDomain); see ``_material_domain``.
+        self._material_domain_cache: Dict[int, Tuple[Any, Face, Any]] = {}
         # Exact edge-length tuple -> (lengths, total, cumulative) arrays.
         self._chain_arrays: Dict[
             Tuple[float, ...], Tuple[np.ndarray, float, np.ndarray]
@@ -2512,6 +2514,7 @@ class GeometryModel:
         made._revision = self._revision
         made._trim_loops_cache.clear()
         made._topology_corner_cache.clear()
+        made._material_domain_cache.clear()
         made._entity_versions = dict(self._entity_versions)
         made._units = self._units
         made._local_origin = np.array(self._local_origin, dtype=float, copy=True)
@@ -6946,7 +6949,19 @@ class GeometryModel:
             made = start + parameter*vector
             return made, parameter, float(np.linalg.norm(made-target))
         parameters = np.linspace(0.0, 1.0, 65)
-        samples = self.sample_edge(edge_id, parameters)
+        # The edge and (for an arc) its resolved circle are fixed for this
+        # search: resolve them once instead of in each of the ~100 evaluations
+        # (the same ``sample_arc`` / ``_sample_edge_object`` calls, same bits).
+        if isinstance(edge.curve, Arc):
+            frame = self._arc_frame(edge)
+
+            def sample(values: np.ndarray) -> np.ndarray:
+                return sample_arc(frame, values)
+        else:
+            def sample(values: np.ndarray) -> np.ndarray:
+                return self._sample_edge_object(edge, values)
+
+        samples = sample(parameters)
         index = int(np.argmin(np.linalg.norm(samples-target, axis=1)))
         lower = float(parameters[max(0, index-1)])
         upper = float(parameters[min(len(parameters)-1, index+1)])
@@ -6955,7 +6970,7 @@ class GeometryModel:
         second = lower+ratio*(upper-lower)
 
         def objective(parameter: float) -> float:
-            offset = self.sample_edge(edge_id, np.asarray([parameter]))[0]-target
+            offset = sample(np.asarray([parameter]))[0]-target
             return float(offset @ offset)
 
         first_value, second_value = objective(first), objective(second)
@@ -6969,7 +6984,7 @@ class GeometryModel:
                 second = lower+ratio*(upper-lower)
                 second_value = objective(second)
         parameter = 0.5*(lower+upper)
-        made = self.sample_edge(edge_id, np.asarray([parameter]))[0]
+        made = sample(np.asarray([parameter]))[0]
         return made, parameter, float(np.linalg.norm(made-target))
 
     def arc_frame(self, edge_id: int) -> ArcFrame:
@@ -7236,7 +7251,7 @@ class GeometryModel:
             owner = chart_model(self, face_id) if has_sweep_chart(face) else self
             from .nurbs_domain import chart_curve_of
             from .material_arrangement import MaterialDomain
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             curve = owner.edges[edge_id].curve
             chart_curve_of(domain, curve)
             return np.asarray(curve.chart(values), dtype=float).reshape(values.shape+(2,))
@@ -7851,6 +7866,43 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
+    def _material_domain(self, face_id: int):
+        """``MaterialDomain.from_model``, reused for default users while nothing it reads changed.
+
+        The domain is a function of the committed model and the ambient R4
+        state.  It is reused only outside a transaction, with every R4/R3
+        context and recorder at its default (those record coverage, ledgers or
+        main answers while building), for the same Face object at the same
+        revision, tolerance and per-edge decomposition-seam tags (``tag`` does
+        not advance the revision).  A refusal is never cached.
+        """
+
+        from . import material_arrangement as ma
+        if self._transaction_journal is not None:
+            return ma.MaterialDomain.from_model(self, face_id)
+        from . import r3_source_stations as r3, r4_stored_ruling_join as srj
+        from .r4_angular_patch import angular_patch_enabled
+        from . import r4_trim_membership as tm
+        ambient_default = not (
+            tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
+            or tm._coverage.get() is not None or tm._persisting.get() is not None
+            or ma._CONTEXTS_OFF_ROUTE.get() is not None or ma._MAIN_ANSWERS.get() is not None
+            or ma._PREDICATE_LEDGER.get() is not None
+        )
+        if not ambient_default:
+            return ma.MaterialDomain.from_model(self, face_id)
+        face = self._require_face(face_id)
+        from .entities import EntityRef
+        key = (self._revision, self._tolerance, tuple(
+            "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
+            for loop in (face.loop, *face.holes) for use in loop))
+        cached = self._material_domain_cache.get(int(face_id))
+        if cached is not None and cached[0] == key and cached[1] is face:
+            return cached[2]
+        domain = ma.MaterialDomain.from_model(self, face_id)
+        self._material_domain_cache[int(face_id)] = (key, face, domain)
+        return domain
+
     def _project_builtin_face_many(
         self,
         face_id: int,
@@ -7866,7 +7918,7 @@ class GeometryModel:
             from .material_arrangement import MaterialDomain
             from .r4_trim_membership import TrimMembershipRefusal
 
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             if domain.support is not surface and not _r4_model_contexts_on():
                 # An equal copy of the chart (document round trip, replace())
                 # is unsupported here; with both R4 contexts off it keeps
@@ -8084,7 +8136,7 @@ class GeometryModel:
 
             if not np.all(np.isfinite(candidate)):
                 return False
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             tolerance = self.tolerance.length
             return domain.contains_uv(candidate, tolerance)
         return self._face_contains_uv_polygons(
