@@ -23,22 +23,12 @@ def ring_storage(count, position):
     return position//2 if position % 2 == 0 else corners+position//2
 
 
-def is_faithful_binary64(true, literal):
-    """The ONE rounding rule: ``literal`` is a binary64 neighbour (faithful rounding) of the exact ``true`` value.
+def is_nearest_binary64(true, literal):
+    """The ONE rounding rule: ``literal`` is the nearest binary64 of the exact ``true`` value (Fractions, exact).
 
-    Exact in Fractions: ``literal`` must equal the true value or be one of the two adjacent binary64 numbers
-    bracketing it (so |literal - true| < 1 ulp). Change this predicate to change the rule.
+    Change this predicate to change the rule (owner decision 136: strict nearest, publisher rounds once).
     """
-    from math import nextafter, inf
-    true, literal = Q(true), Q(literal)
-    nearest = float(true)
-    if Q(nearest) == true:
-        candidates = {Q(nearest)}
-    elif Q(nearest) < true:
-        candidates = {Q(nearest), Q(nextafter(nearest, inf))}
-    else:
-        candidates = {Q(nearest), Q(nextafter(nearest, -inf))}
-    return literal in candidates
+    return Q(literal) == Q(float(Q(true)))
 
 
 def global_node_checks(cells):

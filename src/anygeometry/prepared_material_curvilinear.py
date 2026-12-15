@@ -807,15 +807,58 @@ def _uv_interval(support, curve, lo, hi):
     raise GeometryError('source boundary interval has no declared chart enclosure')
 
 
+def _exact_station_uv(reference, edge_id, t):
+    """Nearest binary64 of the exact true uv of an interior station whose true box is a point, else ``None``."""
+    if t in (0, 1):
+        return None
+    try:
+        box = reference.node(edge_id, t, None).box
+    except GeometryError:
+        return None
+    if len(box) != 2 or any(lo != hi for lo, hi in box):
+        return None
+    return tuple(float(lo) for lo, _hi in box)
+
+
+def _exact_station_xyz(model, source_faces, plane_references, edge_id, t, default):
+    """Nearest binary64 of the exact world point of the true station, from the first face that can give it."""
+    if t in (0, 1):
+        return default
+    for face_id in model.faces_using_edge(edge_id):
+        if face_id not in source_faces:
+            continue
+        if _exact_station_uv(plane_references[face_id], edge_id, t) is None:
+            continue
+        box = plane_references[face_id].node(edge_id, t, None).box
+        support = source_faces[face_id].support
+        try:
+            if isinstance(support, Plane):
+                from .planar_exact import ExactPlane
+                world = ExactPlane.from_plane(support).world(*(lo for lo, _hi in box))
+            elif isinstance(support, NurbsSurface):
+                world = support.exact_point(*(lo for lo, _hi in box))
+            else:
+                continue
+        except (GeometryError, ValueError, ArithmeticError):
+            continue
+        return tuple(float(x) for x in world)
+    return default
+
+
 def query_prepared_material_boundary_chords(model, regions, edge_intervals, *,
-        expected_revision=None, chord_error, cancellation_check=None, local_approximation=None):
+        expected_revision=None, chord_error, cancellation_check=None, local_approximation=None,
+        exact_stations=False):
+    """``exact_stations=True`` (the quadratic T6/Q8 route) publishes the literal uv and xyz of every INTERIOR
+    station as the single nearest-binary64 rounding of the exact rational station (plane/NURBS straight-uv edges
+    whose true station is a point). Off by default: the published rows of every other request are unchanged."""
     return _query_boundary_chords(model, regions, edge_intervals, expected_revision=expected_revision,
-        chord_error=chord_error, cancellation_check=cancellation_check, local_approximation=local_approximation)
+        chord_error=chord_error, cancellation_check=cancellation_check, local_approximation=local_approximation,
+        exact_stations=exact_stations)
 
 
 def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=None,
         chord_error, cancellation_check=None, local_approximation=None, references=None,
-        frozen_curves=None, terminal_bounds=None):
+        frozen_curves=None, terminal_bounds=None, exact_stations=False):
     # Private operation-local arithmetic only. All live receipt qualification below still runs.
     from .nurbs_metric import certify_projected_chart
     from .nurbs_domain import _exact_segment_distance, ChartContainmentUndecided
@@ -880,6 +923,9 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
                 raise GeometryError('local chord crosses a required trim corner station')
         xyz = tuple(tuple(float(v) for v in (model.vertex_position(edge.start) if t == 0 else
                     model.vertex_position(edge.end) if t == 1 else curve.evaluate(float(t)))) for t in (a, b))
+        if exact_stations:
+            xyz = tuple(_exact_station_xyz(model, source_faces, plane_references, handle.id, t, target)
+                        for t, target in zip((a, b), xyz))
         for t, target in zip((a, b), xyz):
             if t in (0, 1):
                 endpoint_error = max(sum(abs(x-Q(v)) for x, v in zip(point, target))
@@ -942,7 +988,9 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
                     true = plane_references[face_id].node(handle.id, t, vertex)
                     uv.append(tuple(float((lo+hi)/2) for lo, hi in true.box))
                 else:
-                    uv.append(tuple(float(x) for x in chart.domain.uv(occurrence_curve, float(t))))
+                    exact = _exact_station_uv(plane_references[face_id], handle.id, t) if exact_stations else None
+                    uv.append(exact if exact is not None else
+                              tuple(float(x) for x in chart.domain.uv(occurrence_curve, float(t))))
             uv = tuple(uv)
             q0, q1 = [tuple(map(Q, q)) for q in uv]
             for lo, hi in pieces:

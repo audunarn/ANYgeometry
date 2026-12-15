@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Quadratic route stations: `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes interior
+  station literals (uv and xyz) as the single nearest binary64 of the exact rational station; quadratic certification
+  requires exactly that rounding. Default requests are unchanged.
 - Quadratic material source cells: `certify_source_cells` (via `validate_prepared_material_curvilinear_cells`) now certifies literal
   T6 (6 ids) and serendipity Q8 (8 ids) cells, corner-first order with one shared midside per side, each quadratic boundary side
   bound by two half-interval references and checked for coverage over both halves; the whole quadratic reference map (strict

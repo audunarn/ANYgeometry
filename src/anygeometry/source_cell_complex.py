@@ -674,9 +674,9 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
                         # the proof runs on the TRUE rational station; the literal row is only its published rounding
                         literal = ring_uv[(side+offset) % len(ring)]
                         if all(lo == hi for lo, hi in true.box):
-                            from ._quadratic_source_cells import is_faithful_binary64
-                            if not all(is_faithful_binary64(lo, x) for (lo, _hi), x in zip(true.box, literal)):
-                                raise GeometryError('quadratic boundary station row is not a faithful rounding of its true source station')
+                            from ._quadratic_source_cells import is_nearest_binary64
+                            if not all(is_nearest_binary64(lo, x) for (lo, _hi), x in zip(true.box, literal)):
+                                raise GeometryError('quadratic boundary station row is not the nearest binary64 of its true source station')
                             true_uv[node] = tuple(lo for lo, _hi in true.box)
                             if any(Q(x) != lo for (lo, _hi), x in zip(true.box, literal)) and station_records is not None:
                                 known = station_records.get((face_id, node))

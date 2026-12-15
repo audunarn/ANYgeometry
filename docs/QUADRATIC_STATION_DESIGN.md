@@ -121,11 +121,16 @@ Tests in `tests/test_quadratic_source_cells.py` (fixtures from `seamProbes/test_
 5. **Rounding charge failure.** Rounding charge over budget: `GeometryError` (precision) rather than
    `SourceCellRefinementRequired`? *Default: `GeometryError`, since refinement cannot reduce it.*
 
-## Implementation status (provisional owner answers, 15 Dec 2026)
+## Implementation status (owner decision 136, 15 Dec 2026)
 
-* Rounding rule: **faithful** (either binary64 neighbour of the true station, exact in Fractions), one predicate
-  `_quadratic_source_cells.is_faithful_binary64`, because the chord publisher emits the lower neighbour at an offset
-  midside (0.6 against the nearest 0.6000000000000001). Nearest rounding (section 1) is NOT what is implemented.
+* Rounding rule: **nearest binary64** of the exact true station, one predicate
+  `_quadratic_source_cells.is_nearest_binary64` (no neighbour tolerance). The earlier provisional faithful rule is
+  superseded: the translated-plane case (origin (3,0,0), t = 813797257177/1099511627776) is 2.4 ulp off with the
+  float chord publisher, so faithful rounding could not hold.
+* The quadratic route requests the chords with `query_prepared_material_boundary_chords(..., exact_stations=True)`.
+  The flag (default False) makes the publisher derive the literal uv and xyz of every interior station with a
+  point true box from the exact rational station and round ONCE to nearest binary64 (Plane: `ExactPlane.world`,
+  NurbsSurface: `exact_point`). Without the flag the published rows of every request are unchanged.
 * The rounding charge is `|S_u|*d_u + |S_v|*d_v` (componentwise exact displacement bounds, `displacement_bounds`),
   on the tight union-of-pieces footprint, charged to every cell whose nodes carry a delta and published in its bound.
 * `station_correspondence` rows are sorted by (face, node) with one canonical incident edge per node (smallest
