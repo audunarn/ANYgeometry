@@ -1438,10 +1438,21 @@ class GeometryModel:
                 errors.append(
                     f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
                 )
-            elif not self._replacement_history.get(EntityRef("edge", edge_id)):
-                errors.append(
-                    f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
-                )
+            else:
+                descendants = self._replacement_history.get(EntityRef("edge", edge_id))
+                if not descendants:
+                    errors.append(
+                        f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
+                    )
+                elif any(
+                    ref.kind == "edge"
+                    and ref.id in self.edges
+                    and not isinstance(self.edges[ref.id].curve, Arc)
+                    for ref in descendants
+                ):
+                    errors.append(
+                        f"retired control vertex {vertex_id} names edge {edge_id}, which was not an arc"
+                    )
         return errors
 
     def _retired_control_is_clean(self, vertex_id: int) -> bool:
@@ -2476,8 +2487,13 @@ class GeometryModel:
         self._construction_vertices = dict(  # type: ignore[arg-type]
             snapshot.get("construction_vertices", {})
         )
+        def _integral(value: object) -> int:
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+                raise GeometryError(f"retired control id {value!r} is not an integer")
+            return int(value)
+
         self._retired_controls = {
-            int(vertex): tuple(int(edge) for edge in edges)
+            _integral(vertex): tuple(_integral(edge) for edge in edges)
             for vertex, edges in dict(snapshot.get("retired_controls", {})).items()  # type: ignore[arg-type]
         }
         self._replacements = list(snapshot.get("replacements", []))  # type: ignore[arg-type]
@@ -2752,6 +2768,17 @@ class GeometryModel:
                 journal.ownership_changes.add(key)
         previous = store.pop(identifier)
         self._detach_structural_incidence(kind, previous)
+        if journal is not None:
+            # a vertex that loses an attachment or orientation use may change role
+            # (retired controls included): let incremental audits revisit it
+            keys = ()
+            if kind == "attachment" and isinstance(previous, Attachment):
+                keys = (previous.source_key, previous.target_key)
+            elif kind == "member" and isinstance(previous, Member):
+                keys = (previous.orientation_reference,)
+            for ref in keys:
+                if ref is not None and ref[0] == "vertex":
+                    journal.ownership_changes.add(("vertex", int(ref[1])))
         return previous
 
     def _detach_structural_incidence(self, kind: str, value: object) -> None:
@@ -2851,6 +2878,13 @@ class GeometryModel:
                 self._orientation_members.setdefault(
                     value.orientation_reference, set()
                 ).add(value.id)
+                reference = value.orientation_reference
+                if (
+                    self._retired_controls
+                    and reference[0] == "vertex"
+                    and reference[1] in self._retired_controls
+                ):
+                    self._drop_retired_control(reference[1])
         elif kind == "attachment":
             assert isinstance(value, Attachment)
             self._target_attachments.setdefault(value.target_key, set()).add(value.id)

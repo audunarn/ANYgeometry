@@ -384,3 +384,59 @@ def test_an_attachment_on_a_retired_point_ends_the_retirement():
                      ParameterRange.point(0.), (ParameterRange.point(.5), ParameterRange.point(.5)),
                      source_kind="vertex", source_id=via, evidence=AttachmentEvidence.EXACT)
     assert via not in m.retired_controls
+
+
+# ---- Codex round 2 on decision 135
+def test_a_member_orientation_reference_ends_the_retirement():
+    m, top, _, via, _ = _split_with_tags(False)
+    a, b = m.add_point(5., 5., 9.), m.add_point(6., 5., 9.)
+    line = m.add_line(a, b)
+    m.add_member([line], orientation_reference=("vertex", via))
+    assert via not in m.retired_controls
+    assert ("vertex_face_interior", via) in _vertex_issues(m)
+    changed = m.audit_changed_region(m.last_change_set)
+    assert ("vertex_face_interior", via) in {
+        (i.code.value, e.id) for i in changed.issues for e in i.entities if e.kind == "vertex"}
+
+
+def test_loading_rejects_a_record_that_names_a_replaced_line():
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    line = m.add_line(a, b)
+    m.split_edge(line, .5)
+    stray = m.add_point(.5, 0, 0)
+    doc = to_dict(m)
+    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
+    doc["version"] = 15
+    with pytest.raises(GeometryError):
+        from_dict(_resign(doc))
+
+
+def test_restore_rejects_non_integral_ids():
+    m, top, _, via, _ = _split_with_tags(False)
+    snap = m.topology_snapshot()
+    other = GeometryModel()
+    for bad in ({via + .75: [top]}, {via: [top + .5]}):
+        snap["retired_controls"] = bad
+        with pytest.raises(GeometryError):
+            other.restore_topology(snap)
+
+
+def test_required_version_counts_an_empty_record_list():
+    from anygeometry.serialization import SCHEMA, required_version
+    assert required_version({"schema": SCHEMA, "retired_controls": []}) >= 15
+
+
+def test_incremental_audit_sees_an_attachment_or_member_leave_a_vertex():
+    from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind,
+                             ParameterRange)
+    m, top, _, via, _ = _split_with_tags(False)
+    face = next(iter(m.faces))
+    att = m.add_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, face,
+                           ParameterRange.point(0.), (ParameterRange.point(.5), ParameterRange.point(.5)),
+                           source_kind="vertex", source_id=via, evidence=AttachmentEvidence.EXACT)
+    m.remove_attachment(att)
+    assert ("vertex_face_interior", via) in _vertex_issues(m)
+    changed = m.audit_changed_region(m.last_change_set)
+    assert ("vertex_face_interior", via) in {
+        (i.code.value, e.id) for i in changed.issues for e in i.entities if e.kind == "vertex"}

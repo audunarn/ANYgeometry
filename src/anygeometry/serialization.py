@@ -124,7 +124,7 @@ def required_version(record: object) -> int:
                 version = max(version, _SOLID_VERSION)
             if value.get("schema") == SCHEMA and value.get("interior_edges"):
                 version = max(version, _INTERIOR_EDGE_VERSION)
-            if value.get("schema") == SCHEMA and value.get("retired_controls"):
+            if value.get("schema") == SCHEMA and "retired_controls" in value:
                 version = max(version, _RETIRED_CONTROL_VERSION)
             kind = value.get("type")
             if isinstance(kind, str):
