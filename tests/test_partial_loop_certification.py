@@ -251,7 +251,8 @@ def test_both_sine_halves_that_do_not_meet_are_not_a_boundary():
 
 def test_fold_gap_is_not_admitted_by_a_widened_band():
     """A query off the support widens the walk's band (QueryTrim adds its offset); a gap of 1.5e-8 between the
-    anchored halves must still refuse at the widened 1.8e-8."""
+    anchored halves refuses at the REQUESTED 1e-8 whatever the offset (the contract: a gap within the requested
+    band is the band's; a gap beyond it is an open fold)."""
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_angular_loop import AngularLoop
     from anygeometry.r4_default_ordering import StoredChart
@@ -270,20 +271,15 @@ def test_fold_gap_is_not_admitted_by_a_widened_band():
         upper = CylinderIntersectionCurve(first, second, -.5, .999999983, 1, "both_sine")
         loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
         walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
-        for band in (1e-8, 1.8e-8):
-            with pytest.raises(TrimMembershipRefusal) as caught:
-                walk._check_fold_continuity(Canonical(1), band)
-            assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
-    for band in (1e-8, 1.8e-8):
         with pytest.raises(TrimMembershipRefusal) as caught:
-            walk._check_fold_continuity(engine, band)
+            walk.require_fold_continuity(1e-8)
         assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
+        walk.require_fold_continuity(2e-8)                  # the gap is inside a requested 2e-8 band
 
 
 def test_projected_fold_continuity_measures_the_lifted_patch_points():
     """The two halves of this branch are 4.0e-6 apart in space but 4.7e-5 apart between the patch points of their
-    lifts on the second carrier's chart: the projected check refuses at 5e-6 (and, being beyond the rounding of the
-    stored anchors, at any wider band)."""
+    lifts on the second carrier's chart: the projected check refuses at 5e-6."""
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_angular_loop import AngularLoop
     from anygeometry.r4_default_ordering import StoredChart
@@ -300,8 +296,6 @@ def test_projected_fold_continuity_measures_the_lifted_patch_points():
     with pytest.raises(TrimMembershipRefusal) as caught:
         walk._check_fold_continuity(engine, 5e-6, projected=True)
     assert caught.value.predicate == "angular_loop_closure" and "both_sine" in caught.value.reason
-    with pytest.raises(TrimMembershipRefusal):          # beyond the anchors' rounding, whatever the band
-        walk._check_fold_continuity(engine, 1e-4, projected=True)
 
 
 def test_neighbour_sector_station_lifts_on_an_ordinary_face():
@@ -388,7 +382,7 @@ def test_both_sine_halves_meet_to_the_rounding_of_a_large_angle(flip):
 
 
 def test_fold_gap_is_refused_at_a_large_angle_too():
-    """The angle factor scales the cap with the anchors' rounding only: a 1.5e-8 gap at band 1.8e-8 still refuses."""
+    """A 1.5e-8 gap is an open fold at the requested 1e-8, at every angle and axial offset."""
     for shift, offset in ((6., 4096.), (12., 2e6)):        # a large angle must not amplify an axial offset
         _large_angle_open_fold(shift, offset)
 
@@ -406,7 +400,43 @@ def _large_angle_open_fold(shift, offset):
     upper = CylinderIntersectionCurve(first, second, -.5+shift, .999999983, 1, "both_sine")
     lower = EllipticArc((0, 0, -1), (c, sn, 0), (-sn, c, 0), .499999983-.5, -.999999983)
     loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
-    for band in (1e-8, 1.8e-8):
-        with pytest.raises(TrimMembershipRefusal) as caught:
-            AngularLoop.bind(StoredChart.bind(1, first), loop)._check_fold_continuity(Canonical(1), band)
-        assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        AngularLoop.bind(StoredChart.bind(1, first), loop).require_fold_continuity(1e-8)
+    assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
+
+
+def test_open_fold_is_refused_at_the_requested_tolerance_not_the_query_widened_band():
+    """A query off the support widens the band QueryTrim hands the walk; the continuity of the fold is a property
+    of the loop and is checked at the REQUESTED tolerance. Codex confirmation High: an axial offset 2e6, a 1.78e-9
+    anchor mismatch, tolerance 1e-9, query moved 1.7e-8 off the support."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_default_ordering import StoredChart
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+    from anygeometry.material_arrangement import ArrangementPath
+
+    offset = 2e6
+    first = Cylinder((0, 0, -offset), (0, 0, 1), (1, 0, 0), 1., 2*offset, -.6, 1.2)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), sin(.5), 4., -1., 2.)
+    upper = CylinderIntersectionCurve(first, second, -.5, .9999999979758497, 1, "both_sine")
+    lower = EllipticArc((0, 0, -1), (1, 0, 0), (0, 1, 0), .4999999979758497-.5, -.9999999979758497)
+    loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
+    walk = AngularLoop.bind(StoredChart.bind(1, first), loop)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        walk.require_fold_continuity(1e-9)
+    assert caught.value.predicate == "angular_loop_closure" and "meet within the band" in caught.value.reason
+    walk.require_fold_continuity(1e-6)                       # a loop whose halves meet within the band binds
+
+
+def test_fold_continuity_is_checked_by_the_query_trim_at_the_requested_tolerance():
+    """QueryTrim checks every loop's fold continuity before the widened classification."""
+    from anygeometry import r4_query_trim
+
+    calls = []
+
+    class Loop:
+        def require_fold_continuity(self, tolerance, check=None):
+            calls.append(tolerance)
+
+    r4_query_trim._require_fold_continuity((Loop(), (Loop(),)), 3)
+    assert calls == [3, 3]

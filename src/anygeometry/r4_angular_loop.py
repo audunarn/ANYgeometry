@@ -1251,6 +1251,20 @@ class AngularLoop:
                            for position in range(len(spans)))
         return spans, partitions, connectors
 
+    def require_fold_continuity(self, tolerance, check=None):
+        """Refuse unless the anchored halves of every both_sine fold meet within the REQUESTED ``tolerance`` (the
+        projected measure of a point query). A query off the support widens the band its walk is given by its
+        offset; the continuity of the loop does not depend on the query, so the caller checks it here first."""
+        self._require_bound_storage()
+        engine = Canonical(1)
+        tolerance = exact(tolerance)-_station_error()
+        if tolerance < 0:
+            self.chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+        try:
+            self._check_fold_continuity(engine, tolerance, check, True)
+        except _BudgetExhausted:
+            self.chart.refuse("angular_loop_closure", "both_sine halves cannot be enclosed at 1/2")
+
     def _check_fold_continuity(self, engine, tolerance, check=None, projected=False):
         """Refuse unless the two anchored halves of every both_sine cylinder branch meet at 1/2 within ``tolerance``
         (less the radial errors; ``projected``: measured between the patch points of their lifts, as the projected
@@ -1288,15 +1302,9 @@ class AngularLoop:
                     errors.append(_radial_error(engine, chart, (x, y, _z), rho))
                 margin = tolerance-sum(errors)
             gap = _squared(engine, points[0], points[1])
-            # The halves are one curve: they must agree to the rounding of the stored anchors, whatever band the
-            # query widens (a query off the support widens it), and within the band itself.
-            scale = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point)
-            # The anchors' rounding grows with the angle magnitude too (ulp(theta)*R at theta ~ 2*pi*k).
-            angle = max(1, abs(Fraction(curve.start_angle)), abs(Fraction(curve.start_angle)+Fraction(curve.sweep_angle)))
-            # ...through the radius only (x, y), not an axial offset: coordinate rounding plus angular rounding.
-            radial = 1+max(max(abs(v.lo), abs(v.hi)) for point in points for v in point[:2])
-            rounding = (scale+radial*angle)*Fraction(1, 2**50)
-            limit = min(margin, rounding)
+            # The halves are one curve: they must agree within the band (a query off the support widens the band
+            # its walk gets; QueryTrim checks the requested tolerance first, ``require_fold_continuity``).
+            limit = margin
             if margin < 0 or (1+self.metric_error)*gap.hi > limit*limit:
                 chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")
         if sum(type(item) is tuple and item[0] == "fold continuity" for item in self._memo) >= 64:

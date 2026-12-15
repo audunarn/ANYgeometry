@@ -174,6 +174,7 @@ class QueryTrim:
         # |P - S| <= offset from it. Interior/Exterior with
         # the band widened by the offset, or Boundary with it narrowed, hold
         # for P itself (closed material, owner decision 2026-12-09).
+        _require_fold_continuity((outer, holes), tolerance)
         wide = _combine(outer, holes, uv, tolerance + offset, self._memo)
         if wide != "Boundary" or offset == 0:
             return wide, True
@@ -187,6 +188,15 @@ class QueryTrim:
         # Narrow Interior: S is inside, so P is in the closed material, but
         # |P - boundary| may lie on either side of the tolerance.
         return narrow, narrow == "Boundary"
+
+
+def _require_fold_continuity(loops, tolerance):
+    """Each loop's fold continuity at the requested tolerance, before the walks get the widened band."""
+    outer, holes = loops
+    for loop in (outer, *holes):
+        require = getattr(loop, "require_fold_continuity", None)
+        if require is not None:
+            require(tolerance)
 
 
 def _combine(outer, holes, uv, band, memo):
