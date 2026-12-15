@@ -1439,21 +1439,43 @@ class GeometryModel:
                     f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
                 )
             else:
-                descendants = self._replacement_history.get(EntityRef("edge", edge_id))
-                if not descendants:
-                    errors.append(
-                        f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
-                    )
-                elif any(
-                    ref.kind == "edge"
-                    and ref.id in self.edges
-                    and not isinstance(self.edges[ref.id].curve, Arc)
-                    for ref in descendants
-                ):
-                    errors.append(
-                        f"retired control vertex {vertex_id} names edge {edge_id}, which was not an arc"
-                    )
+                errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
         return errors
+
+    def _retired_provenance_errors(self, vertex_id: int, edge_id: int) -> List[str]:
+        """The replaced edge must trace to live arcs that the retired point lies on."""
+
+        if not self._replacement_history.get(EntityRef("edge", edge_id)):
+            return [
+                f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
+            ]
+        leaves: List[int] = []
+        stack = [EntityRef("edge", edge_id)]
+        seen: Set[EntityRef] = set()
+        while stack:
+            ref = stack.pop()
+            if ref in seen:
+                continue
+            seen.add(ref)
+            if ref.id in self.edges and ref.kind == "edge":
+                leaves.append(ref.id)
+            else:
+                stack.extend(self._replacement_history.get(ref, ()))
+        if any(not isinstance(self.edges[leaf].curve, Arc) for leaf in leaves):
+            return [
+                f"retired control vertex {vertex_id} names edge {edge_id}, which was not an arc"
+            ]
+        if not leaves:
+            return []  # the seam no longer exists; nothing is left to suppress
+        position = self.vertex_position(vertex_id)
+        for leaf in leaves:
+            _closest, _parameter, distance = self.closest_edge_point(leaf, position)
+            tolerance = self.tolerance.effective_length(self.edge_length(leaf))
+            if distance <= tolerance:
+                return []
+        return [
+            f"retired control vertex {vertex_id} does not lie on the arcs that replaced edge {edge_id}"
+        ]
 
     def _retired_control_is_clean(self, vertex_id: int) -> bool:
         """A retired point stays retired only while nothing else uses it."""
@@ -2751,6 +2773,16 @@ class GeometryModel:
             self._detach_structural_incidence(kind, previous)
         store[identifier] = value
         self._attach_structural_incidence(kind, value)
+        if self._retired_controls:
+            # any new attachment/orientation use ends a retirement (fail closed)
+            keys = ()
+            if kind == "attachment" and isinstance(value, Attachment):
+                keys = (value.target_key, value.source_key)
+            elif kind == "member" and isinstance(value, Member):
+                keys = (value.orientation_reference,)
+            for ref in keys:
+                if ref is not None and ref[0] == "vertex" and ref[1] in self._retired_controls:
+                    self._drop_retired_control(int(ref[1]))
 
     def _delete_structural(self, kind: str, identifier: int) -> object:
         store = self._structural_store(kind)
@@ -2878,21 +2910,10 @@ class GeometryModel:
                 self._orientation_members.setdefault(
                     value.orientation_reference, set()
                 ).add(value.id)
-                reference = value.orientation_reference
-                if (
-                    self._retired_controls
-                    and reference[0] == "vertex"
-                    and reference[1] in self._retired_controls
-                ):
-                    self._drop_retired_control(reference[1])
         elif kind == "attachment":
             assert isinstance(value, Attachment)
             self._target_attachments.setdefault(value.target_key, set()).add(value.id)
             self._source_attachments.setdefault(value.source_key, set()).add(value.id)
-            if self._retired_controls:
-                for key in (value.target_key, value.source_key):
-                    if key[0] == "vertex" and key[1] in self._retired_controls:
-                        self._drop_retired_control(key[1])
             if value.member_id is not None:
                 self._member_attachments.setdefault(value.member_id, set()).add(value.id)
             if value.sheet_id is not None:

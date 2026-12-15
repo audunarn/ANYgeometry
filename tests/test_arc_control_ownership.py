@@ -440,3 +440,50 @@ def test_incremental_audit_sees_an_attachment_or_member_leave_a_vertex():
     changed = m.audit_changed_region(m.last_change_set)
     assert ("vertex_face_interior", via) in {
         (i.code.value, e.id) for i in changed.issues for e in i.entities if e.kind == "vertex"}
+
+
+# ---- Codex round 3 on decision 135
+def test_loading_traces_provenance_to_live_arcs_and_checks_the_via_lies_on_them():
+    m = GeometryModel()
+    a, b = m.add_point(0, 0, 0), m.add_point(2, 0, 0)
+    line = m.add_line(a, b)
+    _, (c1, c2) = m.split_edge(line, .5)
+    m.split_edge(c1, .5)
+    m.split_edge(c2, .5)           # the original line now has only grand-children
+    stray = m.add_point(.5, 0, 0)
+    doc = to_dict(m)
+    doc["retired_controls"] = [{"vertex_id": stray, "replaced_edges": [line]}]
+    doc["version"] = 15
+    with pytest.raises(GeometryError):
+        from_dict(_resign(doc))
+    # a genuine replaced arc attributed to a point that is not on it
+    m2, top, _, via, _ = _split_with_tags(False)
+    far = m2.add_point(7., 7., 7.)
+    doc = to_dict(m2)
+    doc["retired_controls"].append({"vertex_id": far, "replaced_edges": [top]})
+    with pytest.raises(GeometryError):
+        from_dict(_resign(doc))
+
+
+def test_restore_rejects_a_conflicting_record_instead_of_dropping_it():
+    m, top, _, via, _ = _split_with_tags(False)
+    a, b = m.add_point(5., 5., 9.), m.add_point(6., 5., 9.)
+    line = m.add_line(a, b)
+    free = m.add_point(8., 8., 8.)
+    member = m.add_member([line], orientation_reference=("vertex", free))
+    snap = m.topology_snapshot()
+    snap["retired_controls"] = {free: (9999,)}
+    other = GeometryModel()
+    with pytest.raises(GeometryError):
+        other.restore_topology(snap)
+
+
+def test_a_copied_retired_point_is_a_plain_authored_point():
+    """Documented limit: insertion carries no retirement (its replaced edge is not copied)."""
+    from anygeometry.editing import insert_model
+    m, top, _, via, _ = _split_with_tags(False)
+    dest = GeometryModel()
+    result = insert_model(dest, m)
+    assert not dest.retired_controls
+    copy = result.mapped(EntityRef("vertex", via)).id
+    assert dest.vertex_role(copy) is VertexRole.TOPOLOGICAL
