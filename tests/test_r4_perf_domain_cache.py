@@ -83,3 +83,98 @@ def test_the_pruned_boundary_search_returns_the_loop_order_winner():
                         if best is None or distance < best[0]:
                             best = (distance, candidate)
                 assert np.array_equal(model._closest_face_boundary_point(face_id, point), best[1])
+
+
+def _golden_reference(model, edge_id, point):
+    """The arc golden-section search with every evaluation through ``sample_arc`` (R4 tip 04f3774)."""
+    from anygeometry.curves import sample_arc
+    frame = model.arc_frame(edge_id)
+    target = np.asarray(point, dtype=float)
+    parameters = np.linspace(0.0, 1.0, 65)
+    index = int(np.argmin(np.linalg.norm(sample_arc(frame, parameters)-target, axis=1)))
+    lower, upper = float(parameters[max(0, index-1)]), float(parameters[min(64, index+1)])
+    ratio = 0.5*(np.sqrt(5.0)-1.0)
+    first, second = upper-ratio*(upper-lower), lower+ratio*(upper-lower)
+
+    def objective(parameter):
+        offset = sample_arc(frame, np.asarray([parameter]))[0]-target
+        return float(offset @ offset)
+
+    first_value, second_value = objective(first), objective(second)
+    for _ in range(48):
+        if first_value <= second_value:
+            upper, second, second_value = second, first, first_value
+            first = upper-ratio*(upper-lower)
+            first_value = objective(first)
+        else:
+            lower, first, first_value = first, second, second_value
+            second = lower+ratio*(upper-lower)
+            second_value = objective(second)
+    parameter = 0.5*(lower+upper)
+    made = sample_arc(frame, np.asarray([parameter]))[0]
+    return made, parameter, float(np.linalg.norm(made-target))
+
+
+def test_the_arc_search_evaluates_on_floats_with_the_same_bits(monkeypatch):
+    from anygeometry import model as model_module
+    from anygeometry.curves import Arc
+    model = make_cone(.5, 1.5, 3., circumferential_segments=5)
+    arcs = [edge_id for edge_id, edge in sorted(model.edges.items()) if isinstance(edge.curve, Arc)]
+    points = np.vstack([np.random.default_rng(5).uniform(-3., 3., (30, 3)),
+                        np.random.default_rng(6).uniform(-1e-3, 1e-3, (5, 3)) + model.arc_frame(arcs[0]).center])
+    for edge_id in arcs:
+        for point in points:
+            made, parameter, distance = model.closest_edge_point(edge_id, point)
+            reference = _golden_reference(model, edge_id, point)
+            assert np.array_equal(made, reference[0]) and parameter == reference[1] and distance == reference[2]
+    calls = []
+    original = model_module.sample_arc
+    monkeypatch.setattr(model_module, "sample_arc", lambda *args: calls.append(1) or original(*args))
+    model.closest_edge_point(arcs[0], points[0])
+    assert len(calls) <= 2                       # the 65-point grid and the returned point only
+
+
+def test_an_arc_whose_sweep_cannot_hold_the_nearest_point_is_not_searched(monkeypatch):
+    from anygeometry.curves import Arc
+    model = make_cylinder(1., 3., circumferential_segments=8)
+    face_id = sorted(model.faces)[0]
+    support = model.faces[face_id].parameterization or model.faces[face_id].surface
+    # 30 degrees before the face's sweep, just above the start cap: the full cap circle
+    # (0.2 away) is nearer than the start ruling (~0.52), its swept arc (>= ~0.55) is not.
+    angle = support.start_angle - (np.pi/6 if support.sweep_angle > 0 else -np.pi/6)
+    radial = np.cos(angle)*support.radial_direction + np.sin(angle)*support.circumferential_direction
+    point = support.origin + radial + 0.2*support.axis
+    searched = []
+    original = type(model).closest_edge_point
+
+    def counted(self, edge_id, target):
+        searched.append(isinstance(self.edges[edge_id].curve, Arc))
+        return original(self, edge_id, target)
+
+    monkeypatch.setattr(type(model), "closest_edge_point", counted)
+    found = model._closest_face_boundary_point(face_id, point)
+    assert not any(searched)
+    monkeypatch.undo()
+    best = None
+    for item in model.faces[face_id].loop:
+        candidate, _t, distance = model.closest_edge_point(item.edge, point)
+        if best is None or distance < best[0]:
+            best = (distance, candidate)
+    assert np.array_equal(found, best[1])
+
+
+def test_the_pruned_boundary_search_near_caps_and_vertices_returns_the_loop_order_winner():
+    for model in (make_cone(.5, 1.5, 3., circumferential_segments=7), make_cylinder(1., 3., circumferential_segments=6)):
+        rng = np.random.default_rng(12)
+        vertices = np.array([model.vertex_position(v) for v in sorted(model.vertices)])
+        points = np.vstack([vertices[rng.integers(len(vertices), size=60)] + rng.normal(scale=scale, size=(60, 3))
+                            for scale in (1e-9, 1e-4, 0.05, 0.5)])
+        for face_id in sorted(model.faces):
+            face = model.faces[face_id]
+            for point in points:
+                best = None
+                for item in face.loop:
+                    candidate, _t, distance = model.closest_edge_point(item.edge, point)
+                    if best is None or distance < best[0]:
+                        best = (distance, candidate)
+                assert np.array_equal(model._closest_face_boundary_point(face_id, point), best[1])

@@ -6969,9 +6969,31 @@ class GeometryModel:
         first = upper-ratio*(upper-lower)
         second = lower+ratio*(upper-lower)
 
-        def objective(parameter: float) -> float:
-            offset = sample(np.asarray([parameter]))[0]-target
-            return float(offset @ offset)
+        if isinstance(edge.curve, Arc):
+            # The same IEEE operations as ``sample(np.asarray([parameter]))[0] - target``
+            # (``sample_arc``: angle = t*sweep, center + radius*(cos*e1 + sin*e2)), one
+            # correctly rounded product or sum at a time and in the same order, on
+            # Python floats instead of 1x3 arrays; cos and sin still come from numpy's
+            # own loop on a one-element array and the dot product from ``@`` on a
+            # contiguous (3,) float64 array, so every objective value has the same bits.
+            cx, cy, cz = (float(value) for value in frame.center)
+            ax, ay, az = (float(value) for value in frame.e1)
+            bx, by, bz = (float(value) for value in frame.e2)
+            radius, sweep = frame.radius, frame.sweep
+            tx, ty, tz = (float(value) for value in target)
+            cos, sin, array = np.cos, np.sin, np.array
+
+            def objective(parameter: float) -> float:
+                angle = array((parameter*sweep,), dtype=float)
+                c, s = float(cos(angle)[0]), float(sin(angle)[0])
+                offset = array((cx + radius*(c*ax + s*bx) - tx,
+                                cy + radius*(c*ay + s*by) - ty,
+                                cz + radius*(c*az + s*bz) - tz), dtype=float)
+                return float(offset @ offset)
+        else:
+            def objective(parameter: float) -> float:
+                offset = sample(np.asarray([parameter]))[0]-target
+                return float(offset @ offset)
 
         first_value, second_value = objective(first), objective(second)
         for _ in range(48):
@@ -8380,8 +8402,9 @@ class GeometryModel:
     def _arc_circle_distance_bound(self, edge: Edge, target: np.ndarray) -> float | None:
         """A rigorous lower bound of the distance from ``target`` to the arc, or ``None``.
 
-        The distance to the full circle of the arc's orthonormal frame, reduced
-        by a margin of 1e-9 of the geometry's scale (rounding is ~1e-16)."""
+        The distance to the full circle of the arc's orthonormal frame (or to the
+        nearer endpoint when the query's angle is clearly outside the sweep),
+        reduced by a margin of 1e-6 of the geometry's scale (rounding is ~1e-16)."""
 
         frame = self._arc_frame(edge)
         e1, e2 = frame.e1, frame.e2
@@ -8391,10 +8414,30 @@ class GeometryModel:
         offset = target - frame.center
         x, y = float(offset @ e1), float(offset @ e2)
         out_of_plane_squared = max(float(offset @ offset) - x * x - y * y, 0.0)
-        scale = float(np.linalg.norm(offset)) + float(frame.radius) + 1.0
-        bound = float(np.sqrt(out_of_plane_squared + (np.hypot(x, y) - float(frame.radius)) ** 2))
+        scale = float(np.linalg.norm(offset)) + float(frame.radius) + 1.0 + float(np.linalg.norm(frame.center))
+        bound =float(np.sqrt(out_of_plane_squared + (np.hypot(x, y) - float(frame.radius)) ** 2))
+        if not np.isfinite(bound):
+            return None
+        # Along the circle the squared distance is h^2 + rho^2 + R^2 - 2 rho R cos(theta - phi):
+        # it grows with the angular distance from the query's angle phi.  When phi lies
+        # clearly outside the swept range [min(0, sweep), max(0, sweep)] (by more than
+        # 1e-6 rad, far above the rounding of phi while rho >= 1e-6 x scale), the nearest
+        # arc point is an endpoint, so the nearer endpoint is a lower bound as well.
+        radial = float(np.hypot(x, y))
+        sweep = float(frame.sweep)
+        margin = 1e-6
+        full = 2.0 * float(np.pi)
+        if radial >= 1e-6 * scale and abs(sweep) + 2.0 * margin < full:
+            phi = float(np.arctan2(y, x))
+            low, high = min(0.0, sweep) - margin, max(0.0, sweep) + margin
+            if not any(low <= phi + turn * full <= high for turn in (-2, -1, 0, 1, 2)):
+                end = float(frame.radius) * (np.cos(sweep) * e1 + np.sin(sweep) * e2)
+                start = float(frame.radius) * e1
+                nearest = min(float(np.linalg.norm(offset - start)), float(np.linalg.norm(offset - end)))
+                if np.isfinite(nearest):
+                    bound = max(bound, nearest)
         # out_of_plane_squared is a difference of squares: allow its cancellation error too.
-        return max(bound - 1e-6 * scale, 0.0) if np.isfinite(bound) else None
+        return max(bound - 1e-6 * scale, 0.0)
 
     def face_normal(self, face_id: int, u: float, v: float) -> np.ndarray:
         """Deterministic unit normal, including topology-backed Coons faces."""
