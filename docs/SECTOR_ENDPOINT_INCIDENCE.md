@@ -1,6 +1,10 @@
 # Sector endpoint incidence for plane/cylinder rulings
 
-## Open owner questions (yes/no, recommended answer first)
+## Owner answers (2026-12-15, decision 137: all recommendations accepted)
+
+Answers: 1 NO (typed refusal stays), 2 separate future slice, 3 NO (opt-in stays default-off; decision A and the four pinned tests unchanged).
+
+## Owner questions as asked (yes/no, recommended answer first)
 
 1. Snap in-tolerance offsets (a web within tolerance, about 1e-12, of a sector seam but not at binary64
    distance) onto the seam so the opt-in also plans them? **Recommend NO.** That moves the web / reinterprets the
