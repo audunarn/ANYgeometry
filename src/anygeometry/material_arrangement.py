@@ -538,14 +538,14 @@ def _carrier_preserved(matrix, first, support) -> bool:
 
 
 def _published_proof_applies(curve, support) -> bool:
-    """G30: ``curve`` is a transformed LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart with a nonlinear
-    ruling quadratic on a Cylinder/Cone face (``_clamped_radical_on_face(..., published=True)`` bounds all of its
-    published points); untransformed traces keep the exact-branch certificate alone (unchanged)."""
-    from .quadric_curves import IDENTITY
+    """G30: ``curve`` is a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart with a nonlinear ruling quadratic
+    on a Cylinder/Cone face (``_clamped_radical_on_face(..., published=True)`` bounds all of its published points).
+    G32: untransformed traces too (the proof is the same with the identity transform); the caller tries it only
+    where the exact-branch certificate (or its clamped-radicand check) refused, so a proved answer is unchanged."""
     if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve) or type(support) not in (Cylinder, Cone):
         return False
     try:
-        return (curve.transform != IDENTITY and curve.parameterization == "linear" and not curve.plan().linear)
+        return curve.parameterization == "linear" and not curve.plan().linear
     except (GeometryError, *_ADMISSION_ERRORS, AttributeError):
         return False
 
@@ -913,7 +913,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     # origin, through the curve's transform), ``F'(x) = mu Q(x) + D(x)`` with ``Q`` the plan's second quadric and
     # ``mu`` the ratio of the traces of their matrices (1 for the face's own Cylinder, untransformed).
     on_first = False
-    if quadric and matrix is None:
+    if quadric and matrix is None and not published:    # G32: the published proof never takes the G27 shortcut
         from .quadric_algebra import RuledSupport
         try:
             on_first = RuledSupport.from_surface(support) == curve.first
@@ -1581,8 +1581,8 @@ def _require_trace_on_face(domain, curve, tolerance, check):
             raise
         proved, cause = False, error
     if not proved and _published_proof_applies(curve, support):
-        # G30: a TRANSFORMED linear trace whose exact-branch certificate refused (the transform takes the branch off
-        # the stored carrier, so no identity applies) is proved by its PUBLISHED points instead: every point the
+        # G30: a linear trace whose exact-branch certificate refused (G32: transformed or not; e.g. a carrier the
+        # certificate does not model) is proved by its PUBLISHED points instead: every point the
         # evaluator publishes at a binary64 parameter is bounded in the face frame (``_clamped_radical_on_face``
         # with the first-support shortcut off: ``positive``/``near``/the evaluator itself on every box).
         try:
