@@ -587,6 +587,15 @@ def test_default_published_nurbs_xyz_that_is_not_the_nearest_is_refused_even_whe
     certify(exact, (q8(*exact),), error=.5)
 
 
+def test_failed_exact_station_lookup_publishes_default_rows_that_certification_refuses(monkeypatch):
+    import anygeometry.prepared_material_curvilinear as pmc
+    monkeypatch.setattr(pmc, '_exact_station_uv', lambda reference, edge_id, t: None)
+    local = patch(low=.1, high=.9, exact_stations=True)
+    monkeypatch.undo()
+    with pytest.raises(GeometryError, match='nearest binary64'):
+        certify(local, (q8(*local),), error=.5)
+
+
 def test_rounding_charge_enters_the_published_bound(monkeypatch):
     import anygeometry._quadratic_source_cells as qc
     local = offset_plate()
