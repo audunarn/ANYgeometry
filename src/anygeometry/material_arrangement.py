@@ -541,11 +541,15 @@ def _published_proof_applies(curve, support) -> bool:
     """G30: ``curve`` is a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart with a nonlinear ruling quadratic
     on a Cylinder/Cone face (``_clamped_radical_on_face(..., published=True)`` bounds all of its published points).
     G32: untransformed traces too (the proof is the same with the identity transform); the caller tries it only
-    where the exact-branch certificate (or its clamped-radicand check) refused, so a proved answer is unchanged."""
+    where the exact-branch certificate (or its clamped-radicand check) refused, so a proved answer is unchanged.
+    G33: linear PLANS too (a plane cut, ``s = -C/B``): the proof bounds the evaluator's float quotient and charges the
+    published point as for a radical (``linear_root``), e.g. where the certificate's tangent-half-angle chart cannot
+    cross ``u = pi``. Anchored (fold) charts stay excluded (G25: no model of their anchored radical)."""
     if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve) or type(support) not in (Cylinder, Cone):
         return False
     try:
-        return curve.parameterization == "linear" and not curve.plan().linear
+        curve.plan()
+        return curve.parameterization == "linear"
     except (GeometryError, *_ADMISSION_ERRORS, AttributeError):
         return False
 
@@ -585,8 +589,11 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     from .r4_legacy_member_support import _Branch, _bernstein, _padd, _pmul, _pscale, _sincos_box
     if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
         return True
-    if curve.parameterization != "linear" or curve.plan().linear:
-        return True         # anchored charts refuse elsewhere; a plane second support has s = -C/B, no radical
+    if curve.parameterization != "linear":
+        return not published    # anchored charts refuse elsewhere (G25) and have no published-point proof
+    linear_plan = curve.plan().linear
+    if linear_plan and not published:
+        return True         # a plane second support has s = -C/B, no radical to clamp
     t = exact(tolerance)
     if t < 0 or type(support) not in (Cylinder, Cone):
         return False
@@ -990,7 +997,6 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     + 4*(_magnitude(a_e)*ec+_magnitude(c_e)*ea+ea*ec))
         a_low = min(abs(a.lo), abs(a.hi)) if not a.lo <= 0 <= a.hi else _F(0)
         unit = _F(1, 2**53)    # IEEE sqrt, one addition of like signs and one quotient: |ds| <= 4u|s| (+margin)
-        gap_a, gap_b, gap_c_ = coefficient_gaps
         for sigma, (b_lo, b_hi), form in root_forms(b):
             part = engine.box(b_lo, b_hi)
             q = engine.mul(_F(-1, 2), engine.add(part, engine.mul(sigma, root)))
@@ -1011,54 +1017,84 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 s = engine.div(c, q)
                 ds = 5*unit*_magnitude(s)
                 value, slope = _magnitude(c)*residual/(4*q_low*q_low), r_max+residual/(2*q_low)
-            s = _widened(s, ds)
-            size = _magnitude(s)
-            point, error = local_point(engine, lo, hi, s)
-            moved = [_widened(point[i], error[i]) for i in range(3)]
-            bounds = []
-            if second_gaps:
-                bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
-                         + gap_a*size*size+gap_b*size+gap_c_)
-                bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
-                for mu, gap_m, gap_l, gap_c in second_gaps:
-                    bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
-            if first_gaps:
-                # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
-                # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
-                # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
-                (m_1, l_1, _c_1), first_coefficients = first_form
-                a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
-                bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
-                         + _quadric_gradient_bound(engine, m_1, l_1, point, error))
-                for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
-                    bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
-            bound = min(bounds)
-            absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
-            world_point, world_error = [], []
-            for i in range(3):
-                value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
-                    engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
-                world_point.append(engine.sub(value_, face_origin[i]))
-                world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
-                    abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
-            if matrix is not None:
-                bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
-            if type(support) is Cylinder:
-                radius_low = radius_start
-            else:
-                axis_ = exact_vector(support.axis)
-                height_ = engine.div(engine.add(engine.mul(axis_[0], world_point[0]), engine.add(
-                    engine.mul(axis_[1], world_point[1]), engine.mul(axis_[2], world_point[2]))),
-                    engine.sqrt(engine.box(exact_dot(axis_, axis_))))
-                spread = [_widened(v, e) for v, e in ((height_, sum(world_error)),)][0]
-                radius_low = engine.add(r0, engine.mul(engine.div(spread, height), r1-r0)).lo
-            # F = (rho - r)(rho + r) and rho + r >= 2r - |rho - r|: |rho - r| <= |F| / (r + sqrt(r^2 - |F|)).
-            if radius_low <= 0 or bound >= radius_low*radius_low:
-                return False
-            distance = bound/(radius_low+engine.sqrt(engine.box(radius_low*radius_low-bound)).lo)
-            if distance*distance > limit:
+            if not charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec):
                 return False
         return True
+
+    def charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec):
+        """One root candidate of ``positive``/``linear_root`` (G33: shared): the evaluator's exact-formula root
+        ``s`` (enclosed) whose rounding is at most ``ds``, ``value`` a bound of the evaluator's quadratic at the
+        exact-formula root and ``slope`` of its derivative there; True when its published points are proved within
+        ``tolerance`` of the face."""
+        gap_a, gap_b, gap_c_ = coefficient_gaps
+        s = _widened(s, ds)
+        size = _magnitude(s)
+        point, error = local_point(engine, lo, hi, s)
+        moved = [_widened(point[i], error[i]) for i in range(3)]
+        bounds = []
+        if second_gaps:
+            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                     + gap_a*size*size+gap_b*size+gap_c_)
+            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+            for mu, gap_m, gap_l, gap_c in second_gaps:
+                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+        if first_gaps:
+            # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
+            # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
+            # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
+            (m_1, l_1, _c_1), first_coefficients = first_form
+            a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
+            bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
+                     + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+            for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
+                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+        bound = min(bounds)
+        absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
+        world_point, world_error = [], []
+        for i in range(3):
+            value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
+                engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
+            world_point.append(engine.sub(value_, face_origin[i]))
+            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
+                abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+        if matrix is not None:
+            bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
+        if type(support) is Cylinder:
+            radius_low = radius_start
+        else:
+            axis_ = exact_vector(support.axis)
+            height_ = engine.div(engine.add(engine.mul(axis_[0], world_point[0]), engine.add(
+                engine.mul(axis_[1], world_point[1]), engine.mul(axis_[2], world_point[2]))),
+                engine.sqrt(engine.box(exact_dot(axis_, axis_))))
+            spread = [_widened(v, e) for v, e in ((height_, sum(world_error)),)][0]
+            radius_low = engine.add(r0, engine.mul(engine.div(spread, height), r1-r0)).lo
+        # F = (rho - r)(rho + r) and rho + r >= 2r - |rho - r|: |rho - r| <= |F| / (r + sqrt(r^2 - |F|)).
+        if radius_low <= 0 or bound >= radius_low*radius_low:
+            return False
+        distance = bound/(radius_low+engine.sqrt(engine.box(radius_low*radius_low-bound)).lo)
+        if distance*distance > limit:
+            return False
+        return True
+
+    def linear_root(engine, lo, hi):
+        """G33: every point a LINEAR-PLAN chart publishes over ``[lo, hi]`` is proved within ``tolerance``. The
+        evaluator forms ``s = fl(-c / b)`` from its float ``b, c`` (enclosed as in ``positive``); at the exact quotient
+        ``s* = -c/b`` its quadratic is ``a s*^2`` (``b s* + c = 0``; ``a`` is the stored leading coefficient, zero for
+        a plane), with derivative ``2 a s* + b``, and the quotient's rounding is at most ``u |s*|`` (charged as
+        ``5u``). A box where ``b`` may vanish is undecided (the caller bisects or runs the evaluator itself)."""
+        if not second_gaps and not first_gaps:
+            return False
+        (a_e, ea), (b_e, eb), (c_e, ec), _radicand = coefficients(engine, lo, hi)
+        a, b, c = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec)))
+        tiny = _F(1, 2**1000)
+        if b.lo <= tiny and b.hi >= -tiny:
+            return False
+        s = engine.neg(engine.div(c, b))
+        root_size = _magnitude(s)
+        value = _magnitude(a)*root_size*root_size
+        slope = 2*_magnitude(a)*root_size+_magnitude(b)
+        ds = 5*_F(1, 2**53)*root_size
+        return charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec)
 
     spent_evaluations = [0]
 
@@ -1088,14 +1124,20 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             return True
         try:
             engine = Canonical(1)
-            radicand = float_disc(engine, first, last)
-            # G28: a positive float radicand publishes a real root of the FLOAT quadratic; cancellation in its
-            # evaluation can still move it off the face, so its distance is bounded (``positive``). On the first
-            # support (the ruling carrier) the root only moves the point along a ruling (G27 rule kept).
-            if radicand.lo > 0 and (clamp_free(engine, first, last) if on_first else positive(engine, first, last)):
-                return True
-            if radicand.hi < 0 and near(engine, first, last):
-                return True
+            if linear_plan:
+                # G33: no radical; the published point is the float quotient ``-c/b`` (``linear_root``)
+                if linear_root(engine, first, last):
+                    return True
+            else:
+                radicand = float_disc(engine, first, last)
+                # G28: a positive float radicand publishes a real root of the FLOAT quadratic; cancellation in its
+                # evaluation can still move it off the face, so its distance is bounded (``positive``). On the
+                # first support (the ruling carrier) the root only moves the point along a ruling (G27 rule kept).
+                if radicand.lo > 0 and (clamp_free(engine, first, last) if on_first else positive(engine, first,
+                                                                                                    last)):
+                    return True
+                if radicand.hi < 0 and near(engine, first, last):
+                    return True
         except (_BudgetExhausted, ZeroDivisionError):
             pass
         values = _doubles(first, last, _CLAMP_DOUBLES)
