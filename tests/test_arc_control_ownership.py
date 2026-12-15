@@ -562,3 +562,11 @@ def test_restore_enforces_structural_provenance(breakage):
         snap["retired_controls"] = {via: (0,)}
     with pytest.raises(GeometryError):
         GeometryModel().restore_topology(snap)
+
+
+# ---- confirmation round: the reserved extension name
+def test_the_reserved_extension_name_is_refused_even_without_retirements():
+    m, _ = _tube("authored")
+    m._serialization_extensions = {_RC: {"owner": "legacy"}}
+    with pytest.raises(GeometryError):
+        to_dict(m)

@@ -1,5 +1,12 @@
 # Arc control ownership after splitting
 
+## Owner questions (yes/no, recommended answer first)
+
+1. Keep the retired-control record as a kernel extension (`anygeometry:retired_controls`, no schema bump)? **Yes.** A schema-15 attempt changed the version of existing cone/pipe models.
+2. Reuse of a retired point ends its retirement for good (the point-to-edge link is dropped; the edge's replacements stay in `replacement_history`)? **Yes.**
+3. Leave splines, the r4 split sites and model insertion/copy without retirement for now? **Yes** (follow-up slice if the mesher needs them).
+4. Accept that documents are not authenticated: a hand-crafted, re-signed record is only checked structurally and geometrically (point lies on the live replacing arcs), and an older kernel that edits a file cannot end a retirement it does not know (a point reused and unused again by an older writer can be re-instated on load)? **Yes**; the geometric gate is the safeguard, a stronger proof would need the original arc stored.
+
 ## Problem
 
 `GeometryModel.split_edge` replaces an arc by two arcs and creates two new via

@@ -814,9 +814,9 @@ def _serialized_model_state(
         vertex_id: edges for vertex_id, edges in geometry.retired_controls.items()
         if geometry._retired_control_is_effective(vertex_id)  # noqa: SLF001
     }
+    if _RETIRED_CONTROLS_EXTENSION in extensions:
+        raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} is reserved by the kernel")
     if effective:
-        if _RETIRED_CONTROLS_EXTENSION in extensions:
-            raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} is reserved by the kernel")
         extensions[_RETIRED_CONTROLS_EXTENSION] = {"records": [
             {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
             for vertex_id, edges in sorted(effective.items())
@@ -2175,6 +2175,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
                     "extension keys must be non-empty namespaces containing ':'"
                 )
             _json_value(value)
+        if _RETIRED_CONTROLS_EXTENSION in extensions and not current:
+            raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} needs a current schema")
         if "anygeometry:intersection_planning" in extensions:
             # Topology-certified planning record (ADR-T2 v2 section 7 row 3, matrix row 14):
             # missing or mismatched route identity fields are rejected at load.
