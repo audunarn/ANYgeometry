@@ -4467,7 +4467,9 @@ def query_intersection(
             except GeometryError:
                 pass
             else:
-                result = query_exact_pair(geometry,first_handle,second_handle)
+                from .r4_legacy_plane_cylinder import sector_endpoint_incidence_suspended
+                with sector_endpoint_incidence_suspended():
+                    result = query_exact_pair(geometry,first_handle,second_handle)
     elif pair == ("edge", "edge"):
         result = _query_edge_edge(
             geometry, first_handle, second_handle, qualified_policy

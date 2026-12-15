@@ -84,6 +84,16 @@ def experimental_sector_endpoint_incidence():
         _INCIDENT.reset(token)
 
 
+@contextmanager
+def sector_endpoint_incidence_suspended():
+    """Run a classifier that does not implement the convention (the single-pair fallback) with the opt-in off."""
+    token = _INCIDENT.set(None)
+    try:
+        yield
+    finally:
+        _INCIDENT.reset(token)
+
+
 def endpoint_allowance():
     """Storage-rounding allowance (radians, exact rational) of a stored sector endpoint.
 

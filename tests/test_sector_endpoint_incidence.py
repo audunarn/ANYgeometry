@@ -231,3 +231,19 @@ def test_other_r4_contexts_do_not_inherit_the_convention(on):
     g, web = _centered_model()
     with experimental_angular_patch(), pytest.raises(GeometryError):
         plan_intersections(g, (3, 4, web), policy="connect")
+
+
+def test_single_pair_fallback_to_the_exact_pair_does_not_apply_the_opt_in(on):
+    # Codex r4 Medium: a budgeted single-pair query falls back to query_exact_pair; it must keep default answers.
+    from anygeometry import IntersectionQualificationPolicy, query_intersection
+    from anygeometry.r4_legacy_plane_cylinder import _INCIDENT
+    g, web = _centered_model()
+    q = IntersectionQualificationPolicy(max_trace_segments=1)
+    asked = [(web, 3), (3, web), (web, 4), (4, web)]
+    enabled = [query_intersection(g, a, b, qualification=q).kind.name for a, b in asked]
+    token = _INCIDENT.set(None)
+    try:
+        default = [query_intersection(g, a, b, qualification=q).kind.name for a, b in asked]
+    finally:
+        _INCIDENT.reset(token)
+    assert enabled == default

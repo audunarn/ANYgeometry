@@ -39,11 +39,7 @@ Behind `experimental_sector_endpoint_incidence()` (`r4_legacy_plane_cylinder`), 
    the tolerance would need a snap: owner decision). Nothing is moved.
 6. Scope: the legacy route only. Active angular-patch or trim-membership contexts turn the convention off. The
    single-pair `query_intersection` classifier keeps its default-off answers whatever the opt-in (on the centred web
-   it still gives DISJOINT on the ending sectors and UNCLASSIFIED on the starting ones; test_single_pair_*). Known limit (Codex r4, Medium, left open by design): when a single-pair query
-   falls back to `query_exact_pair` (for example under a trace-segment budget), that helper applies the opt-in, so
-   `query_intersection(g, web, sector, qualification=...)` can answer CROSS under the opt-in where default gives
-   UNCLASSIFIED; the reverse argument order is unchanged. The answer is the convention's own, not a wrong one, but
-   the isolation is not complete; owner decision whether to carry the flag into the fallback. `query_exact_pair` and the batch
+   it still gives DISJOINT on the ending sectors and UNCLASSIFIED on the starting ones; test_single_pair_*). The single-pair fallback to `query_exact_pair` runs with the opt-in suspended (`sector_endpoint_incidence_suspended`; test_single_pair_fallback_*). `query_exact_pair` and the batch
    planner use it (both adjacent sectors certify, CROSS for both). Process-parallel planning does not carry the
    ContextVar; workers run the default (off), so a parallel plan refuses where serial plans (fail closed).
    `intersections.py` is re-pinned in `_planning_manifest.py` for the added keyword.
@@ -56,3 +52,9 @@ web plan with owners `(3,4,web)`, `(7,8,web)` / `(2,9,web)`, `(5,6,web)`; defaul
 sweeps, closed turns, near-tangent planes, large radius, and other R4 contexts are not widened. Ordinary plans on the
 276-case matrix (`ordinary fixtures`, context off): 267 identical, 9 prior refusals of this class now plan only
 with the opt-in.
+
+## Owner decision 134 (2026-12-15)
+
+The opt-in stays default off; decision A (stored window ends read exactly) remains the default and the four pinned
+`tests/test_t2b_planning_route.py` refusals are unchanged. Open owner questions: snapping of in-tolerance offsets
+(`1e-12`), and a process-parallel carrier for the opt-in (workers run default-off, fail closed).
