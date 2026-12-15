@@ -54,6 +54,11 @@ def _report(m, edges):
     return roles, bool(audit.certifiable), Counter(i.code.value for i in audit.issues)
 
 
+def _vertex_issues(m):
+    return {(i.code.value, e.id) for i in m.strict_audit().issues
+            for e in i.entities if e.kind == "vertex"}
+
+
 def _reload(m):
     return from_dict(to_dict(m))
 
@@ -72,8 +77,18 @@ def test_split_arcs_match_authored_arcs(reverse_top, reload):
         reports[mode] = _report(m, edges)
     assert reports["authored"] == (["curve_control"] * 2, True, Counter())
     assert reports["split"][0] == reports["authored"][0]
-    # the retained user via point (original rim control) is the only residue
-    assert set(reports["split"][2]) <= {"vertex_edge_t_junction", "vertex_face_interior"}
+    # the retained user via point (original rim control) is the only residue,
+    # and it is still reported (fail closed), by identity
+    m, edges = _tube("split", reverse_top)
+    stray = [v for v in m.vertices if not m.edges_using_vertex(v)
+             and not m.control_edges_using_vertex(v)]
+    assert len(stray) == 1
+    assert not reports["split"][1]
+    assert _vertex_issues(m) == {("vertex_edge_t_junction", stray[0]),
+                                 ("vertex_face_interior", stray[0])}
+    if reload:
+        assert set(m.construction_vertices) == set(_reload(m).construction_vertices)
+        assert set(_controls(m, edges)) <= set(_reload(m).construction_vertices)
 
 
 @pytest.mark.parametrize("reverse_top", (False, True))
@@ -98,7 +113,7 @@ def test_control_that_is_also_an_endpoint_stays_mixed():
     other = m.add_point(0.1, 0.2, 9.)
     m.add_line(via, other)
     assert m.vertex_role(via) is VertexRole.MIXED
-    assert m.strict_audit().issues  # refuses; not silently accepted
+    assert ("vertex_face_interior", via) in _vertex_issues(m)
 
 
 def test_construction_point_used_as_endpoint_stays_mixed():
