@@ -625,6 +625,8 @@ def test_builtin_projection_is_batched_and_builds_trim_once(
     surface: Plane | Cylinder | Cone,
     uv: np.ndarray,
 ) -> None:
+    from anygeometry.material_arrangement import MaterialDomain
+
     geometry = GeometryModel()
     face = _surface_face(geometry, surface)
     points = np.asarray([surface.evaluate(*value) for value in uv])
@@ -634,22 +636,30 @@ def test_builtin_projection_is_batched_and_builds_trim_once(
     )
     expected = tuple(geometry.project_to_face(face, point) for point in points)
 
-    calls = 0
+    sampled_calls = 0
+    certified_calls = 0
     original = GeometryModel.face_trim_loops_uv
+    original_domain = MaterialDomain.from_model.__func__
 
     def counted(self: GeometryModel, face_id: int, **kwargs: object) -> tuple[np.ndarray, ...]:
-        nonlocal calls
-        calls += 1
+        nonlocal sampled_calls
+        sampled_calls += 1
         return original(self, face_id, **kwargs)
 
+    def counted_domain(cls, model, face_id):
+        nonlocal certified_calls
+        certified_calls += 1
+        return original_domain(cls, model, face_id)
+
     monkeypatch.setattr(GeometryModel, "face_trim_loops_uv", counted)
+    monkeypatch.setattr(MaterialDomain, "from_model", classmethod(counted_domain))
     projected, made_uv, distances = geometry.project_to_face_many(
         face,
         points,
         initial_uv=np.full((len(points), 2), 0.95),
     )
 
-    assert calls == 1
+    assert (sampled_calls, certified_calls) == ((1, 0) if type(surface) is Plane else (0, 1))
     assert projected == pytest.approx(np.asarray([item[0] for item in expected]))
     assert made_uv == pytest.approx(np.asarray([item[1] for item in expected]))
     assert distances == pytest.approx(np.asarray([item[2] for item in expected]))

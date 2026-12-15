@@ -269,7 +269,10 @@ def route(model, policy, mode, native, plan):
         threaded = serial = None
         if stages is not None:
             def threaded():
-                return plan(stages)
+                stages._verify_source_station()
+                result = plan(stages)
+                stages._verify_source_station()
+                return result
 
             def serial():
                 return plan(None)
@@ -294,7 +297,20 @@ def thread_stages(model, policy, mode, native):
                 or policy.max_predicates is not None or policy.max_candidate_pairs is not None
                 or _inside_task() or _scope_active() or not _audited_model(model)):
             return None
-        return ThreadStages(threads)
+        from ._planning_manifest import _RetainedChecks, _bind_inactive_r3_context
+        from ._planning_qualification import QualificationDecline
+        checks = _RetainedChecks()
+        try:
+            _bind_inactive_r3_context(checks)
+        except Exception as exc:
+            # A declined source-station binding is serial-only: the unchanged serial route, like the
+            # conditions above. Anything else is a failure of the eligibility test (below).
+            if _is(exc, QualificationDecline):
+                return None
+            raise
+        stages = ThreadStages(threads)
+        stages._source_station_checks = checks
+        return stages
     except Exception as exc:
         # The eligibility test is the route's own machinery: its failure is a typed refusal, not a raw
         # exception and not a silent choice of route.
@@ -620,6 +636,18 @@ class ThreadStages:
         self.threads = threads
         self._local = threading.local()
         self._owner = threading.get_ident()
+        self._source_station_checks = None
+
+    def _verify_source_station(self):
+        if self._source_station_checks is None:
+            return
+        from ._planning_qualification import QualificationDecline
+        try:
+            self._source_station_checks.verify()
+        except Exception as exc:
+            if _is(exc, QualificationDecline):
+                raise _NotAudited('source-station state changed during thread planning') from exc
+            raise
 
     def check_deadline(self):
         # No caller callback exists on this route (a policy with one is not eligible).
@@ -652,6 +680,7 @@ class ThreadStages:
             raise _refusal("thread planning stage could not admit its face inputs (" + _type_name(exc) + ")", exc)
 
     def run(self, kind, tasks, serial):
+        self._verify_source_station()
         # The entry of a stage - its guards, reading the task list, finding the attempt record - is the route's
         # own code: whatever fails here is a route failure, never a refusal of geometry.
         try:

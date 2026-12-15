@@ -136,7 +136,8 @@ def _design_double_point(first, second):
 
 def test_fixture_reproduces_the_face550_refusal_under_both_seam_policies():
     for policy in (None, "ring_split"):
-        with pytest.raises(GeometryError, match=BRIDGE):
+        with pytest.raises(GeometryError, match="member support: published stations do not correspond to the "
+                                                "exact roots within the bound"):
             _arrange(seam_policy=policy)
 
 
@@ -211,7 +212,9 @@ def test_a_genuinely_larger_near_miss_of_the_same_kind_still_refuses():
     for policy in (None, "ring_split"):
         with pytest.raises(GeometryError, match=BRIDGE):
             _arrange(traces, seam_policy=policy)
-        with pytest.raises(GeometryError, match=BRIDGE):
+        # Owner decision 77: the production pair stage now refuses first, at the pair certificate (main's fold is
+        # 2.89e-8 from the exact fold at tol 1e-9), before the arrangement's unresolved bridge.
+        with pytest.raises(GeometryError, match="anchor_not_at_simple_fold"):
             _arrange(_production_traces(32), seam_policy=policy)
 
 

@@ -910,8 +910,6 @@ def test_known_limit_cylinder_strip_at_1e7():
 # its in-domain counterpart gives the oracle's answer. See redesign/T20-DOMAIN-AUDIT.md (T2-0 work folder).
 
 _PARENT_R5 = {
-    "seam": [False, True, True],                 # 3, 9, -6 deg at z = 20; truth: True, False, False
-    "seam_clip": [[], [[0., 1.]]],               # generator z 19..21 at 3 and 9 deg
     "phase": [True, True, False, False],         # float (boundary False, True), exact (False, True)
     "plane_overflow": [False, False, True, True],
 }
@@ -925,18 +923,24 @@ def _seam_strip():
     return replace(domain, support=replace(domain.support, start_angle=SIX))
 
 
-def test_r5_cylinder_loop_on_the_chart_cut_is_outside_the_domain():
+def test_r5_cylinder_loop_on_the_chart_cut_has_the_true_answers():
+    """A loop on a full-turn chart's cut lifts through the seam and gets the geometric answers.
+
+    Corrected result (owner decision 2026-12-09, R4 seam slice): the parent rule answered
+    contains [False, True, True] at 3, 9, -6 deg and clips [[], [[0, 1]]] at 3 and 9 deg,
+    i.e. the strip's complement; the certified angular loop now returns the truth.
+    """
     from anygeometry.material_arrangement import _clip_intervals
     domain = _seam_strip()
     assert not _applies(domain, domain.boundaries[0])
     angles = [math.radians(a) for a in (3., 9., -6.)]
-    assert [_contains(domain, a, 20.) for a in angles] == _PARENT_R5["seam"]
+    assert [_contains(domain, a, 20.) for a in angles] == [True, False, False]
     clips = []
     for a in angles[:2]:
         point = (R*math.cos(a), R*math.sin(a))
         clips.append([list(map(float, i)) for i in _clip_intervals(
             domain, LinePath((*point, 19.), (*point, 21.)), _TOL, lambda: None, isolated_contacts=[])])
-    assert clips == _PARENT_R5["seam_clip"]
+    assert clips == [[[0., 1.]], []]
     # In-domain counterpart (the tripod chart, starting at -0.25 rad): the oracle's answers.
     inside, _up = _strip()
     assert _applies(inside, inside.boundaries[0])
@@ -1077,16 +1081,15 @@ def test_r6_admission_predicates_do_not_raise():
     assert MaterialDomain(0, _plane(), (plane_loop,))._junction_rule_applies(plane_loop, 10**400) is False
 
 
-def test_r6_far_cylinder_level_keeps_the_parent_exception():
-    """Review R6 P2-2: the strip fixture with query v = 1e308 overflows the level offset (v * height) in the
-    parent as well (GeometryError); it must be outside the domain, not claimed by it."""
-    from anygeometry.errors import GeometryError
+def test_r6_far_cylinder_level_is_outside_the_domain():
+    """Review R6 P2-2: the strip fixture with query v = 1e308 is not admitted and is not claimed by the domain.
+    Main raised GeometryError (overflow of v * height); R4's exact arithmetic does not overflow and answers
+    'outside' (owner decision 2026-12-09)."""
     domain, _up = _strip()
     loop = domain.boundaries[0]
     scale = domain._float_ray_scale(loop)
     assert not domain._junction_query_admitted((0.045, 1e308), scale)
-    with pytest.raises(GeometryError, match="invalid trigonometric root constraint"):
-        domain.contains_loop(loop, (0.045, 1e308), _TOL)
+    assert domain.contains_loop(loop, (0.045, 1e308), _TOL) is False
     # The tripod's own queries stay admitted; the bound is 2**32 loop scales in world units.
     for v in (20./52, 44./52, 4./52, 0., 1., 1e6/52):
         assert domain._junction_query_admitted((0.045, v), scale)

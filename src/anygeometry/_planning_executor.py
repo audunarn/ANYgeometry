@@ -165,25 +165,27 @@ def read_packet(path, kind, *, with_digest=False, limit=4_000_000,_io=None):
 
 def freeze_model(model, *, payload_limit=4_000_000,walk_limit=100000):
     from .model import GeometryModel
-    from .serialization import to_dict
+    from ._planning_document_scope import to_dict
     if type(model) is not GeometryModel:
         raise QualificationDecline('unsupported model type')
     check_types(model, {'types': input_type_names()},limit=walk_limit)
     from ._planning_constructor import audit
     from ._planning_model_state import declarative_state
-    body = dict(document=to_dict(model), extension_record=model_extension_record(model,limit=walk_limit))
     rows = audit(declarative_state(model),limit=walk_limit)
+    body = dict(document=to_dict(model), extension_record=model_extension_record(model,limit=walk_limit))
     if rows:
         body['constructor_state'] = rows
     return pack(body, 'model',limit=payload_limit)
 
 
 def thaw_model(packet, *, payload_limit=4_000_000,walk_limit=100000):
-    from .serialization import from_dict, to_dict
+    from ._planning_document_scope import from_dict, to_dict
     decoded = unpack(packet, 'model',limit=payload_limit)
     if type(decoded) is not dict or set(decoded) not in ({'document', 'extension_record'}, {'document', 'extension_record', 'constructor_state'}):
         raise QualificationDecline('model wrapper schema mismatch')
     document = decoded['document']
+    if type(document) is dict and 'interior_edges' in document:
+        raise QualificationDecline('model interior edge documents are not qualified for planning')
     try:
         model = from_dict(document)
         from ._planning_constructor import audit

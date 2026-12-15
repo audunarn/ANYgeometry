@@ -46,7 +46,7 @@ from .predicates import (
     qualified_segment_segment,
 )
 from .transactions import ChangeSet
-from .surfaces import CoonsSurface, Cylinder, Plane, RuledSurface, SurfaceProtocol
+from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface, SurfaceProtocol
 from .structural import ParameterRange as StructuralParameterRange
 
 __all__ = [
@@ -2886,6 +2886,11 @@ def _boundary_curve_component(
     )
 
 
+def _r4_range_refused(result: IntersectionResult) -> bool:
+    """A stored-support refusal of the planar boundary shortcut is final (decision 99): no fallback decides."""
+    return any(diagnostic.startswith("r4_face_pair_refused:") for diagnostic in result.diagnostics)
+
+
 def _query_planar_support_boundary_curve(
     geometry: GeometryModel,
     first: EntityHandle,
@@ -2974,6 +2979,14 @@ def _query_planar_support_boundary_curve(
             tolerance_used=tolerance,
         )
     edge_id, certificate = certified[0]
+    from .r4_trim_membership import require_supported_input, trim_membership_enabled
+    if trim_membership_enabled() and type(geometry.faces[curved_face_id].surface) in (Cylinder, Cone):
+        # A certified boundary curve is a geometric decision about the stored support (decision 99).
+        try:
+            require_supported_input(geometry, curved_face_id)
+        except GeometryError as error:
+            return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                     diagnostics=(f"r4_face_pair_refused:{error}",), tolerance_used=tolerance)
     component = _boundary_curve_component(
         geometry,
         first,
@@ -3128,6 +3141,22 @@ def _exact_extrusion_result(
     return result if result.classified else None
 
 
+def _same_face_admission(surface: object) -> str | None:
+    """Decision 107: the same-face shortcut applies the decision-104 admission of the face-pair path (a no-op with
+    both R4 contexts off); the refusal message, or None when admitted."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()) or not isinstance(surface, (Cylinder, Cone)):
+        return None
+    from .r4_support_events import admit_r4_inputs
+    try:
+        admit_r4_inputs((surface, surface), what="query pair", with_tolerance=False)
+    except GeometryError as error:
+        return str(error)
+    return None
+
+
 def _query_face_face(
     geometry: GeometryModel,
     first: EntityHandle,
@@ -3135,6 +3164,10 @@ def _query_face_face(
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
     if first.id == second.id:
+        refusal = _same_face_admission(geometry.faces[first.id].surface)              # decision 107
+        if refusal is not None:
+            return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                     diagnostics=("r4_support_precondition", refusal))
         component = IntersectionComponent(
             (
                 tuple(
@@ -3161,6 +3194,22 @@ def _query_face_face(
         )
     first_surface = geometry.faces[first.id].surface
     second_surface = geometry.faces[second.id].surface
+    from .r4_angular_patch import angular_patch_enabled, patch_frame_coordinates
+    from .r4_trim_membership import trim_membership_enabled
+    if angular_patch_enabled() or trim_membership_enabled():
+        try:
+            surfaces = (first_surface, second_surface)
+            if (all(isinstance(s, (Plane, Cylinder, Cone)) for s in surfaces)       # subclasses too (decision 107)
+                    and any(isinstance(s, (Cylinder, Cone)) for s in surfaces)):
+                from .r4_support_events import admit_r4_inputs
+                admit_r4_inputs(surfaces, what="query pair", with_tolerance=False)             # decision 104
+            for surface in (first_surface, second_surface) if angular_patch_enabled() else ():
+                if type(surface) in (Cylinder, Cone):
+                    patch_frame_coordinates(surface, surface.origin,
+                                            entities=tuple(sorted((first.id, second.id))))
+        except GeometryError as error:
+            return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                     diagnostics=("r4_support_precondition", str(error)))
     exact_tried = False
     try:
         first_plane = _qualified_face_plane(geometry, first.id)
@@ -3174,6 +3223,46 @@ def _query_face_face(
         return _query_planar_faces(
             geometry, first, second, first_plane, second_plane
         )
+    from .r4_trim_membership import trim_membership_enabled
+    if angular_patch_enabled() and trim_membership_enabled():
+        if type(first_surface) is Cylinder and type(second_surface) is Cylinder:
+            from .exact_predicates import exact_cross, exact_vector
+            if any(exact_cross(exact_vector(first_surface.axis),exact_vector(second_surface.axis))):
+                from .r4_nonparallel_cylinders import query_nonparallel
+                return query_nonparallel(geometry,first,second,qualification)
+            from .r4_coincident_cylinders import query_coincident_rectangles
+            coincident = query_coincident_rectangles(geometry,first,second,qualification)
+            if coincident is not None:
+                return coincident
+            from .r4_cylinder_tangent_point import query_cylinder_tangent
+            tangent = query_cylinder_tangent(geometry,first,second,qualification)
+            if tangent is not None:
+                return tangent
+        if {type(first_surface),type(second_surface)} == {Plane,Cylinder}:
+            from .r4_cylinder_tangent_point import query_plane_tangent
+            tangent = query_plane_tangent(geometry,first,second,qualification)
+            if tangent is not None:
+                return tangent
+        from .curved_intersections import _query_r4_cap
+        cap = None
+        if first_plane is not None and type(second_surface) is Cylinder:
+            cap = _query_r4_cap(geometry, first, second, first.id, second.id, qualification)
+        elif second_plane is not None and type(first_surface) is Cylinder:
+            cap = _query_r4_cap(geometry, first, second, second.id, first.id, qualification)
+        if cap is not None:
+            return cap
+    from .r4_default_ordering import require_plane_seam
+    from .r4_angular_patch import AngularPatchRefusal
+
+    planes = ((first_plane, second_surface), (second_plane, first_surface))
+    try:
+        for plane, angular in planes:
+            if plane is not None and type(angular) is Cylinder:
+                require_plane_seam(plane, angular, geometry.tolerance.length,
+                                   tuple(sorted((first.id, second.id))))
+    except AngularPatchRefusal as error:
+        return _qualified_result(geometry, first, second, IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=("r4_support_precondition", str(error)))
     if first_plane is not None and second_surface is not None:
         boundary = _query_planar_support_boundary_curve(
             geometry,
@@ -3187,7 +3276,7 @@ def _query_face_face(
             IntersectionKind.UNSUPPORTED,
             IntersectionKind.UNCLASSIFIED,
             IntersectionKind.CAPABILITY_MISSING,
-        ):
+        ) or _r4_range_refused(boundary):
             return boundary
         exact, exact_tried = _exact_extrusion_result(geometry, first, second), True
         if exact is not None:
@@ -3225,7 +3314,7 @@ def _query_face_face(
             IntersectionKind.UNSUPPORTED,
             IntersectionKind.UNCLASSIFIED,
             IntersectionKind.CAPABILITY_MISSING,
-        ):
+        ) or _r4_range_refused(boundary):
             return boundary
         exact, exact_tried = _exact_extrusion_result(geometry, first, second), True
         if exact is not None:
@@ -3816,6 +3905,34 @@ def _sheet_face_ids(geometry: GeometryModel, sheet_id: int) -> tuple[int, ...]:
     )
 
 
+def _component_on_member_material(component, use, edge, face):
+    """Map the curve operand's stations and traces to its owning member use."""
+    def lift_path(path):
+        return tuple((_member_parameter(use,value[0]),) for value in path if value)
+
+    point = component.first_parameter
+    interval = component.first_parameter_range
+    return replace(
+        component,
+        first_parameter=None if point is None else (_member_parameter(use,point[0]),),
+        first_parameter_range=(None if interval is None else IntersectionParameterRange(
+            _member_parameter(use,interval.start),_member_parameter(use,interval.end))),
+        first_parameter_path=lift_path(component.first_parameter_path),
+        curve_traces=tuple(replace(trace,first_parameter_path=lift_path(trace.first_parameter_path))
+                           for trace in component.curve_traces),
+        first_subparent=edge,
+        second_subparent=face,
+    )
+
+
+def _member_endpoint_key(use, use_index, edge, face_id, edge_endpoint):
+    """Identify one exact vertex visit in the oriented member chain."""
+    from .member_arrangements import member_endpoint_visit
+
+    vertex = edge.end if edge_endpoint else edge.start
+    return face_id,vertex,member_endpoint_visit(use,use_index,edge_endpoint)
+
+
 def _query_member_material(
     geometry: GeometryModel,
     member: EntityHandle,
@@ -3823,20 +3940,38 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
+    from .r4_trim_membership import trim_membership_enabled
+
     member_record = geometry.members[member.id]
+    angular_faces = ({face_id for face_id in face_ids
+                      if type(geometry.faces[face_id].surface) in (Cylinder,Cone)}
+                     if trim_membership_enabled() else set())
     components: list[IntersectionComponent] = []
+    point_endpoints = {}
+    covered_endpoints = set()
     point_kinds: list[IntersectionKind] = []
     unsupported: list[str] = []
     tolerance = geometry.tolerance.length
-    for use_id in member_record.edge_use_ids:
+    for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
         edge = geometry.edges[use.edge_id]
-        if not isinstance(edge.curve, Straight):
-            edge_handle = geometry.handle("edge", edge.id)
-            for face_id in face_ids:
-                face_handle = geometry.handle("face", face_id)
+        straight = isinstance(edge.curve,Straight)
+        edge_handle = geometry.handle("edge",edge.id)
+        if straight:
+            edge_start = geometry.vertex_position(edge.start)
+            edge_end = geometry.vertex_position(edge.end)
+            vector = edge_end - edge_start
+            length = float(np.linalg.norm(vector))
+            if length <= 0.0:
+                unsupported.append(f"member_edge_{edge.id}_degenerate")
+                continue
+            direction = vector / length
+        for face_id in face_ids:
+            face_handle = geometry.handle("face",face_id)
+            if not straight or face_id in angular_faces:
+                exact_endpoints = [] if face_id in angular_faces else None
                 local = _query_edge_face(
-                    geometry, edge_handle, face_handle, qualification
+                    geometry, edge_handle, face_handle, qualification, exact_endpoints=exact_endpoints
                 )
                 tolerance = max(tolerance, local.tolerance_used or 0.0)
                 if local.kind in (
@@ -3846,52 +3981,18 @@ def _query_member_material(
                 ):
                     unsupported.extend(local.diagnostics)
                     continue
-                for component in local.components:
-                    first_parameter = (
-                        None
-                        if component.first_parameter is None
-                        else (_member_parameter(use, component.first_parameter[0]),)
-                    )
-                    first_range = None
-                    if component.first_parameter_range is not None:
-                        mapped_start = _member_parameter(
-                            use, component.first_parameter_range.start
-                        )
-                        mapped_end = _member_parameter(
-                            use, component.first_parameter_range.end
-                        )
-                        first_range = IntersectionParameterRange(
-                            mapped_start, mapped_end
-                        )
-                    mapped_path = tuple(
-                        (_member_parameter(use, value[0]),)
-                        for value in component.first_parameter_path
-                        if value
-                    )
-                    components.append(
-                        replace(
-                            component,
-                            first_parameter=first_parameter,
-                            first_parameter_range=first_range,
-                            first_parameter_path=mapped_path,
-                            first_subparent=edge_handle,
-                            second_subparent=face_handle,
-                        )
-                    )
-                    if first_range is None:
+                for index,component in enumerate(local.components):
+                    if exact_endpoints:
+                        keys = tuple(_member_endpoint_key(use,use_index,edge,face_id,end)
+                                     for end in exact_endpoints[index] if end is not None)
+                        if component.first_parameter_range is not None:
+                            covered_endpoints.update(keys)
+                        elif keys:
+                            point_endpoints[len(components)] = keys[0]
+                    components.append(_component_on_member_material(component,use,edge_handle,face_handle))
+                    if component.first_parameter_range is None:
                         point_kinds.append(local.kind)
-            continue
-        edge_start = geometry.vertex_position(edge.start)
-        edge_end = geometry.vertex_position(edge.end)
-        vector = edge_end - edge_start
-        length = float(np.linalg.norm(vector))
-        if length <= 0.0:
-            unsupported.append(f"member_edge_{edge.id}_degenerate")
-            continue
-        direction = vector / length
-        edge_handle = geometry.handle("edge", edge.id)
-        for face_id in face_ids:
-            face_handle = geometry.handle("face", face_id)
+                continue
             clipped = clip_line_to_face(
                 geometry, face_id, edge_start, direction
             )
@@ -3984,21 +4085,16 @@ def _query_member_material(
                     )
                 )
                 point_kinds.append(clipped.kind)
+    if unsupported and (angular_faces or not components):
+        if "planar_backend_unavailable" in unsupported:
+            kind = IntersectionKind.CAPABILITY_MISSING
+        elif angular_faces:
+            kind = IntersectionKind.UNCLASSIFIED
+        else:
+            kind = IntersectionKind.UNSUPPORTED
+        return _qualified_result(geometry,member,target,kind,diagnostics=tuple(sorted(set(unsupported))),
+                                 tolerance_used=tolerance)
     if not components:
-        if unsupported:
-            missing = "planar_backend_unavailable" in unsupported
-            return _qualified_result(
-                geometry,
-                member,
-                target,
-                (
-                    IntersectionKind.CAPABILITY_MISSING
-                    if missing
-                    else IntersectionKind.UNSUPPORTED
-                ),
-                diagnostics=tuple(sorted(set(unsupported))),
-                tolerance_used=tolerance,
-            )
         return _qualified_result(
             geometry,
             member,
@@ -4007,11 +4103,20 @@ def _query_member_material(
             diagnostics=("member_outside_target_material",),
             tolerance_used=tolerance,
         )
+    if point_endpoints:
+        retained = []
+        for index,item in enumerate(components):
+            source = point_endpoints.get(index)
+            if source not in covered_endpoints:
+                retained.append(item)
+                if source is not None:
+                    covered_endpoints.add(source)
+        components = retained
     components.sort(
         key=lambda item: (
-            (item.first_parameter_range.lower,)
+            item.first_parameter_range.lower
             if item.first_parameter_range is not None
-            else item.first_parameter or (),
+            else item.first_parameter[0] if item.first_parameter else -math.inf,
             item.second_subparent.sort_key if item.second_subparent else (),
         )
     )
@@ -4040,7 +4145,7 @@ def _query_member_material(
             member,
             target,
             IntersectionKind.CONTAINED if complete else IntersectionKind.OVERLAP_CURVE,
-            interval_components,
+            components if angular_faces else interval_components,
             diagnostics=("member_material_intervals",),
             dimension=IntersectionDimension.CURVE,
             tolerance_used=tolerance,
@@ -4050,6 +4155,8 @@ def _query_member_material(
         if point_kinds and all(item is IntersectionKind.TOUCH_POINT for item in point_kinds)
         else IntersectionKind.CROSS
     )
+    if angular_faces and IntersectionKind.CROSS not in point_kinds and IntersectionKind.TANGENT in point_kinds:
+        kind = IntersectionKind.TANGENT
     return _qualified_result(
         geometry,
         member,
@@ -4100,10 +4207,12 @@ def _query_edge_face(
     edge: EntityHandle,
     face: EntityHandle,
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
+    *,
+    exact_endpoints=None,
 ) -> IntersectionResult:
     edge_record = geometry.edges[edge.id]
     if not isinstance(edge_record.curve, Straight):
-        return qualified_curve_face(geometry, edge, face, qualification)
+        return qualified_curve_face(geometry, edge, face, qualification, exact_endpoints=exact_endpoints)
     start = geometry.vertex_position(edge_record.start)
     end = geometry.vertex_position(edge_record.end)
     vector = end - start
@@ -4118,6 +4227,10 @@ def _query_edge_face(
             diagnostics=("degenerate_edge",),
             tolerance_used=tolerance,
         )
+    if type(geometry.faces[face.id].surface) in (Cylinder, Cone):
+        from .r4_trim_membership import trim_membership_enabled
+        if trim_membership_enabled():
+            return qualified_curve_face(geometry, edge, face, qualification, exact_endpoints=exact_endpoints)
     clipped = clip_line_to_face(geometry, face.id, start, vector / length)
     if clipped.kind in (
         IntersectionKind.UNSUPPORTED,
@@ -4133,9 +4246,7 @@ def _query_edge_face(
                 diagnostics=clipped.diagnostics,
                 tolerance_used=clipped.tolerance_used,
             )
-        # Curved supports and trims are handled by the shared built-in engine;
-        # a missing optional planar backend must not make core curved queries
-        # unavailable.
+        # The built-in engine can also qualify the remaining supports and trims.
         return qualified_curve_face(geometry, edge, face, qualification)
     components: list[IntersectionComponent] = []
     for component in clipped.components:
@@ -4281,6 +4392,33 @@ def _swap_component_parents(component: IntersectionComponent) -> IntersectionCom
     )
 
 
+def _query_admission(geometry: GeometryModel, handles: tuple[EntityHandle, ...]) -> str | None:
+    """Decision 107 (Codex round): the decision-104 admission for every query that names a cylindrical or conical
+    face (or a sheet holding one), before any shortcut. A no-op with both R4 contexts off; the refusal message, or
+    None when admitted."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    if not (angular_patch_enabled() or trim_membership_enabled()):
+        return None
+    face_ids = []
+    for handle in handles:
+        if handle.kind == "face":
+            face_ids.append(handle.id)
+        elif handle.kind == "sheet" and handle.id in geometry.sheets:
+            face_ids.extend(_sheet_face_ids(geometry, handle.id))
+    surfaces = tuple(geometry.faces[i].surface for i in face_ids if i in geometry.faces)
+    if not any(isinstance(s, (Cylinder, Cone)) for s in surfaces):
+        return None
+    from .r4_support_events import admit_r4_inputs
+    try:
+        admit_r4_inputs(tuple(s for s in surfaces if isinstance(s, (Plane, Cylinder, Cone))), what="query pair",
+                        with_tolerance=False)
+    except GeometryError as error:
+        return str(error)
+    return None
+
+
 def query_intersection(
     geometry: GeometryModel,
     first: EntityHandle | EntityRef | tuple[str, int] | int,
@@ -4310,12 +4448,19 @@ def query_intersection(
     first_handle = _normalize_operand(geometry, first)
     second_handle = _normalize_operand(geometry, second)
     pair = (first_handle.kind, second_handle.kind)
-    if pair == ("face", "face"):
+    refusal = _query_admission(geometry, (first_handle, second_handle))
+    if refusal is not None:
+        result = _qualified_result(geometry, first_handle, second_handle, IntersectionKind.UNCLASSIFIED,
+                                   diagnostics=("r4_support_precondition", refusal))
+    elif pair == ("face", "face"):
         from .bounded_nurbs import handles_bounded, query_pair
         bounded = handles_bounded(geometry, (first_handle, second_handle))
         result = (query_pair(geometry, first_handle, second_handle, qualified_policy) if bounded else
                   _query_face_face(geometry, first_handle, second_handle, qualified_policy))
-        if not bounded and not result.classified and BOUNDARY_CURVE_REFUSAL not in result.diagnostics:
+        r4_refused = ("r4_support_precondition" in result.diagnostics
+                      or (result.certificate is not None and result.certificate.algorithm.startswith("r4_")))
+        if (not bounded and not result.classified and not r4_refused
+                and BOUNDARY_CURVE_REFUSAL not in result.diagnostics):
             from .material_pair import domains_for_pair, query_exact_pair
             try:
                 domains_for_pair(geometry, first_handle, second_handle)
@@ -4332,20 +4477,27 @@ def query_intersection(
             geometry, first_handle, second_handle, qualified_policy
         )
     elif pair == ("face", "edge"):
+        from ._r4_curve_face import CONE_CURVE_TRIM_ALGORITHMS, CYLINDER_CURVE_TRIM_ALGORITHMS
+
         forward = _query_edge_face(
             geometry, second_handle, first_handle, qualified_policy
         )
         components = tuple(_swap_component_parents(item) for item in forward.components)
-        result = _qualified_result(
-            geometry,
-            first_handle,
-            second_handle,
-            forward.kind,
-            components,
-            diagnostics=forward.diagnostics,
-            dimension=forward.dimension,
-            tolerance_used=forward.tolerance_used,
-        )
+        if (forward.certificate is not None
+                and forward.certificate.algorithm in (*CYLINDER_CURVE_TRIM_ALGORITHMS, *CONE_CURVE_TRIM_ALGORITHMS)):
+            result = replace(forward, first_parent=first_handle, second_parent=second_handle,
+                             components=components)
+        else:
+            result = _qualified_result(
+                geometry,
+                first_handle,
+                second_handle,
+                forward.kind,
+                components,
+                diagnostics=forward.diagnostics,
+                dimension=forward.dimension,
+                tolerance_used=forward.tolerance_used,
+            )
     elif pair == ("member", "member"):
         result = _query_member_member(
             geometry, first_handle, second_handle, qualified_policy
@@ -4526,6 +4678,16 @@ def _face_imprint_limitation(
     return None
 
 
+def _require_persistent_face_stations(result: IntersectionResult) -> None:
+    if result.certificate is None:
+        return
+    if (result.certificate.algorithm == "r4_certified_coincident_rectangles"
+            and result.dimension is IntersectionDimension.REGION):
+        raise GeometryError("positive-area overlap requires an explicit ownership policy")
+    if result.certificate.algorithm == "r4_certified_radical_parallel_crossing":
+        raise GeometryError("transverse generator lacks exact rational stations for a persistent face edit")
+
+
 def plan_imprint(
     geometry: GeometryModel,
     result_or_first: IntersectionResult | EntityHandle | EntityRef | tuple[str, int] | int,
@@ -4571,6 +4733,24 @@ def plan_imprint(
     family = _preflight_intersection_policy(
         first_parent, second_parent, normalized_policy
     )
+    if policy_value in ("connect", "imprint", "reuse_existing"):
+        _require_persistent_face_stations(result)
+    if (policy_value in ("connect", "imprint") and result.certificate is not None
+            and result.certificate.algorithm == "r4_nonparallel_cylinder_source_events"
+            and result.dimension in (IntersectionDimension.CURVE,IntersectionDimension.POINT)):
+        from .batch_intersections import plan_intersections
+        operands = tuple(sorted((first_parent, second_parent)))
+        batch = plan_intersections(geometry,operands,policy=normalized_policy)
+        if not batch.skew_contacts:
+            raise GeometryError("nonparallel cylinder imprint lacks a persistent source graph")
+        fresh = query_intersection(geometry,first_parent,second_parent,qualification=qualified_policy)
+        if not fresh.classified or fresh.dimension is not result.dimension:
+            raise GeometryError("nonparallel cylinder imprint query is no longer certified")
+        return ImprintPlan(geometry.model_id,revision,first_parent,second_parent,fresh,normalized_policy,
+                           ImprintOperation.FACE_IMPRINT,
+                           (ExpectedImprintChange("create_or_reuse",
+                            "edge" if fresh.dimension is IntersectionDimension.CURVE else "vertex",operands),),
+                           operands,qualified_policy,batch)
     same_parent = first_parent == second_parent
     no_geometric_intersection = result.kind is IntersectionKind.DISJOINT
     pair = {first_parent.kind, second_parent.kind}
@@ -4769,14 +4949,17 @@ def plan_imprint(
                     *changes,
                 )
     elif "member" in pair and pair & {"face", "sheet"}:
+        from .r4_trim_membership import trim_membership_enabled
+
         material = second_parent if first_parent.kind == "member" else first_parent
         material_faces = ((material.id,) if material.kind == "face" else tuple(
             geometry.face_uses[identifier].face_id
             for identifier in geometry.sheets[material.id].face_use_ids))
+        batch_surfaces = (Plane,Cylinder,Cone) if trim_membership_enabled() else (Plane,Cylinder)
         shared_material = (policy_value in ("connect", "imprint") and result.classified
                            and bool(result.components)
                            and result.dimension in (IntersectionDimension.POINT,IntersectionDimension.CURVE)
-                           and all(isinstance(geometry.faces[identifier].surface,(Plane,Cylinder))
+                           and all(isinstance(geometry.faces[identifier].surface,batch_surfaces)
                                    for identifier in material_faces))
         if shared_material:
             from .batch_intersections import plan_intersections
@@ -6404,6 +6587,7 @@ def _face_imprint_application(
             "face imprint cannot apply an unqualified intersection: "
             + "; ".join(revalidated.diagnostics)
         )
+    _require_persistent_face_stations(revalidated)
     if revalidated.dimension is IntersectionDimension.REGION:
         first_face, second_face = plan.first_parent.id, plan.second_parent.id
         first_surface = geometry.faces[first_face].surface

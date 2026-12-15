@@ -730,7 +730,8 @@ def session_planner(folder,deadline,canaries,goldens,binding,limits,generated):
         if (folder/'plan.json').exists():
             specification,plan_sha=read_packet(folder/'plan.json','plan-preparation',with_digest=True,limit=limits['payload_limit'])
             operands,policy,seam=decode_preparation(specification)
-            from .batch_intersections import _plan_intersections,root_isolation_memo
+            from .batch_intersections import root_isolation_memo
+            from ._planning_document_scope import _plan_intersections
             from ._planning_values import encode_value,decode_value
             from ._planning_admission import stratified_samples
             model=thaw_model(setup['model'],**limits)

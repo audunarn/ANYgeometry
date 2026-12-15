@@ -253,7 +253,7 @@ def _qualified_auxiliary(model, edge_id):
 
 def _register_source_clone(source, prepared):
     """Called ONLY by clone_prepared_geometry after its genuine clone."""
-    from .serialization import to_dict, _clone_content_payload
+    from .serialization import _decision_document as to_dict, _clone_content_payload
     before, copied = to_dict(source), to_dict(prepared)
     if _clone_content_payload(before) != _clone_content_payload(copied):
         raise GeometryError('immediate source clone changed complete definitions')
@@ -324,7 +324,7 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
         raise GeometryError('source lineage publication omits or invents material descendants')
     routes, owners = [], []
     parts = _validate_edge_partition(edge_partition, model, candidate) if edge_partition is not None else None
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     old_edges = {row["id"]: row for row in to_dict(model)["edges"]}
     new_edges = {row["id"]: row for row in to_dict(candidate)["edges"]}
     for owner, original, bound, mapping, edge_map in old:

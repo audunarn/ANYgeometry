@@ -526,7 +526,10 @@ def _fold_undecidable(first, second):
     dot = lambda u, v: sum(x*y for x, y in zip(u, v))
     a1, a2 = np.asarray(first.axis, dtype=float), np.asarray(second.axis, dtype=float)
     c = np.cross(a1, a2)
-    if not float(c @ c) >= _FOLD_CROSS_FLOOR:
+    # R4 E6 contract A slice 5 (Codex: a 2^-30 tilt whose float |a1 x a2|^2 rounds up to the floor): the floor is
+    # decided on the exact cross product of the stored axes.
+    exact_cross = cross(q(a1), q(a2))
+    if not dot(exact_cross, exact_cross) >= Fraction(_FOLD_CROSS_FLOOR):
         return {}
     magnitude = float(np.linalg.norm(c))
     e1 = np.asarray(first.radial_direction, dtype=float)
@@ -1376,6 +1379,10 @@ from .nurbs import CurveOnSurface, NurbsCurve  # noqa: E402
 from .support_curves import PlaneNurbsCurve  # noqa: E402
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve  # noqa: E402
 from .line_ranges import LineRange  # noqa: E402
+from .rational_conic_span import RationalConicSpan  # noqa: E402
+from .retained_cylinder_branch import RetainedCylinderBranch  # noqa: E402
+from .algebraic_trim_span import AlgebraicTrimSpan  # noqa: E402
 
 EXACT_CURVES = (EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve, BezierQuadricCurve, NurbsCurve,
-                CurveOnSurface, PlaneNurbsCurve, NurbsSurfaceIntersectionCurve, LineRange)
+                CurveOnSurface, PlaneNurbsCurve, NurbsSurfaceIntersectionCurve, LineRange, RationalConicSpan,
+                RetainedCylinderBranch, AlgebraicTrimSpan)

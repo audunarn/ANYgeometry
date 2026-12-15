@@ -30,7 +30,7 @@ import numpy as np
 from .curves import Straight
 from .errors import GeometryError
 from .identity import EntityHandle
-from .serialization import to_dict
+from .serialization import _decision_document as to_dict
 from .solid_regions import add_prism
 from .volume_cut import _face_edges, _material, _planar_coons, _strictly_inside
 

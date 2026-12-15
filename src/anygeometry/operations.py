@@ -159,17 +159,22 @@ def _split_face_between_impl(
     first_chain, second_chain = _split_loop(face, start_vertex, end_vertex, geometry)
     if len(first_chain) == 1 or len(second_chain) == 1:
         raise GeometryError("a cut cannot duplicate an existing boundary edge")
-    first_holes, second_holes = _partition_face_holes(
-        geometry,
-        face,
-        first_chain,
-        second_chain,
-        start_vertex,
-        end_vertex,
-    )
-    dividing_edge = _surface_divider(
-        geometry, face, start_vertex, end_vertex, tolerance=tolerance
-    )
+    if _uses_certified_divider(face):
+        from .r4_face_divider import certified_divider
+
+        geometry._transaction_journal.exact_allocator_rollback = True
+        curve, first_holes, second_holes = certified_divider(
+            geometry, face, start_vertex, end_vertex, (first_chain, second_chain), tolerance
+        )
+        dividing_edge = (geometry.add_line(start_vertex, end_vertex) if curve is None
+                         else geometry.add_curve(start_vertex, end_vertex, curve))
+    else:
+        first_holes, second_holes = _partition_face_holes(
+            geometry, face, first_chain, second_chain, start_vertex, end_vertex,
+        )
+        dividing_edge = _surface_divider(
+            geometry, face, start_vertex, end_vertex, tolerance=tolerance
+        )
     surface = face.surface
     parameterization = face.parameterization
     metadata = dict(face.metadata)
@@ -280,26 +285,35 @@ def _partition_face_holes(
 
     if not face.holes:
         return (), ()
+    from .r4_trim_membership import trim_membership_enabled
+
+    local_uv = geometry.face_local_uv
+    if (isinstance(face.surface, Plane) and isinstance(face.parameterization, (Cylinder, Cone))
+            and trim_membership_enabled()):
+        # The divider is straight on the physical plane. An angular display map
+        # can bend that line in its chart and send a hole to the wrong child.
+        local_uv = geometry.face_support_local_uv
+        geometry._transaction_journal.exact_allocator_rollback = True
     try:
         first_polygon = np.asarray(
             [
-                geometry.face_local_uv(face.id, point)
+                local_uv(face.id, point)
                 for point in _sample_oriented_chain(geometry, first_chain)
             ],
             dtype=float,
         )
         second_polygon = np.asarray(
             [
-                geometry.face_local_uv(face.id, point)
+                local_uv(face.id, point)
                 for point in _sample_oriented_chain(geometry, second_chain)
             ],
             dtype=float,
         )
         start_uv = np.asarray(
-            geometry.face_local_uv(face.id, geometry.vertex_position(start_vertex))
+            local_uv(face.id, geometry.vertex_position(start_vertex))
         )
         end_uv = np.asarray(
-            geometry.face_local_uv(face.id, geometry.vertex_position(end_vertex))
+            local_uv(face.id, geometry.vertex_position(end_vertex))
         )
     except (ValueError, GeometryError, np.linalg.LinAlgError) as error:
         raise GeometryError(
@@ -318,7 +332,7 @@ def _partition_face_holes(
     for index, hole in enumerate(face.holes, start=1):
         points = _sample_oriented_chain(geometry, hole, samples=65)[:-1]
         hole_uv = np.asarray(
-            [geometry.face_local_uv(face.id, point) for point in points],
+            [local_uv(face.id, point) for point in points],
             dtype=float,
         )
         signed = (
@@ -347,6 +361,12 @@ def _partition_face_holes(
             )
         assigned[owners.index(True)].append(hole)
     return tuple(assigned[0]), tuple(assigned[1])
+
+
+def _uses_certified_divider(face):
+    from .r4_trim_membership import trim_membership_enabled
+
+    return isinstance(face.surface, (Cylinder, Cone)) and trim_membership_enabled()
 
 
 def _surface_divider(
@@ -420,6 +440,8 @@ def _split_face_at_impl(
         raise GeometryError(f"no face {face_id}")
     if len(face.corners) != 4:
         raise GeometryError("split_face_at requires a four-side parameterization")
+    if _uses_certified_divider(face):
+        geometry._transaction_journal.exact_allocator_rollback = True
     start = _split_side_at(geometry, face_id, axis, float(fraction))
     end = _split_side_at(geometry, face_id, axis + 2, 1.0 - float(fraction))
     return split_face_between(
@@ -872,12 +894,14 @@ def transform(
             return ()
         from .closure import extract_model_closure
 
-        closure = extract_model_closure(
-            geometry,
-            requested,
-            include_structural_closure=True,
-            include_features=False,
-        )
+        from .r4_trim_membership import deciding_document
+        with deciding_document():           # the selection feeds an edit, not an export
+            closure = extract_model_closure(
+                geometry,
+                requested,
+                include_structural_closure=True,
+                include_features=False,
+            )
         selected = tuple(
             EntityRef(handle.kind, handle.id)  # type: ignore[arg-type]
             for handle in closure.source_to_work

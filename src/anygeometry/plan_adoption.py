@@ -28,6 +28,7 @@ import json
 import math
 import struct
 from dataclasses import fields
+from fractions import Fraction
 from uuid import UUID
 
 import numpy as np
@@ -39,6 +40,8 @@ __all__ = ("PlanAdoptionRefused", "encode_intersection_plan", "adopt_intersectio
 
 PLAN_CODEC_FORMAT = "anygeometry.intersection-plan"
 PLAN_CODEC_VERSION = 2
+_R4_CODEC_VERSION = 3
+_MAX_RATIONAL_DIGITS = 1234
 _MAX_PACKET_BYTES = 64_000_000
 _MAX_NODES = 5_000_000
 # Bound on the plan's EXPANDED weight (every shared reference counted at its full size; one unit per node
@@ -64,6 +67,8 @@ def _weight(node, sizes):
         return sizes[node[1]]
     if tag == 's':
         return 1 + len(node[1]) // 8
+    if tag == 'q':
+        return 1 + (len(node[1]) + len(node[2])) // 8
     return 1
 
 
@@ -126,10 +131,11 @@ _PLAN_FIELDS = ('model_id', 'revision', 'source_checksum', 'operands', 'policy',
                 'contacts', 'content_checksum', 'face_contacts')
 # Field order is copied from the owner declarations; a changed declaration disables the codec (refusal),
 # it never silently re-maps a field.
+_ROUTE_FIELDS = ('planning_mode', 'route_checksum', 'certificate_version', 'r_max',
+                 'r_pairs', 'route_tolerance', 'seam_policy', 'seam_policy_version')
 _RECORD_FIELDS = (
     ('IntersectionPlan', _PLAN_FIELDS),
-    ('TopologyCertifiedPlan', _PLAN_FIELDS + ('planning_mode', 'route_checksum', 'certificate_version', 'r_max',
-                                              'r_pairs', 'route_tolerance', 'seam_policy', 'seam_policy_version')),
+    ('TopologyCertifiedPlan', _PLAN_FIELDS + _ROUTE_FIELDS),
     ('FacePointContact', ('face_ids', 'position', 'world_tolerance')),
     ('EntityHandle', ('model_id', 'kind', 'id')),
     ('MemberAxisArrangement', ('edge_id', 'member_ids', 'curve', 'split_parameters', 'world_tolerance')),
@@ -157,14 +163,112 @@ _POLICY_FIELDS = ('intent', 'max_predicates', 'max_candidate_pairs', 'face_conne
 # Derived state that is not transmitted: (class name, attribute, kind). "recomputed" values are checked
 # bit-equal to a fresh constructor product at encode; "memo" is a pure answer cache started empty.
 _DERIVED = {'Plane': {'normal': 'recomputed'}, 'Cylinder': {'_circumferential': 'recomputed'}}
+_R4_DERIVED = {'Cone': {'_circumferential': 'recomputed'}}
 _INIT_FALSE = {'BezierQuadricCurve': {'_inversions': 'memo'}}
 
 
-def _schema():
+_SOURCE_PLAN_FIELDS = ('interior_contacts', 'cone_interior_contacts', 'existing_cap_edges',
+                       'coincident_contacts', 'skew_contacts')
+_CAP_EVENT_FIELDS = ('source', 'face_id', 'plane_face_id', 'endpoints', 'level', 'decision_tolerance',
+                     'curve_error', 'curve_digest', 'curve', 'joined_from')
+_CAP_ENDPOINT_FIELDS = ('kind', 'ray', 'native_parameter', 'source_parameter', 'angle', 'world',
+                        'authored_vertex', 'membership', 'station_key')
+_R4_RECORD_FIELDS = (
+    ('_InteriorContactPlan', _PLAN_FIELDS + _SOURCE_PLAN_FIELDS),
+    ('_SourceBoundRoutePlan', _PLAN_FIELDS + _ROUTE_FIELDS + _SOURCE_PLAN_FIELDS),
+    ('CoincidentBoundaryContact', ('face_ids', 'kind', 'source_id', 'world_tolerance')),
+    ('CapTraceEvent', _CAP_EVENT_FIELDS),
+    ('AxisNormalSource', ('cylinder_digest', 'plane_digest', 'plane_equation', 'height', 'source_angles', 'plane')),
+    ('CapEndpoint', _CAP_ENDPOINT_FIELDS),
+    ('ExactRay', ('x', 'y')),
+    ('Box', ('lo', 'hi')),
+    ('MemberJunctionArrangement', ('face_id', 'paths', 'cells', 'area', 'world_tolerance', 'native_area_tolerance',
+                                   'support', 'orientation', 'certified', 'nodes', 'ends', 'original_edges',
+                                   'root_edge', 'root_node')),
+    ('MemberRootContact', ('face_id', 'position', 'member_parameters', 'edge_ids', 'world_tolerance', 'event')),
+    ('MemberRootEvent', ('edge_id', 'member_ids', 'curve', 'trim', 'root', 'state', 'tolerance', 'arc_vertices')),
+    ('CurveSupportRoot', ('parameter', 'point', 'tangent')),
+    ('CylinderTrim', ('face_id', 'support', 'origin', 'frame', 'sides', 'heights', 'radius', 'boundary_error',
+                      'lower_cap_via', 'holes')),
+    ('NurbsCurve', ('degree', 'knots', 'controls', 'weights', 'domain')),
+    ('InteriorContact', ('event', 'stations', 'cylinder_boundary', 'plate_stations')),
+    ('RulingStation', ('edge_id', 'parameter', 'world', 'start_world', 'end_world')),
+    ('PartialPlateCapTrace', _CAP_EVENT_FIELDS + ('plate_sides',)),
+    ('PlateCapEndpoint', _CAP_ENDPOINT_FIELDS + ('plate_station',)),
+    ('PlateEdgeStation', ('edge', 'start', 'end', 'parameter')),
+    ('PlateSide', ('edge', 'start', 'end', 'inward')),
+    ('ConeInteriorContact', ('cone', 'cylinder', 'curve', 'tolerance')),
+    ('Cone', ('origin', 'axis', 'radial_direction', 'radius_start', 'radius_end', 'height',
+              'start_angle', 'sweep_angle')),
+    ('RuledSupport', ('origin', 'axis', 'radial_direction', 'radius', 'slope')),
+    ('QuadricIntersectionCurve', ('first', 'second', 'start_angle', 'sweep_angle', 'branch',
+                                  'parameterization', 'transform')),
+    ('SkewContact', ('faces', 'tolerance', 'curves', 'isolated', 'ports', 'existing')),
+    ('Port', ('key', 'point', 'vertex_id', 'rulings')),
+    ('RetainedCylinderBranch', ('branch', 'fold_orders', 'domain', 'affine')),
+    ('Branch', ('start', 'end', 'tolerance')),
+    ('Station', ('chart', 'root', 'branch', 'fold', 'polynomial')),
+    ('Chart', ('quarter', 'base', 'axis', 'a', 'b', 'discriminant', 'gates')),
+    ('Gate', ('linear', 'slope', 'squared')),
+    ('IsolatedRoot', ('lower', 'upper')),
+    ('AlgebraicCut', ('edge_id', 'carrier', 'station')),
+    ('LineRange', ('a', 'b', 'domain')),
+    ('RationalConicSpan', ('center', 'radial', 'tangent', 'domain')),
+    ('TrimStation', ('polynomial', 'lower', 'upper')),
+)
+
+
+def _r4_registry():
+    from ._r4_curve_face import CurveSupportRoot
+    from .algebraic_trim_span import TrimStation
+    from .analytic_roots import IsolatedRoot
+    from .batch_intersections import _InteriorContactPlan, _SourceBoundRoutePlan
+    from .cylinder_angular_lifts import ExactRay
+    from .exact_predicates import Box
+    from .line_ranges import LineRange
+    from .member_arrangements import MemberRootContact, MemberRootEvent
+    from .nurbs import NurbsCurve
+    from .quadric_algebra import RuledSupport
+    from .quadric_curves import QuadricIntersectionCurve
+    from .r4_algebraic_ports import AlgebraicCut
+    from .r4_coincident_cylinders import CoincidentBoundaryContact
+    from .r4_cone_interior import ConeInteriorContact
+    from .r4_generated_event import AxisNormalSource, CapEndpoint, CapTraceEvent, PlateSide
+    from .r4_interior_batch import InteriorContact, RulingStation
+    from .r4_member_decomposition import MemberJunctionArrangement
+    from .r4_nonparallel_cylinders import Branch, Chart, Gate, Station
+    from .r4_partial_plate_cap import PartialPlateCapTrace, PlateCapEndpoint, PlateEdgeStation
+    from .r4_skew_incidence import Port, SkewContact
+    from .r4_trim_membership import CylinderTrim
+    from .rational_conic_span import RationalConicSpan
+    from .retained_cylinder_branch import RetainedCylinderBranch
+    from .surfaces import Cone
+    return (_InteriorContactPlan, _SourceBoundRoutePlan, CoincidentBoundaryContact,
+            CapTraceEvent, AxisNormalSource, CapEndpoint, ExactRay, Box,
+            MemberJunctionArrangement, MemberRootContact, MemberRootEvent, CurveSupportRoot,
+            CylinderTrim, NurbsCurve, InteriorContact, RulingStation,
+            PartialPlateCapTrace, PlateCapEndpoint, PlateEdgeStation, PlateSide,
+            ConeInteriorContact, Cone, RuledSupport, QuadricIntersectionCurve,
+            SkewContact, Port, RetainedCylinderBranch, Branch, Station, Chart, Gate, IsolatedRoot,
+            AlgebraicCut, LineRange, RationalConicSpan, TrimStation)
+
+
+def _wire_fields(r4):
+    if not r4:
+        return _RECORD_FIELDS
+    return tuple((name, names + ('event',) if name == 'ArrangementPath' else names)
+                 for name, names in _RECORD_FIELDS) + _R4_RECORD_FIELDS
+
+
+def _schema(*, r4=False):
     from .batch_intersections import IntersectionBatchPolicy
-    classes = _registry()
+    classes = _registry() + (_r4_registry() if r4 else ())
     runtime = tuple((cls.__name__, tuple(f.name for f in fields(cls) if f.init)) for cls in classes)
-    if runtime != _RECORD_FIELDS:
+    # The ordinary format checks the declaration of event but never encodes it.
+    expected = _wire_fields(True)
+    if not r4:
+        expected = expected[:-len(_R4_RECORD_FIELDS)]
+    if runtime != expected:
         raise _Refuse("codec", "an owner record declaration changed; the plan codec is disabled")
     for cls in classes:
         unknown = {f.name for f in fields(cls) if not f.init} - set(_INIT_FALSE.get(cls.__name__, {}))
@@ -173,8 +277,12 @@ def _schema():
     if tuple(f.name for f in fields(IntersectionBatchPolicy)) != (
             _POLICY_FIELDS[:3] + ('cancellation_check',) + _POLICY_FIELDS[3:]):
         raise _Refuse("codec", "the intersection policy declaration changed; the plan codec is disabled")
-    digest = hashlib.sha256(_canonical([_RECORD_FIELDS, _POLICY_FIELDS, sorted(_DERIVED), sorted(_INIT_FALSE),
-                                        "plan-codec-2"])).hexdigest()
+    derived = _DERIVED | _R4_DERIVED if r4 else _DERIVED
+    profile = [_wire_fields(r4), _POLICY_FIELDS, sorted(derived), sorted(_INIT_FALSE),
+               f"plan-codec-{_R4_CODEC_VERSION if r4 else PLAN_CODEC_VERSION}"]
+    if r4:
+        profile.append(_MAX_RATIONAL_DIGITS)
+    digest = hashlib.sha256(_canonical(profile)).hexdigest()
     return {cls.__name__: cls for cls in classes}, digest
 
 
@@ -200,7 +308,7 @@ def _same(a, b):
                 and a.tobytes() == b.tobytes())
     if t in (tuple, list):
         return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
-    if t in (str, int, bool, type(None), UUID):
+    if t in (str, int, bool, type(None), UUID, Fraction):
         return a == b
     from .structural import ConnectionIntent
     if t is ConnectionIntent:
@@ -228,10 +336,11 @@ def _is_value_tuple(v, cache):
     return cache[key]
 
 
-def _encode_tree(plan, classes):
+def _encode_tree(plan, classes, *, r4=False):
     from .batch_intersections import IntersectionBatchPolicy
     from .structural import ConnectionIntent
     names = {cls: name for name, cls in classes.items()}
+    record_fields = dict(_wire_fields(r4))
     memo, active, spans, sizes = {}, set(), [], {}
     value_cache = {}
     counter = [0]          # every container takes an ordinal; only shareable objects are memoised
@@ -266,6 +375,13 @@ def _encode_tree(plan, classes):
             return ['i', v]
         if t is str:
             return ['s', v]
+        if r4 and t is Fraction:
+            if max(v.numerator.bit_length(), v.denominator.bit_length()) > 4 * _MAX_RATIONAL_DIGITS:
+                raise _Refuse("encode", "exact rational exceeds the plan field limit")
+            numerator, denominator = str(v.numerator), str(v.denominator)
+            if max(len(numerator), len(denominator)) > _MAX_RATIONAL_DIGITS:
+                raise _Refuse("encode", "exact rational exceeds the plan field limit")
+            return ['q', numerator, denominator]
         if t is float:
             return ['f', float_hex(v)]
         if t is np.float64:
@@ -306,7 +422,9 @@ def _encode_tree(plan, classes):
                 # Plain fields only: the process-local cancellation callable never crosses.
                 return ['p', ordinal, [encode(getattr(v, name)) for name in _POLICY_FIELDS]]
             name = names[t]
-            declared = dict(_RECORD_FIELDS)[name]
+            if not r4 and name == 'ArrangementPath' and v.event is not None:
+                raise _Refuse("encode", "plan codec does not transport an arrangement path event")
+            declared = record_fields[name]
             values = {key: getattr(v, key) for key in declared}
             args = [encode(values[key]) for key in declared]
             if 1 + sum(_weight(x, sizes) for x in args) > _MAX_EXPANDED:
@@ -327,6 +445,8 @@ def _encode_tree(plan, classes):
 def _check_record_state(value, name, cls, values):
     """The record is a pure constructor product: re-construction is bit-identical; derived state is known."""
     try:
+        if name == "NurbsCurve":
+            value._require_prepared_binding()
         fresh = cls(**values)
     except Exception as exc:
         raise _Refuse("encode", f"{name} does not re-construct: {type(exc).__name__}") from exc
@@ -334,7 +454,7 @@ def _check_record_state(value, name, cls, values):
         raise _Refuse("encode", f"{name} constructor changes its fields")
     extra = set(getattr(value, '__dict__', ()))
     extra -= set(f.name for f in fields(cls))
-    allowed = _DERIVED.get(name, {})
+    allowed = _DERIVED.get(name, _R4_DERIVED.get(name, {}))
     if extra - set(allowed):
         raise _Refuse("encode", f"{name} carries unknown state {sorted(extra - set(allowed))}")
     for key in extra:
@@ -350,7 +470,7 @@ def _check_record_state(value, name, cls, values):
 def _plan_route(plan):
     """The producer's resolved (planning mode, seam policy), bound in the envelope beside the record type."""
     from .batch_intersections import TopologyCertifiedPlan
-    if type(plan) is TopologyCertifiedPlan:
+    if isinstance(plan, TopologyCertifiedPlan):
         return [plan.planning_mode, plan.seam_policy]
     return ["exact", "baseline"]
 
@@ -363,10 +483,180 @@ def encode_intersection_plan(plan, *, job_id=None):
     (existing-material, bounded, epoch native binding) cannot be transported and refuse.
     Raises ``PlanAdoptionRefused`` (reason ``encode`` or ``codec``).
     """
-    from .batch_intersections import IntersectionPlan, TopologyCertifiedPlan, _plan_content
+    return _encode_plan(plan, job_id=job_id, r4=False)
+
+
+def _check_codec_context(r4):
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    angular, trim = angular_patch_enabled(), trim_membership_enabled()
+    if r4 and not (angular and trim):
+        raise _Refuse("route", "R4 plan transport requires both active angular contexts")
+    if not r4 and (angular or trim):
+        raise _Refuse("registry_route", "active R4 plans require the owner process under version 2")
+
+
+def _r4_interior_replay(plan):
+    ids = plan.existing_cap_edges
+    return (bool(ids) and all(type(edge) is int and edge > 0 for edge in ids)
+            and tuple(sorted(set(ids))) == ids
+            and not any((plan.arrangements, plan.axes, plan.contacts, plan.face_contacts,
+                         plan.interior_contacts, plan.cone_interior_contacts, plan.coincident_contacts,
+                         plan.skew_contacts)))
+
+
+def _validate_r4_skew_scope(plan):
+    from .algebraic_trim_span import TrimStation
+    from .line_ranges import LineRange
+    from .r4_algebraic_ports import AlgebraicCut
+    from .r4_interior_batch import RulingStation
+    from .r4_nonparallel_cylinders import Station
+    from .r4_skew_incidence import Port, SkewContact
+    from .rational_conic_span import RationalConicSpan
+    from .retained_cylinder_branch import RetainedCylinderBranch
+
+    if any((plan.arrangements, plan.axes, plan.contacts, plan.face_contacts, plan.interior_contacts,
+            plan.cone_interior_contacts, plan.coincident_contacts)):
+        raise _Refuse("record_type", "R4 skew transport requires an isolated skew plan")
+    for contact in plan.skew_contacts:
+        if (type(contact) is not SkewContact or len(contact.faces) != 2
+                or any(type(face) is not int or face < 1 for face in contact.faces)
+                or contact.faces[0] >= contact.faces[1]
+                or type(contact.tolerance) is not Fraction or contact.tolerance <= 0
+                or not (contact.curves or contact.isolated)
+                or any(type(curve) is not RetainedCylinderBranch for curve in contact.curves)
+                or any(type(point) is not Station for point in contact.isolated)):
+            raise _Refuse("record_type", "R4 skew transport requires typed branch and station proofs")
+        if contact.existing:
+            if (contact.ports or contact.isolated or len(contact.existing) != len(contact.curves)
+                    or any(type(edge) is not int or edge < 1 for edge in contact.existing)
+                    or len(set(contact.existing)) != len(contact.existing)):
+                raise _Refuse("record_type", "R4 skew replay cannot carry new ports or incomplete branches")
+        elif not contact.ports or any(type(port) is not Port for port in contact.ports):
+            raise _Refuse("record_type", "R4 skew transport requires typed source ports")
+        for port in contact.ports:
+            for source in port.rulings:
+                if type(source) is RulingStation:
+                    continue
+                if (type(source) is not AlgebraicCut or type(source.station) is not TrimStation
+                        or type(source.carrier) not in (LineRange, RationalConicSpan)):
+                    raise _Refuse("record_type", "R4 skew transport requires native rulings or algebraic cuts")
+
+
+def _r4_saved_skew_replay(model, plan):
+    from .r4_skew_incidence import SkewEdgeProvenance
+
+    groups = {}
+    for edge, record in model.interior_edges.items():
+        if type(record.provenance) is SkewEdgeProvenance:
+            groups.setdefault(record.face_ids, set()).add(edge)
+    return bool(plan.skew_contacts) and all(
+        contact.existing and set(contact.existing) == groups.get(contact.faces)
+        for contact in plan.skew_contacts
+    )
+
+
+def _r4_interior_contact(contact):
+    from .r4_generated_event import CapEndpoint, CapTraceEvent, PlateSide
+    from .r4_interior_batch import InteriorContact, RulingStation
+    from .r4_partial_plate_cap import PartialPlateCapTrace, PlateCapEndpoint, PlateEdgeStation
+
+    if (type(contact) is not InteriorContact or type(contact.cylinder_boundary) is not bool
+            or len(contact.stations) != 2
+            or any(station is not None and type(station) is not RulingStation for station in contact.stations)):
+        return False
+    event = contact.event
+    if type(event) is CapTraceEvent:
+        return not contact.plate_stations and contact.cylinder_boundary == all(
+            station is not None for station in contact.stations)
+    if (type(event) is not PartialPlateCapTrace or contact.cylinder_boundary
+            or len(contact.plate_stations) != 2 or len(event.endpoints) != 2
+            or not any(contact.plate_stations)
+            or not all(type(side) is PlateSide for side in event.plate_sides)):
+        return False
+    return all(
+        (type(endpoint) is PlateCapEndpoint and type(endpoint.plate_station) is PlateEdgeStation
+         and type(plate) is RulingStation and ruling is None)
+        or (type(endpoint) is CapEndpoint and endpoint.kind == "authored_ruling"
+            and plate is None and type(ruling) is RulingStation)
+        for endpoint, ruling, plate in zip(event.endpoints, contact.stations, contact.plate_stations, strict=True)
+    )
+
+
+def _validate_r4_scope(plan):
+    from .arrangement_geometry import LinePath
+    from .member_arrangements import MemberRootContact
+    from .nurbs import NurbsCurve
+    from .quadric_curves import QuadricIntersectionCurve
+    from .r4_coincident_cylinders import CoincidentBoundaryContact
+    from .r4_cone_interior import ConeInteriorContact
+    from .r4_generated_event import CapTraceEvent
+    from .r4_member_decomposition import MemberJunctionArrangement
+    from .r4_trim_membership import CylinderTrim
+    from .surfaces import Cone
+
+    if plan.existing_cap_edges:
+        if not _r4_interior_replay(plan):
+            raise _Refuse("record_type", "R4 interior replay cannot carry additional geometry edits")
+        return
+    if plan.skew_contacts:
+        _validate_r4_skew_scope(plan)
+        return
+
+    events = tuple(path.event for arrangement in plan.arrangements for path in arrangement.paths
+                   if path.event is not None)
+    junctions = tuple(arrangement for arrangement in plan.arrangements
+                      if type(arrangement) is MemberJunctionArrangement)
+    roots = tuple(contact for contact in plan.contacts if type(contact) is MemberRootContact)
+    if (not (events or plan.coincident_contacts or junctions or plan.interior_contacts or plan.cone_interior_contacts)
+            or any(type(event) is not CapTraceEvent for event in events)
+            or any(type(record) is not CoincidentBoundaryContact for record in plan.coincident_contacts)):
+        raise _Refuse("record_type", "R4 plan transport requires a supported source proof")
+    if any(not _r4_interior_contact(contact) for contact in plan.interior_contacts):
+        raise _Refuse("record_type", "R4 plan transport requires typed and complete interior cap stations")
+    if any(type(contact) is not ConeInteriorContact or type(contact.curve) is not QuadricIntersectionCurve
+           or type(contact.tolerance) is not Fraction or contact.tolerance <= 0
+           for contact in plan.cone_interior_contacts):
+        raise _Refuse("record_type", "R4 cone transport requires typed interior graph contacts")
+    cone_contacts = {contact.cone: contact for contact in plan.cone_interior_contacts}
+    cone_arrangements = {arrangement.face_id: arrangement for arrangement in plan.arrangements
+                         if type(arrangement.support) is Cone}
+    arranged_faces = {arrangement.face_id for arrangement in plan.arrangements}
+    if (len(cone_contacts) != len(plan.cone_interior_contacts) or cone_contacts.keys() != cone_arrangements.keys()
+            or any(type(path.curve) is QuadricIntersectionCurve and arrangement.face_id not in cone_contacts
+                   for arrangement in plan.arrangements for path in arrangement.paths)
+            or any(contact.cylinder in arranged_faces or len(cone_arrangements[cone].cells) != 2
+                   or not any(type(path.curve) is QuadricIntersectionCurve
+                              and set(path.owners) == {cone, contact.cylinder}
+                              for path in cone_arrangements[cone].paths)
+                   for cone, contact in cone_contacts.items())):
+        raise _Refuse("record_type", "R4 cone transport requires paired cone cells and an intact cylinder owner")
+    if (tuple((record.face_id, record.event.edge_id) for record in roots)
+            != tuple((arrangement.face_id, arrangement.root_edge) for arrangement in junctions)
+            or any(type(root.event.curve) is not LinePath or type(root.event.trim) is not CylinderTrim
+                   for root in roots)):
+        raise _Refuse("record_type", "R4 member plan transport requires paired straight-member source proofs")
+    if any(type(path.curve) is NurbsCurve and type(arrangement) is not MemberJunctionArrangement
+           for arrangement in plan.arrangements for path in arrangement.paths):
+        raise _Refuse("record_type", "R4 plan transport admits NURBS caps only for certified member junctions")
+
+
+def _encode_r4_intersection_plan(plan, *, job_id):
+    """Encode the private opt-in R4 whole-plan format for a trusted planner."""
+    return _encode_plan(plan, job_id=job_id, r4=True)
+
+
+def _encode_plan(plan, *, job_id, r4):
+    from .batch_intersections import (IntersectionPlan, TopologyCertifiedPlan, _InteriorContactPlan,
+                                      _SourceBoundRoutePlan, _plan_content)
     try:
-        if type(plan) not in (IntersectionPlan, TopologyCertifiedPlan):
+        plan_types = (IntersectionPlan, TopologyCertifiedPlan)
+        if r4:
+            plan_types += (_InteriorContactPlan, _SourceBoundRoutePlan)
+        if type(plan) not in plan_types:
             raise _Refuse("encode", "not an IntersectionPlan or TopologyCertifiedPlan")
+        _check_codec_context(r4)
         if job_id is not None and (type(job_id) is not str or not job_id):
             raise _Refuse("argument", "job_id must be a non-empty string")
         from .existing_material_preparation import is_existing_plan
@@ -374,12 +664,16 @@ def encode_intersection_plan(plan, *, job_id=None):
         from .preparation_epochs import _plan_bindings
         if is_existing_plan(plan) or is_bounded_plan(plan) or id(plan) in _plan_bindings:
             raise _Refuse("encode", "registry-issued plans cannot be transported")
-        classes, schema = _schema()
-        tree = _encode_tree(plan, classes)          # cycle guard and size bounds before any content hash
+        if r4:
+            _validate_r4_scope(plan)
+        classes, schema = _schema(r4=True) if r4 else _schema()
+        # Check size and cycle limits before computing any plan content hash.
+        tree = _encode_tree(plan, classes, r4=True) if r4 else _encode_tree(plan, classes)
         if plan.content_checksum != _plan_content(plan):
             raise _Refuse("encode", "plan content checksum does not recompute")
         body = _canonical(tree)
-        return _canonical({"format": PLAN_CODEC_FORMAT, "version": PLAN_CODEC_VERSION, "schema": schema,
+        return _canonical({"format": PLAN_CODEC_FORMAT, "version": _R4_CODEC_VERSION if r4 else PLAN_CODEC_VERSION,
+                           "schema": schema,
                            "job_id": job_id, "route": _plan_route(plan),
                            "plan_sha256": hashlib.sha256(body).hexdigest(), "plan": tree})
     except _Refuse as exc:
@@ -401,10 +695,10 @@ def _hex_bytes(text, size=None):
     return raw
 
 
-def _decode_tree(tree, classes):
+def _decode_tree(tree, classes, *, r4=False):
     from .batch_intersections import IntersectionBatchPolicy
     from .structural import ConnectionIntent
-    record_fields = dict(_RECORD_FIELDS)
+    record_fields = dict(_wire_fields(r4))
     memo, sizes = [], []
     nodes = 0
 
@@ -433,6 +727,14 @@ def _decode_tree(tree, classes):
             return p[1]
         if tag == 's' and n == 2 and type(p[1]) is str:
             return p[1]
+        if r4 and tag == 'q' and n == 3:
+            numerator, denominator = p[1:]
+            if any(type(part) is not str or len(part) > _MAX_RATIONAL_DIGITS for part in (numerator, denominator)):
+                raise _Refuse("packet", "exact rational exceeds the plan field limit")
+            value = Fraction(int(numerator), int(denominator))
+            if (str(value.numerator), str(value.denominator)) != (numerator, denominator):
+                raise _Refuse("packet", "noncanonical exact rational")
+            return value
         if tag == 'f' and n == 2:
             value = struct.unpack('!d', _hex_bytes(p[1], 8))[0]
             if not math.isfinite(value):
@@ -497,8 +799,9 @@ def _decode_tree(tree, classes):
     return decode(tree)
 
 
-def _decode_packet(packet, classes, schema):
-    from .batch_intersections import IntersectionPlan, TopologyCertifiedPlan
+def _decode_packet(packet, classes, schema, *, r4=False):
+    from .batch_intersections import (IntersectionPlan, TopologyCertifiedPlan, _InteriorContactPlan,
+                                      _SourceBoundRoutePlan)
     if type(packet) is not bytes:
         raise _Refuse("argument", "packet must be bytes")
     if len(packet) > _MAX_PACKET_BYTES:
@@ -511,7 +814,7 @@ def _decode_packet(packet, classes, schema):
             set(envelope) != {"format", "version", "schema", "job_id", "route", "plan_sha256", "plan"}):
         raise _Refuse("packet", "envelope fields")
     if envelope["format"] != PLAN_CODEC_FORMAT or type(envelope["version"]) is not int or \
-            envelope["version"] != PLAN_CODEC_VERSION:
+            envelope["version"] != (_R4_CODEC_VERSION if r4 else PLAN_CODEC_VERSION):
         raise _Refuse("packet", "format or version")
     if envelope["schema"] != schema:
         raise _Refuse("codec", "codec schema differs between producer and owner")
@@ -519,13 +822,17 @@ def _decode_packet(packet, classes, schema):
         raise _Refuse("packet", "plan body digest mismatch")
     if _canonical(envelope) != packet:
         raise _Refuse("packet", "non-canonical packet")
-    plan = _decode_tree(envelope["plan"], classes)
-    if type(plan) not in (IntersectionPlan, TopologyCertifiedPlan):
+    plan = _decode_tree(envelope["plan"], classes, r4=True) if r4 else _decode_tree(envelope["plan"], classes)
+    plan_types = (IntersectionPlan, TopologyCertifiedPlan)
+    if r4:
+        plan_types += (_InteriorContactPlan, _SourceBoundRoutePlan)
+    if type(plan) not in plan_types:
         raise _Refuse("record_type", "packet does not hold an intersection plan")
     if envelope["route"] != _plan_route(plan):
         raise _Refuse("route", "the plan's record type or route fields differ from the producer's route")
     # The reconstruction must be canonical: the owner's own encoding of the decoded plan is the packet.
-    if _canonical(_encode_tree(plan, classes)) != _canonical(envelope["plan"]):
+    encoded = _encode_tree(plan, classes, r4=True) if r4 else _encode_tree(plan, classes)
+    if _canonical(encoded) != _canonical(envelope["plan"]):
         raise _Refuse("codec", "decoded plan does not re-encode to the packet")
     return plan, envelope["job_id"], envelope["route"]
 
@@ -554,25 +861,39 @@ def adopt_intersection_plan(model, packet, *, policy, operands, job_id, expected
     == ``plan.source_checksum``; the stored policy's plain fields == the caller's (``cancellation_check``
     excluded: callables never cross).
 
+    Version 2 cannot identify active R4 contexts. Its admission therefore declines
+    those contexts before decoding, so callers can fall back to owner planning.
+
     Raises ``PlanAdoptionRefused`` (a ``GeometryError``) with a stable ``reason``.
     """
+    return _adopt_plan(model, packet, policy=policy, operands=operands, job_id=job_id,
+                       expected_source_checksum=expected_source_checksum, r4=False)
+
+
+def _adopt_r4_intersection_plan(model, packet, *, policy, operands, job_id, expected_source_checksum):
+    """Verify the private R4 packet in the owner before ordinary application."""
+    return _adopt_plan(model, packet, policy=policy, operands=operands, job_id=job_id,
+                       expected_source_checksum=expected_source_checksum, r4=True)
+
+
+def _adopt_plan(model, packet, *, policy, operands, job_id, expected_source_checksum, r4):
     try:
         return _adopt(model, packet, policy=policy, operands=operands, job_id=job_id,
-                      expected_source_checksum=expected_source_checksum)
+                      expected_source_checksum=expected_source_checksum, r4=r4)
     except _Refuse as exc:
         raise PlanAdoptionRefused(exc.reason, str(exc)) from None
     except PlanAdoptionRefused:
         raise
     except (GeometryError, TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError,
-            RecursionError) as exc:
+            RecursionError, ZeroDivisionError) as exc:
         raise PlanAdoptionRefused("packet", f"{type(exc).__name__}: {exc}") from None
 
 
-def _adopt(model, packet, *, policy, operands, job_id, expected_source_checksum):
+def _adopt(model, packet, *, policy, operands, job_id, expected_source_checksum, r4=False):
     from .batch_intersections import (IntersectionBatchPolicy, _check_policy_in_place, _plan_content,
                                       _validate_policy, resolve_planning_mode, resolve_seam_policy)
     from .model import GeometryModel
-    from .serialization import to_dict
+    from .serialization import _decision_document as to_dict
     from .intersections import _normalize_operand
     if not isinstance(model, GeometryModel):
         raise _Refuse("argument", "model must be a GeometryModel")
@@ -595,13 +916,24 @@ def _adopt(model, packet, *, policy, operands, job_id, expected_source_checksum)
     from .preparation_epochs import _epoch_plan_required
     if _epoch_plan_required(model):
         raise _Refuse("epoch_model", "epoch models plan in the owner process (v1)")
+    _check_codec_context(r4)
     handles = tuple(sorted(set(_normalize_operand(model, value) for value in tuple(operands))))
     from .existing_material_preparation import eligible
     from .bounded_nurbs import handles_bounded
     if eligible(model, handles) or handles_bounded(model, handles):
         raise _Refuse("registry_route", "the operands select an owner-issued (registry) planning route")
-    classes, schema = _schema()
-    plan, packet_job, route = _decode_packet(packet, classes, schema)
+    if r4:
+        classes, schema = _schema(r4=True)
+        plan, packet_job, route = _decode_packet(packet, classes, schema, r4=True)
+        _validate_r4_scope(plan)
+        if model.interior_edges or plan.existing_cap_edges or any(c.existing for c in plan.skew_contacts):
+            cap_replay = _r4_interior_replay(plan) and all(edge in model.interior_edges
+                                                          for edge in plan.existing_cap_edges)
+            if not cap_replay and not _r4_saved_skew_replay(model, plan):
+                raise _Refuse("registry_route", "R4 transport with saved interior edges requires pure live-edge replay")
+    else:
+        classes, schema = _schema()
+        plan, packet_job, route = _decode_packet(packet, classes, schema)
     if packet_job != job_id:
         raise _Refuse("job", "the packet belongs to another job")
     if route != [resolve_planning_mode(policy), resolve_seam_policy(policy)]:

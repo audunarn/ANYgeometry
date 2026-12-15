@@ -231,9 +231,10 @@ pattern is explicit.
 | F2 | `quadric_supports.py:197, 235, 283-324, 377, 430-432, 558, 561` cone/quadric events, apex, coincidence | event merging, apex membership, coincidence | T1/T2/T3 on the `QuadricSupport` exact forms | R6 |
 | F3 | `material_arrangement.py:198-205` `at_apex` (`<= 1e-9 r`) | cone apex chart singularity | exact axial/radial test | R6 |
 | F4 | `batch_intersections.py:570-600` `_coincident` quadric/cylinder-branch cases | branch coincidence | existing exact `roots is None` plus B2 membership | R6 |
+| F5 | mixed cylinder x extrusion joint publication (CONNECT) | a two-owner interior segment has no source-bound provenance; CONNECT refuses without mutation | a proof that validates both cap stations, complete coverage and live owner identity at apply and reload | R6 (owner, 2026-12-08) |
 
-Inventory size: 45 entries (A 9, B 11, C 4, D 8, E 9, F 4): 1 already sound (E8), 4 deferred
-(F1-F4), 1 off the barge path (E1, extruded supports), and 39 on the curved-bow barge's
+Inventory size: 46 entries (A 9, B 11, C 4, D 8, E 9, F 5): 1 already sound (E8), 5 deferred
+(F1-F5), 1 off the barge path (E1, extruded supports), and 39 on the curved-bow barge's
 path (planes, lines, arcs, Beziers, cylinders and the query route over them). **No
 completeness claim is made for this table** (rev-5 major 3): it is a reviewed, growing
 list; R.4 states what the mechanical audit can and cannot enumerate.
@@ -414,7 +415,7 @@ Three instruments, with their limits stated:
 | R3 | Vertex identity and duplicates on stations: C1-C4 (`vertex(station)` in both engines, grid filter proven or removed) | audit passes; the review cases (`nextafter(1, 0)` at `tol = 1`, `1e-200`, `1e-170`, float32, mixed dimension, overflow order reversal) give the exact answer on all routes or the same typed refusal; digests unchanged | S1 grid lookup and canonical-scan skip |
 | R4 | Cylinder/cone angular decisions: A2-A5, D1/D2 (cylinder), E2, E6, E9, E4 (cylinder faces) | the review-s1c seam case decided by T6 (identical on both routes) or refused on both; zero flips on the rings8/pipes6 cases; `_angle_on_sweep` no longer in any decision; full suite unchanged | S1 scalar `Cylinder.local_uv`; barge R250 openings |
 | R5 | Support certificates and area bounds: E1, E3, E5 (remaining), D3 quadrature bound | sampled residual gone from `_support_roots`; area decisions three-valued with a rigorous bound; the review-s1c NaN-area case refuses on both routes | S1 area shortcut; M1 chart qualification |
-| R6 | Deferred families: F1-F4 | as R4 for the quadric/cone corpora; `_merge_touching` removed, tangential junctions refuse | native N3 arrangement |
+| R6 | Deferred families: F1-F5 | as R4 for the quadric/cone corpora; `_merge_touching` removed, tangential junctions refuse | native N3 arrangement |
 
 Each slice: byte preservation except where a decision was provably wrong before (then the
 exact oracle proof and the changed digest are reported case by case for owner approval),

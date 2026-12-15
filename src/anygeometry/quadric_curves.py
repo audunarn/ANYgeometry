@@ -463,6 +463,20 @@ class QuadricIntersectionCurve:
         return self._derived(self.start_angle, self.sweep_angle, self.parameterization, IDENTITY)
 
     def roots_on(self, other, *, tolerance=1e-10, cancellation_check=None):
+        """Main's answer of :meth:`_legacy_roots_on`, proved exactly or a typed refusal (R4 E2).
+
+        ``None`` is certified only by declared support identity; stations by the exact resultant
+        roots on this branch (``r4_legacy_member_support.certify_branch_support``).
+        """
+        from .r4_legacy_member_support import certify_branch_support
+
+        def check():
+            if cancellation_check is not None and cancellation_check():
+                raise GeometryError("curve/quadric predicate cancelled")
+        published = self._legacy_roots_on(other, tolerance=tolerance, cancellation_check=cancellation_check)
+        return certify_branch_support(self, other, tolerance, published, check)
+
+    def _legacy_roots_on(self, other, *, tolerance=1e-10, cancellation_check=None):
         """Parameters where the curve lies on the quadric/surface ``other``; ``None`` if the whole chart does.
 
         The shared exact solve (resultant of the two ruling quadratics, Sturm-isolated)
@@ -470,7 +484,7 @@ class QuadricIntersectionCurve:
         """
         other = QuadricSupport.from_surface(other)
         if not self._identity:
-            return self._reference_copy().roots_on(other.pulled_back(self.transform), tolerance=tolerance,
+            return self._reference_copy()._legacy_roots_on(other.pulled_back(self.transform), tolerance=tolerance,
                                                    cancellation_check=cancellation_check)
 
         def distance(point):

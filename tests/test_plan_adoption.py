@@ -812,3 +812,15 @@ def test_a_genuinely_different_plan_is_refused_by_the_owner_not_by_aliasing_rule
     _, foreign = _worker(other, other_faces[:2], policy)
     with pytest.raises(PlanAdoptionRefused):
         _adopt(model, foreign, faces, policy)
+
+def test_codec_preserves_ordinary_path_schema_and_refuses_local_event():
+    from anygeometry import plan_adoption as codec
+    from anygeometry.material_arrangement import ArrangementPath
+    from anygeometry.arrangement_geometry import LinePath
+
+    classes, _ = codec._schema()
+    path = ArrangementPath(LinePath((0, 0, 0), (1, 0, 0)))
+    encoded = codec._encode_tree(path, classes)
+    assert len(encoded[3]) == 5
+    with pytest.raises(codec._Refuse, match="path event"):
+        codec._encode_tree(replace(path, event=object()), classes)

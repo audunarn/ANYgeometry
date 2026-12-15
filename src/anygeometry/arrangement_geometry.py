@@ -16,6 +16,8 @@ from .analytic_roots import isolate_real_roots, trigonometric_roots
 from .curves import Arc, Straight, Spline
 from .errors import GeometryError
 from .exact_curves import EXACT_CURVES, EllipticArc, CylinderIntersectionCurve
+from .rational_conic_span import RationalConicSpan
+from .algebraic_trim_span import AlgebraicTrimSpan
 from .branch_algebra import directrix_of
 from .plane_ruled import PlaneRuledSupport
 from .branch_curves import BezierQuadricCurve
@@ -895,6 +897,21 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
                                       sweep=curve.sweep_angle, tolerance=4*np.finfo(float).eps,
                                       cancellation_check=cancellation_check)
         return tuple(_angle_parameter(curve, angle) for angle in angles)
+    if isinstance(curve, RationalConicSpan):
+        from .exact_predicates import exact, exact_dot, exact_vector
+
+        coefficients = exact_vector(normal)
+        c = exact_dot(coefficients, curve.center)-exact(offset)
+        u = exact_dot(coefficients, curve.radial)
+        v = exact_dot(coefficients, curve.tangent)
+        if not (c or u or v):
+            return None
+        a, b = curve.domain
+        scale = b-a
+        polynomial = (c+u+2*v*a+(c-u)*a*a, 2*scale*(v+(c-u)*a), scale*scale*(c-u))
+        return tuple(root.witness for root in isolate_real_roots(
+            polynomial, interval=(0,1), tolerance=4*np.finfo(float).eps,
+            cancellation_check=cancellation_check))
     if isinstance(curve, CylinderIntersectionCurve):
         from .quadric_curve_events import quadric_roots
         return quadric_roots(curve,np.zeros((3,3)),.5*normal,-offset,
@@ -977,7 +994,7 @@ def _point_parameters(curve, point, *, tolerance=1e-10):
             if np.linalg.norm(curve.evaluate(parameter)-point) <= tolerance:
                 roots.append(parameter)
         return tuple(roots)
-    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)):
+    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve, RationalConicSpan, AlgebraicTrimSpan)):
         return curve.parameters_of(point, tolerance=tolerance)
     if isinstance(curve, BezierPath):
         controls = np.asarray(curve.controls)
@@ -1093,7 +1110,7 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
     """
     from .member_arrangements import _support_roots
     original=ellipse.transformed(np.linalg.inv(np.asarray(curve.transform)))
-    return all(_support_roots(original,parent.surface(),tolerance,lambda:None) is None
+    return all(_support_roots(original,parent.surface(),tolerance,lambda:None,certify_roots=False) is None
                for parent in (curve.first,curve.second))
 
 

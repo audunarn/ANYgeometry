@@ -407,6 +407,7 @@ class IntersectionComponent:
             from .branch_curves import BezierQuadricCurve
             from .support_curves import PlaneNurbsCurve
             from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve
+            from .rational_conic_span import RationalConicSpan
             if isinstance(self.analytic_curve, PlaneNurbsCurve):
                 from .nurbs_runtime_binding import validate_section_runtime
                 validate_section_runtime(self.analytic_curve)
@@ -414,7 +415,7 @@ class IntersectionComponent:
                     raise GeometryError('implicit NURBS component requires complete residual qualification')
             if not isinstance(self.analytic_curve, (LinePath, BezierPath, EllipticArc, CylinderIntersectionCurve,
                                                      QuadricIntersectionCurve, BezierQuadricCurve, PlaneNurbsCurve,
-                                                     NurbsSurfaceIntersectionCurve)):
+                                                     NurbsSurfaceIntersectionCurve, RationalConicSpan)):
                 raise GeometryError("component analytic_curve must be an immutable exact curve")
         object.__setattr__(self, "direction", direction)
         object.__setattr__(self, "max_residual", residual)
@@ -824,19 +825,52 @@ def qualified_line_cylinder(
         tolerance_policy.angular * tolerance_policy.angular,
     )
 
+    from .exact_predicates import DegenerateWithinBound
+    from .r4_angular_patch import AngularPatchRefusal, angular_patch_contains
+    from .surfaces import Cylinder
+
+    # A duck-typed cylinder has no stored angular patch. With both R4 contexts
+    # off it keeps main's float chart range admission (decision 111).
+    legacy_admission = bounded and not isinstance(cylinder, Cylinder)
+    if legacy_admission:
+        from .r4_angular_patch import angular_patch_enabled
+        from .r4_trim_membership import trim_membership_enabled
+        if angular_patch_enabled() or trim_membership_enabled():
+            return _unclassified("unsupported_angular_support")
+    if bounded:
+        from .r4_support_events import R4SupportRefusal, admit_r4_inputs
+        try:                                            # decision 107: decision-104 admission; no-op with R4 off
+            admit_r4_inputs((cylinder,), what="line/cylinder", with_tolerance=False)
+        except R4SupportRefusal as error:
+            return _unclassified(str(error))
+
+    def admit(witness: np.ndarray) -> bool | IntersectionResult:
+        if not bounded:
+            return True
+        if legacy_admission:
+            try:
+                u, v = getattr(cylinder, "local_uv")(witness)
+            except (AttributeError, ValueError, GeometryError, np.linalg.LinAlgError):
+                return _unclassified("cylinder_parameterization_failed")
+            u, v = float(u), float(v)
+            if not np.isfinite(u) or not np.isfinite(v):
+                return _unclassified("cylinder_parameterization_failed")
+            return (-parameter_tolerance <= u <= 1.0 + parameter_tolerance
+                    and -parameter_tolerance <= v <= 1.0 + parameter_tolerance)
+        try:
+            return angular_patch_contains(cylinder, witness, parameter_tolerance, parameter_space=True)
+        except (AngularPatchRefusal, DegenerateWithinBound) as error:
+            return _unclassified(str(error))
+
     def patch_parameters(witness: np.ndarray) -> tuple[float, float] | None:
         try:
+            # coordinate-only: membership of the witness in the patch is decided by admit() (angular_patch_contains), independently of u, v; they are only the reported second_parameter (they must be finite or the result is UNCLASSIFIED)
             u, v = getattr(cylinder, "local_uv")(witness)
         except (AttributeError, ValueError, GeometryError, np.linalg.LinAlgError):
             return None
         u, v = float(u), float(v)
         if not np.isfinite(u) or not np.isfinite(v):
             return None
-        if bounded and not (
-            -parameter_tolerance <= u <= 1.0 + parameter_tolerance
-            and -parameter_tolerance <= v <= 1.0 + parameter_tolerance
-        ):
-            return ()  # type: ignore[return-value]
         return (
             _snap_unit_parameter(u, parameter_tolerance) if bounded else u,
             _snap_unit_parameter(v, parameter_tolerance) if bounded else v,
@@ -857,10 +891,11 @@ def qualified_line_cylinder(
         axial_at_point = float(offset @ axis)
         roots = sorted(((-axial_at_point) / axial_speed, (height - axial_at_point) / axial_speed))
         witnesses = tuple(point + root * direction for root in roots)
-        parameters = tuple(patch_parameters(item) for item in witnesses)
-        if any(item is None for item in parameters):
-            return _unclassified("cylinder_parameterization_failed")
-        if any(item == () for item in parameters):
+        admissions = tuple(admit(item) for item in witnesses)
+        for item in admissions:
+            if isinstance(item, IntersectionResult):
+                return item
+        if not all(admissions):
             return _disjoint("generatrix_outside_angular_patch")
         component = _component(
             witnesses,
@@ -889,15 +924,18 @@ def qualified_line_cylinder(
     components = []
     for root in roots:
         witness = point + float(root) * direction
-        parameters = patch_parameters(witness)
-        if parameters is None:
-            return _unclassified("cylinder_parameterization_failed")
-        if parameters == ():
+        inside = admit(witness)
+        if isinstance(inside, IntersectionResult):
+            return inside
+        if not inside:
             continue
         radial = witness - origin - float((witness - origin) @ axis) * axis
         residual = abs(_stable_norm(radial) - radius)
         if residual > length_tolerance:
             return _unclassified("unverified_line_cylinder_root")
+        parameters = patch_parameters(witness)
+        if parameters is None:
+            return _unclassified("cylinder_parameterization_failed")
         components.append(
             _component(
                 (witness,),

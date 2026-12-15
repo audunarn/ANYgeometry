@@ -13,6 +13,7 @@ import heapq
 import itertools
 import math
 from contextlib import nullcontext
+from contextvars import ContextVar
 import numpy as np
 from ._fixed_sums import weighted_sum
 
@@ -25,15 +26,1623 @@ from .errors import GeometryError
 from .exact_predicates import correctly_rounded_sqrt, exact_dot, exact_vector
 from .planar_exact import ExactPlane
 from . import planar_stations as stations
+from . import r3_source_stations as r3
 from ._cross3 import _gauss_legendre
 from .extruded_chart import area_density, chart_accelerations, chart_rates, density_bound, world_metric
 from .extruded_supports import extruded_support
 from .extrusions import EllipseDirectrix
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, _angle_on_sweep
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane, AngularWindowRefusal, AngularWindowFloatingPointRefusal, _angle_on_sweep, _angular_direction, _chart_scalar, _chart_vector, _l1, _LIFT_ARITHMETIC, _UNDERFLOW, point_turn_uncertified  # noqa: F401
 from .nurbs import NurbsSurface
 from . import nurbs_domain
+from . import r4_trim_membership as _r4_trim
+from . import r4_cylinder_ordering as _r4_order
+from . import r4_default_ordering as _r4_default_order
+from .r4_native_partial_trim import NativePartialLoop
+from . import r4_angular_loop
+from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
+
+# Owner decision 111 (contexts-off = main): with both R4 contexts off, a refusal of the default angular route
+# (stored-chart loops, probes and outgoing order on a Cylinder/Cone domain) on a domain without an admitted
+# partial-trim certificate runs main's float route instead. "r4" marks a default-route attempt (nested calls
+# propagate their refusal to the outermost entry point); "main" forces main's route for the retry. Refusals of
+# an admitted certificate (NativePartialLoop, CylinderTrim, ConeTrim, AuthoredAngularLoops) and input-range
+# refusals are never replaced (decision 112: pinned default routes stay).
+# G16: the marker is a chain of per-domain frames, innermost first. Each frame names its domain and route and is
+# closed (route None) when its attempt or retry ends, so a nested call for another domain keeps the outer domain's
+# own frame, and a callback that captured the context (asyncio call_soon, copy_context) and runs after the call
+# sees only closed frames, as a direct query does. The outermost-call rule is per domain (G14).
+# Documented limits (G20, round 7): a context copied inside a call keeps its frames (and their domains and parent
+# chain) reachable for the copy's lifetime, and a worker running under such a copy after the call returns sees the
+# frame closed and takes the default route (which may refuse) instead of the retry.
+_CONTEXTS_OFF_ROUTE = ContextVar("r4_contexts_off_route", default=None)
+# G23: the (domain, curve) pairs whose membership ``MaterialDomain.contains`` answered with main's answer, recorded
+# for the trace clipping that opened the list (``_clip_intervals``), whatever frame state the answer came from.
+_MAIN_ANSWERS = ContextVar("r4_main_station_answers", default=None)
+
+
+def _record_main_answer(domain, curve):
+    answers = _MAIN_ANSWERS.get()
+    if answers is not None:
+        answers.append((domain, curve))
+
+
+class _RouteFrame:
+    __slots__ = ("domain", "route", "parent")
+
+    def __init__(self, domain, route, parent):
+        self.domain, self.route, self.parent = domain, route, parent
+
+
+def _active_route(domain, *, callbacks_outside=True):
+    """The route ("r4" attempt or "main" retry) of the innermost open frame for ``domain``; None outside one.
+
+    G26: the caller's cancellation callback of ``arrange_material`` runs under a ``"callback"`` frame for the
+    arranged domain: a query the callback makes about that domain is a standalone query (its own default attempt,
+    fallback and agreement guard), not part of the arrangement's attempt or retry, so with ``callbacks_outside``
+    (every routing decision) the walk stops there as outside any frame. ``callbacks_outside=False`` (the
+    introspection ``_main_route``) skips the marker and reports the arrangement's own route."""
+    frame = _CONTEXTS_OFF_ROUTE.get()
+    while frame is not None:
+        if frame.domain is domain and frame.route is not None:
+            if frame.route != "callback":
+                return frame.route
+            if callbacks_outside:
+                return None
+        frame = frame.parent
+    return None
+
+
+def _run_in_frame(domain, route, call):
+    frame = _RouteFrame(domain, route, _CONTEXTS_OFF_ROUTE.get())
+    token = _CONTEXTS_OFF_ROUTE.set(frame)
+    try:
+        return call()
+    finally:
+        frame.route = None
+        _CONTEXTS_OFF_ROUTE.reset(token)
+
+
+def _contexts_off(domain) -> bool:
+    """Both R4 contexts are off at call time and ``domain`` carries no authored R4 binding."""
+    from .r4_angular_patch import angular_patch_enabled
+    return (not _r4_trim.trim_membership_enabled() and not angular_patch_enabled()
+            and getattr(domain, "_r4_binding", None) is None)
+
+
+def _on_main_route(domain) -> bool:
+    """Whether main's float route is forced for ``domain`` (the contexts-off fallback retry). The retry is bound to
+    the domain it was taken for and holds only while both contexts are still off at call time (G11: a callback
+    that enables a context, or queries another domain, must not inherit the retry; G26: nor does a callback that
+    queries the same domain, ``_active_route``)."""
+    return (_active_route(domain) == "main" and type(domain.support) in (Cylinder, Cone) and _contexts_off(domain))
+
+
+def _main_route(domain) -> bool:
+    """Introspection: whether a main retry of an arrangement of ``domain`` is open, also seen from inside that
+    arrangement's cancellation callback (whose own queries still take the standalone route, G26)."""
+    return (_active_route(domain, callbacks_outside=False) == "main" and type(domain.support) in (Cylinder, Cone)
+            and _contexts_off(domain))
+
+
+def _fallback_eligible(domain, *, admitted_too=False) -> bool:
+    """Whether a default-route refusal on ``domain`` may fall back to main's route (outermost call per domain: a
+    marker of another domain, e.g. a callback querying a second face during a retry, does not apply; G14)."""
+    if _active_route(domain) is not None or type(domain.support) not in (Cylinder, Cone):
+        return False
+    if not _contexts_off(domain):
+        return False
+    partial = getattr(domain, "_default_partial_trim", None)
+    return admitted_too or partial is None or partial[0] is None
+
+
+def _with_main_fallback(domain, attempt, fallback, eligible_error):
+    """``attempt()`` as a default-route attempt; ``fallback()`` on main's route for ``domain`` when it refuses with
+    an error ``eligible_error`` accepts (the fallback runs outside the handler, so it is not chained to the
+    refusal)."""
+    try:
+        return _run_in_frame(domain, "r4", attempt)
+    except GeometryError as error:
+        if not eligible_error(error):
+            raise
+    return _run_in_frame(domain, "main", fallback)
+
+
+def _unsupported_default_refusal(error) -> bool:
+    """An unsupported-source refusal of the default angular route: the stored-chart loop cannot bind a
+    CylinderIntersectionCurve boundary span (``angular_loop_source``, no published-output bound) or a partial face
+    has no admitted certificate. Only these exact refusals qualify (G11): a query whose own carrier does not
+    match the face (``angular_loop_source`` on the query station), membership-band, closure, lift and
+    input-range refusals of a bound default route are never replaced (decision 112)."""
+    if not isinstance(error, _r4_trim.TrimMembershipRefusal):
+        return False
+    return (error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND) or (
+        error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
+
+
+def _identical_carrier(support, source) -> bool:
+    """``source`` is the face's own Cylinder field for field (radius, origin, axis, radial direction)."""
+    from .exact_predicates import exact
+    return (exact(source.radius) == exact(support.radius)
+            and all(exact_vector(getattr(source, name)) == exact_vector(getattr(support, name))
+                    for name in ("origin", "axis", "radial_direction")))
+
+
+def _carrier_identical(domain, curve) -> bool:
+    """A CylinderIntersectionCurve has the face's own Cylinder as an identical carrier (the default route's exact
+    field test) and the identity transform (an affine image moves the branch off the stored carrier, G14). A
+    precondition only: field identity does not put an anchored fold chart on its second carrier (G23,
+    ``_branch_on_carrier``)."""
+    support = domain.support
+    if type(support) is not Cylinder:
+        return False
+    from .quadric_curves import IDENTITY
+    if curve.transform != IDENTITY:
+        return False
+    return any(_identical_carrier(support, source) for source in (curve.first, curve.second))
+
+
+_BRANCH_BOXES = 4096        # angle boxes one whole-sweep bound of |N| may use before it refuses
+
+
+def _sinusoid_bounded(engine, normal, start, end, limit) -> bool:
+    """Whether ``N(theta)^2 <= limit`` for every theta between ``start`` and ``end`` (exact rationals), with
+    ``N = n0 + nc cos + ns sin``: proved by outward ``Canonical`` enclosures (the whole-turn extremum
+    ``|n0| + sqrt(nc^2 + ns^2)``, then angle boxes: a box whose enclosure fits, or on which ``N`` is monotone and
+    both ends fit, is proved). False when the box budget runs out (undecided: the caller refuses)."""
+    from .exact_predicates import Box
+    from .r4_cylinder_branch import _trig
+    n0, nc, ns = normal
+    amplitude = engine.sqrt(engine.box(nc*nc+ns*ns)).hi
+    if (abs(n0)+amplitude)**2 <= limit:
+        return True
+
+    def value(sine, cosine):
+        return engine.add(n0, engine.add(engine.mul(nc, cosine), engine.mul(ns, sine)))
+
+    def fits(box):
+        return max(box.lo*box.lo, box.hi*box.hi) <= limit
+
+    def at(angle):
+        return fits(value(*_trig(engine, Box(angle, angle))))
+    lo, hi = min(start, end), max(start, end)
+    pending, spent = [(lo, hi)], 0
+    while pending:
+        a, b = pending.pop()
+        spent += 1
+        if spent > _BRANCH_BOXES:
+            return False
+        sine, cosine = _trig(engine, Box(a, b))
+        if fits(value(sine, cosine)):
+            continue
+        rate = engine.add(engine.mul(-nc, sine), engine.mul(ns, cosine))
+        if (rate.lo > 0 or rate.hi < 0) and at(a) and at(b):
+            continue
+        if a == b:
+            return False
+        middle = (a+b)/2
+        pending.extend(((a, middle), (middle, b)))
+    return True
+
+
+def _branch_on_carrier(curve, support, tolerance) -> bool:
+    """G23 (decision 122): every point of the CylinderIntersectionCurve ``curve`` (its exact definition from the
+    stored binary64 fields, every anchored half of a fold chart included) lies within ``tolerance`` of the Cylinder
+    ``support``; False when that is not proved (the caller refuses). Field identity alone proves nothing for an
+    anchored fold chart: its halves subtract different anchor discriminants and leave the second carrier.
+
+    First carrier: the station is ``O + r (cos rho + sin tau) + z a`` with ``tau = a x rho`` (exact), so its
+    squared distance from the axis line is ``r^2 (cos^2 alpha + sin^2 beta)``, ``alpha = |rho|^2 - (rho.a)^2/|a|^2``,
+    ``beta = |tau|^2``: exact rationals for every angle. Second carrier: with ``C = a x b``, ``N(theta) = (P - O2).C``
+    and ``reach = r2^2 C.C``, a point whose axial offset from the closest approach solves the quadratic with radicand
+    ``K - N^2`` (``K = reach`` on the linear chart, ``N_a^2`` on a half anchored at ``a``; the evaluator clamps a
+    negative radicand to 0) has squared distance ``max(K, N^2)/C.C`` from the second axis. So the curve is within
+    ``tolerance`` iff ``(r2 - t)^2 C.C <= K`` (anchored halves), ``K <= (r2 + t)^2 C.C`` and ``N^2 <= (r2 + t)^2 C.C``
+    over the whole sweep (proved by ``_sinusoid_bounded``), and every end the evaluator snaps to the closest
+    approach (a published double transition) keeps ``N^2 >= (r2 - t)^2 C.C``. Charts with a double-node treatment,
+    snapped free fold ends (``r4_fold_station._published``) and other parameterizations refuse."""
+    from .exact_curves import _node_treatment
+    from .exact_predicates import Box, Canonical, exact, exact_cross, exact_dot
+    from .quadric_curves import IDENTITY
+    from .r4_cylinder_branch import _trig, definition
+    from .r4_fold_station import FOLD_PARAMETERIZATIONS, _LinearView, _published
+    if type(support) is not Cylinder or curve.transform != IDENTITY:
+        return False
+    t, radius = exact(tolerance), exact(support.radius)
+    if t < 0 or radius <= 0:
+        return False
+    lower = (radius-t)**2 if radius > t else 0
+    upper = (radius+t)**2
+    if _identical_carrier(support, curve.first):
+        axis, radial = exact_vector(curve.first.axis), exact_vector(curve.first.radial_direction)
+        a2, r2, ar = exact_dot(axis, axis), exact_dot(radial, radial), exact_dot(axis, radial)
+        if not a2:
+            return False
+        alpha, beta = r2-ar*ar/a2, a2*r2-ar*ar
+        return radius*radius*min(alpha, beta) >= lower and radius*radius*max(alpha, beta) <= upper
+    if not _identical_carrier(support, curve.second):
+        return False
+    kind = curve.parameterization
+    if kind not in ("linear", *FOLD_PARAMETERIZATIONS) or (kind != "linear" and _node_treatment(curve)):
+        return False
+    cross = exact_cross(exact_vector(curve.first.axis), exact_vector(curve.second.axis))
+    cross2 = exact_dot(cross, cross)
+    if not cross2:
+        return False
+    _frame, _center, normal, _reach, _factor = definition(_LinearView(curve))
+    n0, nc, ns = normal
+    start, sweep = exact(curve.start_angle), exact(curve.sweep_angle)
+    end = start+sweep
+    engine = Canonical(1)
+
+    def squares(angle):
+        sine, cosine = _trig(engine, Box(angle, angle))
+        value = engine.add(n0, engine.add(engine.mul(nc, cosine), engine.mul(ns, sine)))
+        least = 0 if value.lo <= 0 <= value.hi else min(value.lo*value.lo, value.hi*value.hi)
+        return least, max(value.lo*value.lo, value.hi*value.hi)
+    if not _sinusoid_bounded(engine, normal, start, end, cross2*upper):
+        return False
+    if kind == "linear":
+        import numpy as np
+        with np.errstate(all="ignore"):
+            roots = curve._root(np.array([0.0, 1.0]))[5]
+        # An end published at the closest approach (a double transition) is |N|/|C| from the second axis.
+        return all(squares(angle)[0] >= cross2*lower for angle, root in zip((start, end), roots) if root == 0.0)
+    _published(curve, 0, 1)
+    anchors = {"left_square": (start,), "right_square": (end,), "both_sine": (start, end)}[kind]
+    return all(cross2*lower <= least and most <= cross2*upper for least, most in map(squares, anchors))
+
+
+_CLAMP_BOXES = 4096         # parameter boxes one clamped-radical proof may use before it refuses
+_CLAMP_DEPTH = 80
+_CLAMP_DOUBLES = 2048       # binary64 chart variables one undecided box may run through the evaluator itself
+_CLAMP_EVALUATIONS = 32768  # binary64 chart variables one proof may run through the evaluator itself
+# G27: rounding allowance of one binary64 evaluation of the evaluator's own formula (a sum of at most nine products
+# of a stored coefficient and a libm sine/cosine of k*theta, or a Bernstein-Horner sum), relative to the sum of the
+# absolute terms: the float result is within 2^-49 (1 + |theta|) of that sum's exact value (k*theta rounding, libm
+# within 4 ulp, products and partial sums), so 2^-46 keeps an 8x margin.
+_FLOAT_ALLOWANCE = Fraction(1, 2**46)
+
+
+def _widened(box, slack):
+    from .exact_predicates import Box
+    return Box(box.lo-slack, box.hi+slack)
+
+
+def _magnitude(box):
+    return max(abs(box.lo), abs(box.hi))
+
+
+def _float_window(start, sweep, lo, hi):
+    """The exact hull ``(lo, hi)`` of every binary64 chart variable ``fl(start + fl(sweep*tau))`` the evaluator forms
+    for a binary64 ``tau`` in the parameter box ``[lo, hi]`` (both roundings, half an ulp each, widened to a whole
+    ulp of ``|start| + |sweep|``), clipped to the values ``tau`` in ``[0, 1]`` reaches (the map is monotone)."""
+    start_q, sweep_q = Fraction(start), Fraction(sweep)
+    first, last = sorted((start_q+sweep_q*lo, start_q+sweep_q*hi))
+    pad = (abs(start_q)+abs(sweep_q))/2**52+Fraction(1, 2**1073)
+    low, high = sorted((start_q, Fraction(start+sweep)))
+    return max(first-pad, low), min(last+pad, high)
+
+
+def _doubles(lo, hi, limit):
+    """The binary64 values in the exact interval ``[lo, hi]`` (both zeros at 0), or None when more than ``limit``."""
+    value = float(lo)
+    if Fraction(value) < lo:
+        value = math.nextafter(value, math.inf)
+    found = []
+    while math.isfinite(value) and Fraction(value) <= hi:
+        found.append(value)
+        if value == 0.0:
+            found.append(-0.0)
+        if len(found) > limit:
+            return None
+        value = math.nextafter(value, math.inf)
+    return found
+
+
+def _reached(start, sweep, value):
+    """Whether some binary64 ``tau`` in ``[0, 1]`` gives the chart variable ``fl(start + fl(sweep*tau)) == value``
+    (exact: a binary search over the ordered binary64 ``tau``, the map being monotone)."""
+    import struct
+
+    def variable(bits):
+        return start+sweep*struct.unpack("<d", struct.pack("<q", bits))[0]
+    lo, hi = 0, struct.unpack("<q", struct.pack("<d", 1.0))[0]
+    increasing = sweep > 0
+    while lo < hi:                      # the least tau whose variable is not before ``value``
+        middle = (lo+hi)//2
+        here = variable(middle)
+        if (here < value) if increasing else (here > value):
+            lo = middle+1
+        else:
+            hi = middle
+    return variable(lo) == value
+
+
+def _bernstein_range(power, lo, hi):
+    """Exact ``(least, most)`` Bernstein bounds of the power polynomial ``power`` over ``[lo, hi]``."""
+    from .r4_legacy_member_support import _bernstein, _padd, _pmul
+    shifted = [Fraction(0)]
+    for coefficient in reversed(power):
+        shifted = _padd(_pmul(shifted, [lo, hi-lo]), [coefficient])
+    values = _bernstein(shifted)
+    return min(values), max(values)
+
+
+def _bernstein_power(values):
+    """Power coefficients of the Bernstein polynomial with the exact coefficients ``values``."""
+    m = len(values)-1
+    return [sum(values[j]*math.comb(m, j)*math.comb(m-j, k-j)*(-1)**(k-j) for j in range(k+1)) for k in range(m+1)]
+
+
+def _mag(value):
+    """``|value|`` of an exact rational, or the largest absolute value of a ``Box``."""
+    return abs(value) if isinstance(value, (Fraction, int)) else _magnitude(value)
+
+
+def _tp_exact(values, size):
+    return [Fraction(v) for v in values]+[Fraction(0)]*(size-len(values))
+
+
+def _tp_mul_exact(p, q):
+    """Exact product of trigonometric polynomials ``(c0, a1, b1, ..., an, bn)`` (``quadric_algebra.tp_mul``)."""
+    n, m = (len(p)-1)//2, (len(q)-1)//2
+    cosine, sine = [Fraction(0)]*(n+m+1), [Fraction(0)]*(n+m+1)
+
+    def harmonics(values, count):
+        return [(values[0], Fraction(0))]+[(values[2*k-1], values[2*k]) for k in range(1, count+1)]
+    for j, (aj, bj) in enumerate(harmonics(p, n)):
+        for k, (ak, bk) in enumerate(harmonics(q, m)):
+            cosine[j+k] += (aj*ak-bj*bk)/2
+            cosine[abs(j-k)] += (aj*ak+bj*bk)/2
+            sine[j+k] += (bj*ak+aj*bk)/2
+            if j != k:
+                sine[abs(j-k)] += ((1 if j > k else -1)*bj*ak+(1 if k > j else -1)*aj*bk)/2
+    out = [cosine[0]]
+    for k in range(1, n+m+1):
+        out.extend((cosine[k], sine[k]))
+    return out
+
+
+def _tp_add_exact(*items):
+    size = max(len(item) for item in items)
+    return [sum((item[i] if i < len(item) else Fraction(0)) for item in items) for i in range(size)]
+
+
+def _face_quadric(engine, support):
+    """G28: the face's implicit function ``F(v) = v.M.v + 2 l.v + c`` about its origin, ``rho^2 - r(h)^2`` exactly
+    (``rho`` the distance from the axis line, ``h`` the axial coordinate, ``r(h)`` the Cylinder radius or the Cone's
+    linear radius): ``M`` and ``c`` exact rationals, ``l`` exact (Cylinder) or ``Box`` enclosures (Cone, ``1/|a|``)."""
+    axis = exact_vector(support.axis)
+    norm = exact_dot(axis, axis)
+    if type(support) is Cylinder:
+        r0, slope = Fraction(support.radius), Fraction(0)
+        inverse = None
+    else:
+        r0 = Fraction(support.radius_start)
+        slope = (Fraction(support.radius_end)-r0)/Fraction(support.height)
+        inverse = engine.div(1, engine.sqrt(engine.box(norm)))
+    matrix = [[Fraction(int(i == j))-(1+slope*slope)*axis[i]*axis[j]/norm for j in range(3)] for i in range(3)]
+    if inverse is None or not slope:
+        linear = [Fraction(0)]*3
+    else:
+        linear = [engine.mul(-r0*slope*axis[i], inverse) for i in range(3)]
+    return matrix, linear, -r0*r0
+
+
+def _quadric_value_bound(engine, matrix, linear, constant, box):
+    """An upper bound of ``|x.M.x + 2 l.x + c|`` over the point box ``box`` (term magnitudes)."""
+    size = [_mag(v) for v in box]
+    return (sum(_mag(matrix[i][j])*size[i]*size[j] for i in range(3) for j in range(3))
+            + 2*sum(_mag(linear[i])*size[i] for i in range(3))+_mag(constant))
+
+
+def _quadric_gradient_bound(engine, matrix, linear, box, error):
+    """An upper bound of ``|F(x + e) - F(x)|`` for ``x`` in ``box`` and ``|e_i| <= error[i]``."""
+    total = Fraction(0)
+    for i in range(3):
+        gradient = engine.mul(2, engine.add(linear[i], engine.add(engine.mul(matrix[i][0], box[0]), engine.add(
+            engine.mul(matrix[i][1], box[1]), engine.mul(matrix[i][2], box[2])))))
+        total += _mag(gradient)*error[i]
+    return total+sum(abs(matrix[i][j])*error[i]*error[j] for i in range(3) for j in range(3))
+
+
+def _ruled_quadric(first):
+    """G30: the exact implicit function ``x.M.x + 2 l.x + c`` of the RuledSupport ``first`` about its own origin
+    (``|x_perp|^2 - (r + slope s)^2`` with ``s = x.a / |a|^2`` the ruling parameter), rationals only. G31: an
+    EllipticRuledSupport (an oblique or elliptic base: its ``radius`` is no radius of the surface) uses its own exact
+    implicit cylinder ``w.M.w - 1`` (``QuadricSupport('elliptic').exact_relative``) about its origin."""
+    from .quadric_algebra import EllipticRuledSupport
+    if type(first) is EllipticRuledSupport:
+        m, l, c = first.quadric().exact_relative(first.origin)
+        return [list(row) for row in m], list(l), c
+    axis = [Fraction(v) for v in first.axis]
+    norm = sum(v*v for v in axis)
+    slope, radius = Fraction(first.slope), Fraction(first.radius)
+    matrix = [[Fraction(int(i == j))-axis[i]*axis[j]/norm-slope*slope*axis[i]*axis[j]/(norm*norm) for j in range(3)]
+              for i in range(3)]
+    return matrix, [-radius*slope*axis[i]/norm for i in range(3)], -radius*radius
+
+
+def _similarity_square(linear):
+    """G31: ``s^2`` when the exact rational 3x3 ``linear`` satisfies ``L^T L = s^2 I`` exactly, else None."""
+    gram = [[sum(linear[k][i]*linear[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    scale = gram[0][0]
+    if scale and all(gram[i][j] == (scale if i == j else 0) for i in range(3) for j in range(3)):
+        return scale
+    return None
+
+
+def _ratio_candidates(pulled, target, extra=()):
+    """G31: nonzero exact ratios ``mu`` with ``pulled ~ mu target`` (3x3 rationals): the trace ratio, the Frobenius
+    least-squares ratio ``<P, T> / <T, T>`` (no cancelling denominator: a sum of squares) and ``extra`` (e.g. a
+    similarity's exact ``s^2``). Any ``mu`` is sound (``F' = mu Q + D`` with ``D`` the exact remainder); the
+    candidates only make ``D`` small, and the caller takes the least bound."""
+    found = []
+    trace = sum(target[i][i] for i in range(3))
+    if trace:
+        found.append(sum(pulled[i][i] for i in range(3))/trace)
+    norm = sum(target[i][j]*target[i][j] for i in range(3) for j in range(3))
+    if norm:
+        found.append(sum(pulled[i][j]*target[i][j] for i in range(3) for j in range(3))/norm)
+    found.extend(extra)
+    unique = []
+    for value in found:
+        if value and value not in unique:
+            unique.append(value)
+    return unique
+
+
+def _carrier_preserved(matrix, first, support) -> bool:
+    """G30: decided EXACTLY on the stored binary64 data, the curve transform ``matrix`` (rational rows, not None) maps
+    the ruling carrier ``first`` onto the surface of the face ``support`` and its float application
+    (``points @ L.T + t``) cannot move a published point's distance from that surface: ``L`` is a signed permutation
+    (the only exactly orthogonal binary64 matrices), and
+    - Cylinder: equal radius, ``L a1`` parallel to the face axis ``a``, ``M(o1) - o`` on the face axis line, and every
+      row with a nonzero offset ``t_i`` is the face's axial coordinate (``a`` exactly along ``e_i``: its rounding
+      moves the point along the face's own rulings);
+    - Cone: ``first`` is the face's own carrier, ``L a = a``, ``M(o) = o`` and ``t = 0`` (a rotation about the axis).
+    Anything else (rotations by angles whose sine/cosine round, scales, off-axis translations) is not preserved."""
+    from .quadric_algebra import RuledSupport
+    # G31: only the three affine rows (the homogeneous row ``(0, 0, 0, 1)`` is no signed-permutation row)
+    linear = [row[:3] for row in matrix[:3]]
+    offset = [row[3] for row in matrix[:3]]
+    for row in linear:
+        if sorted(abs(v) for v in row) != [0, 0, 1]:
+            return False
+    try:
+        face = RuledSupport.from_surface(support)
+    except GeometryError:
+        return False
+    a = [Fraction(v) for v in face.axis]
+    o = [Fraction(v) for v in face.origin]
+    a1 = [Fraction(v) for v in first.axis]
+    o1 = [Fraction(v) for v in first.origin]
+    mapped_axis = [sum(linear[i][j]*a1[j] for j in range(3)) for i in range(3)]
+    mapped_origin = [sum(linear[i][j]*o1[j] for j in range(3))+offset[i] for i in range(3)]
+
+    def parallel(u, v):
+        return not any(u[(i+1) % 3]*v[(i+2) % 3]-u[(i+2) % 3]*v[(i+1) % 3] for i in range(3))
+
+    if type(support) is Cylinder:
+        if face.slope or first.slope or Fraction(face.radius) != Fraction(first.radius):
+            return False
+        if not parallel(mapped_axis, a) or not parallel([mapped_origin[i]-o[i] for i in range(3)], a):
+            return False
+        return all(not offset[i] or all(not a[j] for j in range(3) if j != i) for i in range(3))
+    if type(support) is Cone:
+        return (face == first and not any(offset) and mapped_axis == a1
+                and mapped_origin == o1)
+    return False
+
+
+def _published_proof_applies(curve, support) -> bool:
+    """G30: ``curve`` is a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart with a nonlinear ruling quadratic
+    on a Cylinder/Cone face (``_clamped_radical_on_face(..., published=True)`` bounds all of its published points).
+    G32: untransformed traces too (the proof is the same with the identity transform); the caller tries it only
+    where the exact-branch certificate (or its clamped-radicand check) refused, so a proved answer is unchanged.
+    G33: linear PLANS too (a plane cut, ``s = -C/B``): the proof bounds the evaluator's float quotient and charges the
+    published point as for a radical (``linear_root``), e.g. where the certificate's tangent-half-angle chart cannot
+    cross ``u = pi``. Anchored (fold) charts stay excluded (G25: no model of their anchored radical)."""
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve) or type(support) not in (Cylinder, Cone):
+        return False
+    try:
+        curve.plan()
+        return curve.parameterization == "linear"
+    except (GeometryError, *_ADMISSION_ERRORS, AttributeError):
+        return False
+
+
+def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool:
+    """G26/G27: every point a LINEAR QuadricIntersectionCurve/BezierQuadricCurve chart PUBLISHES where its evaluator
+    clamps the radicand of the second support's ruling quadratic lies within ``tolerance`` of the Cylinder/Cone
+    ``support`` (True also when no such point exists); False when that is not proved (the caller refuses).
+
+    The evaluator clamps a negative binary64 discriminant to 0 and publishes ``s = -B/(2A)`` (BezierQuadricCurve;
+    QuadricIntersectionCurve ``q/A`` or ``C/q``, ``q = -B/2``, by the sign of ``B`` and the branch, and ``0`` where
+    ``q`` is zero). Those points are off the second support, so neither its identity nor any proof about the real
+    branch (``certify_branch_support``) covers them. G27: whether a point is clamped is decided by the evaluator's
+    FLOAT discriminant, which can be negative where the exact one is positive, so the proof reads the evaluator's own
+    stored coefficients (``plan().floats()``) on bisected parameter boxes, each widened to every binary64 chart
+    variable the evaluator forms there (``_float_window``):
+    - positive (G28): the float discriminant's enclosure (exact, plus ``_FLOAT_ALLOWANCE``) is positive and the
+      published point's distance from the face, including every cancellation of the evaluator's float root, is
+      proved within ``tolerance`` (``positive``); on the curve's first support (its ruling carrier) the G27 rule
+      stands: the exact discriminant's Bernstein coefficients are nonnegative;
+    - clamped: the float discriminant's enclosure is negative and every candidate the evaluator can publish (the
+      evaluator's selection mirrored; its ``A, B, C``, the point and the transform enclosed from its own stored
+      coefficients with the same allowance) is within ``tolerance`` of ``support``: its distance to the generator
+      line in its axial half-plane, ``|rho - r(h)| |height| / sqrt(height^2 + (r1 - r0)^2)``;
+    - otherwise, once the box holds at most ``_CLAMP_DOUBLES`` binary64 chart variables, the evaluator itself is run
+      at each of them (scalar and array paths) and every published point reached by a binary64 ``tau`` must be
+      proved within ``tolerance`` exactly; one that is not refuses.
+    Fail-closed limits: chart variables in boxes too wide to enumerate near an undecided discriminant (e.g. a
+    transition at angle 0, where binary64 values are dense) and budgets (``_CLAMP_BOXES``, ``_CLAMP_DEPTH``,
+    ``_CLAMP_EVALUATIONS``) refuse; libm sine/cosine are taken within 4 ulp (decision 108). G28: a trace whose
+    float root error bound exceeds the tolerance refuses (large coordinates against a small second radius or a
+    tolerance near the coordinates' rounding, e.g. radius 1024 against 1/128 at 1e-9), and so does a face that is
+    neither the curve's first support nor (up to a small quadric difference) its second one."""
+    from fractions import Fraction as _F
+    from .exact_predicates import Canonical, _BudgetExhausted, exact
+    from .quadric_curves import IDENTITY
+    from .r4_legacy_member_support import _Branch, _bernstein, _padd, _pmul, _pscale, _sincos_box
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
+        return True
+    if curve.parameterization != "linear":
+        return not published    # anchored charts refuse elsewhere (G25) and have no published-point proof
+    linear_plan = curve.plan().linear
+    if linear_plan and not published:
+        return True         # a plane second support has s = -C/B, no radical to clamp
+    t = exact(tolerance)
+    if t < 0 or type(support) not in (Cylinder, Cone):
+        return False
+    origin, axis = exact_vector(support.origin), exact_vector(support.axis)
+    if type(support) is Cylinder:
+        r0 = r1 = exact(support.radius)
+    else:
+        r0, r1 = exact(support.radius_start), exact(support.radius_end)
+    height = exact(support.height)
+    if not height or not exact_dot(axis, axis):
+        return False
+    # (rho - r(h))^2 height^2 <= t^2 (height^2 + (r1 - r0)^2)
+    limit = t*t*(height*height+(r1-r0)**2)/(height*height)
+    data = _Branch(curve)
+    a2, b2, c2 = data.abc_polynomials(data.second_form)
+    disc = _padd(_pmul(b2, b2), _pscale(_pmul(a2, c2), -4))
+    quadric = type(curve) is QuadricIntersectionCurve
+    fs = curve.plan().floats()
+    if quadric:
+        start, sweep = curve.start_angle, curve.sweep_angle
+    else:
+        start, sweep = curve.start, curve.sweep
+    matrix = None if curve.transform == IDENTITY else [[_F(v) for v in row] for row in curve.transform]
+
+    def variable(engine, lo, hi):
+        if not data.angular:
+            return lo, hi
+        _sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+        if engine.add(1, cosine).lo <= 0:
+            raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
+        ends = []
+        for angle in (lo, hi):
+            sine, cosine = engine.sincos(engine.box(angle))
+            ends.append(engine.div(sine, engine.add(1, cosine)))
+        return ends[0].lo, ends[1].hi
+
+    def clamp_free(engine, lo, hi):
+        """The EXACT discriminant is nonnegative over the box (the published point is a real branch point)."""
+        first, last = variable(engine, lo, hi)
+        shifted = [_F(0)]
+        for coefficient in reversed(disc):
+            shifted = _padd(_pmul(shifted, [first, last-first]), [coefficient])
+        return min(_bernstein(shifted)) >= 0
+
+    def within(engine, point):
+        """The world point box is within ``tolerance`` of ``support`` (generator-line distance)."""
+        v = [engine.sub(point[i], origin[i]) for i in range(3)]
+        cross = (engine.sub(engine.mul(v[1], axis[2]), engine.mul(v[2], axis[1])),
+                 engine.sub(engine.mul(v[2], axis[0]), engine.mul(v[0], axis[2])),
+                 engine.sub(engine.mul(v[0], axis[1]), engine.mul(v[1], axis[0])))
+        norm = exact_dot(axis, axis)
+        rho = engine.sqrt(engine.div(engine.add(engine.square(cross[0]), engine.add(
+            engine.square(cross[1]), engine.square(cross[2]))), norm))
+        along = engine.div(engine.add(engine.mul(v[0], axis[0]), engine.add(
+            engine.mul(v[1], axis[1]), engine.mul(v[2], axis[2]))), engine.sqrt(engine.box(norm)))
+        radius = engine.add(r0, engine.mul(engine.div(along, height), r1-r0))
+        return engine.square(engine.sub(rho, radius)).hi <= limit
+
+    def world(engine, local):
+        """The evaluator's transform of a point box, with its rounding allowance."""
+        if matrix is None:
+            return local
+        result = []
+        for row in matrix:
+            value = engine.add(row[3], engine.add(engine.mul(row[0], local[0]), engine.add(
+                engine.mul(row[1], local[1]), engine.mul(row[2], local[2]))))
+            scale = abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3))
+            result.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
+        return result
+
+    if quadric:
+        p_rows = [[_F(v) for v in row] for row in fs.p_rows]
+        d_rows = [[_F(v) for v in row] for row in fs.d_rows]
+        base = [_F(float(v)) for v in fs.origin]
+        a_poly, b_poly, c_poly = ([_F(v) for v in poly] for poly in fs.abc[0])
+        d_poly = [_F(v) for v in fs.disc[0]]
+        b_zero = not any(b_poly)
+
+        def exact_trig(engine, coefficients, lo, hi):
+            """The exact value of the stored trigonometric polynomial over ``[lo, hi]`` (no rounding)."""
+            value = engine.box(coefficients[0])
+            for k in range(1, (len(coefficients)-1)//2+1):
+                if coefficients[2*k-1] or coefficients[2*k]:
+                    sine, cosine = _sincos_box(engine, engine.box(k*lo, k*hi))
+                    value = engine.add(value, engine.add(engine.mul(coefficients[2*k-1], cosine),
+                                                         engine.mul(coefficients[2*k], sine)))
+            return value
+
+        def trig_slack(coefficients, lo, hi):
+            return _FLOAT_ALLOWANCE*(1+max(abs(lo), abs(hi)))*sum(abs(c) for c in coefficients)
+
+        def trig(engine, coefficients, lo, hi):
+            """The evaluator's trigonometric polynomial over ``[lo, hi]``, widened by the rounding allowance."""
+            return _widened(exact_trig(engine, coefficients, lo, hi), trig_slack(coefficients, lo, hi))
+
+        # G28: the exact quadratic of the plan's second quadric along the evaluator's own rulings (its stored rows
+        # read as rationals) and its exact differences from the stored coefficients the evaluator rounds.
+        m_q, l_q, c0_q = curve.plan().second.exact_relative(curve.first.origin)
+        plan_quadric = (m_q, l_q, c0_q)
+        rows_p = [[p_rows[k][i] for k in range(3)] for i in range(3)]
+        rows_d = [[d_rows[k][i] for k in range(3)] for i in range(3)]
+        md = [_tp_add_exact(*([m_q[i][j]*v for v in rows_d[j]] for j in range(3))) for i in range(3)]
+        mp = [_tp_add_exact(*([m_q[i][j]*v for v in rows_p[j]] for j in range(3))) for i in range(3)]
+        a_q = _tp_add_exact(*(_tp_mul_exact(rows_d[i], md[i]) for i in range(3)))
+        b_q = [2*v for v in _tp_add_exact(*(_tp_mul_exact(rows_p[i], md[i]) for i in range(3)),
+                                          *([l_q[i]*v for v in rows_d[i]] for i in range(3)))]
+        c_q = _tp_add_exact(*(_tp_mul_exact(rows_p[i], mp[i]) for i in range(3)),
+                            *([2*l_q[i]*v for v in rows_p[i]] for i in range(3)), [c0_q])
+        # G30: the first support's own function ``Q1`` (the ruling carrier) along the same float rulings: it vanishes
+        # on exact rulings, so ``Q1(P + s V) = a1 s^2 + b1 s + c1`` only carries the rows' own rounding (exact).
+        m_1, l_1, c0_1 = _ruled_quadric(curve.first)
+        md_1 = [_tp_add_exact(*([m_1[i][j]*v for v in rows_d[j]] for j in range(3))) for i in range(3)]
+        mp_1 = [_tp_add_exact(*([m_1[i][j]*v for v in rows_p[j]] for j in range(3))) for i in range(3)]
+        first_form = ((m_1, l_1, c0_1), [_tp_exact(poly, 5) for poly in (
+            _tp_add_exact(*(_tp_mul_exact(rows_d[i], md_1[i]) for i in range(3))),
+            [2*v for v in _tp_add_exact(*(_tp_mul_exact(rows_p[i], md_1[i]) for i in range(3)),
+                                        *([l_1[i]*v for v in rows_d[i]] for i in range(3)))],
+            _tp_add_exact(*(_tp_mul_exact(rows_p[i], mp_1[i]) for i in range(3)),
+                          *([2*l_1[i]*v for v in rows_p[i]] for i in range(3)), [c0_1]))])
+        stored = [_tp_exact(poly, 5) for poly in (a_poly, b_poly, c_poly)]
+        coefficient_gaps = [sum(abs(x-y) for x, y in zip(_tp_exact(exact_poly, 5), poly))
+                            for exact_poly, poly in zip((a_q, b_q, c_q), stored)]
+        residual = _tp_add_exact(_tp_exact(d_poly, 9), [-v for v in _tp_mul_exact(stored[1], stored[1])],
+                                 [4*v for v in _tp_mul_exact(stored[0], stored[2])])
+        residual_bound = sum(abs(v) for v in residual)
+
+        def evaluation_slack(coefficients_, lo, hi):
+            """G28: a per-term bound of the evaluator's rounding of ``sum c_k trig_k(theta)`` for a binary64 theta in
+            ``[lo, hi]`` (``FloatSystem.abc_scalar``, ``discriminant_scalar`` and ``tp_eval``): libm sine/cosine within
+            4 ulp (decision 108; ``4u`` absolute, ``u = 2^-53``), ``fl(k theta)`` exact for ``k = 1, 2, 4`` and within
+            ``3u|theta|`` for ``k = 3``, the scalar second harmonic ``c1^2 - s1^2``/``2 s1 c1`` within ``20u``; one
+            rounding per nonzero product and per addition of the nonzero terms (a coefficient that is exactly zero adds
+            an exact zero). The whole bound carries a ``1 + 2^-40`` margin for second-order terms."""
+            u = _F(1, 2**53)
+            reach = max(abs(lo), abs(hi))
+            nonzero = [abs(v) for v in coefficients_ if v]
+            total = sum(nonzero)
+            own = _F(0)
+            for k in range(1, (len(coefficients_)-1)//2+1):
+                weight = abs(coefficients_[2*k-1])+abs(coefficients_[2*k])
+                own += weight*((4*u if k == 1 else 20*u+3*u*reach)+u)
+            worst = 1+20*u+3*u*reach
+            return (own+max(len(nonzero)-1, 0)*u*total*worst)*(1+_F(1, 2**40))
+
+        def coefficients(engine, lo, hi):
+            """``(exact, slack)`` per evaluator quantity ``A, B, C, Delta`` over the chart window ``[lo, hi]``."""
+            return [(exact_trig(engine, poly, lo, hi), evaluation_slack(poly, lo, hi))
+                    for poly in (a_poly, b_poly, c_poly, d_poly)]
+
+        def root_forms(b):
+            """``(sigma, restricted b, form)`` the evaluator can select (``_quadratic_root``)."""
+            forms = []
+            if b.hi >= 0:
+                forms.append((1, (max(b.lo, _F(0)), b.hi), "small" if curve.branch > 0 else "big"))
+            if b.lo < 0:
+                forms.append((-1, (b.lo, min(b.hi, _F(0))), "big" if curve.branch > 0 else "small"))
+            return forms
+
+        def local_point(engine, lo, hi, s):
+            """``(X0, eta)``: the exact ruling point ``P(theta) + s V(theta)`` relative to the plan origin and the
+            per-coordinate bound of the evaluator's rounding of the published point."""
+            sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+            point, error = [], []
+            for i in range(3):
+                p = engine.add(p_rows[0][i], engine.add(engine.mul(p_rows[1][i], cosine),
+                                                        engine.mul(p_rows[2][i], sine)))
+                d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
+                                                        engine.mul(d_rows[2][i], sine)))
+                point.append(engine.add(p, engine.mul(s, d)))
+                # G28: ``o + p0 + ct p1 + st p2 + s (d0 + ct d1 + st d2)`` (scalar; the array path associates
+                # ``(o + P) + s D``): libm ``ct, st`` within 4u, one rounding per product, at most four additions
+                # outside and two inside the ruling direction (per-term magnitudes, ``1 + 2^-40`` margin).
+                u, size = _F(1, 2**53), _magnitude(s)
+                trig_p = abs(p_rows[1][i])+abs(p_rows[2][i])
+                trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
+                inner = sum(abs(row[i]) for row in d_rows)
+                terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
+            return point, error
+
+        def float_disc(engine, lo, hi):
+            return trig(engine, d_poly, lo, hi)
+
+        def near(engine, lo, hi):
+            a, b, c = (trig(engine, poly, lo, hi) for poly in (a_poly, b_poly, c_poly))
+            if b_zero:
+                roots = [engine.box(0)]                 # b = 0.0 exactly: q = -0.0, so C/q -> 0 and q/A = -0.0
+            else:
+                tiny = _F(1, 2**1000)                   # q = -b/2 must not underflow to zero
+                forms = set()
+                if b.hi >= 0:
+                    forms.add("small" if curve.branch > 0 else "big")
+                if b.lo < 0:
+                    forms.add("big" if curve.branch > 0 else "small")
+                roots = []
+                for form in forms:
+                    if form == "big":
+                        if a.lo <= 0 <= a.hi:
+                            raise ZeroDivisionError
+                        root = engine.div(engine.neg(b), engine.mul(2, a))
+                    else:
+                        if b.lo <= tiny and b.hi >= -tiny:
+                            raise ZeroDivisionError
+                        root = engine.div(engine.mul(-2, c), b)
+                    roots.append(_widened(root, 4*_FLOAT_ALLOWANCE*_magnitude(root)))
+            sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+            for s in roots:
+                point = []
+                for i in range(3):
+                    p = engine.add(p_rows[0][i], engine.add(engine.mul(p_rows[1][i], cosine),
+                                                            engine.mul(p_rows[2][i], sine)))
+                    d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
+                                                            engine.mul(d_rows[2][i], sine)))
+                    value = engine.add(base[i], engine.add(p, engine.mul(s, d)))
+                    scale = (abs(base[i])+sum(abs(row[i]) for row in p_rows)
+                             + _magnitude(s)*sum(abs(row[i]) for row in d_rows))
+                    point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
+                if not within(engine, world(engine, point)):
+                    return False
+            return True
+    else:
+        plan = curve.plan()
+        first_support = curve.first
+        first_form = None          # G30: the first support is a Bezier extrusion, never a Cylinder/Cone face
+        relative = getattr(first_support, "relative_controls", None)
+        if relative is not None:
+            controls = [[_F(point[axis_]) for point in relative()] for axis_ in range(3)]
+        else:
+            controls = [[_F(point[axis_])-_F(first_support.controls[0][axis_]) for point in first_support.controls]
+                        for axis_ in range(3)]
+        p_power = [_bernstein_power(values) for values in controls]
+        p_slack = [_F(len(values)+1)*max(abs(v) for v in values) for values in controls]
+        base = [_F(v) for v in fs.origin_tuple]
+        direction = [_F(v) for v in fs.direction_tuple]
+        a0 = _F(fs.a0)
+        b_power, d_power = [_F(v) for v in plan.B], [_F(v) for v in plan.disc]
+
+        def bernstein(engine, power, lo, hi):
+            """The evaluator's Bernstein form of the exact ``power`` over ``[lo, hi]``, widened by its rounding."""
+            least, most = _bernstein_range(power, lo, hi)
+            whole = _bernstein(power) if len(power) > 1 else [power[0] if power else _F(0)]
+            slack = _FLOAT_ALLOWANCE*(len(whole)+1)*max(abs(v) for v in whole)
+            return engine.box(least-slack, most+slack)
+
+        def float_disc(engine, lo, hi):
+            return bernstein(engine, d_power, lo, hi)
+
+        # G28: the exact quadratic of the plan's second quadric along the evaluator's own rulings: its point
+        # ``origin + P(t) + s d`` relative to the plan's exact origin, and its exact differences from the plan's
+        # polynomials (whose rounded Bernstein forms the evaluator evaluates, ``bernstein``) and from ``a0``.
+        from .r4_legacy_member_support import _padd as _pa, _pmul as _pm
+        c_power = [_F(v) for v in plan.C]
+        m_q, l_q, c_q = plan.second.exact_relative(first_support.origin)
+        shift = [base[i]-_F(first_support.origin[i]) for i in range(3)]
+        rows_p = [_pa(list(p_power[i]), [shift[i]]) for i in range(3)]
+        md = [sum(m_q[i][j]*direction[j] for j in range(3)) for i in range(3)]
+        a_q = sum(direction[i]*md[i] for i in range(3))
+        b_q = [_F(0)]
+        for i in range(3):
+            b_q = _pa(b_q, [2*v*md[i] for v in rows_p[i]])
+        b_q = _pa(b_q, [2*sum(l_q[i]*direction[i] for i in range(3))])
+        plan_quadric = (m_q, l_q, c_q)
+        c_q = [c_q]
+        for i in range(3):
+            for j in range(3):
+                if m_q[i][j]:
+                    c_q = _pa(c_q, [m_q[i][j]*v for v in _pm(rows_p[i], rows_p[j])])
+            c_q = _pa(c_q, [2*l_q[i]*v for v in rows_p[i]])
+        coefficient_gaps = [abs(a_q-a0), sum(abs(v) for v in _pa(b_q, [-v for v in b_power])),
+                            sum(abs(v) for v in _pa(c_q, [-v for v in c_power]))]
+        a_exact = _F(plan.A[0]) if plan.A else _F(0)
+
+        def bernstein_slack(power):
+            whole = _bernstein(power) if len(power) > 1 else [power[0] if power else _F(0)]
+            return _FLOAT_ALLOWANCE*(len(whole)+1)*max(abs(v) for v in whole)
+
+        slacks = [bernstein_slack(poly) for poly in (b_power, c_power, d_power)]
+
+        def coefficients(engine, lo, hi):
+            """``(exact, slack)`` per evaluator quantity ``A, B, C, Delta`` over the chart window ``[lo, hi]``."""
+            return [(engine.box(a0), _F(0))]+[(engine.box(*_bernstein_range(poly, lo, hi)), slack)
+                                              for poly, slack in zip((b_power, c_power, d_power), slacks)]
+
+        # Delta = B^2 - 4 A C exactly, so Delta - (B^2 - 4 a0 C) = -4 (A - a0) C.
+        residual_bound = 4*abs(a_exact-a0)*sum(abs(v) for v in c_power)
+
+        def root_forms(b):
+            """``(sigma, restricted b, form)`` the evaluator can select (``_evaluate_scalar``: the quotient
+            ``c / q`` is replaced by the direct formula on a float test, so both are taken)."""
+            forms = []
+            for sigma, part in ((1, (max(b.lo, _F(0)), b.hi)), (-1, (b.lo, min(b.hi, _F(0))))):
+                if (sigma > 0 and b.hi < 0) or (sigma < 0 and b.lo >= 0):
+                    continue
+                if sigma*curve.branch < 0:
+                    forms.append((sigma, part, "big"))
+                else:
+                    forms.extend(((sigma, part, "small"), (sigma, part, "direct")))
+            return forms
+
+        def local_point(engine, lo, hi, s):
+            point, error = [], []
+            for i in range(3):
+                least, most = _bernstein_range(rows_p[i], lo, hi)
+                point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
+                scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
+            return point, error
+
+        def near(engine, lo, hi):
+            if not a0:
+                raise ZeroDivisionError
+            s = engine.div(engine.neg(bernstein(engine, b_power, lo, hi)), engine.box(2*a0))    # direct: -b / (2a)
+            s = _widened(s, 4*_FLOAT_ALLOWANCE*_magnitude(s))
+            point = []
+            for i in range(3):
+                least, most = _bernstein_range(p_power[i], lo, hi)
+                p = engine.box(least-_FLOAT_ALLOWANCE*p_slack[i], most+_FLOAT_ALLOWANCE*p_slack[i])
+                value = engine.add(base[i], engine.add(p, engine.mul(s, direction[i])))
+                scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
+                point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
+            return within(engine, world(engine, point))
+
+    # G28: the face's own implicit function pulled back to the evaluator's frame (``x`` relative to the plan
+    # origin, through the curve's transform), ``F'(x) = mu Q(x) + D(x)`` with ``Q`` the plan's second quadric and
+    # ``mu`` the ratio of the traces of their matrices (1 for the face's own Cylinder, untransformed).
+    on_first = False
+    if quadric and matrix is None and not published:    # G32: the published proof never takes the G27 shortcut
+        from .quadric_algebra import RuledSupport
+        try:
+            on_first = RuledSupport.from_surface(support) == curve.first
+        except GeometryError:
+            on_first = False
+    elif quadric and not published:
+        # G29/G30: a transformed trace keeps the first-support rule only when the transform maps the ruling carrier
+        # onto the face exactly and applies exactly in every coordinate that moves the face distance (decided on
+        # rationals, ``_carrier_preserved``); any other transform is charged in the face frame (``positive``).
+        on_first = _carrier_preserved(matrix, curve.first, support)
+    face_engine = Canonical(1)
+    m_f, l_f, c_f = _face_quadric(face_engine, support)
+    plan_origin = [_F(v) for v in (curve.first.origin if quadric else first_support.origin)]
+    face_origin = exact_vector(support.origin)
+    if matrix is None:
+        linear_map = [[_F(int(i == j)) for j in range(3)] for i in range(3)]
+        translation = [_F(0)]*3
+    else:
+        linear_map = [row[:3] for row in matrix]
+        translation = [row[3] for row in matrix]
+    u0 = [sum(linear_map[i][j]*plan_origin[j] for j in range(3))+translation[i]-face_origin[i] for i in range(3)]
+    pulled = [[sum(linear_map[k][i]*m_f[k][l]*linear_map[l][j] for k in range(3) for l in range(3))
+               for j in range(3)] for i in range(3)]
+    mf_u0 = [sum(m_f[i][j]*u0[j] for j in range(3)) for i in range(3)]
+    pulled_l = [face_engine.add(sum(linear_map[k][i]*mf_u0[k] for k in range(3)), face_engine.add(
+        face_engine.mul(linear_map[0][i], l_f[0]), face_engine.add(face_engine.mul(linear_map[1][i], l_f[1]),
+                                                                   face_engine.mul(linear_map[2][i], l_f[2]))))
+                for i in range(3)]
+    pulled_c = face_engine.add(sum(u0[i]*mf_u0[i] for i in range(3))+c_f, face_engine.mul(2, face_engine.add(
+        face_engine.mul(l_f[0], u0[0]), face_engine.add(face_engine.mul(l_f[1], u0[1]), face_engine.mul(l_f[2], u0[2])))))
+    m_q, l_q, c_q = plan_quadric
+
+    def remainders(mu_, m_, l_, c_):
+        """``(mu, D)``: the exact remainder ``D = F' - mu Q`` of the pull-back against ``Q = (m_, l_, c_)``."""
+        return (mu_, [[pulled[i][j]-mu_*m_[i][j] for j in range(3)] for i in range(3)],
+                [face_engine.sub(pulled_l[i], mu_*l_[i]) for i in range(3)], face_engine.sub(pulled_c, mu_*c_))
+    # G31: ``mu`` is chosen among exact candidates (``_ratio_candidates``), never only as a ratio of traces that can
+    # cancel (a Cone of slope near sqrt 2 has a trace near zero); each candidate gives a sound bound, the least wins.
+    second_gaps = [remainders(mu_, m_q, l_q, c_q) for mu_ in _ratio_candidates(pulled, m_q)]
+    # G30: the same pull-back against the first support (the ruling carrier): ``F'(x) = mu1 Q1(x) + D1(x)``. G31: also
+    # untransformed (a face equal to the carrier in another representation, e.g. an EllipticRuledSupport of circular
+    # section), and with the transform's exact similarity scale ``s^2`` (``L^T L = s^2 I``) as a candidate.
+    first_gaps = []
+    if first_form is not None:
+        (m_1, l_1, c_1), _first_coefficients = first_form
+        similarity = _similarity_square(linear_map)
+        first_gaps = [remainders(mu_, m_1, l_1, c_1) for mu_ in _ratio_candidates(
+            pulled, m_1, () if similarity is None else (similarity,))]
+    radius_start = r0
+
+    def positive(engine, lo, hi):
+        """G28: every point the evaluator PUBLISHES over the chart window ``[lo, hi]`` with a positive float
+        radicand is proved within ``tolerance`` of the face, by an exact bound of its float computation including
+        every cancellation (not by the exact branch, which the float root need not follow).
+
+        With the evaluator's values ``a, b, c, Delta`` (enclosed: exact value of the stored coefficients plus the
+        rounding allowance ``e``), ``E = Delta - (b^2 - 4ac)`` is the stored residual (exact) plus terms of the
+        errors only, and the selected root ``s`` of the exact formula satisfies ``Q_f(s) = E / (4a)`` (``q/a`` and
+        the direct root) or ``c E / (4 q^2)`` (``c/q``), ``2as + b = sigma R`` or ``sigma R + E/(2q)``; its rounding
+        ``ds`` adds ``|2as + b| ds + |a| ds^2``. The exact quadric along the rulings differs from ``Q_f`` by the
+        evaluation errors and the exact stored-coefficient gaps, the published point from the ruling point by its
+        rounding (gradient bound), and the face's function from ``mu Q`` by ``D`` (term magnitudes). The face
+        distance is at most ``|F| / r(h)`` (``F = rho^2 - r(h)^2``)."""
+        # G29: F' = mu Q + D, |F'| <= |mu| |Q| + |D| for either sign (G31: over every candidate mu)
+        if not second_gaps and not first_gaps:
+            return False
+        (a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed) = coefficients(engine, lo, hi)
+        a, b, c, radicand = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec), (d_e, ed)))
+        if radicand.lo <= 0:
+            return False
+        root = engine.sqrt(radicand)
+        r_max = root.hi
+        residual = (residual_bound+ed+2*_magnitude(b_e)*eb+eb*eb
+                    + 4*(_magnitude(a_e)*ec+_magnitude(c_e)*ea+ea*ec))
+        a_low = min(abs(a.lo), abs(a.hi)) if not a.lo <= 0 <= a.hi else _F(0)
+        unit = _F(1, 2**53)    # IEEE sqrt, one addition of like signs and one quotient: |ds| <= 4u|s| (+margin)
+        for sigma, (b_lo, b_hi), form in root_forms(b):
+            part = engine.box(b_lo, b_hi)
+            q = engine.mul(_F(-1, 2), engine.add(part, engine.mul(sigma, root)))
+            q_low = min(abs(q.lo), abs(q.hi))
+            if q.lo <= 0 <= q.hi or not q_low:
+                return False
+            if form in ("big", "direct"):
+                if not a_low:
+                    return False
+                if form == "big":
+                    s = engine.div(q, a)
+                    ds = 5*unit*_magnitude(s)
+                else:
+                    s = engine.div(engine.add(engine.neg(part), engine.mul(curve.branch, root)), engine.mul(2, a))
+                    ds = 5*unit*(_magnitude(s)+(max(abs(b_lo), abs(b_hi))+r_max)/(2*a_low))
+                value, slope = residual/(4*a_low), r_max
+            else:
+                s = engine.div(c, q)
+                ds = 5*unit*_magnitude(s)
+                value, slope = _magnitude(c)*residual/(4*q_low*q_low), r_max+residual/(2*q_low)
+            if not charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec):
+                return False
+        return True
+
+    def charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec):
+        """One root candidate of ``positive``/``linear_root`` (G33: shared): the evaluator's exact-formula root
+        ``s`` (enclosed) whose rounding is at most ``ds``, ``value`` a bound of the evaluator's quadratic at the
+        exact-formula root and ``slope`` of its derivative there; True when its published points are proved within
+        ``tolerance`` of the face."""
+        gap_a, gap_b, gap_c_ = coefficient_gaps
+        s = _widened(s, ds)
+        size = _magnitude(s)
+        point, error = local_point(engine, lo, hi, s)
+        moved = [_widened(point[i], error[i]) for i in range(3)]
+        bounds = []
+        if second_gaps:
+            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                     + gap_a*size*size+gap_b*size+gap_c_)
+            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+            for mu, gap_m, gap_l, gap_c in second_gaps:
+                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+        if first_gaps:
+            # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
+            # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
+            # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
+            (m_1, l_1, _c_1), first_coefficients = first_form
+            a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
+            bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
+                     + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+            for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
+                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+        bound = min(bounds)
+        absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
+        world_point, world_error = [], []
+        for i in range(3):
+            value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
+                engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
+            world_point.append(engine.sub(value_, face_origin[i]))
+            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
+                abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+        if matrix is not None:
+            bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
+        if type(support) is Cylinder:
+            radius_low = radius_start
+        else:
+            axis_ = exact_vector(support.axis)
+            height_ = engine.div(engine.add(engine.mul(axis_[0], world_point[0]), engine.add(
+                engine.mul(axis_[1], world_point[1]), engine.mul(axis_[2], world_point[2]))),
+                engine.sqrt(engine.box(exact_dot(axis_, axis_))))
+            spread = [_widened(v, e) for v, e in ((height_, sum(world_error)),)][0]
+            radius_low = engine.add(r0, engine.mul(engine.div(spread, height), r1-r0)).lo
+        # F = (rho - r)(rho + r) and rho + r >= 2r - |rho - r|: |rho - r| <= |F| / (r + sqrt(r^2 - |F|)).
+        if radius_low <= 0 or bound >= radius_low*radius_low:
+            return False
+        distance = bound/(radius_low+engine.sqrt(engine.box(radius_low*radius_low-bound)).lo)
+        if distance*distance > limit:
+            return False
+        return True
+
+    def linear_root(engine, lo, hi):
+        """G33: every point a LINEAR-PLAN chart publishes over ``[lo, hi]`` is proved within ``tolerance``. The
+        evaluator forms ``s = fl(-c / b)`` from its float ``b, c`` (enclosed as in ``positive``); at the exact quotient
+        ``s* = -c/b`` its quadratic is ``a s*^2`` (``b s* + c = 0``; ``a`` is the stored leading coefficient, zero for
+        a plane), with derivative ``2 a s* + b``, and the quotient's rounding is at most ``u |s*|`` (charged as
+        ``5u``). A box where ``b`` may vanish is undecided (the caller bisects or runs the evaluator itself)."""
+        if not second_gaps and not first_gaps:
+            return False
+        (a_e, ea), (b_e, eb), (c_e, ec), _radicand = coefficients(engine, lo, hi)
+        a, b, c = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec)))
+        tiny = _F(1, 2**1000)
+        if b.lo <= tiny and b.hi >= -tiny:
+            return False
+        s = engine.neg(engine.div(c, b))
+        root_size = _magnitude(s)
+        value = _magnitude(a)*root_size*root_size
+        slope = 2*_magnitude(a)*root_size+_magnitude(b)
+        ds = 5*_F(1, 2**53)*root_size
+        return charged(engine, lo, hi, s, ds, value, slope, a, ea, eb, ec)
+
+    spent_evaluations = [0]
+
+    def published_within(value):
+        """Every point the evaluator itself publishes at the binary64 chart variable ``value`` (scalar and array
+        paths) is proved within ``tolerance`` of ``support``."""
+        probe = curve._derived(value, sweep, "linear")       # tau = 0 forms the chart variable ``value`` exactly
+        try:
+            with np.errstate(all="ignore"):
+                points = [probe.evaluate(0.0), probe.evaluate(np.zeros(1))[0], probe.evaluate(np.zeros(9))[0]]
+        except (GeometryError, ArithmeticError, ValueError):
+            return False
+        engine = Canonical(1)
+        for point in points:
+            coordinates = [float(v) for v in point]
+            if len(coordinates) != 3 or not all(math.isfinite(v) for v in coordinates):
+                return False
+            if not within(engine, [engine.box(_F(v)) for v in coordinates]):
+                return False
+        return True
+
+    def decide(lo, hi):
+        """True: the box is proved; False: a reached published point is not within ``tolerance`` (refuse);
+        None: undecided (bisect)."""
+        first, last = _float_window(start, sweep, lo, hi)
+        if first > last:
+            return True
+        try:
+            engine = Canonical(1)
+            if linear_plan:
+                # G33: no radical; the published point is the float quotient ``-c/b`` (``linear_root``)
+                if linear_root(engine, first, last):
+                    return True
+            else:
+                radicand = float_disc(engine, first, last)
+                # G28: a positive float radicand publishes a real root of the FLOAT quadratic; cancellation in its
+                # evaluation can still move it off the face, so its distance is bounded (``positive``). On the
+                # first support (the ruling carrier) the root only moves the point along a ruling (G27 rule kept).
+                if radicand.lo > 0 and (clamp_free(engine, first, last) if on_first else positive(engine, first,
+                                                                                                    last)):
+                    return True
+                if radicand.hi < 0 and near(engine, first, last):
+                    return True
+        except (_BudgetExhausted, ZeroDivisionError):
+            pass
+        values = _doubles(first, last, _CLAMP_DOUBLES)
+        if values is None:
+            return None
+        spent_evaluations[0] += len(values)
+        if spent_evaluations[0] > _CLAMP_EVALUATIONS:
+            return False
+        for value in values:
+            if not published_within(value) and _reached(start, sweep, value):
+                return False
+        return True
+
+    pending, spent = [(0, _F(0), _F(1))], 0
+    while pending:
+        depth, lo, hi = pending.pop()
+        spent += 1
+        if spent > _CLAMP_BOXES:
+            return False
+        verdict = decide(lo, hi)
+        if verdict is True:
+            continue
+        if verdict is False or depth >= _CLAMP_DEPTH:
+            return False
+        middle = (lo+hi)/2
+        pending.extend(((depth+1, middle, hi), (depth+1, lo, middle)))
+    return True
+
+
+_CIC_BOXES = 4096           # parameter boxes one CylinderIntersectionCurve span clearance may use before it refuses
+_CIC_DEPTH = 60
+# G27: rounding allowance of the CylinderIntersectionCurve evaluator's float formulas (``_root_at_angles``, its node
+# discriminant ``_node_discriminant`` included), relative to the sum of their absolute terms: 2^-40 is over 8000 ulps
+# for formulas of a few dozen operations, so it holds whatever their order.
+_CIC_ALLOWANCE = Fraction(1, 2**40)
+
+
+def _cic_span_state(chart, curve, target, band, outer, query=None):
+    """G27: the chart point ``query`` (its exact patch point ``target``) against the PUBLISHED points of the linear
+    CylinderIntersectionCurve span ``curve`` (identity transform): ``"Boundary"`` when a point the evaluator publishes
+    at a binary64 parameter is proved within ``band`` of the patch point, ``"Clear"`` when every published point is
+    proved beyond ``outer``, else ``None`` (undecided: the caller refuses).
+
+    The published point at a binary64 parameter is ``base + z axis`` at the chart angle ``fl(start + fl(sweep t))``
+    (``_float_window``), ``base`` on the first carrier, ``z = (-b + branch root)/(2a)`` with ``root`` the square root of
+    the clamped float discriminant (or 0 at a snapped end). Each is enclosed on bisected parameter boxes from the
+    evaluator's own constants (``_branch_constants``), the discriminant as ``4 (rem + m^2 S^2 - 2 n0 m C)`` (``C``,
+    ``S`` the rotated cosine and sine; the node form ``-4 F(+1) F(-1)`` is the same polynomial) and every formula
+    widened by ``_CIC_ALLOWANCE`` of its absolute terms; the world distance to the patch point is measured in the
+    stored chart's frame (its metric error removed as ``_clear`` does). Fail-closed limits: anchored (fold) charts,
+    other transforms, and a published point within ``outer`` but not proved within ``band``."""
+    from .exact_curves import _branch_constants
+    from .exact_predicates import Canonical, _BudgetExhausted
+    from .quadric_curves import IDENTITY
+    from .r4_legacy_member_support import _sincos_box
+    from .r4_native_partial_trim import _squared
+    from .r4_trim_membership import _local_point
+    if curve.transform != IDENTITY or curve.parameterization != "linear":
+        return None
+    F = Fraction
+    constants = _branch_constants(curve)
+    o1, o2, axis = ([F(float(v)) for v in vector] for vector in (curve.first.origin, curve.second.origin,
+                                                                 curve.first.axis))
+    e1, e2, w, other = ([F(float(v)) for v in vector] for vector in (constants.e1, constants.e2, constants.w,
+                                                                     constants.other_axis))
+    r1, r2 = F(float(curve.first.radius)), F(float(curve.second.radius))
+    a = F(float(constants.a))
+    n0, nc, ns, m, rem = (F(float(v)) for v in (constants.n0, constants.nc, constants.ns, constants.magnitude,
+                                                constants.remainder))
+    cross = [F(float(v)) for v in constants.cross]
+    if a <= 0 or m < 0:
+        return None
+    reach = abs(r2)*sum(abs(v) for v in cross)
+    disc_slack = _CIC_ALLOWANCE*4*(abs(rem)+4*m*m+4*abs(n0)*m+(abs(n0)+reach+2*m)**2)
+    base_scale = [abs(o1[i])+abs(r1)*(abs(e1[i])+abs(e2[i])) for i in range(3)]
+    # G28: ``b = 2 w.q``, ``q = offset - (offset.other) other``, ``offset = base - o2``: the rounding of each quantity
+    # is charged to the magnitudes of the terms that actually enter it (per coordinate), so a coordinate ``b``
+    # does not read (a translation along ``other`` or off ``w``) charges nothing.
+    offset_terms = [base_scale[i]+abs(o2[i]) for i in range(3)]
+    along_terms = sum(abs(other[j])*offset_terms[j] for j in range(3))
+    q_terms = [offset_terms[i]+abs(other[i])*along_terms for i in range(3)]
+    b_slack = _CIC_ALLOWANCE*2*sum(abs(w[i])*q_terms[i] for i in range(3))
+    error = r4_angular_loop._metric_error(chart.support)
+    if error >= 1:
+        return None
+    start, sweep = curve.start_angle, curve.sweep_angle
+
+    def enclosure(engine, first, last, snapped):
+        sine, cosine = _sincos_box(engine, engine.box(first, last))
+        base = [_widened(engine.add(o1[i], engine.mul(r1, engine.add(engine.mul(e1[i], cosine),
+                                                                     engine.mul(e2[i], sine)))),
+                         _CIC_ALLOWANCE*base_scale[i]) for i in range(3)]
+        offset = [engine.sub(base[i], o2[i]) for i in range(3)]
+        along = engine.add(engine.mul(other[0], offset[0]), engine.add(engine.mul(other[1], offset[1]),
+                                                                        engine.mul(other[2], offset[2])))
+        q = [engine.sub(offset[i], engine.mul(along, other[i])) for i in range(3)]
+        b = _widened(engine.mul(2, engine.add(engine.mul(w[0], q[0]), engine.add(engine.mul(w[1], q[1]),
+                                                                                  engine.mul(w[2], q[2])))), b_slack)
+        if m:
+            rotated_c = engine.div(engine.add(engine.mul(nc, cosine), engine.mul(ns, sine)), m)
+            rotated_s = engine.div(engine.sub(engine.mul(nc, sine), engine.mul(ns, cosine)), m)
+            radicand = engine.mul(4, engine.add(rem, engine.sub(engine.mul(m*m, engine.square(rotated_s)),
+                                                                engine.mul(2*n0*m, rotated_c))))
+        else:
+            radicand = engine.box(4*rem)
+        radicand = _widened(radicand, disc_slack)
+        # an end is snapped to the closest approach (root 0) only where root^2 <= 64 eps (b^2 + a r2^2)
+        envelope = 64*F(1, 2**52)*(_magnitude(b)**2+a*r2*r2)*(1+_CIC_ALLOWANCE)
+        low = (F(0) if radicand.lo <= 0 or (snapped and radicand.lo <= envelope)
+               else engine.sqrt(engine.box(radicand.lo)).lo)
+        high = engine.sqrt(engine.box(max(radicand.hi, F(0)))).hi
+        root = engine.box(low, high)
+        z = engine.div(engine.add(engine.neg(b), engine.mul(curve.branch, root)), engine.box(2*a))
+        z = _widened(z, _CIC_ALLOWANCE*_magnitude(z))
+        return [_widened(engine.add(base[i], engine.mul(z, axis[i])),
+                         _CIC_ALLOWANCE*(_magnitude(base[i])+_magnitude(z)*abs(axis[i]))) for i in range(3)]
+
+    def witness(engine, parameter):
+        """``"Boundary"`` when the evaluator's own point at the binary64 ``parameter`` is within ``band``."""
+        for value in ((0.0, -0.0) if parameter == 0 else (float(parameter),)):
+            with np.errstate(all="ignore"):
+                point = [float(v) for v in curve.evaluate(np.asarray([value]))[0]]
+            if not all(math.isfinite(v) for v in point):
+                return None
+            local = _local_point(chart, [engine.box(F(v)) for v in point])
+            if _squared(engine, local, target).hi <= band*band*(1-error):
+                return "Boundary"
+        return None
+
+    vertex_boxes = {}
+
+    def vertex(engine, parameter):
+        """G28: the chart (uv) box of every point the span stands for at ``parameter`` (published points at the
+        binary64 chart variables of its window and the exact formula's point)."""
+        if parameter not in vertex_boxes:
+            low, high = _float_window(start, sweep, parameter, parameter)
+            vertex_boxes[parameter] = r4_angular_loop._lift(
+                engine, chart, _local_point(chart, enclosure(engine, low, high, parameter in (0, 1))))
+        return vertex_boxes[parameter]
+
+    def excluded(*boxes):
+        hull = r4_angular_loop._hull(*boxes)
+        return not all(hull[i].lo <= query[i] <= hull[i].hi for i in range(2))
+
+    engine = Canonical(1)
+    for parameter in (F(0), F(1)):
+        try:
+            if witness(engine, parameter):
+                return "Boundary"
+        except (GeometryError, ArithmeticError, ValueError):
+            pass
+    vertices = []
+    if query is not None:
+        try:
+            vertices.append(tuple(r4_angular_loop._midpoint(b) for b in vertex(engine, F(0))))
+        except (_BudgetExhausted, ZeroDivisionError):
+            return None
+    pending, spent = [(0, F(0), F(1))], 0
+    while pending:
+        depth, lo, hi = pending.pop()
+        spent += 1
+        if spent > _CIC_BOXES:
+            return None
+        if engine.operations > r4_angular_loop._RENEW_OPERATIONS:
+            engine = Canonical(1)
+        first, last = _float_window(start, sweep, lo, hi)
+        if first > last:
+            if query is not None:
+                return None
+            continue
+        try:
+            point = enclosure(engine, first, last, lo == 0 or hi == 1)
+            local = _local_point(chart, point)
+            if (1-error)*_squared(engine, local, target).lo > outer*outer:
+                if query is None:
+                    continue
+                # G28: the piece's chart box, with both end boxes, must not hold the query (the chord between the
+                # end boxes' midpoints then stands for the piece in the ray parity, as ``AngularLoop`` builds it).
+                right = vertex(engine, hi)
+                if excluded(r4_angular_loop._lift(engine, chart, local), vertex(engine, lo), right):
+                    vertices.append(tuple(r4_angular_loop._midpoint(b) for b in right))
+                    continue
+        except (_BudgetExhausted, ZeroDivisionError):
+            pass
+        middle = (lo+hi)/2
+        if Fraction(float(middle)) == middle:
+            try:
+                if witness(engine, middle):
+                    return "Boundary"
+            except (GeometryError, ArithmeticError, ValueError):
+                pass
+        if depth >= _CIC_DEPTH:
+            return None
+        pending.extend(((depth+1, middle, hi), (depth+1, lo, middle)))
+    if query is None:
+        return "Clear"
+    return "Clear", (vertex(engine, F(0)), vertices, vertex(engine, F(1)))
+
+
+def _exact_station(domain, curve, parameter):
+    """``(chart, uv, error)``: the stored chart, a proved ``Canonical`` box of the chart point of the exact station of
+    ``curve`` at ``parameter`` (the curve's stored binary64 data read as rationals) and an exact bound ``error`` on
+    the world distance from that lift on the face's surface of every point the station stands for: the station's own
+    radial distance plus the proved world distance between the point the evaluator PUBLISHES at ``parameter`` (its
+    float cancellation, a snapped double-transition end of a CylinderIntersectionCurve, any anchored half) and the
+    exact station (``r4_angular_loop._publication_error``, G25). Raises when it cannot be enclosed."""
+    from .exact_predicates import Canonical, exact
+    chart = domain._stored_angular_chart()
+    engine = Canonical(1)
+    parameter = exact(parameter)
+    if type(curve) is CylinderIntersectionCurve:
+        uv, radial = r4_angular_loop._Span.bind(chart, curve).cylinder_uv(
+            engine, engine.box(parameter), measure_projection=True)
+    else:
+        uv = r4_angular_loop.station_uv(chart, curve, parameter)
+        local = r4_angular_loop._station_point(engine, chart, curve, parameter)
+        x, y, _z = local
+        rho = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+        radial = r4_angular_loop._radial_error(engine, chart, local, rho)
+    publication, _published = r4_angular_loop._publication_error(engine, chart, curve, parameter)
+    return chart, tuple(uv), exact(radial)+exact(publication)
+
+
+def _exact_station_membership(domain, chart, uv, band, boundary, curve):
+    """Membership of every chart point in the box ``uv`` at the exact band ``band``, decided exactly against the
+    stored boundary loops (``AngularLoop.classify`` on the stored chart, certified for each point of the box;
+    the same combination of outer loop and holes as ``contains_uv``). A loop that has the query ``curve`` itself
+    as a span holds the exact station on its boundary (distance 0, inside every band): Boundary without a walk.
+    Raises when a loop is not decided."""
+    def state(loop):
+        if any(path.curve is curve for path in loop):
+            return "Boundary"
+        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band)
+    outer = state(domain.boundaries[0])
+    if not (outer == "Interior" or (outer == "Boundary" and boundary)):
+        return False
+    for hole in domain.boundaries[1:]:
+        inner = state(hole)
+        if inner == "Interior" or (inner == "Boundary" and not boundary):
+            return False
+    return True
+
+
+def _main_station_answer(domain, curve, parameter, tolerance, boundary):
+    """Main's membership answer for the query station of ``curve`` at ``parameter`` once it is proved, else
+    ``None`` (the caller's refusal stands); runs on main's route for ``domain`` (the contexts-off fallback).
+
+    G23 (decision 122): main's answer (``contains_uv`` of its float chart point, float ray parity) is returned
+    unchanged (main-identical) only when it equals the EXACT decision of the exact station (the curve's stored
+    binary64 data read as rationals) against the exact stored boundary geometry: the station's chart box and its
+    exact radial distance from the face's surface plus the proved distance of the PUBLISHED point from the exact
+    station (G25: ``e``, ``_exact_station``; at most the tolerance, so the published point, e.g. an isolated contact,
+    is within the tolerance of the face's surface) are classified by the stored-chart loop walk at
+    ``tolerance -+ e`` (``_exact_station_membership``), which must agree. Agreement of main's float answer at nearby tolerances proves nothing (its own rounding can move a ray
+    crossing across the station), so it is not used. No rounding allowance appears: a query curve off the face's
+    surface, a station whose float chart point rounds across a boundary, and a station main misclassifies are
+    refused. A CylinderIntersectionCurve query must also have the face's own Cylinder as an identical carrier
+    with the identity transform (G14). Documented fail-closed limits: curve types without an exact station on
+    the stored chart, and boundary loops the stored-chart walk does not bind (CylinderIntersectionCurve spans,
+    decision 26) or decide, unless the query curve is itself a span of that loop."""
+    from .exact_predicates import _BudgetExhausted, exact
+    if type(domain.support) not in (Cylinder, Cone):
+        return None
+    try:
+        if type(curve) is CylinderIntersectionCurve and not _carrier_identical(domain, curve):
+            return None
+        bound, station = exact(tolerance), exact(parameter)
+        if bound < 0 or not 0 <= station <= 1:
+            return None
+        chart, uv, radial = _exact_station(domain, curve, parameter)
+        if radial > bound:
+            return None
+        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve)
+        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve) != verdict:
+            return None
+        answer = domain.contains_uv(domain.uv(curve, parameter), tolerance, boundary=boundary)   # main's route
+    except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
+        return None
+    return answer if answer == verdict else None
+
+
+def _bindable_spans_state(domain, loop, uv, tolerance):
+    """G26: the chart point ``uv`` (read as rationals) against every span of ``loop`` the stored-chart walk binds
+    (all but its CylinderIntersectionCurve spans, which G27 decides by ``_cic_span_state``): ``"Boundary"`` when one of them is proved within the walk's
+    boundary band (``tolerance`` less the station error), ``"Clear"`` when every one is proved beyond its clearance
+    band (``tolerance`` plus the station error), else ``None`` (undecided: the caller refuses). Each span is
+    bisected as ``AngularLoop._classify`` walks it (the same enclosures, ``_clear`` and ``_on_boundary``, the same
+    witness rule and depth), without the loop's polygon or closure, which need every span.
+
+    G28: "Clear" alone does not decide membership: main's horizontal-ray parity crosses the
+    CylinderIntersectionCurve spans by float roots, which can miss or add a crossing (a ray through a span's
+    tangent end). So a clear point is classified exactly: every span (the bound ones as ``AngularLoop._classify``
+    walks them, the CylinderIntersectionCurve ones by ``_cic_span_state``) is cut into pieces whose chart box,
+    with both end boxes, does not hold the point, and the connectors between consecutive spans likewise; the point
+    is then on the same side of the loop as of the polygon of the end boxes' midpoints (each chord is homotopic to
+    its piece in a box that avoids the point), decided by ``point_in_polygon``: ``"Interior"``/``"Exterior"``.
+    A full-turn chart (seam copies) or an undecided polygon side returns ``None`` (fail-closed limit)."""
+    from dataclasses import replace as _replace
+    from .exact_predicates import Canonical, _BudgetExhausted, exact
+    from .line_ranges import LineRange
+    from .r4_published_span import stored_geometry
+    loops = r4_angular_loop
+    chart = domain._stored_angular_chart()
+    error = loops._metric_error(chart.support)
+    if error >= 1:
+        return None
+    engine = Canonical(1)
+    scale = engine.sqrt(1+error).hi
+    if abs(chart.sweep) >= exact(math.tau):
+        return None                                     # G28: seam copies (full turn), no single polygon
+    spans, branches, order = [], [], []
+    for path in loop:
+        if type(path.curve) is CylinderIntersectionCurve:
+            branches.append(path.curve)
+            order.append(("branch", len(branches)-1))
+            continue
+        order.append(("span", len(spans)))
+        if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+            stored_geometry(path.curve)                 # binary64 storage, as the bind requires
+        spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+    walk = loops.AngularLoop(chart, tuple(spans), error)
+    station = loops._station_error()
+    band, outer = exact(tolerance)-station, exact(tolerance)+station
+    if band < 0:
+        return None
+    query = tuple(engine.box(exact(value)) for value in uv)
+    point_q = tuple(exact(value) for value in uv)
+    target = loops._local_patch(engine, chart, query)
+    undecided = False
+
+    def excluded(*boxes):
+        hull = loops._hull(*boxes)
+        return not all(hull[i].lo <= point_q[i] <= hull[i].hi for i in range(2))
+    pieces = {}
+    for index, curve in enumerate(branches):
+        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``).
+        state = _cic_span_state(chart, curve, target, band, outer, point_q)
+        if state == "Boundary":
+            return "Boundary"
+        if state is None:
+            undecided = True
+        else:
+            pieces[("branch", index)] = state[1]
+    for position, span in enumerate(spans):
+        engine = loops._renewed(engine)
+        ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
+        if any(walk._on_boundary(engine, query, target, end, band, end_error)
+               for end, end_error in ((first, first_error), (last, last_error))):
+            return "Boundary"
+        todo, visited = [(Fraction(0), Fraction(1), first, last, 0)], 0
+        vertices = [tuple(loops._midpoint(b) for b in first)]
+        while todo:
+            visited += 1
+            if visited > 4096:
+                undecided = True
+                break
+            if engine.operations > loops._RENEW_OPERATIONS:
+                engine = Canonical(engine.level)
+            lower, upper, left, right, depth = todo.pop()
+            try:
+                box, _error, rho, extra = span.uv_rho(engine, engine.box(lower, upper), radial=False)
+                if (walk._clear(engine, query, loops._hull(box, left, right), outer, extra, radii=rho)
+                        and excluded(box, left, right)):
+                    vertices.append(tuple(loops._midpoint(b) for b in right))
+                    continue
+            except _BudgetExhausted:
+                pass
+            middle = (lower+upper)/2
+            point, point_error, point_rho, point_extra = span.uv_rho(engine, engine.box(middle))
+            if span.witnessed(middle):
+                if walk._on_boundary(engine, query, target, point, band, point_error):
+                    return "Boundary"
+                if not walk._clear(engine, query, point, outer,
+                                   point_error if point_rho is None else point_extra, radii=point_rho):
+                    undecided = True        # a published point neither within the band nor clear of it
+                    break
+            if depth == 54:
+                undecided = True
+                break
+            todo.append((middle, upper, point, right, depth+1))
+            todo.append((lower, middle, left, point, depth+1))
+        pieces[("span", position)] = (first, vertices, last)
+    if undecided:
+        return None
+    # G28: the exact side of the clear point (connectors between consecutive spans must avoid it too).
+    from .exact_predicates import Outcome, point_in_polygon
+    chain = [pieces[key] for key in order]
+    polygon = []
+    for index, (start_box, vertices, end_box) in enumerate(chain):
+        if not excluded(end_box, chain[(index+1) % len(chain)][0]):
+            return None
+        polygon.extend(vertices)
+    verdict = point_in_polygon(point_q, polygon)
+    if verdict is Outcome.EQUAL:
+        return None
+    return "Interior" if verdict is Outcome.ABOVE else "Exterior"
+
+
+def _main_loop_answer(domain, loop, uv, tolerance, boundary):
+    """G25: main's float ray answer for the chart point ``uv`` against ``loop`` once it equals the exact decision of
+    that point (``uv`` read as rationals) by the stored-chart loop walk (``AngularLoop.classify``: the exact nearest
+    boundary distance against the exact tolerance), else ``None`` (the default route's refusal stands). Main tests
+    the distance only at its horizontal ray crossings, so a point nearer to a boundary span elsewhere would be
+    answered as strict interior. A loop the walk binds but does not decide refuses. A loop the walk cannot bind
+    because it has a CylinderIntersectionCurve span (decision 26, no published-output bound): G26 decides the
+    point against every OTHER span exactly (``_bindable_spans_state``): a span within the band makes it Boundary
+    (main's answer must agree, so a strict-interior True refuses); main's answer is kept only when every such span
+    is proved clear of the band. G27: the CylinderIntersectionCurve spans themselves are decided the same way from
+    enclosures of their published points (``_cic_span_state``); one not proved clear (nor within the band) refuses.
+    G28: clearance does not prove main's float ray parity (a ray through a span's tangent end); a clear point is
+    classified exactly (``_bindable_spans_state``: Interior/Exterior by the polygon of span pieces that avoid it)
+    and main's answer is kept only when it agrees (fail-closed limit: full-turn charts with such a span)."""
+    from .exact_predicates import _BudgetExhausted, exact
+    try:
+        if exact(tolerance) < 0:
+            return None
+        try:
+            walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
+        except _r4_trim.TrimMembershipRefusal as error:
+            if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
+                state = _bindable_spans_state(domain, loop, uv, tolerance)
+                if state is None:
+                    return None
+                answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
+                verdict = state == "Interior" or (state == "Boundary" and boundary)
+                return answer if answer == verdict else None
+            raise
+        state = walk.classify(uv, tolerance)
+        verdict = state == "Interior" or (state == "Boundary" and boundary)
+        answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)      # main's route
+    except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
+        return None
+    return answer if answer == verdict else None
+
+
+def _require_trace_on_face(domain, curve, tolerance, check):
+    """G21 (decision 122): a trace that main's route retains on a Cylinder/Cone face must lie on the face's surface
+    within the tolerance over its WHOLE parameter interval, proved exactly from its stored data (not sampled):
+    Cylinder: LinePath/BezierPath/EllipticArc by the exact radial band proof (``certify_cylinder_support``),
+    QuadricIntersectionCurve/BezierQuadricCurve by ``certify_branch_support``, CylinderIntersectionCurve by
+    ``_branch_on_carrier`` (identity transform and an identical carrier, then the exact distance of every point of
+    every anchored half from that carrier, G23); Cone: ``curve_quadric_roots(...) is None`` (main's whole-curve
+    answer, proved). Anything else, or an unproved curve, raises the typed refusal (documented fail-closed limits:
+    traces only partly on the face's surface, and curve types without an exact proof). Exceptions escaping the
+    caller's ``check`` pass through unchanged. G25: an anchored (``left_square``/``right_square``/``both_sine``)
+    QuadricIntersectionCurve/BezierQuadricCurve trace refuses (its second-support identity is no proof)."""
+    from .r4_legacy_member_support import certify_branch_support, certify_cylinder_support
+    from .exact_predicates import _BudgetExhausted
+    support = domain.support
+    escaped = []
+
+    def guarded():
+        try:
+            return check()
+        except BaseException as error:
+            escaped.append(error)
+            raise
+    cause = None
+    try:
+        if (type(curve) in (QuadricIntersectionCurve, BezierQuadricCurve)
+                and getattr(curve, "parameterization", "linear") != "linear"):
+            # G25: an anchored (fold) chart subtracts its anchor's discriminant, so its halves leave the second
+            # support; ``certify_branch_support`` takes that support's identity as a proof (it models the linear
+            # radical), so an anchored trace has no exact proof here (fail-closed limit).
+            proved = False
+        elif type(curve) is CylinderIntersectionCurve:
+            proved = _branch_on_carrier(curve, support, tolerance)
+        elif type(support) is Cylinder and type(curve) in (LinePath, BezierPath, EllipticArc):
+            proved = certify_cylinder_support(curve, support, tolerance, None, guarded) is None
+        elif type(support) is Cylinder and type(curve) in (QuadricIntersectionCurve, BezierQuadricCurve):
+            proved = certify_branch_support(curve, support, tolerance, None, guarded) is None
+        elif type(support) is Cone and type(curve) in (LinePath, BezierPath, EllipticArc, QuadricIntersectionCurve,
+                                                        BezierQuadricCurve):
+            from .quadric_events import curve_quadric_roots
+            proved = curve_quadric_roots(curve, support, tolerance=tolerance,
+                                         cancellation_check=lambda: (guarded() or False)) is None
+        else:
+            proved = False
+        # G26: the points a linear chart publishes where its radicand is negative (clamped) are no branch points.
+        proved = proved and _clamped_radical_on_face(curve, support, tolerance)
+    except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError) as error:
+        if escaped:
+            raise
+        proved, cause = False, error
+    if not proved and _published_proof_applies(curve, support):
+        # G30: a linear trace whose exact-branch certificate refused (G32: transformed or not; e.g. a carrier the
+        # certificate does not model) is proved by its PUBLISHED points instead: every point the
+        # evaluator publishes at a binary64 parameter is bounded in the face frame (``_clamped_radical_on_face``
+        # with the first-support shortcut off: ``positive``/``near``/the evaluator itself on every box).
+        try:
+            proved = _clamped_radical_on_face(curve, support, tolerance, published=True)
+        except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
+            proved = False
+    if proved:
+        return
+    partial = getattr(domain, "_default_partial_trim", None)
+    if partial is not None and partial[0] is None:
+        raise _r4_trim.TrimMembershipRefusal(domain.face_id, "partial_trim_source", _PARTIAL_SOURCE_MISSING) from cause
+    raise _r4_trim.TrimMembershipRefusal(domain.face_id, "main_route_trace",
+                                         "retained trace is not proved on the face's surface") from cause
+
+
+_PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
+_LOOP_SPAN_UNBOUND = "CylinderIntersectionCurve span has no published-output bound"
+
 
 # Domain of the T2-0 vertex-junction rule (contract decision, 2026-10-29).
 #
@@ -175,7 +1784,7 @@ def _cylinder_chart_window(support, margin):
     return .5 - half + margin, .5 + half - margin
 
 
-def _cylinder_loop_admitted(support, loop, scale) -> bool:
+def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
     """Whether ``loop`` (lines and elliptic arcs) is seam-free on the Cylinder ``support`` (review R5).
 
     MaterialDomain.uv picks each point's angle period per curve: a loop that touches the chart's cut, or a
@@ -202,18 +1811,61 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
     def perpendicular(vector):
         return vector - float(vector @ axis) * axis
 
+    from .exact_predicates import exact
+    from .r4_angular_loop import station_uv
+    from .r4_default_ordering import StoredChart
+
+    chart = StoredChart.bind(face_id, support)
+    undecided = []
+
+    def at_most(box, bound):
+        """True/False when every/no value of ``box`` is <= ``bound`` (a float or Fraction); None if undecided."""
+        bound = exact(bound)
+        return True if box.hi <= bound else (False if box.lo > bound else None)
+
+    def difference(first, second):
+        from .exact_predicates import Box
+        return Box(first.lo-second.hi, first.hi-second.lo)
+
+    def magnitude(box):
+        from .exact_predicates import Box
+        return Box(0 if box.lo <= 0 <= box.hi else min(abs(box.lo), abs(box.hi)), max(abs(box.lo), abs(box.hi)))
+
+    def verdict(value):
+        """False ends the admission now; None is a comparison the exact chart does not decide."""
+        if value is None:
+            undecided.append(value)
+        return value is not False
+
+    # The chart u of the stations are the stored chart's exact boxes (certified lift), not the float
+    # ``local_uv`` whose angle snaps within 64 eps: an undecided comparison is a typed refusal, never a silent
+    # "not admitted".
     for path in loop:
         curve = path.curve
-        us = [float(support.local_uv(curve.evaluate(t))[0]) for t in (0., .5, 1.)]
-        if not all(low <= u <= high for u in us):
+        us = [station_uv(chart, curve, t)[0] for t in (0., .5, 1.)]
+        inside = []
+        for box in us:
+            top, bottom = at_most(box, high), at_most(type(box)(-box.hi, -box.lo), -exact(low))
+            if top is False or bottom is False:
+                inside.append(False)
+            elif top is None or bottom is None:
+                inside.append(None)
+            else:
+                inside.append(True)
+        if not all(verdict(value) for value in inside):
             return False
-        if full and not (abs(us[1] - us[0]) <= half_period and abs(us[1] - us[2]) <= half_period):
-            return False
+        if full:
+            near = [at_most(magnitude(difference(us[1], us[i])), half_period) for i in (0, 2)]
+            if not all(verdict(value) for value in near):
+                return False
         if type(curve) is LinePath:
             start = perpendicular(np.asarray(curve.start, dtype=float) - origin)
             end = perpendicular(np.asarray(curve.end, dtype=float) - origin)
             reach = max(float(np.linalg.norm(start)), float(np.linalg.norm(end))) - float(np.linalg.norm(end - start))
-            if not (reach >= .5 * radius and abs(us[2] - us[0]) * abs(sweep) <= math.pi - margin * abs(sweep)):
+            if not reach >= .5 * radius:
+                return False
+            span = at_most(magnitude(difference(us[2], us[0])), exact(math.pi - margin * abs(sweep)) / exact(abs(sweep)))
+            if not verdict(span):
                 return False
         else:                                                         # EllipticArc (clause (a))
             centre = perpendicular(np.asarray(curve.center, dtype=float) - origin)
@@ -224,8 +1876,16 @@ def _cylinder_loop_admitted(support, loop, scale) -> bool:
             if not (spread > 0 and abs(normal) / spread - float(np.linalg.norm(centre)) >= .5 * radius):
                 return False
             direction = math.copysign(1., normal) * math.copysign(1., float(curve.sweep_angle)) * math.copysign(1., sweep)
-            if not direction * (us[2] - us[0]) >= margin:
+            advance = difference(us[2], us[0])
+            if direction < 0:
+                advance = type(advance)(-advance.hi, -advance.lo)
+            bound = exact(margin)
+            if not verdict(True if advance.lo >= bound else (False if advance.hi < bound else None)):
                 return False
+    if undecided:
+        from .r4_trim_membership import TrimMembershipRefusal
+        raise TrimMembershipRefusal(face_id, "cylinder_loop_admission",
+                                    "a seam-free window comparison is not decided by the exact station chart")
     return True
 
 
@@ -236,6 +1896,16 @@ class ArrangementPath:
     owners: tuple[int, ...] = ()
     decomposition: bool = False
     member_ids: tuple[int, ...] = ()
+    event: object | None = field(default=None, kw_only=True, hash=False, compare=False, repr=False,
+                                 metadata={"definition": False})
+
+
+@dataclass(frozen=True, slots=True)
+class SourceStationPath(ArrangementPath):
+    identity_curve: object = field(kw_only=True,repr=False,compare=False,metadata={"definition":False})
+    endpoint_stations: tuple = field(kw_only=True)
+    parameter_source: object = field(kw_only=True,default=None)
+    cap_source: object = field(kw_only=True,default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +1938,12 @@ class MaterialDomain:
     face_id: int
     support: Plane | Cylinder | Cone | ExtrudedSurface | NurbsSurface
     boundaries: tuple[tuple[ArrangementPath, ...], ...]
+    _r4_binding: tuple[_r4_trim.CylinderTrim | _r4_trim.ConeTrim, tuple, _r4_order.CylinderOrdering | None] | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    _default_partial_trim: tuple | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    _angular_chart_cache: _r4_default_order.StoredChart | None = field(
+        default=None, init=False, hash=False, compare=False, repr=False, metadata={"definition": False})
     # Instance-lifetime reuse of the support's exact chart (see _exact_chart).
     _exact_chart_cache: tuple | None = field(default=None, init=False, hash=False,
                                              compare=False, repr=False, metadata={"definition": False})
@@ -357,12 +2033,15 @@ class MaterialDomain:
 
     def _measure_float_ray_scale(self, loop) -> float:
         """The loop's scale, inf outside the domain; any conversion, overflow or arithmetic error in the
-        measurement (exact coordinates beyond float range, ...) also means outside, never an exception."""
+        measurement (exact coordinates beyond float range, ...) also means outside, never an exception, except the typed
+        R4 refusals (TrimMembershipRefusal, AngularPatchRefusal): an undecided exact chart is not 'outside'."""
         try:
             with np.errstate(all="ignore"):
                 scale = self._measure_float_ray_scale_unguarded(loop)
             return scale if scale == scale else math.inf       # NaN: outside
-        except _ADMISSION_ERRORS:
+        except _ADMISSION_ERRORS as error:
+            if isinstance(error, (_r4_trim.TrimMembershipRefusal, AngularPatchRefusal)):
+                raise                                           # an undecided exact chart is a refusal, not 'outside'
             return math.inf
 
     def _measure_float_ray_scale_unguarded(self, loop) -> float:
@@ -379,7 +2058,7 @@ class MaterialDomain:
             return math.inf
         scale = max([float(np.max(np.abs(np.asarray(support.origin, dtype=float)))), extra,
                      *(_curve_float_scale(path.curve) for path in loop)])
-        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale):
+        if type(support) is Cylinder and math.isfinite(scale) and not _cylinder_loop_admitted(support, loop, scale, self.face_id):
             return math.inf
         return scale
 
@@ -589,27 +2268,147 @@ class MaterialDomain:
                         # provide the full affine frame, including scale/shear.
                         support=Plane(origin,first,second)
                         break
+        # A full-turn support has no partial-chart binding below, so the range is checked for every quadric face.
+        if type(face.surface) in (Cylinder, Cone):
+            _r4_trim.require_supported_input(model, face_id)
+        certificate = (_r4_trim.certificate_for(model, face_id, material_holes=True)
+                       if _r4_trim.trim_membership_enabled() else None)
+        ordering = (_r4_order.bind_ordering(model, face_id, certificate)
+                    if type(certificate) in (
+                        _r4_trim.CylinderTrim, _r4_trim.OrthogonalCylinderTrim, _r4_trim.RationalChildTrim,
+                        _r4_trim.ConeTrim,
+                    ) else None)
         boundaries = []
         for loop in (face.loop, *face.holes):
             paths = []
             for use in loop:
                 curve = freeze_edge(model, use.edge)
+                original_curve=curve
                 if not use.forward:
                     curve = curve.subcurve(1., 0.)
                 decomposition = "intersection_decomposition_seam" in model.tags_for(
                     EntityRef("edge", use.edge))
-                paths.append(ArrangementPath(curve, use.edge, decomposition=decomposition))
+                path=ArrangementPath(curve,use.edge,decomposition=decomposition)
+                if r3.enabled():
+                    from .curves import Arc
+                    parameter_source=(None if type(model.edges[use.edge].curve) is Arc else
+                                      r3.ParameterSource(original_curve).restrict(
+                                          0 if use.forward else 1,1 if use.forward else 0))
+                    path=r3.bound_path(path,curve,*(
+                        r3.Station.stored(model.vertex_position(v)) for v in
+                        (model.oriented_start_vertex(use),model.oriented_end_vertex(use))),parameter_source=parameter_source)
+                paths.append(path)
             boundaries.append(tuple(paths))
-        return cls(face_id, support, tuple(boundaries))
+        boundaries = tuple(boundaries)
+        binding = (certificate, boundaries, ordering) if certificate is not None else None
+        partial = (None, boundaries) if type(support) in (Cylinder, Cone) and abs(support.sweep_angle) < math.tau else None
+        if partial is not None and (face.parameterization is None or face.parameterization is support):
+            candidate = certificate
+            if not _r4_trim.trim_membership_enabled():
+                try:
+                    candidate = _r4_trim.certificate_for(model, face_id, material_holes=True)
+                except _r4_trim.TrimMembershipRefusal as refusal:
+                    if refusal.predicate == "input_range":
+                        raise
+                    candidate = None
+            if isinstance(candidate, (_r4_trim.CylinderTrim, _r4_trim.ConeTrim)):
+                partial = candidate, boundaries
+            elif not face.holes:
+                try:
+                    chart = _r4_default_order.StoredChart.bind(face_id, support)
+                    starts = tuple(model.oriented_start_vertex(use) for use in face.loop)
+                    ends = tuple(model.oriented_end_vertex(use) for use in face.loop)
+                    if ends != starts[1:]+starts[:1]:
+                        chart.refuse("partial_trim_source", "native corner incidence is open")
+                    positions = tuple(model.vertex_position(vertex) for vertex in starts)
+                    partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
+                except _r4_trim.TrimMembershipRefusal:
+                    pass
+            if partial[0] is None:
+                chart = _r4_default_order.StoredChart.bind(face_id, support)
+                try:
+                    for loop in (face.loop, *face.holes):
+                        if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
+                               for a, b in zip(loop, loop[1:]+loop[:1], strict=True)):
+                            chart.refuse("angular_loop_closure", "authored boundary does not close by vertex identity")
+                    classifiers = tuple(r4_angular_loop.AngularLoop.bind(chart, loop) for loop in boundaries)
+                    partial = r4_angular_loop.AuthoredAngularLoops(chart, boundaries, classifiers), boundaries
+                except _r4_trim.TrimMembershipRefusal:
+                    pass
+        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial)
+
+    def _r4_trim_certificate(self, *, require_cylinder=False):
+        if _r4_trim.trim_membership_enabled() and self._r4_binding is not None:
+            certificate, boundaries, _ = self._r4_binding
+            if certificate.support is not self.support or certificate.face_id != self.face_id or boundaries is not self.boundaries:
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "domain_binding", "support, face or boundary identity changed")
+            return certificate
+        if _r4_trim.trim_membership_enabled():
+            if isinstance(self.support, Cone):
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "cone_source", "missing authored face binding")
+            if require_cylinder and isinstance(self.support, Cylinder):
+                predicate = "hole_source" if len(self.boundaries) > 1 else "cylinder_source"
+                if predicate == "cylinder_source":
+                    from .r4_angular_patch import require_trim_decision_frame
+
+                    require_trim_decision_frame(self.support, self.face_id)
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, predicate, "missing authored cylinder loop binding")
+        return None
+
+    def _r4_cylinder_ordering(self, *, material_holes=False, authored_only=False):
+        certificate = self._r4_trim_certificate()
+        if certificate is None or type(certificate) is _r4_trim.ConeTrim or (isinstance(certificate, _r4_trim.CylinderTrim)
+                                   and certificate.holes and not material_holes):
+            return None
+        if isinstance(certificate, _r4_trim.RationalChildTrim) and not authored_only:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "rational_child_ordering",
+                                                "generated child topology lacks a certified ordering")
+        if isinstance(certificate, _r4_trim.AlgebraicChildTrim):
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"algebraic_child_ordering",
+                                                "algebraic trim ports require source-bound topology ordering")
+        if _r4_trim.oblique_trim_bound(certificate):
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"oblique_ordering",
+                                                "oblique cap topology requires certified junction ordering")
+        return self._r4_binding[2]
 
     def at_apex(self, point):
-        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point."""
+        """Whether ``point`` is the apex of a Cone support: there the angular chart collapses to a point.
+
+        Only a cone with an EXACTLY zero end radius has an apex, the stored point ``origin`` for
+        ``radius_start == 0`` or ``origin + height axis`` (as ``evaluate`` forms it) for ``radius_end == 0``;
+        a frustum, however strongly tapered, has none, so its stations keep their certified point azimuth.
+        The stored apex itself is the apex. Otherwise only a point passing main's screen (radial distance
+        at most ``1e-9`` of the cone's radius) can be: it is the apex within ``8 eps max(|origin|, |apex|)``
+        (max norms; the rounding of the apex's own coordinates, not scaled by the height). Any other point
+        passing the screen whose axial station is within ``1e-9 |height|`` of the apex is refused (it cannot be told from a rounded apex); a point passing the screen at another
+        station is off the cone and is not the apex.
+        """
         support = self.support
         if not isinstance(support, Cone):
             return False
-        offset = np.asarray(point)-support.origin
-        radial = offset-float(offset @ support.axis)*np.asarray(support.axis)
-        return float(np.linalg.norm(radial)) <= 1e-9*max(support.radius_start, support.radius_end)
+        try:
+            origin = _chart_vector(support.origin, "origin")     # float64, before any arithmetic
+            axis = _chart_vector(support.axis, "axis")
+            start, end = _chart_scalar(support.radius_start, "radius_start"), _chart_scalar(support.radius_end, "radius_end")
+            if start != 0.0 and end != 0.0:
+                return False                    # a frustum has no apex
+            height = _chart_scalar(support.height, "height")
+            apex = origin if start == 0.0 else origin+height*axis
+            gap = np.asarray(point)-apex
+            if not np.any(gap):
+                return True                     # the stored apex itself
+            offset = np.asarray(point)-origin
+            radial = offset-float(offset @ axis)*axis
+            if not float(np.linalg.norm(radial)) <= 1e-9*max(start, end):
+                return False                    # main's screen: a resolved section is never the apex
+            rounding = 8*_EPS*max(float(np.abs(origin).max()), float(np.abs(apex).max()))
+            if float(np.abs(gap).max()) <= rounding:
+                return True                     # the stored apex, to its coordinates' own rounding
+            if abs(float(gap @ axis)) <= 1e-9*abs(height):
+                raise AngularWindowRefusal("angular_window: a station within the apex screen is not the stored apex")
+            return False
+        except FloatingPointError as error:     # strict np.errstate settings: a typed refusal
+            raise AngularWindowFloatingPointRefusal(f"angular_window: floating-point error in the apex test ({error})") from error
 
     def _extruded_uv(self, curve, parameter):
         support = self.support
@@ -622,11 +2421,20 @@ class MaterialDomain:
             uv[0] += round((middle-uv[0])/period)*period
         return uv
 
+    def _stored_angular_chart(self):
+        bound = self._angular_chart_cache
+        if bound is None:
+            bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
+            object.__setattr__(self, "_angular_chart_cache", bound)
+        return bound
+
     def uv(self, curve, parameter):
-        if isinstance(self.support, NurbsSurface):        # the pcurve's chart point; never an inversion
-            return nurbs_domain.uv(self, curve, parameter)
-        if isinstance(self.support, ExtrudedSurface):
-            return self._extruded_uv(curve, parameter)
+        if _on_main_route(self):
+            return self._uv_main(curve, parameter)
+        return self._uv_default(curve, parameter)
+
+    def _uv_main(self, curve, parameter):
+        """Main's float chart point on a Cylinder/Cone support (the contexts-off fallback route)."""
         point = curve.evaluate(parameter)
         uv = np.asarray(self.support.local_uv(point))
         if self.at_apex(point):
@@ -636,13 +2444,52 @@ class MaterialDomain:
             angle = math.atan2(float(direction @ support.circumferential_direction),
                                float(direction @ support.radial_direction))
             uv[0] = _angle_on_sweep(angle, support.start_angle, support.sweep_angle)/support.sweep_angle
-        if isinstance(self.support, (Cylinder, Cone)):
-            # Native seam events split curves before arrangement. Select the
-            # endpoint's side using the interior chart, not a display path.
-            middle = np.asarray(self.support.local_uv(curve.evaluate(.5)))
-            period = math.tau/self.support.sweep_angle
-            if abs(abs(self.support.sweep_angle)-math.tau) <= 1e-12:
-                uv[0] += round((middle[0]-uv[0])/period)*period
+        # Native seam events split curves before arrangement. Select the endpoint's side using the interior
+        # chart, not a display path.
+        middle = np.asarray(self.support.local_uv(curve.evaluate(.5)))
+        period = math.tau/self.support.sweep_angle
+        if abs(abs(self.support.sweep_angle)-math.tau) <= 1e-12:
+            uv[0] += round((middle[0]-uv[0])/period)*period
+        return uv
+
+    def _uv_default(self, curve, parameter):
+        if _r4_trim.trim_membership_enabled() and (isinstance(self.support, Cone) or
+                (self._r4_binding is not None and (
+                    isinstance(self._r4_binding[0],(_r4_trim.RationalChildTrim,_r4_trim.AlgebraicChildTrim,
+                                                     _r4_trim.OrthogonalCylinderTrim))
+                    or _r4_trim.oblique_trim_bound(self._r4_binding[0])))):
+            from .r4_cone_trim import station_uv
+            return station_uv(self._r4_trim_certificate(), curve, parameter)
+        ordering = self._r4_cylinder_ordering()
+        if ordering is not None:
+            return np.asarray([float((box.lo + box.hi) / 2)
+                               for box in _r4_order.lifted_coordinates(ordering, curve, parameter)])
+        if isinstance(self.support, NurbsSurface):        # the pcurve's chart point; never an inversion
+            return nurbs_domain.uv(self, curve, parameter)
+        if isinstance(self.support, ExtrudedSurface):
+            return self._extruded_uv(curve, parameter)
+        if isinstance(self.support, (Cylinder, Cone)) and abs(self.support.sweep_angle) == math.tau:
+            boxes = _r4_default_order.periodic_coordinates(self._stored_angular_chart(), curve, parameter)
+            return np.asarray([float((box.lo+box.hi)/2) for box in boxes])
+        point = curve.evaluate(parameter)
+        if not self.at_apex(point):
+            return np.asarray(self.support.local_uv(point))
+        # Main's point azimuth at the apex is replaced below, so it is not certified (also through a
+        # subclass local_uv that delegates to Cone's); the call itself is main's. The coordinates
+        # returned must be finite.
+        with point_turn_uncertified(self.support):
+            uv = np.asarray(self.support.local_uv(point))
+        if uv.dtype != np.float64:       # the assignment below would round the certified azimuth
+            raise AngularWindowRefusal(f"angular_window: local_uv did not return float64 coordinates ({uv.dtype})")
+        # The azimuth of the apex is the direction the curve reaches it along (the limit of the chart).
+        derivative = curve.derivative(parameter)
+        if type(derivative) is np.ndarray and derivative.dtype.kind == "i":
+            derivative = derivative.tolist()     # a curve on integer points: each must convert exactly
+        direction = _chart_vector(derivative, "direction")*(-1. if parameter >= .5 else 1.)
+        delta, sweep = _angular_direction(self.support, direction)
+        uv[0] = delta/sweep
+        if not np.all(np.isfinite(uv)):
+            raise AngularWindowRefusal("angular_window: the apex chart coordinate is not finite")
         return uv
 
     def tangent(self, curve, parameter):
@@ -653,20 +2500,27 @@ class MaterialDomain:
             return np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), derivative, rcond=None)[0]
         if isinstance(self.support, ExtrudedSurface):
             return chart_rates(self.support, curve.evaluate(parameter), derivative)[0]
-        point = curve.evaluate(parameter)-self.support.origin
-        x, y = float(point @ self.support.radial_direction), float(point @ self.support.circumferential_direction)
-        dx, dy = float(derivative @ self.support.radial_direction), float(derivative @ self.support.circumferential_direction)
-        if self.at_apex(point+self.support.origin):
+        origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+        derivative = _chart_rate(derivative, "derivative")
+        evaluated = _chart_rate(curve.evaluate(parameter), "point")
+        point = evaluated-origin
+        x, y = float(point @ e1), float(point @ e2)
+        dx, dy = float(derivative @ e1), float(derivative @ e2)
+        if self.at_apex(evaluated):
             # 0/0: the azimuth rate at the apex is (x' y'' - y' x'') / (2 (x'^2 + y'^2)) by l'Hopital.
             second = _second_derivative(curve, parameter)
             if second is None or dx*dx+dy*dy == 0:
                 rate = 0.
             else:
-                ddx, ddy = float(second @ self.support.radial_direction), float(second @ self.support.circumferential_direction)
+                second = _chart_rate(second, "second derivative")
+                ddx, ddy = float(second @ e1), float(second @ e2)
                 rate = (dx*ddy-dy*ddx)/(2*(dx*dx+dy*dy))
-            return np.asarray((rate/self.support.sweep_angle, float(derivative @ self.support.axis)/self.support.height))
-        return np.asarray(((x*dy-y*dx)/(x*x+y*y)/self.support.sweep_angle,
-                           float(derivative @ self.support.axis)/self.support.height))
+            return np.asarray((rate/sweep, float(derivative @ axis)/height))
+        axial = float(derivative @ axis)
+        tangent = np.asarray(((x*dy-y*dx)/(x*x+y*y)/sweep, axial/height))
+        _certify_chart_tangent((evaluated, origin, derivative, axis, e1, e2, sweep, height),
+                               x, y, dx, dy, axial, tangent)
+        return tangent
 
     def curvature(self, curve, parameter, forward):
         if isinstance(self.support, NurbsSurface):
@@ -676,21 +2530,31 @@ class MaterialDomain:
         second = _second_derivative(curve, parameter)
         if second is None:
             return None
+        chart_tangent = None
         if isinstance(self.support, ExtrudedSurface):
             acceleration = chart_accelerations(self.support, curve.evaluate(parameter), curve.derivative(parameter), second)[0]
         elif isinstance(self.support, Plane):
             acceleration = np.linalg.lstsq(np.column_stack((self.support.u_vector, self.support.v_vector)), second, rcond=None)[0]
         else:
-            point = curve.evaluate(parameter)-self.support.origin
-            first = curve.derivative(parameter)
-            e1, e2 = self.support.radial_direction, self.support.circumferential_direction
+            origin, axis, e1, e2, sweep, height = _angular_frame(self.support)   # validated before any arithmetic
+            first = _chart_rate(curve.derivative(parameter), "derivative")
+            second = _chart_rate(second, "second derivative")
+            evaluated = _chart_rate(curve.evaluate(parameter), "point")
+            point = evaluated-origin
             x, y, dx, dy, ddx, ddy = (float(point @ e1), float(point @ e2),
                                      float(first @ e1), float(first @ e2),
                                      float(second @ e1), float(second @ e2))
             r2 = x*x+y*y
-            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/self.support.sweep_angle,
-                                       float(second @ self.support.axis)/self.support.height))
-        tangent = self.tangent(curve, parameter)*(1 if forward else -1)
+            axial = float(second @ axis)
+            acceleration = np.asarray((((x*ddy-y*ddx)/r2-2*(x*dx+y*dy)*(x*dy-y*dx)/r2**2)/sweep,
+                                       axial/height))
+            # The tangent is certified first (main's own call); then the acceleration (decision 54).
+            chart_tangent = self.tangent(curve, parameter)
+            _certify_chart_acceleration((evaluated, origin, first, axis, e1, e2, sweep, height), second,
+                                        (x, y, dx, dy, ddx, ddy), r2, axial, acceleration, chart_tangent)
+        if chart_tangent is None:
+            chart_tangent = self.tangent(curve, parameter)
+        tangent = chart_tangent*(1 if forward else -1)
         return float(tangent[0]*acceleration[1]-tangent[1]*acceleration[0])/float(np.linalg.norm(tangent))**3
 
     def horizontal_roots(self, curve, value, tolerance):
@@ -744,7 +2608,85 @@ class MaterialDomain:
             return None
         return self._exact_chart().uv(position)
 
+    def _partial_trim_certificate(self):
+        if self._default_partial_trim is None:
+            return None
+        certificate, boundaries = self._default_partial_trim
+        if certificate is None:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "partial_trim_source",
+                                                _PARTIAL_SOURCE_MISSING)
+        if certificate.support is not self.support or certificate.face_id != self.face_id or boundaries is not self.boundaries:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "domain_binding", "support, face or boundary identity changed")
+        return certificate
+
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
+        if _on_main_route(self):
+            return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+        if _fallback_eligible(self):
+            try:
+                return _run_in_frame(
+                    self, "r4", lambda: self._contains_loop_default(loop, uv, tolerance, boundary=boundary))
+            except GeometryError as error:
+                if not _unsupported_default_refusal(error):
+                    raise
+                refusal = error
+            # G25: main's float ray answer is returned only when the exact stored-chart walk agrees.
+            answer = _run_in_frame(self, "main", lambda: _main_loop_answer(self, loop, uv, tolerance, boundary))
+            if answer is None:
+                raise refusal
+            return answer
+        return self._contains_loop_default(loop, uv, tolerance, boundary=boundary)
+
+    def _contains_loop_default(self, loop, uv, tolerance, *, boundary=True):
+        certificate = self._r4_trim_certificate(require_cylinder=True)
+        if certificate is None and any(loop is source for source in self.boundaries):
+            certificate = self._partial_trim_certificate()
+            if isinstance(certificate, _r4_trim.CylinderTrim):
+                from .r4_cone_trim import _in_native_winding
+                from .exact_predicates import exact
+
+                swept_length = certificate.radius*abs(exact(self.support.sweep_angle))
+                if not _in_native_winding(exact(uv[0]), swept_length, tolerance):
+                    return False
+        if isinstance(certificate, NativePartialLoop):
+            return certificate.contains(tolerance, uv=uv, boundary=boundary)
+        if isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
+            result = certificate.classify(loop, uv, tolerance)
+            return result == "Interior" or (result == "Boundary" and boundary)
+        if type(certificate) is _r4_trim.CylinderTrim:
+            from .r4_cone_trim import classify_chart
+
+            outer = replace(certificate,holes=()) if certificate.holes else certificate
+            for source,sector in zip(self.boundaries,(outer,*certificate.holes),strict=True):
+                if loop is source:
+                    result = classify_chart(sector,uv,tolerance)
+                    return result.state=="Interior" or (result.state=="Boundary" and boundary)
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"cylinder_loop","loop lacks an authored trim certificate")
+        if isinstance(certificate, _r4_trim.OrthogonalCylinderTrim):
+            from .r4_cone_trim import classify_chart
+            for source,projected in zip(self.boundaries,certificate.projected_loops,strict=True):
+                if loop is source:
+                    result = classify_chart(replace(certificate,projected_loops=(projected,)),uv,tolerance)
+                    return result.state == "Interior" or (result.state == "Boundary" and boundary)
+            raise _r4_trim.TrimMembershipRefusal(self.face_id,"orthogonal_loop","generated loop lacks a bound source")
+        if (isinstance(certificate, (_r4_trim.ConeTrim, _r4_trim.RationalChildTrim, _r4_trim.AlgebraicChildTrim))
+                or _r4_trim.oblique_trim_bound(certificate)):
+            from .r4_cone_trim import classify_chart
+            if loop is not self.boundaries[0]:
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "cone_loop", "generated loop lacks an authored certificate")
+            result = classify_chart(certificate, uv, tolerance)
+            return result.state == "Interior" or (result.state == "Boundary" and boundary)
+        if type(self.support) in (Cylinder, Cone):
+            result = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop).classify(uv, tolerance)
+            return result == "Interior" or (result == "Boundary" and boundary)
+        if isinstance(self.support, (Cylinder, Cone)):
+            # D1: the float ray parity below is not a certified angular decision (a subclassed support).
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_support",
+                                                "float ray parity is not certified on an angular chart")
+        return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
+
+    def _contains_loop_main(self, loop, uv, tolerance, *, boundary=True):
+        """Main's membership route (planar, NURBS and float ray parity)."""
         from .support_curves import PlaneNurbsCurve
         if isinstance(self.support, Plane) and any(isinstance(path.curve, PlaneNurbsCurve) for paths in self.boundaries for path in paths):
             if all(isinstance(path.curve, LinePath) for path in loop):
@@ -891,11 +2833,55 @@ class MaterialDomain:
         return 1 if before <= 0 else -1
 
     def contains(self, curve, parameter, tolerance, *, boundary=True):
+        if _on_main_route(self):
+            # The retry applies the first path's station proof too (G14): a station main's answer is not proved
+            # for takes the default route, whose refusal stands.
+            answer = _main_station_answer(self, curve, parameter, tolerance, boundary)
+            if answer is not None:
+                _record_main_answer(self, curve)
+                return answer
+            return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+        if _fallback_eligible(self):
+            try:
+                return _run_in_frame(
+                    self, "r4", lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary))
+            except GeometryError as error:
+                if not _unsupported_default_refusal(error):
+                    raise
+                refusal = error
+            # G21: main's answer is computed (once) on main's route and returned only when proved for the exact
+            # station; otherwise the default route's refusal stands.
+            answer = _run_in_frame(
+                self, "main", lambda: _main_station_answer(self, curve, parameter, tolerance, boundary))
+            if answer is None:
+                raise refusal
+            _record_main_answer(self, curve)
+            return answer
+        return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+
+    def _contains_default(self, curve, parameter, tolerance, *, boundary=True):
+        certificate = self._r4_trim_certificate(require_cylinder=True)
+        if certificate is None and isinstance(self.support, (Cylinder, Cone)):
+            from .r4_angular_patch import require_trim_decision_frame
+
+            require_trim_decision_frame(self.support, self.face_id)
+            certificate = self._partial_trim_certificate()
+        if isinstance(certificate, NativePartialLoop):
+            return certificate.contains(tolerance, curve=curve, parameter=parameter, boundary=boundary)
+        if certificate is not None and not isinstance(certificate, r4_angular_loop.AuthoredAngularLoops):
+            return _r4_trim.contains_station(certificate, curve, parameter, tolerance, boundary=boundary)
+        if type(self.support) is Cylinder and type(curve) is CylinderIntersectionCurve:
+            return r4_angular_loop.contains_cylinder_station(self, curve, parameter, tolerance, boundary=boundary)
         uv = None
-        if self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
+        if type(self.support) in (Cylinder, Cone):
+            return r4_angular_loop.contains_station(self, curve, parameter, tolerance, boundary=boundary)
+        elif self._exact_planar(self.boundaries) or self._exact_curved_planar(self.boundaries):
             uv = self._exact_station_uv(curve, parameter)          # exact station (robust-predicate R1b/R1c)
         if uv is None:
             uv = self.uv(curve, parameter)
+        return self.contains_uv(uv, tolerance, boundary=boundary)
+
+    def contains_uv(self, uv, tolerance, *, boundary=True):
         return (self.contains_loop(self.boundaries[0], uv, tolerance, boundary=boundary)
                 and not any(self.contains_loop(loop, uv, tolerance, boundary=not boundary)
                             for loop in self.boundaries[1:]))
@@ -956,12 +2942,19 @@ class MaterialDomain:
                     value -= constant_v[id(curve)]*(last[0]-first[0])
                 return value
         elif isinstance(support, (Cylinder, Cone)):
+            certified_cylinder = type(support) is Cylinder and _r4_trim.trim_membership_enabled()
+            trim = self._r4_trim_certificate() if certified_cylinder else None
+            hole_ordering = (self._r4_cylinder_ordering(material_holes=True)
+                             if type(trim) is _r4_trim.CylinderTrim and trim.holes else None)
+
             def integrand(curve, parameters):
                 world = curve.evaluate(parameters)
                 direction = curve.derivative(parameters)
                 offset = world-support.origin
                 if isinstance(support, Cone):
                     v = offset @ support.axis/support.height              # the axial fraction, as Cone.local_uv
+                elif certified_cylinder:
+                    v = np.asarray([float(point @ support.axis)/support.height for point in offset])
                 else:
                     v = np.asarray([support.local_uv(point)[1] for point in world])
                 x, y = offset @ support.radial_direction, offset @ support.circumferential_direction
@@ -975,7 +2968,14 @@ class MaterialDomain:
                 return -v*((x*dy-y*dx)/(x*x+y*y)/support.sweep_angle)
 
             def boundary(curve):
-                first, last = self.uv(curve, 0.), self.uv(curve, 1.)
+                if hole_ordering is None:
+                    first, last = self.uv(curve, 0.), self.uv(curve, 1.)
+                else:
+                    first, last = (
+                        tuple(float((box.lo+box.hi)/2)
+                              for box in _r4_order.lifted_coordinates(hole_ordering, curve, t))
+                        for t in (0, 1)
+                    )
                 return .5*(last[0]*last[1]-first[0]*first[1])
         else:
             def integrand(curve, parameters):
@@ -1064,6 +3064,167 @@ def _adaptive_gauss(function, tolerance):
     return sum(item[4]+item[5] for item in leaves)
 
 
+def _angular_frame(support):
+    """``(origin, axis, radial_direction, circumferential_direction, sweep_angle, height)`` of a Cylinder or
+    Cone chart, each read once and checked float64 (``_chart_vector`` / ``_chart_scalar``) before any
+    arithmetic reads it (owner decision 46); the stored float64 values themselves, so results are main's."""
+    return (_chart_vector(support.origin, "origin"), _chart_vector(support.axis, "axis"),
+            _chart_vector(support.radial_direction, "radial_direction"),
+            _chart_vector(support.circumferential_direction, "circumferential_direction"),
+            _chart_scalar(support.sweep_angle, "sweep_angle"), _chart_scalar(support.height, "height"))
+
+
+_RATE_ACCURACY = _LIFT_ARITHMETIC   # 2**-20 (owner decision 55): proved accuracy of a chart tangent / acceleration
+_DOT = 2.0**-50                      # a NumPy 3-term dot (any order, FMA or not): gamma_3 < 2**-51.4, with slack
+_SLACK = 1.0 + 2.0**-20              # covers the rounding of the bound arithmetic itself (fewer than 2**10 u)
+
+
+def _filter_accepts(bounds, limit) -> bool:
+    """The float filter: every bound and the limit finite, and the largest bound (with slack) within it.
+
+    Anything else (overflow, NaN: ``inf <= inf`` holds and ``max`` drops a NaN) is left to the exact check.
+    ``limit`` is a function of the error.
+    """
+    if not all(map(math.isfinite, bounds)):
+        return False
+    error = _SLACK*max(bounds)
+    allowed = limit(error)
+    return math.isfinite(error) and math.isfinite(allowed) and error <= allowed
+
+
+def _exact_chart_data(evaluated, origin, derivative, axis, e1, e2, sweep, height):
+    """Exact ``X, Y`` (offset . e1, e2), ``DX, DY``, the axial rate and ``sweep, height`` of the stored doubles."""
+    from .exact_predicates import exact
+    from .surfaces import _exact_dot
+
+    offset = [exact(p) - exact(o) for p, o in zip(evaluated.tolist(), origin.tolist(), strict=True)]
+    rate = [exact(value) for value in derivative.tolist()]
+    frame = [[exact(value) for value in vector.tolist()] for vector in (e1, e2, axis)]
+    return (_exact_dot(offset, frame[0]), _exact_dot(offset, frame[1]), _exact_dot(rate, frame[0]),
+            _exact_dot(rate, frame[1]), _exact_dot(rate, frame[2]), exact(sweep), exact(height), frame)
+
+
+def _exact_chart_tangent(data):
+    X, Y, DX, DY, H, sweep, height, _frame = data
+    Q = X*X+Y*Y
+    if not Q:
+        return None
+    return ((X*DY-Y*DX)/Q/sweep, H/height)
+
+
+def _rates_within(computed, exact_values, scale) -> bool:
+    from fractions import Fraction
+
+    bound = Fraction(_RATE_ACCURACY)*scale
+    return all(abs(Fraction(value)-truth) <= bound for value, truth in zip(computed, exact_values, strict=True))
+
+
+def _certify_chart_tangent(frame, x, y, dx, dy, axial, tangent) -> None:
+    """Prove main's off-apex chart tangent ``(N/Q/sweep, H/height)`` or refuse (owner decision 54).
+
+    ``N = x dy - y dx``, ``Q = x^2 + y^2`` with ``x, y`` (``dx, dy``) the rounded projections of the
+    point's offset (the derivative) on the radial frame. Near the axis of a chart far from its origin
+    the projections cancel, and ``N / Q`` amplifies their rounding (a straight generator of a skew cone
+    reported an angular rate of -12.9 where the exact value is 0). The accuracy limit ``2**-20`` is owner
+    decision 55. Accepted when each component is proved within ``2**-20 max|t*|`` of the exact tangent
+    ``t*`` of the same stored doubles: a float
+    filter with a stated forward bound (standard model: offset ``u``, each 3-term dot ``gamma_3``,
+    each operation ``u`` plus ``_UNDERFLOW`` for a gradual underflow), else the exact rational values.
+    Otherwise refused (``AngularWindowRefusal``). The value returned stays main's.
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    t0, t1 = float(tangent[0]), float(tangent[1])
+    if math.isfinite(t0) and math.isfinite(t1):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW      # x, y: offset (u) then a dot
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW                    # dx, dy, axial: a dot
+        ax, ay, adx, ady = abs(x), abs(y), abs(dx), abs(dy)
+        q = x*x+y*y
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        if q > 2*e_q:
+            ratio = abs(x*dy-y*dx)/q
+            e_ratio = (e_n+ratio*e_q)/(q-e_q)
+            e_t0 = (e_ratio+2.0**-51*ratio+_UNDERFLOW)/abs(sweep)+_UNDERFLOW
+            e_t1 = (ed+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            if _filter_accepts((e_t0, e_t1), lambda error: _RATE_ACCURACY*(max(abs(t0), abs(t1))-error)):
+                return
+    truth = _exact_chart_tangent(_exact_chart_data(*frame)) if math.isfinite(t0) and math.isfinite(t1) else None
+    if truth is None or not _rates_within((t0, t1), truth, max(abs(truth[0]), abs(truth[1]))):
+        raise AngularWindowRefusal("angular_window: the chart tangent's precision cannot be proved "
+                                   "(the radial projection cancels near the axis)")
+
+
+def _certify_chart_acceleration(frame, second, rounded, r2, axial, acceleration, tangent) -> None:
+    """Prove main's off-apex chart acceleration or refuse (owner decision 54).
+
+    ``a = ((x ddy - y ddx)/Q - 2 (x dx + y dy) N / Q^2) / sweep, (second . axis) / height`` as
+    ``curvature`` forms it. Accepted when each component is proved within
+    ``2**-20 max(max|a*|, max|t*|^2)`` of the exact ``a*`` of the same stored doubles (``t*`` the exact
+    tangent, already proved within ``2**-20 max|t*|`` by ``_certify_chart_tangent``): the curvature then
+    has a relative error of order ``2**-20`` on the scale ``1 + |a|/|t|^2``. The accuracy limit
+    ``2**-20`` is owner decision 55. Float filter (standard model,
+    as ``_certify_chart_tangent``; ``Q**2`` is used only when it equals ``Q*Q``), else exact; otherwise
+    refused (``AngularWindowRefusal``).
+    """
+    evaluated, origin, derivative, axis, e1, e2, sweep, height = frame
+    x, y, dx, dy, ddx, ddy = rounded
+    a0, a1 = float(acceleration[0]), float(acceleration[1])
+    t = max(abs(float(tangent[0])), abs(float(tangent[1])))
+    if math.isfinite(a0) and math.isfinite(a1) and math.isfinite(t):
+        scale = max(1.0, _l1(e1), _l1(e2), _l1(axis))
+        ep = _DOT*(_l1(evaluated)+_l1(origin))*scale+_UNDERFLOW
+        ed = _DOT*_l1(derivative)*scale+_UNDERFLOW
+        es = _DOT*_l1(second)*scale+_UNDERFLOW
+        ax, ay, adx, ady, addx, addy = abs(x), abs(y), abs(dx), abs(dy), abs(ddx), abs(ddy)
+        q = r2
+        e_q = (2*ax+ep)*ep+(2*ay+ep)*ep+2.0**-51*q+_UNDERFLOW
+        n, m, s = x*dy-y*dx, x*ddy-y*ddx, x*dx+y*dy
+        e_n = (ax+ay)*ed+(ady+adx+2*ed)*ep+2.0**-51*(ax*ady+ay*adx)+_UNDERFLOW
+        e_m = (ax+ay)*es+(addy+addx+2*es)*ep+2.0**-51*(ax*addy+ay*addx)+_UNDERFLOW
+        e_s = (ax+ay)*ed+(adx+ady+2*ed)*ep+2.0**-51*(ax*adx+ay*ady)+_UNDERFLOW
+        w = q**2
+        e_w = 2.0**-51*w+(2*q+e_q)*e_q+_UNDERFLOW
+        if q > 2*e_q and w == q*q and w > 2*e_w:
+            alpha = abs(m)/q
+            e_first = (e_m+alpha*e_q)/(q-e_q)+2.0**-52*alpha+_UNDERFLOW
+            num = abs(2*s*n)
+            e_num = 2*(abs(s)*e_n+(abs(n)+e_n)*e_s)+2.0**-52*num+_UNDERFLOW
+            beta = num/w
+            e_second = (e_num+beta*e_w)/(w-e_w)+2.0**-52*beta+_UNDERFLOW
+            e_a0 = (e_first+e_second+2.0**-52*(alpha+beta))/abs(sweep)+2.0**-52*abs(a0)+_UNDERFLOW/abs(sweep)+_UNDERFLOW
+            e_a1 = (es+2.0**-52*abs(axial))/abs(height)+_UNDERFLOW
+            floor = t*(1.0-2.0**-19)
+            if _filter_accepts((e_a0, e_a1),
+                               lambda error: _RATE_ACCURACY*max(max(abs(a0), abs(a1))-error, floor*floor)):
+                return
+    if math.isfinite(a0) and math.isfinite(a1):
+        from .exact_predicates import exact
+        from .surfaces import _exact_dot
+
+        data = _exact_chart_data(*frame)
+        X, Y, DX, DY, _H, exact_sweep, exact_height, exact_frame = data
+        rate = [exact(value) for value in second.tolist()]
+        DDX, DDY, DDH = (_exact_dot(rate, vector) for vector in exact_frame)
+        Q = X*X+Y*Y
+        tangent_truth = _exact_chart_tangent(data)
+        if Q and tangent_truth is not None:
+            truth = (((X*DDY-Y*DDX)/Q-2*(X*DX+Y*DY)*(X*DY-Y*DX)/(Q*Q))/exact_sweep, DDH/exact_height)
+            scale = max(abs(truth[0]), abs(truth[1]), max(abs(tangent_truth[0]), abs(tangent_truth[1]))**2)
+            if _rates_within((a0, a1), truth, scale):
+                return
+    raise AngularWindowRefusal("angular_window: the chart acceleration's precision cannot be proved "
+                               "(the radial projection cancels near the axis)")
+
+
+def _chart_rate(value, name):
+    """A curve rate (derivative) as a float64 3-vector: an integer array converts value by value (each
+    exactly, else refused), anything else must pass ``_chart_vector``."""
+    if type(value) is np.ndarray and value.dtype.kind == "i":
+        value = value.tolist()
+    return _chart_vector(value, name)
+
+
 def _second_derivative(curve, parameter):
     """Second derivative of an arrangement curve in world coordinates.
 
@@ -1106,8 +3267,18 @@ def _clip_intervals(domain,curve,tolerance,check,*,isolated_contacts=None):
             parameters.extend(a for a, _b in curve_junctions(curve, boundary.curve, tolerance=tolerance,
                               cancellation_check=lambda:(check() or False)))
     parameters = _parameters(parameters, tolerance, curve)
-    intervals=tuple((a,b) for a, b in zip(parameters, parameters[1:])
-                    if domain.contains(curve, .5*(a+b), tolerance))
+    answers = []
+    token = _MAIN_ANSWERS.set(answers)
+    try:
+        intervals=tuple((a,b) for a, b in zip(parameters, parameters[1:])
+                        if domain.contains(curve, .5*(a+b), tolerance))
+    finally:
+        _MAIN_ANSWERS.reset(token)
+    if intervals and (_on_main_route(domain) or any(d is domain and c is curve for d, c in answers)):
+        # G21: main's route keeps a trace only once it is proved on the face's surface over its whole interval.
+        # G23: also when this call is not inside a main-route frame but a station was answered by main's route
+        # (a standalone clipping: the fallback frame of ``contains`` closes before this test).
+        _require_trace_on_face(domain, curve, tolerance, check)
     if isolated_contacts is not None:
         for parameter in parameters:
             check()
@@ -2649,6 +4820,12 @@ def _parameters(values, tolerance, curve=None):
 ARRANGEMENT_SEAM_POLICIES = (None, "baseline", "ring_split")
 
 
+_UNRESOLVED_BRIDGE = "arrangement contains an unresolved bridge"
+# The predicate count of one arrange_material call with an explicit budget across its default-route attempt and
+# main-route retry (G14); None outside such a call.
+_PREDICATE_LEDGER = ContextVar("arrangement_predicate_ledger", default=None)
+
+
 def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
                      max_predicates=None, area_tolerance=None, points=(), seam_policy=None):
     """Return complete cells, preserving explicit predicate-budget semantics.
@@ -2661,12 +4838,55 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     if not any(seam_policy is value or (type(seam_policy) is str and seam_policy == value)
                for value in ARRANGEMENT_SEAM_POLICIES):
         raise GeometryError(f"arrangement seam_policy must be one of {ARRANGEMENT_SEAM_POLICIES}")
-    context = _junction_bounds_policy(False) if max_predicates is not None else nullcontext()
     options = {} if seam_policy in (None, "baseline") else {"seam_policy": seam_policy}
-    with context:
-        return _arrange_material(domain, traces, tolerance=tolerance,
-                                 cancellation_check=cancellation_check, max_predicates=max_predicates,
-                                 area_tolerance=area_tolerance, points=points, **options)
+    traces = tuple(traces)
+
+    def run():
+        # A fresh policy per attempt: the generator context manager cannot be re-entered by the retry (G11).
+        with _junction_bounds_policy(False) if max_predicates is not None else nullcontext():
+            return _arrange_material(domain, traces, tolerance=tolerance,
+                                     cancellation_check=cancellation_check, max_predicates=max_predicates,
+                                     area_tolerance=area_tolerance, points=points, **options)
+    retry = _fallback_eligible(domain, admitted_too=True)
+    # G14: the retry reads ``points`` again, so a one-shot iterable is read once here; an explicit predicate budget
+    # bounds both attempts together (one ledger per call, not a renewed limit per attempt; a nested call has its own).
+    escaped = []
+    if retry:
+        points = tuple(points)
+        if cancellation_check is not None:
+            # G20: an exception escaping the caller's callback (e.g. another domain's refusal raised inside it) is
+            # the caller's, never this call's own default-route refusal, so it is never retried.
+            caller_check = cancellation_check
+
+            def cancellation_check():
+                try:
+                    # G26: the callback's own queries of ``domain`` are standalone queries (``_active_route``).
+                    return _run_in_frame(domain, "callback", caller_check)
+                except BaseException as error:
+                    escaped.append(error)
+                    raise
+
+    def own_refusal(error):
+        seen, link = set(), error
+        while link is not None and id(link) not in seen:
+            if any(link is item for item in escaped):
+                return False
+            seen.add(id(link))
+            link = link.__cause__ or link.__context__
+        return True
+    ledger = _PREDICATE_LEDGER.set([0] if retry and max_predicates is not None else None)
+    try:
+        if not retry:
+            return run()
+        # Decision 111: with both R4 contexts off, an unsupported-source refusal of the default angular route (no
+        # admitted partial certificate), or an unresolved bridge left by the default angular outgoing order (main's
+        # atan2/curvature order resolves tangent junctions), runs main's float arrangement instead.
+        unadmitted = _fallback_eligible(domain)
+        return _with_main_fallback(domain, run, run, lambda error: own_refusal(error) and (
+            (unadmitted and _unsupported_default_refusal(error))
+            or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE)))
+    finally:
+        _PREDICATE_LEDGER.reset(ledger)
 
 
 #: OPT-S refusal-only retry: (cosine, sine) of the seam-direction rotation, the nearest doubles to the
@@ -2675,7 +4895,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
 _SEAM_RETRY_ROTATION = (0.6, 0.8)
 #: The refusals that may stem from the seam directions (decomposition seams made tangent to a trace at its
 #: own end, two seams collinear within tol whose boundary hits are not, seam-carried conservation gaps).
-_SEAM_RETRY_REFUSALS = ("arrangement contains an unresolved bridge", "arrangement failed material conservation")
+_SEAM_RETRY_REFUSALS = (_UNRESOLVED_BRIDGE, "arrangement failed material conservation")
 #: Module-level switch of the OPT-S retry (default on). CAP-1's snap fallback runs inside each attempt, so it
 #: decides first and the retry is the second chance; tests set this to False to observe CAP-1's own refusals.
 _SEAM_RETRY_ENABLED = True
@@ -2724,6 +4944,8 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         try:
             arrangement = _arrange_material_once(domain, traces, seam_rotation=_SEAM_RETRY_ROTATION, **options)
         except Exception as error:
+            if isinstance(error, _r4_trim.TrimMembershipRefusal):
+                raise
             if isinstance(error, GeometryError) and str(error).endswith("cancelled"):
                 raise                               # a cancellation from within the retry, as raised
             # Any other retry failure: a cancellation requested meanwhile wins, else the original refusal
@@ -2752,6 +4974,8 @@ def _ring_split_attempt(domain, traces, options):
     try:
         arrangement = _arrange_material_once(domain, traces, seam_policy="ring_split", record=record, **options)
     except GeometryError as error:
+        if isinstance(error, _r4_trim.TrimMembershipRefusal):
+            raise
         if str(error).endswith("cancelled"):
             raise
         if cancellation_check is not None and cancellation_check():
@@ -2785,17 +5009,61 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     only when they replaced the baseline seams)."""
     native_area_tolerance = (tolerance if area_tolerance is None else area_tolerance/domain.area_jacobian)
     examined = 0
+    ledger = _PREDICATE_LEDGER.get() if max_predicates is not None else None
     def check():
         nonlocal examined
         examined += 1
+        total = examined
+        if ledger is not None:                  # the arrangement's main-route retry: one budget for both attempts
+            ledger[0] += 1
+            total = ledger[0]
         if cancellation_check is not None and cancellation_check():
             raise GeometryError("intersection arrangement cancelled")
-        if max_predicates is not None and examined > max_predicates:
+        if max_predicates is not None and total > max_predicates:
             raise GeometryError("intersection arrangement predicate budget exhausted")
 
+    if _r4_trim.trim_membership_enabled() and isinstance(domain.support, Cone):
+        from .r4_cone_cell_ordering import arrange_cone_graphs
+
+        return arrange_cone_graphs(domain,tuple(traces),points,tolerance,native_area_tolerance,check)
     traces = tuple(traces)                      # read more than once (E1 gate, clipping)
+    if _r4_trim.oblique_trim_bound(domain._r4_trim_certificate(require_cylinder=True)):
+        from .r4_oblique_trim import arrange_authored_cell
+        return arrange_authored_cell(domain,traces,points,tolerance,native_area_tolerance,check)
     boundaries = [path for loop in domain.boundaries for path in loop]
     paths = list(boundaries)
+    ordering = (domain._r4_cylinder_ordering(material_holes=True, authored_only=not traces and not points)
+                if _r4_trim.trim_membership_enabled() else None)
+    if ordering is not None:
+        check()
+        _r4_order.certify_lift(ordering,tolerance)
+        if isinstance(ordering.trim,_r4_trim.OrthogonalCylinderTrim):
+            if points:
+                ordering.refuse("junction_incidence","retained orthogonal cuts require source-bound cap curves")
+            from .r4_orthogonal_cuts import arrange_cuts
+            return arrange_cuts(domain,ordering,boundaries,traces,tolerance,native_area_tolerance,check)[0]
+        periodic = _r4_order.full_turn_sector(ordering.trim)
+        if not traces and not points:
+            if not periodic:
+                from .exact_predicates import exact
+                from .r4_coincident_curve import _native_extent
+
+                _native_extent(ordering.trim, exact(tolerance))
+            outer, holes, area, orientation = _r4_order.authored_sector_cell(
+                ordering, paths, tolerance, native_area_tolerance, check,
+            )
+            return MaterialArrangement(domain.face_id, tuple(paths), (ArrangementCell(outer, holes),), area,
+                                       tolerance, native_area_tolerance, domain.support, orientation)
+        if points:
+            if ordering.trim.holes or periodic:
+                ordering.refuse("junction_incidence", "generated holed-cylinder incidence requires source events")
+            from .r4_member_decomposition import member_junction_arrangement
+
+            return member_junction_arrangement(
+                domain, ordering, boundaries, traces, points, tolerance, native_area_tolerance, check
+            )
+        return _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolerance,
+                                               native_area_tolerance, check)
     # Station model (robust-predicate R1b step 2a): on a Plane support every
     # straight piece keeps its exact end positions (``segments[index]``); its
     # splits, junctions and vertex identities are decided on them, and its
@@ -2809,13 +5077,27 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     segments = {index: stations.segment_of(path.curve) for index, path in enumerate(paths)
                 if exact and type(path.curve) is LinePath}
 
+    if r3.enabled():
+        for index in segments:
+            path=paths[index]
+            if isinstance(path,SourceStationPath) and path.identity_curve is path.curve:
+                start,end=path.endpoint_stations
+                if start.point and end.point:
+                    segments[index]=stations.Segment(start.point,end.point)
+
     def add_clipped(path, curve):
         if exact and type(curve) is LinePath:
             for segment in _clip_line_exact(domain, curve, tolerance, check, deferred=deferred):
                 segments[len(paths)] = segment
                 paths.append(replace(path, curve=stations.to_line(segment)))
         else:
-            paths.extend(replace(path, curve=piece) for piece in _clip(domain, curve, tolerance, check))
+            if r3.enabled() and isinstance(path,SourceStationPath):
+                for lo,hi in _clip_intervals(domain,curve,tolerance,check):
+                    piece=curve.subcurve(lo,hi)
+                    paths.append(r3.bound_path(path,piece,r3.path_station(path,lo),
+                                              r3.path_station(path,hi),span=(lo,hi)))
+            else:
+                paths.extend(replace(path, curve=piece) for piece in _clip(domain, curve, tolerance, check))
 
     # RING-SPLIT: the input trace of every clipped piece (its same-trace rule); only in that mode.
     sources = {} if seam_policy == "ring_split" else None
@@ -2839,7 +5121,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                         deferred=deferred, rotation=seam_rotation, **policy_options)
         if record is not None:
             record["seams"] = seams
-    else:
+    elif ordering is None:
         # Interior-ended traces need material decomposition seams. Their physical
         # directions must not inherit scale/shear from an affine support chart.
         endpoints = [np.asarray(point.position) for point in points
@@ -2870,7 +5152,15 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
             support = domain.support
             for point in sorted(endpoints, key=lambda value: tuple(value)):
                 u, _v = support.local_uv(point)
-                seam = LinePath(tuple(support.evaluate(u, -1)), tuple(support.evaluate(u, 2)))
+                # A pointed cone's ruling ends at its apex: start the seam there
+                # exactly instead of clipping a rounded point out of the far nappe.
+                # The apex is the line's start (parameter 0) so that clipping, which
+                # re-evaluates the kept interval's ends, returns it unchanged.
+                low = 0 if type(support) is Cone and support.radius_start == 0 else -1
+                high = 1 if type(support) is Cone and support.radius_end == 0 else 2
+                seam = LinePath(tuple(support.evaluate(u, low)), tuple(support.evaluate(u, high)))
+                if high == 1:
+                    seam = LinePath(seam.end, seam.start)
                 paths.extend(ArrangementPath(curve, decomposition=True)
                              for curve in _clip(domain, seam, tolerance, check))
 
@@ -2889,9 +5179,15 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                     continue
                 splits[index].extend(point_parameters(path.curve, point.position, tolerance=tolerance))
                 probed = True
+    proven_cuts=r3.recover_ruling_splits(paths,domain.face_id,tolerance) if r3.enabled() else {}
+    source_cuts={}
     for first in range(len(paths)):
         for second in range(first+1, len(paths)):
             check()
+            if ordering is not None:
+                # The proved authored cap/ruling rectangle already supplies
+                # exactly these incidences; frozen arcs may round their joins.
+                continue
             if first in segments and second in segments:
                 # Main's pair skip (some box gap > tol), decided on the exact boxes.
                 if stations.boxes_separated(segments[first], segments[second], tolerance):
@@ -2923,6 +5219,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 continue
             for a, b in curve_junctions(paths[first].curve, paths[second].curve, tolerance=tolerance,
                                        cancellation_check=lambda:(check() or False)):
+                if proven_cuts:
+                    r3.bind_reported_junction(proven_cuts,source_cuts,first,second,a,b,paths,tolerance)
                 splits[first].append(Fraction(float(a)) if first in segments else a)
                 splits[second].append(Fraction(float(b)) if second in segments else b)
 
@@ -2947,17 +5245,31 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     stored_of = {}
     support_chart = ExactPlane.from_plane(domain.support) if deferred else None
     chart_index = {}
-    def vertex(point, station=None):
-        if segments:
+    source_vertices = []
+    exact_identity = r3.enabled()
+    def vertex(point, station=None, proof=None):
+        if exact_identity or segments:
             floats = np.asarray(stations.rounded(station)) if station is not None else point
             # S3: stations with equal exact chart coordinates are one vertex (inputs may lie up to
             # tol off the support); otherwise main's lowest-index world-distance identity.
             key = support_chart.uv(station) if (deferred and station is not None) else None
             index = chart_index.get(key) if key is not None else None
             if index is None:
-                index = lookup.find(station, floats)
+                if exact_identity:
+                    proof=r3.Station.stored(station) if station is not None else proof
+                    if proof is None:
+                        raise r3.StationRefusal("arrangement vertex lacks a certified source station")
+                    index=r3.first_fit(source_vertices,proof,tolerance)
+                else:
+                    index = lookup.find(station, floats)
             if index is None:
-                lookup.add(station, floats)
+                if exact_identity:
+                    floats=np.asarray(r3.output(proof,tolerance))
+                    if any(np.array_equal(floats,old) for old in vertices):
+                        raise r3.StationRefusal("distinct arrangement stations have identical output coordinates")
+                    source_vertices.append(proof)
+                else:
+                    lookup.add(station, floats)
                 vertices.append(floats.copy()); incidence.append([])
                 index = len(vertices)-1
             if key is not None:
@@ -2977,6 +5289,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         # S9 also for derived stations (seams, clipped pieces) before identification.
         _check_support(domain, [p for segment in segments.values() for p in segment], tolerance)
     endpoints_by_edge, edge_segments = [], {}
+    cylinder_entries = []
     boundary_uses = []                              # (path index, edge index, same direction)
     for path_index, (path, parameters) in enumerate(zip(paths, splits)):
         segment = segments.get(path_index)
@@ -2990,8 +5303,16 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 curve = stations.to_line(piece)
                 start, end = vertex(None, piece[0]), vertex(None, piece[1])
             else:
-                curve = path.curve.subcurve(a, b)
-                start, end = vertex(curve.evaluate(0.)), vertex(curve.evaluate(1.))
+                curve = path.curve if ordering is not None else path.curve.subcurve(a, b)
+                if exact_identity:
+                    resolved=tuple(source_cuts.get((path_index,Fraction(t))) for t in (a,b))
+                    source_pair=tuple(value[0] if value is not None else r3.path_station(path,t)
+                                      for t,value in zip((a,b),resolved,strict=True))
+                    source_span=tuple(value[1] if value is not None else Fraction(t)
+                                      for t,value in zip((a,b),resolved,strict=True))
+                    start,end=(vertex(None,proof=proof) for proof in source_pair)
+                else:
+                    start, end = vertex(curve.evaluate(0.)), vertex(curve.evaluate(1.))
             if start == end:
                 if segment is not None and deferred:
                     # S4 (T-b/D8 design, slice E1): the one place a split sub-piece is
@@ -3049,15 +5370,33 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                 and np.linalg.norm(curve.evaluate(.5)-old.evaluate(.5)) <= tolerance):
                             duplicate = index; break
             if duplicate is not None:
+                if ordering is not None:
+                    ordering.refuse("junction_incidence", "coincident cylinder edges need exact overlap ownership")
                 if deferred and path_index < len(boundaries):
                     boundary_uses.append((path_index, duplicate, endpoints_by_edge[duplicate][0] == start))
                 old = edges[duplicate]
-                edges[duplicate] = ArrangementPath(old.curve, old.source_edge or path.source_edge,
+                combined = ArrangementPath(old.curve, old.source_edge or path.source_edge,
                     tuple(sorted(set((*old.owners, *path.owners)))), old.decomposition and path.decomposition,
                     tuple(sorted(set((*old.member_ids, *path.member_ids)))))
+                edges[duplicate]=(r3.bound_path(combined,old.curve,*old.endpoint_stations,parameter_source=old.parameter_source)
+                                  if exact_identity else combined)
                 continue
             index = len(edges)
-            edges.append(replace(path, curve=curve))
+            if exact_identity:
+                if segment is not None:
+                    source_pair=tuple(r3.Station.stored(x) for x in piece)
+                    edge_path=r3.bound_path(path,curve,*source_pair,
+                        parameter_source=r3.ParameterSource(LinePath(*piece)))
+                else:
+                    edge_path=r3.bound_path(path,curve,*source_pair,span=source_span)
+                edges.append(edge_path)
+            else:
+                edges.append(replace(path, curve=curve))
+            if ordering is not None:
+                native = ordering.native[path_index]
+                first = _r4_order.Endpoint(ordering, path.curve, Fraction(0), 1, native)
+                last = _r4_order.Endpoint(ordering, path.curve, Fraction(1), -1, native)
+                cylinder_entries.append(((first, None, index, True), (last, None, index, False)))
             if segment is not None:
                 edge_segments[index] = piece
             if deferred and path_index < len(boundaries):
@@ -3069,13 +5408,25 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         _close_embedding(domain, vertices, lookup, stored_of, edges, edge_segments, endpoints_by_edge, check)
 
     chart_exact = ExactPlane.from_plane(domain.support) if exact else None
-    entries = [_outgoing_entries(domain, chart_exact, edge_segments, index, path) for index, path in enumerate(edges)]
+    default_angular_order = ordering is None and type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
+    if ordering is not None:
+        entries = cylinder_entries
+    elif default_angular_order:
+        entries = [((None, None, i, True), (None, None, i, False)) for i in range(len(edges))]
+    else:
+        entries = [_outgoing_entries(domain, chart_exact, edge_segments, index, path)
+                   for index, path in enumerate(edges)]
     outgoing = [[] for _ in vertices]
     for (start, end), (first_entry, second_entry) in zip(endpoints_by_edge, entries):
         outgoing[start].append(first_entry); outgoing[end].append(second_entry)
     chart = ExactPlane.from_plane(domain.support) if exact else None
-    for values in outgoing:
-        _order_outgoing(values, exact, chart, edge_segments)
+    if ordering is not None:
+        _r4_order.order_outgoing(ordering, outgoing, check)
+    elif default_angular_order:
+        _r4_default_order.order_outgoing(domain._stored_angular_chart(), edges, outgoing, check)
+    else:
+        for values in outgoing:
+            _order_outgoing(values, exact, chart, edge_segments)
 
     # D3/D5 on planes (robust-predicate R1b step 2d): when the domain and every
     # edge are straight, main's cell phase (areas, drop threshold, probes,
@@ -3087,10 +5438,17 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         if exact_cells:
             exact_chains.append(chain)
             return
-        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance)
+        item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
+                                               boundaries=probe_bounds, check=check)
         if item is not None:
             cycles.append(item)
-    _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit)
+    # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
+    # must clear every arrangement edge (_float_cycle), bound once and only when that route is taken.
+    walked = []
+    _walk_cycles(edges, endpoints_by_edge, outgoing, check, walked.append)
+    probe_bounds = _ArrangementProbeBounds(domain, edges, walked, check)
+    for chain in walked:
+        visit(chain)
 
     if exact_cells and deferred:
         cells, retained, outer_area = _certified_planar_cells(
@@ -3104,7 +5462,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                                           tolerance, native_area_tolerance, check)
         return MaterialArrangement(domain.face_id, tuple(edges), cells, retained, tolerance,
                                    native_area_tolerance, domain.support, -1 if outer_area < 0 else 1)
-    cells, retained, outer_area, original = _float_material_cells(domain, cycles, tolerance, native_area_tolerance)
+    cells, retained, outer_area, original = _float_material_cells(
+        domain, cycles, tolerance, native_area_tolerance, check=check)
     if not cells or not abs(original-retained) <= native_area_tolerance:     # a NaN area refuses
         failure = GeometryError("arrangement failed material conservation")
         if exact and not deferred and edge_segments and max_predicates is None:
@@ -3120,8 +5479,42 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                                native_area_tolerance, domain.support, -1 if outer_area < 0 else 1)
 
 
+def _generated_cylinder_arrangement(domain, ordering, boundaries, traces, tolerance, area_tolerance, check):
+    """Arrange source-qualified transverse cap strips without rounded split discovery."""
+    # Only a cap with both authored incidences can partition this chart into
+    # boundary loops. The source-qualified embedding refuses native free ends
+    # before splitting rulings, ordering cycles or producing persisted paths.
+    outer_count = len(ordering.native)
+    if ordering.trim.holes and any(path.event is None for path in traces):
+        ordering.refuse("junction_incidence", "generated holed-cylinder incidence requires source events")
+    if ordering.trim.holes and any(set(path.event.rays)!=set(ordering.trim.sides) for path in traces):
+        from .r4_orthogonal_cuts import arrange_cuts
+        return arrange_cuts(domain,ordering,boundaries,traces,tolerance,area_tolerance,check)[0]
+    paths, ends, outgoing, keys, levels = _r4_order.generated_embedding(
+        ordering, boundaries[:outer_count], traces, tolerance, check,
+    )
+    if r3.enabled():
+        radial = {ray:point[:2] for edge in ordering.native
+                  for (ray,_),point in zip(edge.keys(),edge.endpoints,strict=True)}
+        node_stations=[r3.Station.stored(_r4_order._world_for_local(ordering,(*radial[ray],height)))
+                       for ray,height in keys]
+        paths=tuple(r3.bound_path(path,path.curve,node_stations[i],node_stations[j])
+                    for path,(i,j) in zip(paths,ends,strict=True))
+    chains = []
+    _walk_cycles(paths, ends, outgoing, check, chains.append)
+    cells, area, orientation = _r4_order.generated_cells(ordering, chains, ends, keys, levels, tolerance,
+                                                         area_tolerance, check)
+    paths += tuple(boundaries[outer_count:])
+    return MaterialArrangement(domain.face_id, paths, tuple(ArrangementCell(chain, holes) for chain, holes in cells), area,
+                               tolerance, area_tolerance, domain.support, orientation)
+
+
 def _outgoing_entries(domain, chart_exact, edge_segments, index, path):
     """The outgoing-order entries ``(angle, curvature, edge, forward)`` of edge ``index`` at its start and end."""
+    if isinstance(domain.support, (Cylinder, Cone)) and not _on_main_route(domain):
+        # D2: the atan2 / 64-eps order is not a certified angular decision (a subclassed support).
+        raise _r4_trim.TrimMembershipRefusal(domain.face_id, "angular_order_support",
+                                            "atan2 ordering is not certified on an angular chart")
     result = []
     for forward in (True, False):
         end_parameter = 0. if forward else 1.
@@ -3202,19 +5595,85 @@ def _walk_cycles(edges, endpoints_by_edge, outgoing, check, visit):
                 # Bridges indicate an unresolved interior endpoint; returning
                 # an accepted face with a retraced boundary is prohibited.
                 if len(chain) > 2:
-                    raise GeometryError("arrangement contains an unresolved bridge")
+                    raise GeometryError(_UNRESOLVED_BRIDGE)
                 continue
             visit(tuple(chain))
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
-    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material)."""
-    loop = tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+class _ArrangementProbeBounds:
+    """Clearance pieces of every arrangement edge for ``certified_left_probe``, bound on first use: the spans and
+    connectors of every walked half-edge cycle, and the spans of edges in no walked cycle."""
+
+    def __init__(self, domain, edges, chains, check=None):
+        self.domain, self.edges, self.chains, self.check, self.pieces = domain, edges, tuple(chains), check, None
+
+    def __call__(self):
+        if self.pieces is None:
+            chart = self.domain._stored_angular_chart()
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
+            seen = {e for chain in self.chains for e, _ in chain}
+            for index in range(len(self.edges)):
+                if index not in seen:
+                    if self.check is not None:
+                        self.check()
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+            self.pieces = r4_angular_loop.ProbePieces(pieces)
+        return self.pieces
+
+
+def _chain_loop(edges, chain):
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
                  for e, direction in chain)
+
+
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
+    """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
+
+    ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
+    only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
+    polled by the probe's clearance walk and classifiers."""
+    loop = _chain_loop(edges, chain)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
     curve = loop[0].curve
+    certificate = domain._r4_trim_certificate() if _r4_trim.trim_membership_enabled() else None
+    if certificate is not None:
+        result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
+        return (chain, loop, area) if result.state == "Interior" else None
+    if (type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
+            and domain._r4_trim_certificate(require_cylinder=True) is None
+            and domain._partial_trim_certificate() is None):
+        # The left probe is an exact station box classified by the exact angular loops; the float chart tangent
+        # and midpoint are not decisions of this route. Owner decision 15 (probe session, open item 1): the step
+        # is proved clear of every arrangement edge except the source edge (certified_left_probe: 32 tolerances,
+        # then halved), so the probe lies in this cycle's face or across the source edge. Crossing the source
+        # edge (a domain boundary piece) can flip materialness, so the probe must also lie on the cycle's own side:
+        # inside its own loop for a positive cycle, outside it for a negative one; otherwise the step does not
+        # decide. A cleared probe within a boundary's tolerance band (Boundary) does not decide either: the next,
+        # shorter step is tried (Codex task-4 round 1).
+        chart = domain._stored_angular_chart()
+        bind = r4_angular_loop.AngularLoop.bind
+        own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
+                                                                                  domain.boundaries[1:]]
+        own_side = "Interior" if area > 0 else "Exterior"
+
+        def decide(point):
+            if own.classify(point, tolerance, check=check, far_runs=True) != own_side:
+                return None
+            states = [outer.classify(point, tolerance, check=check)]
+            states.extend(hole.classify(point, tolerance, check=check) for hole in holes)
+            if states[0] == "Exterior" or "Interior" in states[1:]:
+                return False
+            if states[0] == "Interior" and all(state == "Exterior" for state in states[1:]):
+                return True
+            return None
+        if boundaries is None:
+            boundaries = _ArrangementProbeBounds(domain, edges, [chain], check)
+        material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
+                                                        check=check)
+        return (chain, loop, area) if material else None
     middle = domain.uv(curve, .5)
     tangent = domain.tangent(curve, .5)
     probe = domain.left_probe(middle, tangent, 2*tolerance)
@@ -3224,20 +5683,36 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance):
     return (chain, loop, area) if material else None
 
 
-def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, areas=None):
+def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, areas=None, *, check=None):
     """Cells (hole ownership), retained and original area of the float route; ``areas`` reuses the domain's."""
     positive = [item for item in cycles if item[2] > 0]
     holes = [[] for _ in positive]
+    angular_chart = (domain._stored_angular_chart()
+                     if type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain) else None)
+    bounds = None
     for chain, loop, area in cycles:
         if area >= 0:
             continue
         curve = loop[0].curve
-        point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
-        containers = [i for i, (_chain, outer, _area) in enumerate(positive)
-                      if domain.contains_loop(outer, point, tolerance, boundary=False)]
-        if not containers:
-            raise GeometryError("arrangement hole has no material owner")
-        owner = min(containers, key=lambda i: positive[i][2])
+        if angular_chart is not None:
+            # Decision 15: the step must be proved clear of every other boundary of the material cycles.
+            if bounds is None:
+                bounds = r4_angular_loop.probe_boundaries(angular_chart, [(tuple(e for e, _ in c), p) for c, p, _ in cycles],
+                                                          check=check)
+
+            def unique_owner(point):
+                states = [r4_angular_loop.AngularLoop.bind(angular_chart, outer).classify(point, tolerance, check=check)
+                          for _, outer, _ in positive]
+                return states.index("Interior") if states.count("Interior") == 1 and "Boundary" not in states else None
+            owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
+                                                         unique_owner, check=check)
+        else:
+            point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
+            containers = [i for i, (_chain, outer, _area) in enumerate(positive)
+                          if domain.contains_loop(outer, point, tolerance, boundary=False)]
+            if not containers:
+                raise GeometryError("arrangement hole has no material owner")
+            owner = min(containers, key=lambda i: positive[i][2])
         holes[owner].append(chain)
     cells = tuple(ArrangementCell(chain, tuple(holes[index]))
                   for index, (chain, _loop, _area) in enumerate(positive))
@@ -3665,7 +6140,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     if not any(index in moved for index, _direction in chain):
                         item = old
                     else:
-                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance)
+                        item = _float_cycle(domain, new_edges, chain, tolerance, native_area_tolerance,
+                                            check=check)
                         if (item is None) != (old is None) or (item is not None and (item[2] > 0) != (old[2] > 0)):
                             same[0] = False
                     if item is not None:
@@ -3678,6 +6154,8 @@ def _snap_fallback(domain, vertices, lookup, edges, edge_segments, endpoints_by_
                     # The unchanged conservation inequality and tolerance, written so that NaN fails it.
                     accepted = (cells == first_cells and bool(cells)
                                 and abs(original-retained) <= native_area_tolerance)
+    except _r4_trim.TrimMembershipRefusal:
+        raise
     except (GeometryError, OverflowError):            # OverflowError: a rational beyond the double range
         if cancelled:
             raise

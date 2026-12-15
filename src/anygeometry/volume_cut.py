@@ -42,7 +42,7 @@ from .closure import ModelClosure, extract_model_closure
 from .curves import Arc, Spline, Straight
 from .entities import EntityRef
 from .errors import GeometryError
-from .serialization import to_dict
+from .serialization import _decision_document as to_dict
 from .structural import ConnectionIntent
 from .surfaces import Cylinder, Plane
 
@@ -271,6 +271,14 @@ def _material(model, face_id: int):
 
 
 def _strictly_inside(domain, point: np.ndarray, tolerance: float) -> bool:
+    if isinstance(domain.support, Cylinder):
+        certificate = domain._r4_trim_certificate(require_cylinder=True)
+        if certificate is not None:
+            from .r4_cone_trim import project
+            from .r4_trim_membership import classify_point
+
+            return (classify_point(certificate, point, tolerance).state == "Interior"
+                    and project(certificate, point, tolerance, incidence=True) is not None)
     uv = np.asarray(domain.support.local_uv(point), dtype=float)
     if np.linalg.norm(np.asarray(domain.support.evaluate(*uv)) - point) > tolerance:
         return False
@@ -762,7 +770,9 @@ def apply_volume_cut(model, plan: VolumeCutPlan) -> VolumeCutResult:
     # and keeps sheets complete, so it would pull the outside parts of split faces back
     # in.  Parts and sheets are rebuilt in the extract from their inside face uses (the
     # contract's remap onto inside descendants), and the closure is completed with them.
-    geometric = extract_model_closure(work, [EntityRef("face", f) for f in inside], include_structural_closure=False)
+    from .r4_trim_membership import deciding_document
+    with deciding_document():           # a cut, not an export
+        geometric = extract_model_closure(work, [EntityRef("face", f) for f in inside], include_structural_closure=False)
     extracted = geometric.working_model
     work_of = {handle.key: target.key for handle, target in geometric.source_to_work.items()}
     outside = {("face", f) for f in descendants if classification[f] == OUTSIDE} | {("face", f) for f in cutting_ids}

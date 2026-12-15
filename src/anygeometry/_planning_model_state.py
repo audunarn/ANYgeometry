@@ -18,7 +18,7 @@ _MODEL_DICT_CACHES = (
 _MODEL_PUBLIC_VIEWS = (
     'vertices', 'edges', 'faces', 'parts', 'sheets', 'face_uses', 'coedges',
     'members', 'member_edge_uses', 'attachments', 'junctions',
-    'solid_regions',
+    'solid_regions', '_interior_edges_view',
 )
 
 
@@ -38,12 +38,16 @@ def declarative_state(model):
     if {name for name,value in declared.items() if type(value) is types.MappingProxyType} != set(_MODEL_PUBLIC_VIEWS):
         raise QualificationDecline('unregistered model public view schema')
     for name in _MODEL_PUBLIC_VIEWS:
-        private=state['_'+name];view=state[name]
+        owner = '_interior_edges' if name == '_interior_edges_view' else '_'+name
+        private=state[owner];view=state[name]
         if type(private) is not dict or type(view) is not types.MappingProxyType:
             raise QualificationDecline('model public view type: '+name)
         backing=gc.get_referents(view)
         if len(backing)!=1 or backing[0] is not private:
             raise QualificationDecline('model public view backing: '+name)
+    if (type(state['_interior_face_edges']) is not dict or state['_interior_face_edges']
+            or state['_interior_edges']):
+        raise QualificationDecline('model interior edge state is not qualified for planning')
     if state['_solid_regions']:
         # Solid-region records have no qualified parallel-planning contract; decline (serial route) rather than accept.
         raise QualificationDecline('model solid region state is not qualified for planning')
@@ -91,7 +95,7 @@ def production_snapshot(model, *, payload_limit=4_000_000, walk_limit=100000):
     document walk and packet bounds apply; legacy transport is unchanged.
     """
     from .model import GeometryModel
-    from .serialization import to_dict
+    from ._planning_document_scope import to_dict
     from ._planning_constructor import audit
     from ._planning_executor import pack
     from ._planning_qualification import _input_types,_type_name,input_type_names,check_types,model_extension_record
@@ -122,7 +126,7 @@ def clone_for_planning(source, *, preserve_identity=False):
     """
     from ._planning_executor import freeze_model,thaw_model,unpack,pack,PlannerSourceChanged
     from ._planning_qualification import model_extension_record
-    from .serialization import to_dict
+    from ._planning_document_scope import to_dict
     from .surfaces import Plane,Cylinder
     if type(preserve_identity) is not bool:raise QualificationDecline('clone identity option type')
     original=freeze_model(source)

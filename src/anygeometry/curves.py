@@ -37,6 +37,9 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .line_ranges import LineRange
+from .rational_conic_span import RationalConicSpan
+from .retained_cylinder_branch import RetainedCylinderBranch
+from .algebraic_trim_span import AlgebraicTrimSpan
 
 __all__ = [
     "Arc",
@@ -100,7 +103,8 @@ class Spline:
     control_vertices: Tuple[int, ...]
 
 
-CurveShape = Union[Straight, LineRange, Arc, Spline, EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve,
+CurveShape = Union[Straight, LineRange, RationalConicSpan, RetainedCylinderBranch, AlgebraicTrimSpan,
+                   Arc, Spline, EllipticArc, CylinderIntersectionCurve, QuadricIntersectionCurve,
                    BezierQuadricCurve]
 
 

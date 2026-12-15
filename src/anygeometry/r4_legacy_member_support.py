@@ -1,0 +1,1855 @@
+"""Certify main's published member/cylinder support answers (R4 item E2).
+
+The default member route keeps main's floating-point answers bit-identical and
+proves them here against the exact stored data (binary64 curve and cylinder
+values read as rationals); where the proof fails the answer becomes a typed
+refusal instead of a different number.
+
+Contract of the two answers of ``member_arrangements._support_roots`` on a
+cylinder:
+
+* ``None`` ("the curve lies on the support within the tolerance") is a
+  whole-curve certificate: the exact radial distance of every curve point lies
+  in the length band ``[R - tol, R + tol]``.  This is the band as a length,
+  not main's symmetric band of the squared distance, which admitted radial
+  errors above ``tol`` on the inner side.
+* A tuple of strictly increasing stations is in order-preserving one-to-one
+  correspondence with runs of consecutive exact distinct roots of the support
+  equation, covering every root not certainly outside ``[0, 1]`` (a run of
+  several roots is a contact cluster that main rounded into one station, such
+  as a line passing 1e-16 from a cone apex; the bound below then holds for every
+  curve point from the run's first to its last root, so no excursion is
+  hidden); a root whose enclosure reaches below 0 (above 1) may only be matched
+  by the station 0 (1), which is main's clamp to the end.  Each published station ``p`` and its root
+  ``rho`` satisfy, for every root of the station's run, the rounding-cell rule
+  (owner decisions 120-123, rule S1-b)
+  ``sum_i max(0, |C_i(p)_published - C_i(rho)| - ulp(C_i(rho))/2) <= tol``,
+  evaluated exactly (``Fraction``; the contact ``C(rho)`` by a proved
+  enclosure, each coordinate's half ulp taken at the enclosure's smallest
+  magnitude), where ``C(p)_published`` is the float evaluation of the curve at
+  ``p`` (the world point the member route publishes) read as a rational: the
+  published point lies within ``tol`` (L1) of the binary64 rounding cell of the
+  exact contact.  Each coordinate forgives only its own half ulp; there is no
+  scale-wide rounding allowance, so no coordinate (axial or otherwise) pays for
+  another's error.  The branch matcher uses the same rule with its reach
+  (``scale*tol``, the fold/grazing window ``FOLD_GRAZING_BOUND_SCALE*tol``).
+  Consequence (owner decision 123): at ``tol == 0`` a station that main
+  rounded off the exact contact's rounding cell is refused, not published.
+  The same snapshot of the R4 context state (``solve_contexts``) is read by a
+  whole solve and its certification; it ends with the solve (also in contexts
+  copied during it), and the caller's callbacks run without it.
+
+Publication approximation of the quadric route (``curve_quadric_roots``): there
+``None`` is proved against main's first-order band ``|Q(C)| <= tol*|grad Q(C)|``,
+not the length band.  For a cylinder-kind support (radius ``r``, radial distance
+``rho``, ``Q = rho^2 - r^2``) that band is exactly ``sqrt(r^2+tol^2) - tol <= rho
+<= sqrt(r^2+tol^2) + tol``: its inner edge is inside ``[r-tol, r+tol]``, its outer
+edge is beyond it by ``sqrt(r^2+tol^2) - r < tol^2/(2r)``, which is at most
+``tol/16`` inside the supported input range ``r >= 8*tol`` (owner decisions 70 and
+75).  Outside that range the excess is not bounded by ``tol/16``.  This statement is about cylinder-kind
+supports only.
+
+Any failure inside a proof (overflow, an unseparated root, a budget) is the
+typed refusal; a cancellation raised by the caller's ``check`` passes through
+unchanged.
+
+No float midpoint of a root bracket is published: the published stations are
+main's floats, only checked here.
+"""
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import copy
+from fractions import Fraction
+from math import comb
+
+from .analytic_roots import isolate_real_roots
+from .errors import GeometryError
+from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact_vector
+from .r4_support_events import (R4SupportRefusal, _harmonic_coefficients, _power_coefficients, bezier_power,
+                                _radial_data, _radial_point)
+
+UNIT_ROUNDOFF = Fraction(1, 2**53)
+ROUNDING_ULPS = 64
+ROOT_WIDTH = Fraction(1, 2**90)
+BAND_DEPTH = 12
+#: Main's end window of the member roots (32 eps): a root this close beyond an end was main's to publish.
+END_WINDOW = Fraction(32, 2**52)
+#: Chart boxes the branch band proof (decision 61) may examine before it refuses (the 16 pieces included).
+BAND_BOXES = 4096
+
+
+class R4MemberSupportRefusal(R4SupportRefusal):
+    """Main's member/cylinder support answer could not be proved."""
+
+
+def _refuse(reason):
+    raise R4MemberSupportRefusal(f"member support: {reason}")
+
+
+#: ``(angular patch, trim membership)`` state snapshotted once at the entry of a solve (``solve_contexts``).
+#: Every context read of the solve and of its certification uses it, so a cancellation callback that toggles
+#: a context mid-solve cannot mix the two states' acceptance rules (Codex round 7).  A ContextVar: per thread.
+#: The variable holds a per-solve ``_SolveSnapshot`` object, never a bare state: the solve marks it finished on
+#: exit, and a finished snapshot is ignored, so a context copied during the solve (``copy_context``) does not
+#: carry the solve's state past its end (Codex round 8).  The caller's callbacks (``outside_solve``) run with no
+#: snapshot at all: a query the callback makes is a new solve that reads the live state.
+_SOLVE_CONTEXTS = ContextVar("r4_member_solve_contexts", default=None)
+
+
+class _SolveSnapshot:
+    """One solve's ``(angular patch, trim membership)`` state; ``finished`` once the solve has returned."""
+    __slots__ = ("state", "finished")
+
+    def __init__(self, state):
+        self.state, self.finished = tuple(state), False
+
+
+def live_r4_contexts():
+    """The live ``(angular patch, trim membership)`` switch state (no snapshot)."""
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return bool(angular_patch_enabled()), bool(trim_membership_enabled())
+
+
+def _active_snapshot():
+    snapshot = _SOLVE_CONTEXTS.get()
+    return None if snapshot is None or snapshot.finished else snapshot
+
+
+def r4_contexts():
+    """The running solve's snapshot when one is active, else the live state."""
+    snapshot = _active_snapshot()
+    return live_r4_contexts() if snapshot is None else snapshot.state
+
+
+@contextmanager
+def solve_contexts(state=None):
+    """Snapshot the R4 context state for one solve (``state`` or the live one); an active snapshot is kept."""
+    active = _active_snapshot()
+    if active is not None:
+        yield active.state
+        return
+    snapshot = _SolveSnapshot(live_r4_contexts() if state is None else state)
+    token = _SOLVE_CONTEXTS.set(snapshot)
+    try:
+        yield snapshot.state
+    finally:
+        snapshot.finished = True                    # copies of this context made during the solve drop it too
+        _SOLVE_CONTEXTS.reset(token)
+
+
+def outside_solve(callback):
+    """``callback`` run with no solve snapshot: a caller's cancellation check is not part of the solve, so a
+    query it makes (reentrant) reads the live state, and a context it copies holds no snapshot."""
+    if callback is None:
+        return None
+
+    def unsnapshotted(*args, **kwargs):
+        if _SOLVE_CONTEXTS.get() is None:
+            return callback(*args, **kwargs)
+        token = _SOLVE_CONTEXTS.set(None)
+        try:
+            return callback(*args, **kwargs)
+        finally:
+            _SOLVE_CONTEXTS.reset(token)
+    return unsnapshotted
+
+
+def _r4_contexts_off():
+    """Both opt-in R4 contexts (angular patch, trim membership) are off: owner decision 111 scope (read from
+    the solve's snapshot when one is active)."""
+    return not any(r4_contexts())
+
+
+def _poll(check):
+    check()
+    return False
+
+
+def _l1(vector):
+    return sum(abs(value) for value in vector)
+
+
+def _band(support, tolerance):
+    radius = Fraction(support.radius)
+    tol = _scalar(tolerance)
+    if tol < 0:
+        _refuse("negative tolerance")
+    upper = tol*(2*radius+tol)
+    lower = None if tol >= radius else tol*tol-2*radius*tol
+    return lower, upper
+
+
+def _outside(value, lower, upper):
+    return (upper is not None and value > upper) or (lower is not None and value < lower)
+
+
+# -- polynomial curves (lines and Bezier paths) ---------------------------------
+
+def _bernstein(coefficients):
+    degree = len(coefficients)-1
+    return tuple(sum(coefficients[k]*Fraction(comb(i, k), comb(degree, k)) for k in range(i+1))
+                 for i in range(degree+1))
+
+
+def _prove_polynomial_band(coefficients, lower, upper, check):
+    if not any(coefficients):
+        return
+    pending = [(0, _bernstein(coefficients))]
+    while pending:
+        depth, values = pending.pop()
+        check()
+        if (upper is None or max(values) <= upper) and (lower is None or min(values) >= lower):
+            continue
+        if _outside(values[0], lower, upper) or _outside(values[-1], lower, upper):
+            _refuse("the curve leaves the tolerance band of the support, not on support within tolerance")
+        if depth == BAND_DEPTH:
+            _refuse("the whole-curve support band is not decided")
+        levels = [values]
+        while len(levels[-1]) > 1:
+            levels.append(tuple((x+y)/2 for x, y in zip(levels[-1], levels[-1][1:])))
+        pending.append((depth+1, tuple(row[-1] for row in reversed(levels))))
+        pending.append((depth+1, tuple(row[0] for row in levels)))
+
+
+def _polynomial_roots(coefficients, check):
+    if not any(coefficients):
+        _refuse("the curve lies exactly on the support but finite stations were published")
+    boxes = _separated(Box(root.lower, root.upper) for root in isolate_real_roots(
+        coefficients, interval=(-1, 2), tolerance=ROOT_WIDTH,
+        cancellation_check=lambda: _poll(check)))
+
+    def sign(parameter):
+        value = _value(coefficients, parameter)
+        return (value > 0)-(value < 0)
+    return _split_at_ends(boxes, sign)
+
+
+def _value(coefficients, parameter):
+    total = Fraction(0)
+    for coefficient in reversed(coefficients):
+        total = total*parameter+coefficient
+    return total
+
+
+def _split_at_ends(boxes, sign):
+    """Decide on which side of the curve end 0 or 1 a straddling root box lies.
+
+    ``sign(t)`` is the exactly decided sign of the support equation at ``t``, or
+    None when undecided; an undecided box stays straddling (matched only by the
+    clamp station). Each box holds exactly one distinct root.
+    """
+    result = []
+    for box in boxes:
+        for end in (0, 1):
+            if box.lo < end < box.hi:
+                at_end = sign(Fraction(end))
+                if at_end == 0:
+                    box = Box(Fraction(end), Fraction(end))
+                elif at_end is not None:
+                    low, high = sign(box.lo), sign(box.hi)
+                    if low is not None and low != 0 and low != at_end:
+                        box = Box(box.lo, Fraction(end))
+                    elif high is not None and high != 0 and high != at_end:
+                        box = Box(Fraction(end), box.hi)
+        result.append(box)
+    return tuple(result)
+
+
+def _separated(boxes):
+    boxes = tuple(sorted(boxes, key=lambda box: (box.lo, box.hi)))
+    if any(not a.hi < b.lo for a, b in zip(boxes, boxes[1:])):
+        _refuse("exact root enclosures are not separated")
+    return boxes
+
+
+# -- elliptic arcs ----------------------------------------------------------------
+
+def _harmonic_value(engine, coefficients, angle):
+    c0, c1, s1, c2, s2 = coefficients
+    sine, cosine = engine.sincos(angle)
+    sine2, cosine2 = engine.sincos(2*angle)
+    return engine.add(c0, engine.add(
+        engine.add(engine.mul(c1, cosine), engine.mul(s1, sine)),
+        engine.add(engine.mul(c2, cosine2), engine.mul(s2, sine2))))
+
+
+def _prove_harmonic_band(coefficients, start, end, lower, upper, check):
+    if not any(coefficients):
+        return
+    total = sum(map(abs, coefficients))
+    if total <= upper and (lower is None or -total >= lower):
+        return
+    c0, c1, s1, c2, s2 = coefficients
+    derivative = abs(c1)+abs(s1)+2*(abs(c2)+abs(s2))
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            for count in (16, 32, 64, 128):
+                step = (end-start)/count
+                high, low = None, None
+                for i in range(count+1):
+                    check()
+                    value = _harmonic_value(engine, coefficients, start+i*step)
+                    if value.lo > upper or (lower is not None and value.hi < lower):
+                        _refuse("the arc leaves the tolerance band of the support, not on support within tolerance")
+                    high = value.hi if high is None else max(high, value.hi)
+                    low = value.lo if low is None else min(low, value.lo)
+                slack = derivative*step/2
+                if high+slack <= upper and (lower is None or low-slack >= lower):
+                    return
+        except _BudgetExhausted:
+            continue
+    _refuse("the whole-arc support band is not decided")
+
+
+def _arc_roots(coefficients, start, sweep, check):
+    from .r4_support_events import lifted_harmonic_roots
+
+    if not any(coefficients):
+        _refuse("the arc lies exactly on the support but finite stations were published")
+    # Fail-closed limit: roots are sought only 1/8 of the sweep beyond each end. On a very short
+    # arc (sweep far below tol/speed) a contact that main clamps onto an end can lie further out,
+    # so its station has no root to match and the answer is a typed refusal.
+    extension = Fraction(1, 8)
+    boxes = lifted_harmonic_roots(coefficients, start-extension*sweep, sweep*(1+2*extension), check)
+    scale = 1+2*extension
+    boxes = _separated(Box(box.lo*scale-extension, box.hi*scale-extension) for box in boxes)
+
+    def sign(parameter):
+        for level in range(L_MAX+1):
+            try:
+                value = _harmonic_value(Canonical(level), coefficients, start+sweep*parameter)
+            except _BudgetExhausted:
+                continue
+            if value.lo > 0 or value.hi < 0:
+                return 1 if value.lo > 0 else -1
+        return None
+    return _split_at_ends(boxes, sign)
+
+
+def _arc_point_boxes(center, u, v, angle, hi=None):
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            sine, cosine = engine.sincos(engine.box(angle, hi))
+            return tuple(engine.add(c, engine.add(engine.mul(a, cosine), engine.mul(b, sine)))
+                         for c, a, b in zip(center, u, v, strict=True))
+        except _BudgetExhausted:
+            continue
+    _refuse("an arc point has no enclosure")
+
+
+# -- correspondence ---------------------------------------------------------------
+
+def _half_ulp(magnitude):
+    """Exactly half the binary64 ulp at the magnitude ``magnitude >= 0`` (subnormal spacing below 2^-1022)."""
+    m = Fraction(magnitude)
+    if m < Fraction(1, 2**1022):
+        return Fraction(1, 2**1075)
+    exponent = m.numerator.bit_length()-m.denominator.bit_length()
+    if Fraction(2)**exponent > m:
+        exponent -= 1                                   # floor(log2 m)
+    return Fraction(2)**(min(exponent, 1023)-53)
+
+
+class _Residual:
+    """A station's residual to an exact contact (enclosure): per world coordinate an upper bound ``errors[i]``
+    of ``|P_i - C_i|`` and a lower bound ``magnitudes[i]`` of ``|C_i|`` over the enclosure, plus an L1
+    ``slack`` the enclosure adds on top of the coordinates (e.g. the curve's motion across a root bracket).
+    A plain slotted class without annotations: the planning ledger admits no annotation closures."""
+    __slots__ = ("slack", "errors", "magnitudes")
+
+    def __init__(self, slack, errors, magnitudes):
+        self.slack, self.errors, self.magnitudes = slack, tuple(errors), tuple(magnitudes)
+
+    def distance(self):
+        """Upper bound of the L1 distance ``|P - C|_1``."""
+        return self.slack+sum(self.errors)
+
+    def excess(self):
+        """Upper bound of ``sum_i max(0, |P_i - C_i| - ulp(C_i)/2)``: how far (L1) ``P`` lies beyond the
+        binary64 rounding cell of the exact contact.  Each coordinate forgives only its own half ulp, taken
+        at the smallest magnitude of the enclosure (fail closed)."""
+        return self.slack+sum(max(Fraction(0), e-_half_ulp(m)) for e, m in zip(self.errors, self.magnitudes))
+
+
+def _excess(bound):
+    """``_Residual.excess``; a plain ``(distance, ...)`` residual has no per-coordinate data: its distance."""
+    return bound.excess() if isinstance(bound, _Residual) else Fraction(bound[0])
+
+
+def _match(published, roots, tolerance, radius, residual, check):
+    """Order-preserving one-to-one correspondence of main's stations and exact roots.
+
+    ``residual(station, root)`` returns a ``_Residual`` of the published world point
+    at ``station`` against the exact contact (or a plain ``(distance, ...)`` tuple,
+    then read without rounding forgiveness).  A pairing is accepted iff
+    ``_Residual.excess() <= tolerance`` exactly (owner decision 122a, rule S1-b).
+    ``radius`` is unused (kept for the call signature).
+    """
+    published = tuple(published)
+    if any(not 0 <= station <= 1 for station in published):
+        _refuse("published station lies outside the curve")
+    if any(not a < b for a, b in zip(published, published[1:])):
+        _refuse("published stations are not strictly increasing")
+
+    def optional(root):
+        return root.hi < 0 or root.lo > 1
+
+    cache = {}
+
+    def within(station, box):
+        try:
+            bound = residual(station, box)
+        except R4MemberSupportRefusal:
+            return False  # no enclosure for this pairing: another pairing may still prove the answer
+        # rule S1-b: the published point lies within ``tol`` (L1) of the binary64 rounding cell of the exact
+        # contact; no scale-wide allowance, so no coordinate (axial or not) pays for another's error
+        return _excess(bound) <= tolerance
+
+    def fits(i, j):
+        if (i, j) not in cache:
+            check()
+            station, root = published[i], roots[j]
+            # a root that may lie beyond an end is only matched by main's clamp station
+            if (root.lo < 0 and station != 0) or (root.hi > 1 and station != 1):
+                # Owner decision 111: with both R4 contexts off, a contact wholly beyond an end but inside main's
+                # own 32 eps end window (no station is owed to it) may also stand behind any station within the
+                # bound: main's float root of a contact 5e-18 past the end lands at 1 - 2 ulp, its point 2e-16
+                # from the exact contact.  Farther exterior roots keep the clamp rule (Codex r1).
+                # The station itself must lie in the same end window (Codex R2): a coordinate-scaled distance
+                # allowance alone would let an interior station stand for the exterior root.
+                beyond = (-END_WINDOW <= root.lo and root.hi < 0 and station <= END_WINDOW
+                          or 1 < root.lo and root.hi <= 1+END_WINDOW and station >= 1-END_WINDOW)
+                cache[i, j] = beyond and _r4_contexts_off() and within(station, root)
+            else:
+                cache[i, j] = within(station, root)
+        return cache[i, j]
+
+    def run_fits(i, j, k):
+        # the whole curve between the first and last root of a run stays within the bound
+        if k == j:
+            return True
+        check()
+        return within(published[i], Box(roots[j].lo, roots[k].hi))
+
+    reachable = {(len(published), len(roots))}
+    for j in range(len(roots)-1, -1, -1):
+        if optional(roots[j]) and (len(published), j+1) in reachable:
+            reachable.add((len(published), j))
+    for i in range(len(published)-1, -1, -1):
+        for j in range(len(roots)-1, -1, -1):
+            if (i, j+1) in reachable and optional(roots[j]):
+                reachable.add((i, j))
+                continue
+            # one station may stand for a run of consecutive roots: every curve point from
+            # the first to the last root of the run lies within the station's bound
+            k = j
+            while k < len(roots) and fits(i, k):
+                if (i+1, k+1) in reachable and run_fits(i, j, k):
+                    reachable.add((i, j))
+                    break
+                k += 1
+    if (0, 0) not in reachable:
+        _refuse("published stations do not correspond to the exact roots within the bound")
+
+
+BRANCH_BOUND_SCALE = 4
+"""Decision 49: a branch station is main's publication of an exact contact when its point lies within
+``BRANCH_BOUND_SCALE * tolerance`` (L1, plus rounding) of the contact.  Main accepts a station whose
+first-order implicit distance to ``other`` is at most ``tolerance`` (Euclidean); along a curve that
+crosses ``other`` at an angle ``theta`` that is ``tolerance / sin(theta)`` from the contact, and L1 is
+at most ``sqrt(3)`` times Euclidean, so 4 covers every crossing steeper than ``asin(sqrt(3)/4)``
+(about 26 degrees).  Beyond it the answer is the typed refusal, except for the stations of decision 67
+(``FOLD_GRAZING_BOUND_SCALE``)."""
+
+
+FOLD_GRAZING_BOUND_SCALE = 16
+"""Decision 67 (amends 62 and 65): a fold-end or grazing station is published when its point is proved
+within ``FOLD_GRAZING_BOUND_SCALE * tolerance`` (L1, plus rounding) of the one exact contact it stands
+for (the distance bound, proved from the contact's enclosure).
+
+Eligibility, not part of that bound: fold-end is station 0 or 1 at a chart end declared a fold by the
+parameterization (the contact may then be a ghost of decision 62); grazing is a station whose point
+satisfies ``Q^2 <= (tolerance + rounding)^2 |grad Q|^2`` exactly, in world space, for the other support's
+stored (or authored cone) equation.  That is not main's float test in the reference frame: a station of a
+transformed curve inside main's band but outside this one keeps ``BRANCH_BOUND_SCALE``.
+
+The wider bound serves one station for one contact (a run of contacts and a contact published twice keep
+``BRANCH_BOUND_SCALE``), and only the station's nearest one: every other common point of the two
+equations on the first support's rulings, anywhere on them (either branch, inside the chart or not; a
+complex pair by its real part), is proved farther from the station than ``NEAREST_SLACK`` times the
+distance bound to the paired contact.  So a station main made for a nearer neighbour is not counted for a
+contact main missed.  The limit of that statement is the slack: of two contacts equally far to 1 part in
+1024 (main's one station midway, e.g. either side of a chart end), the station may stand for either."""
+
+
+NEAREST_SLACK = Fraction(1023, 1024)
+
+
+FOLD_REACH = Fraction(1, 2**20)
+"""Decision 62: how close (in the normalized chart) to a chart end a no-contact root (sibling branch or
+complex point, see ``_certify_branch``) must lie for that end's station to stand for it."""
+
+
+def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
+                  fold_end=None, grazing=None, nearest=None):
+    """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
+    (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
+    only when they differ), a root beyond a chart end may be published by any station within the
+    bound, and the bound is ``scale * tolerance``.
+
+    ``ghosts`` holds the ids of roots that are no contact of this branch (decision 62: the common root
+    is on the sibling branch, or a complex point of this branch's ruling, at a chart-end fold): they
+    need no station, and only the station at the chart end within ``FOLD_REACH`` of the root may stand
+    for one, when its published point lies within the same bound of the (complex) contact.
+
+    ``fold_end(station)`` and ``grazing(station)`` name the stations of decision 67, which may stand for
+    one contact (a ghost: fold-end only) within ``FOLD_GRAZING_BOUND_SCALE * tolerance``, when
+    ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``)."""
+    scale = BRANCH_BOUND_SCALE if scale is None else scale
+    published = tuple(published)
+    if any(not 0 <= station <= 1 for station in published):
+        _refuse("published station lies outside the curve")
+    if any(not a < b for a, b in zip(published, published[1:])):
+        _refuse("published stations are not strictly increasing")
+    bound = scale*Fraction(tolerance)
+
+    def optional(root):
+        return root.hi < 0 or root.lo > 1 or id(root) in ghosts
+
+    def at_end(station, root):
+        end = Fraction(station)
+        return end in (0, 1) and end-FOLD_REACH <= root.lo and root.hi <= end+FOLD_REACH
+
+    cache, memo = {}, {}
+
+    def within(station, box, reach=bound):
+        try:
+            excess = _excess(residual(station, box))
+        except R4MemberSupportRefusal:
+            return False
+        return excess <= reach              # rule S1-b with the branch reach, as in ``_match``
+
+    def fits_wide(i, j):
+        if (i, j, "wide") not in cache:
+            check()
+            station, ghost = published[i], id(roots[j]) in ghosts
+            named = fold_end is not None and fold_end(station) and (not ghost or at_end(station, roots[j]))
+            if not named and not ghost:
+                named = grazing is not None and grazing(station)
+            cache[i, j, "wide"] = (named and within(station, roots[j], FOLD_GRAZING_BOUND_SCALE*Fraction(tolerance))
+                                   and nearest is not None and nearest(station, roots[j]))
+        return cache[i, j, "wide"]
+
+    def fits(i, j):
+        if (i, j) not in cache:
+            check()
+            if id(roots[j]) in ghosts and not at_end(published[i], roots[j]):
+                cache[i, j] = False
+            else:
+                cache[i, j] = within(published[i], roots[j])
+        return cache[i, j]
+
+    def run_fits(i, j, k):
+        # the span bound holds for every branch point from the run's first to its last root, so a ghost
+        # inside a run is covered by it without being published (it needs no station)
+        return k == j or within(published[i], Box(roots[j].lo, roots[k].hi))
+
+    def ok(i, j, covered):
+        key = (i, j, covered)
+        if key in memo:
+            return memo[key]
+        if i == len(published):
+            result = all(optional(roots[m]) or (m == j and covered) for m in range(j, len(roots)))
+        elif j == len(roots):
+            result = False
+        else:
+            result = (optional(roots[j]) or covered) and ok(i, j+1, False)
+            if not result and not covered and fits_wide(i, j):
+                result = ok(i+1, j+1, False)        # decision 67: one station for one contact
+            k = j
+            while not result and k < len(roots) and (fits(i, k) or (k > j and id(roots[k]) in ghosts)):
+                if run_fits(i, j, k):
+                    result = ok(i+1, k+1, False) or ok(i+1, k, True)
+                k += 1
+        memo[key] = result
+        return result
+    if not ok(0, 0, False):
+        _refuse("published stations do not correspond to the exact roots within the bound")
+
+
+# -- general harmonics (for the quadric band of an arc) ------------------------------
+
+def _harmonic_product(first, second):
+    """Product of trigonometric polynomials {k: (cos coefficient, sin coefficient)}."""
+    result = {}
+
+    def add(k, a, b):
+        if k < 0:
+            k, b = -k, -b
+        old = result.get(k, (Fraction(0), Fraction(0)))
+        result[k] = (old[0]+a, old[1]+(0 if k == 0 else b))
+    for j, (a1, b1) in first.items():
+        for k, (a2, b2) in second.items():
+            add(j-k, (a1*a2+b1*b2)/2, (b1*a2-a1*b2)/2)
+            add(j+k, (a1*a2-b1*b2)/2, (a1*b2+b1*a2)/2)
+    return result
+
+
+def _harmonic_sum(*terms):
+    result = {}
+    for factor, term in terms:
+        for k, (a, b) in term.items():
+            old = result.get(k, (Fraction(0), Fraction(0)))
+            result[k] = (old[0]+factor*a, old[1]+factor*b)
+    return result
+
+
+def _prove_nonnegative_harmonic(harmonic, start, end, check):
+    """Prove sum a_k cos(k x)+b_k sin(k x) >= 0 on [start, end] by enclosures and a Lipschitz bound."""
+    if not any(a or b for a, b in harmonic.values()):
+        return
+    constant = harmonic.get(0, (Fraction(0), Fraction(0)))[0]
+    if constant >= sum(abs(a)+abs(b) for k, (a, b) in harmonic.items() if k):
+        return
+    derivative = sum(k*(abs(a)+abs(b)) for k, (a, b) in harmonic.items())
+    for level in range(L_MAX+1):
+        engine = Canonical(level)
+        try:
+            for count in (16, 32, 64, 128):
+                step = (end-start)/count
+                low = None
+                for i in range(count+1):
+                    check()
+                    angle = start+i*step
+                    value = Box(Fraction(0), Fraction(0))
+                    for k, (a, b) in harmonic.items():
+                        if k == 0:
+                            value = engine.add(value, a)
+                            continue
+                        sine, cosine = engine.sincos(k*angle)
+                        value = engine.add(value, engine.add(engine.mul(a, cosine), engine.mul(b, sine)))
+                    if value.hi < 0:
+                        _refuse("the arc leaves the tolerance band of the support, not on support within tolerance")
+                    low = value.lo if low is None else min(low, value.lo)
+                if low-derivative*step/2 >= 0:
+                    return
+        except _BudgetExhausted:
+            continue
+    _refuse("the whole-arc support band is not decided")
+
+
+def _polynomial_product(p, q):
+    result = [Fraction(0)]*(len(p)+len(q)-1)
+    for i, a in enumerate(p):
+        for j, b in enumerate(q):
+            result[i+j] += a*b
+    return result
+
+
+def _polynomial_sum(length, *terms):
+    result = [Fraction(0)]*length
+    for factor, term in terms:
+        for i, value in enumerate(term):
+            result[i] += factor*value
+    return result
+
+
+def certify_quadric_support(curve, quadric, tolerance, published, coefficients, origin, check, *, authored=None):
+    with solve_contexts():
+        return _proved(lambda guarded: _certify_quadric(curve, quadric, tolerance, published, coefficients,
+                                                        origin, guarded, authored),
+                       _contexts_off_check(outside_solve(check)))
+
+
+def authored_cone_relative(quadric, authored, frame_origin):
+    """Exact ``(M, l, c)`` about ``frame_origin`` of the authored cone (R4 decision 40).
+
+    ``authored`` is ``(radius_start, radius_end, height)``: the slope is the
+    exact ``(r1 - r0)/h`` of the stored doubles, not main's rounded
+    ``fl((r1 - r0)/h)``. Origin and axis are the stored ones, the axis read
+    as unit exactly as main's cone form reads it (``Q(w) = w.w - (1 + k^2)
+    (a.w)^2 - 2 r0 k a.w - r0^2``).
+    """
+    r0, r1, height = (Fraction(value) for value in authored)
+    if height == 0:
+        _refuse("a cone needs a nonzero height")      # a signed height is valid: slope (r1-r0)/h
+    k = (r1-r0)/height
+    a = exact_vector(quadric.axis)
+    d = tuple(Fraction(f)-Fraction(o) for f, o in zip(frame_origin, quadric.origin, strict=True))
+    m = tuple(tuple(Fraction(int(i == j))-(1+k*k)*a[i]*a[j] for j in range(3)) for i in range(3))
+    l_own = tuple(-r0*k*c for c in a)
+    md = tuple(sum(m[i][j]*d[j] for j in range(3)) for i in range(3))
+    linear = tuple(md[i]+l_own[i] for i in range(3))
+    constant = sum(d[i]*md[i] for i in range(3))+2*sum(l_own[i]*d[i] for i in range(3))-r0*r0
+    return m, linear, constant
+
+
+def _certify_quadric(curve, quadric, tolerance, published, coefficients, origin, check, authored=None):
+    """Prove main's ``curve_quadric_roots`` answer for a line, Bezier path or elliptic arc.
+
+    ``coefficients`` is main's exact support equation of the curve (power basis
+    in t, or the harmonic tuple (c0, c1, s1, c2, s2) of an arc), ``origin`` the
+    float point main expanded the quadric about. ``None`` is proved as main's
+    first-order band ``|Q(C)| <= tol*|grad Q(C)|`` at every curve point (main
+    tested nine samples); stations as in ``certify_cylinder_support``.
+    On a cylinder-kind support this is a publication approximation: the radial
+    distance may exceed ``r + tol`` by less than ``tol^2/(2r)`` (at most
+    ``tol/16`` for ``r >= 8*tol``); see the module header.
+    With ``authored`` cone data the proof is against the authored cone, not
+    the rounded ``quadric`` main computed with (R4 decision 40).
+    """
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+
+    check()
+    tol = _scalar(tolerance)
+    if tol < 0:
+        _refuse("negative tolerance")
+    if authored is not None:
+        from .quadric_events import exact_curve_equation
+
+        def exact_relative(frame_origin):
+            return authored_cone_relative(quadric, authored, frame_origin)
+        coefficients, origin = exact_curve_equation(curve, exact_relative)
+        matrix, linear, _constant = exact_relative(origin)
+    else:
+        matrix, linear, _constant = quadric.exact_relative(origin)
+    if any(matrix[i][j] != matrix[j][i] for i in range(3) for j in range(i)):
+        _refuse("a quadric with a nonsymmetric matrix has no certified expansion")
+    if isinstance(curve, EllipticArc):
+        start, sweep = _scalar(curve.start_angle), _scalar(curve.sweep_angle)
+        if sweep == 0:
+            _refuse("zero arc sweep")
+        center, u, v = (exact_vector(curve.center), exact_vector(curve.u_vector),
+                        exact_vector(curve.v_vector))
+        if published is None:
+            o = exact_vector(origin)
+            offset = [{0: (c-q, Fraction(0)), 1: (a, b)} for c, q, a, b in zip(center, o, u, v)]
+            c0, c1, s1, c2, s2 = coefficients
+            value = {0: (c0, Fraction(0)), 1: (c1, s1), 2: (c2, s2)}
+            gradient = [_harmonic_sum((1, {0: (linear[i], Fraction(0))}),
+                                      *((matrix[i][j], offset[j]) for j in range(3))) for i in range(3)]
+            band = _harmonic_sum((4*tol*tol, _harmonic_sum(*((1, _harmonic_product(g, g)) for g in gradient))),
+                                 (-1, _harmonic_product(value, value)))
+            _prove_nonnegative_harmonic(band, *sorted((start, start+sweep)), check)
+            return None
+        _certify_arc_roots(curve, tuple(coefficients), center, u, v, start, sweep, tol, published, check)
+        return published
+    # Owner decision 79 part 2 (stated, not fixed): the first-order band below is not a
+    # length band.  On a cone it can accept a line up to 1.0165*tol off (measured).
+    if isinstance(curve, (LinePath, BezierPath)):
+        points = (curve.start, curve.end) if isinstance(curve, LinePath) else curve.controls
+        controls = tuple(exact_vector(point) for point in points)
+        if published is None:
+            o = exact_vector(origin)
+            power = bezier_power(tuple(tuple(x-q for x, q in zip(point, o)) for point in controls))
+            coordinates = [[power[k][i] for k in range(len(power))] for i in range(3)]
+            gradient = [_polynomial_sum(len(power), (1, [linear[i]]),
+                                        *((matrix[i][j], coordinates[j]) for j in range(3))) for i in range(3)]
+            value = list(coefficients)
+            length = 2*len(value)-1
+            band = _polynomial_sum(length,
+                                   *((4*tol*tol, _polynomial_product(g, g)) for g in gradient),
+                                   (-1, _polynomial_product(value, value)))
+            _prove_polynomial_band(band, Fraction(0), None, check)
+            return None
+        _certify_polynomial_roots(controls, tuple(coefficients), tol, curve, published, check)
+        return published
+    _refuse("the member curve type has no certified quadric support proof")
+
+
+def _box_residual(position, boxes, slack=Fraction(0)):
+    """``_Residual`` of the exact point ``position`` against per-coordinate contact enclosures ``boxes``."""
+    errors = tuple(max(abs(value-box.lo), abs(value-box.hi)) for value, box in zip(position, boxes, strict=True))
+    magnitudes = tuple(min(abs(box.lo), abs(box.hi)) if box.lo > 0 or box.hi < 0 else Fraction(0)
+                       for box in boxes)
+    return _Residual(slack, errors, magnitudes)
+
+
+def _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, tol, published, check):
+    roots = _arc_roots(coefficients, start, sweep, check)
+
+    def residual(station, root):
+        position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
+        low, high = sorted((start+sweep*root.lo, start+sweep*root.hi))
+        return _box_residual(position, _arc_point_boxes(center, u, v, low, high))
+    _match(published, roots, tol, Fraction(0), residual, check)
+
+
+def _certify_polynomial_roots(controls, coefficients, tol, curve, published, check):
+    roots = _polynomial_roots(coefficients, check)
+    power = bezier_power(controls)
+
+    def point(parameter):
+        total = (Fraction(0),)*3
+        for vector in reversed(power):
+            total = tuple(t*parameter+a for t, a in zip(total, vector, strict=True))
+        return total
+
+    def residual(station, root):
+        position = exact_vector(tuple(float(value) for value in curve.evaluate(station)))
+        reach = max(abs(root.lo), abs(root.hi))
+        speed = sum(k*_l1(vector)*reach**(k-1) for k, vector in enumerate(power) if k)
+        slack = speed*(root.hi-root.lo)
+        contact = point(root.lo)
+        # every contact of the bracket lies within ``slack`` (L1) of ``contact``: its coordinates are charged
+        # in full, and each coordinate's half ulp is read at the bracket's smallest magnitude
+        return _Residual(slack, tuple(abs(a-b) for a, b in zip(position, contact, strict=True)),
+                         tuple(max(Fraction(0), abs(c)-slack) for c in contact))
+    _match(published, roots, tol, Fraction(0), residual, check)
+
+
+class _CheckRaised(Exception):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+
+def _proved(body, check):
+    """Run a proof; caller cancellations pass through, every other failure is the typed refusal."""
+    def guarded():
+        try:
+            check()
+        except BaseException as error:
+            raise _CheckRaised(error) from None
+    try:
+        return body(guarded)
+    except _CheckRaised as raised:
+        error = raised.error
+        context = error.__context__
+        try:
+            raise error
+        finally:
+            error.__context__ = context
+    except R4MemberSupportRefusal:
+        raise
+    except Exception as error:
+        raise R4MemberSupportRefusal(
+            f"member support: proof failed ({type(error).__name__}: {error})") from error
+
+
+def certify_cylinder_support(curve, support, tolerance, published, check, *, certify_roots=True):
+    """Return main's ``published`` answer unchanged once it is proved; refuse otherwise.
+
+    ``certify_roots=False`` is for callers that only read whether the answer
+    is the whole-curve certificate ``None``: a tuple is then returned
+    unchecked, because those callers reject it as they did on main.
+    """
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+
+    if published is not None and not certify_roots:
+        return published
+    with solve_contexts():
+        return _proved(lambda guarded: _certify_cylinder(curve, support, tolerance, published, guarded),
+                       _contexts_off_check(outside_solve(check)))
+
+
+#: Owner decision 111 (both R4 contexts off): the caller's cancellation callback is polled once per this many
+#: internal proof checks, so a proof that ends within the stride adds no poll to main's count (main ran no proof;
+#: Codex finding 4 pins the poll count); a long proof is still cancelled at every stride-th check.  With a
+#: context on the callback is polled at every check, as before.
+OFF_POLL_STRIDE = 1024
+
+
+def _contexts_off_check(check):
+    """``check`` itself with a context on; with both contexts off every ``OFF_POLL_STRIDE``-th call of it."""
+    if not _r4_contexts_off():
+        return check
+    calls = [0]
+
+    def strided():
+        calls[0] += 1
+        if calls[0] % OFF_POLL_STRIDE == 0:
+            check()
+    return strided
+
+
+def _certify_cylinder(curve, support, tolerance, published, check):
+    from .arrangement_geometry import BezierPath, LinePath
+    from .exact_curves import EllipticArc
+
+    check()
+    origin, axis, norm, radius = _radial_data(support)
+    lower, upper = _band(support, tolerance)
+    if isinstance(curve, EllipticArc):
+        coefficients = _harmonic_coefficients(curve, origin, axis, norm, radius)
+        start, sweep = _scalar(curve.start_angle), _scalar(curve.sweep_angle)
+        if sweep == 0:
+            _refuse("zero arc sweep")
+        if published is None:
+            _prove_harmonic_band(coefficients, *sorted((start, start+sweep)), lower, upper, check)
+            return None
+        center, u, v = (exact_vector(curve.center), exact_vector(curve.u_vector),
+                        exact_vector(curve.v_vector))
+        _certify_arc_roots(curve, coefficients, center, u, v, start, sweep, _scalar(tolerance),
+                           published, check)
+        return published
+    if isinstance(curve, (LinePath, BezierPath)):
+        points = (curve.start, curve.end) if isinstance(curve, LinePath) else curve.controls
+        controls = tuple(exact_vector(point) for point in points)
+        radial = tuple(_radial_point(point, origin, axis, norm) for point in points)
+        coefficients = _power_coefficients(radial, radius)
+        if published is None:
+            _prove_polynomial_band(coefficients, lower, upper, check)
+            return None
+        _certify_polynomial_roots(controls, coefficients, _scalar(tolerance), curve, published, check)
+        return published
+    _refuse("the member curve type has no certified cylinder support proof")
+
+
+# -- branch curves (QuadricIntersectionCurve, BezierQuadricCurve) ------------------------------
+#
+# A branch is one root ``s = (-B + branch*sqrt(B^2 - 4AC))/(2A)`` of ``Q2(P(u) + s D(u)) = 0`` over
+# the rulings ``P(u) + s D(u)`` of its first support (``u`` an angle, or the Bezier parameter t).
+# The curve is the curve's own stored data read as rationals: the first support's exact rows and the
+# plan's second quadric.  Main's ``roots_on`` answer is proved here against ``other`` exactly
+# (the world quadric pulled back through the exact transform):
+#
+# * ``None`` only by declared identity: ``other`` is one of the curve's two parent supports
+#   (equal stored data, or an exactly proportional equation in the reference frame).  Nine samples
+#   are not evidence; anything else is the typed refusal.
+# * A tuple as in ``certify_cylinder_support``: the exact contacts are the roots of the resultant
+#   of the two ruling quadratics whose common ruling point lies on this branch (the sign of
+#   ``2 A s + B`` decided by interval arithmetic); an undecided membership is the typed refusal.
+
+def _padd(*polys):
+    size = max(len(p) for p in polys)
+    return [sum((p[i] for p in polys if i < len(p)), Fraction(0)) for i in range(size)]
+
+
+def _pscale(p, k):
+    return [k*v for v in p]
+
+
+def _pmul(p, q):
+    return _polynomial_product(p, q)
+
+
+def _pzero(p):
+    return not any(p)
+
+
+def _ptrim(p):
+    p = list(p)
+    while len(p) > 1 and p[-1] == 0:
+        p.pop()
+    return p
+
+
+def _identity_transform(transform):
+    return tuple(tuple(float(v) for v in row) for row in transform) == (
+        (1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+
+
+def _reference_form(other, transform, origin, world=None):
+    """Exact ``(M, l, c)`` of the world quadric ``other`` in the curve's reference frame about ``origin``.
+
+    ``world`` is the quadric's exact world form about the world origin when it is not ``other``'s
+    stored equation (the authored cone of R4 decision 40)."""
+    m, l, c = _symmetric_form(other.exact_relative((0., 0., 0.)) if world is None else world)
+    rows = [[_scalar(v) for v in row] for row in transform]
+    if rows[3] != [0, 0, 0, 1]:
+        _refuse("a branch transform must be affine")
+    r = [row[:3] for row in rows[:3]]
+    p = [sum(r[i][j]*origin[j] for j in range(3))+rows[i][3] for i in range(3)]       # world image of origin
+    mr = [[sum(m[i][k]*r[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+    matrix = tuple(tuple(sum(r[k][i]*mr[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+    mp = [sum(m[i][j]*p[j] for j in range(3))+l[i] for i in range(3)]
+    linear = tuple(sum(r[k][i]*mp[k] for k in range(3)) for i in range(3))
+    constant = sum(p[i]*sum(m[i][j]*p[j] for j in range(3)) for i in range(3))+2*sum(l[i]*p[i] for i in range(3))+c
+    return matrix, linear, constant
+
+
+def _proportional(first, second):
+    a = [v for row in first[0] for v in row]+list(first[1])+[first[2]]
+    b = [v for row in second[0] for v in row]+list(second[1])+[second[2]]
+    pivot = next((i for i, v in enumerate(a) if v), None)
+    if pivot is None or not b[pivot]:
+        return False
+    k = b[pivot]/a[pivot]
+    return all(k*x == y for x, y in zip(a, b, strict=True))
+
+
+def _scalar(value):
+    """A stored scalar exactly, also from a 0-d array (unwrapped, never rounded)."""
+    if getattr(value, "shape", None) == ():
+        value = value.item()
+    return Fraction(value)
+
+
+def _symmetric_form(form, origin=None):
+    """``(M, l, c)`` with ``M`` replaced by its exact symmetric part (``x.Mx`` is unchanged, while the
+    ruling expansion ``2 P.M D`` and every shift assume symmetry), shifted to ``origin``."""
+    m, l, c = form
+    m = tuple(tuple((m[i][j]+m[j][i])/2 for j in range(3)) for i in range(3))
+    if origin is None:
+        return m, tuple(l), c
+    f = tuple(Fraction(v) for v in origin)
+    mf = tuple(sum(m[i][j]*f[j] for j in range(3)) for i in range(3))
+    return (m, tuple(l[i]+mf[i] for i in range(3)),
+            sum(f[i]*mf[i] for i in range(3))+2*sum(l[i]*f[i] for i in range(3))+c)
+
+
+def _nonsymmetric(support):
+    m = support.exact_relative((0., 0., 0.))[0]
+    return any(m[i][j] != m[j][i] for i in range(3) for j in range(i))
+
+
+def _support_form(support, origin):
+    """Exact symmetric ``(M, l, c)`` of a stored support about ``origin`` (read about the world origin, where
+    no shift touches the stored coefficients, then shifted symmetrically)."""
+    return _symmetric_form(support.exact_relative((0., 0., 0.)), origin)
+
+
+def _sincos_box(engine, angle):
+    """``engine.sincos`` over a box, also where the box straddles a quadrant boundary ``k pi/2``.
+
+    A box narrower than ``pi/2`` holds at most one such boundary.  There one of sin and cos is a
+    zero (crossed monotonically: the hull of the end values encloses it) and the other an extremum
+    +-1 (its end values have that sign: the hull is extended to it)."""
+    try:
+        return engine.sincos(angle)
+    except _BudgetExhausted:
+        angle = engine.box(angle)
+        if angle.hi-angle.lo >= Fraction(3, 2):
+            raise
+    first, second = engine.sincos(engine.box(angle.lo)), engine.sincos(engine.box(angle.hi))
+    result = []
+    for a, b in zip(first, second):
+        lo, hi = min(a.lo, b.lo), max(a.hi, b.hi)
+        if a.lo > 0 and b.lo > 0:
+            hi = Fraction(1)
+        elif a.hi < 0 and b.hi < 0:
+            lo = Fraction(-1)
+        elif not (a.hi < 0 < b.lo or b.hi < 0 < a.lo):
+            lo, hi = Fraction(-1), Fraction(1)      # an end value of undecided sign: no claim
+        result.append(Box(lo, hi))
+    return tuple(result)
+
+
+class _Branch:
+    """Exact data of a branch curve in its reference frame."""
+
+    def __init__(self, curve):
+        from .quadric_curves import QuadricIntersectionCurve
+        plan = curve.plan()
+        self.curve, self.branch = curve, curve.branch
+        self.angular = isinstance(curve, QuadricIntersectionCurve)
+        first = curve.first
+        if self.angular:
+            self.origin = exact_vector(first.origin)
+            p_rows, d_rows, _reach = first.exact_rows()
+            self.p_rows, self.d_rows = p_rows, d_rows
+            self.start, self.sweep = _scalar(curve.start_angle), _scalar(curve.sweep_angle)
+        else:
+            self.origin = exact_vector(first.origin)       # a plane ruled support's origin is exact rational
+            self.power = first.exact_power()
+            self.direction = exact_vector(first.direction)
+            self.start, self.sweep = _scalar(curve.start), _scalar(curve.sweep)
+        if self.sweep == 0:
+            _refuse("zero branch chart")
+        from .quadric_algebra import QuadricSupport
+        parents = [plan.second]+([QuadricSupport.from_surface(first.quadric())] if self.angular else [])
+        if any(_nonsymmetric(support) for support in parents):
+            # main's plan and rows expand the stored nonsymmetric matrix as if symmetric: the curve is not
+            # the exact intersection of its supports, so nothing about it is certified
+            _refuse("a branch of a support with a nonsymmetric matrix is not certified")
+        self.second_form = _support_form(plan.second, self.origin)
+        self.transform = curve.transform
+
+    # polynomial rulings (angular: times w = 1 + x^2, x = tan(u/2))
+    def ruling_polynomials(self):
+        if self.angular:
+            w, cos_w, sin_w = [1, 0, 1], [1, 0, -1], [0, 2]
+            def row(rows):
+                return [_padd(_pscale(w, rows[0][i]), _pscale(cos_w, rows[1][i]), _pscale(sin_w, rows[2][i]))
+                        for i in range(3)]
+            return row(self.p_rows), row(self.d_rows), [Fraction(1), Fraction(0), Fraction(1)]
+        p = [[vector[i] for vector in self.power] for i in range(3)]
+        return p, [[value] for value in self.direction], [Fraction(1)]
+
+    def abc_polynomials(self, form):
+        m, l, c = form
+        p, d, w = self.ruling_polynomials()
+
+        def bilinear(u, v):
+            return _padd(*(_pscale(_pmul(u[i], v[j]), m[i][j]) for i in range(3) for j in range(3) if m[i][j]),
+                         [Fraction(0)])
+
+        def linear(u):
+            return _padd(*(_pscale(u[i], l[i]) for i in range(3)), [Fraction(0)])
+        a = bilinear(d, d)
+        b = _pscale(_padd(bilinear(p, d), _pmul(w, linear(d))), 2)
+        cc = _padd(bilinear(p, p), _pscale(_pmul(w, linear(p)), 2), _pscale(_pmul(w, w), c))
+        return a, b, cc
+
+    # interval rulings at a parameter box
+    def ruling_boxes(self, engine, box):
+        if self.angular:
+            sine, cosine = _sincos_box(engine, box)
+            def row(rows):
+                return [engine.add(rows[0][i], engine.add(engine.mul(rows[1][i], cosine), engine.mul(rows[2][i], sine)))
+                        for i in range(3)]
+            return row(self.p_rows), row(self.d_rows)
+        p = []
+        for i in range(3):
+            total = engine.box(Fraction(0))
+            for vector in reversed(self.power):
+                total = engine.add(engine.mul(total, box), vector[i])
+            p.append(total)
+        return p, [engine.box(value) for value in self.direction]
+
+    def abc_boxes(self, engine, form, p, d):
+        m, l, c = form
+
+        def bilinear(u, v):
+            total = engine.box(Fraction(0))
+            for i in range(3):
+                for j in range(3):
+                    if m[i][j]:
+                        total = engine.add(total, engine.mul(m[i][j], engine.mul(u[i], v[j])))
+            return total
+
+        def linear(u):
+            total = engine.box(Fraction(0))
+            for i in range(3):
+                if l[i]:
+                    total = engine.add(total, engine.mul(l[i], u[i]))
+            return total
+        return (bilinear(d, d), engine.mul(2, engine.add(bilinear(p, d), linear(d))),
+                engine.add(engine.add(bilinear(p, p), engine.mul(2, linear(p))), c))
+
+    def world(self, engine, y):
+        rows = [[_scalar(v) for v in row] for row in self.transform]
+        x = [engine.add(self.origin[i], y[i]) for i in range(3)]
+        return tuple(engine.add(rows[i][3], engine.add(engine.mul(rows[i][0], x[0]), engine.add(
+            engine.mul(rows[i][1], x[1]), engine.mul(rows[i][2], x[2])))) for i in range(3))
+
+
+def _resultant_polynomial(a2, b2, c2, a3, b3, c3):
+    """The common-root condition of two quadratics in s and its formal degree factor count."""
+    zero2, zero3 = _pzero(a2), _pzero(a3)
+    if zero2 and zero3:
+        return _padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 2
+    if zero3:
+        return _padd(_pmul(a2, _pmul(c3, c3)), _pscale(_pmul(b2, _pmul(b3, c3)), -1), _pmul(c2, _pmul(b3, b3))), 3
+    if zero2:
+        return _padd(_pmul(a3, _pmul(c2, c2)), _pscale(_pmul(b3, _pmul(b2, c2)), -1), _pmul(c3, _pmul(b2, b2))), 3
+    m = _padd(_pmul(a2, c3), _pscale(_pmul(a3, c2), -1))
+    ab = _padd(_pmul(a2, b3), _pscale(_pmul(a3, b2), -1))
+    bc = _padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1))
+    return _padd(_pmul(m, m), _pscale(_pmul(ab, bc), -1)), 4
+
+
+class _BranchRoot(Box):
+    """A chart box of one resultant root; ``source`` is its isolating interval in the resultant's
+    variable (``t``, or ``x = tan(u/2)``), or ``None`` for the root at ``u = pi`` (``x`` infinite)."""
+
+    def __init__(self, lo, hi, source=None):
+        super().__init__(lo, hi)
+        object.__setattr__(self, "source", source)
+
+
+def _vanishes_at(polynomial, factor, root, formal, check):
+    """Whether ``factor`` vanishes exactly at the resultant root of ``polynomial`` isolated by ``root``.
+
+    The common roots of the two are the roots of their exact gcd; the isolating interval holds one
+    root of ``polynomial``, so a gcd root inside it is that root.  At ``u = pi`` (``x`` infinite) a
+    factor of formal degree ``formal`` vanishes when its ``x^formal`` coefficient is zero.
+    """
+    from .exact_levels import _gcd
+    factor = _ptrim(factor)
+    if root.source is None:
+        return len(factor)-1 < formal
+    if _pzero(factor):
+        return True
+    lower, upper = root.source
+    if lower == upper:
+        return _value(factor, lower) == 0       # an exactly isolated rational root: evaluate exactly
+    common = _gcd(_ptrim(polynomial), factor)
+    if len(common) == 1:
+        return False
+    return bool(isolate_real_roots(common, tolerance=Fraction(1, 2**112), interval=root.source,
+                                   cancellation_check=lambda: _poll(check)))
+
+
+def _sign_at(polynomial, factor, root, formal, check):
+    """Sign of ``factor`` at the resultant root isolated by ``root``, where it does not vanish.
+
+    At ``u = pi`` it is the sign of the ``x^formal`` coefficient (the factor times the positive
+    ``w^(formal/2)``); otherwise ``factor`` has no root in the closed isolating interval (or the
+    sign is refused), so its sign there is its sign at an endpoint.
+    """
+    factor = _ptrim(factor)
+    if root.source is None:
+        value = factor[formal] if len(factor) > formal else Fraction(0)
+    else:
+        lower, upper = root.source
+        if lower != upper and isolate_real_roots(factor, tolerance=Fraction(1, 2**112), interval=(lower, upper),
+                                                 cancellation_check=lambda: _poll(check)):
+            _refuse("the sign of a factor at a contact is not separated")
+        value = _value(factor, lower)
+    if value == 0:
+        _refuse("the sign of a factor at a contact is not separated")
+    return 1 if value > 0 else -1
+
+
+def _branch_parameter_roots(data, polynomial, factors, check):
+    """Normalized chart boxes of every resultant root within an eighth of the chart beyond its ends."""
+    from math import ceil, floor
+    extension = Fraction(1, 8)
+    lower, upper = sorted((data.start-extension*data.sweep, data.start+(1+extension)*data.sweep))
+    roots = isolate_real_roots(_ptrim(polynomial), tolerance=Fraction(1, 2**112),
+                               cancellation_check=lambda: _poll(check))
+    if not data.angular:
+        boxes = [(Fraction(root.lower), Fraction(root.upper)) for root in roots]
+        boxes = [box for box in boxes if not (box[1] < lower or box[0] > upper)]
+        return _separated(_BranchRoot(*sorted(((lo-data.start)/data.sweep, (hi-data.start)/data.sweep)),
+                                      source=(lo, hi)) for lo, hi in boxes)
+    formal = 4*factors                      # each of A, B, C carries w^2, a degree-4 numerator
+    at_pi = len(_ptrim(polynomial))-1 < formal
+    for level in range(L_MAX+1):
+        check()
+        engine = Canonical(level)
+        try:
+            pi = engine.pi()
+            tau = engine.mul(pi, 2)
+            principal = [(Box(Fraction(0), Fraction(0)) if root.lower == root.upper == 0 else
+                          engine.mul(engine.atan(Box(Fraction(root.lower), Fraction(root.upper))), 2),
+                          (Fraction(root.lower), Fraction(root.upper))) for root in roots]
+            if at_pi:
+                principal.append((pi, None))
+            found = []
+            for angle, source in principal:
+                first = floor(engine.div(engine.sub(lower, angle.hi), tau).lo)
+                last = ceil(engine.div(engine.sub(upper, angle.lo), tau).hi)
+                if last-first > 16:
+                    _refuse("branch event lift exceeds the finite turn budget")
+                for turn in range(first, last+1):
+                    check()
+                    event = engine.add(angle, engine.mul(turn, tau))
+                    if event.hi < lower or event.lo > upper:
+                        continue
+                    found.append(_BranchRoot(*sorted(((event.lo-data.start)/data.sweep,
+                                                      (event.hi-data.start)/data.sweep)), source=source))
+            return _separated(found)
+        except (_BudgetExhausted, R4MemberSupportRefusal) as error:
+            if isinstance(error, R4MemberSupportRefusal) and level == L_MAX:
+                raise
+            continue
+    _refuse("branch event angles are not separated")
+
+
+def _contact(data, engine, root, other_form):
+    """Reference ruling point and membership (+1/-1 on which branch) of the common root at ``root``."""
+    lo, hi = sorted((data.start+data.sweep*root.lo, data.start+data.sweep*root.hi))
+    p, d = data.ruling_boxes(engine, engine.box(lo, hi))
+    a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+    a3, b3, c3 = data.abc_boxes(engine, other_form, p, d)
+    linear2, linear3 = data.linear2, data.linear3
+
+    def quotient(numerator, divisor):
+        if divisor.lo <= 0 <= divisor.hi:
+            raise _BudgetExhausted()            # undecided here; decided exactly by the caller
+        return engine.neg(engine.div(numerator, divisor))
+    if linear2:
+        s = quotient(c2, b2)
+        side = data.branch
+    else:
+        if linear3:
+            s = quotient(c3, b3)
+        else:
+            s = quotient(engine.sub(engine.mul(a2, c3), engine.mul(a3, c2)),
+                         engine.sub(engine.mul(a2, b3), engine.mul(a3, b2)))
+        g = engine.add(engine.mul(engine.mul(2, a2), s), b2)
+        if g.lo <= 0 <= g.hi:
+            raise _BudgetExhausted()
+        side = 1 if g.lo > 0 else -1
+    return tuple(engine.add(p[i], engine.mul(s, d[i])) for i in range(3)), side
+
+
+def _branch_points(data, engine, box):
+    """Reference points of the branch itself over a parameter box (for a cluster's whole span)."""
+    _u, p, d, s = _branch_ruling(data, engine, box)
+    return tuple(engine.add(p[i], engine.mul(s, d[i])) for i in range(3))
+
+
+def _branch_ruling(data, engine, box):
+    """The ruling parameter box, ruling boxes ``p``, ``d`` and the branch's ``s`` over a chart box."""
+    lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
+    u = engine.box(lo, hi)
+    p, d = data.ruling_boxes(engine, u)
+    a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+    if data.linear2:
+        s = engine.neg(engine.div(c2, b2))
+    else:
+        radicand = engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2)))
+        if radicand.lo < 0 <= radicand.hi:
+            # a box reaching a fold: the branch is real only where B^2 - 4AC >= 0 (at a contact, and on the
+            # chart up to the rounding of its fold end), so the enclosure is of the real part
+            radicand = engine.box(Fraction(0), radicand.hi)
+        radical = engine.sqrt(radicand)
+        s = engine.div(engine.add(engine.neg(b2), engine.mul(data.branch, radical)), engine.mul(2, a2))
+    return u, p, d, s
+
+
+def _form_value(engine, form, y):
+    m, l, c = form
+    total = engine.box(Fraction(c))
+    for i in range(3):
+        if l[i]:
+            total = engine.add(total, engine.mul(2*l[i], y[i]))
+        for j in range(3):
+            if m[i][j]:
+                total = engine.add(total, engine.mul(m[i][j], engine.mul(y[i], y[j])))
+    return total
+
+
+def _prove_branch_band(data, other, other_form, tol, check, pieces=16, references=None):
+    """``None`` without declared identity (slice 1's contract): the exact branch lies within ``tol``
+    of ``other`` over the whole chart.
+
+    The branch lies exactly on its second support ``Q2 = 0``, so ``Q3 = Q3 - lambda Q2`` on it for
+    any rational ``lambda``; with ``lambda`` the ratio of the largest coefficients the difference is
+    small and its enclosure over the branch's own enclosure is sharp.  ``Q3`` is the exact pullback of
+    ``other``'s stored equation: a plane ``a.(x-o)`` (distance ``|Q3|/|a|``) or a cylinder
+    ``radial^2 - r^2`` (``|radial - r| = |Q3|/(radial + r) <= |Q3|/r``).  Other kinds are refused.
+
+    Owner decision 111 (C7): with both R4 contexts off, another kind (a cone without authored data, a
+    sphere or any general quadric) is proved against main's own ``None`` test, the first-order band
+    ``|Q| <= tol*|grad Q|`` of ``other``'s stored world equation at every branch point
+    (:func:`_prove_branch_gradient_band`, as decision 64 and the quadric route of lines and arcs).
+
+    Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
+    through a ruling-line branch), R4 decision 61: the resultant quotient (:class:`_BandQuotient`) on
+    bisected chart boxes, at most ``BAND_DEPTH`` deep and ``BAND_BOXES`` boxes; a box whose lower
+    bound exceeds the band is a proved refusal.  The 16-piece proof above is tried first, unchanged.
+    """
+    if other.kind == "plane":
+        limit = tol*tol*sum(Fraction(v)**2 for v in other.axis)       # bound of Q3^2
+    elif other.kind == "cylinder" and Fraction(other.radius) > 0:
+        limit = (tol*Fraction(other.radius))**2
+    elif references is not None and _r4_contexts_off():
+        world = _symmetric_form(other.exact_relative((0., 0., 0.)))
+        _prove_branch_gradient_band(data, world, other_form, references, tol, check)
+        return
+    else:
+        _refuse("a branch lies on a support only by declared identity, or within a proved plane/cylinder band")
+    flat2 = [v for row in data.second_form[0] for v in row]+list(data.second_form[1])+[data.second_form[2]]
+    flat3 = [v for row in other_form[0] for v in row]+list(other_form[1])+[other_form[2]]
+    pivot = max(range(len(flat2)), key=lambda k: abs(flat2[k]))
+    ratio = flat3[pivot]/flat2[pivot] if flat2[pivot] else Fraction(0)
+    difference = (tuple(tuple(other_form[0][i][j]-ratio*data.second_form[0][i][j] for j in range(3))
+                        for i in range(3)),
+                  tuple(other_form[1][i]-ratio*data.second_form[1][i] for i in range(3)),
+                  other_form[2]-ratio*data.second_form[2])
+    quotient = _BandQuotient(data, other_form)
+    pending = [(0, Box(Fraction(k, pieces), Fraction(k+1, pieces))) for k in reversed(range(pieces))]
+    budget = BAND_BOXES
+    while pending:
+        depth, box = pending.pop()
+        budget -= 1
+        if budget < 0:
+            _refuse("the branch is not proved within the tolerance band of the support (box budget)")
+        decided = False
+        for level in (range(L_MAX+1) if depth == 0 else (0, L_MAX)):
+            check()
+            engine = Canonical(level)
+            try:
+                if depth and quotient.complex(engine, box):
+                    decided = True      # no real branch point on this box (a sliver past a fold end)
+                    break
+                value = _form_value(engine, difference, _branch_points(data, engine, box))
+                if max(value.lo*value.lo, value.hi*value.hi) <= limit:
+                    decided = True
+                    break
+            except _BudgetExhausted:
+                pass
+            if depth == 0 and level < L_MAX:
+                continue        # the original 16-piece proof first, at every level (its outcomes unchanged)
+            try:
+                lower, upper, real = quotient.bounds(engine, box)
+            except _BudgetExhausted:
+                continue
+            if upper <= limit:
+                decided = True
+                break
+            if real and lower > limit:
+                # every ruling of the box has a real branch point (B^2 - 4AC > 0 proved), all outside
+                _refuse("the branch is proved outside the residual tolerance band |Q|/scale <= tol of the support")
+        if decided:
+            continue
+        if depth == BAND_DEPTH:
+            _refuse("the branch is not proved within the tolerance band of the support")
+        middle = (box.lo+box.hi)/2
+        pending.append((depth+1, Box(middle, box.hi)))
+        pending.append((depth+1, Box(box.lo, middle)))
+
+
+class _BandQuotient:
+    """A sharp enclosure of ``Q3`` on the exact branch (R4 decision 61): the resultant identity.
+
+    With ``s+`` this branch's and ``s-`` the sibling's root of the ruling quadratic ``Q2`` (all
+    polynomial in the resultant variable ``v``, ``t`` or ``x = tan(u/2)`` times the weight ``w``),
+    ``Res(Q2, Q3)(v) = w^(2 deg) A2^2 Q3(s+) Q3(s-)``  (``A2 Q3(s+) Q3(s-)`` when ``Q3`` is linear in
+    ``s``; ``B2^2 Q3(s)`` or ``B2 Q3(s)`` for a linear ``Q2``), so
+    ``Q3(s+) = Res / (w^(2 deg) A2^k Q3(s-))``.  ``Res`` is an exact polynomial, bounded on a box by
+    its exact Bernstein coefficients; the denominator is enclosed by interval arithmetic and must not
+    contain zero.  Where the branch lies near ``other`` the exact ``Res`` is small with it, while the
+    direct enclosure of ``Q3`` at the branch points loses the dependence of ``s`` on ``v``.
+    """
+
+    def __init__(self, data, other_form):
+        self.data, self.other_form = data, other_form
+        a2, b2, c2 = data.abc_polynomials(data.second_form)
+        a3, b3, c3 = data.abc_polynomials(other_form)
+        self.zero3 = _pzero(a3)
+        self.resultant = _ptrim(_resultant_polynomial(a2, b2, c2, a3, b3, c3)[0])
+        degree = (2 if self.zero3 else 3) if data.linear2 else (3 if self.zero3 else 4)
+        self.weight_power = 2*degree        # Res(v) = w^weight_power * Res of the true coefficients
+        self.sibling = copy(data)
+        self.sibling.branch = -data.branch
+
+    def _variable(self, engine, lo, hi):
+        """Exact rational ends of a box of the resultant variable over the ruling-parameter box."""
+        if not self.data.angular:
+            return lo, hi
+        ends = []
+        for angle in (lo, hi):
+            sine, cosine = engine.sincos(engine.box(angle))
+            ends.append(engine.div(sine, engine.add(1, cosine)))
+        _sine, cosine = _sincos_box(engine, engine.box(lo, hi))
+        if engine.add(1, cosine).lo <= 0:
+            raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
+        return ends[0].lo, ends[1].hi
+
+    def complex(self, engine, box):
+        """Whether ``B2^2 - 4 A2 C2 < 0`` is proved on the whole box: the branch has no real point there."""
+        data = self.data
+        if data.linear2:
+            return False
+        lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
+        p, d = data.ruling_boxes(engine, engine.box(lo, hi))
+        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+        return engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).hi < 0
+
+    def bounds(self, engine, box):
+        """Bounds ``(lower, upper)`` of ``Q3^2`` at the real branch points over the chart box, and whether
+        every ruling of the box is proved to have a real branch point (only then is ``lower`` a witness)."""
+        data = self.data
+        lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
+        first, last = self._variable(engine, lo, hi)
+        shifted = [Fraction(0)]
+        for coefficient in reversed(self.resultant):        # Res(first + (last - first) t), t in [0, 1]
+            shifted = _padd(_pmul(shifted, [first, last-first]), [coefficient])
+        values = _bernstein(shifted)
+        top = max(abs(v) for v in values)
+        bottom = min(abs(v) for v in values) if min(values) > 0 or max(values) < 0 else Fraction(0)
+        u = engine.box(lo, hi)
+        p, d = data.ruling_boxes(engine, u)
+        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+        if data.linear2:
+            factor = b2 if self.zero3 else engine.square(b2)
+            real = True                         # s = -C2/B2 with B2 != 0 (the factor excludes zero)
+        else:
+            real = engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).lo > 0
+            sibling = _form_value(engine, self.other_form, _branch_points(self.sibling, engine, box))
+            factor = engine.mul(a2 if self.zero3 else engine.square(a2), sibling)
+        if data.angular:
+            x = engine.box(first, last)
+            weight = engine.add(1, engine.square(x))
+            for _ in range(self.weight_power):
+                factor = engine.mul(factor, weight)
+        if factor.lo <= 0 <= factor.hi:
+            raise _BudgetExhausted()
+        small, large = min(abs(factor.lo), abs(factor.hi)), max(abs(factor.lo), abs(factor.hi))
+        return (bottom/large)**2, (top/small)**2, real
+
+
+def _complex_contact(data, engine, root):
+    """Real part (reference point boxes) and the world L1 size of the imaginary part of this branch's
+    complex ruling point at ``root``, where ``B2^2 - 4 A2 C2 < 0`` is proved (decision 62).  The station's
+    distance to the complex contact is at most the real distance plus that size."""
+    lo, hi = sorted((data.start+data.sweep*root.lo, data.start+data.sweep*root.hi))
+    p, d = data.ruling_boxes(engine, engine.box(lo, hi))
+    a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+    if a2.lo <= 0 <= a2.hi:
+        raise _BudgetExhausted()
+    twice = engine.mul(2, a2)
+    real = engine.neg(engine.div(b2, twice))
+    radicand = engine.sub(engine.mul(4, engine.mul(a2, c2)), engine.square(b2))
+    if radicand.hi < 0:
+        raise _BudgetExhausted()
+    # the exact radicand is positive at the root (proved), so its enclosure's lower end may be raised to 0
+    imaginary = engine.div(engine.sqrt(engine.box(max(radicand.lo, Fraction(0)), radicand.hi)), twice)
+    rows = [[_scalar(v) for v in row] for row in data.transform]
+    size = max(abs(imaginary.lo), abs(imaginary.hi))
+    spread = Fraction(0)
+    for i in range(3):
+        image = engine.box(Fraction(0))
+        for j in range(3):
+            if rows[i][j]:
+                image = engine.add(image, engine.mul(rows[i][j], d[j]))
+        spread += size*max(abs(image.lo), abs(image.hi))
+    return tuple(engine.add(p[i], engine.mul(real, d[i])) for i in range(3)), spread
+
+
+def _ruling_harmonics(data, form):
+    """``Q(P(u) + s D(u)) = A s^2 + B s + C`` on the angular rulings: ``A``, ``B``, ``C`` as exact
+    trigonometric polynomials ({k: (cos, sin)}) of the ruling angle."""
+    m, l, c = form
+    zero = (Fraction(0), Fraction(0))
+    p = [{0: (data.p_rows[0][i], Fraction(0)), 1: (data.p_rows[1][i], data.p_rows[2][i])} for i in range(3)]
+    d = [{0: (data.d_rows[0][i], Fraction(0)), 1: (data.d_rows[1][i], data.d_rows[2][i])} for i in range(3)]
+
+    def bilinear(u, v):
+        return _harmonic_sum((1, {0: zero}), *((m[i][j], _harmonic_product(u[i], v[j]))
+                                                for i in range(3) for j in range(3) if m[i][j]))
+
+    def linear(u):
+        return _harmonic_sum((1, {0: zero}), *((l[i], u[i]) for i in range(3) if l[i]))
+    return (bilinear(d, d), _harmonic_sum((2, bilinear(p, d)), (2, linear(d))),
+            _harmonic_sum((1, bilinear(p, p)), (2, linear(p)), (1, {0: (Fraction(c), Fraction(0))})))
+
+
+def _harmonic_box(engine, harmonic, angle):
+    total = engine.box(Fraction(0))
+    for k, (a, b) in harmonic.items():
+        if k == 0:
+            total = engine.add(total, a)
+            continue
+        sine, cosine = _sincos_box(engine, engine.mul(k, angle))
+        total = engine.add(total, engine.add(engine.mul(a, cosine), engine.mul(b, sine)))
+    return total
+
+
+def _prove_branch_gradient_band(data, world_form, other_form, references, tol, check):
+    """Decision 64: ``None`` against an authored cone is main's first-order band
+    ``|Q(x)| <= tol*|grad Q(x)|`` at every point ``x`` of the exact branch, with ``Q`` the authored
+    cone's exact world equation.
+
+    The value enclosure is made sharp in one of two exact ways: ``Q = Q - lambda Q2`` at a branch point,
+    which lies exactly on its second support ``Q2`` (``references``, reference frame; small when the cone
+    is that support), or ``Q = A s^2 + B s + C`` on the exact rulings of an angular first support, whose
+    trigonometric coefficients are small when the cone is that support.  The gradient ``2 (M x + l)``
+    is enclosed at the world branch point.  The chart is bisected (to ``2^-BAND_DEPTH``) where an
+    enclosure is too wide; an undecided piece is the typed refusal.
+
+    The first-order band alone is no distance bound (Codex R2: a remote quadric passes it), so the proved
+    test carries the exact second-order remainder: along the unit gradient direction ``n`` from ``x``,
+    ``Q(x - sign(Q) t n) = Q(x) - t |grad Q| + t^2 n.M n`` with ``|n.M n| <= N``, ``N`` the largest absolute
+    row sum of the symmetric ``M`` (a bound of its spectral norm).  So ``|Q| + tol^2 N <= tol |grad Q|``
+    puts a real point of the quadric within Euclidean ``tol`` of ``x``; a branch point where that is not
+    proved is the typed refusal.
+
+    The step is the one needed, not ``tol`` itself (Codex R4): ``h(t) = |Q| - t |grad Q| + t^2 N`` bounds
+    the moved value, ``h(0) >= 0``, and any ``t`` in ``[0, tol]`` with ``h(t) <= 0`` gives a root within
+    ``t``.  The convex ``h`` is least on ``[0, tol]`` at ``t* = min(tol, |grad Q|/(2N))``: with
+    ``tol <= |grad Q|/(2N)`` the test is the one above; otherwise ``h(t*) <= 0`` is
+    ``4 N |Q| <= |grad Q|^2``, which proves a root within ``t* < tol``.  So a branch with a near-zero
+    residual is not refused because the tolerance grew, and a remote quadric is still refused."""
+    m_world, l_world, _c = world_form
+    curvature = max(sum(abs(Fraction(v)) for v in row) for row in m_world)
+    remainder = tol*tol*curvature
+    flat3 = [v for row in other_form[0] for v in row]+list(other_form[1])+[other_form[2]]
+    differences = []
+    for form in references:
+        flat = [v for row in form[0] for v in row]+list(form[1])+[form[2]]
+        pivot = max(range(len(flat)), key=lambda k: abs(flat[k]))
+        ratio = flat3[pivot]/flat[pivot] if flat[pivot] else Fraction(0)
+        differences.append((tuple(tuple(other_form[0][i][j]-ratio*form[0][i][j] for j in range(3))
+                                  for i in range(3)),
+                            tuple(other_form[1][i]-ratio*form[1][i] for i in range(3)),
+                            other_form[2]-ratio*form[2]))
+    harmonics = _ruling_harmonics(data, other_form) if data.angular else None
+
+    def proved(engine, box):
+        u, p, d, s = _branch_ruling(data, engine, box)
+        y = tuple(engine.add(p[i], engine.mul(s, d[i])) for i in range(3))
+        x = data.world(engine, y)
+        gradient = Fraction(0)
+        for i in range(3):
+            g = engine.box(Fraction(l_world[i]))
+            for j in range(3):
+                if m_world[i][j]:
+                    g = engine.add(g, engine.mul(m_world[i][j], x[j]))
+            gradient += 0 if g.lo <= 0 <= g.hi else min(g.lo*g.lo, g.hi*g.hi)
+        # ``gradient`` is a lower bound of ``|grad Q|^2 / 4``; the least of h on [0, tol] (see above)
+        limit = 4*tol*tol*gradient
+        short = tol*tol*curvature*curvature > gradient      # |grad Q|/(2N) < tol: the vertex step
+        values = [_form_value(engine, difference, y) for difference in differences]
+        if harmonics is not None:
+            a, b, c = (_harmonic_box(engine, h, u) for h in harmonics)
+            values.append(engine.add(engine.mul(engine.add(engine.mul(a, s), b), s), c))
+        bounds = [max(abs(value.lo), abs(value.hi)) for value in values]
+        if short:
+            return any(curvature*bound <= gradient for bound in bounds)
+        return any((bound+remainder)**2 <= limit for bound in bounds)
+    pending = [(0, Fraction(0), Fraction(1))]
+    while pending:
+        depth, lo, hi = pending.pop()
+        done = False
+        for level in range(L_MAX+1 if depth == BAND_DEPTH else 1):
+            check()
+            try:
+                done = proved(Canonical(level), Box(lo, hi))
+            except _BudgetExhausted:
+                continue
+            if done:
+                break
+        if done:
+            continue
+        if depth == BAND_DEPTH:
+            _refuse("the branch is not proved within the first-order tolerance band of the authored cone")
+        middle = (lo+hi)/2
+        pending.append((depth+1, middle, hi))
+        pending.append((depth+1, lo, middle))
+
+
+def _apart(data, position, source, other_form, reach, check, *, paired=False):
+    """Prove every common point at the resultant root ``source`` (see ``_BranchRoot``) farther than
+    ``reach`` (L1, plus rounding) from ``position``; ``False`` when that is not proved.  With ``paired``
+    the root is the station's own: only a second common point on its ruling is a competitor."""
+    for level in range(L_MAX+1):
+        check()
+        engine = Canonical(level)
+        try:
+            if not data.angular:
+                angle = Box(*source)
+            else:
+                angle = engine.pi() if source is None else engine.mul(engine.atan(Box(*source)), 2)
+            box = Box(*sorted(((angle.lo-data.start)/data.sweep, (angle.hi-data.start)/data.sweep)))
+            try:
+                contact = _contact(data, engine, box, other_form)[0]
+                points = () if paired else (contact,)       # the one common point of this ruling
+            except _BudgetExhausted:
+                # a fold, or both roots of the ruling quadratic are common
+                p, d = data.ruling_boxes(engine, engine.box(angle.lo, angle.hi))
+                a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+                if data.linear2:
+                    points = () if paired else (_branch_points(data, engine, box),)
+                elif engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).hi < 0:
+                    # a complex pair: the paired one's conjugate is as far as itself
+                    points = () if paired else (_complex_contact(data, engine, box)[0],)
+                else:
+                    sibling = copy(data)
+                    sibling.branch = -data.branch
+                    points = tuple(_branch_points(side, engine, box)
+                                   for side in ((sibling,) if paired else (data, sibling)))
+            worlds = [data.world(engine, point) for point in points]
+        except _BudgetExhausted:
+            continue
+        for world in worlds:
+            gap = sum(max(Fraction(0), b.lo-value, value-b.hi) for value, b in zip(position, world))
+            magnitude = max(max(abs(b.lo), abs(b.hi)) for b in world)
+            if not gap > reach+ROUNDING_ULPS*UNIT_ROUNDOFF*magnitude:
+                break
+        else:
+            return True
+    return False
+
+
+def certify_branch_support(curve, other, tolerance, published, check, *, authored=None):
+    """Return main's ``roots_on`` answer for a branch curve once proved; refuse otherwise.
+
+    ``authored`` is the ``(radius_start, radius_end, height)`` of an authored cone ``other``
+    (R4 decisions 40, 64); a ``Cone`` surface passed as ``other`` supplies it itself."""
+    def body(guarded):
+        cone = authored
+        if cone is None:
+            from .quadric_events import _authored_cone
+            cone = _authored_cone(other)
+        return _certify_branch(curve, other, tolerance, published, guarded, cone)
+    with solve_contexts():
+        return _proved(body, _contexts_off_check(outside_solve(check)))
+
+
+def _certify_branch(curve, other, tolerance, published, check, authored=None):
+    from .quadric_algebra import QuadricSupport
+    check()
+    tol = _scalar(tolerance)
+    if tol < 0:
+        _refuse("negative tolerance")
+    other = QuadricSupport.from_surface(other)
+    data = _Branch(curve)
+    world_form = None if authored is None else authored_cone_relative(other, authored, (0., 0., 0.))
+    other_form = _reference_form(other, curve.transform, data.origin, world_form)
+    a2, b2, c2 = data.abc_polynomials(data.second_form)
+    data.linear2 = _pzero(a2)
+    if published is None and authored is not None:
+        # decision 64: the authored cone is not the rounded parent support, so identity is no proof.  The
+        # branch lies exactly on its second support and on its first support's exact rulings (not on the
+        # first support's rounded quadric form), so only those give an exact sharp value.
+        _prove_branch_gradient_band(data, world_form, other_form, [data.second_form], tol, check)
+        return None
+    if published is None:
+        # Identity and proportionality are proofs only for the second support, on which the branch lies
+        # exactly.  The first support's stored quadric is its nominal equation, which need not vanish on its
+        # exact rulings (a rounded frame, Codex R2/R3): equality with it or a multiple of it falls through to
+        # the distance proof below, as any other quadric.
+        if _identity_transform(curve.transform) and other == curve.second:
+            return None
+        if _proportional(data.second_form, other_form):
+            return None
+        if data.angular:
+            first = _support_form(QuadricSupport.from_surface(curve.first.quadric()), data.origin)
+            if other == curve.first.quadric() or _proportional(first, other_form):
+                # the first support's nominal equation: its exact values on the branch are the ruling
+                # harmonics (small up to the frame rounding), so the second-order distance proof is sharp
+                world = _symmetric_form(other.exact_relative((0., 0., 0.)))
+                _prove_branch_gradient_band(data, world, other_form, [data.second_form], tol, check)
+                return None
+        # only the second support is exact on the branch: the first support's stored quadric form need not
+        # vanish on its exact rulings (a rounded frame, Codex R2), whose own values are the harmonics
+        _prove_branch_band(data, other, other_form, tol, check,    # nine samples are not a certificate
+                           references=[data.second_form])
+        return None
+    a3, b3, c3 = data.abc_polynomials(other_form)
+    data.linear3 = _pzero(a3)
+    polynomial, factors = _resultant_polynomial(a2, b2, c2, a3, b3, c3)
+    if _pzero(polynomial):
+        _refuse("the branch and the support share a ruling point everywhere; stations are not certified")
+    candidates = _branch_parameter_roots(data, polynomial, factors, check)
+    disc = _padd(_pmul(b2, b2), _pscale(_pmul(a2, c2), -4))
+    if data.linear2:
+        divisor, divisor_degree = b2, 4
+    elif data.linear3:
+        divisor, divisor_degree = b3, 4
+    else:
+        divisor, divisor_degree = _padd(_pmul(a2, b3), _pscale(_pmul(a3, b2), -1)), 8
+    roots, contacts, ghosts = [], {}, {}
+    for root in candidates:
+        for level in range(L_MAX+1):
+            check()
+            engine = Canonical(level)
+            try:
+                point, side = _contact(data, engine, root, other_form)
+                break
+            except _BudgetExhausted:
+                continue
+        else:
+            # Undecided at every level: decide exactly.  The fold and divisor arguments below are claims
+            # about the finite roots of the branch's ruling quadratic, so they need A2 != 0 at the root.
+            def vanishes(factor, formal):
+                return _vanishes_at(polynomial, factor, root, formal if data.angular else None, check)
+            if data.linear2:
+                # the branch is s = -C2/B2; with B2 = 0 and C2 != 0 its ruling has no finite point there
+                if vanishes(b2, 4) and not vanishes(c2, 4):
+                    continue
+                _refuse("a contact where the branch's leading coefficient vanishes is not certified")
+            if vanishes(a2, 4):
+                # Q2 = B2 s + C2 on this ruling.  With B2 = 0 (C2 != 0) the ruling has no finite point on
+                # the second support; with A3 = 0 as well and B2 C3 - B3 C2 != 0 the two linear equations
+                # have no finite common root: either way the resultant vanishes only for the common root at
+                # infinity, which is no contact of the (bounded) branch.
+                if vanishes(b2, 4):
+                    if vanishes(c2, 4):
+                        _refuse("a ruling lies on the branch's second support at a contact")
+                    continue
+                if vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8):
+                    continue
+                _refuse("a contact where the branch's leading coefficient vanishes is not certified")
+            if vanishes(disc, 8):
+                pass                            # a fold: the double root is on both branches
+            elif vanishes(divisor, divisor_degree):
+                # R = 0 with A2 B3 - A3 B2 = 0 and A2 != 0 gives A2 C3 = A3 C2: Q3 is a multiple of Q2 on
+                # the ruling, so both roots of Q2 are common; this branch's root is a point only if real
+                if _sign_at(polynomial, disc, root, 8 if data.angular else None, check) < 0:
+                    # B2^2 - 4 A2 C2 < 0: the branch has no real point at this root (decision 62 ghost)
+                    roots.append(root)
+                    ghosts[id(root)] = "complex"
+                    continue
+            else:
+                _refuse("branch membership of a contact is undecided")
+            point, side = None, data.branch     # the contact is this branch's own point at the root
+        roots.append(root)
+        contacts[id(root)] = point
+        if side != data.branch:
+            ghosts[id(root)] = "sibling"        # the contact is the sibling branch's point (decision 62)
+
+    def residual(station, box):
+        # every level gives an upper bound of the distance; a coarse level's enclosure may be too wide,
+        # so finer levels are tried until the distance is within ``tol`` (the smallest bound is kept)
+        position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        best = None
+        for level in range(L_MAX+1):
+            check()
+            engine = Canonical(level)
+            spread = Fraction(0)
+            try:
+                reference = None
+                kind = ghosts.get(id(box))
+                if kind == "complex":
+                    reference, spread = _complex_contact(data, engine, box)
+                elif id(box) in contacts:
+                    try:
+                        reference = _contact(data, engine, box, other_form)[0]
+                    except _BudgetExhausted:
+                        if kind == "sibling":
+                            raise               # the sibling's contact, never this branch's own point
+                if reference is None:
+                    reference = _branch_points(data, engine, box)
+                world = data.world(engine, reference)
+            except _BudgetExhausted:
+                continue
+            bound = _box_residual(position, world, spread)
+            distance = bound.distance()
+            if best is None or distance < best.distance():
+                best = bound
+            if distance <= tol:
+                break
+        if best is None:
+            _refuse("a branch contact has no enclosure")
+        return best
+    def fold_end(station):
+        return station in (0, 1) and curve._is_fold_end(int(station))
+
+    def grazing(station):
+        matrix, linear, constant = world_form or other.exact_relative((0., 0., 0.))
+        x = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        value = sum(matrix[i][j]*x[i]*x[j] for i in range(3) for j in range(3))
+        value += 2*sum(linear[i]*x[i] for i in range(3))+constant
+        gradient = [sum((matrix[i][j]+matrix[j][i])*x[j] for j in range(3))+2*linear[i] for i in range(3)]
+        # eligibility only (the bound is proved by ``within``): exact first-order band at ``tol``, no allowance
+        return value*value <= tol*tol*sum(g*g for g in gradient)
+    everywhere = []                             # every resultant root, not only those near the chart
+
+    def nearest(station, root):
+        if not everywhere:
+            found = isolate_real_roots(_ptrim(polynomial), tolerance=Fraction(1, 2**112),
+                                       cancellation_check=lambda: _poll(check))
+            everywhere.extend((Fraction(r.lower), Fraction(r.upper)) for r in found)
+            if data.angular and len(_ptrim(polynomial))-1 < 4*factors:
+                everywhere.append(None)         # u = pi
+        position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        reach = NEAREST_SLACK*residual(station, root).distance()
+        return all(_apart(data, position, source, other_form, reach, check, paired=source == root.source)
+                   for source in everywhere
+                   if not (one_point(source) if source == root.source else infinite(source)))
+
+    def one_point(source):
+        """The paired ruling is a fold, exactly: its two roots are one point, so it has no competitor."""
+        return not data.linear2 and _vanishes_at(polynomial, disc, _BranchRoot(Fraction(0), Fraction(0), source=source),
+                                                 8 if data.angular else None, check)
+
+    def infinite(source):
+        """The resultant root is only the common root at infinity (the exact tests used for ``roots``)."""
+        root = _BranchRoot(Fraction(0), Fraction(0), source=source)
+
+        def vanishes(factor, formal):
+            return _vanishes_at(polynomial, factor, root, formal if data.angular else None, check)
+        if data.linear2:
+            return vanishes(b2, 4) and not vanishes(c2, 4)
+        if not vanishes(a2, 4):
+            return False
+        if vanishes(b2, 4):
+            return not vanishes(c2, 4)
+        return vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8)
+    _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
+                  fold_end=fold_end, grazing=grazing, nearest=nearest)
+    return published

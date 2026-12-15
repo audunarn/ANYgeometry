@@ -236,7 +236,8 @@ class InfrastructurePin:
         if role not in ('host','planner'):raise QualificationDecline('infrastructure role')
         names=('_planning_code','_planning_manifest','_planning_ledger','_planning_qualification',
             '_planning_executor','_planning_session','_planning_process','_planning_windows_launch',
-            '_planning_native','_planning_numpy_context','_planning_batch','_planning_values','_planning_model_state')
+            '_planning_native','_planning_numpy_context','_planning_batch','_planning_values','_planning_model_state',
+            '_planning_document_scope')
         if role=='host':names+=('_planning_host','_planning_controller','_planning_memory')
         self.modules={};self.checks=_RetainedChecks();self.source=_ImmutableEvidence()
         # Retain imported native interfaces, including an optional export's

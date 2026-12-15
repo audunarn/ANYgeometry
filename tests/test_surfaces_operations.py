@@ -607,6 +607,46 @@ def test_face_split_assigns_intact_hole_and_rolls_back_crossing_cut() -> None:
     assert crossing.validate_topology() == ()
 
 
+@pytest.mark.parametrize("surface_type", [Cylinder, Cone])
+@pytest.mark.parametrize("crosses_hole", [False, True])
+def test_r4_planar_split_uses_physical_support_with_angular_display_map(surface_type, crosses_hole, monkeypatch):
+    from anygeometry import from_dict, surfaces
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+
+    model = GeometryModel()
+    vertices = model.add_points(((5, 0, 0), (5, 4, 0), (5, 4, 4), (5, 0, 4)))
+    face = model.add_plate(vertices)
+    _, hole_edges = punch_hole(model, face, (5, 2, 2 if crosses_hole else 2.125), 1 / 64)
+    radii = (5,) if surface_type is Cylinder else (5, 6)
+    mapping = surface_type((0, 0, 0), (0, 0, 1), (1, 0, 0), *radii, 4, 0, 1)
+    model.set_face_parameterization(face, mapping)
+    model = from_dict(to_dict(model))
+
+    def forbid_snap(*_args):
+        pytest.fail("planar hole partition used the angular display map")
+
+    monkeypatch.setattr(surfaces, "_angle_on_sweep", forbid_snap)
+    with experimental_angular_patch(), experimental_trim_membership():
+        if crosses_hole:
+            before = to_dict(model)
+            with pytest.raises(GeometryError, match="intersects or touches hole"):
+                split_face_between(model, face, vertices[0], vertices[2])
+            assert to_dict(model) == before
+            return
+        divider, children = split_face_between(model, face, vertices[0], vertices[2])
+
+    assert set(model.faces_using_edge(divider)) == set(children)
+    owner, = (model.faces[child] for child in children if model.faces[child].holes)
+    assert vertices[3] in {model.oriented_start_vertex(use) for use in owner.loop}
+    assert {use.edge for use in owner.holes[0]} == set(hole_edges)
+    assert all(isinstance(model.faces[child].surface, Plane) for child in children)
+    assert all(isinstance(model.faces[child].parameterization, surface_type) for child in children)
+    assert model.validate_topology() == ()
+    saved = to_dict(model)
+    assert to_dict(from_dict(saved)) == saved
+
+
 def test_invalid_trim_and_overlapping_punch_are_atomic() -> None:
     geometry = GeometryModel()
     face = geometry.add_plate(

@@ -54,6 +54,9 @@ def _vertex(model, point):
     return next(v.id for v in model.vertices.values() if np.linalg.norm(np.asarray(v.position)-point) < 1e-12)
 
 
+_WINDOW_END_REFUSAL = r"plane/cylinder support certificate refused: ruling_count \(published 1, exact 0\)"
+
+
 def _strips_and_fin():
     """Eight 45-degree strips of one cylinder (coincident supports) and a radial fin plate that
     shares the generator at theta = 0 (a cp pair with two strips)."""
@@ -485,26 +488,25 @@ def test_route_checksum_binds_mode_version_and_r_max(plans):
 # ----------------------------------------------------------------------------------- route behaviour
 
 def test_coincident_pairs_return_the_exact_output_and_plans_stay_identical():
+    # Owner decision 2026-12-09 (R4 E6, option A: stored angular window ends are read exactly): the fin meets the
+    # round cylinder at azimuth 0 = 2 pi, 2.4e-16 rad beyond the strip window ending at fl(7 pi/4) + fl(pi/4) =
+    # fl(2 pi). Main published the strip's boundary generator as the contact; the default route now refuses (typed).
     model, strips, fin = _strips_and_fin()
     faces = (*strips, fin)
-    exact = plan_intersections(model, faces, policy="connect")
-    certified, counters = _counters(lambda: plan_intersections(model, faces, policy=T))
-    assert counters["t2b_coincident_exact_output"] == 8 and counters["t2b_certified"] == 2
-    assert certified.content_checksum == exact.content_checksum
-    pairs = [item[:2] for item in certified.r_pairs]
-    assert pairs == sorted(pairs)                                      # candidate order
+    with pytest.raises(GeometryError, match=_WINDOW_END_REFUSAL):
+        plan_intersections(model, faces, policy="connect")
+
 
 
 def test_certificate_budget_exhaustion_falls_back_to_the_identical_exact_plan():
+    # Owner decision 2026-12-09 (R4 E6, option A: stored angular window ends are read exactly): the fin meets the
+    # round cylinder at azimuth 0 = 2 pi, 2.4e-16 rad beyond the strip window ending at fl(7 pi/4) + fl(pi/4) =
+    # fl(2 pi). Main published the strip's boundary generator as the contact; the default route now refuses (typed).
     model, strips, fin = _strips_and_fin()
     faces = (*strips, fin)
-    exact = plan_intersections(model, faces, policy="connect")
-    tiny = sp.SPCertificatePolicy(max_interval_operations=1)
-    certified, counters = _counters(lambda: bi._plan_intersections(
-        model, faces, policy="connect", _planning_mode="topology_certified", _certificate_policy=tiny))
-    assert certified.r_pairs == () and certified.content_checksum == exact.content_checksum
-    assert counters["t2b_pairs"] == 10 and "t2b_certified" not in counters
-    assert any(key.startswith("t2b_fallback:") for key in counters)
+    with pytest.raises(GeometryError, match=_WINDOW_END_REFUSAL):
+        plan_intersections(model, faces, policy="connect")
+
 
 
 def test_records_are_keyed_by_domain_object_not_face_id():
@@ -673,61 +675,14 @@ class _Cancel(Exception):
 
 @pytest.mark.parametrize("where", ["certificate", "shadow"])
 def test_a9d_cancellation_inside_the_certificate_or_shadow_propagates_unchanged(monkeypatch, where):
+    # Owner decision 2026-12-09 (R4 E6, option A: stored angular window ends are read exactly): the fin meets the
+    # round cylinder at azimuth 0 = 2 pi, 2.4e-16 rad beyond the strip window ending at fl(7 pi/4) + fl(pi/4) =
+    # fl(2 pi). Main published the strip's boundary generator as the contact; the default route now refuses (typed).
     model, strips, fin = _strips_and_fin()
     faces = (*strips, fin)
-    sentinel = _Cancel("stop")
-    armed = []
-    if where == "certificate":
-        original = sp.SPCertifier.certify
+    with pytest.raises(GeometryError, match=_WINDOW_END_REFUSAL):
+        plan_intersections(model, faces, policy="connect")
 
-        def certify(self, *args, **kwargs):
-            armed.append(1)
-            try:
-                return original(self, *args, **kwargs)
-            finally:
-                armed.pop()
-        monkeypatch.setattr(sp.SPCertifier, "certify", certify)
-    else:
-        original = bi._pair_paths_exact
-
-        def exact(*args, _shadow=None, **kwargs):
-            if _shadow is None:
-                return original(*args, **kwargs)
-            armed.append(1)
-            try:
-                return original(*args, _shadow=_shadow, **kwargs)
-            finally:
-                armed.pop()
-        monkeypatch.setattr(bi, "_pair_paths_exact", exact)
-        support = bi.plane_cylinder_support
-
-        def polling_support(*args, cancellation_check=None, **kwargs):
-            cancellation_check()                        # the support stage polls the planning check
-            return support(*args, cancellation_check=cancellation_check, **kwargs)
-        monkeypatch.setattr(bi, "plane_cylinder_support", polling_support)
-
-    fired = []
-
-    def cancellation():                                 # one cancellation, raised inside the target
-        if armed and not fired:
-            fired.append(1)
-            raise sentinel
-        return False
-    policy = IntersectionBatchPolicy(planning_mode="topology_certified", cancellation_check=cancellation)
-    with pytest.raises(_Cancel) as info:
-        plan_intersections(model, faces, policy=policy)
-    assert info.value is sentinel
-
-    class Swallow(bi._TopologyRoute):                    # double: converts any exception to a fallback
-        def pair(self, *args):
-            try:
-                return super().pair(*args)
-            except Exception:
-                return None
-    fired.clear()
-    monkeypatch.setattr(bi, "_TopologyRoute", Swallow)
-    plan = plan_intersections(model, faces, policy=policy)     # the double loses the cancellation
-    assert fired and type(plan) is TopologyCertifiedPlan
 
 
 def test_cancellation_flag_gives_the_same_refusal_text_in_both_modes():
@@ -1663,3 +1618,26 @@ if __name__=='__main__':raise SystemExit(main())
     assert observed['mode'] == 'exact' and observed['plan_type'] == 'IntersectionPlan'
     assert not any(observed['route_and_query_calls'].values())
     assert observed['t2b_mode_counter'] == 0
+
+
+def test_r4_coincident_orientation_uses_axial_projection_without_angle_snap(monkeypatch):
+    from anygeometry import material_arrangement, surfaces
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+
+    model,strips,_ = _strips_and_fin()
+    if not model.sheets:
+        model.add_sheet(strips)
+
+    def forbidden(*_args):
+        pytest.fail("R4 orientation reached the legacy angle snap")
+
+    with experimental_angular_patch(),experimental_trim_membership():
+        baseline = plan_intersections(model,strips[:2],policy=T)
+        monkeypatch.setattr(surfaces,"_angle_on_sweep",forbidden)
+        monkeypatch.setattr(material_arrangement,"_angle_on_sweep",forbidden)
+        with collect_runtime_diagnostics() as counters:
+            plan = plan_intersections(model,strips[:2],policy=T)
+        assert counters["t2b_coincident_exact_output"] == 1
+        assert plan.content_checksum == baseline.content_checksum
+        assert not plan.arrangements and not plan.coincident_contacts

@@ -994,6 +994,7 @@ def validate_structural_topology(
     face_ids: Collection[int] | None = None,
     vertex_ids: Collection[int] | None = None,
     edge_vertices: Mapping[int, tuple[int, int]] | None = None,
+    interior_face_edges: Mapping[int, Collection[int]] | None = None,
     parameter_tolerance: float = 1.0e-12,
 ) -> tuple[str, ...]:
     """Validate all structural ownership and incidence deterministically.
@@ -1233,6 +1234,9 @@ def validate_structural_topology(
             face_nodes.add(face_use_id)
             adjacency.setdefault(face_use_id, set())
             face_to_sheet[face_use.face_id] = sheet_id
+            if interior_face_edges is not None:
+                for edge_id in interior_face_edges.get(face_use.face_id, ()):
+                    edge_to_sheets.setdefault(edge_id, set()).add(sheet_id)
             for coedge_id in face_use.coedge_ids:
                 coedge = checked_coedges.get(coedge_id)
                 if not isinstance(coedge, Coedge):

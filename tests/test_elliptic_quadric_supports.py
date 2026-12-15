@@ -17,13 +17,21 @@ import numpy as np
 import pytest
 
 from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, apply_intersections, from_dict,
-                         plan_intersections, query_trimmed_surface_charts, to_dict)
+                         plan_intersections, query_intersection, query_trimmed_surface_charts, to_dict)
+from anygeometry.entities import OrientedEdge
+from anygeometry.exact_curves import EllipticArc
 from anygeometry.extruded_pair_supports import extruded_pair_support
 from anygeometry.extrusions import BezierDirectrix, EllipseDirectrix
 from anygeometry.generators import cylinder
+from anygeometry.predicates import IntersectionKind
 from anygeometry.quadric_algebra import EllipticRuledSupport, QuadricSupport, ruled_support
 from anygeometry.quadric_supports import charts_support
+from anygeometry.r4_angular_patch import experimental_angular_patch
+from anygeometry.r4_trim_membership import experimental_trim_membership
 from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface
+from anygeometry.tolerance import TolerancePolicy
+
+from test_r4_trim_membership import _sector
 
 TWO_PI = 2 * math.pi
 
@@ -224,6 +232,35 @@ def test_rulings_parallel_up_to_rounding_meet_in_generators():
     steep = (.3, 0., 2.)
     result = extruded_pair_support(tube(vector=steep), Cylinder((1.1, 0., -1.), unit(steep), (0., 1., 0.), .5, 8.))
     assert not result.curves and len(result.segments) == 2
+
+
+@pytest.mark.parametrize("gap", [-2.**-49, -2.**-40, 2.**-49])
+def test_r4_mixed_generator_limits_respect_the_model_tolerance(gap):
+    model, pipe = _sector()
+    model.set_document_settings(tolerance=TolerancePolicy(
+        length=2.**-55, relative_length=2.**-65, area=2.**-100, relative_area=2.**-110
+    ))
+    low, high = 2. + gap, 4.
+    profile = EllipseDirectrix((3., 0., 0.), (0., 4., 0.), (-5., 0., 0.), -math.pi/6, math.pi/3)
+    extrusion = ExtrudedSurface(profile, (0., 0., 2.), v_range=(low/2, high/2))
+    arcs = tuple(EllipticArc((3., 0., z), profile.u_vector, profile.v_vector,
+                             profile.start_angle, profile.sweep_angle) for z in (low, high))
+    a, b, c, d = model.add_points(tuple(arc.evaluate(t) for arc in arcs for t in (0., 1.)))
+    edges = (model.add_curve(a, b, arcs[0]), model.add_line(b, d),
+             model.add_curve(c, d, arcs[1]), model.add_line(a, c))
+    wall = model.add_face_from_loop(tuple(OrientedEdge(edge, forward)
+                                         for edge, forward in zip(edges, (True, True, False, False), strict=True)),
+                                   surface=extrusion)
+    original = to_dict(model)
+    with experimental_angular_patch(), experimental_trim_membership():
+        for pair in ((pipe, wall), (wall, pipe)):
+            result = query_intersection(model, *pair)
+            # Owner decisions 50 and 78: tolerance 2**-55 is outside the supported input range (B3).
+            assert result.kind is IntersectionKind.UNCLASSIFIED, result.diagnostics
+            assert not result.components
+            diagnostic, = result.diagnostics
+            assert diagnostic.startswith("r4_face_pair_refused:") and diagnostic.endswith("input_range: B3")
+        assert to_dict(model) == original
 
 
 def test_shared_generators_are_cut_by_the_patch_of_either_support():

@@ -224,6 +224,19 @@ class StructuralValidationDiagnostics:
         return len(self.visited_keys)
 
 
+def _r4_model_contexts_on() -> bool:
+    """Whether an opt-in R4 context (trim membership or angular patch) is active.
+
+    With both contexts off, a route the R4 projection does not support falls
+    back to main's sampled trim polygons (owner decision 111).
+    """
+
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+
+    return bool(trim_membership_enabled() or angular_patch_enabled())
+
+
 def _rotate_about_axis(
     point: np.ndarray,
     origin: np.ndarray,
@@ -335,6 +348,9 @@ class GeometryModel:
         self._faces: Dict[int, Face] = {}
         self._solid_regions = {}
         self.solid_regions = MappingProxyType(self._solid_regions)
+        self._interior_edges = {}
+        self._interior_edges_view = MappingProxyType(self._interior_edges)
+        self._interior_face_edges: Dict[int, Set[int]] = {}
         self.vertices: Mapping[int, Vertex] = MappingProxyType(self._vertices)
         self.edges: Mapping[int, Edge] = MappingProxyType(self._edges)
         self.faces: Mapping[int, Face] = MappingProxyType(self._faces)
@@ -518,11 +534,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -614,11 +632,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -842,7 +862,9 @@ class GeometryModel:
                     or journal.member_changes
                     or journal.attachment_changes
                 )
-                validates_commit = validates_commit or any(ns == "solid_region" for ns, _ in journal.mapping_before)
+                validates_commit = validates_commit or any(
+                    ns in ("solid_region", "interior_edge") for ns, _ in journal.mapping_before
+                )
                 if validates_commit:
                     from .solid_regions import validate_regions
                     counted = _budget_entry_count()
@@ -850,6 +872,7 @@ class GeometryModel:
                     if problems:
                         _flag_budget_refusal(counted, problems)
                         raise GeometryError("; ".join(problems))
+                    self._validate_interior_edges()
                 self._commit_transaction(journal)
             except BaseException:
                 self._rollback_transaction(journal)
@@ -1449,6 +1472,7 @@ class GeometryModel:
                 "structural_replacement": self._structural_replacement_history,
                 "construction_vertex": self._construction_vertices,
                 "solid_region": self._solid_regions,
+                "interior_edge": self._interior_edges,
             }.get(namespace)
             if mapping is None:
                 continue
@@ -1467,6 +1491,7 @@ class GeometryModel:
             else:
                 store[identifier] = original
         self._rebuild_member_incidence()
+        self._rebuild_interior_incidence()
         del self._replacements[journal.replacement_log_start :]
         if journal.exact_allocator_rollback and journal.allocator_state_before is not None:
             self._next_id=dict(journal.allocator_state_before[0])
@@ -1495,6 +1520,8 @@ class GeometryModel:
         journal.rolling_back = False
 
     def _validate_incremental(self, journal: _TransactionJournal) -> tuple[str, ...]:
+        from .r4_trim_membership import stored_face_validation
+
         self._pending_structural_validation_diagnostics = (
             StructuralValidationDiagnostics()
         )
@@ -1577,7 +1604,8 @@ class GeometryModel:
                             errors.append(f"face {identifier} has a discontinuous loop")
                             break
                 if not errors:
-                    errors.extend(self._validate_face_geometry(identifier))
+                    with stored_face_validation(self, identifier):
+                        errors.extend(self._validate_face_geometry(identifier))
 
         for name in sorted(journal.group_changes):
             for reference in self._groups.get(name, ()):
@@ -1641,7 +1669,7 @@ class GeometryModel:
                 spatial_updates.add(key)
 
         semantic_change = bool(
-            any(ns == "solid_region" for ns, _ in journal.mapping_before)
+            any(ns in ("solid_region", "interior_edge") for ns, _ in journal.mapping_before)
             or journal.structural_before
             or journal.group_changes
             or journal.tag_changes
@@ -1683,13 +1711,15 @@ class GeometryModel:
             self._transaction_journal = None
             self._notifying_hooks = True
             try:
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        # A consumer callback cannot make a valid commit
-                        # partial or prevent other observers from running.
-                        continue
+                from .r4_trim_membership import observing_change
+                with observing_change():           # hooks run outside the publication scope
+                    for hook in tuple(self._change_hooks):
+                        try:
+                            hook(change_set)
+                        except Exception:
+                            # A consumer callback cannot make a valid commit
+                            # partial or prevent other observers from running.
+                            continue
             finally:
                 self._notifying_hooks = False
 
@@ -2093,6 +2123,7 @@ class GeometryModel:
             },
             "structural_ids": dict(self._next_structural_id),
             "solid_regions": dict(self.solid_regions),
+            **({"interior_edges": dict(self.interior_edges)} if self.interior_edges else {}),
         }
 
     def design_snapshot(self) -> Dict[str, object]:
@@ -2130,7 +2161,9 @@ class GeometryModel:
             raise GeometryError("solid regions require SI metres; cannot restore them into a "
                                 f"{self._units!r} document")
         from .solid_regions import validate_regions
-        problems = (*candidate.validate_topology(), *candidate._validate_structural(), *validate_regions(candidate))
+        from .r4_trim_membership import persisting_document
+        with persisting_document(candidate):
+            problems = (*candidate.validate_topology(), *candidate._validate_structural(), *validate_regions(candidate))
         if problems:
             raise GeometryError("invalid topology snapshot: " + "; ".join(problems))
 
@@ -2217,6 +2250,7 @@ class GeometryModel:
             or self._structural_replacement_history
             != candidate._structural_replacement_history
             or self._solid_regions != candidate._solid_regions
+            or self._interior_edges != candidate._interior_edges
             or self._construction_vertices != candidate._construction_vertices
         )
         if not changed_geometry and not semantic_change:
@@ -2240,6 +2274,9 @@ class GeometryModel:
         )
         self._solid_regions.clear()
         self._solid_regions.update(candidate._solid_regions)
+        self._interior_edges.clear()
+        self._interior_edges.update(candidate._interior_edges)
+        self._rebuild_interior_incidence()
         self._construction_vertices = dict(candidate._construction_vertices)
         self._replacements = list(candidate._replacements)
         self._next_id.update(candidate._next_id)
@@ -2283,11 +2320,13 @@ class GeometryModel:
         self._last_change_set = change_set
         self._notifying_hooks = True
         try:
-            for hook in tuple(self._change_hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
+            from .r4_trim_membership import observing_change
+            with observing_change():           # hooks run outside the publication scope
+                for hook in tuple(self._change_hooks):
+                    try:
+                        hook(change_set)
+                    except Exception:
+                        continue
         finally:
             self._notifying_hooks = False
 
@@ -2296,6 +2335,9 @@ class GeometryModel:
 
         self._solid_regions.clear()
         self._solid_regions.update({key: region.rebound(self.model_id) for key, region in snapshot.get("solid_regions", {}).items()})
+        self._interior_edges.clear()
+        self._interior_edges.update(snapshot.get("interior_edges", {}))
+        self._rebuild_interior_incidence()
         vertex_state = snapshot.get("vertex_state", {})
         self._vertices.clear()
         for vertex_id, vertex in snapshot["vertices"].items():  # type: ignore[union-attr]
@@ -2441,11 +2483,13 @@ class GeometryModel:
             # ChangeSet exactly once after both halves are installed.
             self._notifying_hooks = True
             try:
-                for hook in tuple(original_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
+                from .r4_trim_membership import observing_change
+                with observing_change():           # hooks run outside the publication scope
+                    for hook in tuple(original_hooks):
+                        try:
+                            hook(change_set)
+                        except Exception:
+                            continue
             finally:
                 self._notifying_hooks = False
 
@@ -2498,6 +2542,8 @@ class GeometryModel:
 
         from .editing import insert_model
 
+        if source.interior_edges:
+            raise GeometryError("insert_model cannot remap certified interior edge incidence")
         return insert_model(
             self, source, matrix=matrix, group_prefix=group_prefix
         )
@@ -3030,6 +3076,7 @@ class GeometryModel:
                 member_edge_uses=local_member_uses,
                 attachments=local_attachments,
                 junctions=local_junctions,
+                interior_face_edges=self._interior_face_edges,
                 edge_ids=edge_ids,
                 face_ids=face_ids,
                 vertex_ids=vertex_ids,
@@ -3239,6 +3286,7 @@ class GeometryModel:
     def _validate_structural(self) -> tuple[str, ...]:
         errors = list(validate_structural_topology(
             parts=self.parts,
+            interior_face_edges=self._interior_face_edges,
             sheets=self.sheets,
             face_uses=self.face_uses,
             coedges=self.coedges,
@@ -4486,14 +4534,69 @@ class GeometryModel:
         self._require_edge(edge_id)
         return sorted(self._edge_faces.get(edge_id, ()))
 
+    def _rebuild_interior_incidence(self) -> None:
+        self._interior_face_edges.clear()
+        for edge_id, record in self._interior_edges.items():
+            for face_id in record.face_ids:
+                self._interior_face_edges.setdefault(face_id, set()).add(edge_id)
+
+    @property
+    def interior_edges(self):
+        """Live read-only view of the persisted interior incidences by edge ID."""
+        return self._interior_edges_view
+
+    def _validate_interior_edges(self) -> None:
+        if self._interior_edges or self._interior_face_edges:
+            from .interior_edges import validate_interior_edges
+            validate_interior_edges(self)
+
+    @_transactional
+    def add_interior_edge(self, edge_id: int, face_ids: Iterable[int], provenance):
+        """Attach a source-qualified finite edge without changing its owners' boundaries."""
+        from .interior_edges import bind_interior_edge
+        record = bind_interior_edge(self, edge_id, face_ids, provenance)
+        old = self._interior_edges.get(edge_id, _MISSING)
+        if old == record:
+            return record
+        if old is not _MISSING:
+            raise GeometryError("interior edge already has different bound ownership or stations")
+        self._capture_mapping("interior_edge", edge_id, old)
+        self._interior_edges[edge_id] = record
+        for face_id in record.face_ids:
+            self._interior_face_edges.setdefault(face_id, set()).add(edge_id)
+        self._transaction_journal.ownership_changes.add(("edge", edge_id))
+        return record
+
+    @_transactional
+    def remove_interior_edge(self, edge_id: int) -> None:
+        """Detach a persisted interior incidence without removing the edge."""
+        self._require_edge(edge_id)
+        record = self._interior_edges.get(edge_id)
+        if record is None:
+            raise GeometryError(f"edge {edge_id} has no interior incidence")
+        self._capture_mapping("interior_edge", edge_id, record)
+        del self._interior_edges[edge_id]
+        self._rebuild_interior_incidence()
+        self._transaction_journal.ownership_changes.add(("edge", edge_id))
+
+    def interior_edges_for_face(self, face_id: int) -> Tuple[int, ...]:
+        self._require_face(face_id)
+        return tuple(sorted(self._interior_face_edges.get(face_id, ())))
+
+    def faces_using_interior_edge(self, edge_id: int) -> Tuple[int, ...]:
+        self._require_edge(edge_id)
+        record = self._interior_edges.get(edge_id)
+        return record.face_ids if record is not None else ()
+
     def coedges_using_edge(self, edge_id: int) -> Tuple[int, ...]:
         self._require_edge(edge_id)
         return tuple(sorted(self._edge_coedges.get(edge_id, ())))
 
     def face_uses_using_edge(self, edge_id: int) -> Tuple[int, ...]:
-        return tuple(
-            sorted({self.coedges[value].face_use_id for value in self.coedges_using_edge(edge_id)})
-        )
+        uses = {self.coedges[value].face_use_id for value in self.coedges_using_edge(edge_id)}
+        for face_id in self.faces_using_interior_edge(edge_id):
+            uses.update(self._face_structural_uses.get(face_id, ()))
+        return tuple(sorted(uses))
 
     def sheets_using_edge(self, edge_id: int) -> Tuple[int, ...]:
         return tuple(
@@ -5106,6 +5209,8 @@ class GeometryModel:
     def validate_topology(self) -> Tuple[str, ...]:
         """Return deterministic topology errors without mutating the model."""
 
+        from .r4_trim_membership import replay_interior_edges, stored_face_validation
+
         errors: List[str] = []
         for vertex_id, vertex in sorted(self.vertices.items()):
             if vertex.id != vertex_id:
@@ -5199,7 +5304,8 @@ class GeometryModel:
             if not any(
                 message.startswith(f"face {face_id} ") for message in errors
             ):
-                errors.extend(self._validate_face_geometry(face_id))
+                with stored_face_validation(self, face_id):
+                    errors.extend(self._validate_face_geometry(face_id))
         keys = self.entity_keys()
         for name, members in sorted(self.groups.items()):
             for reference in sorted(members, key=lambda item: (item.kind, item.id)):
@@ -5211,6 +5317,10 @@ class GeometryModel:
         errors.extend(self._validate_replacement_history())
         from .solid_regions import validate_regions
         errors.extend(validate_regions(self))
+        try:
+            replay_interior_edges(self, self._validate_interior_edges)
+        except GeometryError as error:
+            errors.append(str(error))
         return tuple(errors)
 
     @staticmethod
@@ -5538,6 +5648,11 @@ class GeometryModel:
         """Validate trim geometry after its topology references are known valid."""
 
         face = self.faces[face_id]
+        if type(face.surface) in (Cylinder,Cone):
+            from .r4_periodic_chart import validate_authored_angular_face
+            verdict = validate_authored_angular_face(self,face_id)
+            if verdict is not None:
+                return verdict
         loops = (face.loop,) + tuple(face.holes)
         from .nurbs import NurbsSurface
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
@@ -6231,6 +6346,10 @@ class GeometryModel:
             from .edge_attachment_remapping import split_edge_attachments
             self._transaction_journal.exact_allocator_rollback = True
             return split_edge_attachments(self, edge_id, float(t))
+        return self._split_edge_impl(edge_id, t)
+
+    def _split_edge_impl(self, edge_id, t, _ruling_station=None):
+        """Split inside the caller's transaction, optionally at a source-certified station."""
         edge = self._require_edge(edge_id)
         old_controls = (
             (edge.curve.via_vertex,)
@@ -6253,7 +6372,19 @@ class GeometryModel:
                 f"split parameter must be strictly between 0 and 1, got {t}"
             )
 
-        new_vertex = self.add_point(*self.sample_edge(edge_id, np.array([t]))[0])
+        source_parameter = t
+        if _ruling_station is None:
+            position = self.sample_edge(edge_id, np.array([t]))[0]
+        else:
+            from .r4_interior_batch import RulingStation
+            if type(_ruling_station) is not RulingStation:
+                raise GeometryError("split lacks a representable source ruling station")
+            source_parameter = _ruling_station.descendant_parameter(self,edge_id)
+            if (float(source_parameter)!=float(t)
+                    or any(Fraction(float(x)) != x for x in _ruling_station.world)):
+                raise GeometryError("split lacks a representable source ruling station")
+            position = tuple(map(float, _ruling_station.world))
+        new_vertex = self.add_point(*position)
         if isinstance(edge.curve, Arc):
             first_via = self.add_point(
                 *self.sample_edge(edge_id, np.array([0.5 * t]))[0]
@@ -6266,7 +6397,9 @@ class GeometryModel:
             second = self.add_arc(new_vertex, second_via, edge.end)
         elif isinstance(edge.curve, EXACT_CURVES):
             from .line_ranges import LineRange
-            parameter = t if isinstance(edge.curve, LineRange) else float(t)
+            from .rational_conic_span import RationalConicSpan
+            parameter = source_parameter if isinstance(edge.curve,LineRange) else (
+                t if isinstance(edge.curve,RationalConicSpan) else float(t))
             first = self.add_curve(edge.start, new_vertex, edge.curve.subcurve(0, parameter))
             second = self.add_curve(new_vertex, edge.end, edge.curve.subcurve(parameter, 1))
         elif isinstance(edge.curve, Spline):
@@ -6960,6 +7093,12 @@ class GeometryModel:
         if isinstance(surface, CoonsSurface) and not surface.has_boundaries:
             return True
         face = self.faces[face_id]
+        if surface is face.surface and type(surface) in (Cylinder, Cone):
+            from .r4_periodic_chart import validate_authored_angular_face
+
+            verdict = validate_authored_angular_face(self, face_id)
+            if verdict is not None:
+                return not verdict
         try:
             for loop in (face.loop,) + face.holes:
                 for point in self._validation_loop_points(loop):
@@ -7513,13 +7652,28 @@ class GeometryModel:
         target = np.asarray(point, dtype=float)
         if target.shape != (3,) or not np.all(np.isfinite(target)):
             raise GeometryError("projection point must be a finite 3-vector")
-        trim_loops = self.face_trim_loops_uv(face_id)
         face = self._require_face(face_id)
         evaluable = (
             face.parameterization
             if face.parameterization is not None
             else face.surface
         )
+        from .r4_angular_patch import require_trim_decision_frame
+        require_trim_decision_frame(evaluable, face_id)
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
+            from .r4_trim_membership import trim_membership_enabled
+            if trim_membership_enabled():
+                from .r4_cone_trim import project, model_certificate
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
+                if certificate is not None:
+                    return project(certificate, target, self.tolerance.length)
+        trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             projected, uv, distances = self._project_builtin_face_many(
                 face_id, evaluable, target.reshape(1, 3), trim_loops
@@ -7702,13 +7856,31 @@ class GeometryModel:
         face_id: int,
         surface: Plane | Cylinder | Cone,
         targets: np.ndarray,
-        trim_loops: Tuple[np.ndarray, ...],
+        trim_loops: Tuple[np.ndarray, ...] | None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Batch built-in projection with scalar work only for trim boundaries."""
+        """Admit built-in candidates against their material trims."""
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
-        inside_trim = self._points_in_face_trim(uv, trim_loops)
+        if trim_loops is None:
+            from .material_arrangement import MaterialDomain
+            from .r4_trim_membership import TrimMembershipRefusal
+
+            domain = MaterialDomain.from_model(self, face_id)
+            if domain.support is not surface and not _r4_model_contexts_on():
+                # An equal copy of the chart (document round trip, replace())
+                # is unsupported here; with both R4 contexts off it keeps
+                # main's sampled-trim route (decision 111, A1/D5).
+                trim_loops = self.face_trim_loops_uv(face_id)
+            elif domain.support is not surface:
+                raise TrimMembershipRefusal(face_id, "projection_chart", "projection and material charts are not identical")
+        if trim_loops is None:
+            # A foot in the boundary band goes to the bounded edge search.
+            # The band alone cannot certify the foot's material side.
+            inside_trim = np.asarray([domain.contains_uv(candidate, self.tolerance.length, boundary=False)
+                                      for candidate in uv], dtype=bool)
+        else:
+            inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
         for index in boundary_indices:
             boundary = self._closest_face_boundary_point(face_id, targets[index])
@@ -7799,12 +7971,28 @@ class GeometryModel:
         if len(points) == 0:
             return np.empty((0, 3)), np.empty((0, 2)), np.empty(0)
 
-        trim_loops = self.face_trim_loops_uv(face_id)
         evaluable = (
             face.parameterization
             if face.parameterization is not None
             else face.surface
         )
+        from .r4_angular_patch import require_trim_decision_frame
+        require_trim_decision_frame(evaluable, face_id)
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
+            from .r4_trim_membership import trim_membership_enabled
+            if trim_membership_enabled():
+                from .r4_cone_trim import project, model_certificate
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
+                if certificate is not None:
+                    rows = [project(certificate, point, self.tolerance.length) for point in points]
+                    return tuple(np.asarray(column) for column in zip(*rows))
+        trim_loops = None if type(evaluable) in (Cylinder, Cone) else self.face_trim_loops_uv(face_id)
         if isinstance(evaluable, (Plane, Cylinder, Cone)):
             # Exact analytical projection does not need an iterative seed. A
             # supplied seed is still validated above, but cannot alter the
@@ -7857,6 +8045,48 @@ class GeometryModel:
         if candidate.shape != (2,):
             raise GeometryError("local coordinates must contain u and v")
 
+        from .r4_angular_patch import require_trim_decision_frame
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        require_trim_decision_frame(evaluable, face_id)
+        if isinstance(evaluable, Cone) or isinstance(face.surface, Cylinder) or type(face.surface) is Cone:
+            from .r4_trim_membership import (
+                ConeTrim, CylinderTrim, TrimMembershipRefusal, certificate_for, trim_membership_enabled,
+            )
+            if trim_membership_enabled():
+                from .r4_cone_trim import model_certificate, native_chart_contains
+                if type(face.surface) is Cone and not isinstance(evaluable, Cone):
+                    # A stored cone answers through its other parameterization, inside the range only (decision 99).
+                    from .r4_trim_membership import require_supported_input
+                    require_supported_input(self, face_id, face)
+                    certificate = None
+                else:
+                    certificate = model_certificate(self, face_id, evaluable)
+                if certificate is not None:
+                    return native_chart_contains(certificate, uv, self.tolerance.length)
+            elif (type(evaluable) in (Cylinder, Cone) and evaluable is face.surface
+                    and not face.holes and len(face.loop) == 4):
+                # Default admission is limited to a proven native rectangular
+                # chart. The source-binding attempt does not classify a query.
+                try:
+                    certificate = certificate_for(self, face_id)
+                except TrimMembershipRefusal as refusal:
+                    if refusal.predicate == "input_range":
+                        raise
+                    certificate = None
+                if type(certificate) in (CylinderTrim, ConeTrim):
+                    from .r4_cone_trim import native_chart_contains
+
+                    if not np.all(np.isfinite(candidate)):
+                        return False
+                    return native_chart_contains(certificate, uv, self.tolerance.length)
+        if type(evaluable) in (Cylinder, Cone) and evaluable is face.surface:
+            from .material_arrangement import MaterialDomain
+
+            if not np.all(np.isfinite(candidate)):
+                return False
+            domain = MaterialDomain.from_model(self, face_id)
+            tolerance = self.tolerance.length
+            return domain.contains_uv(candidate, tolerance)
         return self._face_contains_uv_polygons(
             candidate, self.face_trim_loops_uv(face_id)
         )

@@ -20,13 +20,18 @@ def _member_point(model,member_id,parameter):
 
 def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=ConnectionIntent.CONNECT):
     """Contacts carry exact parent parameters; topology supplies the station."""
+    from .member_arrangements import MemberRootContact
+
     grouped={}
     for contact,vertex in contacts:
-        members,faces,tolerance=grouped.setdefault(vertex,(set(),set(),contact.world_tolerance))
+        members,faces,authored_faces,tolerance=grouped.setdefault(vertex,(set(),set(),set(),contact.world_tolerance))
         members.update(contact.member_parameters)
         if contact.face_id is not None:
-            faces.update(ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id)))
-    for vertex,(parameters,faces,tolerance) in sorted(grouped.items()):
+            descendants = {ref.id for ref in model.resolve_ref(EntityRef('face',contact.face_id))}
+            faces.update(descendants)
+            if type(contact) is MemberRootContact:
+                authored_faces.update(descendants)
+    for vertex,(parameters,faces,authored_faces,tolerance) in sorted(grouped.items()):
         check()
         position=model.vertex_position(vertex)
         incident={face for edge in model.edges_using_vertex(vertex) for face in model.faces_using_edge(edge)}
@@ -53,9 +58,15 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
             targets.extend((None,face) for face in sorted(faces)
                            if not model._face_structural_uses.get(face))
             for sheet,face in targets:
-                uv=model.face_local_uv(face,position)
-                # A station outside the face chart is clipped; refuse instead of storing another point.
-                require_route_station(model,face,position,uv,tolerance,member_id=member)
+                target_residual = residual
+                if face in authored_faces:
+                    from .attachment_stations import certified_angular_attachment_station
+
+                    uv, chart_residual = certified_angular_attachment_station(model, face, position, tolerance)
+                    target_residual = max(residual, chart_residual)
+                else:
+                    uv=model.face_local_uv(face,position)
+                    require_route_station(model,face,position,uv,tolerance,member_id=member)
                 sheet_target=sheet in sheet_target_ids
                 at_endpoint=parameter in (0.,1.)
                 kind=(AttachmentKind.MEMBER_ENDPOINT_ON_SHEET if at_endpoint
@@ -65,7 +76,7 @@ def declare_member_contacts(model,contacts,check,*,sheet_target_ids=(), intent=C
                     sheet if sheet_target else face,ParameterRange(parameter,parameter),
                     tuple(ParameterRange(float(value),float(value)) for value in uv),
                     sheet_id=sheet,connection_intent=intent,
-                    evidence=AttachmentEvidence.EXACT,max_residual=residual,tolerance_used=tolerance,
+                    evidence=AttachmentEvidence.EXACT,max_residual=target_residual,tolerance_used=tolerance,
                     metadata={'face_sequence':[face]},
                     provenance={'contract':'ANYGEOMETRY_ANALYTIC_MEMBER_JOINT_V1'}))
         members=tuple(sorted({member for member,_ in parameters}))

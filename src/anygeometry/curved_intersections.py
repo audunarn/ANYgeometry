@@ -42,6 +42,7 @@ from .predicates import (
 )
 from .surfaces import CoonsSurface, Cone, Cylinder, Plane, RuledSurface, _surface_derivatives_many
 from .tolerance import feature_extent
+from .r4_trim_membership import TrimMembershipRefusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +54,9 @@ class _Bounds:
     def diagonal(self) -> float:
         return float(np.linalg.norm(self.upper - self.lower))
 
-    def distance(self, other: "_Bounds") -> float:
-        gap = np.maximum(np.maximum(self.lower - other.upper, other.lower - self.upper), 0.0)
+    def distance(self, other: "_Bounds", widen: float = 0.0) -> float:
+        """Box distance, each axis gap reduced by ``widen`` (boxes grown by that in total)."""
+        gap = np.maximum(np.maximum(self.lower - other.upper, other.lower - self.upper) - widen, 0.0)
         return float(np.linalg.norm(gap))
 
 
@@ -508,8 +510,14 @@ def qualified_curve_curve(
     first: EntityHandle,
     second: EntityHandle,
     qualification: IntersectionQualificationPolicy | None = None,
+    *,
+    box_margin: float = 0.0,
 ) -> IntersectionResult:
-    """Qualify one bounded built-in curve pair in deterministic parameter order."""
+    """Qualify one bounded built-in curve pair in deterministic parameter order.
+
+    ``box_margin`` widens the pruning test only (the two curves' rounding
+    margins summed); subdivision order and termination use the unwidened boxes.
+    """
 
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     first_bounds = _curve_bounds(model, first.id, 0.0, 1.0)
@@ -560,7 +568,7 @@ def qualified_curve_curve(
         if boxes > policy.max_boxes_per_pair:
             unresolved = True
             break
-        separation = first_box.bounds.distance(second_box.bounds)
+        separation = first_box.bounds.distance(second_box.bounds, box_margin)
         minimum_separation = min(minimum_separation, separation)
         if separation > tolerance:
             continue
@@ -1497,6 +1505,39 @@ def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, .
     return not any(_point_in_polygon(uv, hole) for hole in polygons[1:])
 
 
+def _query_trim(model, face_id: int):
+    """Certified membership binding for a Cylinder/Cone face (R4 E4), else None."""
+    from .r4_query_trim import QueryTrim, applies
+
+    return QueryTrim(model, face_id) if applies(model, face_id) else None
+
+
+def _inside_material_face(model, face_id, uv, loops, query_trim, world_point, tolerance, *, project=False) -> bool:
+    """Closed trim membership: certified from a world point on Cylinder/Cone faces.
+
+    A point within ``tolerance`` of a trim boundary is in the closed material
+    (owner decision 2026-12-09). With ``project`` the world point is a trace
+    chord midpoint and the witness is its exact radial projection onto the
+    support (QueryTrim.contains_trace), never a seeded projection, a float
+    inversion or a uv average, so no chart copy changes the decision. A TrimMembershipRefusal
+    propagates to the caller, which reports it.
+    """
+    if query_trim is None:
+        return _inside_face(model, face_id, uv, loops)
+    if project:
+        return query_trim.contains_trace(world_point, tolerance)
+    return query_trim.contains(world_point, tolerance)
+
+
+def _query_trim_refused(first, second, tolerance, algorithm, error):
+    return _result(
+        first, second, IntersectionKind.UNCLASSIFIED,
+        tolerance=tolerance,
+        algorithm=algorithm,
+        diagnostics=(f"r4_query_trim_refused:{error}",),
+    )
+
+
 def _curve_surface_samples(model, edge_id: int, face_id: int, count: int, chart: _PlaneChart | None = None):
     parameters = np.linspace(0.0, 1.0, count)
     points = _edge_points(model, edge_id, parameters)
@@ -1681,11 +1722,232 @@ def _refine_curve_surface_root(
     return best[1], best[2], best[3], best[0]
 
 
+def _certified_edge_endpoint(model, edge, parameter, witness, world_error):
+    if world_error == 0 and parameter.lo == parameter.hi and parameter.lo in (0,1):
+        record = model.edges[edge.id]
+        vertex = record.end if parameter.lo else record.start
+        if tuple(model.vertex_position(vertex)) == witness:
+            return int(parameter.lo)
+    return None
+
+
+def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints=None):
+    """A finite curve/face query on source-bound cylinder and cone trims."""
+    from .r4_trim_membership import certificate_for, classify_point, trim_membership_enabled
+
+    target = model.faces[face.id]
+    surface = target.surface
+    source = model.edges[edge.id]
+    curve_type = type(source.curve)
+    experimental = trim_membership_enabled()
+    if (type(surface) not in (Cylinder, Cone)
+            or (not experimental and (type(surface) is not Cylinder or curve_type is not Spline))):
+        return None
+
+    from ._r4_curve_face import (
+        ARC_CYLINDER_TRIM_ALGORITHM, BEZIER_CYLINDER_TRIM_ALGORITHM, CONIC_CYLINDER_TRIM_ALGORITHM,
+        ELLIPTIC_CYLINDER_TRIM_ALGORITHM, GRAPH_CYLINDER_TRIM_ALGORITHM,
+        LINE_CYLINDER_TRIM_ALGORITHM, NURBS_CYLINDER_TRIM_ALGORITHM,
+        CoincidentCurveSupport,
+        CurveFaceRootRefusal, bezier_endpoint_window,
+        curve_endpoint_window, ruled_arc_roots, ruled_bezier_roots, ruled_conic_roots,
+        ruled_line_roots, root_endpoint, root_witness,
+    )
+    from .rational_conic_span import RationalConicSpan
+    from .quadric_curves import QuadricIntersectionCurve
+
+    algorithm = {
+        Spline: BEZIER_CYLINDER_TRIM_ALGORITHM, RationalConicSpan: CONIC_CYLINDER_TRIM_ALGORITHM,
+        Arc: ARC_CYLINDER_TRIM_ALGORITHM, NurbsCurve: NURBS_CYLINDER_TRIM_ALGORITHM,
+        EllipticArc: ELLIPTIC_CYLINDER_TRIM_ALGORITHM,
+        QuadricIntersectionCurve: GRAPH_CYLINDER_TRIM_ALGORITHM,
+    }.get(curve_type, LINE_CYLINDER_TRIM_ALGORITHM)
+    if type(surface) is Cone:
+        algorithm = algorithm.replace('_cylinder_trim', '_cone_trim')
+    boxes = 0
+
+    def spend(count=1):
+        nonlocal boxes
+        boxes += count
+        if boxes > policy.max_boxes_per_pair:
+            raise CurveFaceRootRefusal("curve/face root budget is exhausted")
+        return False
+
+    try:
+        if not experimental and target.parameterization is not None and target.parameterization is not surface:
+            from .r4_angular_patch import same_native_cylinder_chart
+
+            if not same_native_cylinder_chart(surface, target.parameterization):
+                raise CurveFaceRootRefusal("separate face parameterization has no certified trim binding")
+        if curve_type is QuadricIntersectionCurve:
+            from .r4_cone_interior import saved_graph_interval
+            saved = saved_graph_interval(model,source,face.id,tolerance,spend)
+            if saved is None:
+                raise CurveFaceRootRefusal(f"no finite root certificate for this curve/{type(surface).__name__.lower()} source")
+            trim,intervals = saved
+            return _r4_coincident_curve_face(model,source,edge,face,trim,tolerance,policy,algorithm,spend,
+                                              lambda:boxes,intervals=intervals,exact_endpoints=exact_endpoints)
+        trim = certificate_for(model, face.id, material_holes=True)
+        if trim is None:
+            raise CurveFaceRootRefusal(f"face {face.id} has no authored {type(surface).__name__.lower()} trim certificate")
+        intervals = ()
+        if curve_type is Spline:
+            controls = model._spline_points(source)
+            roots = ruled_bezier_roots(controls, surface, spend)
+            endpoint_tolerance = bezier_endpoint_window(controls, model.tolerance, extent) if roots else None
+        elif curve_type is RationalConicSpan:
+            roots = ruled_conic_roots(source.curve, surface, spend)
+            endpoint_tolerance = (bezier_endpoint_window(source.curve._bezier_controls(0, 1), model.tolerance, extent)
+                                  if roots else None)
+        elif curve_type is Arc:
+            points = tuple(model.vertex_position(vertex) for vertex in (source.start, source.curve.via_vertex, source.end))
+            roots, length = ruled_arc_roots(_exact_circumcircle(points), points[-1], surface, spend)
+            endpoint_tolerance = curve_endpoint_window(length, model.tolerance, extent) if roots else None
+        elif curve_type is Straight:
+            roots = ruled_line_roots(model.vertex_position(source.start),
+                                        model.vertex_position(source.end), surface)
+            boxes = len(roots)
+            endpoint_tolerance = model.tolerance.effective_parameter(model.edge_length(edge.id), extent)
+        elif curve_type is LineRange:
+            endpoints = (source.curve.exact_point(0),source.curve.exact_point(1))
+            roots = ruled_line_roots(*endpoints,surface)
+            boxes = len(roots)
+            endpoint_tolerance = bezier_endpoint_window(endpoints,model.tolerance,extent) if roots else None
+        elif curve_type is NurbsCurve:
+            from .r4_nurbs_curve import nurbs_curve_contacts
+            roots, intervals, endpoint_tolerance = nurbs_curve_contacts(
+                source.curve,trim,tolerance,model.tolerance,extent,spend,
+            )
+        elif curve_type is EllipticArc:
+            from .r4_elliptic_curve import elliptic_curve_contacts
+            roots, intervals, endpoint_tolerance = elliptic_curve_contacts(
+                source.curve,trim,tolerance,model.tolerance,extent,spend,
+            )
+        else:
+            raise CurveFaceRootRefusal(f"no finite root certificate for this curve/{type(surface).__name__.lower()} source")
+        if boxes > policy.max_boxes_per_pair or len(roots)+len(intervals) > policy.max_components:
+            raise CurveFaceRootRefusal("curve/face root budget is exhausted")
+        kinds, components, finite_endpoints = [], [], []
+        for root in roots:
+            decision = classify_point(trim, root.point, tolerance)
+            if decision.state == "Exterior":
+                continue
+            if decision.state not in ("Interior", "Boundary"):
+                raise CurveFaceRootRefusal("trim membership did not certify the curve root")
+            endpoint = root_endpoint(root.parameter, endpoint_tolerance)
+            parameter, world, output_error = root_witness(root, tolerance)
+            from .r4_cylinder_projection import chart_witness
+            uv = chart_witness(trim, world)
+            if not all(np.isfinite(value) for value in uv):
+                raise CurveFaceRootRefusal("output root chart is not finite")
+            if endpoint or decision.state == "Boundary":
+                kind = IntersectionKind.TOUCH_POINT
+            else:
+                kind = IntersectionKind.TANGENT if root.tangent else IntersectionKind.CROSS
+            kinds.append(kind)
+            components.append(IntersectionComponent(
+                (world,), IntersectionQuality.VERIFIED_APPROXIMATE,
+                first_parameter=(parameter,), second_parameter=uv,
+                first_parameter_path=((parameter,),), second_parameter_path=(uv,),
+                max_residual=output_error,
+                certificate=_certificate(algorithm, tolerance, residual=output_error,
+                                         enclosure=output_error, boxes=1),
+                first_subparent=edge, second_subparent=face,
+            ))
+            if exact_endpoints is not None:
+                finite_endpoints.append((_certified_edge_endpoint(model,edge,root.parameter,world,output_error),))
+    except CoincidentCurveSupport:
+        return _r4_coincident_curve_face(model,source,edge,face,trim,tolerance,policy,algorithm,spend,
+                                        lambda: boxes,exact_endpoints=exact_endpoints)
+    except (GeometryError, ValueError, OverflowError) as error:
+        return _result(edge, face, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
+                       algorithm=algorithm, diagnostics=(f"r4_curve_face_refused:{error}",))
+    order = (IntersectionKind.CROSS, IntersectionKind.TANGENT, IntersectionKind.TOUCH_POINT)
+    kind = next((value for value in order if value in kinds), IntersectionKind.DISJOINT)
+    if intervals:
+        return _r4_coincident_curve_face(model,source,edge,face,trim,tolerance,policy,algorithm,spend,lambda: boxes,
+                                         intervals=intervals,finite_components=components,finite_kind=kind,
+                                         exact_endpoints=exact_endpoints,finite_endpoints=finite_endpoints)
+    if exact_endpoints is not None:
+        exact_endpoints.extend(finite_endpoints)
+    return _result(edge, face, kind, components, tolerance=tolerance, algorithm=algorithm,
+                   dimension=IntersectionDimension.POINT if components else IntersectionDimension.NONE,
+                   boxes=boxes)
+
+
+def _r4_coincident_curve_face(model, source, edge, face, trim, tolerance, policy, algorithm, spend, examined,
+                              *, intervals=None, finite_components=(), finite_kind=IntersectionKind.DISJOINT,
+                              exact_endpoints=None, finite_endpoints=()):
+    from ._r4_curve_face import root_witness
+    from .r4_coincident_curve import clip_coincident_curve
+    from .r4_cylinder_projection import chart_witness
+    from .r4_support_events import _distinct_output_stations
+
+    try:
+        if intervals is None:
+            intervals = clip_coincident_curve(model,source,trim,tolerance,spend)
+        if len(intervals)+len(finite_components)>policy.max_components:
+            raise GeometryError("coincident curve/face component budget is exhausted")
+        _distinct_output_stations((root.parameter.lo,root.parameter.hi) for interval in intervals for root in interval)
+        components = list(finite_components)
+        component_endpoints = list(finite_endpoints)
+        curves = 0
+        for interval in intervals:
+            spend()
+            stations = tuple(root_witness(root,tolerance) for root in interval)
+            residual = max(row[2] for row in stations)
+            witnesses = tuple(row[1] for row in stations)
+            uv = tuple(chart_witness(trim, point) for point in witnesses)
+            if len(stations)==2:
+                curves += 1
+                # The range belongs to the original source curve. The
+                # endpoint witnesses do not certify a straight chord.
+                parameters = dict(first_parameter_range=ParameterRange(stations[0][0],stations[1][0]),
+                                  second_parameter_path=uv)
+            else:
+                parameters = dict(first_parameter=(stations[0][0],),second_parameter=uv[0])
+            components.append(IntersectionComponent(
+                witnesses,IntersectionQuality.VERIFIED_APPROXIMATE,first_subparent=edge,second_subparent=face,
+                max_residual=residual,certificate=_certificate(algorithm,tolerance,residual=residual,
+                                                               enclosure=residual,boxes=1),**parameters,
+            ))
+            if exact_endpoints is not None:
+                component_endpoints.append(tuple(_certified_edge_endpoint(model,edge,root.parameter,station[1],station[2])
+                                                 for root,station in zip(interval,stations,strict=True)))
+        if finite_components:
+            def parameter(index):
+                item = components[index]
+                return item.first_parameter_range.start if item.first_parameter_range is not None else item.first_parameter[0]
+
+            order = sorted(range(len(components)),key=parameter)
+            components = [components[index] for index in order]
+            if exact_endpoints is not None:
+                component_endpoints = [component_endpoints[index] for index in order]
+    except (GeometryError,ValueError,OverflowError) as error:
+        return _result(edge,face,IntersectionKind.UNCLASSIFIED,tolerance=tolerance,
+                       algorithm=algorithm,diagnostics=(f"r4_curve_face_refused:{error}",),boxes=examined())
+    if exact_endpoints is not None:
+        exact_endpoints.extend(component_endpoints)
+    if curves:
+        full = (len(components)==1 and intervals[0][0].parameter.hi==0 and intervals[0][1].parameter.lo==1)
+        kind = IntersectionKind.CONTAINED if full else IntersectionKind.OVERLAP_CURVE
+        dimension = IntersectionDimension.CURVE
+    elif components:
+        kind = finite_kind if finite_components else IntersectionKind.TOUCH_POINT
+        dimension = IntersectionDimension.POINT
+    else:
+        kind,dimension = IntersectionKind.DISJOINT,IntersectionDimension.NONE
+    return _result(edge,face,kind,components,tolerance=tolerance,algorithm=algorithm,dimension=dimension,
+                   boxes=examined())
+
+
 def qualified_curve_face(
     model,
     edge: EntityHandle,
     face: EntityHandle,
     qualification: IntersectionQualificationPolicy | None = None,
+    *,
+    exact_endpoints=None,
 ) -> IntersectionResult:
     """Return complete bounded curve/material point or contained intervals."""
 
@@ -1702,13 +1964,20 @@ def qualified_curve_face(
     face_bounds = _Bounds(np.asarray(face_bounds_raw[:3]), np.asarray(face_bounds_raw[3:]))
     extent = feature_extent(np.vstack((edge_bounds.lower, edge_bounds.upper, face_bounds.lower, face_bounds.upper)))
     tolerance = model.tolerance.effective_surface_residual(extent)
-    if edge_bounds.distance(face_bounds) > tolerance:
+    from .r4_trim_membership import trim_membership_enabled
+
+    separation = edge_bounds.distance(face_bounds)
+    if trim_membership_enabled() or not separation > tolerance:
+        certified_trim = _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints)
+        if certified_trim is not None:
+            return certified_trim
+    if separation > tolerance:
         return _result(
             edge, face, IntersectionKind.DISJOINT,
             tolerance=tolerance,
             algorithm="curve_surface_bounds",
             diagnostics=("curve_outside_face_bounds",),
-            separation=edge_bounds.distance(face_bounds),
+            separation=separation,
         )
     curve = model.edges[edge.id].curve
     from .nurbs import CurveOnSurface, NurbsCurve
@@ -1731,6 +2000,7 @@ def qualified_curve_face(
     try:
         chart = _plane_chart(model, face.id)
         trim_loops = _support_trim_loops(model, face.id)
+        query_trim = _query_trim(model, face.id)
         samples = (
             []
             if exact_on_support
@@ -1752,13 +2022,49 @@ def qualified_curve_face(
         samples and max(item[3] for item in samples) <= tolerance
     ):
         breakpoints = [0.0, 1.0]
+        # Trim-edge events are resolved to each relation's own tolerance; on a
+        # Cylinder/Cone face the interval membership below uses the smallest of
+        # them as its band, so a sub-interval without an event stays outside
+        # that band of every trim edge unless it follows one (R4 E4).
+        event_bands: list[float] = []
+        followed: list[tuple[float, float]] = []
+        deviations: list = []
+        # The edges' stored-arc rounding margins, kept for this query only (no module-level cache).
+        margins: dict = {}
+        if query_trim is not None:
+            # Owner decision 2026-12-09 (trim-event tolerance): the band is the
+            # trim events' tolerance, narrowed by exact bounds of how far the
+            # query curve and the authored trim edges lie off the stored
+            # support patch, so every approach of the curve to the projected
+            # trim within the band is a trim event (Arc/Straight on a Cylinder;
+            # else refused). The scope check runs before any trim relation, so
+            # a relation's own failure cannot mask it (Codex r6).
+            from .r4_query_trim import event_box_margin, support_deviation_bound
+
+            support = model.faces[face.id].surface
+            trim_edges = tuple(
+                oriented.edge for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes for oriented in loop
+            )
+            deviations = [support_deviation_bound(model, item, support, margins) for item in (edge.id, *trim_edges)]
+            if any(item is None for item in deviations):
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                    face.id, "curve_on_support_band", "no exact support deviation bound for the curve or a trim edge"))
         for loop in (model.faces[face.id].loop,) + model.faces[face.id].holes:
             for oriented in loop:
                 boundary = model.handle("edge", oriented.edge)
                 if boundary == edge:
                     breakpoints.extend((0.0, 1.0))
+                    followed.append((0.0, 1.0))
                     continue
-                relation = qualified_curve_curve(model, edge, boundary, policy)
+                # The arc boxes are built from rounded samples: prune with
+                # the stored-arc rounding margins (owner decision 39).
+                relation = qualified_curve_curve(
+                    model, edge, boundary, policy,
+                    box_margin=0.0 if query_trim is None else event_box_margin(model, edge.id, oriented.edge, margins),
+                )
+                event_bands.append(
+                    float(relation.tolerance_used) if relation.tolerance_used is not None else tolerance
+                )
                 if not relation.classified:
                     return _result(
                         edge, face, IntersectionKind.UNCLASSIFIED,
@@ -1771,6 +2077,15 @@ def qualified_curve_face(
                         breakpoints.append(component.first_parameter[0])
                     if component.first_parameter_range is not None:
                         breakpoints.extend((component.first_parameter_range.start, component.first_parameter_range.end))
+                        followed.append(tuple(sorted((float(component.first_parameter_range.start),
+                                                      float(component.first_parameter_range.end)))))
+        band = tolerance
+        if query_trim is not None:
+            exact_band = Fraction(min(event_bands, default=tolerance)) - deviations[0] - max(deviations[1:], default=0)
+            if exact_band < 0:
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", TrimMembershipRefusal(
+                    face.id, "curve_on_support_band", "curve or trim lies off the support beyond the trim-event band"))
+            band = exact_band
         ordered = sorted(set(float(np.clip(item, 0.0, 1.0)) for item in breakpoints))
         intervals: list[IntersectionComponent] = []
         for lower, upper in zip(ordered, ordered[1:]):
@@ -1782,12 +2097,31 @@ def qualified_curve_face(
                 support = model.faces[face.id].surface
                 assert isinstance(support, (Plane, Cylinder, Cone))
                 middle_uv = np.asarray(support.local_uv(middle_point), dtype=float)
+                # Owner decision 58: an exact-on-support interval witness reports
+                # max_residual 0.0. On this path max_residual excludes witness rounding
+                # (up to 1.22e-13 measured; same as main).
                 residual = 0.0
             else:
                 _projected, middle_uv, residual, _normal = _support_projection(
                     model, face.id, middle_point, (), chart
                 )
-            if not _inside_face(model, face.id, middle_uv, trim_loops):
+            try:
+                if query_trim is None:
+                    inside = _inside_face(model, face.id, middle_uv, trim_loops)
+                else:
+                    state, decided = query_trim.verdict(middle_point, band)
+                    inside = state != "Exterior"
+                    if inside and not (state == "Interior" and decided) and not any(
+                        start - parameter_tolerance <= lower and upper <= end + parameter_tolerance
+                        for start, end in followed
+                    ):
+                        raise TrimMembershipRefusal(
+                            face.id, "curve_on_support_band",
+                            "interval meets a trim edge's band without a trim-edge event",
+                        )
+            except TrimMembershipRefusal as error:
+                return _query_trim_refused(edge, face, tolerance, "curve_on_surface_trim", error)
+            if not inside:
                 continue
             parameters = (lower, upper)
             points = _edge_points(model, edge.id, parameters)
@@ -1796,6 +2130,7 @@ def qualified_curve_face(
                     np.asarray(support.local_uv(point), dtype=float)
                     for point in points
                 )
+                # Witness rounding is excluded here too (owner decision 58, above).
                 endpoint_residuals = (0.0, 0.0)
             else:
                 projected_endpoints = tuple(
@@ -1872,7 +2207,15 @@ def qualified_curve_face(
     candidates.sort(key=lambda item: item[0])
     unique = []
     for candidate in candidates:
-        if candidate[3] > tolerance or not _inside_face(model, face.id, candidate[2], trim_loops):
+        if candidate[3] > tolerance:
+            continue
+        try:
+            inside = _inside_material_face(
+                model, face.id, candidate[2], trim_loops, query_trim, candidate[1], tolerance
+            )
+        except TrimMembershipRefusal as error:
+            return _query_trim_refused(edge, face, tolerance, "curve_surface_subdivision", error)
+        if not inside:
             continue
         if unique and abs(candidate[0] - unique[-1][0]) <= parameter_tolerance:
             if candidate[3] < unique[-1][3]:
@@ -2687,6 +3030,72 @@ def _trace_segments(segments, quantum: float):
     return paths
 
 
+# Default (contexts-off) axial-end refusals pinned by tests/test_r4_parallel_crossing.py
+# (an axial gap within the pair tolerance; authored bounds beyond the native support).
+_PINNED_AXIAL_END_REFUSALS = (
+    "axial cylinder gap reaches the pair tolerance",
+    "authored axial bounds leave finite cylinder support",
+)
+
+
+def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
+    """Return a finite axis-normal intersection with its certified stations."""
+    from ._r4_curve_face import world_witness
+    from .analytic_supports import plane_cylinder_support
+    from .batch_intersections import _face_arrangement_tolerance
+    from .material_arrangement import MaterialDomain
+    from .plane_ruled import qualify_plane_cylinder_result
+    from .r4_generated_event import CapIntersectionComponent, axis_normal_source, clip_axis_normal_cap_sections
+
+    algorithm = "r4_certified_plane_cylinder_cap"
+    tolerance = model.tolerance.length
+    examined = 0
+
+    def check():
+        nonlocal examined
+        examined += 1
+        if examined > policy.max_boxes_per_pair:
+            raise GeometryError("cap query exceeds its predicate budget")
+
+    try:
+        plane = MaterialDomain.from_model(model, plane_id)
+        cylinder = MaterialDomain.from_model(model, cylinder_id)
+        if type(plane.support) is not Plane or cylinder._r4_trim_certificate() is None:
+            return None
+        source = axis_normal_source(plane.support, cylinder.support)
+        if source is None:
+            return None
+        tolerance = min(_face_arrangement_tolerance(model, domain) for domain in (plane, cylinder))
+        pair = (plane_id, cylinder_id)
+        support = plane_cylinder_support(plane.support, cylinder.support, tolerance=tolerance,
+                                         cancellation_check=lambda: (check() or False), face_pair=pair)
+        qualify_plane_cylinder_result(support, plane.support, cylinder.support, tolerance, pair)
+        sections = clip_axis_normal_cap_sections(plane, cylinder, support.cap_source, tolerance, check, allow_partial=True)
+        if not sections:
+            return _result(first, second, IntersectionKind.DISJOINT, tolerance=tolerance,
+                           algorithm=algorithm, dimension=IntersectionDimension.NONE, boxes=examined)
+        if len(sections) > policy.max_components:
+            raise GeometryError("cap query exceeds its component budget")
+        components = []
+        for curve, event in sections:
+            witnesses = [world_witness(box, tolerance) for box in event.endpoint_boxes]
+            residual = max(_round_up(event.curve_error), *(error for _, error in witnesses))
+            if residual > tolerance:
+                raise GeometryError("cap output exceeds its world tolerance")
+            components.append(CapIntersectionComponent(
+                tuple(point for point, _ in witnesses), IntersectionQuality.VERIFIED_APPROXIMATE,
+                analytic_curve=curve, first_subparent=first, second_subparent=second,
+                cap_event=event,
+                max_residual=residual, certificate=_certificate(algorithm, tolerance, residual=residual,
+                                                                enclosure=residual, boxes=examined),
+            ))
+    except (GeometryError, ValueError, OverflowError) as error:
+        return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
+                       algorithm=algorithm, diagnostics=(str(error),), boxes=examined)
+    return _result(first, second, IntersectionKind.CROSS, components, tolerance=tolerance,
+                   algorithm=algorithm, dimension=IntersectionDimension.CURVE, boxes=examined)
+
+
 def qualified_face_face(
     model,
     first: EntityHandle,
@@ -2695,7 +3104,28 @@ def qualified_face_face(
 ) -> IntersectionResult:
     """Qualified fallback for every built-in curved support pair."""
 
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import certificate_for, trim_membership_enabled
+
+    active_trim = trim_membership_enabled()
+    active_angular = angular_patch_enabled()
+    cylinders = type(model.faces[first.id].surface) is type(model.faces[second.id].surface) is Cylinder
+    r4_cylinders = cylinders and active_trim and active_angular
+    default_cylinders = cylinders and not active_trim and not active_angular
+    if r4_cylinders or default_cylinders:
+        from .r4_parallel_crossing import query_parallel_crossing
+
     policy = qualification or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
+    if default_cylinders:
+        # Surface bounds and sampled traces can miss a singleton cap contact.
+        crossing = query_parallel_crossing(model, first, second, policy, axial_ends_only=True)
+        if crossing is not None and (crossing.kind is not IntersectionKind.UNCLASSIFIED or any(
+                pinned in diagnostic for diagnostic in crossing.diagnostics for pinned in _PINNED_AXIAL_END_REFUSALS)):
+            return crossing
+        # Owner decision 111: with both R4 contexts off a refusal of the R4
+        # producer (unsupported trims, generator, budget) falls back to main's
+        # route; only the pinned axial-end refusals above stay (decision 112).
+
     first_raw = model.conservative_face_bounds(first.id)
     second_raw = model.conservative_face_bounds(second.id)
     if first_raw is None or second_raw is None:
@@ -2711,6 +3141,11 @@ def qualified_face_face(
     tolerance = model.tolerance.effective_surface_residual(extent)
     separation = first_bounds.distance(second_bounds)
     if separation > tolerance:
+        if r4_cylinders:
+            # The arrangement length tolerance can exceed surface residual.
+            crossing = query_parallel_crossing(model, first, second, policy)
+            if crossing is not None:
+                return crossing
         return _result(
             first, second, IntersectionKind.DISJOINT,
             tolerance=tolerance,
@@ -2786,6 +3221,24 @@ def qualified_face_face(
             dimension=IntersectionDimension.CURVE,
             boxes=sum(len(item.witnesses) for item in components),
         )
+    if active_trim:
+        if r4_cylinders:
+            crossing = query_parallel_crossing(model, first, second, policy)
+            if crossing is not None:
+                return crossing
+        angular = tuple(handle for handle in (first, second)
+                        if isinstance(model.faces[handle.id].surface, (Cylinder, Cone)))
+        if angular:
+            try:
+                admitted = tuple(certificate_for(model, handle.id, material_holes=True) for handle in angular)
+            except GeometryError as error:
+                diagnostic = f"r4_face_pair_refused:{error}"
+            else:
+                diagnostic = ("r4_face_pair_trim_certificate_missing" if any(item is None for item in admitted)
+                              else "r4_face_pair_midpoint_has_no_certified_branch_and_lift")
+            return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
+                           algorithm="r4_sampled_face_pair", diagnostics=(diagnostic,))
+
     try:
         if _supports_coincident(model, first.id, second.id, tolerance):
             region = _coincident_face_region(model, first, second, tolerance)
@@ -2870,6 +3323,8 @@ def qualified_face_face(
         )
     first_trim = _support_trim_loops(model, first.id)
     second_trim = _support_trim_loops(model, second.id)
+    first_query_trim = _query_trim(model, first.id)
+    second_query_trim = _query_trim(model, second.id)
     segments = []
     edge_indices = ((0, 1), (1, 2), (2, 3), (3, 0))
     for row in range(count - 1):
@@ -2914,7 +3369,18 @@ def qualified_face_face(
             if len(deduplicated) == 2:
                 midpoint_first = 0.5 * (deduplicated[0][1] + deduplicated[1][1])
                 midpoint_second = 0.5 * (deduplicated[0][2] + deduplicated[1][2])
-                if _inside_face(model, first.id, midpoint_first, first_trim) and _inside_face(model, second.id, midpoint_second, second_trim):
+                midpoint_world = 0.5 * (deduplicated[0][0] + deduplicated[1][0])
+                try:
+                    inside = _inside_material_face(
+                        model, first.id, midpoint_first, first_trim, first_query_trim, midpoint_world, tolerance,
+                        project=True,
+                    ) and _inside_material_face(
+                        model, second.id, midpoint_second, second_trim, second_query_trim, midpoint_world, tolerance,
+                        project=True,
+                    )
+                except TrimMembershipRefusal as error:
+                    return _query_trim_refused(first, second, tolerance, "surface_surface_subdivision", error)
+                if inside:
                     segments.append((deduplicated[0], deduplicated[1]))
             elif len(deduplicated) == 4:
                 remaining = list(deduplicated)
@@ -2922,6 +3388,25 @@ def qualified_face_face(
                     start = remaining.pop(0)
                     nearest = min(range(len(remaining)), key=lambda index: float(np.linalg.norm(start[0] - remaining[index][0])))
                     end = remaining.pop(nearest)
+                    if first_query_trim is not None or second_query_trim is not None:
+                        # A saddle cell pairs its crossings by distance; on a
+                        # Cylinder/Cone face each pair still needs the
+                        # certified membership the two-crossing cells get.
+                        # Only the Cylinder/Cone side is checked: other
+                        # supports keep the unchecked saddle pairing.
+                        midpoint_world = 0.5 * (start[0] + end[0])
+                        try:
+                            inside = all(
+                                _inside_material_face(
+                                    model, face_id, None, None, query_trim, midpoint_world, tolerance, project=True,
+                                )
+                                for face_id, query_trim in ((first.id, first_query_trim), (second.id, second_query_trim))
+                                if query_trim is not None
+                            )
+                        except TrimMembershipRefusal as error:
+                            return _query_trim_refused(first, second, tolerance, "surface_surface_subdivision", error)
+                        if not inside:
+                            continue
                     segments.append((start, end))
             if len(segments) > policy.max_trace_segments:
                 return _result(
