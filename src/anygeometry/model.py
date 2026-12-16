@@ -7987,32 +7987,37 @@ class GeometryModel:
         face = self._require_face(face_id)
         from .entities import EntityRef
         def current_key():
-            inputs = _material_domain_inputs(self, face)
-            if inputs is None:
+            # ``None`` means "do not reuse"; that includes a model another
+            # caller is changing under this read, so nothing is raised here.
+            try:
+                inputs = _material_domain_inputs(self, face)
+                if inputs is None:
+                    return None
+                return (self._revision, self._tolerance, inputs, tuple(
+                    "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
+                    for loop in (face.loop, *face.holes) for use in loop))
+            except Exception:
                 return None
-            return (self._revision, self._tolerance, inputs, tuple(
-                "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
-                for loop in (face.loop, *face.holes) for use in loop))
 
         cache = self._material_domain_cache
         cached = cache.get(int(face_id))
         if cached is not None and cached[1] is face and cached[0] == current_key():
             return cached[2]
-        # Kept only if no transaction was open or began while the domain was
-        # built (an edit that rolls back restores the revision, the Face and
-        # the key): the token is stored before the journal is read, and a
-        # transaction that begins later clears it.  The key is read after the
-        # build, which resolves the arcs' cached circles.
+        # Kept only if the key reads the same before and after the build (so
+        # a build that first resolves an arc's cached circle is not kept) and no transaction was open or began meanwhile (an edit
+        # that rolls back restores the key): the token is stored before the
+        # journal is read, and a transaction that begins later clears it.
         building, token = ("building", int(face_id)), object()
         cache[building] = token
         committed = self._transaction_journal is None
+        before = current_key()
         try:
             domain = ma.MaterialDomain.from_model(self, face_id)
-            key = current_key() if committed else None
+            after = current_key()
         finally:
             undisturbed = cache.pop(building, None) is token
-        if committed and undisturbed and key is not None:
-            cache[int(face_id)] = (key, face, domain)
+        if committed and undisturbed and before is not None and before == after:
+            cache[int(face_id)] = (before, face, domain)
         return domain
 
     def _project_builtin_face_many(

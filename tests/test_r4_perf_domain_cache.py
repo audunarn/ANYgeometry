@@ -41,11 +41,14 @@ def test_a_committed_edit_or_a_seam_tag_rebuilds_the_domain(monkeypatch):
     face = sorted(model.faces)[0]
     point = _points()[0]
     model.project_to_face(face, point)
+    model.project_to_face(face, point)
     calls = _counting(monkeypatch)
     model.project_to_face(face, point)
     assert calls == []
     edge = model.faces[face].loop[0].edge
     model.tag(EntityRef("edge", edge), "intersection_decomposition_seam")     # no revision bump
+    model.project_to_face(face, point)
+    assert len(calls) == 1
     model.project_to_face(face, point)
     assert len(calls) == 1
     vertex = model.edges[edge].start
@@ -61,6 +64,7 @@ def test_a_committed_edit_or_a_seam_tag_rebuilds_the_domain(monkeypatch):
 def test_an_active_r4_context_never_uses_the_cache():
     model = make_cone(.5, 1.5, 3., circumferential_segments=8)
     face = sorted(model.faces)[0]
+    model._material_domain(face)
     first = model._material_domain(face)
     assert model._material_domain(face) is first
     with experimental_trim_membership():
@@ -362,3 +366,50 @@ def test_a_transaction_during_token_cleanup_raises_nothing():
     cache.before_remove = empty_transaction
     assert model._material_domain(face) is not None
     assert cache.before_remove is None
+
+
+# Codex round 3 (86e83b7): another caller changes the model right after the domain was built.
+
+
+def _after_the_build(monkeypatch, action):
+    original = ma.MaterialDomain.from_model.__func__
+    built = []
+
+    def then_act(cls, owner, face_id):
+        domain = original(cls, owner, face_id)
+        if not built:
+            built.append(domain)
+            action()
+        return domain
+
+    monkeypatch.setattr(ma.MaterialDomain, "from_model", classmethod(then_act))
+    return built
+
+
+def test_an_array_changed_right_after_the_build_is_not_answered_from_the_cache(monkeypatch):
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    point = model.face_point(face, .5, .5)
+    model.project_to_face(face, point)
+    model._material_domain_cache.clear()
+    position = model.vertex_position(model.edges[model.faces[face].loop[0].edge].start)
+
+    def change():
+        position.dtype = np.int64
+
+    built = _after_the_build(monkeypatch, change)
+    model._material_domain(face)
+    assert built
+    with pytest.raises(GeometryError, match="input_range"):
+        model.project_to_face(face, point)
+
+
+def test_an_edge_split_right_after_the_build_raises_nothing(monkeypatch):
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    model._material_domain(face)
+    model._material_domain_cache.clear()
+    edge = model.faces[face].loop[0].edge
+    built = _after_the_build(monkeypatch, lambda: model.split_edge(edge))
+    assert model._material_domain(face) is built[0]
+    assert edge not in model.edges
