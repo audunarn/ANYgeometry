@@ -982,3 +982,63 @@ def test_matrix_closed_loop_with_a_linear_piece_is_not_refused(kind):
     lines = [edges[3], edges[5]]
     uv = tuple((a+b)/2 for a, b in zip(domain.uv(lines[0], .5), domain.uv(lines[1], .5)))
     assert _main_route_membership(domain, uv, 1e-9) is True
+
+
+# --- Codex review round 4 on d4e854a (gap1) ---------------------------------------------------------------------
+
+def test_main_route_station_fallback_takes_the_default_route():
+    """Codex gap1 r4 M2: once a closed unbound loop passes main's closure guard, a station main does not prove fell
+    through to ``_contains_default`` inside main's frame, whose interval chart point reached main's float parity
+    (untyped ``TypeError``). The fallback runs on the default route: an answer or a typed refusal."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain, _run_in_frame
+
+    main, bottom, top = _tilted_slot_on("full")
+    query = _query_trim_face(main, bottom, top)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    line = next(path.curve for path in domain.boundaries[0] if type(path.curve) is LinePath)
+    copy = LinePath(tuple(line.start), tuple(line.end))
+    try:
+        _run_in_frame(domain, "main", lambda: domain.contains(copy, .5, 1e-9))
+    except GeometryError:
+        pass
+
+
+def test_generated_cycle_requires_closure_on_an_admitted_partial_face():
+    """Codex gap1 r4 M1: on a fold-free partial face with an admitted certificate (contexts off, not main's route),
+    a generated cycle reached the float probe without its own closure; the open H1 fold now refuses there too."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, _float_cycle
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    C, R = 9., 1600.
+    lower = EllipticArc((0, 0, -30000.), (R, 0, 0), (0, R, 0), C-.25, .5)
+    upper = EllipticArc((0, 0, 120000.), (R, 0, 0), (0, R, 0), C-.25, .5)
+    query = _query_trim_face(_h1_support("partial"), lower, upper.subcurve(1., 0.))
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    assert domain._partial_trim_certificate() is not None
+    bottom, top = _h1_curves()
+    edges = [ArrangementPath(c) for c in (bottom, LinePath(tuple(bottom.evaluate(1)), tuple(top.evaluate(0))), top,
+                                           LinePath(tuple(top.evaluate(1)), tuple(bottom.evaluate(0))))]
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _float_cycle(domain, edges, [(index, True) for index in range(4)], 1e-9, 1e-6)
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+def test_world_closure_does_not_depend_on_subdivision():
+    """Codex gap1 r4 L: the world closure measure ran every connector of a loop on one arithmetic budget, so a closed
+    loop whose return arc is subdivided into many pieces refused; the budget is renewed per connector."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+
+    main, _bottom, top = _tilted_slot_on("full")
+    first, last = top.evaluate(0), top.evaluate(1)
+    a, b = top.start_angle, top.start_angle+top.sweep_angle
+    z, R, count = first[2]-4., main.radius, 2048
+    step = (b-a)/count
+    arcs = [EllipticArc((0, 0, z), (R, 0, 0), (0, R, 0), b-i*step, -step) for i in range(count)]
+    edges = (top, LinePath(tuple(last), tuple(arcs[0].evaluate(0))), *arcs,
+             LinePath(tuple(arcs[-1].evaluate(1)), tuple(first)))
+    domain = MaterialDomain(1, main, (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),))
+    uv = tuple((p+q)/2 for p, q in zip(domain.uv(edges[1], .5), domain.uv(edges[-1], .5)))
+    assert _main_route_membership(domain, uv, 1e-9) is True

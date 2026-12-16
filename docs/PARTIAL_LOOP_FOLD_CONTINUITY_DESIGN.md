@@ -298,3 +298,21 @@ backwards reads the arrangement's reversed copy (the M5 limit, out of scope).
   the battery (gap1 report).
 * F4 Low: the world measure now uses tolerance less the station error, as `require_closed`. F5 Low: the duplicate
   fold check was removed; world closure is not memoized (performance only).
+
+**Codex review round 4 (GPT-6.3 Astra, on d4e854a; the one focused round for this slice).** It found 1 High,
+2 Medium and 1 Low; both round 3 findings are resolved on their reported paths.
+
+* M1 fixed: generated cycles are checked on every route without the R4 certificate, including admitted partial
+  faces with contexts off (`_float_cycle`).
+* M2 fixed: when main's station proof fails, the station falls back to the default route in its own frame.
+  Before, the interval chart point reached main's float parity and raised an untyped `TypeError`. This was
+  exposed once closed unbound loops passed the guard.
+* Low fixed: `require_world_closure` gives each connector its own arithmetic budget (`_renewed`).
+* High, open (owner question 8): reversed NON-CIC paths (a `LinePath.subcurve(1., 0.)` copy re-rounds its start,
+  e.g. 5.8e-11 for a generator from 2**21 to 2**-34) are measured on the copy, not the authored curve. Fixing it
+  (exact endpoint swap for lines, authored provenance for re-rounding reversals such as `EllipticArc`) changes
+  ordinary reversed-line geometry, so it is result-changing beyond this slice.
+
+Regressions: `test_generated_cycle_requires_closure_on_an_admitted_partial_face`,
+`test_main_route_station_fallback_takes_the_default_route`, `test_world_closure_does_not_depend_on_subdivision`
+(each fails on d4e854a). These fixes were not reviewed by Codex again; the owner allowed one round.

@@ -764,6 +764,7 @@ def require_world_closure(chart, loop, tolerance, check=None):
     for index, path in enumerate(loop):
         if check is not None:
             check()
+        engine = _renewed(engine)                  # one budget per connector, as the walk (Codex gap1 r4 L)
         try:
             gap = _squared(engine, _path_end(engine, chart, path, True),
                            _path_end(engine, chart, loop[(index+1) % len(loop)], False))

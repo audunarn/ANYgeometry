@@ -2869,7 +2869,10 @@ class MaterialDomain:
             if answer is not None:
                 _record_main_answer(self, curve)
                 return answer
-            return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+            # The default route decides it in its own frame (Codex gap1 r4 M2): its interval chart point is never
+            # handed to main's float parity; its refusal stands.
+            return _run_in_frame(
+                self, "r4", lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary))
         if _fallback_eligible(self):
             try:
                 return _run_in_frame(
@@ -5728,15 +5731,17 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
-    if _on_main_route(domain):
-        # Design C3 for generated cycles (owner decision 2026-12-16, Codex gap1 r3 Medium): a cycle the arrangement
-        # made (a both_sine trace across a fold-free face) is closed at the requested tolerance before it is kept.
-        _require_main_folds(domain, loop, tolerance)
     curve = loop[0].curve
     certificate = domain._r4_trim_certificate() if _r4_trim.trim_membership_enabled() else None
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if type(domain.support) in (Cylinder, Cone):
+        # Design C3 for generated cycles (owner decision 2026-12-16; Codex gap1 r3 Medium, r4 M1): a cycle the
+        # arrangement made (a both_sine trace across a fold-free face) is closed at the requested tolerance before
+        # it is kept, on main's route and on the default routes (admitted partial faces included); the contexts-on
+        # R4-certificate route above is the documented exclusion.
+        _require_main_folds(domain, loop, tolerance)
     if (type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
             and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
