@@ -613,8 +613,37 @@ def test_loop_spans_without_a_published_bound_refuse(kind):
     a, b = _point(curve, 0.0), _point(curve, 1.0)
     paths = (curve, LinePath(b, a))
     if kind == "cylinder":
+        # docs/PARTIAL_LOOP_CERTIFICATION.md: on a partial chart the span binds and encloses its published output
+        # (cylinder_published_range); only a full-turn chart (no seam lift of the published points) refuses.
+        loop = _closed(chart, paths)
+        assert loop.spans[0].source is curve
+        # the span encloses every point the evaluator publishes (hull of exact and published output)
+        from fractions import Fraction
+        from anygeometry.exact_predicates import Canonical
+        from anygeometry.r4_angular_loop import _lift
+        from anygeometry.r4_trim_membership import _local_point
+
+        engine = Canonical(1)
+        for k in range(21):                    # singleton and narrow boxes: only the published bound can contain these
+            for width in (0, 2**-12):
+                lo = k/20
+                hi = min(1.0, lo+width)
+                (u, v), _, rho, _ = loop.spans[0].uv_rho(engine, engine.box(Fraction(lo), Fraction(hi)))
+                for t in {lo, hi}:
+                    local = _local_point(chart, tuple(engine.box(Fraction(float(c))) for c in curve.evaluate(t)))
+                    pu, pv = _lift(engine, chart, local)
+                    assert u.lo <= pu.lo and pu.hi <= u.hi and v.lo <= pv.lo and pv.hi <= v.hi, (k, width)
+                    x, y, _ = local
+                    radius = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+                    assert rho.lo <= radius.lo and radius.hi <= rho.hi, (k, width)
+        stale = CylinderIntersectionCurve(support, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
+        object.__setattr__(stale, "start_angle", Fraction(-1, 2))          # not binary64 storage
+        with pytest.raises(TrimMembershipRefusal, match="not stored as binary64"):
+            _closed(chart, (stale, LinePath(_point(curve, 1.0), _point(curve, 0.0))))
+        full = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, 0, 2*math.pi)
+        full_curve = CylinderIntersectionCurve(full, Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.5, 4, 0, 1), -.5, 1, 1)
         with pytest.raises(TrimMembershipRefusal, match="no published-output bound"):
-            _closed(chart, paths)
+            _closed(StoredChart.bind(1, full), (full_curve, LinePath(_point(full_curve, 1.0), _point(full_curve, 0.0))))
     else:
         # Owner decision 61: BezierQuadricCurve spans enclose their proved published output and bind.
         try:
@@ -1327,3 +1356,34 @@ def test_bezier_quadric_range_refuses_overflow_and_other_kinds_and_is_empty_with
         bezier_quadric_published_range(Canonical(1), _sample_curves()[0], Box(Fraction(0), Fraction(1)))
     tenth = Fraction(1, 10)
     assert bezier_quadric_published_range(Canonical(1), curve, Box(tenth, tenth)) is None
+
+
+@pytest.mark.parametrize("interrupt", ["refusal", "cancellation"])
+def test_an_interrupted_closure_check_does_not_poison_the_bind(interrupt):
+    # Codex gap1 review r2 (M6): ``require_closed`` kept enclosures formed while its check had moved an edge
+    # when the check refused or raised; after the edge was restored the cached bind reused them. It now has
+    # the storage discipline of ``classify``: a refusal reports the change, a cancellation keeps its identity.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = tuple(ArrangementPath(path) for path in _vertical_loop(edge))
+    classifier = AngularLoop.bind(chart, loop)
+    calls = [0]
+
+    class Cancelled(Exception):
+        pass
+
+    def check():
+        calls[0] += 1
+        if calls[0] == 1:
+            edge.start[2] += 2.0
+            edge.end[2] += 2.0
+        elif calls[0] == 3 and interrupt == "cancellation":
+            raise Cancelled()
+
+    with pytest.raises(Cancelled if interrupt == "cancellation" else TrimMembershipRefusal):
+        classifier.require_closed(1e-9, check=check)
+    edge.start[2] -= 2.0
+    edge.end[2] -= 2.0
+    assert not AngularLoop.bind(chart, loop)._drop_if_changed()
+    assert all(key == "snapshot" or type(key) is not tuple or key[0] != "closed" for key in classifier._memo)
+    assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == "Interior"

@@ -174,13 +174,16 @@ class QueryTrim:
         # |P - S| <= offset from it. Interior/Exterior with
         # the band widened by the offset, or Boundary with it narrowed, hold
         # for P itself (closed material, owner decision 2026-12-09).
-        wide = _combine(outer, holes, uv, tolerance + offset, self._memo)
+        # Design C3: each loop is closed at the REQUESTED tolerance (fold continuity and connector closure), decided
+        # once; the wide and the narrow walk get that tolerance as their closure, whatever their own band.
+        _require_closed((outer, holes), tolerance)
+        wide = _combine(outer, holes, uv, tolerance + offset, self._memo, tolerance)
         if wide != "Boundary" or offset == 0:
             return wide, True
         if tolerance < offset:
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "query point lies farther from the support than the boundary band")
-        narrow = _combine(outer, holes, uv, tolerance - offset, self._memo)
+        narrow = _combine(outer, holes, uv, tolerance - offset, self._memo, tolerance)
         if narrow == "Exterior":
             raise TrimMembershipRefusal(self.face_id, "query_trim_offset",
                                         "support offset leaves the boundary band undecided")
@@ -189,8 +192,16 @@ class QueryTrim:
         return narrow, narrow == "Boundary"
 
 
-def _combine(outer, holes, uv, band, memo):
-    states = [_loop_state(outer, uv, band, memo)] + [_loop_state(hole, uv, band, memo) for hole in holes]
+def _require_closed(loops, tolerance):
+    """Each loop closed at the requested tolerance (design C3; projected measure), before any walk."""
+    outer, holes = loops
+    for loop in (outer, *holes):
+        loop.require_closed(tolerance, projected=True)
+
+
+def _combine(outer, holes, uv, band, memo, closure=None):
+    states = [_loop_state(outer, uv, band, memo, closure)] + [_loop_state(hole, uv, band, memo, closure)
+                                                              for hole in holes]
     if states[0] == "Exterior" or any(state == "Interior" for state in states[1:]):
         return "Exterior"
     if any(state == "Boundary" for state in states):
@@ -205,13 +216,13 @@ _WITNESS_KINDS = frozenset({"polynomial", "ellipse"})
 _WITNESS_OPERATIONS = 150_000
 
 
-def _loop_state(loop, uv, band, memo):
+def _loop_state(loop, uv, band, memo, closure=None):
     """``loop.classify(uv, band)``, short-circuited by an exact Boundary witness.
 
     The short cut returns Boundary only when (a) the chart-window check that
     ``AngularLoop._classify`` runs before any metric test would not return
-    Exterior, (b) its query-independent closure check (``_check_closure``, at
-    the band less the station error, projected as the point query is: owner
+    Exterior, (b) its query-independent closure check (``require_closed`` at
+    the REQUESTED tolerance, design C3, projected as the point query is: owner
     decisions 28 and 60) would not refuse, and (c) one boundary station at a
     binary64 parameter (the walk's witnessed stations, owner decisions 13 and
     26) is certified on the boundary by the loop's own ``_on_boundary`` with
@@ -224,9 +235,9 @@ def _loop_state(loop, uv, band, memo):
     therefore never changes an answer; it can only answer Boundary where the
     walk would have refused.
     """
-    if _boundary_witness(loop, uv, band, memo):
+    if _boundary_witness(loop, uv, band, memo, closure):
         return "Boundary"
-    return loop.classify(uv, band, projected=True)
+    return loop.classify(uv, band, projected=True, closure=closure)
 
 
 def _memoized(memo, key, loop, compute):
@@ -256,11 +267,16 @@ def _float_spans(loop):
         return None
 
 def _float_span(span):
+    # A span read backwards (design section 11: a reversed EllipticArc) guesses on its authored curve backwards;
+    # the witness is certified at the span parameter (Opus section 11 review F2).
+    reverse = getattr(span, "reverse", False)
     if span.kind == "ellipse":
         center, u, v, angle, sweep = span.coefficients
+        angle, sweep = (angle+sweep, -sweep) if reverse else (angle, sweep)
         return ("ellipse", tuple(map(float, center)), tuple(map(float, u)), tuple(map(float, v)),
                 float(angle), float(sweep))
-    return ("polynomial", tuple(tuple(map(float, control)) for control in span.coefficients))
+    controls = span.coefficients[::-1] if reverse else span.coefficients
+    return ("polynomial", tuple(tuple(map(float, control)) for control in controls))
 
 
 def _float_point(shape, t):
@@ -313,7 +329,7 @@ def _nearest_parameter(shape, target, reach, project=None):
     return t, distance(t)
 
 
-def _boundary_witness(loop, uv, band, memo):
+def _boundary_witness(loop, uv, band, memo, closure=None):
     from . import r4_cylinder_ordering as interval
     from .r4_angular_loop import _local_patch, _radii, _station_error
 
@@ -352,7 +368,8 @@ def _boundary_witness(loop, uv, band, memo):
         engine = Canonical(1)
         full_turn = abs(chart.sweep) >= exact(math.tau)
         spans, _partitions, _connectors = loop._loop_ends(engine, full_turn, projected=True)  # noqa: SLF001
-        loop._check_closure(engine, inner, projected=True)  # noqa: SLF001 - classify would refuse here
+        # classify would refuse here: the loop's closure at the requested tolerance (design C3).
+        loop.require_closed(band if closure is None else closure, projected=True)
         if engine.operations >= _WITNESS_OPERATIONS:
             return False
         uv = tuple(engine.box(value) for value in uv)
