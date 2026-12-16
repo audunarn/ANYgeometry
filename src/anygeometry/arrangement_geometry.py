@@ -15,7 +15,7 @@ from ._cross3 import _cross3
 from .analytic_roots import isolate_real_roots, trigonometric_roots
 from .curves import Arc, Straight, Spline
 from .errors import GeometryError
-from .exact_curves import EXACT_CURVES, EllipticArc, CylinderIntersectionCurve
+from .exact_curves import EXACT_CURVES, BackwardReading, EllipticArc, CylinderIntersectionCurve, authored_reading
 from .rational_conic_span import RationalConicSpan
 from .algebraic_trim_span import AlgebraicTrimSpan
 from .branch_algebra import directrix_of
@@ -158,8 +158,6 @@ def _allowed(value, name, depth):
     if depth > 6:
         return False
     kind = type(value)
-    if value is None:
-        return name == 'reversal_of'                   # a forward curve (design section 13)
     if kind is float or kind is np.float64:
         return math.isfinite(value) and abs(value) <= _MODERATE
     if kind is int:
@@ -178,7 +176,8 @@ def _allowed(value, name, depth):
         if not _shape_ok(value):
             return False
         return all((_is_float_leaf(getattr(value, field.name)) if field.name in _SCALAR_FIELDS and kind is not LinePath
-                    else _allowed(getattr(value, field.name), field.name, depth+1)) for field in dataclasses.fields(value))
+                    else _allowed(getattr(value, field.name), field.name, depth+1)) for field in dataclasses.fields(value)
+                   if field.name != 'reversal_of')    # provenance (design section 13), never read by a shortcut
     if getattr(kind, '__module__', '').startswith('anygeometry'):
         fields = dict(getattr(value, '__dict__', {}))
         for cls in kind.__mro__:
@@ -292,9 +291,6 @@ def _shortcut_curve_ok_inner(curve, tolerance):
     Both keep the original route.
     """
     kind = type(curve)
-    if _reversal_source(curve) is not None:
-        # Design section 13: the shortcuts read stored fields; a reversed curve keeps the original route.
-        return False
     if not _inputs_moderate(curve):
         return False
     if kind is BezierQuadricCurve:
@@ -878,18 +874,17 @@ def _angle_parameter(curve, angle):
     return fraction
 
 
-def _reversal_source(curve):
-    """Design section 13: the forward curve a reversed EllipticArc or CylinderIntersectionCurve reads backwards (its
-    parameter t is the source's 1 - t), or None. Readers of the stored angles decide on the source instead."""
-    return getattr(curve, "reversal_of", None) if isinstance(curve, (EllipticArc, CylinderIntersectionCurve)) else None
-
-
 def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=None):
-    source = _reversal_source(curve)
-    if source is not None:
-        roots = plane_roots(source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
-        return None if roots is None else tuple(1.-t for t in reversed(roots))
     """Every curve/plane root; None denotes coincidence with the whole curve."""
+    if type(curve) is BackwardReading:
+        # Design section 13: the roots of the authored curve, read backwards; a root whose reflected parameter no
+        # longer identifies the contact refuses (Codex revcurve r1 H4).
+        roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
+        if roots is None:
+            return None
+        normal = np.asarray(normal)
+        return tuple(_reflected_root(curve, t, lambda miss: abs(float(normal @ miss)) <= tolerance)
+                     for t in reversed(roots))
     normal = np.asarray(normal)
     if isinstance(curve, LinePath):
         start = float(normal @ curve.start-offset)
@@ -951,7 +946,64 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
     raise GeometryError("arrangement plane predicate is unsupported")
 
 
+def _clamped(t):
+    return min(1., max(0., float(t)))
+
+
+def _reflected_root(view, t, near):
+    """The parameter of ``view`` (a BackwardReading) for its source's parameter ``t``, when ``near`` accepts the
+    displacement between the two evaluated points; otherwise a refusal (design section 13, Codex revcurve r1 H4)."""
+    mapped = 1-t
+    if not near(view.evaluate(_clamped(mapped))-view.source.evaluate(_clamped(t))):
+        raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
+    return mapped
+
+
+def _authored_terms(curves, own, authored, contact):
+    """Design section 13, F2: a predicate on reversed curves decided on their authored curves.
+
+    ``curves`` are the curves asked about, ``own`` main's answer on them (tuples of their parameters), ``authored``
+    the answer on their authored curves ``(authored, reverse)`` (tuples of authored parameters). Main's answer is
+    kept when it is the authored answer: the same number of contacts, and each of main's (in order) within
+    ``contact`` of the authored contact. Otherwise the authored answer is returned, each parameter reflected onto
+    the asked curve where it reads backwards, and refused when the reflected parameter misses the contact."""
+    readings = [authored_reading(curve) for curve in curves]
+    def point(curve, t):
+        return curve.evaluate(_clamped(t))
+    if len(own) == len(authored) and all(
+            contact(point(curve, a)-point(source, b))
+            for mine, theirs in zip(sorted(own), sorted(authored, key=lambda item: tuple(
+                1-t if reverse else t for t, (_s, reverse) in zip(item, readings))))
+            for curve, (source, _reverse), a, b in zip(curves, readings, mine, theirs)):
+        return tuple(own)
+    result = []
+    for item in authored:
+        mapped = []
+        for curve, (source, reverse), t in zip(curves, readings, item):
+            value = 1-t if reverse else t
+            if not contact(point(curve, value)-point(source, t)):
+                raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
+            mapped.append(value)
+        result.append(tuple(mapped))
+    return tuple(result)
+
+
 def point_parameters(curve, point, *, tolerance=1e-10):
+    """``_point_parameters_main``; a reversed curve (design section 13) is decided on its authored curve."""
+    if type(curve) is BackwardReading:
+        within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
+        return tuple(_reflected_root(curve, t, within)
+                     for t in point_parameters(curve.source, point, tolerance=tolerance))
+    own = _point_parameters_main(curve, point, tolerance=tolerance)
+    source, _reverse = authored_reading(curve)
+    if source is curve:
+        return own
+    authored = _point_parameters_main(source, point, tolerance=tolerance)
+    within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
+    return tuple(t for (t,) in _authored_terms((curve,), [(t,) for t in own], [(t,) for t in authored], within))
+
+
+def _point_parameters_main(curve, point, *, tolerance=1e-10):
     """All analytic parameters, retaining exact chart endpoint identities.
 
     Inverting a regularized branch at its transition can amplify an angular
@@ -971,9 +1023,6 @@ def point_parameters(curve, point, *, tolerance=1e-10):
 
 def _point_parameters(curve, point, *, tolerance=1e-10):
     """All parameters for an exact point on a line or ellipse."""
-    source = _reversal_source(curve)
-    if source is not None:
-        return tuple(1.-t for t in reversed(_point_parameters(source, point, tolerance=tolerance)))
     point = np.asarray(point)
     if isinstance(curve, LinePath):
         direction = np.asarray(curve.end)-curve.start
@@ -1041,8 +1090,8 @@ def line_curve_junctions(line, curve, *, tolerance=1e-10,cancellation_check=None
     second_roots = plane_roots(curve, other_normal, float(other_normal @ line.start), tolerance=tolerance,
                                cancellation_check=cancellation_check)
     if first_roots is None and second_roots is None:
-        roots = (0., 1., *point_parameters(curve, line.start, tolerance=tolerance),
-                 *point_parameters(curve, line.end, tolerance=tolerance))
+        roots = (0., 1., *_point_parameters_main(curve, line.start, tolerance=tolerance),
+                 *_point_parameters_main(curve, line.end, tolerance=tolerance))
     else:
         # Either plane can be tangent to a curved path. Enumerate both root
         # sets, then qualify the full line residual; a tangent scalar root's
@@ -1051,7 +1100,7 @@ def line_curve_junctions(line, curve, *, tolerance=1e-10,cancellation_check=None
     result = []
     for parameter in roots:
         point = curve.evaluate(parameter)
-        for line_parameter in point_parameters(line, point, tolerance=tolerance):
+        for line_parameter in _point_parameters_main(line, point, tolerance=tolerance):
             result.append((line_parameter, parameter))
     return tuple(result)
 
@@ -1078,8 +1127,8 @@ def ellipse_curve_junctions(ellipse, curve, *, tolerance=1e-10,cancellation_chec
                                     tolerance=tolerance/max(np.linalg.norm(inverse),tolerance),
                                     cancellation_check=cancellation_check)
             if roots is None:
-                roots=(0.,1.,*point_parameters(curve,ellipse.evaluate(0.),tolerance=tolerance),
-                       *point_parameters(curve,ellipse.evaluate(1.),tolerance=tolerance))
+                roots=(0.,1.,*_point_parameters_main(curve,ellipse.evaluate(0.),tolerance=tolerance),
+                       *_point_parameters_main(curve,ellipse.evaluate(1.),tolerance=tolerance))
         elif isinstance(curve, BezierPath):
             inverse = np.linalg.pinv(np.column_stack((ellipse.u_vector, ellipse.v_vector)))
             controls = (np.asarray(curve.controls)-ellipse.center) @ inverse.T
@@ -1105,8 +1154,8 @@ def ellipse_curve_junctions(ellipse, curve, *, tolerance=1e-10,cancellation_chec
                             float(2*q0 @ qc), float(2*q0 @ qs),
                             float(.5*(qc @ qc-qs @ qs)), float(qc @ qs))
             if sum(abs(value) for value in coefficients) <= tolerance:
-                roots = (0., 1., *point_parameters(curve, ellipse.evaluate(0.), tolerance=tolerance),
-                         *point_parameters(curve, ellipse.evaluate(1.), tolerance=tolerance))
+                roots = (0., 1., *_point_parameters_main(curve, ellipse.evaluate(0.), tolerance=tolerance),
+                         *_point_parameters_main(curve, ellipse.evaluate(1.), tolerance=tolerance))
             else:
                 angles = trigonometric_roots(coefficients, start=curve.start_angle,
                                               sweep=curve.sweep_angle, tolerance=4*np.finfo(float).eps,
@@ -1115,7 +1164,7 @@ def ellipse_curve_junctions(ellipse, curve, *, tolerance=1e-10,cancellation_chec
     result = []
     for parameter in roots:
         point = curve.evaluate(parameter)
-        for ellipse_parameter in point_parameters(ellipse, point, tolerance=tolerance):
+        for ellipse_parameter in _point_parameters_main(ellipse, point, tolerance=tolerance):
             result.append((ellipse_parameter, parameter))
     return tuple(result)
 
@@ -1133,15 +1182,19 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
 
 
 def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
+    """``_curve_junctions_main``; reversed curves (design section 13, F2) are decided on their authored curves."""
+    own = _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
+    sources = (authored_reading(first)[0], authored_reading(second)[0])
+    if sources[0] is first and sources[1] is second:
+        return own
+    authored = _curve_junctions_main(*sources, tolerance=tolerance, cancellation_check=cancellation_check)
+    within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
+    return _authored_terms((first, second), own, authored, within)
+
+
+def _curve_junctions_main(first, second, *, tolerance=1e-10,cancellation_check=None):
     if cancellation_check is not None and cancellation_check():
         raise GeometryError('curve intersection predicate cancelled')
-    sources = (_reversal_source(first), _reversal_source(second))
-    if sources != (None, None):
-        # Design section 13: decided on the authored curves, their parameters read backwards.
-        found = curve_junctions(sources[0] or first, sources[1] or second, tolerance=tolerance,
-                                cancellation_check=cancellation_check)
-        return tuple((1.-a if sources[0] is not None else a, 1.-b if sources[1] is not None else b)
-                     for a, b in found)
     if _separated_line_pair(first, second, tolerance):
         from .runtime_diagnostics import _increment
         _increment('junction_line_bounds_pruned')
@@ -1156,8 +1209,8 @@ def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     for t in (0.,1.):
         if t != 0. and cancellation_check is not None and cancellation_check():
             raise GeometryError('curve intersection predicate cancelled')
-        candidates.extend((t,s) for s in point_parameters(second,first.evaluate(t),tolerance=tolerance))
-        candidates.extend((s,t) for s in point_parameters(first,second.evaluate(t),tolerance=tolerance))
+        candidates.extend((t,s) for s in _point_parameters_main(second,first.evaluate(t),tolerance=tolerance))
+        candidates.extend((s,t) for s in _point_parameters_main(first,second.evaluate(t),tolerance=tolerance))
     candidates.extend(_curve_junctions(first,second,tolerance=tolerance,
                                       cancellation_check=cancellation_check))
     result = tuple(sorted(dict.fromkeys(candidates)))

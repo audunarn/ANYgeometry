@@ -10,7 +10,7 @@ from math import tau
 from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
 from .branch_curves import BezierQuadricCurve
-from .exact_curves import CylinderIntersectionCurve, EllipticArc
+from .exact_curves import CylinderIntersectionCurve, EllipticArc, authored_reading
 from .exact_predicates import (Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector,
                                grid_bits)
 from .line_ranges import LineRange
@@ -212,9 +212,8 @@ class _Span:
 
     @classmethod
     def bind(cls, chart, curve):
-        """The span of ``curve``'s stored fields. A reversed curve's (design section 13) are its stored angles; its
-        published output is its source's, which ``r4_published_span`` models. Loop binds read a reversed path on its
-        authored curve instead (``_authored``)."""
+        """The span of ``curve``'s stored fields, which its evaluator reads (a reversed curve too, design section 13).
+        Loop binds read a reversed path on its authored curve instead (``_authored``)."""
         if type(curve) in (LinePath, LineRange, BezierPath):
             if type(curve) is LineRange:
                 controls = tuple(curve.exact_point(t) for t in (0, 1))
@@ -673,16 +672,19 @@ def _snapshot(loop, chart=None):
 
 
 def _registered(chart, curve):
-    """``(curve, authored, True)`` when ``curve`` is a reversed EllipticArc or CylinderIntersectionCurve: it holds the
-    forward curve it reads backwards (design section 13; ``chart`` is not consulted), otherwise None."""
-    authored = getattr(curve, "reversal_of", None) if type(curve) in (CylinderIntersectionCurve, EllipticArc) else None
-    return None if authored is None else (curve, authored, True)
+    """``(curve, authored, reversed)`` when ``curve`` is a reversed EllipticArc or CylinderIntersectionCurve or a
+    double reversal (``reversed`` False): its ``reversal_of`` chain names the authored curve (design section 13;
+    ``chart`` is not consulted), otherwise None."""
+    if type(curve) not in (CylinderIntersectionCurve, EllipticArc) or curve.reversal_of is None:
+        return None
+    authored, reverse = authored_reading(curve)
+    return curve, authored, reverse
 
 
 def _authored(chart, path):
     """``(curve, reversed)``: the authored curve a loop path stands for (design C4, section 13). A reversed curve
-    holds the forward curve it reads backwards (``reversal_of``); every other path is its own authored curve, and the
-    double reversal of an authored curve is that curve. An r3 parameter source that reads another curve refuses."""
+    names, through its ``reversal_of`` chain, the curve it reads backwards (a double reversal reads it forwards); every
+    other path is its own authored curve. An r3 parameter source that reads another curve refuses."""
     curve = path.curve if hasattr(path, "curve") else path         # a path, or an arrangement edge's own curve
     entry = _registered(chart, curve)
     if entry is None:
@@ -1935,10 +1937,6 @@ def station_uv(chart, curve, parameter):
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
         chart.refuse("angular_loop_station", "station lies outside the finite curve")
-    authored, reverse = _authored(chart, curve)
-    if reverse:
-        # Design section 13: a reversed curve's station is its authored curve's at the exact reflected parameter.
-        curve, parameter = authored, 1-parameter
     try:
         if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve):
             # The exact station; its published point enters as an error (``contains_station``).

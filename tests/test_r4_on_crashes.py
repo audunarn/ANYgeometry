@@ -566,6 +566,7 @@ def test_an_r3_only_cap_plan_is_bit_identical_to_the_base(monkeypatch):
     errors = [path.cap_source.curve_error for arrangement in plan.arrangements for path in arrangement.paths
               if getattr(path, "cap_source", None) is not None]
     assert errors == [Fraction(185064175, 302231454903657293676544)]*2
-    # Design section 13: the plan's one reversed rim arc now binds its authored arc (``reversal_of``); every stored
-    # value is bit-identical to 72168df1389e... (main 64a89eb), which the checksum without that field reproduces.
+    # Design section 13: the plan's one reversed rim arc binds the arc it reads backwards (``reversal_of``, which the
+    # F1-F3 readers decide on). Every stored value is main's (64a89eb: 72168df1389e...), which the checksum without
+    # that field reproduces.
     assert plan.content_checksum == "17dc9de93e5220917e222a62d6fe09d49b9c1b46625f37fbb351e5dacee1d8d3"

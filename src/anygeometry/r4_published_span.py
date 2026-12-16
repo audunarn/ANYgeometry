@@ -339,29 +339,12 @@ def _point(engine, curve, tau):
     return point
 
 
-def _reflected(curve, parameter):
-    """Design section 13: a reversed EllipticArc or CylinderIntersectionCurve publishes ``source.evaluate(1 - t)``
-    with ``1 - t`` rounded in binary64. ``(source, box)``: its source and the binary64 parameters ``fl(1 - t)`` it
-    reads for every binary64 ``t`` in ``parameter`` (rounding is monotone, so the ends are those of the end floats);
-    ``(curve, parameter)`` for any other curve, ``(None, None)`` when ``parameter`` holds no binary64 ``t``."""
-    source = getattr(curve, "reversal_of", None)
-    if source is None:
-        return curve, parameter
-    ends = _float_box(parameter)
-    if ends is None:
-        return None, None
-    return source, Box(Fraction(1.-ends[1]), Fraction(1.-ends[0]))
-
-
 def published_range(engine, curve, parameter):
     """Boxes (Fractions) of ``curve.evaluate(t)`` over every binary64 ``t`` in ``parameter``.
 
     ``parameter`` is a Box inside [0, 1]. Returns ``None`` when it holds no binary64 number (no
     published output there). Raises ``_BudgetExhausted`` where the bound cannot be formed.
     """
-    curve, parameter = _reflected(curve, parameter)
-    if curve is None:
-        return None
     lo, hi = _up(exact(parameter.lo)), _down(exact(parameter.hi))
     if lo > hi:
         return None
@@ -442,7 +425,8 @@ def stored_geometry(curve):
             raise _BudgetExhausted()
     elif kind is EllipticArc:
         if curve.reversal_of is not None:
-            # Design section 13: a reversed arc publishes its source's output; both are part of its storage.
+            # Design section 13: the arc it reads backwards is part of its storage (provenance; the evaluator
+            # reads the stored angles).
             return (*stored_geometry(replace(curve, reversal_of=None)), "reversal_of", stored_geometry(curve.reversal_of))
         rows = (curve.center, curve.u_vector, curve.v_vector, (curve.start_angle, curve.sweep_angle, 0.0))
     elif kind is LineRange:
@@ -450,7 +434,7 @@ def stored_geometry(curve):
     elif kind is CylinderIntersectionCurve:
         if curve.reversal_of is not None:
             return (*_cylinder_snapshot(replace(curve, reversal_of=None)), "reversal_of",
-                    _cylinder_snapshot(curve.reversal_of))
+                    stored_geometry(curve.reversal_of))
         return _cylinder_snapshot(curve)
     else:
         raise _BudgetExhausted()
@@ -608,9 +592,6 @@ def ellipse_published_range(engine, curve, parameter):
     The evaluator computes ``angle = start + sweep*t`` (floats), then numpy's ``cos``/``sin``
     (item 4 of the platform model) and ``(center + cos*u) + sin*v`` elementwise in float64.
     """
-    curve, parameter = _reflected(curve, parameter)
-    if curve is None:
-        return None
     ends = _float_box(parameter)
     if ends is None:
         return None
@@ -642,18 +623,7 @@ def ellipse_deviation(curve):
     ``2**-1072`` for subnormal results.
     """
     stored_geometry(curve)      # the evaluator's storage contract, as before (refuses another layout)
-    source = curve.reversal_of
-    if source is None:
-        return _ellipse_deviation(curve)
-    # Design section 13: a reversed arc publishes ``source.evaluate(fl(1 - t))``. Its exact curve (the stored angles)
-    # differs from the source's at 1 - t by an angle that is affine in t (its bound is the larger end value, exact),
-    # and ``fl(1 - t)`` is within 2**-53 of 1 - t, which moves the source's angle by at most |sweep| 2**-53. Cosine and
-    # sine are Lipschitz 1.
-    angle = lambda c, value: Fraction(_const(c.start_angle)[0])+Fraction(_const(c.sweep_angle)[0])*value
-    offset = max(abs(angle(curve, value)-angle(source, 1-value)) for value in (0, 1))
-    offset += abs(Fraction(_const(source.sweep_angle)[0]))*Fraction(1, 2**53)
-    return tuple(term+offset*(abs(Fraction(_const(a)[0]))+abs(Fraction(_const(b)[0])))
-                 for term, a, b in zip(_ellipse_deviation(source), curve.u_vector, curve.v_vector, strict=True))
+    return _ellipse_deviation(curve)
 
 
 def _ellipse_deviation(curve):
@@ -1017,14 +987,11 @@ def cylinder_published_range(engine, curve, parameter):
     """
     from .exact_curves import CylinderIntersectionCurve
 
-    if type(curve) is not CylinderIntersectionCurve:
-        raise _BudgetExhausted()
-    curve, parameter = _reflected(curve, parameter)
-    if curve is None:
-        return None
     ends = _float_box(parameter)
     if ends is None:
         return None
+    if type(curve) is not CylinderIntersectionCurve:
+        raise _BudgetExhausted()
     lo, hi = ends
     _cylinder_storage(curve)
     try:

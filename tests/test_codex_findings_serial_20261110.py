@@ -731,9 +731,7 @@ _EVAL_DISPOSITION = {
         "CALL np.where(left, self.sweep_angle * np.sin(0.5 * np.pi * t) ** 2, -self.sweep_angle * np.cos(0.5 * np.pi * t) ** 2)": "decline: non-linear only",
     },
     "_coefficients": {},
-    "evaluate": {
-        "IF self.reversal_of is not None": "decline: _shortcut_curve_ok declines a reversed curve (design section 13), whose evaluate reads its source at 1 - t",
-    },
+    "evaluate": {},
 }
 _EVAL_SOURCE_SHA = {}                                           # filled by the first run of the pin test below (see assert)
 
@@ -772,7 +770,7 @@ def test_r6_every_conditional_of_the_evaluate_path_has_an_interval_counterpart_o
 
 def test_r6_evaluate_path_source_is_the_reviewed_one():
     expected = {"_angle": "34791f8ae77d616b", "_coefficients": "74cb10de6e2bd78b", "_root_at_angles": "1d844b08b2eafca9",
-                "_root": "78a4b4ae22f99102", "evaluate": "82f9133bf00c37e6"}
+                "_root": "78a4b4ae22f99102", "evaluate": "933def1a34a60adf"}
     actual = {name: _normalized_source_hash(getattr(CylinderIntersectionCurve, name)) for name in expected}
     assert actual == expected, f"the float code of the cylinder curve changed; re-derive the interval box and update the table: {actual}"
 

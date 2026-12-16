@@ -768,8 +768,6 @@ def test_cached_bind_sees_a_changed_reversal_direction():
 def test_float_cycle_probe_reads_the_authored_curve(monkeypatch, hole):
     """Codex gap1 r2 M3: the float-route cycle probe (and hole-ownership probe) evaluated the midpoint and tangent of
     a registered reversed copy; it now reads the authored curve (t -> 1 - t, tangent negated)."""
-    import numpy as np
-
     import anygeometry.material_arrangement as arrangement
     from anygeometry.material_arrangement import MaterialDomain, _float_cycle, _float_material_cells
     from anygeometry.r4_angular_loop import _registered
@@ -798,11 +796,7 @@ def test_float_cycle_probe_reads_the_authored_curve(monkeypatch, hole):
     else:
         _float_cycle(domain, edges, chain, 1e-9, 1e-6)
     probes = [curve for curve, t in seen if t == .5]
-    # Design section 13: the probe reads the reversed copy, whose midpoint and tangent are the authored curve's
-    # (t -> 1 - t, tangent negated), bit for bit.
-    assert probes and all(curve in (authored, alias) for curve in probes)
-    assert np.array_equal(uv(domain, alias, .5), uv(domain, authored, .5))
-    assert np.array_equal(tangent(domain, alias, .5), -tangent(domain, authored, .5))
+    assert probes and all(curve is authored for curve in probes) and not any(curve is alias for curve in probes)
 
 
 # --- Owner decision 2026-12-16 (Codex gap1 r3): the closure contract on every route and angular support ----------
