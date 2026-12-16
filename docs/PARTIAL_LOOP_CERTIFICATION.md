@@ -138,3 +138,22 @@ own check at the widened band is then redundant. Consequence for the contract: a
 tolerance is accepted as the band's (as every other closure gap in the walk), a larger one is an open fold.
 Direct `contains_uv` callers pass their tolerance unwidened. Tests: `test_open_fold_is_refused_at_the_requested_tolerance_not_the_query_widened_band`,
 the large-angle slot (both orientations) and the 4096/524288/2e6 offsets.
+
+### Open findings of the last Codex confirmation round (on 13a414a; not fixed, owner contract question 8)
+
+* **H1 (regression vs 2da75e0):** reversing an edge (`subcurve(1., 0.)`) re-rounds the end angle of a `both_sine`
+  CIC and recomputes the sweep, so the reversed curve's fold gap can differ from the authored one (1.24e-9
+  forward, 1.79e-10 reversed at tolerance 1e-9): the forward loop refuses, the reversed one is admitted. Needs
+  the authored anchors preserved through orientation changes. Reproducer (strict xfail):
+  `test_open_fold_refusal_survives_reversal[True]`.
+* **M1:** when the widened pass returns Boundary, the narrow pass re-checks the fold at `tolerance - offset`, so a
+  legitimate tilted slot (k = 0.05, gap 1.5e-13) is refused for a query 9.999e-10 off the support. The
+  requested tolerance must reach both passes. Reproducer (strict xfail):
+  `test_tilted_slot_keeps_the_requested_fold_tolerance_in_the_narrow_pass`.
+* **M2 (pre-existing):** the G26-G28 unsupported-source fallbacks (full-turn chart, translated first carrier)
+  bypass fold validation: a curve-identity station answers Boundary.
+* **M3 (pre-existing):** ordinary endpoint closure (`declared consecutive endpoints cannot close`) is still decided
+  at the widened band; only the fold is now decided at the requested tolerance.
+* **L1:** `require_fold_continuity` does not re-validate bound storage after a mutating `check` callback.
+* **L2:** the new tests call `require_fold_continuity` directly; none would fail if the `_verdict` call site
+  disappeared. A bound `QueryTrim.verdict` regression is still to add.

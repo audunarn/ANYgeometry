@@ -440,3 +440,52 @@ def test_fold_continuity_is_checked_by_the_query_trim_at_the_requested_tolerance
 
     r4_query_trim._require_fold_continuity((Loop(), (Loop(),)), 3)
     assert calls == [3, 3]
+
+
+# --- Codex confirmation round on 1ddf116 (docs/PARTIAL_LOOP_CERTIFICATION.md, owner question 8): open findings.
+# The tests below are the reproducers it supplied; they are strict xfails until the owner decides the contract.
+
+def _query_trim_face(main, bottom, top, reverse=False):
+    from anygeometry.r4_query_trim import QueryTrim
+
+    m = GeometryModel()
+    p, q, v, s = m.add_points([tuple(c.evaluate(t)) for c in (bottom, top) for t in (0, 1)])
+    edges = (m.add_curve(p, q, bottom), m.add_line(q, v), m.add_curve(v, s, top), m.add_line(s, p))
+    loop = tuple(OrientedEdge(i, not reverse) for i in (edges[::-1] if reverse else edges))
+    return QueryTrim(m, m.add_face_from_loop(loop, surface=main))
+
+
+@pytest.mark.xfail(strict=True, reason="Codex M1: the narrow query pass re-checks fold continuity at tolerance-offset")
+def test_tilted_slot_keeps_the_requested_fold_tolerance_in_the_narrow_pass():
+    C, R, k = -5.697369953321067, 10., .05
+    e, r = 1.5236098139739643, .9265878652046879
+    x, y = cos(C), sin(C)
+    a, b = C+asin((e-r)/R), C+asin((e+r)/R)
+    main = Cylinder((0, 0, -10), (0, 0, 1), (1, 0, 0), R, 100., C-.6, 1.2)
+
+    def tool(h):
+        return Cylinder((8*x-e*y, 8*y+e*x, h), (k*x, k*y, sqrt(1-k*k)), (-y, x, 0.), r, 100., 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool(0.), a, b-a, 1, "both_sine")
+    bottom = CylinderIntersectionCurve(main, tool(-3.), b, a-b, -1, "both_sine")
+    z = (top.evaluate(0)[2]+bottom.evaluate(1)[2])/2
+    query = _query_trim_face(main, bottom, top)
+    point = lambda d: ((R+d)*cos(a), (R+d)*sin(a), z)           # noqa: E731
+    assert query.verdict(point(0.), 1e-9) == ("Boundary", True)
+    assert query.verdict(point(9.999e-10), 1e-9) == ("Boundary", True)
+
+
+@pytest.mark.parametrize("reverse", [False, pytest.param(True, marks=pytest.mark.xfail(
+    strict=True, reason="Codex H1: reversing an edge re-rounds the end angle, so the reversed fold gap differs"))])
+def test_open_fold_refusal_survives_reversal(reverse):
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    C, R, k, h = 9., 1600., .001, .0625
+    x, y, d = cos(C), sin(C), sqrt(1-k*k)
+    main = Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., C-.3, .6)
+    tool = Cylinder((0, 0, -R*d/k), (k*x, k*y, d), (-y, x, 0.), R*sin(h), 2e6, 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool, C-h, 2*h-2**-50, 1, "both_sine")
+    bottom = EllipticArc((0, 0, -20000.), (R, 0, 0), (0, R, 0), C+h, -2*h)
+    query = _query_trim_face(main, bottom, top, reverse)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        query.verdict((R*x, R*y, -15000.), 1e-9)
+    assert caught.value.predicate == "angular_loop_closure"
