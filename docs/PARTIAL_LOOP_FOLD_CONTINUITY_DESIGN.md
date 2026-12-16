@@ -468,8 +468,10 @@ two defect classes in it. Some decisions mixed stored-angle and authored reads, 
   stored angles, so a reader of them fails instead of mixing two curves. `plane_roots` and `point_parameters` of a
   view are the authored curve's, reflected. A reflected root is refused when its point misses the authored contact
   by more than the tolerance in world distance (Codex r1 H4). The whole displacement is measured, not its normal
-  component (B r1 H1). The reflected root must also lie within the scalar band of the plane (B r2 M1). The normal is
-  scaled before its norm is taken (B r2 L1). `_cylinder_loop_admitted` takes a reversed arc's stations on the
+  component (B r1 H1). The reflected root must also lie within the scalar band of the plane (B r2 M1). Both checks
+  are exact rational comparisons on the binary64 (or float32) values of the points, normal, offset and tolerance:
+  |d|^2 |n|^2 <= tol^2 and |n.p - offset| <= tol, with no rounded difference, division, norm or dot product (B r2 L1,
+  B r3 M1, M2, L1). A non-finite value is not near. `_cylinder_loop_admitted` takes a reversed arc's stations on the
   authored arc at the exact
   parameters 1, 1/2 and 0, with its direction reversed.
 * F2. `curve_junctions` and `point_parameters` decide a reversed curve on its authored curve. Main's answer on the
@@ -478,7 +480,9 @@ two defect classes in it. Some decisions mixed stored-angle and authored reads, 
   contact must identify an authored contact, otherwise the predicate refuses (H4: the contact at 2**-55 reflects to
   the copy's end, 7.45e-9 away). Identifying means two things. Each curve's point is within the tolerance of the
   authored curve's point (B r2 H2). And the predicate holds on the returned parameters: for `point_parameters` the
-  distance to the query point, for `curve_junctions` the distance between the two curves' points (B r1 H2). Main's
+  distance to the query point, for `curve_junctions` the distance between the two curves' points (B r1 H2). Every
+  such distance is compared exactly, |p - q|^2 <= tol^2 in rationals (B r3 L2: an underflowing norm; B r3 L3: a
+  float32 tolerance). Main's
   answer is kept only when it identifies the authored contacts in this sense (B r2 H1: main's copy answer lay 1.5
   tolerances from the query). This covers `_clip_intervals`, incidence and seam admission.
 * F3. On a Cylinder or Cone support, a reversed path contributes the negated Green integral of its authored curve
@@ -530,6 +534,16 @@ has a regression that fails on 28e0d7d:
   `test_two_reversed_curves_meet_at_their_authored_contact`.
 * M1 (plane residual): `test_reflected_plane_root_lies_on_the_plane`.
 * L1 (an underflowing normal norm): `test_reflected_plane_root_of_a_tiny_normal`.
+
+**Codex review of option B, round 3 (on 1c6774f).** The four round-2 reproducers are fixed. It found two Medium
+and three Low, all one class: float rounding inside the contract checks (a dot product far from the origin, a
+float32 offset, a band rounded up by two divisions, a norm that underflows, a float32 tolerance). The class fix
+makes every contract check an exact rational comparison. Each has a regression that fails on 1c6774f:
+* M1: `test_reflected_plane_root_far_from_the_origin_lies_on_the_plane`.
+* M2: `test_reflected_plane_root_with_a_float32_offset_lies_on_the_plane`.
+* L1: `test_reflected_plane_root_stays_within_the_exact_world_band`.
+* L2: `test_contacts_far_below_the_float_range_of_a_norm_are_decided_exactly`.
+* L3: `test_a_float32_tolerance_is_compared_exactly`.
 
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.

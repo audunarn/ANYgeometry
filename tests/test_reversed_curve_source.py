@@ -435,3 +435,87 @@ def test_reflected_plane_root_of_a_tiny_normal():
     arc = EllipticArc((0, 0, 0), (1e6, 0, 0), (0, 1e6, 0), 0., 1.)
     view = reading(arc.subcurve(1., 0.))
     assert plane_roots(view, (0, 1e-170, 0), 0., tolerance=1e-180) == (1.0,)
+
+# --- Codex review of option B, round 3 (gpt-6.3-astra, on 1c6774f) ----------------------------------------------
+# Every contract check is an exact rational comparison of the evaluated binary64 values (design section 13).
+
+
+def _exact(values):
+    from fractions import Fraction
+    return [Fraction(float(v)) for v in np.asarray(values).reshape(-1)]
+
+
+def _exact_near(p, q, tolerance):
+    from fractions import Fraction
+    return sum((a-b)**2 for a, b in zip(_exact(p), _exact(q))) <= Fraction(float(tolerance))**2
+
+
+def _exact_residual(normal, point, offset):
+    from fractions import Fraction
+    return abs(sum(n*x for n, x in zip(_exact(normal), _exact(point))) - Fraction(float(offset)))
+
+
+def test_reflected_plane_root_far_from_the_origin_lies_on_the_plane():
+    """B r3 M1: translated by 1e7, the dot product rounded away a reflected residual of 1.16e-10 at tolerance 1e-10."""
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = EllipticArc((1e7, -200883, 0), (0, 0, 1), (0, 1e6, 0), 0., 1.)
+    view = reading(arc.subcurve(1., 0.))
+    _answers_or_refuses(lambda: plane_roots(view, (1, 1, 0), 1e7, tolerance=1e-10),
+                        lambda t: _exact_residual((1, 1, 0), view.evaluate(float(t)), 1e7) <= Fraction(1e-10))
+
+
+def test_reflected_plane_root_with_a_float32_offset_lies_on_the_plane():
+    """B r3 M2: a float32 offset rounded the residual check to float32 precision."""
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1e6, 0), 0., 1.)
+    view = reading(arc.subcurve(1., 0.))
+    level = np.float32(200883)
+    _answers_or_refuses(lambda: plane_roots(view, (0, 1, 0), level, tolerance=1e-10),
+                        lambda t: _exact_residual((0, 1, 0), view.evaluate(float(t)), level) <= Fraction(1e-10))
+
+
+def test_reflected_plane_root_stays_within_the_exact_world_band():
+    """B r3 L1: two divisions rounded the world band up; the reflected root lay 3.5406337878074377e-10 scaled from
+    the authored root at tolerance 3.540633787807437e-10."""
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1e6, 0), 0., 1.)
+    view = reading(arc.subcurve(1., 0.))
+    normal, tolerance = (0, 1, 6), 3.540633787807437e-10
+    t, = plane_roots(arc, normal, 200883., tolerance=tolerance)
+    contact = _exact(arc.evaluate(t))
+
+    def holds(u):
+        d = [a-b for a, b in zip(_exact(view.evaluate(float(u))), contact)]
+        return sum(x*x for x in d)*sum(Fraction(n)**2 for n in normal) <= Fraction(tolerance)**2
+    _answers_or_refuses(lambda: plane_roots(view, normal, 200883., tolerance=tolerance), holds)
+
+
+def test_contacts_far_below_the_float_range_of_a_norm_are_decided_exactly():
+    """B r3 L2: the distance 1e-170 underflowed to zero when squared, admitting it at tolerance 1e-180."""
+    arc = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 1e-170, 1.)
+    r = arc.subcurve(1., 0.)
+    q = (1., 1e-170, 0.)
+    line = LinePath(q, (1., 1e-170, 1.))
+    _answers_or_refuses(lambda: point_parameters(r, q, tolerance=1e-180),
+                        lambda t: _exact_near(r.evaluate(float(t)), q, 1e-180))
+    _answers_or_refuses(lambda: curve_junctions(r, line, tolerance=1e-180),
+                        lambda pair: _exact_near(r.evaluate(float(pair[0])), line.evaluate(float(pair[1])), 1e-180))
+
+
+def test_a_float32_tolerance_is_compared_exactly():
+    """B r3 L3: comparing with a float32 tolerance rounded a distance of 1.00000002e-10 down to it."""
+    arc = EllipticArc((0, 0, 0), (1e6, 0, 0), (0, 1e6, 0), -2**-54, 1.)
+    r = arc.subcurve(1., 0.)
+    q = (1e6, -1.00000002e-10, 0.)
+    tolerance = np.float32(1e-10)
+    _answers_or_refuses(lambda: point_parameters(r, q, tolerance=tolerance),
+                        lambda t: _exact_near(r.evaluate(float(t)), q, tolerance))

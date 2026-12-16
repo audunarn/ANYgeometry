@@ -882,14 +882,20 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
         roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
         if roots is None:
             return None
-        normal = np.asarray(normal, dtype=float)
-        scale = float(np.max(np.abs(normal)))       # scaled first: the norm of a tiny normal underflows (B r2 L1)
-        unit, band = normal/scale, tolerance/scale
-        world = band/float(np.linalg.norm(unit))    # the scalar band's world width
-        on_plane = lambda t: abs(float(normal @ curve.evaluate(_clamped(t)))-offset) <= tolerance   # B r2 M1
+        # Exact checks (B r3): the displacement from the authored root within the scalar band's world width
+        # (|d|^2 |n|^2 <= tol^2) and the returned point within the band of the plane (B r2 M1).
+        exact_normal, exact_offset, band = _exact_point(normal), _exact_scalar(offset), _exact_scalar(tolerance)
+        def world(p, q):
+            d = _exact_difference(p, q)
+            return (d is not None and exact_normal is not None and band is not None
+                    and sum(x*x for x in d)*sum(n*n for n in exact_normal) <= band*band)
+        def on_plane(t):
+            p = _exact_point(curve.evaluate(_clamped(t)))
+            return (p is not None and exact_normal is not None and exact_offset is not None and band is not None
+                    and abs(sum(n*x for n, x in zip(exact_normal, p))-exact_offset) <= band)
         found = []
         for t in reversed(roots):
-            mapped = _reflected_root(curve, t, _within(world))
+            mapped = _reflected_root(curve, t, world)
             if not on_plane(mapped):
                 raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
             found.append(mapped)
@@ -959,16 +965,40 @@ def _clamped(t):
     return min(1., max(0., float(t)))
 
 
+def _exact_scalar(value):
+    """The exact value of a number (a Fraction as it is; a float, NumPy float or int exactly), None if not finite."""
+    if isinstance(value, Fraction):
+        return value
+    value = float(value)                            # exact for float32 and float64
+    return Fraction(value) if math.isfinite(value) else None
+
+
+def _exact_point(point):
+    values = [_exact_scalar(item) for item in np.asarray(point).reshape(-1)]
+    return None if any(item is None for item in values) else values
+
+
+def _exact_difference(first, second):
+    first, second = _exact_point(first), _exact_point(second)
+    return None if first is None or second is None else [a-b for a, b in zip(first, second, strict=True)]
+
+
 def _within(tolerance):
-    return lambda miss: float(np.linalg.norm(miss)) <= tolerance
+    """``near(p, q)``: whether the evaluated points ``p`` and ``q`` are within ``tolerance``, decided exactly on their
+    binary64 values (design section 13, B r3: no rounded difference, norm or tolerance)."""
+    band = _exact_scalar(tolerance)
+    def near(first, second):
+        d = _exact_difference(first, second)
+        return d is not None and band is not None and band >= 0 and sum(x*x for x in d) <= band*band
+    return near
 
 
 def _reflected_root(view, t, near):
-    """The parameter of ``view`` (a BackwardReading) for its source's parameter ``t``, when the world displacement
-    between the two evaluated points passes ``near``; otherwise a refusal (design section 13, Codex revcurve r1 H4,
-    B r1 H1: the whole displacement, not its normal component)."""
+    """The parameter of ``view`` (a BackwardReading) for its source's parameter ``t``, when ``near`` accepts the two
+    evaluated points; otherwise a refusal (design section 13, Codex revcurve r1 H4, B r1 H1: the whole displacement,
+    not its normal component)."""
     mapped = 1-t
-    if not near(view.evaluate(_clamped(mapped))-view.source.evaluate(_clamped(t))):
+    if not near(view.evaluate(_clamped(mapped)), view.source.evaluate(_clamped(t))):
         raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
     return mapped
 
@@ -986,7 +1016,7 @@ def _authored_terms(curves, own, authored, contact, holds):
     def point(curve, t):
         return curve.evaluate(_clamped(t))
     def identifies(values, item):
-        return holds(values) and all(contact(point(curve, a)-point(source, b))
+        return holds(values) and all(contact(point(curve, a), point(source, b))
                                      for curve, (source, _reverse), a, b in zip(curves, readings, values, item))
     order = lambda item: tuple(1-t if reverse else t for t, (_s, reverse) in zip(item, readings))
     authored = sorted(authored, key=order)
@@ -1004,7 +1034,7 @@ def _authored_terms(curves, own, authored, contact, holds):
 def point_parameters(curve, point, *, tolerance=1e-10):
     """``_point_parameters_main``; a reversed curve (design section 13) is decided on its authored curve."""
     point = np.asarray(point, dtype=float)
-    on = lambda t: float(np.linalg.norm(curve.evaluate(_clamped(t))-point)) <= tolerance
+    on = lambda t: _within(tolerance)(curve.evaluate(_clamped(t)), point)
     if type(curve) is BackwardReading:
         found = []
         for t in point_parameters(curve.source, point, tolerance=tolerance):
@@ -1207,8 +1237,7 @@ def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     if sources[0] is first and sources[1] is second:
         return own
     authored = _curve_junctions_main(*sources, tolerance=tolerance, cancellation_check=cancellation_check)
-    meets = lambda values: float(np.linalg.norm(first.evaluate(_clamped(values[0]))
-                                                -second.evaluate(_clamped(values[1])))) <= tolerance
+    meets = lambda values: _within(tolerance)(first.evaluate(_clamped(values[0])), second.evaluate(_clamped(values[1])))
     return _authored_terms((first, second), own, authored, _within(tolerance), meets)
 
 
