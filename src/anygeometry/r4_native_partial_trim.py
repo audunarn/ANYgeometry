@@ -82,7 +82,7 @@ class NativePartialLoop:
             for offset in range(len(curves)):
                 indices = tuple((offset+direction*i) % len(curves) for i in range(len(curves)))
                 uses = tuple(authored[i if direction == 1 else (i-1) % len(curves)] for i in indices)
-                bounds = tuple(_edge_error(engine, chart, curve, native, -direction if reverse else direction)
+                bounds = tuple(_edge_error(engine, chart, curve, native, direction, reverse)
                                for (curve, reverse), native in zip(uses, template, strict=True))
                 if any(value is None for value in bounds):
                     continue
@@ -192,12 +192,18 @@ class NativePartialLoop:
         return squared
 
 
-def _edge_error(engine, chart, curve, native, direction):
+def _edge_error(engine, chart, curve, native, direction, reverse=False):
+    """``direction``: the loop's traversal (1, -1) against the native template. ``reverse``: ``curve`` is the
+    authored curve of a registered reversed copy (design section 11), measured as its exact reversal: a segment
+    with its ends swapped, an arc from ``start + sweep`` over ``-sweep`` (same centre and axes). Only the curve's
+    own orientation flips; the loop's traversal ``direction`` (which also signs the arc's angular derivative
+    against the template's) is unchanged."""
     if len(native) == 2:
         if type(curve) not in (LinePath, LineRange):
             return None
         ends = (curve.start, curve.end) if type(curve) is LinePath else tuple(curve.exact_point(t) for t in (0, 1))
         local = tuple(tuple(engine.box(x) for x in _coordinates(point, chart.origin, chart.frame)) for point in ends)
+        local = local[::-1] if reverse else local
         return max(_residual(a, b) for a, b in zip(local[::direction], native, strict=True))
     if type(curve) is not EllipticArc:
         return None
@@ -207,6 +213,8 @@ def _edge_error(engine, chart, curve, native, direction):
     center = tuple(engine.box(x) for x in _coordinates(curve.center, chart.origin, chart.frame))
     u, v = (tuple(exact_dot(vector, row) for row in chart.frame) for vector in (curve.u_vector, curve.v_vector))
     angle, span = exact(curve.start_angle), exact(curve.sweep_angle)
+    if reverse:
+        angle, span = angle+span, -span
     actual = _vec_at(engine, u, v, angle if direction == 1 else angle+span)
     actual = actual[0], tuple(order._scale(value, direction) for value in actual[1])
     expected = _vec_at(engine, (radius, 0, 0), (0, radius, 0), start)
