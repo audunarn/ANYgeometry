@@ -413,3 +413,64 @@ bind measured a reversed EllipticArc with a negated traversal direction. Fixed i
 Measured on 3be2ea7: full suite 29 failed, 15052 passed. Against main's baseline (27 failed, 17eb99b lineage) five
 ids differ, all in `test_planning_cancellation_process`; all five pass alone on the branch. Source pins 70/0 drifted.
 Digests rings8 930925cb0953487d, pipes6 e3075f70e029fb9d, unchanged.
+
+## 13. A reversed curve holds its authored curve (owner question 10, owner decision 2026-12-16)
+
+The owner asked for one fix at the source instead of patching readers. Reversing an EllipticArc or a
+CylinderIntersectionCurve made a re-rounded copy (start `fl(s + w)`, far end `fl(fl(s + w) - w)`, or a re-anchored
+branch about 2e-13 away on the tilted slot), and each reader of the copy had to be sent back to the authored curve
+(section 11's chart registry and the three open reader families of owner question 10).
+
+**Representation.** `EllipticArc` and `CylinderIntersectionCurve` have a field `reversal_of`: the forward curve this
+curve reads backwards, or None.
+
+* `subcurve(lower, upper)` with `upper < lower` on a forward curve returns a curve with `reversal_of` set to the
+  forward piece `subcurve(upper, lower)` (the curve itself for `subcurve(1., 0.)`). On a reversed curve the
+  parameters are reflected onto the source: a piece that runs forwards along the source is the source's own
+  subcurve, so the double reversal of an authored curve is that curve (the same object); a piece that runs
+  backwards is again a reversal of the source's piece.
+* `evaluate(t)` is `source.evaluate(1 - t)` (with `1 - t` rounded in binary64), `derivative` is negated,
+  `second_derivative` is the source's, `bounds(lo, hi)` is the source's over `1 - hi .. 1 - lo` widened outward by
+  one ulp where `1 - t` rounds, and `transformed` transforms the source too.
+* The stored angles (`start_angle`, `sweep_angle`, and a branch's `parameterization`) keep the values the
+  re-rounded copy had. A reader of the stored angles that is not converted sees what it saw on main, never a wrong
+  direction (fail closed: the alternative, storing the authored angles with a direction flag, would silently read
+  backwards curves forwards in every unconverted reader).
+* `reversal_of` takes part in equality, hashing and the bind snapshot (`stored_geometry`): a reversed curve is not
+  equal to a forward curve with the same stored angles. The nonparallel cylinder certificate (`_bits`) reads a
+  forward curve's `reversal_of` as None and refuses a reversed record, as before.
+
+**Readers converted.**
+
+* Every reader that evaluates the curve (main's float parity samples, ray tangents, area and conservation
+  quadrature, probes, clipping stations) now reads the authored curve.
+* Readers of the stored angles on the three finding routes decide on the source and reflect the parameters:
+  `plane_roots`, `curve_junctions` and `point_parameters` (`arrangement_geometry`), and `_Span.bind`, which binds a
+  reversed curve as its authored curve read backwards (`reverse`), hulled with its own published output
+  (`alias`, `alias_span`), so `station_uv` and `_cylinder_loop_admitted` read the authored curve.
+* The published-output models (`r4_published_span`) model the new evaluator: a reversed curve's output over a
+  parameter box is the source's over the reflected binary64 box `[fl(1 - hi), fl(1 - lo)]` (rounding is monotone,
+  and it is the evaluator's own rounding), and `ellipse_deviation` adds the exact affine distance between the stored
+  angles and the source's reflected angles plus `|sweep| 2**-53` for the rounding of `1 - t`.
+
+**Retired.** The chart registry (`register_reversal`, the `_reversals` dict on a chart, `_register_reversals`, the
+`_chain_loop` double-reversal bookkeeping and its in-place-change check): `_registered` and `_authored` now read
+`reversal_of`. `_probe_station` reads the path's own curve (its midpoint and tangent are the authored curve's, bit
+for bit). `_registered_alias` reads `reversal_of`. Section 11's per-reader backward reading (`_Span.reverse`, the
+`alias`/`alias_span` hulls, `_far_record` walking reversed spans) stays: it is how a span reads a source backwards.
+
+**Limits.**
+
+* The document schema has no record for `reversal_of` (owner question 11). A reversed curve stored on an edge is
+  written with its stored angles, the document main writes, and reads back as the unlinked copy.
+* Readers of the stored angles off the three finding routes (about 45 modules, mostly support construction, display
+  and generated-event code) still read the stored angles, as on main. LinePath, BezierPath and LineRange reversals
+  were already exact; BezierQuadricCurve and QuadricIntersectionCurve are unchanged (owner question 9).
+
+**Regressions** (`tests/test_reversed_curve_source.py`, all failing on main 64a89eb except where noted):
+`test_reversed_arc_holds_the_authored_arc`, `test_reversed_arc_piece_reads_the_authored_piece`,
+`test_reversed_cylinder_intersection_holds_the_authored_branch`, `test_main_float_parity_reads_the_authored_arc`
+(F1, reversed orientation), `test_junctions_on_a_reversed_arc_read_the_authored_arc` and
+`test_clipping_a_trace_agrees_in_both_orientations` (F2, offset -T + s/2), and
+`test_area_of_a_reversed_branch_loop_is_the_negated_area` (F3). `test_reversed_arc_document_is_unchanged` records
+the schema limit (passes on main too).

@@ -2531,13 +2531,11 @@ class MaterialDomain:
                     if ends != starts[1:]+starts[:1]:
                         chart.refuse("partial_trim_source", "native corner incidence is open")
                     positions = tuple(model.vertex_position(vertex) for vertex in starts)
-                    _register_reversals(chart, reversals)
                     partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
             if partial[0] is None:
                 chart = _r4_default_order.StoredChart.bind(face_id, support)
-                _register_reversals(chart, reversals)
                 try:
                     for loop in (face.loop, *face.holes):
                         if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
@@ -2638,7 +2636,6 @@ class MaterialDomain:
         bound = self._angular_chart_cache
         if bound is None:
             bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
-            _register_reversals(bound, self._reversals or ())
             object.__setattr__(self, "_angular_chart_cache", bound)
         return bound
 
@@ -5864,46 +5861,21 @@ def _require_main_folds(domain, loop, tolerance, chart=None):
 
 
 def _probe_station(domain, path):
-    """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
-    negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
-    curve = path.curve
-    chart = domain._stored_angular_chart() if domain._reversals else None
-    if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
-        authored, reverse = r4_angular_loop._authored(chart, path)
-        if authored is not curve:
-            tangent = domain.tangent(authored, .5)
-            return domain.uv(authored, .5), (-tangent if reverse else tangent)
-    return domain.uv(curve, .5), domain.tangent(curve, .5)
+    """Midpoint and tangent of the float left probe on ``path``. A reversed curve evaluates its authored curve at
+    1 - t (design section 13), so this is the authored curve's midpoint with the tangent negated (Codex gap1 r2 M3)."""
+    return domain.uv(path.curve, .5), domain.tangent(path.curve, .5)
 
 
 def _registered_alias(domain, curve):
-    """Whether ``curve`` is a reversed copy the domain registered (design C4)."""
-    return type(curve) is CylinderIntersectionCurve and any(alias is curve for alias, _ in domain._reversals or ())
-
-
-def _register_reversals(chart, reversals):
-    for alias, authored in reversals:
-        r4_angular_loop.register_reversal(chart, alias, authored)
+    """Whether ``curve`` is a reversed CylinderIntersectionCurve (design C4, section 13)."""
+    return type(curve) is CylinderIntersectionCurve and curve.reversal_of is not None
 
 
 def _chain_loop(edges, chain, chart=None):
-    """The loop of an arrangement cycle. ``chart``: the domain's stored chart; an edge that is a registered reversed
-    copy, traversed backwards, is a double reversal of its authored curve: the same double-reversal object is
-    reused and registered as the authored curve read forwards (design C4, review L3)."""
-    def oriented(curve, direction):
-        if direction:
-            return curve
-        entry = None if chart is None else r4_angular_loop._registered(chart, curve)
-        if entry is None or not entry[2]:
-            return curve.subcurve(1., 0.)
-        doubles = chart._reversals
-        key = ("double", id(curve))
-        found = doubles.get(key)
-        if found is None or found[0] is not curve:
-            found = doubles[key] = (curve, curve.subcurve(1., 0.))
-            r4_angular_loop.register_reversal(chart, found[1], entry[1], False)
-        return found[1]
-    return tuple(ArrangementPath(oriented(edges[e].curve, direction)) for e, direction in chain)
+    """The loop of an arrangement cycle. An edge traversed backwards is its curve's reversal; the reversal of a
+    reversed curve is its authored curve (design section 13). ``chart`` is not used."""
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+                 for e, direction in chain)
 
 
 def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):

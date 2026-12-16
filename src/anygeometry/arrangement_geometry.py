@@ -158,6 +158,8 @@ def _allowed(value, name, depth):
     if depth > 6:
         return False
     kind = type(value)
+    if value is None:
+        return name == 'reversal_of'                   # a forward curve (design section 13)
     if kind is float or kind is np.float64:
         return math.isfinite(value) and abs(value) <= _MODERATE
     if kind is int:
@@ -290,6 +292,9 @@ def _shortcut_curve_ok_inner(curve, tolerance):
     Both keep the original route.
     """
     kind = type(curve)
+    if _reversal_source(curve) is not None:
+        # Design section 13: the shortcuts read stored fields; a reversed curve keeps the original route.
+        return False
     if not _inputs_moderate(curve):
         return False
     if kind is BezierQuadricCurve:
@@ -873,7 +878,17 @@ def _angle_parameter(curve, angle):
     return fraction
 
 
+def _reversal_source(curve):
+    """Design section 13: the forward curve a reversed EllipticArc or CylinderIntersectionCurve reads backwards (its
+    parameter t is the source's 1 - t), or None. Readers of the stored angles decide on the source instead."""
+    return getattr(curve, "reversal_of", None) if isinstance(curve, (EllipticArc, CylinderIntersectionCurve)) else None
+
+
 def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=None):
+    source = _reversal_source(curve)
+    if source is not None:
+        roots = plane_roots(source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
+        return None if roots is None else tuple(1.-t for t in reversed(roots))
     """Every curve/plane root; None denotes coincidence with the whole curve."""
     normal = np.asarray(normal)
     if isinstance(curve, LinePath):
@@ -956,6 +971,9 @@ def point_parameters(curve, point, *, tolerance=1e-10):
 
 def _point_parameters(curve, point, *, tolerance=1e-10):
     """All parameters for an exact point on a line or ellipse."""
+    source = _reversal_source(curve)
+    if source is not None:
+        return tuple(1.-t for t in reversed(_point_parameters(source, point, tolerance=tolerance)))
     point = np.asarray(point)
     if isinstance(curve, LinePath):
         direction = np.asarray(curve.end)-curve.start
@@ -1117,6 +1135,13 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
 def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     if cancellation_check is not None and cancellation_check():
         raise GeometryError('curve intersection predicate cancelled')
+    sources = (_reversal_source(first), _reversal_source(second))
+    if sources != (None, None):
+        # Design section 13: decided on the authored curves, their parameters read backwards.
+        found = curve_junctions(sources[0] or first, sources[1] or second, tolerance=tolerance,
+                                cancellation_check=cancellation_check)
+        return tuple((1.-a if sources[0] is not None else a, 1.-b if sources[1] is not None else b)
+                     for a, b in found)
     if _separated_line_pair(first, second, tolerance):
         from .runtime_diagnostics import _increment
         _increment('junction_line_bounds_pruned')

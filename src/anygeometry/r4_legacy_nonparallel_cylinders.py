@@ -1796,6 +1796,8 @@ def _bits(value):
         return (kind.__name__, float.hex(value))
     if kind is int or kind is str or kind is bool:
         return (kind.__name__, value)
+    if value is None:
+        return ("None",)                # a forward curve's ``reversal_of`` (design section 13)
     if kind is tuple:
         return ("tuple",)+tuple(_bits(item) for item in value)
     if kind is CylinderIntersectionCurve or kind is _CylinderSupport:

@@ -6,7 +6,7 @@ by topology validation. Whole-model transformations transform the definition.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import NamedTuple
@@ -51,6 +51,55 @@ def _angles(start, sweep):
     if abs(sweep) > math.tau + 16 * np.finfo(float).eps:
         raise GeometryError("one curve interval cannot exceed a full turn")
     return start, sweep
+
+
+def _backward_interval(lower, upper):
+    """The source parameters ``1 - upper .. 1 - lower`` of a reversed curve's ``lower .. upper``, widened outward by
+    one ulp where ``1 - t`` rounds, so the interval holds the exact reflected parameters (design section 13)."""
+    lower, upper = float(lower), float(upper)
+    low, high = 1.-upper, 1.-lower
+    if Fraction(low) != 1-Fraction(upper):
+        low = max(0., math.nextafter(low, -math.inf))
+    if Fraction(high) != 1-Fraction(lower):
+        high = min(1., math.nextafter(high, math.inf))
+    return low, high
+
+
+def _reversed_subcurve(curve, lower, upper, piece):
+    """Design section 13: ``curve.subcurve(lower, upper)`` where ``piece(lower, upper)`` is the stored subcurve.
+
+    A reversed curve holds, in ``reversal_of``, the forward curve it reads backwards. Its stored angles keep the
+    values the re-rounded copy had (readers of the angles see what they saw before); every evaluation reads the
+    forward curve at ``1 - t``. A piece that runs forwards along the source is the source's own subcurve (the double
+    reversal of an authored curve is that curve); a piece that runs backwards is a reversal of the source's piece."""
+    lower, upper = _parameters((lower, upper))
+    if lower == upper:
+        raise GeometryError("curve interval must have positive length")
+    source = curve.reversal_of
+    if source is None:
+        if upper > lower:
+            return piece(lower, upper, None)
+        return piece(lower, upper, source_piece(curve, float(upper), float(lower)))
+    first, second = 1.-float(lower), 1.-float(upper)
+    if second > first:
+        return source_piece(source, first, second)
+    return piece(lower, upper, source_piece(source, second, first))
+
+
+def source_piece(curve, lower, upper):
+    """``curve.subcurve(lower, upper)`` of a forward curve, the curve itself for ``0 .. 1``."""
+    return curve if (lower, upper) == (0., 1.) else curve.subcurve(lower, upper)
+
+
+def _check_reversal(curve, carrier):
+    """A reversed curve's source is a forward curve of the same type on the same carrier (``carrier`` names the
+    fields that must agree)."""
+    source = curve.reversal_of
+    if source is None:
+        return
+    if type(source) is not type(curve) or source.reversal_of is not None or any(
+            getattr(source, name) != getattr(curve, name) for name in carrier):
+        raise GeometryError("a reversed curve reads a forward curve on its own carrier")
 
 
 def _affine(value):
@@ -200,6 +249,8 @@ class EllipticArc:
     v_vector: tuple[float, float, float]
     start_angle: float = 0.0
     sweep_angle: float = math.tau
+    # Design section 13: the forward arc this arc reads backwards (``subcurve(1., 0.)`` and backward pieces), or None.
+    reversal_of: EllipticArc | None = field(default=None, repr=False)
 
     def __post_init__(self):
         for name in ("center", "u_vector", "v_vector"):
@@ -210,13 +261,18 @@ class EllipticArc:
         start, sweep = _angles(self.start_angle, self.sweep_angle)
         object.__setattr__(self, "start_angle", start)
         object.__setattr__(self, "sweep_angle", sweep)
+        _check_reversal(self, ("center", "u_vector", "v_vector"))
 
     def evaluate(self, parameters):
+        if self.reversal_of is not None:
+            return self.reversal_of.evaluate(1.-_parameters(parameters))
         angle = self.start_angle + self.sweep_angle * _parameters(parameters)
         return (np.asarray(self.center) + np.cos(angle)[..., None] * self.u_vector
                 + np.sin(angle)[..., None] * self.v_vector)
 
     def derivative(self, parameters):
+        if self.reversal_of is not None:
+            return -self.reversal_of.derivative(1.-_parameters(parameters))
         angle = self.start_angle + self.sweep_angle * _parameters(parameters)
         return self.sweep_angle * (-np.sin(angle)[..., None] * self.u_vector
                                   + np.cos(angle)[..., None] * self.v_vector)
@@ -225,6 +281,8 @@ class EllipticArc:
         values = _parameters((lower, upper))
         if values[0] > values[1]:
             raise GeometryError("curve bound interval is reversed")
+        if self.reversal_of is not None:
+            return self.reversal_of.bounds(*_backward_interval(*values))
         a, b = sorted(self.start_angle + self.sweep_angle * values)
         angles = [a, b]
         for u, v in zip(self.u_vector, self.v_vector):
@@ -239,17 +297,16 @@ class EllipticArc:
                 np.nextafter(points.max(axis=0)+margin, np.inf))
 
     def subcurve(self, lower, upper):
-        lower, upper = _parameters((lower, upper))
-        if lower == upper:
-            raise GeometryError("curve interval must have positive length")
-        return replace(self, start_angle=self.start_angle + lower*self.sweep_angle,
-                       sweep_angle=(upper-lower)*self.sweep_angle)
+        return _reversed_subcurve(self, lower, upper, lambda lower, upper, source: replace(
+            self, start_angle=self.start_angle + lower*self.sweep_angle,
+            sweep_angle=(upper-lower)*self.sweep_angle, reversal_of=source))
 
     def transformed(self, matrix):
         matrix = _affine(matrix)
         return replace(self, center=matrix[:3, :3] @ self.center + matrix[:3, 3],
                        u_vector=matrix[:3, :3] @ self.u_vector,
-                       v_vector=matrix[:3, :3] @ self.v_vector)
+                       v_vector=matrix[:3, :3] @ self.v_vector,
+                       reversal_of=None if self.reversal_of is None else self.reversal_of.transformed(matrix))
 
 
 @dataclass(frozen=True, slots=True)
@@ -960,6 +1017,8 @@ class CylinderIntersectionCurve:
     transform: tuple[tuple[float, ...], ...] = (
         (1., 0., 0., 0.), (0., 1., 0., 0.),
         (0., 0., 1., 0.), (0., 0., 0., 1.))
+    # Design section 13: the forward branch this branch reads backwards, or None (see EllipticArc).
+    reversal_of: CylinderIntersectionCurve | None = field(default=None, repr=False)
 
     def __post_init__(self):
         object.__setattr__(self, "first", _CylinderSupport.from_surface(self.first))
@@ -973,6 +1032,7 @@ class CylinderIntersectionCurve:
             raise GeometryError("invalid intersection branch parameterization")
         transform = _affine(self.transform)
         object.__setattr__(self, "transform", tuple(tuple(row) for row in transform))
+        _check_reversal(self, ("first", "second", "branch", "transform"))
         if np.linalg.norm(np.cross(self.first.axis, self.second.axis)) == 0:
             raise GeometryError("parallel cylinders require generator or region intersections")
         # A public branch chart must stay real over its entire interval.
@@ -1151,12 +1211,16 @@ class CylinderIntersectionCurve:
         return base, dbase, z, a, b, root, db, dc, angle_derivative
 
     def evaluate(self, parameters):
+        if self.reversal_of is not None:
+            return self.reversal_of.evaluate(1.-_parameters(parameters))
         base, _d, z, *_rest = self._root(parameters)
         points = base+z[..., None]*self.first.axis
         matrix = np.asarray(self.transform)
         return points @ matrix[:3, :3].T+matrix[:3, 3]
 
     def derivative(self, parameters):
+        if self.reversal_of is not None:
+            return -self.reversal_of.derivative(1.-_parameters(parameters))
         t = _parameters(parameters)
         _base, dbase, z, a, b, root, db, dc, da = self._root(t)
         denominator = self.branch*root
@@ -1205,6 +1269,8 @@ class CylinderIntersectionCurve:
 
     def second_derivative(self, parameters):
         """Analytic second derivative, including one-sided endpoint jets."""
+        if self.reversal_of is not None:
+            return self.reversal_of.second_derivative(1.-_parameters(parameters))
         t = _parameters(parameters)
         base, dbase, z, a, b, root, db, dc, da = self._root(t)
         angle, _ = self._angle(t)
@@ -1258,10 +1324,10 @@ class CylinderIntersectionCurve:
         return result @ np.asarray(self.transform)[:3, :3].T
 
     def subcurve(self, lower, upper):
-        lower, upper = _parameters((lower, upper))
+        return _reversed_subcurve(self, lower, upper, self._piece)
+
+    def _piece(self, lower, upper, source):
         angles, _ = self._angle(np.asarray((lower, upper)))
-        if lower == upper:
-            raise GeometryError("curve interval must have positive length")
         low, high = min(lower, upper), max(lower, upper)
         left = low == 0 and self.parameterization in ("left_square", "both_sine")
         right = high == 1 and self.parameterization in ("right_square", "both_sine")
@@ -1269,11 +1335,12 @@ class CylinderIntersectionCurve:
         if upper < lower:
             mode = {"left_square": "right_square", "right_square": "left_square"}.get(mode, mode)
         return replace(self, start_angle=float(angles[0]),
-                       sweep_angle=float(angles[1]-angles[0]), parameterization=mode)
+                       sweep_angle=float(angles[1]-angles[0]), parameterization=mode, reversal_of=source)
 
     def transformed(self, matrix):
+        source = None if self.reversal_of is None else self.reversal_of.transformed(matrix)
         matrix = _affine(matrix) @ np.asarray(self.transform)
-        return replace(self, transform=tuple(tuple(row) for row in matrix))
+        return replace(self, transform=tuple(tuple(row) for row in matrix), reversal_of=source)
 
     def bounds(self, lower=0.0, upper=1.0):
         """Outward interval enclosure of the exact analytic quadratic branch over ``lower .. upper``.
@@ -1284,6 +1351,8 @@ class CylinderIntersectionCurve:
         interval = _parameters((lower, upper))
         if lower > upper:
             raise GeometryError("curve bound interval is reversed")
+        if self.reversal_of is not None:
+            return self.reversal_of.bounds(*_backward_interval(*interval))
         first, second = self.first, self.second
         angles, _ = self._angle(interval)
         e1 = np.asarray(first.radial_direction)
