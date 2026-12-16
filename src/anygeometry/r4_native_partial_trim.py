@@ -196,8 +196,7 @@ def _edge_error(engine, chart, curve, native, direction, reverse=False):
     """``direction``: the loop's traversal (1, -1) against the native template. ``reverse``: ``curve`` is the
     authored curve of a registered reversed copy (design section 11), measured as its exact reversal: a segment
     with its ends swapped, an arc from ``start + sweep`` over ``-sweep`` (same centre and axes). Only the curve's
-    own orientation flips; the loop's traversal ``direction`` (which also signs the arc's angular derivative
-    against the template's) is unchanged."""
+    own orientation flips; the loop's traversal ``direction`` is unchanged."""
     if len(native) == 2:
         if type(curve) not in (LinePath, LineRange):
             return None
@@ -205,7 +204,10 @@ def _edge_error(engine, chart, curve, native, direction, reverse=False):
         local = tuple(tuple(engine.box(x) for x in _coordinates(point, chart.origin, chart.frame)) for point in ends)
         local = local[::-1] if reverse else local
         return max(_residual(a, b) for a, b in zip(local[::direction], native, strict=True))
-    if type(curve) is not EllipticArc:
+    # An arc in a loop traversed against the template is not certified here (the caller falls back). Negating the
+    # angular derivative as well as the sweep would certify the opposite semicircle; admitting backward loops would
+    # be a new route and needs its own slice.
+    if type(curve) is not EllipticArc or direction != 1:
         return None
     radius, z, start, sweep = native
     if abs(exact(curve.sweep_angle)) >= 2*exact(pi):
@@ -215,12 +217,11 @@ def _edge_error(engine, chart, curve, native, direction, reverse=False):
     angle, span = exact(curve.start_angle), exact(curve.sweep_angle)
     if reverse:
         angle, span = angle+span, -span
-    actual = _vec_at(engine, u, v, angle if direction == 1 else angle+span)
-    actual = actual[0], tuple(order._scale(value, direction) for value in actual[1])
+    actual = _vec_at(engine, u, v, angle)
     expected = _vec_at(engine, (radius, 0, 0), (0, radius, 0), start)
     return (_residual(center, (engine.box(0), engine.box(0), z))
             + sum(_residual(a, b) for a, b in zip(actual, expected, strict=True))
-            + 2*radius*abs(direction*span-sweep))
+            + 2*radius*abs(span-sweep))
 
 
 def _squared(engine, first, second):
