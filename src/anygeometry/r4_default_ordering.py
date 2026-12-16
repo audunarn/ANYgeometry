@@ -26,6 +26,9 @@ class StoredChart:
     frame: tuple
     # ``AngularLoop.bind`` results on this chart by id(loop), holding the loop (its lifetime, not module state).
     _binds: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
+    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): id(alias) -> (alias, authored) for the
+    # reversed copies ``alias = authored.subcurve(1., 0.)`` that the owning domain made; holding the alias pins its id.
+    _reversals: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, face_id, support):
@@ -474,7 +477,7 @@ def periodic_coordinates(chart, curve, parameter):
         "copy": "source midpoint does not select a unique chart copy"}[failure])
 
 
-def require_plane_seam(plane, cylinder, tolerance, entities):
+def require_plane_seam(plane, cylinder, tolerance, entities, *, incident=True):
     """Refuse a candidate seam ruling whose planar incidence is uncertified."""
     from .exact_predicates import exact_cross
     from .r4_angular_patch import AngularPatchRefusal
@@ -503,4 +506,11 @@ def require_plane_seam(plane, cylinder, tolerance, entities):
             return
         if all(max(box.lo**2, box.hi**2) <= limit_squared for box in (first, last)):
             break
+    # Sector endpoint incidence (docs/SECTOR_ENDPOINT_INCIDENCE.md; opt-in; planner pair stage and query_exact_pair, not the single-pair classifier): an exactly axial plane
+    # with an exact ruling within the storage-rounding allowance of the stored start edge is incident to that closed
+    # end, the shared edge of the adjacent sectors; the certificate accepts the same interval.
+    if incident:
+        from .r4_legacy_plane_cylinder import start_edge_incident
+        if start_edge_incident(plane, cylinder, tolerance):
+            return
     raise AngularPatchRefusal("uncertified_seam_ruling", entities)

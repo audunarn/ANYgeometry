@@ -617,6 +617,19 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     else:
         start, sweep = curve.start, curve.sweep
     matrix = None if curve.transform == IDENTITY else [[_F(v) for v in row] for row in curve.transform]
+    # G35: every rounding model below is relative to the magnitudes of the terms the evaluator sums; it holds only
+    # while no binary64 intermediate can overflow. A term-magnitude scale (an upper bound of every partial sum and
+    # product the model charges) at or above ``2^1000`` is not modelled: the box refuses (``decide``), whichever
+    # candidate would bound it (an intermediate ``inf`` can publish ``inf`` or cancel to ``nan``).
+    scale_limit = _F(2**1000)
+
+    class Overflow(Exception):
+        pass
+
+    def bounded(*scales):
+        """G36: a pure size PREDICATE (it charges nothing): every given magnitude is below ``2^1000``."""
+        if any(scale >= scale_limit for scale in scales):
+            raise Overflow()
 
     def variable(engine, lo, hi):
         if not data.angular:
@@ -661,6 +674,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value = engine.add(row[3], engine.add(engine.mul(row[0], local[0]), engine.add(
                 engine.mul(row[1], local[1]), engine.mul(row[2], local[2]))))
             scale = abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3))
+            bounded(scale, abs(row[3])+sum(abs(row[j]) for j in range(3)))
             result.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
         return result
 
@@ -771,6 +785,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
                 inner = sum(abs(row[i]) for row in d_rows)
                 terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                bounded(terms, size, inner, size*inner)
                 error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
             return point, error
 
@@ -808,8 +823,10 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
                                                             engine.mul(d_rows[2][i], sine)))
                     value = engine.add(base[i], engine.add(p, engine.mul(s, d)))
+                    inner = sum(abs(row[i]) for row in d_rows)
                     scale = (abs(base[i])+sum(abs(row[i]) for row in p_rows)
-                             + _magnitude(s)*sum(abs(row[i]) for row in d_rows))
+                             + _magnitude(s)*inner)
+                    bounded(scale, _magnitude(s), inner)
                     point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
                 if not within(engine, world(engine, point)):
                     return False
@@ -899,6 +916,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 least, most = _bernstein_range(rows_p[i], lo, hi)
                 point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
                 scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
             return point, error
 
@@ -913,6 +931,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 p = engine.box(least-_FLOAT_ALLOWANCE*p_slack[i], most+_FLOAT_ALLOWANCE*p_slack[i])
                 value = engine.add(base[i], engine.add(p, engine.mul(s, direction[i])))
                 scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
             return within(engine, world(engine, point))
 
@@ -969,6 +988,46 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         similarity = _similarity_square(linear_map)
         first_gaps = [remainders(mu_, m_1, l_1, c_1) for mu_ in _ratio_candidates(
             pulled, m_1, () if similarity is None else (similarity,))]
+    # G34: a PLANE second support ``L2(x) = 2 l.x + c`` (zero matrix): the face may lie in the ideal of the carrier and
+    # the plane (``F' = mu1 Q1 + L2 M``, e.g. tilted rulings over a circular section cut by a plane parallel to it), and
+    # then the termwise bound of ``D1 = F' - mu1 Q1`` loses the cancellation the plane imposes. ``D1`` is split exactly
+    # along the plane: with ``k`` the plane's largest normal coordinate and ``y = x - delta e_k`` on the plane
+    # (``delta = L2(x) / (2 l_k)``), ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk`` where ``R(x) = D1(y)`` is the
+    # exact restriction of ``D1`` to the plane (rationals, zero in the ideal case); ``mu1`` is also taken from the
+    # restrictions of ``F'`` and ``Q1`` to the plane. ``|L2|`` at the published point is the second support's own
+    # charged bound (``charged``).
+    plane_gaps = []
+
+    def sum_boxes(engine, items):
+        total = items[0]
+        for item in items[1:]:
+            total = engine.add(total, item)
+        return total
+    if first_form is not None and linear_plan and not any(any(row) for row in m_q):
+        k = max(range(3), key=lambda i: abs(l_q[i]))
+        if l_q[k]:
+            # x = P x + t on the plane (row k replaced by the solved coordinate, column k zero)
+            beta = [_F(0) if j == k else -l_q[j]/l_q[k] for j in range(3)]
+            project = [[beta[j] if i == k else _F(int(i == j and j != k)) for j in range(3)] for i in range(3)]
+            shift = [-c_q/(2*l_q[k]) if i == k else _F(0) for i in range(3)]
+
+            def restricted(m_):
+                return [[sum(project[a][i]*m_[a][b]*project[b][j] for a in range(3) for b in range(3))
+                         for j in range(3)] for i in range(3)]
+            (m_1, l_1, c_1), _first_coefficients = first_form
+            mus = [gap[0] for gap in first_gaps]
+            for mu_ in _ratio_candidates(restricted(pulled), restricted(m_1)):
+                if mu_ not in mus:
+                    mus.append(mu_)
+            for mu_ in mus:
+                _mu, d_m, d_l, d_c = remainders(mu_, m_1, l_1, c_1)
+                dm_t = [sum(d_m[i][j]*shift[j] for j in range(3)) for i in range(3)]
+                r_l = [face_engine.add(sum(project[a][i]*dm_t[a] for a in range(3)), sum_boxes(
+                    face_engine, [face_engine.mul(project[a][i], d_l[a]) for a in range(3)])) for i in range(3)]
+                r_c = face_engine.add(sum(shift[i]*dm_t[i] for i in range(3)), face_engine.add(
+                    d_c, face_engine.mul(2, sum_boxes(face_engine, [face_engine.mul(shift[i], d_l[i])
+                                                                    for i in range(3)]))))
+                plane_gaps.append((mu_, (restricted(d_m), r_l, r_c), (d_m, d_l), k, abs(2*l_q[k])))
     radius_start = r0
 
     def positive(engine, lo, hi):
@@ -1032,22 +1091,33 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         point, error = local_point(engine, lo, hi, s)
         moved = [_widened(point[i], error[i]) for i in range(3)]
         bounds = []
-        if second_gaps:
-            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
-                     + gap_a*size*size+gap_b*size+gap_c_)
-            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+        if second_gaps or plane_gaps:
+            # ``|Q|`` at every published point of the box (``Q`` the plan's second quadric)
+            second_bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                            + gap_a*size*size+gap_b*size+gap_c_)
+            second_bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
             for mu, gap_m, gap_l, gap_c in second_gaps:
-                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
-        if first_gaps:
+                bounds.append(abs(mu)*second_bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+        if first_gaps or plane_gaps:
             # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
             # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
             # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
             (m_1, l_1, _c_1), first_coefficients = first_form
             a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
-            bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
-                     + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+            first_bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s),
+                                                                                                c_1)))
+                           + _quadric_gradient_bound(engine, m_1, l_1, point, error))
             for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
-                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+                bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+        for mu_1, (r_m, r_l, r_c), (d_m, d_l), k, normal in plane_gaps:
+            # G34: ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk``, ``|delta| <= |L2(x)| / |2 l_k|`` and ``y``
+            # within ``|delta|`` of ``x`` along ``e_k``
+            delta = second_bound/normal
+            near_plane = [_widened(moved[i], delta) if i == k else moved[i] for i in range(3)]
+            derivative = engine.mul(2, engine.add(d_l[k], engine.add(engine.mul(d_m[k][0], near_plane[0]), engine.add(
+                engine.mul(d_m[k][1], near_plane[1]), engine.mul(d_m[k][2], near_plane[2])))))
+            bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, r_m, r_l, r_c, moved)
+                          + delta*_magnitude(derivative)+delta*delta*abs(d_m[k][k]))
         bound = min(bounds)
         absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
         world_point, world_error = [], []
@@ -1055,9 +1125,12 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
                 engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
             world_point.append(engine.sub(value_, face_origin[i]))
-            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
-                abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+            world_scale = abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))
+            bounded(world_scale)
+            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*world_scale)
         if matrix is not None:
+            # G35: a Cylinder face's function does not depend on the axial coordinate, so its (finite, ``bounded``)
+            # axial rounding has a zero gradient there; a Cone's is charged through ``radius_low`` below
             bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
         if type(support) is Cylinder:
             radius_low = radius_start
@@ -1082,7 +1155,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         ``s* = -c/b`` its quadratic is ``a s*^2`` (``b s* + c = 0``; ``a`` is the stored leading coefficient, zero for
         a plane), with derivative ``2 a s* + b``, and the quotient's rounding is at most ``u |s*|`` (charged as
         ``5u``). A box where ``b`` may vanish is undecided (the caller bisects or runs the evaluator itself)."""
-        if not second_gaps and not first_gaps:
+        if not second_gaps and not first_gaps and not plane_gaps:
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), _radicand = coefficients(engine, lo, hi)
         a, b, c = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec)))
@@ -1138,6 +1211,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     return True
                 if radicand.hi < 0 and near(engine, first, last):
                     return True
+        except Overflow:
+            return False        # G35: a reachable binary64 intermediate may overflow (not modelled): refuse
         except (_BudgetExhausted, ZeroDivisionError):
             pass
         values = _doubles(first, last, _CLAMP_DOUBLES)
@@ -1151,6 +1226,17 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 return False
         return True
 
+    try:
+        # G35: the evaluator's coefficient sums (and the quadratic-root terms they feed) must stay far from overflow
+        if quadric:
+            for poly in (a_poly, b_poly, c_poly, d_poly):
+                bounded(2*sum(abs(v) for v in poly))
+        else:
+            bounded(2*abs(a0))
+            for power in (b_power, c_power, d_power):
+                bounded(2*max([abs(v) for v in (_bernstein(power) if len(power) > 1 else power)]+[_F(0)]))
+    except Overflow:
+        return False
     pending, spent = [(0, _F(0), _F(1))], 0
     while pending:
         depth, lo, hi = pending.pop()
@@ -1361,16 +1447,22 @@ def _exact_station(domain, curve, parameter):
     return chart, tuple(uv), exact(radial)+exact(publication)
 
 
-def _exact_station_membership(domain, chart, uv, band, boundary, curve):
+def _exact_station_membership(domain, chart, uv, band, boundary, curve, tolerance=None):
     """Membership of every chart point in the box ``uv`` at the exact band ``band``, decided exactly against the
     stored boundary loops (``AngularLoop.classify`` on the stored chart, certified for each point of the box;
     the same combination of outer loop and holes as ``contains_uv``). A loop that has the query ``curve`` itself
     as a span holds the exact station on its boundary (distance 0, inside every band): Boundary without a walk.
-    Raises when a loop is not decided."""
+    Raises when a loop is not decided. ``tolerance``: the requested tolerance (default ``band``), at which every
+    loop must be closed (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C1-C3): the walk decides its closure there,
+    and the curve-identity shortcut, which builds no walk, still requires its loop's both_sine folds (C1). The
+    shortcut holds for the AUTHORED curve of a path only (a registered reversed copy is another exact curve, C4)."""
+    requested = band if tolerance is None else tolerance
+
     def state(loop):
-        if any(path.curve is curve for path in loop):
+        if any(r4_angular_loop._authored(chart, path)[0] is curve for path in loop):
+            _require_main_folds(domain, loop, requested, chart)
             return "Boundary"
-        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band)
+        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band, closure=requested)
     outer = state(domain.boundaries[0])
     if not (outer == "Interior" or (outer == "Boundary" and boundary)):
         return False
@@ -1410,8 +1502,8 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
         chart, uv, radial = _exact_station(domain, curve, parameter)
         if radial > bound:
             return None
-        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve)
-        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve) != verdict:
+        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve, bound)
+        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve, bound) != verdict:
             return None
         answer = domain.contains_uv(domain.uv(curve, parameter), tolerance, boundary=boundary)   # main's route
     except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
@@ -1450,14 +1542,20 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         return None                                     # G28: seam copies (full turn), no single polygon
     spans, branches, order = [], [], []
     for path in loop:
+        # Design C4 / section 11: every path is decided on its authored curve (a reversed copy reads it backwards).
+        authored, reverse = loops._authored(chart, path)
         if type(path.curve) is CylinderIntersectionCurve:
-            branches.append(path.curve)
+            branches.append((authored, reverse))
             order.append(("branch", len(branches)-1))
             continue
         order.append(("span", len(spans)))
         if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
             stored_geometry(path.curve)                 # binary64 storage, as the bind requires
-        spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+        span = loops._Span.bind(chart, authored)
+        if authored is not path.curve:
+            copy = _replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine)
+            span = _replace(span, reverse=reverse, alias_span=copy)
+        spans.append(_replace(span, scale=scale).with_widths(engine))
     walk = loops.AngularLoop(chart, tuple(spans), error)
     station = loops._station_error()
     band, outer = exact(tolerance)-station, exact(tolerance)+station
@@ -1472,15 +1570,17 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         hull = loops._hull(*boxes)
         return not all(hull[i].lo <= point_q[i] <= hull[i].hi for i in range(2))
     pieces = {}
-    for index, curve in enumerate(branches):
-        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``).
+    for index, (curve, reverse) in enumerate(branches):
+        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``), on
+        # the authored curve; a reversed path's piece runs backwards.
         state = _cic_span_state(chart, curve, target, band, outer, point_q)
         if state == "Boundary":
             return "Boundary"
         if state is None:
             undecided = True
         else:
-            pieces[("branch", index)] = state[1]
+            first, vertices, last = state[1]
+            pieces[("branch", index)] = (last, vertices[::-1], first) if reverse else state[1]
     for position, span in enumerate(spans):
         engine = loops._renewed(engine)
         ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
@@ -1558,8 +1658,16 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
             walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
         except _r4_trim.TrimMembershipRefusal as error:
             if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
+                # Design C1 (M2): the loop's both_sine folds hold at the requested tolerance on this route too (a
+                # refusal is caught below: the caller's refusal stands). Its connector closure is a documented limit
+                # (no polygon here); so that the limit fails closed, a loop holding a both_sine branch is answered
+                # Boundary only.
+                _require_main_folds(domain, loop, tolerance)
                 state = _bindable_spans_state(domain, loop, uv, tolerance)
                 if state is None:
+                    return None
+                if state != "Boundary" and any(type(path.curve) is CylinderIntersectionCurve
+                                               and path.curve.parameterization == "both_sine" for path in loop):
                     return None
                 answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
                 verdict = state == "Interior" or (state == "Boundary" and boundary)
@@ -1631,13 +1739,99 @@ def _require_trace_on_face(domain, curve, tolerance, check):
             proved = _clamped_radical_on_face(curve, support, tolerance, published=True)
         except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
             proved = False
-    if proved:
+    if proved and _published_scale_ok(curve):
         return
     partial = getattr(domain, "_default_partial_trim", None)
     if partial is not None and partial[0] is None:
         raise _r4_trim.TrimMembershipRefusal(domain.face_id, "partial_trim_source", _PARTIAL_SOURCE_MISSING) from cause
     raise _r4_trim.TrimMembershipRefusal(domain.face_id, "main_route_trace",
                                          "retained trace is not proved on the face's surface") from cause
+
+
+def _published_scale_ok(curve) -> bool:
+    """G36/G37: an accepted QuadricIntersectionCurve/BezierQuadricCurve trace is only kept when its evaluator cannot
+    overflow: every proof above (exact-branch certificate or published-point bound) reasons about real or relatively
+    rounded values, and an intermediate ``inf`` publishes ``inf`` or ``nan`` (e.g. a transform row summing terms near
+    ``DBL_MAX``, or a ruling direction sum overflowing before a zero factor). A pure size predicate (it changes no
+    bound): the exact absolute sum of each group of stored data the evaluator combines is below ``2^1000`` (and every
+    stored double is finite), and the evaluator's published points at ``tau = k/1024`` (array path) and ``0, 1/2, 1``
+    (scalar path) are finite.
+
+    G37: the groups are chosen per type, explicitly (no attribute probing, no exception swallowed: an unexpected
+    error propagates instead of turning into a refusal or an accept):
+    - every QIC/BQC: the three affine rows of its transform (identity included);
+    - QuadricIntersectionCurve (first support RuledSupport or EllipticRuledSupport, normalised by the curve): the
+      plan's float ruling rows ``p_rows``/``d_rows``, its origin, ``A, B, C`` and the discriminant polynomial;
+    - BezierQuadricCurve: the plan's float origin and direction, ``a0`` and the exact ``A, B, C``/discriminant power
+      polynomials, and the directrix: BezierRuledSupport ``controls``; PlaneRuledSupport ``base``,
+      ``directrix_vector``, ``ruling``, ``t0``, ``length`` and ``relative_controls()``;
+    - G38: the first support is dispatched by ``isinstance`` (PlaneRuledSupport, then BezierRuledSupport, the only
+      bases the curve admits): a subclass is checked on the data its parent stores, read through the parent's own
+      accessors (a subclass overriding them is not modelled beyond that, as in the proof); any other type refuses;
+    - G38: every BernsteinForm the BQC evaluator runs (B, C, discriminant and directrix forms and their derivative
+      orders): the sums of its binomial-weighted ``forward`` and ``backward`` weights (the Horner partial sums are
+      bounded by them, ratio at most 1), so a high-degree directrix whose weights overflow refuses.
+    Other curve types reaching ``_require_trace_on_face`` (LinePath, BezierPath, EllipticArc,
+    CylinderIntersectionCurve) are outside this guard and pass unchanged (their own exact certificates). Fail-closed
+    limit: a trace finite at those stations whose root ``s`` alone overflows between them relies on the
+    published-point proof's own size guard where that proof ran."""
+    from .branch_algebra import BezierRuledSupport
+    from .plane_ruled import PlaneRuledSupport
+    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)) and type(curve) not in (
+            QuadricIntersectionCurve, BezierQuadricCurve):
+        return False            # G39: a curve subclass is uncertified by the exact-type dispatch; fail closed here too
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
+        return True
+    limit = Fraction(2**1000)
+
+    def values_of(value):
+        if isinstance(value, (int, float, Fraction, np.floating, np.integer)):
+            return [value]
+        found = []
+        for item in value:
+            found.extend(values_of(item))
+        return found
+
+    def small(group):
+        total = Fraction(0)
+        for value in values_of(group):
+            if isinstance(value, (float, np.floating)) and not math.isfinite(float(value)):
+                return False
+            total += abs(Fraction(value))
+        return total < limit
+
+    if type(curve) is BezierQuadricCurve and not isinstance(curve.first, (PlaneRuledSupport, BezierRuledSupport)):
+        return False            # G38: an unknown base type refuses before any of its data is read
+    plan = curve.plan()
+    fs = plan.floats()
+    groups = [list(row) for row in curve.transform[:3]]
+    if type(curve) is QuadricIntersectionCurve:
+        groups.extend([fs.p_rows, fs.d_rows, fs.origin, *fs.abc[0], fs.disc[0]])
+    else:
+        groups.extend([fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc])
+        first = curve.first
+        # G38: subclasses are checked on the data their parent class stores (read through the parent's own
+        # accessors, as the proof reads it); an unknown base type refuses
+        if isinstance(first, PlaneRuledSupport):
+            groups.extend([first.base, first.directrix_vector, first.ruling, [first.t0, first.length],
+                           PlaneRuledSupport.relative_controls(first)])
+        elif isinstance(first, BezierRuledSupport):
+            groups.append(first.controls)
+        else:
+            return False
+        # G38: the evaluator's Bernstein forms run a Horner recurrence on BINOMIAL-weighted coefficients with a ratio
+        # of at most 1 before rescaling, so every partial sum is bounded by the sum of the stored weights of the side
+        # it uses (``forward``/``backward``); each such sum (B, C, discriminant and directrix forms, every derivative
+        # order) must be below ``2^1000`` (a high-degree directrix overflows there although its coordinates are small)
+        for forms in (fs.B_forms, fs.C_forms, fs.D_forms, *fs.P_forms):
+            for form in forms:
+                groups.extend([form.forward, form.backward])
+    if not all(small(group) for group in groups):
+        return False
+    with np.errstate(all="ignore"):
+        points = [np.asarray(curve.evaluate(np.arange(1025)/1024.0), dtype=float)]
+        points.extend(np.asarray(curve.evaluate(t), dtype=float) for t in (0.0, 0.5, 1.0))
+    return all(bool(np.isfinite(point).all()) for point in points)
 
 
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
@@ -1941,6 +2135,11 @@ class MaterialDomain:
     _r4_binding: tuple[_r4_trim.CylinderTrim | _r4_trim.ConeTrim, tuple, _r4_order.CylinderOrdering | None] | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _default_partial_trim: tuple | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each reversed
+    # CylinderIntersectionCurve use of a partial Cylinder face (``alias = authored.subcurve(1., 0.)``), registered on
+    # the domain's stored chart so that loop spans read the exact authored anchors.
+    _reversals: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _angular_chart_cache: _r4_default_order.StoredChart | None = field(
         default=None, init=False, hash=False, compare=False, repr=False, metadata={"definition": False})
@@ -2279,13 +2478,24 @@ class MaterialDomain:
                         _r4_trim.ConeTrim,
                     ) else None)
         boundaries = []
+        reversals = []
+        # Design C4 on every angular support (owner decision 2026-12-16, Codex gap1 r3 High): partial and full-turn
+        # Cylinders and Cones; the routes that read a loop's authored curves exist for these supports only.
+        provenance = type(support) in (Cylinder, Cone)
         for loop in (face.loop, *face.holes):
             paths = []
             for use in loop:
                 curve = freeze_edge(model, use.edge)
                 original_curve=curve
                 if not use.forward:
-                    curve = curve.subcurve(1., 0.)
+                    if provenance and type(curve) is LinePath:
+                        # Design section 11: the exact reversal (stored ends swapped), the authored segment itself;
+                        # ``subcurve(1., 0.)`` re-evaluates the start and can move it (Codex gap1 r4 High).
+                        curve = LinePath(curve.end, curve.start)
+                    else:
+                        curve = curve.subcurve(1., 0.)
+                    if provenance and type(curve) in (CylinderIntersectionCurve, EllipticArc):
+                        reversals.append((curve, original_curve))
                 decomposition = "intersection_decomposition_seam" in model.tags_for(
                     EntityRef("edge", use.edge))
                 path=ArrangementPath(curve,use.edge,decomposition=decomposition)
@@ -2321,11 +2531,13 @@ class MaterialDomain:
                     if ends != starts[1:]+starts[:1]:
                         chart.refuse("partial_trim_source", "native corner incidence is open")
                     positions = tuple(model.vertex_position(vertex) for vertex in starts)
+                    _register_reversals(chart, reversals)
                     partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
             if partial[0] is None:
                 chart = _r4_default_order.StoredChart.bind(face_id, support)
+                _register_reversals(chart, reversals)
                 try:
                     for loop in (face.loop, *face.holes):
                         if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
@@ -2335,7 +2547,8 @@ class MaterialDomain:
                     partial = r4_angular_loop.AuthoredAngularLoops(chart, boundaries, classifiers), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
-        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial)
+        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial,
+                   _reversals=tuple(reversals) or None)
 
     def _r4_trim_certificate(self, *, require_cylinder=False):
         if _r4_trim.trim_membership_enabled() and self._r4_binding is not None:
@@ -2425,6 +2638,7 @@ class MaterialDomain:
         bound = self._angular_chart_cache
         if bound is None:
             bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
+            _register_reversals(bound, self._reversals or ())
             object.__setattr__(self, "_angular_chart_cache", bound)
         return bound
 
@@ -2621,6 +2835,7 @@ class MaterialDomain:
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
         if _on_main_route(self):
+            _require_main_folds(self, loop, tolerance)
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             try:
@@ -2840,7 +3055,10 @@ class MaterialDomain:
             if answer is not None:
                 _record_main_answer(self, curve)
                 return answer
-            return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+            # The default route decides it in its own frame (Codex gap1 r4 M2): its interval chart point is never
+            # handed to main's float parity; its refusal stands.
+            return _run_in_frame(
+                self, "r4", lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary))
         if _fallback_eligible(self):
             try:
                 return _run_in_frame(
@@ -5303,7 +5521,9 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 curve = stations.to_line(piece)
                 start, end = vertex(None, piece[0]), vertex(None, piece[1])
             else:
-                curve = path.curve if ordering is not None else path.curve.subcurve(a, b)
+                # An unsplit registered reversed copy keeps its object, so its provenance stays (Codex gap1 r1 M4).
+                curve = (path.curve if ordering is not None or ((a, b) == (0, 1) and _registered_alias(domain, path.curve))
+                         else path.curve.subcurve(a, b))
                 if exact_identity:
                     resolved=tuple(source_cuts.get((path_index,Fraction(t))) for t in (a,b))
                     source_pair=tuple(value[0] if value is not None else r3.path_station(path,t)
@@ -5610,21 +5830,80 @@ class _ArrangementProbeBounds:
     def __call__(self):
         if self.pieces is None:
             chart = self.domain._stored_angular_chart()
-            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain, chart)) for chain in self.chains]
             pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
             seen = {e for chain in self.chains for e, _ in chain}
             for index in range(len(self.edges)):
                 if index not in seen:
                     if self.check is not None:
                         self.check()
-                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(
+                        chart, *r4_angular_loop._authored(chart, self.edges[index].curve)))
             self.pieces = r4_angular_loop.ProbePieces(pieces)
         return self.pieces
 
 
-def _chain_loop(edges, chain):
-    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
-                 for e, direction in chain)
+def _require_main_folds(domain, loop, tolerance, chart=None):
+    """Design C1-C3 on main's route and on the routes without a bound walk (Codex gap1 r1 High, r2 High 1-2, r3; owner
+    decision 2026-12-16): a loop holding a both_sine CylinderIntersectionCurve, on any angular support, is answered
+    only when it is closed at the requested tolerance: by its bound walk on the stored chart (``require_closed``), or,
+    when the walk does not bind it (no published-output bound), by the world measure of its folds and connectors
+    (``require_world_closure``). ``chart``: the stored chart (default the domain's)."""
+    if not any(type(path.curve) is CylinderIntersectionCurve and path.curve.parameterization == "both_sine"
+               for path in loop):
+        return
+    chart = domain._stored_angular_chart() if chart is None else chart
+    try:
+        walk = r4_angular_loop.AngularLoop.bind(chart, loop)
+    except _r4_trim.TrimMembershipRefusal as error:
+        if error.predicate != "angular_loop_source" or error.reason != _LOOP_SPAN_UNBOUND:
+            raise
+        r4_angular_loop.require_world_closure(chart, loop, tolerance)
+        return
+    walk.require_closed(tolerance)
+
+
+def _probe_station(domain, path):
+    """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
+    negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
+    curve = path.curve
+    chart = domain._stored_angular_chart() if domain._reversals else None
+    if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
+        authored, reverse = r4_angular_loop._authored(chart, path)
+        if authored is not curve:
+            tangent = domain.tangent(authored, .5)
+            return domain.uv(authored, .5), (-tangent if reverse else tangent)
+    return domain.uv(curve, .5), domain.tangent(curve, .5)
+
+
+def _registered_alias(domain, curve):
+    """Whether ``curve`` is a reversed copy the domain registered (design C4)."""
+    return type(curve) is CylinderIntersectionCurve and any(alias is curve for alias, _ in domain._reversals or ())
+
+
+def _register_reversals(chart, reversals):
+    for alias, authored in reversals:
+        r4_angular_loop.register_reversal(chart, alias, authored)
+
+
+def _chain_loop(edges, chain, chart=None):
+    """The loop of an arrangement cycle. ``chart``: the domain's stored chart; an edge that is a registered reversed
+    copy, traversed backwards, is a double reversal of its authored curve: the same double-reversal object is
+    reused and registered as the authored curve read forwards (design C4, review L3)."""
+    def oriented(curve, direction):
+        if direction:
+            return curve
+        entry = None if chart is None else r4_angular_loop._registered(chart, curve)
+        if entry is None or not entry[2]:
+            return curve.subcurve(1., 0.)
+        doubles = chart._reversals
+        key = ("double", id(curve))
+        found = doubles.get(key)
+        if found is None or found[0] is not curve:
+            found = doubles[key] = (curve, curve.subcurve(1., 0.))
+            r4_angular_loop.register_reversal(chart, found[1], entry[1], False)
+        return found[1]
+    return tuple(ArrangementPath(oriented(edges[e].curve, direction)) for e, direction in chain)
 
 
 def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
@@ -5633,7 +5912,8 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
     polled by the probe's clearance walk and classifiers."""
-    loop = _chain_loop(edges, chain)
+    loop = _chain_loop(edges, chain, domain._stored_angular_chart()
+                       if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
@@ -5642,6 +5922,12 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if type(domain.support) in (Cylinder, Cone):
+        # Design C3 for generated cycles (owner decision 2026-12-16; Codex gap1 r3 Medium, r4 M1): a cycle the
+        # arrangement made (a both_sine trace across a fold-free face) is closed at the requested tolerance before
+        # it is kept, on main's route and on the default routes (admitted partial faces included); the contexts-on
+        # R4-certificate route above is the documented exclusion.
+        _require_main_folds(domain, loop, tolerance)
     if (type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
             and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
@@ -5674,9 +5960,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
                                                         check=check)
         return (chain, loop, area) if material else None
-    middle = domain.uv(curve, .5)
-    tangent = domain.tangent(curve, .5)
-    probe = domain.left_probe(middle, tangent, 2*tolerance)
+    probe = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
     material = (domain.contains_loop(domain.boundaries[0], probe, tolerance, boundary=False)
                 and not any(domain.contains_loop(hole, probe, tolerance, boundary=True)
                             for hole in domain.boundaries[1:]))
@@ -5707,7 +5991,7 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
             owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
                                                          unique_owner, check=check)
         else:
-            point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
+            point = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
             containers = [i for i, (_chain, outer, _area) in enumerate(positive)
                           if domain.contains_loop(outer, point, tolerance, boundary=False)]
             if not containers:

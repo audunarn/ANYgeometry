@@ -31,6 +31,10 @@ _RENEW_OPERATIONS = 100_000
 # holds for every point within ``error`` of the station, or it refuses. Empty (None, read as 0) outside
 # that call: the planning ledger requires an idle context variable to be None.
 _STATION_ERROR = ContextVar("r4_angular_station_error", default=None)
+# The REQUESTED tolerance of the membership query being decided (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C3): a
+# caller that widens or narrows the walk's band (station error, radial projection) sets it, so the loop's closure
+# is decided at the requested tolerance on every pass. ``None``: the band is the requested tolerance.
+_CLOSURE = ContextVar("r4_angular_closure", default=None)
 _SPAN_MEMO = 1 << 14     # entries per span before its memo is cleared
 
 # Bound loops kept per chart (``AngularLoop.bind``).
@@ -188,6 +192,17 @@ class _Span:
     # Per chart-local coordinate, the published deviation from the exact curve (``None``:
     # not computed yet; polynomial and elliptic loop spans get it at bind).
     widths: tuple | None = None
+    # A span of a bound loop splits a both_sine branch box across 1/2 (``cylinder_uv(split_fold=True)``); the loop's
+    # closure check certifies that the two anchored halves meet within the band.
+    split: bool = False
+    # Reversal provenance (design C4): a reversed loop path binds its AUTHORED cylinder branch traversed backwards
+    # (span parameter t reads the authored curve at 1-t); ``alias`` is the path's reversed copy, whose published
+    # output the span also encloses.
+    reverse: bool = False
+    alias: object = field(default=None, compare=False)
+    # Any other span kind (an EllipticArc, design section 11): ``reverse`` reads the authored curve at 1-t in
+    # ``_enclose``; ``alias_span`` is the bound reversed copy, whose published output is enclosed too (hulled).
+    alias_span: object = field(default=None, compare=False)
     # Enclosures already formed, by engine level, parameter box with its endpoint types (a
     # float and a Fraction box of equal value enclose apart; Codex r12 LOW) and ``radial``: a walk
     # revisits the same boxes for every query on a loop. Each one depends only on the span and
@@ -211,7 +226,7 @@ class _Span:
             return cls(chart, (center, u, v, exact(curve.start_angle), exact(curve.sweep_angle)), "ellipse",
                        source=curve)
         if type(curve) is CylinderIntersectionCurve:
-            return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch")
+            return cls(chart, _cylinder_branch(chart, curve), "cylinder_branch", source=curve)
         if type(curve) is BezierQuadricCurve:
             return cls(chart, (curve,), "bezier_quadric", source=curve)
         if type(curve) is QuadricIntersectionCurve:
@@ -220,7 +235,7 @@ class _Span:
 
     def uv(self, engine, t):
         if self.kind == "cylinder_branch":
-            u, v = self.cylinder_uv(engine, t)[0]
+            u, v = self._cylinder_box(engine, t)[0]
         else:
             u, v = self._lifted(engine, self._point(engine, t))
         if self.copy:
@@ -244,12 +259,50 @@ class _Span:
         ``radial=False`` leaves the radial error out (``None``): the walk measures clearance
         from ``rho`` itself."""
         if self.kind == "cylinder_branch":
-            return self.uv(engine, t), 0, None, 0
+            uv, error, rho, extra = self._cylinder_box(engine, t)
+            if self.copy:
+                uv = (interval._add(uv[0], interval._scale(_period(engine, self.chart), self.copy)), uv[1])
+            return uv, error, rho, extra
         key = ("uv_rho", engine.level, type(t.lo), t.lo, type(t.hi), t.hi, radial)
         found = self._memo.get(key)
         if found is None:
             found = self._remember(key, self._uv_rho(engine, t, radial))
         return found
+
+    def _cylinder_box(self, engine, t):
+        """``(uv, radial error, rho, extra)`` of a cylinder-branch span over ``t``.
+
+        The exact branch lies on the support (no radial part). A span that keeps its ``source`` also encloses the
+        points its evaluator publishes for every binary64 parameter in ``t`` (owner decision 26;
+        ``cylinder_published_range``): their chart box is hulled with the exact one, and the radial distance of the
+        published points from the support is the span's radial error. Where the published output cannot be
+        bounded (a full-turn chart, a point on the axis, an unsupported range) the enclosure is refused."""
+        authored = Box(1-exact(t.hi), 1-exact(t.lo)) if self.reverse else t
+        uv, error = self.cylinder_uv(engine, authored, split_fold=self.split, measure_projection=True)
+        if self.source is None:
+            return uv, 0, None, 0
+        chart = self.chart
+        if abs(chart.sweep) >= exact(tau):
+            raise _BudgetExhausted()
+        # The exact branch: an anchored (fold) branch can leave the support by the stored anchor's residual, which
+        # ``cylinder_uv`` measures (zero on a native first carrier).
+        radius = exact(chart.support.radius)
+        rho = Box(radius-error, radius+error)
+        from .r4_published_span import cylinder_published_range
+
+        worlds = [cylinder_published_range(engine, self.source, authored)]
+        if self.alias is not None:
+            worlds.append(cylinder_published_range(engine, self.alias, t))
+        for world in worlds:
+            if world is None:
+                continue
+            point = _local_point(chart, world)
+            uv = _hull(uv, _lift(engine, chart, point))
+            x, y, _z = point
+            published = engine.sqrt(engine.add(engine.square(x), engine.square(y)))
+            error = max(error, _radial_error(engine, chart, point, published, self.metric_scale(engine)))
+            rho = Box(min(rho.lo, published.lo), max(rho.hi, published.hi))
+        return uv, error, rho, 0
 
     def _remember(self, key, value):
         if len(self._memo) >= _SPAN_MEMO:
@@ -368,6 +421,16 @@ class _Span:
         return found
 
     def _enclose(self, engine, t):
+        if (self.reverse or self.alias_span is not None) and self.kind != "cylinder_branch":
+            inner = replace(self, reverse=False, alias_span=None)
+            found = inner._enclose(engine, Box(1-exact(t.hi), 1-exact(t.lo)) if self.reverse else t)
+            if self.alias_span is None:
+                return found
+            other = self.alias_span._points(engine, t)
+            extra = None if found[2] is None or other[2] is None else max(found[2], other[2])
+            rho = (None if found[3] is None or other[3] is None
+                   else Box(min(found[3].lo, other[3].lo), max(found[3].hi, other[3].hi)))
+            return _hull(found[0], other[0]), _hull(found[1], other[1]), extra, rho
         chart = self.chart
         if self.kind == "bezier_quadric":
             from .r4_branch_station import branch_jet
@@ -493,7 +556,7 @@ class _Span:
             return point
         return _hull(point, _local_point(self.chart, world))
 
-    def cylinder_uv(self, engine, t, *, measure_projection=False):
+    def cylinder_uv(self, engine, t, *, measure_projection=False, split_fold=False, turn_lift=False):
         from .r4_cylinder_branch import axial_range, world_range
 
         chart = self.chart
@@ -502,7 +565,7 @@ class _Span:
         if type(bound) is not tuple:
             from .r4_fold_station import fold_ranges
 
-            fold = fold_ranges(engine, bound, t)
+            fold = _cylinder_fold(engine, bound, t) if split_fold else fold_ranges(engine, bound, t)
             theta = fold[0]
         else:
             theta = interval._add(engine.box(angle), interval._scale(t, sweep))
@@ -519,9 +582,42 @@ class _Span:
         native_start = exact(chart.support.start_angle)
         center = native_start+chart.sweep/2
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
-            theta = _gap_lift(engine, chart, native_start, theta)
+            if turn_lift and abs(chart.support.sweep_angle) < tau:
+                theta = _turn_lift(engine, center, theta)
+            else:
+                theta = _gap_lift(engine, chart, native_start, theta)
         return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
                  interval._scale(fold[1] if fold else axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+
+
+def _cylinder_fold(engine, curve, t):
+    """``fold_ranges`` of the exact CylinderIntersectionCurve over ``t``; a both_sine box across 1/2 is the hull of
+    its two anchored halves. A box that starts at 1/2 also takes the start-anchor point at 1/2: the stored binary64
+    anchors need not give the same point there, so both are enclosed."""
+    from .r4_fold_station import fold_ranges
+
+    half = Fraction(1, 2)
+    if curve.parameterization != "both_sine" or not t.lo <= half < t.hi:
+        return fold_ranges(engine, curve, t)
+    pieces = [fold_ranges(engine, curve, Box(t.lo, half))]
+    pieces.append(fold_ranges(engine, curve, Box(half, t.hi), meeting=True))
+    return tuple(Box(min(b.lo for b in boxes), max(b.hi for b in boxes)) if isinstance(boxes[0], Box)
+                 else tuple(Box(min(b.lo for b in c), max(b.hi for b in c)) for c in zip(*boxes, strict=True))
+                 for boxes in zip(*pieces, strict=True))
+
+
+def _turn_lift(engine, center, theta):
+    """The angle box ``theta`` of a native station read on the representative within half a turn of the centre of a
+    partial chart (``center``): the whole number of turns that does so is the one that puts every angle of the
+    box strictly inside ``(center - pi, center + pi)``. A box that holds no such representative (it straddles the
+    antipode of the chart) has no unique lift and refuses."""
+    period = engine.mul(2, engine.pi())
+    pi = engine.pi()
+    turns = round(((theta.lo+theta.hi)/2-center)/((period.lo+period.hi)/2))
+    value = engine.sub(theta, engine.mul(turns, period)) if turns else theta
+    if value.lo-center > -pi.lo and value.hi-center < pi.lo:
+        return value
+    raise _BudgetExhausted()
 
 
 def _gap_lift(engine, chart, start, theta):
@@ -554,11 +650,143 @@ def _gap_lift(engine, chart, start, theta):
     raise _BudgetExhausted()
 
 
-def _snapshot(loop):
-    """The curves of ``loop`` with bitwise snapshots of their storage, or ``None`` (not cacheable)."""
+def _snapshot(loop, chart=None):
+    """The curves of ``loop`` with bitwise snapshots of their storage, or ``None`` (not cacheable). The authored
+    curves registered for reversed paths on ``chart`` (design C4) are part of it."""
     curves = tuple(path.curve for path in loop)
+    registered = tuple(entry[1] for entry in (_registered(chart, curve) for curve in curves) if entry is not None)
+    curves += registered
     keys = _snapshot_keys(curves)
-    return None if keys is None else (curves, keys)
+    if keys is None:
+        return None
+    # The r3 parameter source of a registered path is part of its provenance (``_authored``; Codex gap1 r1 M3).
+    sources = tuple((id(source.curve), source.curve, source.start, source.end) if source is not None else None
+                    for source in (getattr(path, "parameter_source", None) for path in loop
+                                   if _registered(chart, path.curve) is not None))
+    # So is the direction of each registered path (reversed copy or double reversal; Codex gap1 r2 L7).
+    directions = tuple(entry[2] for entry in (_registered(chart, curve) for curve in curves[:len(loop)])
+                       if entry is not None)
+    return curves, (*keys, sources, directions)
+
+
+def register_reversal(chart, alias, authored, reversed_=True):
+    """Record on ``chart`` that ``alias`` is ``authored.subcurve(1., 0.)`` (``reversed_``) or its double reversal
+    (``reversed_`` False: the authored curve traversed forwards). CylinderIntersectionCurve and EllipticArc aliases
+    are kept (design section 11; a reversed LinePath is stored as its exact reversal and needs none)."""
+    reversals = getattr(chart, "_reversals", None)
+    if (type(reversals) is dict and type(alias) is type(authored)
+            and type(alias) in (CylinderIntersectionCurve, EllipticArc)):
+        reversals[id(alias)] = (alias, authored, reversed_)
+
+
+def _registered(chart, curve):
+    reversals = getattr(chart, "_reversals", None)
+    entry = reversals.get(id(curve)) if type(reversals) is dict else None
+    return entry if entry is not None and entry[0] is curve else None
+
+
+def _authored(chart, path):
+    """``(curve, reversed)``: the authored curve a loop path stands for (design C4). A path whose curve is a
+    reversed copy registered on ``chart`` by the domain that made it reads the authored curve backwards (its exact
+    authored anchors); every other path is its own authored curve. A registered alias that no longer is the
+    recomputed reversal (an in-place change), or an r3 parameter source that reads another curve, refuses."""
+    curve = path.curve if hasattr(path, "curve") else path         # a path, or an arrangement edge's own curve
+    entry = _registered(chart, curve)
+    if entry is None:
+        return curve, False
+    _alias, authored, reversed_ = entry
+    from .errors import GeometryError
+    from .r4_published_span import stored_geometry
+
+    try:
+        expected = authored.subcurve(1., 0.)
+        if not reversed_:
+            expected = expected.subcurve(1., 0.)
+        same = stored_geometry(expected) == stored_geometry(curve)
+    except (GeometryError, _BudgetExhausted):
+        same = False
+    source = getattr(path, "parameter_source", None)
+    if source is not None and (source.curve is not authored
+                               or (source.start, source.end) != ((1, 0) if reversed_ else (0, 1))):
+        same = False
+    if not same:
+        chart.refuse("angular_loop_source", "reversed span lost its authored anchors")
+    return authored, reversed_
+
+
+def _require_folds(chart, curves, tolerance, check=None):
+    """Design C1: every both_sine CylinderIntersectionCurve of ``curves`` (authored curves) is continuous at the
+    requested ``tolerance``: the exact world points of its two anchored halves at t = 1/2 are proved within world
+    distance ``tolerance`` (no chart lift, metric factor, radial error, query offset or station error). Proved
+    farther, undecided or not enclosable: typed refusal ``angular_loop_closure``. The enclosure of a box across 1/2
+    hulls both halves (``_cylinder_fold``); this check is the contract that the hulled gap is the band's."""
+    from .r4_fold_station import fold_ranges
+
+    tolerance = exact(tolerance)
+    half = Fraction(1, 2)
+    for curve in curves:
+        if type(curve) is not CylinderIntersectionCurve or curve.parameterization != "both_sine":
+            continue
+        if tolerance < 0:
+            chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+        if check is not None:
+            check()
+        engine = Canonical(1)
+        try:
+            sides = (fold_ranges(engine, curve, Box(half, half))[2],
+                     fold_ranges(engine, curve, Box(half, half+Fraction(1, 2**100)), meeting=True)[2])
+        except _BudgetExhausted:
+            chart.refuse("angular_loop_closure", "both_sine halves cannot be enclosed at 1/2")
+        gap = _squared(engine, sides[0], sides[1])
+        if gap.hi > tolerance*tolerance:
+            chart.refuse("angular_loop_closure", "both_sine halves cannot meet within the band")
+
+
+def require_fold_continuity(chart, loop, tolerance, check=None):
+    """Design C1 for the paths of ``loop`` (their authored curves) on a route without a bound walk (the
+    curve-identity shortcut, the G26-G28 fallbacks)."""
+    curves = [_authored(chart, path)[0] for path in loop if type(path.curve) is CylinderIntersectionCurve]
+    _require_folds(chart, curves, tolerance, check)
+
+
+def _path_end(engine, chart, path, end):
+    """Chart-local box of the exact start (``end`` False) or end of ``path`` read on its authored curve (C4)."""
+    curve, reverse = _authored(chart, path)
+    t = Fraction(int(end != reverse))
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_fold_station import FOLD_PARAMETERIZATIONS, fold_ranges
+
+        if curve.parameterization in FOLD_PARAMETERIZATIONS:
+            return _local_point(chart, fold_ranges(engine, curve, Box(t, t))[2])
+        # Other parameterizations (``linear`` interior pieces): the exact station, no chart binding (Opus F1).
+        return _local_point(chart, _curve_station(engine, chart, curve, t)[0])
+    return _station_point(engine, chart, curve, t)
+
+
+def require_world_closure(chart, loop, tolerance, check=None):
+    """Design C1-C2 for a loop the stored-chart walk does not bind (a CylinderIntersectionCurve span with no
+    published-output bound: full-turn Cylinders, Cones): its both_sine folds (C1) and every connector, the exact end
+    of a path and the exact start of the next (authored curves), proved within world distance ``tolerance`` (the
+    chart-local measure: the world distance d of a chart-local gap g obeys d^2 <= g^2/(1-e), e the frame's metric
+    error, so g^2 <= (1-e)*band^2 is required; the band is ``tolerance`` less the station error, as for
+    ``require_closed``). Proved farther, undecided or not enclosable: typed refusal ``angular_loop_closure``."""
+    require_fold_continuity(chart, loop, tolerance, check)
+    band = exact(tolerance)-_station_error()
+    if band < 0:
+        chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+    limit = (1-_metric_error(chart.support))*band*band
+    engine = Canonical(1)
+    for index, path in enumerate(loop):
+        if check is not None:
+            check()
+        engine = _renewed(engine)                  # one budget per connector, as the walk (Codex gap1 r4 L)
+        try:
+            gap = _squared(engine, _path_end(engine, chart, path, True),
+                           _path_end(engine, chart, loop[(index+1) % len(loop)], False))
+        except _BudgetExhausted:
+            chart.refuse("angular_loop_closure", "a connector cannot be enclosed")
+        if gap.hi > limit:
+            chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
 
 
 def _same_snapshot(first, second):
@@ -572,7 +800,7 @@ def _snapshot_keys(curves):
 
     keys = []
     for curve in curves:
-        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+        if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve):
             try:
                 keys.append(stored_geometry(curve))
             except _BudgetExhausted:
@@ -855,7 +1083,10 @@ def _far_record(span, envelope):
     """The span's ``_FarRecord`` inside the envelope, or None (the span is walked): its profile's root is formed
     (``single``), and its end boxes and error bounds are formed without a lift, sine, cosine or arctangent of
     the span's own data. Polynomial ends are the walk's own point boxes and radial errors (``radial_parts``, no
-    lift); ellipse ends are bounded (A8, A9)."""
+    lift); ellipse ends are bounded (A8, A9). A span read backwards or hulled with a reversed copy (section 11) is
+    walked: its ends and profile widths are not the authored source's forward ones (Opus section 11 review F1)."""
+    if span.kind != "cylinder_branch" and (span.reverse or span.alias_span is not None):
+        return None
     profile = _span_profile(span, envelope)
     if profile is None or not profile.single:
         return None
@@ -979,7 +1210,7 @@ class AngularLoop:
         # ledger cannot capture a module-level store of live loops (Codex fold r4).
         binds = getattr(chart, "_binds", None)
         key = id(loop)
-        snapshot = _snapshot(loop)
+        snapshot = _snapshot(loop, chart)
         entry = None if type(binds) is not dict else binds.get(key)
         # Paths may be replaced and stored rows changed in place, so a hit also needs the same
         # curves with bitwise equal storage (Codex r10 HIGH 4); a curve without a snapshot
@@ -1007,12 +1238,12 @@ class AngularLoop:
         scale = engine.sqrt(1+error).hi
         for path in loop:
             # Supported-range limit (owner decision 66): projected queries refuse these loops too.
-            if type(path.curve) is CylinderIntersectionCurve:
-                # Owner decision 26 asks loop spans to enclose their evaluator's published output;
-                # this evaluator has no published-output bound in a loop yet (no ordinary test reaches
-                # it in a loop), so its loops refuse instead. (BezierQuadricCurve: decision 61.)
+            if type(path.curve) is CylinderIntersectionCurve and abs(chart.sweep) >= exact(tau):
+                # Owner decision 26 asks loop spans to enclose their evaluator's published output. The
+                # published-output bound (``cylinder_published_range``) is lifted on a partial chart only; a
+                # full-turn chart needs the seam lift of the published points and still refuses.
                 chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
-            if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
+            if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve):
                 from .r4_published_span import stored_geometry
 
                 try:
@@ -1021,10 +1252,27 @@ class AngularLoop:
                     # The published-output model needs binary64 storage (Codex r10 HIGH 2).
                     chart.refuse("angular_loop_source",
                                  f"{type(path.curve).__name__} span is not stored as binary64")
-            spans.append(replace(_Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+            authored, reversed_ = _authored(chart, path)
+            try:
+                bound = _Span.bind(chart, authored)
+            except (TrimMembershipRefusal, _BudgetExhausted):
+                if type(path.curve) is not CylinderIntersectionCurve:
+                    raise
+                # A branch outside the native-carrier contract keeps the old refusal, which selects the G26-G28
+                # main-route fallback (``_unsupported_default_refusal``).
+                chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
+            if authored is not path.curve:
+                # The path's own copy (a reversal, or a double reversal read forwards) is also published: its output
+                # is enclosed too (Codex gap1 r1 M5; any span kind, section 11).
+                if type(path.curve) is CylinderIntersectionCurve:
+                    bound = replace(bound, reverse=reversed_, alias=path.curve)
+                else:
+                    copy = replace(_Span.bind(chart, path.curve), scale=scale, split=True).with_widths(engine)
+                    bound = replace(bound, reverse=reversed_, alias_span=copy)
+            spans.append(replace(bound, scale=scale, split=True).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
-    def classify(self, uv, tolerance, *, check=None, far_runs=False, projected=False):
+    def classify(self, uv, tolerance, *, check=None, far_runs=False, projected=False, closure=None):
         """``far_runs`` (cylinders, partial charts away from the cut): runs of consecutive spans that the walk
         certainly clears at their first visit by their axial distance alone, joined by connectors it clears the
         same way, are one chord each (``_far_runs``); the verdict and every refusal are the span walk's.
@@ -1042,7 +1290,10 @@ class AngularLoop:
         storage after it, not at every poll; enclosures formed meanwhile would stay cached)."""
         self._require_bound_storage()
         try:
-            verdict = self._classify_bound(uv, tolerance, check, far_runs and not projected, projected)
+            if closure is None:
+                closure = _CLOSURE.get()
+            verdict = self._classify_bound(uv, tolerance, check, far_runs and not projected, projected,
+                                           tolerance if closure is None else closure)
         except TrimMembershipRefusal:
             # A refusal of a walk whose ``check`` changed the loop reports the change.
             self._require_bound_storage()
@@ -1062,7 +1313,7 @@ class AngularLoop:
         if bound is None:
             return False
         loop, snapshot = bound
-        if snapshot is not None and _same_snapshot(snapshot, _snapshot(loop)):
+        if snapshot is not None and _same_snapshot(snapshot, _snapshot(loop, self.chart)):
             return False
         for span in (*self.spans, *self._memo.get("seam", ())):
             span._memo.clear()
@@ -1081,17 +1332,21 @@ class AngularLoop:
         if self._drop_if_changed():
             self.chart.refuse("angular_loop_source", "loop storage changed after the bind")
 
-    def _classify_bound(self, uv, tolerance, check, far_runs=False, projected=False):
+    def _classify_bound(self, uv, tolerance, check, far_runs=False, projected=False, closure=None):
+        """``closure``: the REQUESTED tolerance of the query (design C3; default ``tolerance``): the loop's
+        closure is decided there, the walk's Boundary band and clearance at ``tolerance``."""
         engine = Canonical(1)
         uv = tuple(engine.box(v) for v in uv)
         chart = self.chart
         tolerance = exact(tolerance)
+        closure = tolerance if closure is None else exact(closure)
         error = _station_error()
-        if tolerance-error < 0:
+        if tolerance-error < 0 or closure-error < 0:
             chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+        self.require_fold_continuity(closure, check)
         try:
             return self._classify(engine, uv, tolerance-error, check, outer=tolerance+error, far_runs=far_runs,
-                                  projected=projected)
+                                  projected=projected, closure=closure-error)
         except _BudgetExhausted:
             chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
 
@@ -1124,7 +1379,10 @@ class AngularLoop:
         spans = self.spans
         if projected:
             if "exact" not in self._memo:
-                self._memo["exact"] = tuple(replace(span, source=None, widths=None) for span in self.spans)
+                # Exact spans: no published output, so no reversed copy's either (``alias_span``; ``reverse`` stays;
+                # Codex gap1 r5 M1).
+                self._memo["exact"] = tuple(replace(span, source=None, widths=None, alias_span=None)
+                                            for span in self.spans)
             spans = self._memo["exact"]
         if abs(self.chart.sweep) < exact(tau):
             return spans
@@ -1174,6 +1432,45 @@ class AngularLoop:
                            for position in range(len(spans)))
         return spans, partitions, connectors
 
+    def require_fold_continuity(self, tolerance, check=None):
+        """Design C1 on the loop's both_sine spans (their authored curves) at the REQUESTED ``tolerance``."""
+        self._require_bound_storage()
+        tolerance = exact(tolerance)
+        key = ("fold continuity", tolerance)
+        if not self._memo.get(key):
+            folds = [span.coefficients[2] for span in self.spans
+                     if span.kind == "cylinder_branch" and type(span.coefficients[2]) is not tuple]
+            _require_folds(self.chart, folds, tolerance, check)
+            if sum(type(item) is tuple and item[0] == "fold continuity" for item in self._memo) >= 64:
+                for item in [item for item in self._memo if type(item) is tuple and item[0] == "fold continuity"]:
+                    del self._memo[item]
+            self._memo[key] = True
+        self._require_bound_storage()
+
+    def require_closed(self, tolerance, check=None, *, projected=False):
+        """Design C3: the loop is closed at the REQUESTED ``tolerance`` (fold continuity C1, connector closure C2 at
+        ``tolerance`` less the station error, as the walk measures it). Every walk on the loop for a query at that
+        tolerance requires it, whatever band the walk itself is given."""
+        self._require_bound_storage()
+        try:
+            self.require_fold_continuity(tolerance, check)
+            band = exact(tolerance)-_station_error()
+            if band < 0:
+                self.chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+            try:
+                self._check_closure(Canonical(1), band, check, projected=projected)
+            except _BudgetExhausted:
+                self.chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
+        except TrimMembershipRefusal:
+            # The storage discipline of ``classify`` (Codex gap1 r2 M6): a refusal of a check whose ``check``
+            # changed the loop reports the change and drops the enclosures formed from it.
+            self._require_bound_storage()
+            raise
+        except BaseException:
+            self._drop_if_changed()
+            raise
+        self._require_bound_storage()
+
     def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):
         """Refuse unless every connector of the loop closes within ``tolerance`` less the radial errors of its two
         ends. ``certified``: connectors (by the position of the span they leave) whose closure the far runs proved
@@ -1215,8 +1512,9 @@ class AngularLoop:
                 del self._memo[item]
         self._memo[key] = True if len(passed) >= len(spans) else passed
 
-    def _classify(self, engine, uv, tolerance, check, *, outer=None, far_runs=False, projected=False):
-        """``tolerance`` decides Boundary; clearance must exceed ``outer`` (default ``tolerance``)."""
+    def _classify(self, engine, uv, tolerance, check, *, outer=None, far_runs=False, projected=False, closure=None):
+        """``tolerance`` decides Boundary; clearance must exceed ``outer`` (default ``tolerance``); connector
+        closure is decided at ``closure`` (default ``tolerance``; design C2), fold continuity by the caller (C1)."""
         # ``check`` (cancellation and predicate budget) is polled before the seam lift, per span end and connector,
         # in the walk and after the final side predicate; the arithmetic engine is renewed between spans (enclosures
         # already formed stay valid), so a long loop is not refused for one engine's operation count.
@@ -1239,6 +1537,8 @@ class AngularLoop:
             # touches the cut is handled below as a cut representative.
             # Pinned by test_standalone_winding_uses_source_enclosures.
             if relative.lo > pi.hi or relative.hi < -pi.hi:
+                # Design C3: the answer still needs the loop closed at the requested tolerance (Codex gap1 r1 M2).
+                self._check_closure(engine, tolerance if closure is None else closure, check, projected=projected)
                 return "Exterior"
             # A query at the angular cut opposite the chart centre has two chart
             # representatives. Its patch point is still exact, so the boundary
@@ -1253,7 +1553,10 @@ class AngularLoop:
         groups, certified = [[position] for position in range(len(spans))], frozenset()
         if far_runs and not full_turn and not cut:
             groups, certified = self._far_runs(spans, uv[1], tolerance, outer, check)
-        self._check_closure(engine, tolerance, check, certified, projected)
+        if closure is None or closure == tolerance:
+            self._check_closure(engine, tolerance, check, certified, projected)
+        else:
+            self._check_closure(engine, closure, check, frozenset(), projected)
         # The projected measure (``classify``) drops every radial error, ray extra and off-support radius.
         keep = (lambda value: 0) if projected else (lambda value: value)
         far = [False]*len(spans)
@@ -1782,10 +2085,15 @@ def _within_error(domain, chart, uv, error, tolerance, boundary, what="station e
             chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
         finally:
             _STATION_ERROR.reset(token)
-    inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
-    if error and (domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner
-                  or published is not uv and domain.contains_uv(published, tolerance, boundary=boundary) != inner):
-        chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
+    # Design C3: the loops' closure is decided at the requested ``tolerance`` in both calls.
+    token = _CLOSURE.set(tolerance)
+    try:
+        inner = domain.contains_uv(uv, tolerance-error, boundary=boundary)
+        if error and (domain.contains_uv(uv, tolerance+error, boundary=boundary) != inner
+                      or published is not uv and domain.contains_uv(published, tolerance, boundary=boundary) != inner):
+            chart.refuse("angular_loop_station", f"{what} leaves membership unresolved")
+    finally:
+        _CLOSURE.reset(token)
     return inner
 
 
@@ -1807,8 +2115,10 @@ def contains_cylinder_station(domain, curve, parameter, tolerance, *, boundary):
     if not 0 <= parameter <= 1 or tolerance < 0:
         chart.refuse("angular_loop_station", "invalid finite station or membership band")
     try:
+        # The station of a CylinderIntersectionCurve of a neighbouring sector reads on the representative within half
+        # a turn of the chart centre (``_turn_lift``): planning clips such traces against every adjacent face.
         uv, error = _Span.bind(chart, curve).cylinder_uv(engine, engine.box(parameter),
-                                                        measure_projection=True)
+                                                        measure_projection=True, turn_lift=True)
         publication, published = _publication_error(engine, chart, curve, parameter)
         error += publication
     except _BudgetExhausted:
@@ -1844,9 +2154,12 @@ def _periodic_probe_station(chart, curve):
         return None
 
 
-def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32):
+def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32, reverse=False):
     endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
     (du, dv), _ = endpoint.jet(engine)
+    if reverse:
+        # The authored curve of a reversed path (design C4): its traversal, and so its left side, is backwards.
+        du, dv = interval._scale(du, -1), interval._scale(dv, -1)
     r0, r1 = _radii(chart.support)
     radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
     angular = interval._product(radius, interval._scale(dv, chart.sweep))
@@ -1869,8 +2182,10 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32):
 
 def _left_probe_segment(chart, curve, tolerance, steps=32):
     """``(station, probe)``: the chart boxes of the curve's station at 1/2 and of the point
-    ``steps`` tolerances along the left chart normal."""
+    ``steps`` tolerances along the left chart normal. A registered reversed copy is probed on its authored curve
+    (design C4: the station at 1/2 is the same parameter, the left side is reversed)."""
     engine = Canonical(1)
+    curve, reverse = _authored(chart, curve)
     try:
         uv = station_uv(chart, curve, Fraction(1, 2))
     except TrimMembershipRefusal:
@@ -1879,12 +2194,12 @@ def _left_probe_segment(chart, curve, tolerance, steps=32):
         if uv is None:
             raise
         try:
-            return uv, _probe_step(engine, chart, curve, tolerance, uv, True, steps)
+            return uv, _probe_step(engine, chart, curve, tolerance, uv, True, steps, reverse)
         except (_BudgetExhausted, TrimMembershipRefusal):
             pass
         raise
     try:
-        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps)
+        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps, reverse)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 
@@ -1902,10 +2217,17 @@ _CLEARANCE_VISITS = 4096
 _CLEARANCE_DEPTH = 60
 
 
-def _curve_spans(chart, curve):
-    """Spans of one boundary curve, lifted continuously through a full-turn seam."""
+def _curve_spans(chart, curve, reverse=False):
+    """Spans of one boundary curve, lifted continuously through a full-turn seam. ``reverse``: ``curve`` is the
+    authored curve of a reversed path (design C4), read backwards."""
     span = _Span.bind(chart, curve)
-    spans = ([replace(span, fold_side=side) for side in (0, 1)]
+    if span.kind == "cylinder_branch":
+        # Probes use the exact branch, as before the published bound, with the fold split: a both_sine box across or
+        # starting at 1/2 is the hull of both anchored halves (ANYmesher L9: unsplit, such a box never clears).
+        span = replace(span, source=None, split=True, reverse=reverse)
+    elif reverse:
+        span = replace(span, reverse=True)            # the authored curve read backwards (section 11)
+    spans = ([replace(span, fold_side=side) for side in ((1, 0) if reverse else (0, 1))]
              if type(curve) is BezierQuadricCurve and curve.parameterization == "both_sine" else [span])
     if abs(chart.sweep) < exact(tau):
         return spans
@@ -1934,7 +2256,7 @@ def _loop_pieces(chart, edge_ids, loop, check=None):
     for edge, path in zip(edge_ids, loop, strict=True):
         if check is not None:
             check()
-        spans.extend((edge, span) for span in _curve_spans(chart, path.curve))
+        spans.extend((edge, span) for span in _curve_spans(chart, *_authored(chart, path)))
     pieces = list(spans)
     for (edge, span), (next_edge, following) in zip(spans, spans[1:]+spans[:1], strict=True):
         # The connector between the two fold sides of one both_sine branch is part of that edge
