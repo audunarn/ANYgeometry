@@ -72,7 +72,9 @@ def _rc(doc):
 
 
 def _set_rc(doc, records):
-    doc["extensions"][_RC] = {"records": records}
+    split = doc.setdefault("extensions", {}).get(_RC, {}).get("split_controls", [])
+    doc["extensions"][_RC] = {"kernel": "anygeometry.split_edge/1", "records": records,
+                              "split_controls": split}
 
 
 def _reload(m):
@@ -548,7 +550,7 @@ def test_inert_records_are_not_written_so_every_emitted_document_loads(edit):
     else:
         m.remove_edge(kids[1])
     doc = to_dict(m)
-    assert _RC not in doc["extensions"]
+    assert doc["extensions"].get(_RC, {"records": []})["records"] == []
     assert from_dict(doc).vertex_role(via) is not VertexRole.RETIRED_CONTROL
 
 
@@ -565,8 +567,196 @@ def test_restore_enforces_structural_provenance(breakage):
 
 
 # ---- confirmation round: the reserved extension name
-def test_the_reserved_extension_name_is_refused_even_without_retirements():
+
+
+# ---- PR 74 review: ownership applies only to controls that split_edge itself created
+def _semicircle(tolerance=None):
+    from anygeometry import TolerancePolicy
+    m = GeometryModel() if tolerance is None else GeometryModel(
+        tolerance=TolerancePolicy(length=tolerance, relative_length=tolerance))
+    a, b = m.add_point(1., 0., 0.), m.add_point(-1., 0., 0.)
+    via = m.add_point(0., 1., 0.)
+    return m, m.add_arc(a, via, b), via
+
+
+def _attach_on_edge(m, vertex, edge):
+    from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind,
+                             ParameterRange)
+    return m.add_attachment(None, AttachmentKind.VERTEX_ON_EDGE, AttachmentTargetKind.EDGE, edge,
+                            ParameterRange.point(.5), (ParameterRange.point(.5),),
+                            source_kind="vertex", source_id=vertex,
+                            evidence=AttachmentEvidence.EXACT)
+
+
+def _codes(report):
+    return Counter(i.code.value for i in report.issues)
+
+
+def test_marked_authored_control_with_an_attachment_keeps_its_coincidence_finding():
+    m, edge, via = _semicircle()
+    m.mark_construction_vertices((via,))
+    twin = m.add_point(0., 1., 0.)
+    _attach_on_edge(m, via, edge)
+    _attach_on_edge(m, twin, edge)
+    assert m.vertex_role(via) is VertexRole.MIXED
+    assert "vertex_coincidence" in _codes(m.strict_audit())
+
+
+def test_marked_authored_controls_stay_mixed_and_audited():
+    m, edges = _tube("authored")
+    before = _codes(m.strict_audit())
+    vias = _controls(m, edges)
+    m.mark_construction_vertices(vias)
+    assert [m.vertex_role(v) for v in vias] == [VertexRole.MIXED] * 2
+    after = _codes(m.strict_audit())
+    assert after["vertex_face_interior"] >= 2
+    loaded = _reload(m)
+    assert [loaded.vertex_role(v) for v in vias] == [VertexRole.MIXED] * 2
+
+
+def test_marked_authored_spline_control_stays_mixed():
+    m = GeometryModel()
+    a, c, b = m.add_point(0., 0., 0.), m.add_point(1., 1., 0.), m.add_point(2., 0., 0.)
+    m.add_spline(a, (c,), b)
+    m.mark_construction_vertices((c,))
+    assert m.vertex_role(c) is VertexRole.MIXED
+
+
+def test_a_spline_split_keeps_its_previous_roles():
+    m = GeometryModel()
+    a, c, b = m.add_point(0., 0., 0.), m.add_point(1., 1., 0.), m.add_point(2., 0., 0.)
+    _, halves = m.split_edge(m.add_spline(a, (c,), b), .5)
+    for e in halves:
+        for v in m.edges[e].curve.control_vertices:
+            assert m.vertex_role(v) is VertexRole.MIXED
+
+
+def test_mark_only_change_is_not_a_spatial_seed_of_the_incremental_audit():
     m, _ = _tube("authored")
+    v = m.add_point(9., 9., 9.)
+    m.mark_construction_vertices((v,))
+    assert "orphan_control_geometry" not in _codes(m.audit_changed_region(m.last_change_set))
+
+
+def _plain_arc_split():
+    m, edge, via = _semicircle()
+    _, halves = m.split_edge(edge, .5)
+    return m, list(halves), via
+
+
+def test_split_control_with_an_attachment_is_audited_as_on_main():
+    m, halves, _ = _plain_arc_split()
+    control = m.edges[halves[0]].curve.via_vertex
+    assert m.vertex_role(control) is VertexRole.CURVE_CONTROL
+    attachment = _attach_on_edge(m, control, halves[1])
+    assert m.vertex_role(control) is VertexRole.MIXED
+    m.remove_attachment(attachment)
+    assert m.vertex_role(control) is VertexRole.MIXED  # ended for good
+
+
+def test_split_control_shared_with_another_arc_is_mixed():
+    m, halves, _ = _plain_arc_split()
+    control = m.edges[halves[0]].curve.via_vertex
+    m.add_arc(m.add_point(5., 5., 5.), control, m.add_point(7., 5., 5.))
+    assert m.vertex_role(control) is VertexRole.MIXED
+
+
+def test_split_control_survives_rollback_clone_snapshot_and_reload():
+    m, halves, _ = _plain_arc_split()
+    control = m.edges[halves[0]].curve.via_vertex
+    with pytest.raises(RuntimeError):
+        with m.transaction():
+            m.unmark_construction_vertices((control,))
+            raise RuntimeError
+    assert m.vertex_role(control) is VertexRole.CURVE_CONTROL
+    other = GeometryModel(tolerance=m.tolerance)
+    other.restore_topology(m.topology_snapshot())
+    assert other.vertex_role(control) is VertexRole.CURVE_CONTROL
+    assert _reload(m).vertex_role(control) is VertexRole.CURVE_CONTROL
+
+
+def test_unmarking_and_remarking_a_split_control_does_not_restore_ownership():
+    m, halves, _ = _plain_arc_split()
+    control = m.edges[halves[0]].curve.via_vertex
+    m.unmark_construction_vertices((control,))
+    m.mark_construction_vertices((control,))
+    assert m.vertex_role(control) is VertexRole.MIXED
+
+
+@pytest.mark.parametrize("breakage", ["unknown", "unmarked", "wrong-edge"])
+def test_loading_rejects_an_inconsistent_split_control(breakage):
+    m, halves, _ = _plain_arc_split()
+    doc = to_dict(m)
+    entry = doc["extensions"][_RC]["split_controls"][0]
+    if breakage == "unknown":
+        entry["vertex_id"] = 9999
+    elif breakage == "unmarked":
+        doc["construction_vertices"] = [r for r in doc["construction_vertices"]
+                                        if r["vertex_id"] != entry["vertex_id"]]
+    else:
+        entry["edge_id"] = halves[1]
+    _resign(doc)
+    with pytest.raises(GeometryError):
+        from_dict(doc)
+
+
+@pytest.mark.parametrize("how", ["closure", "copy"])
+def test_copies_of_a_split_control_keep_its_role(how):
+    from anygeometry import copy_entities, extract_model_closure
+    m, halves, _ = _plain_arc_split()
+    if how == "closure":
+        closure = extract_model_closure(m, tuple(m.handle("edge", e) for e in halves))
+        out, edges = closure.working_model, sorted(closure.working_model.edges)
+    else:
+        before = set(m.edges)
+        copy_entities(m, tuple(EntityRef("edge", e) for e in halves))
+        out, edges = m, sorted(set(m.edges) - before)
+    assert len(edges) == 2
+    assert [out.vertex_role(v) for v in _controls(out, edges)] == [VertexRole.CURVE_CONTROL] * 2
+    loaded = _reload(out)
+    assert [loaded.vertex_role(v) for v in _controls(out, edges)] == [VertexRole.CURVE_CONTROL] * 2
+
+
+def test_a_document_cannot_claim_split_control_for_a_via_with_another_use():
+    m, edge, via = _semicircle()
+    m.mark_construction_vertices((via,))
+    _attach_on_edge(m, via, edge)
+    doc = to_dict(m)
+    doc["extensions"] = {_RC: {"kernel": "anygeometry.split_edge/1", "records": [],
+                               "split_controls": [{"vertex_id": via, "edge_id": edge}]}}
+    _resign(doc)
+    with pytest.raises(GeometryError):
+        from_dict(doc)
+
+
+@pytest.mark.parametrize("tolerance", [1e-13, 1e-14])
+def test_retirement_holds_at_tight_tolerances(tolerance):
+    m, edge, via = _semicircle(tolerance)
+    m.split_edge(edge, .5)
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    assert _reload(m).vertex_role(via) is VertexRole.RETIRED_CONTROL
+
+
+@pytest.mark.parametrize("payload", [{"owner": "legacy"}, {"records": []}, [1, 2], "text"])
+def test_an_opaque_extension_with_the_same_name_round_trips_for_an_unsplit_model(payload):
+    from anygeometry import serialization
+    m, _ = _tube("authored")
+    doc = to_dict(m)
+    doc["extensions"] = {_RC: payload}
+    _resign(doc)
+    assert to_dict(from_dict(doc)) == doc
+
+
+def test_a_split_refuses_to_overwrite_an_opaque_extension_of_the_same_name():
+    m, edge, _ = _semicircle()
+    m.split_edge(edge, .5)
     m._serialization_extensions = {_RC: {"owner": "legacy"}}
+    with pytest.raises(GeometryError):
+        to_dict(m)
+
+
+def test_the_kernel_marker_is_refused_as_a_hand_set_extension():
+    m, _ = _tube("authored")
+    m._serialization_extensions = {_RC: {"kernel": "anygeometry.split_edge/1"}}
     with pytest.raises(GeometryError):
         to_dict(m)

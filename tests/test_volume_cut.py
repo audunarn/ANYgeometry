@@ -289,8 +289,8 @@ def test_a_plate_with_a_hole(box, hole_inside):
         assert set(result.original_boundary_edges) == {e for e, s in result.source_edges.items() if s[0] in arcs}
         assert assert_audit_provenance(model, result) == 0
     else:
-        # Arc control ownership (docs/ARC_CONTROL_OWNERSHIP.md): the imprint-made via points are
-        # control-only, so they no longer raise VERTEX_FACE_INTERIOR; every other finding still lifts.
+        # Arc control ownership (docs/ARC_CONTROL_OWNERSHIP.md): these via points come from split_edge, so they
+        # are control-only and raise no VERTEX_FACE_INTERIOR; every other finding still lifts.
         assert assert_audit_provenance(model, result, imprint_via_vertices=True) == 0
     assert_inside(result)
 
@@ -303,10 +303,9 @@ def test_a_cylinder_patch_across_a_seam():
     assert sorted(s for v in result.source_faces.values() for s in v) == sorted([faces[0], faces[3]])
     assert all(isinstance(face.surface, Cylinder) for face in extracted.faces.values())
     assert set(result.cut_edges) == {"y0", "y1", "z0", "z1"}
-    # Arc control ownership (docs/ARC_CONTROL_OWNERSHIP.md): the imprint-made via points are
-    # control-only, so they no longer raise VERTEX_FACE_INTERIOR (formerly an expected finding);
-    # every other finding still lifts.
-    assert assert_audit_provenance(model, result, imprint_via_vertices=True) == 0
+    # Finding for the intersection owner: the plane/cylinder imprint leaves the new arcs'
+    # via vertices flagged VERTEX_FACE_INTERIOR, already in the working model.
+    assert assert_audit_provenance(model, result, imprint_via_vertices=True) >= 1
     assert_inside(result)
 
 

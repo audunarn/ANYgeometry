@@ -21,16 +21,19 @@ authored directly as two arcs has plain (unmarked) via points: role
 
 ## Decisions
 
-1. **Role.** A construction mark records *ownership*, not a geometric use.
-   `vertex_role` returns `MIXED` only when a topological use (edge endpoint)
-   combines with a control use or a construction mark. Control use plus
-   construction mark, without topological use, is `CURVE_CONTROL`. Construction
-   alone stays `CONSTRUCTION`; control alone stays `CURVE_CONTROL`; topological
-   plus control (a control that is also an endpoint) stays `MIXED` and is
-   still audited as a vertex, so the error is preserved.
-2. **Audit.** `_is_control_only_vertex` is unchanged; it follows the role.
-   A genuinely unshared vertex (no control use) remains `TOPOLOGICAL` and is
-   audited.
+1. **Role.** Ownership applies only to via points that `split_edge` itself created.
+   The split records each new via with its arc (`GeometryModel.split_controls`).
+   Such a point reads `CURVE_CONTROL` while it is construction-marked, is the via
+   of its recorded arc and has no other edge, attachment or orientation use; any
+   other use, or unmarking, ends the record for good. Every other
+   construction-marked control (authored and marked later, imprint-made, spline
+   controls including those of a spline split) stays `MIXED`, as before. A model
+   that never splits an arc has no record and is unchanged in role, audit,
+   incremental audit and serialization. Copies (`extract_model_closure`, entity
+   copies) carry a still-valid record to the copied via and arc.
+2. **Audit.** `_is_control_only_vertex` follows the role. An incremental audit
+   revisits a vertex on a vertex ownership change only if the vertex has a split
+   record.
 3. **Retirement of the replaced via point (owner decision 135).** The split
    operation retires the replaced arc's control role and keeps provenance; it
    never deletes an authored point (deletion stays with the model author).
@@ -46,9 +49,12 @@ authored directly as two arcs has plain (unmarked) via points: role
      `topological`/`curve_control`/`mixed` from its real uses and audited as
      such; deleting that edge does not re-retire it). The author may still
      `remove_vertex` it, which drops the record. The cleaner never removes it.
-   - Persistence: a kernel extension `anygeometry:retired_controls` (`{"records":
-     [{"vertex_id", "replaced_edges"}]}`) written only when an effective record
-     exists; no schema-version bump, so models whose splits retire a via keep
+   - Persistence: a kernel extension `anygeometry:retired_controls` (`{"kernel":
+     "anygeometry.split_edge/1", "records": [{"vertex_id", "replaced_edges"}],
+     "split_controls": [{"vertex_id", "edge_id"}]}`) written only when an effective
+     record exists. A payload of that name without the kernel marker is somebody
+     else's extension and round-trips untouched (writing is refused only if the
+     model also has records to store); no schema-version bump, so models whose splits retire a via keep
      their version (a first attempt at schema 15 changed the version of existing
      cone/pipe models and was dropped). An older reader keeps the extension
      opaque and audits the old point again (fail closed). Loading rejects
@@ -85,6 +91,8 @@ authored directly as two arcs has plain (unmarked) via points: role
   and a provenance record, and the audit passes with no caller action.
 - Control that is also an endpoint, construction mark on an endpoint, and a
   genuinely unshared vertex still error / stay `MIXED`/`TOPOLOGICAL`.
-- Ordinary results bit-identical: an instrumented full-suite run records every
-  `vertex_role` call; the only changed results are construction+control calls
-  without a topological use.
+- Models that never split an arc are bit-identical to main in roles, strict audit,
+  incremental audit and serialized document. The only changed results are for via
+  points created by `split_edge` on an arc (and their copies) and for the authored
+  via such a split retires. Changed test expectation: one, in
+  `test_volume_cut.py::test_a_plate_with_a_hole` (split-made vias: no `VERTEX_FACE_INTERIOR`).
