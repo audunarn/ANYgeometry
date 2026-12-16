@@ -228,7 +228,7 @@ def _widened(engine, theta):
             Box(max(-1, cosine.lo-radius), min(1, cosine.hi+radius)))
 
 
-def _fold_factor_range(engine, curve, parameter):
+def _fold_factor_range(engine, curve, parameter, meeting=False):
     """(anchor, side*sweep, f) of a fold chart over an exact parameter Box."""
     start, sweep = map(exact, (curve.start_angle, curve.sweep_angle))
     kind = curve.parameterization
@@ -238,7 +238,10 @@ def _fold_factor_range(engine, curve, parameter):
         return start+sweep, -sweep, Box(1-parameter.hi, 1-parameter.lo)
     # The evaluator uses the start anchor for t <= 1/2 and the end anchor after it; a set
     # holding 1/2 and a larger parameter mixes the halves, which need not meet.
-    if parameter.lo <= Fraction(1, 2) < parameter.hi:
+    # ``meeting``: a box that starts at 1/2 is read on the end anchor. The exact curve is the same point from
+    # both anchors there up to the stored anchors' rounding; the caller (``r4_angular_loop._cylinder_fold``) hulls the
+    # start-anchor point at 1/2 as well. The evaluator's published output has its own bound.
+    if (parameter.lo < Fraction(1, 2) if meeting else parameter.lo <= Fraction(1, 2)) and Fraction(1, 2) < parameter.hi:
         raise _BudgetExhausted()
     left = parameter.hi <= Fraction(1, 2)
     half_pi = engine.div(engine.pi(), 2)
@@ -249,7 +252,7 @@ def _fold_factor_range(engine, curve, parameter):
     return (start, sweep, f) if left else (start+sweep, -sweep, f)
 
 
-def fold_ranges(engine, curve, parameter):
+def fold_ranges(engine, curve, parameter, meeting=False):
     """Enclose (theta, axial, world point) of an anchored fold chart over a parameter Box."""
     from .exact_curves import _node_treatment
 
@@ -261,7 +264,7 @@ def fold_ranges(engine, curve, parameter):
     _published(curve, parameter.lo, parameter.hi)
     (origin, u, v, axis), center, normal, _reach, factor = definition(_LinearView(curve))
     n0, nc, ns = normal
-    anchor, sigma, f = _fold_factor_range(engine, curve, parameter)
+    anchor, sigma, f = _fold_factor_range(engine, curve, parameter, meeting)
     delta = engine.mul(sigma, engine.square(f))
     theta = engine.add(engine.box(anchor), delta)
     half = engine.div(delta, 2)

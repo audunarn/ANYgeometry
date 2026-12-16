@@ -81,3 +81,26 @@ def test_contexts_off_other_default_order_refusal_is_not_replaced(monkeypatch):
     monkeypatch.setattr(material_arrangement._r4_default_order, "order_outgoing", refused)
     with pytest.raises(GeometryError, match="tangent junction needs a certified higher-order chart"):
         arrange_material(domain, (), tolerance=1e-9)
+
+
+@pytest.mark.parametrize("v_sign", (1, -1), ids=("template-semicircle", "opposite-semicircle"))
+@pytest.mark.parametrize("reverse", (False, True), ids=("stored", "reversed-copy"))
+@pytest.mark.parametrize("direction", (1, -1), ids=("loop-forward", "loop-backward"))
+def test_native_rim_error_separates_the_two_semicircles(direction, reverse, v_sign):
+    # Both semicircles share their end points; only the angular derivative against the template tells them apart.
+    from math import pi
+    from types import SimpleNamespace
+
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.r4_native_partial_trim import Canonical, L_MAX, _edge_error, exact
+
+    engine = Canonical(L_MAX)
+    chart = SimpleNamespace(origin=(0., 0., 0.), frame=((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
+    start, sweep = (0., pi) if (direction == 1) != reverse else (pi, -pi)
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., float(v_sign), 0.), start, sweep)
+    native = exact(1), engine.box(0), exact(0), exact(pi)
+    error = _edge_error(engine, chart, arc, native, direction, reverse)
+    if direction == -1:
+        assert error is None  # not certified: the opposite semicircle would otherwise pass
+    else:
+        assert error < exact(1e-12) if v_sign == 1 else error > 1

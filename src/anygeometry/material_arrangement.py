@@ -1447,16 +1447,22 @@ def _exact_station(domain, curve, parameter):
     return chart, tuple(uv), exact(radial)+exact(publication)
 
 
-def _exact_station_membership(domain, chart, uv, band, boundary, curve):
+def _exact_station_membership(domain, chart, uv, band, boundary, curve, tolerance=None):
     """Membership of every chart point in the box ``uv`` at the exact band ``band``, decided exactly against the
     stored boundary loops (``AngularLoop.classify`` on the stored chart, certified for each point of the box;
     the same combination of outer loop and holes as ``contains_uv``). A loop that has the query ``curve`` itself
     as a span holds the exact station on its boundary (distance 0, inside every band): Boundary without a walk.
-    Raises when a loop is not decided."""
+    Raises when a loop is not decided. ``tolerance``: the requested tolerance (default ``band``), at which every
+    loop must be closed (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C1-C3): the walk decides its closure there,
+    and the curve-identity shortcut, which builds no walk, still requires its loop's both_sine folds (C1). The
+    shortcut holds for the AUTHORED curve of a path only (a registered reversed copy is another exact curve, C4)."""
+    requested = band if tolerance is None else tolerance
+
     def state(loop):
-        if any(path.curve is curve for path in loop):
+        if any(r4_angular_loop._authored(chart, path)[0] is curve for path in loop):
+            _require_main_folds(domain, loop, requested, chart)
             return "Boundary"
-        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band)
+        return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band, closure=requested)
     outer = state(domain.boundaries[0])
     if not (outer == "Interior" or (outer == "Boundary" and boundary)):
         return False
@@ -1496,8 +1502,8 @@ def _main_station_answer(domain, curve, parameter, tolerance, boundary):
         chart, uv, radial = _exact_station(domain, curve, parameter)
         if radial > bound:
             return None
-        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve)
-        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve) != verdict:
+        verdict = _exact_station_membership(domain, chart, uv, bound-radial, boundary, curve, bound)
+        if radial and _exact_station_membership(domain, chart, uv, bound+radial, boundary, curve, bound) != verdict:
             return None
         answer = domain.contains_uv(domain.uv(curve, parameter), tolerance, boundary=boundary)   # main's route
     except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
@@ -1536,14 +1542,20 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         return None                                     # G28: seam copies (full turn), no single polygon
     spans, branches, order = [], [], []
     for path in loop:
+        # Design C4 / section 11: every path is decided on its authored curve (a reversed copy reads it backwards).
+        authored, reverse = loops._authored(chart, path)
         if type(path.curve) is CylinderIntersectionCurve:
-            branches.append(path.curve)
+            branches.append((authored, reverse))
             order.append(("branch", len(branches)-1))
             continue
         order.append(("span", len(spans)))
         if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
             stored_geometry(path.curve)                 # binary64 storage, as the bind requires
-        spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+        span = loops._Span.bind(chart, authored)
+        if authored is not path.curve:
+            copy = _replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine)
+            span = _replace(span, reverse=reverse, alias_span=copy)
+        spans.append(_replace(span, scale=scale).with_widths(engine))
     walk = loops.AngularLoop(chart, tuple(spans), error)
     station = loops._station_error()
     band, outer = exact(tolerance)-station, exact(tolerance)+station
@@ -1558,15 +1570,17 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         hull = loops._hull(*boxes)
         return not all(hull[i].lo <= point_q[i] <= hull[i].hi for i in range(2))
     pieces = {}
-    for index, curve in enumerate(branches):
-        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``).
+    for index, (curve, reverse) in enumerate(branches):
+        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``), on
+        # the authored curve; a reversed path's piece runs backwards.
         state = _cic_span_state(chart, curve, target, band, outer, point_q)
         if state == "Boundary":
             return "Boundary"
         if state is None:
             undecided = True
         else:
-            pieces[("branch", index)] = state[1]
+            first, vertices, last = state[1]
+            pieces[("branch", index)] = (last, vertices[::-1], first) if reverse else state[1]
     for position, span in enumerate(spans):
         engine = loops._renewed(engine)
         ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
@@ -1644,8 +1658,16 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
             walk = r4_angular_loop.AngularLoop.bind(domain._stored_angular_chart(), loop)
         except _r4_trim.TrimMembershipRefusal as error:
             if error.predicate == "angular_loop_source" and error.reason == _LOOP_SPAN_UNBOUND:
+                # Design C1 (M2): the loop's both_sine folds hold at the requested tolerance on this route too (a
+                # refusal is caught below: the caller's refusal stands). Its connector closure is a documented limit
+                # (no polygon here); so that the limit fails closed, a loop holding a both_sine branch is answered
+                # Boundary only.
+                _require_main_folds(domain, loop, tolerance)
                 state = _bindable_spans_state(domain, loop, uv, tolerance)
                 if state is None:
+                    return None
+                if state != "Boundary" and any(type(path.curve) is CylinderIntersectionCurve
+                                               and path.curve.parameterization == "both_sine" for path in loop):
                     return None
                 answer = domain._contains_loop_main(loop, uv, tolerance, boundary=boundary)     # main's route
                 verdict = state == "Interior" or (state == "Boundary" and boundary)
@@ -2114,6 +2136,11 @@ class MaterialDomain:
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _default_partial_trim: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
+    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each reversed
+    # CylinderIntersectionCurve use of a partial Cylinder face (``alias = authored.subcurve(1., 0.)``), registered on
+    # the domain's stored chart so that loop spans read the exact authored anchors.
+    _reversals: tuple | None = field(
+        default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _angular_chart_cache: _r4_default_order.StoredChart | None = field(
         default=None, init=False, hash=False, compare=False, repr=False, metadata={"definition": False})
     # Instance-lifetime reuse of the support's exact chart (see _exact_chart).
@@ -2451,13 +2478,24 @@ class MaterialDomain:
                         _r4_trim.ConeTrim,
                     ) else None)
         boundaries = []
+        reversals = []
+        # Design C4 on every angular support (owner decision 2026-12-16, Codex gap1 r3 High): partial and full-turn
+        # Cylinders and Cones; the routes that read a loop's authored curves exist for these supports only.
+        provenance = type(support) in (Cylinder, Cone)
         for loop in (face.loop, *face.holes):
             paths = []
             for use in loop:
                 curve = freeze_edge(model, use.edge)
                 original_curve=curve
                 if not use.forward:
-                    curve = curve.subcurve(1., 0.)
+                    if provenance and type(curve) is LinePath:
+                        # Design section 11: the exact reversal (stored ends swapped), the authored segment itself;
+                        # ``subcurve(1., 0.)`` re-evaluates the start and can move it (Codex gap1 r4 High).
+                        curve = LinePath(curve.end, curve.start)
+                    else:
+                        curve = curve.subcurve(1., 0.)
+                    if provenance and type(curve) in (CylinderIntersectionCurve, EllipticArc):
+                        reversals.append((curve, original_curve))
                 decomposition = "intersection_decomposition_seam" in model.tags_for(
                     EntityRef("edge", use.edge))
                 path=ArrangementPath(curve,use.edge,decomposition=decomposition)
@@ -2493,11 +2531,13 @@ class MaterialDomain:
                     if ends != starts[1:]+starts[:1]:
                         chart.refuse("partial_trim_source", "native corner incidence is open")
                     positions = tuple(model.vertex_position(vertex) for vertex in starts)
+                    _register_reversals(chart, reversals)
                     partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
             if partial[0] is None:
                 chart = _r4_default_order.StoredChart.bind(face_id, support)
+                _register_reversals(chart, reversals)
                 try:
                     for loop in (face.loop, *face.holes):
                         if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
@@ -2507,7 +2547,8 @@ class MaterialDomain:
                     partial = r4_angular_loop.AuthoredAngularLoops(chart, boundaries, classifiers), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
-        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial)
+        return cls(face_id, support, boundaries, _r4_binding=binding, _default_partial_trim=partial,
+                   _reversals=tuple(reversals) or None)
 
     def _r4_trim_certificate(self, *, require_cylinder=False):
         if _r4_trim.trim_membership_enabled() and self._r4_binding is not None:
@@ -2597,6 +2638,7 @@ class MaterialDomain:
         bound = self._angular_chart_cache
         if bound is None:
             bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
+            _register_reversals(bound, self._reversals or ())
             object.__setattr__(self, "_angular_chart_cache", bound)
         return bound
 
@@ -2793,6 +2835,7 @@ class MaterialDomain:
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
         if _on_main_route(self):
+            _require_main_folds(self, loop, tolerance)
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             try:
@@ -3012,7 +3055,10 @@ class MaterialDomain:
             if answer is not None:
                 _record_main_answer(self, curve)
                 return answer
-            return self._contains_default(curve, parameter, tolerance, boundary=boundary)
+            # The default route decides it in its own frame (Codex gap1 r4 M2): its interval chart point is never
+            # handed to main's float parity; its refusal stands.
+            return _run_in_frame(
+                self, "r4", lambda: self._contains_default(curve, parameter, tolerance, boundary=boundary))
         if _fallback_eligible(self):
             try:
                 return _run_in_frame(
@@ -5475,7 +5521,9 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 curve = stations.to_line(piece)
                 start, end = vertex(None, piece[0]), vertex(None, piece[1])
             else:
-                curve = path.curve if ordering is not None else path.curve.subcurve(a, b)
+                # An unsplit registered reversed copy keeps its object, so its provenance stays (Codex gap1 r1 M4).
+                curve = (path.curve if ordering is not None or ((a, b) == (0, 1) and _registered_alias(domain, path.curve))
+                         else path.curve.subcurve(a, b))
                 if exact_identity:
                     resolved=tuple(source_cuts.get((path_index,Fraction(t))) for t in (a,b))
                     source_pair=tuple(value[0] if value is not None else r3.path_station(path,t)
@@ -5782,21 +5830,80 @@ class _ArrangementProbeBounds:
     def __call__(self):
         if self.pieces is None:
             chart = self.domain._stored_angular_chart()
-            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain)) for chain in self.chains]
+            loops = [(tuple(e for e, _ in chain), _chain_loop(self.edges, chain, chart)) for chain in self.chains]
             pieces = list(r4_angular_loop.probe_boundaries(chart, loops, check=self.check))
             seen = {e for chain in self.chains for e, _ in chain}
             for index in range(len(self.edges)):
                 if index not in seen:
                     if self.check is not None:
                         self.check()
-                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(chart, self.edges[index].curve))
+                    pieces.extend((index, span) for span in r4_angular_loop._curve_spans(
+                        chart, *r4_angular_loop._authored(chart, self.edges[index].curve)))
             self.pieces = r4_angular_loop.ProbePieces(pieces)
         return self.pieces
 
 
-def _chain_loop(edges, chain):
-    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
-                 for e, direction in chain)
+def _require_main_folds(domain, loop, tolerance, chart=None):
+    """Design C1-C3 on main's route and on the routes without a bound walk (Codex gap1 r1 High, r2 High 1-2, r3; owner
+    decision 2026-12-16): a loop holding a both_sine CylinderIntersectionCurve, on any angular support, is answered
+    only when it is closed at the requested tolerance: by its bound walk on the stored chart (``require_closed``), or,
+    when the walk does not bind it (no published-output bound), by the world measure of its folds and connectors
+    (``require_world_closure``). ``chart``: the stored chart (default the domain's)."""
+    if not any(type(path.curve) is CylinderIntersectionCurve and path.curve.parameterization == "both_sine"
+               for path in loop):
+        return
+    chart = domain._stored_angular_chart() if chart is None else chart
+    try:
+        walk = r4_angular_loop.AngularLoop.bind(chart, loop)
+    except _r4_trim.TrimMembershipRefusal as error:
+        if error.predicate != "angular_loop_source" or error.reason != _LOOP_SPAN_UNBOUND:
+            raise
+        r4_angular_loop.require_world_closure(chart, loop, tolerance)
+        return
+    walk.require_closed(tolerance)
+
+
+def _probe_station(domain, path):
+    """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
+    negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
+    curve = path.curve
+    chart = domain._stored_angular_chart() if domain._reversals else None
+    if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
+        authored, reverse = r4_angular_loop._authored(chart, path)
+        if authored is not curve:
+            tangent = domain.tangent(authored, .5)
+            return domain.uv(authored, .5), (-tangent if reverse else tangent)
+    return domain.uv(curve, .5), domain.tangent(curve, .5)
+
+
+def _registered_alias(domain, curve):
+    """Whether ``curve`` is a reversed copy the domain registered (design C4)."""
+    return type(curve) is CylinderIntersectionCurve and any(alias is curve for alias, _ in domain._reversals or ())
+
+
+def _register_reversals(chart, reversals):
+    for alias, authored in reversals:
+        r4_angular_loop.register_reversal(chart, alias, authored)
+
+
+def _chain_loop(edges, chain, chart=None):
+    """The loop of an arrangement cycle. ``chart``: the domain's stored chart; an edge that is a registered reversed
+    copy, traversed backwards, is a double reversal of its authored curve: the same double-reversal object is
+    reused and registered as the authored curve read forwards (design C4, review L3)."""
+    def oriented(curve, direction):
+        if direction:
+            return curve
+        entry = None if chart is None else r4_angular_loop._registered(chart, curve)
+        if entry is None or not entry[2]:
+            return curve.subcurve(1., 0.)
+        doubles = chart._reversals
+        key = ("double", id(curve))
+        found = doubles.get(key)
+        if found is None or found[0] is not curve:
+            found = doubles[key] = (curve, curve.subcurve(1., 0.))
+            r4_angular_loop.register_reversal(chart, found[1], entry[1], False)
+        return found[1]
+    return tuple(ArrangementPath(oriented(edges[e].curve, direction)) for e, direction in chain)
 
 
 def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
@@ -5805,7 +5912,8 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
     polled by the probe's clearance walk and classifiers."""
-    loop = _chain_loop(edges, chain)
+    loop = _chain_loop(edges, chain, domain._stored_angular_chart()
+                       if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
@@ -5814,6 +5922,12 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     if certificate is not None:
         result = _r4_trim.classify_left_probe(certificate, curve, .5, tolerance, 2*tolerance)
         return (chain, loop, area) if result.state == "Interior" else None
+    if type(domain.support) in (Cylinder, Cone):
+        # Design C3 for generated cycles (owner decision 2026-12-16; Codex gap1 r3 Medium, r4 M1): a cycle the
+        # arrangement made (a both_sine trace across a fold-free face) is closed at the requested tolerance before
+        # it is kept, on main's route and on the default routes (admitted partial faces included); the contexts-on
+        # R4-certificate route above is the documented exclusion.
+        _require_main_folds(domain, loop, tolerance)
     if (type(domain.support) in (Cylinder, Cone) and not _on_main_route(domain)
             and domain._r4_trim_certificate(require_cylinder=True) is None
             and domain._partial_trim_certificate() is None):
@@ -5846,9 +5960,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
                                                         check=check)
         return (chain, loop, area) if material else None
-    middle = domain.uv(curve, .5)
-    tangent = domain.tangent(curve, .5)
-    probe = domain.left_probe(middle, tangent, 2*tolerance)
+    probe = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
     material = (domain.contains_loop(domain.boundaries[0], probe, tolerance, boundary=False)
                 and not any(domain.contains_loop(hole, probe, tolerance, boundary=True)
                             for hole in domain.boundaries[1:]))
@@ -5879,7 +5991,7 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
             owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
                                                          unique_owner, check=check)
         else:
-            point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
+            point = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
             containers = [i for i, (_chain, outer, _area) in enumerate(positive)
                           if domain.contains_loop(outer, point, tolerance, boundary=False)]
             if not containers:
