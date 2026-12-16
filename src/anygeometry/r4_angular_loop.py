@@ -1379,7 +1379,10 @@ class AngularLoop:
         spans = self.spans
         if projected:
             if "exact" not in self._memo:
-                self._memo["exact"] = tuple(replace(span, source=None, widths=None) for span in self.spans)
+                # Exact spans: no published output, so no reversed copy's either (``alias_span``; ``reverse`` stays;
+                # Codex gap1 r5 M1).
+                self._memo["exact"] = tuple(replace(span, source=None, widths=None, alias_span=None)
+                                            for span in self.spans)
             spans = self._memo["exact"]
         if abs(self.chart.sweep) < exact(tau):
             return spans

@@ -342,7 +342,9 @@ backwards, for every path type. This covers membership, closure, fold, probe and
 
 **Changed results (by construction):**
 * A reversed LinePath use on a Cylinder or Cone face now has its exact authored end where `start + (end - start)`
-  rounds away from `end`. Size: up to half an ulp of the larger coordinate (for example 5.8e-11 at 2**21).
+  rounds away from `end`. Size: the two roundings of that sum. That is up to an ulp of the larger coordinate (for
+  example 5.8e-11 at 2**21, or 2**-52 for start 1.75 and end -1.25 + 2**-52), and more in a massive cancellation.
+  (Codex r5 Low corrected the earlier half-ulp claim.)
 * A reversed EllipticArc's spans enclose the authored arc and the copy (the hull), never the copy alone.
 
 Measured: digests, full suite and battery (gap1 report).
@@ -369,3 +371,23 @@ All but the last fail on 1db5877.
 * F5 Low (changed results): `_chain_loop` registers EllipticArc double reversals. `_float_cycle` now passes a chart
   for faces whose only reversals are arcs. `_probe_station` reads the authored arc at 1/2, a few ulps from the copy.
   Two earlier tests now pick the CIC registry entries (the registry also holds arcs).
+
+**Codex review round 5 (GPT-6.3 Astra, on b213b91; the one round for this slice).** One High, three Medium, one
+Low.
+
+* The round-4 M1, M2 and Low fixes are confirmed. The exact LinePath reversal, the EllipticArc span mapping and hull,
+  the probes, G26-G28, NativePartialLoop, `_far_record` and the float guess are confirmed.
+* M1 fixed (after the round): the projected (exact) spans kept the reversed copy's hull, a new conservative refusal.
+  `alias_span` is now cleared there. Regression `test_projected_exact_spans_drop_the_reversed_copy` fails on b213b91.
+* Low fixed: the LinePath displacement statement above.
+* **Open, owner question 10.** Reversed copies still reach three more reader families:
+  * High: main's float parity (`_contains_loop_main`) and the cylinder admission check read `path.curve`. Example:
+    a reversed EllipticArc authored with start 2**-53 and sweep 1 (copy start fl(s+w) = 1) answers Boundary outside
+    the authored sector on the forced main route.
+  * Medium: original-boundary clipping, incidence, decomposition-seam admission and junctions
+    (`_clip_intervals`, `curve_junctions`).
+  * Medium: area and conservation quadrature (`area_loop`, `_float_material_cells`).
+
+  None of these is an arrangement copy (M4/M5). Fixing them means resolving authored geometry in main's float
+  route and in the arrangement's boundary predicates, which changes results there for reversed arcs and CICs.
+  This is the first round under the section 11 contract.

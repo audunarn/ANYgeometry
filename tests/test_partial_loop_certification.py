@@ -1180,3 +1180,26 @@ def test_reversed_arc_rim_point_keeps_the_boundary_answer(reverse):
     query, upper = _reversed_arc_face(reverse)
     for t in (.25, .5):
         assert query.verdict(tuple(upper.evaluate(t)), 1e-9)[0] == "Boundary"
+
+
+def test_projected_exact_spans_drop_the_reversed_copy():
+    """Codex gap1 r5 M1: the projected (exact) spans dropped the published output but kept the reversed copy's hull
+    (its published points too), a refusal a forward arc of the same geometry does not have."""
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_loop import AngularLoop
+
+    forward, _upper = _reversed_arc_face(False)
+    backward, _upper = _reversed_arc_face(True)
+    engine = Canonical(1)
+    ends = []
+    for query in (forward, backward):
+        domain = MaterialDomain.from_model(query.model, query.face_id)
+        walk = AngularLoop._bind(domain._stored_angular_chart(), domain.boundaries[0])
+        spans = walk._chain(engine, None, True)
+        reversed_spans = [span for span in spans if span.reverse]
+        assert all(span.alias_span is None for span in reversed_spans)
+        arcs = [span for span in spans if span.kind == "ellipse"]
+        ends.append(sorted(tuple((b.lo, b.hi) for b in span._points(engine, Box(t, t))[1])
+                           for span in arcs for t in (0, 1)))
+    assert ends[0] == ends[1]                      # the same exact geometry, either orientation
