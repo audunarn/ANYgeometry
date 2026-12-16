@@ -1743,8 +1743,12 @@ def _published_scale_ok(curve) -> bool:
     - BezierQuadricCurve: the plan's float origin and direction, ``a0`` and the exact ``A, B, C``/discriminant power
       polynomials, and the directrix: BezierRuledSupport ``controls``; PlaneRuledSupport ``base``,
       ``directrix_vector``, ``ruling``, ``t0``, ``length`` and ``relative_controls()``;
-    - a BezierQuadricCurve with any other first support (none is constructible: the curve admits only these two)
-      refuses (unmodelled data).
+    - G38: the first support is dispatched by ``isinstance`` (PlaneRuledSupport, then BezierRuledSupport, the only
+      bases the curve admits): a subclass is checked on the data its parent stores, read through the parent's own
+      accessors (a subclass overriding them is not modelled beyond that, as in the proof); any other type refuses;
+    - G38: every BernsteinForm the BQC evaluator runs (B, C, discriminant and directrix forms and their derivative
+      orders): the sums of its binomial-weighted ``forward`` and ``backward`` weights (the Horner partial sums are
+      bounded by them, ratio at most 1), so a high-degree directrix whose weights overflow refuses.
     Other curve types reaching ``_require_trace_on_face`` (LinePath, BezierPath, EllipticArc,
     CylinderIntersectionCurve) are outside this guard and pass unchanged (their own exact certificates). Fail-closed
     limit: a trace finite at those stations whose root ``s`` alone overflows between them relies on the
@@ -1771,6 +1775,8 @@ def _published_scale_ok(curve) -> bool:
             total += abs(Fraction(value))
         return total < limit
 
+    if type(curve) is BezierQuadricCurve and not isinstance(curve.first, (PlaneRuledSupport, BezierRuledSupport)):
+        return False            # G38: an unknown base type refuses before any of its data is read
     plan = curve.plan()
     fs = plan.floats()
     groups = [list(row) for row in curve.transform[:3]]
@@ -1779,13 +1785,22 @@ def _published_scale_ok(curve) -> bool:
     else:
         groups.extend([fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc])
         first = curve.first
-        if type(first) is BezierRuledSupport:
-            groups.append(first.controls)
-        elif type(first) is PlaneRuledSupport:
+        # G38: subclasses are checked on the data their parent class stores (read through the parent's own
+        # accessors, as the proof reads it); an unknown base type refuses
+        if isinstance(first, PlaneRuledSupport):
             groups.extend([first.base, first.directrix_vector, first.ruling, [first.t0, first.length],
-                           first.relative_controls()])
+                           PlaneRuledSupport.relative_controls(first)])
+        elif isinstance(first, BezierRuledSupport):
+            groups.append(first.controls)
         else:
             return False
+        # G38: the evaluator's Bernstein forms run a Horner recurrence on BINOMIAL-weighted coefficients with a ratio
+        # of at most 1 before rescaling, so every partial sum is bounded by the sum of the stored weights of the side
+        # it uses (``forward``/``backward``); each such sum (B, C, discriminant and directrix forms, every derivative
+        # order) must be below ``2^1000`` (a high-degree directrix overflows there although its coordinates are small)
+        for forms in (fs.B_forms, fs.C_forms, fs.D_forms, *fs.P_forms):
+            for form in forms:
+                groups.extend([form.forward, form.backward])
     if not all(small(group) for group in groups):
         return False
     with np.errstate(all="ignore"):

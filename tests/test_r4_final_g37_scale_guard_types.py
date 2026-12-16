@@ -81,11 +81,12 @@ def test_ordinary_trace_of_each_support_type_keeps_main_answer(name):
 
 
 def test_unmodelled_first_support_type_refuses():
-    """A first support of another type (here a PlaneRuledSupport subclass) has no modelled data groups: refuse."""
-    @dataclasses.dataclass(frozen=True, slots=True)
-    class OtherPlane(PlaneRuledSupport):
-        pass
-    curve = BezierQuadricCurve(OtherPlane((0, -.25, .5), (0, 1, 0), (1, 0, 0), 0, .5), _CYL, 0., 1., 1)
+    """A first support of no admitted base type has no modelled data groups: refuse. (G38, coordinator decision on
+    rev/out_22.txt: a SUBCLASS of an admitted base is checked on its parent's data, see the G38 tests; this test
+    used a PlaneRuledSupport subclass before G38.)"""
+    curve = BezierQuadricCurve(_PLANE_RULED, _CYL, 0., 1., 1)
+    object.__setattr__(curve, "first", types.SimpleNamespace(**{name: getattr(_PLANE_RULED, name) for name in (
+        "base", "directrix_vector", "ruling", "t0", "length")}))
     assert not _ma._published_scale_ok(curve)
 
 
