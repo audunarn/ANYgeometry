@@ -825,12 +825,18 @@ def _serialized_model_state(
         vertex_id: edge_id for vertex_id, edge_id in geometry.split_controls.items()
         if geometry._split_control_is_effective(vertex_id)  # noqa: SLF001
     }
+    # ended or inert records keep only their vertex: incremental audits revisit it
+    ended = sorted(
+        int(vertex_id) for vertex_id in geometry._retired_controls  # noqa: SLF001
+        if vertex_id in geometry.vertices
+        and vertex_id not in effective and vertex_id not in split_controls
+    )
     if _RETIRED_CONTROLS_EXTENSION in extensions and (
-        effective or split_controls
+        effective or split_controls or ended
         or _is_kernel_retired_controls(extensions[_RETIRED_CONTROLS_EXTENSION])
     ):
         raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} is reserved by the kernel")
-    if effective or split_controls:
+    if effective or split_controls or ended:
         extensions[_RETIRED_CONTROLS_EXTENSION] = {
             "kernel": _RETIRED_CONTROLS_KERNEL,
             "records": [
@@ -841,6 +847,7 @@ def _serialized_model_state(
                 {"vertex_id": int(vertex_id), "edge_id": int(edge_id)}
                 for vertex_id, edge_id in sorted(split_controls.items())
             ],
+            "ended": ended,
         }
     for namespace, value in extensions.items():
         if not namespace or ":" not in namespace:
@@ -2005,7 +2012,7 @@ def _decode_retired_controls(payload: object, geometry: GeometryModel) -> None:
 
     record = _object(payload, "retired-controls extension")
     _exact_fields(
-        record, required={"kernel", "records", "split_controls"},
+        record, required={"kernel", "records", "split_controls", "ended"},
         name="retired-controls extension",
     )
     seen: set[int] = set()
@@ -2040,6 +2047,12 @@ def _decode_retired_controls(payload: object, geometry: GeometryModel) -> None:
     ]
     if errors:
         raise GeometryError("; ".join(errors))
+    for value in _list(record["ended"], "ended controls"):
+        vertex_id = _positive_integer(value, "ended control vertex ID")
+        if vertex_id in seen or vertex_id not in geometry.vertices:
+            raise GeometryError(f"ended control {vertex_id} is duplicated or missing")
+        seen.add(vertex_id)
+        geometry._retired_controls[vertex_id] = ()  # noqa: SLF001
 
 
 def _decode_additive_kernel_state(

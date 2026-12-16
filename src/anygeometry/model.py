@@ -575,7 +575,7 @@ class GeometryModel:
 
         return MappingProxyType({
             vertex_id: edges[0] for vertex_id, edges in self._retired_controls.items()
-            if edges and vertex_id in self._construction_vertices
+            if self._split_control_is_effective(vertex_id)
         })
 
     @property
@@ -1619,18 +1619,30 @@ class GeometryModel:
             ]
         position = self.vertex_position(vertex_id)
         for leaf in leaves:
-            _closest, _parameter, distance = self.closest_edge_point(leaf, position)
-            # the closest-point search is approximate at an exact endpoint
-            distance = min(distance, *(
-                float(np.linalg.norm(np.asarray(self.vertex_position(end)) - np.asarray(position)))
-                for end in (self.edges[leaf].start, self.edges[leaf].end)
-            ))
+            distance = self._bounded_arc_distance(leaf, position)
             tolerance = self.tolerance.effective_length(self.edge_length(leaf))
             if distance <= tolerance:
                 return []
         return [
             f"retired control vertex {vertex_id} does not lie on the arcs that replaced edge {edge_id}"
         ]
+
+    def _bounded_arc_distance(self, edge_id: int, point: Sequence[float]) -> float:
+        """Closed-form distance to a bounded arc (the sampled search is too coarse here)."""
+
+        edge = self.edges[edge_id]
+        frame = self._arc_frame(edge)
+        target = np.asarray(point, dtype=float)
+        offset = target - frame.center
+        angle = float(np.arctan2(offset @ frame.e2, offset @ frame.e1))
+        sweep = float(frame.sweep)
+        angle %= 2.0 * np.pi if sweep > 0.0 else -2.0 * np.pi
+        parameters = [0.0, 1.0] + ([angle / sweep] if angle / sweep <= 1.0 else [])
+        candidates = [
+            *sample_arc(frame, np.asarray(parameters)),
+            self.vertex_position(edge.start), self.vertex_position(edge.end),
+        ]
+        return min(float(np.linalg.norm(np.asarray(made) - target)) for made in candidates)
 
     def _retired_control_is_clean(self, vertex_id: int) -> bool:
         """A retired point stays retired only while nothing else uses it."""

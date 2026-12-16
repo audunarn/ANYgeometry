@@ -74,7 +74,7 @@ def _rc(doc):
 def _set_rc(doc, records):
     split = doc.setdefault("extensions", {}).get(_RC, {}).get("split_controls", [])
     doc["extensions"][_RC] = {"kernel": "anygeometry.split_edge/1", "records": records,
-                              "split_controls": split}
+                              "split_controls": split, "ended": []}
 
 
 def _reload(m):
@@ -760,3 +760,36 @@ def test_the_kernel_marker_is_refused_as_a_hand_set_extension():
     m._serialization_extensions = {_RC: {"kernel": "anygeometry.split_edge/1"}}
     with pytest.raises(GeometryError):
         to_dict(m)
+
+
+# ---- PR 74 re-review
+@pytest.mark.parametrize("t", [.25, .75, .1])
+def test_retirement_holds_at_tight_tolerance_for_an_interior_split(t):
+    m, edge, via = _semicircle(1e-13)
+    m.split_edge(edge, t)
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    assert _reload(m).vertex_role(via) is VertexRole.RETIRED_CONTROL
+
+
+@pytest.mark.parametrize("reload", [False, True])
+def test_incremental_audit_after_a_detach_is_the_same_after_a_reload(reload):
+    from anygeometry import (AttachmentEvidence, AttachmentKind, AttachmentTargetKind,
+                             ParameterRange)
+    m, top, _, via, _ = _split_with_tags(False)
+    face = next(iter(m.faces))
+    att = m.add_attachment(None, AttachmentKind.VERTEX_ON_FACE, AttachmentTargetKind.FACE, face,
+                           ParameterRange.point(0.), (ParameterRange.point(.5), ParameterRange.point(.5)),
+                           source_kind="vertex", source_id=via, evidence=AttachmentEvidence.EXACT)
+    if reload:
+        m = _reload(m)
+    m.remove_attachment(att)
+    changed = m.audit_changed_region(m.last_change_set)
+    assert ("vertex_face_interior", via) in {
+        (i.code.value, e.id) for i in changed.issues for e in i.entities if e.kind == "vertex"}
+
+
+def test_split_controls_lists_only_controls_of_live_arcs():
+    m, halves, _ = _plain_arc_split()
+    control = m.edges[halves[0]].curve.via_vertex
+    m.remove_edge(halves[0])
+    assert control not in m.split_controls

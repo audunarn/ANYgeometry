@@ -51,7 +51,9 @@ authored directly as two arcs has plain (unmarked) via points: role
      `remove_vertex` it, which drops the record. The cleaner never removes it.
    - Persistence: a kernel extension `anygeometry:retired_controls` (`{"kernel":
      "anygeometry.split_edge/1", "records": [{"vertex_id", "replaced_edges"}],
-     "split_controls": [{"vertex_id", "edge_id"}]}`) written only when an effective
+     "split_controls": [{"vertex_id", "edge_id"}], "ended": [vertex ids]}`; `ended`
+     lists points whose record has ended, so incremental audits revisit them after
+     a reload too) written only when an effective
      record exists. A payload of that name without the kernel marker is somebody
      else's extension and round-trips untouched (writing is refused only if the
      model also has records to store); no schema-version bump, so models whose splits retire a via keep
