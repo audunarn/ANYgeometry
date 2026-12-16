@@ -734,6 +734,45 @@ def require_fold_continuity(chart, loop, tolerance, check=None):
     _require_folds(chart, curves, tolerance, check)
 
 
+def _path_end(engine, chart, path, end):
+    """Chart-local box of the exact start (``end`` False) or end of ``path`` read on its authored curve (C4)."""
+    curve, reverse = _authored(chart, path)
+    t = Fraction(int(end != reverse))
+    if type(curve) is CylinderIntersectionCurve:
+        from .r4_fold_station import FOLD_PARAMETERIZATIONS, fold_ranges
+
+        if curve.parameterization in FOLD_PARAMETERIZATIONS:
+            return _local_point(chart, fold_ranges(engine, curve, Box(t, t))[2])
+        # Other parameterizations (``linear`` interior pieces): the exact station, no chart binding (Opus F1).
+        return _local_point(chart, _curve_station(engine, chart, curve, t)[0])
+    return _station_point(engine, chart, curve, t)
+
+
+def require_world_closure(chart, loop, tolerance, check=None):
+    """Design C1-C2 for a loop the stored-chart walk does not bind (a CylinderIntersectionCurve span with no
+    published-output bound: full-turn Cylinders, Cones): its both_sine folds (C1) and every connector, the exact end
+    of a path and the exact start of the next (authored curves), proved within world distance ``tolerance`` (the
+    chart-local measure: the world distance d of a chart-local gap g obeys d^2 <= g^2/(1-e), e the frame's metric
+    error, so g^2 <= (1-e)*band^2 is required; the band is ``tolerance`` less the station error, as for
+    ``require_closed``). Proved farther, undecided or not enclosable: typed refusal ``angular_loop_closure``."""
+    require_fold_continuity(chart, loop, tolerance, check)
+    band = exact(tolerance)-_station_error()
+    if band < 0:
+        chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+    limit = (1-_metric_error(chart.support))*band*band
+    engine = Canonical(1)
+    for index, path in enumerate(loop):
+        if check is not None:
+            check()
+        try:
+            gap = _squared(engine, _path_end(engine, chart, path, True),
+                           _path_end(engine, chart, loop[(index+1) % len(loop)], False))
+        except _BudgetExhausted:
+            chart.refuse("angular_loop_closure", "a connector cannot be enclosed")
+        if gap.hi > limit:
+            chart.refuse("angular_loop_closure", "declared consecutive endpoints cannot close within the band")
+
+
 def _same_snapshot(first, second):
     """Whether two ``_snapshot`` results show the same curves with equal storage."""
     return (first is not None and second is not None and len(first[0]) == len(second[0])

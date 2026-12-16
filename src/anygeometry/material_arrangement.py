@@ -1374,7 +1374,7 @@ def _exact_station_membership(domain, chart, uv, band, boundary, curve, toleranc
 
     def state(loop):
         if any(r4_angular_loop._authored(chart, path)[0] is curve for path in loop):
-            r4_angular_loop.require_fold_continuity(chart, loop, requested)
+            _require_main_folds(domain, loop, requested, chart)
             return "Boundary"
         return r4_angular_loop.AngularLoop.bind(chart, loop).classify(uv, band, closure=requested)
     outer = state(domain.boundaries[0])
@@ -1568,8 +1568,7 @@ def _main_loop_answer(domain, loop, uv, tolerance, boundary):
                 # refusal is caught below: the caller's refusal stands). Its connector closure is a documented limit
                 # (no polygon here); so that the limit fails closed, a loop holding a both_sine branch is answered
                 # Boundary only.
-                chart = domain._stored_angular_chart()
-                r4_angular_loop.require_fold_continuity(chart, loop, tolerance)
+                _require_main_folds(domain, loop, tolerance)
                 state = _bindable_spans_state(domain, loop, uv, tolerance)
                 if state is None:
                     return None
@@ -2300,7 +2299,9 @@ class MaterialDomain:
                     ) else None)
         boundaries = []
         reversals = []
-        provenance = type(support) is Cylinder and abs(support.sweep_angle) < math.tau
+        # Design C4 on every angular support (owner decision 2026-12-16, Codex gap1 r3 High): partial and full-turn
+        # Cylinders and Cones; the routes that read a loop's authored curves exist for these supports only.
+        provenance = type(support) in (Cylinder, Cone)
         for loop in (face.loop, *face.holes):
             paths = []
             for use in loop:
@@ -5653,18 +5654,24 @@ class _ArrangementProbeBounds:
         return self.pieces
 
 
-def _require_main_folds(domain, loop, tolerance):
-    """Design C1-C3 on main's route (Codex gap1 r1 High, r2 High 1-2): a loop holding a both_sine
-    CylinderIntersectionCurve, on any support, is answered there by main's float parity only when it is closed at the
-    requested tolerance: its folds (C1) and its connectors (C2), measured by its bound walk on the stored chart. A
-    loop that does not bind is refused (typed) after its folds are checked: main's parity is not a certified answer
-    for it."""
+def _require_main_folds(domain, loop, tolerance, chart=None):
+    """Design C1-C3 on main's route and on the routes without a bound walk (Codex gap1 r1 High, r2 High 1-2, r3; owner
+    decision 2026-12-16): a loop holding a both_sine CylinderIntersectionCurve, on any angular support, is answered
+    only when it is closed at the requested tolerance: by its bound walk on the stored chart (``require_closed``), or,
+    when the walk does not bind it (no published-output bound), by the world measure of its folds and connectors
+    (``require_world_closure``). ``chart``: the stored chart (default the domain's)."""
     if not any(type(path.curve) is CylinderIntersectionCurve and path.curve.parameterization == "both_sine"
                for path in loop):
         return
-    chart = domain._stored_angular_chart()
-    r4_angular_loop.require_fold_continuity(chart, loop, tolerance)
-    r4_angular_loop.AngularLoop.bind(chart, loop).require_closed(tolerance)
+    chart = domain._stored_angular_chart() if chart is None else chart
+    try:
+        walk = r4_angular_loop.AngularLoop.bind(chart, loop)
+    except _r4_trim.TrimMembershipRefusal as error:
+        if error.predicate != "angular_loop_source" or error.reason != _LOOP_SPAN_UNBOUND:
+            raise
+        r4_angular_loop.require_world_closure(chart, loop, tolerance)
+        return
+    walk.require_closed(tolerance)
 
 
 def _probe_station(domain, path):
@@ -5717,10 +5724,14 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
     polled by the probe's clearance walk and classifiers."""
     loop = _chain_loop(edges, chain, domain._stored_angular_chart()
-                       if type(domain.support) is Cylinder and domain._reversals else None)
+                       if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
     area = domain.area_loop(loop, native_area_tolerance*.05)
     if abs(area) <= tolerance*tolerance:
         return None
+    if _on_main_route(domain):
+        # Design C3 for generated cycles (owner decision 2026-12-16, Codex gap1 r3 Medium): a cycle the arrangement
+        # made (a both_sine trace across a fold-free face) is closed at the requested tolerance before it is kept.
+        _require_main_folds(domain, loop, tolerance)
     curve = loop[0].curve
     certificate = domain._r4_trim_certificate() if _r4_trim.trim_membership_enabled() else None
     if certificate is not None:

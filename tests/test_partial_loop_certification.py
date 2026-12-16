@@ -801,3 +801,184 @@ def test_float_cycle_probe_reads_the_authored_curve(monkeypatch, hole):
         _float_cycle(domain, edges, chain, 1e-9, 1e-6)
     probes = [curve for curve, t in seen if t == .5]
     assert probes and all(curve is authored for curve in probes) and not any(curve is alias for curve in probes)
+
+
+# --- Owner decision 2026-12-16 (Codex gap1 r3): the closure contract on every route and angular support ----------
+# Routes that accept a loop: main's route (forced retry), the standalone fallback (G25-G28, ``_main_loop_answer``),
+# the curve-identity shortcut (``_exact_station_membership``), the QueryTrim narrow pass, the angular-window
+# Exterior and generated arrangement cycles. Supports: a partial Cylinder, a full-turn Cylinder and a Cone with equal
+# radii (the same surface). Fixture: the H1 face (authored fold gap 1.24e-9, its reversed copy 1.79e-10) at 1e-9.
+
+_SUPPORTS = ("partial", "full", "cone")
+
+
+def _h1_support(kind):
+    from anygeometry.surfaces import Cone
+
+    C, R = 9., 1600.
+    if kind == "cone":
+        return Cone((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, R, 270000., C-.3, .6)
+    start, sweep = (C-pi, 2*pi) if kind == "full" else (C-.3, .6)
+    return Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., start, sweep)
+
+
+def _h1_curves():
+    C, R, k, h = 9., 1600., .001, .0625
+    x, y, d = cos(C), sin(C), sqrt(1-k*k)
+    main = Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., C-.3, .6)
+    tool = Cylinder((0, 0, -R*d/k), (k*x, k*y, d), (-y, x, 0.), R*sin(h), 2e6, 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool, C-h, 2*h-2**-50, 1, "both_sine")
+    bottom = EllipticArc((0, 0, -20000.), (R, 0, 0), (0, R, 0), C+h, -2*h)
+    return bottom, top
+
+
+def _h1_domain(kind, reverse):
+    from anygeometry.material_arrangement import MaterialDomain
+
+    bottom, top = _h1_curves()
+    query = _query_trim_face(_h1_support(kind), bottom, top, reverse)
+    return query, MaterialDomain.from_model(query.model, query.face_id), top
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_matrix_main_route_requires_the_authored_fold(kind, reverse):
+    from anygeometry.material_arrangement import _run_in_frame
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    _query, domain, _top = _h1_domain(kind, reverse)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _run_in_frame(domain, "main", lambda: domain.contains_loop(domain.boundaries[0], (.5, .13), 1e-9))
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_matrix_standalone_fallback_does_not_accept_an_open_authored_fold(kind, reverse):
+    """Codex gap1 r3 High: the standalone G26-G28 fallback checked the fold of the reversed copy (closed at 1e-9) and
+    answered Boundary on a Cone; it reads the authored curve on every support now and refuses."""
+    _query, domain, _top = _h1_domain(kind, reverse)
+    loop = domain.boundaries[0]
+    for path in loop:
+        with pytest.raises(GeometryError):
+            domain.contains_loop(loop, domain.uv(path.curve, 0.), 1e-9)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", ("partial", "full"))
+def test_matrix_curve_identity_shortcut_requires_the_authored_fold(kind, reverse):
+    from anygeometry.material_arrangement import _exact_station, _exact_station_membership
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    _query, domain, top = _h1_domain(kind, reverse)
+    chart, uv, radial = _exact_station(domain, top, .25)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _exact_station_membership(domain, chart, uv, Fraction(1, 10**9)-radial, True, top, Fraction(1, 10**9))
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_matrix_curve_identity_shortcut_is_not_a_cone_route(reverse):
+    """The station route needs the query curve's carrier to be the face's own Cylinder (G14): never on a Cone."""
+    from anygeometry.material_arrangement import _main_station_answer
+
+    _query, domain, top = _h1_domain("cone", reverse)
+    assert _main_station_answer(domain, top, .25, 1e-9, True) is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", ("full", "cone"))
+def test_matrix_query_trim_refuses_an_unbound_fold_loop(kind, reverse):
+    """The narrow pass runs on a bound loop only (partial Cylinder: tests above); elsewhere QueryTrim refuses."""
+    query, _domain, _top = _h1_domain(kind, reverse)
+    R, C = 1600., 9.
+    with pytest.raises(GeometryError):
+        query.verdict((R*cos(C), R*sin(C), -15000.), 1e-9)
+
+
+def _fold_free_domain(kind):
+    """A face on the H1 support whose own boundary holds no CylinderIntersectionCurve (arcs and generators)."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+
+    C, R = 9., 1600.
+    lower = EllipticArc((0, 0, -30000.), (R, 0, 0), (0, R, 0), C-.25, .5)
+    upper = EllipticArc((0, 0, 120000.), (R, 0, 0), (0, R, 0), C+.25, -.5)
+    edges = (lower, LinePath(tuple(lower.evaluate(1)), tuple(upper.evaluate(0))), upper,
+             LinePath(tuple(upper.evaluate(1)), tuple(lower.evaluate(0))))
+    return MaterialDomain(1, _h1_support(kind), (tuple(ArrangementPath(e, i+1) for i, e in enumerate(edges)),))
+
+
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_matrix_generated_cycle_requires_closure_on_main_route(kind):
+    """Codex gap1 r3 Medium: a cycle the arrangement generated (here the H1 loop, open fold) inside a fold-free face
+    was kept on main's route without its own closure; it is now refused before it is kept. (A cycle traversing the
+    trace backwards reads the arrangement's reversed copy, whose own fold is closed: the M5 limit, out of scope.)"""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, _float_cycle, _run_in_frame
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    domain = _fold_free_domain(kind)
+    bottom, top = _h1_curves()
+    edges = [ArrangementPath(c) for c in (bottom, LinePath(tuple(bottom.evaluate(1)), tuple(top.evaluate(0))), top,
+                                           LinePath(tuple(top.evaluate(1)), tuple(bottom.evaluate(0))))]
+    chain = [(index, True) for index in range(4)]
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _run_in_frame(domain, "main", lambda: _float_cycle(domain, edges, chain, 1e-9, 1e-6))
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+def _tilted_slot_on(kind):
+    from anygeometry.surfaces import Cone
+
+    main, bottom, top, rim, middle = _tilted_slot()
+    if kind == "cone":
+        main = Cone(main.origin, main.axis, main.radial_direction, main.radius, main.radius, main.height,
+                    main.start_angle, main.sweep_angle)
+    elif kind == "full":
+        main = Cylinder(main.origin, main.axis, main.radial_direction, main.radius, main.height,
+                        main.start_angle-pi+.6, 2*pi)
+    return main, bottom, top
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_matrix_unbound_loop_closure_is_decided_in_world_space(kind, reverse):
+    """Owner decision 2026-12-16: a loop the walk does not bind (full-turn Cylinder, Cone) is answered on main's route
+    when its folds and connectors are proved closed in world space at the requested tolerance (no new refusal of a
+    closed loop), and refused when a connector (gap 5e-10) is open at 3e-10."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    main, bottom, top = _tilted_slot_on(kind)
+    for shift, tolerance, closed in ((None, 1e-9, True), ((0., 0., 5e-10), 3e-10, False), ((0., 0., 5e-10), 6e-10, True)):
+        query = _query_trim_face(main, bottom, top, reverse, shift=shift)
+        domain = MaterialDomain.from_model(query.model, query.face_id)
+        loop = domain.boundaries[0]
+        lines = [path.curve for path in loop if type(path.curve) is not CylinderIntersectionCurve]
+        uv = tuple((a+b)/2 for a, b in zip(domain.uv(lines[0], .5), domain.uv(lines[1], .5)))
+        if closed:
+            assert _main_route_membership(domain, uv, tolerance) is True
+            continue
+        with pytest.raises(TrimMembershipRefusal) as caught:
+            _main_route_membership(domain, uv, tolerance)
+        assert caught.value.predicate == "angular_loop_closure"
+
+
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_matrix_closed_loop_with_a_linear_piece_is_not_refused(kind):
+    """Opus review of section 10 (F1): a closed loop holding a both_sine curve next to a ``linear`` CIC piece (an
+    interior subcurve, as arrangements make) is closed; its connectors must be enclosed for every CIC
+    parameterization, not refused."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+
+    main, bottom, top = _tilted_slot_on(kind)
+    pieces = [bottom.subcurve(a, b) for a, b in ((0., .2), (.2, .4), (.4, 1.))]
+    assert [piece.parameterization for piece in pieces] == ["left_square", "linear", "right_square"]
+    edges = (*pieces, LinePath(tuple(bottom.evaluate(1)), tuple(top.evaluate(0))), top,
+             LinePath(tuple(top.evaluate(1)), tuple(bottom.evaluate(0))))
+    domain = MaterialDomain(1, main, (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),))
+    lines = [edges[3], edges[5]]
+    uv = tuple((a+b)/2 for a, b in zip(domain.uv(lines[0], .5), domain.uv(lines[1], .5)))
+    assert _main_route_membership(domain, uv, 1e-9) is True

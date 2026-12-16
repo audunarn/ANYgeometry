@@ -241,3 +241,60 @@ topology inputs (ordering endpoints, edge curve objects), so it is result-changi
 the owner: either C4 covers arrangement traversals (keep authored CIC objects through the arrangement, register
 cycle reversals, resolve ordering endpoints through the registry), or C4 stays membership-only and these remain
 documented limits. This is the third review round in which provenance gaps of this kind were found.
+
+## 10. Closure on every route and angular support (owner decision 2026-12-16, Codex round 3)
+
+Owner decision: option (b) for the round 3 High (register reversals on Cones too) and the round 3 Medium in the
+same slice. The three-attempt count restarts for this contract.
+
+**Contract (replaces the Boundary-only and main-route limits of sections 2, 8 and 9).** A loop holding a both_sine
+CylinderIntersectionCurve is accepted by any route only when it is closed at the REQUESTED tolerance:
+
+* by its bound walk (`AngularLoop.require_closed`: C1 and C2), when the stored-chart walk binds it; or
+* when the walk does not bind it (`_LOOP_SPAN_UNBOUND`: full-turn Cylinders, Cones), by the world measure
+  `require_world_closure`. C1 is the authored folds. C2 is every connector: the exact end of a path and the exact
+  start of the next, read on authored curves, enclosed as chart-local boxes. Anchored CICs (left_square,
+  right_square, both_sine) use `fold_ranges`; other CICs (`linear` interior pieces) use `_curve_station`; other curves
+  use `_station_point`. A connector is accepted when `squared chart gap <= (1 - e) * band^2`, where e is the frame's
+  metric error and band = tolerance - station error (as `require_closed`). The world distance d of a chart gap g
+  obeys d^2 <= g^2/(1-e).
+
+Proved open, undecided or not enclosable: typed refusal `angular_loop_closure`. The check lives in
+`_require_main_folds(domain, loop, tolerance, chart)`.
+
+**Provenance (C4) on every angular support.** `from_model` registers reversed CIC uses on partial and full-turn
+Cylinders and on Cones (it was partial Cylinders only). `_chain_loop` and the probes use the registry on Cones too.
+Other supports have none of these routes: every route predicate is restricted to Cylinder/Cone.
+
+**Route x support matrix** (tests `test_matrix_*`, partial Cylinder / full-turn Cylinder / Cone, both orientations,
+H1 open fold 1.24e-9 at 1e-9 and the tilted slot with a 5e-10 connector):
+
+| Route | Check now | Supports |
+|---|---|---|
+| Main's route, `contains_loop` (forced retry) | `_require_main_folds` | all three |
+| Standalone fallback G25-G28 (`_main_loop_answer`) | bound: `classify` closure; unbound: `_require_main_folds`, still Boundary-only answers | all three |
+| Curve-identity shortcut (`_exact_station_membership`) | `_require_main_folds` (was C1 only) | Cylinders; never a Cone route (G14 carrier identity) |
+| QueryTrim narrow pass | bound walk `require_closed` (section 8) | partial Cylinder; QueryTrim refuses the others |
+| Angular-window Exterior | `classify` closure first | bound loops only |
+| Generated cycles on main's route (`_float_cycle`) | `_require_main_folds` on every non-negligible cycle | all three |
+
+**Not covered here.** On the R4-certificate route (`_r4_trim_certificate`, contexts on), generated cycles are
+decided by the certificate's probe; their own closure is not checked by this slice. A cycle that traverses a trace
+backwards reads the arrangement's reversed copy (the M5 limit, out of scope).
+
+**Measured impact.** See the gap1 report: ordinary-scale battery, full suite against base_bdfb23b, and digests.
+
+**Design review (Opus, 2026-12-16, on section 10 and its uncommitted code).** One High, two Medium, two Low.
+
+* F1 High: a closed loop holding a `linear` CIC next to a both_sine one was refused ("a connector cannot be
+  enclosed": `fold_ranges` covers anchored CICs only). Fixed (`_curve_station`), with regression
+  `test_matrix_closed_loop_with_a_linear_piece_is_not_refused`; full-turn and Cone failed before the fix.
+* F2 Medium: `(1+e)*gap <= tol^2` does not bound the world distance (it needs `gap <= (1-e)*tol^2`; the size is
+  about e^2, near 1e-32 for binary64 frames, and nothing when e = 0). Fixed in `require_world_closure`. The same
+  form in `_check_closure` and the `sqrt(1+e)` scales is pre-existing and open (owner question 7): changing it
+  is result-changing at the band edge only.
+* F3 Medium: registering reversals on full-turn Cylinders and Cones moves those faces' probes and clearance pieces
+  onto the authored curve. That is not bit-identical by construction: measured by the digests, the full suite and
+  the battery (gap1 report).
+* F4 Low: the world measure now uses tolerance less the station error, as `require_closed`. F5 Low: the duplicate
+  fold check was removed; world closure is not memoized (performance only).
