@@ -290,3 +290,75 @@ def test_a_model_with_a_reused_domain_still_qualifies_for_planning():
     assert model._material_domain_cache
     freeze_model(model)
     clone_for_planning(model)
+
+
+# Codex re-review (0fae4ab): arc-frame arrays, a transaction before the build token, token cleanup.
+
+
+def test_an_arc_frame_changed_in_place_is_not_answered_from_the_cache():
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    point = model.face_point(face, .5, .5)
+    model.project_to_face(face, point)
+    arc = next(use.edge for use in model.faces[face].loop if type(model.edges[use.edge].curve).__name__ == "Arc")
+    model.arc_frame(arc).center.dtype = np.int64
+    with pytest.raises(GeometryError):
+        model.project_to_face(face, point)
+
+
+class _Cache(dict):
+    """A domain cache that runs ``before`` once, just before a build token is stored or removed."""
+
+    before_store = before_remove = None
+
+    def _fire(self, name, key):
+        action = getattr(self, name)
+        if action is not None and isinstance(key, tuple):
+            setattr(self, name, None)
+            action()
+
+    def __setitem__(self, key, value):
+        self._fire("before_store", key)
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        self._fire("before_remove", key)
+        super().__delitem__(key)
+
+    def pop(self, key, *default):
+        self._fire("before_remove", key)
+        return super().pop(key, *default)
+
+
+def test_a_transaction_that_begins_before_the_build_token_prevents_reuse(monkeypatch):
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    model._material_domain_cache = cache = _Cache()
+    edit = model.transaction()
+    cache.before_store = edit.__enter__           # another caller's edit is open for the whole build
+    original = ma.MaterialDomain.from_model.__func__
+
+    def then_roll_back(cls, owner, face_id):
+        domain = original(cls, owner, face_id)
+        edit.__exit__(_RollBack, _RollBack(), None)
+        return domain
+
+    monkeypatch.setattr(ma.MaterialDomain, "from_model", classmethod(then_roll_back))
+    poisoned = model._material_domain(face)
+    monkeypatch.undo()
+    assert cache.before_store is None
+    assert model._material_domain(face) is not poisoned
+
+
+def test_a_transaction_during_token_cleanup_raises_nothing():
+    model = make_cylinder(1., 3., circumferential_segments=8)
+    face = min(model.faces)
+    model._material_domain_cache = cache = _Cache()
+
+    def empty_transaction():
+        with model.transaction():
+            pass
+
+    cache.before_remove = empty_transaction
+    assert model._material_domain(face) is not None
+    assert cache.before_remove is None

@@ -244,6 +244,8 @@ def _array_fingerprint(value) -> Any:
         return (value.dtype.str, value.shape, value.tobytes())
     if type(value) in (float, int, bool):
         return (type(value), value)
+    if isinstance(value, np.generic):
+        return (value.dtype.str, value.tobytes())
     return None
 
 
@@ -271,6 +273,16 @@ def _material_domain_inputs(model, face: Face) -> Any:
             curve = edge.curve
             if type(curve) is Arc:
                 vertices = (edge.start, edge.end, curve.via_vertex)
+                # The domain freezes the edge through the cached circle, whose arrays are public.
+                resolved = model._arc_cache.get(edge.id)
+                if resolved is None:
+                    parts.append((edge.id, None))
+                else:
+                    frame = resolved[1]
+                    circle = tuple(_array_fingerprint(getattr(frame, item.name)) for item in fields(frame))
+                    if None in circle:
+                        return None
+                    parts.append((edge.id, resolved[0], circle))
             elif type(curve) is Straight:
                 vertices = (edge.start, edge.end)
             else:
@@ -7974,27 +7986,32 @@ class GeometryModel:
             return ma.MaterialDomain.from_model(self, face_id)
         face = self._require_face(face_id)
         from .entities import EntityRef
-        inputs = _material_domain_inputs(self, face)
-        if inputs is None:
-            return ma.MaterialDomain.from_model(self, face_id)
-        key = (self._revision, self._tolerance, inputs, tuple(
-            "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
-            for loop in (face.loop, *face.holes) for use in loop))
+        def current_key():
+            inputs = _material_domain_inputs(self, face)
+            if inputs is None:
+                return None
+            return (self._revision, self._tolerance, inputs, tuple(
+                "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
+                for loop in (face.loop, *face.holes) for use in loop))
+
         cache = self._material_domain_cache
         cached = cache.get(int(face_id))
-        if cached is not None and cached[0] == key and cached[1] is face:
+        if cached is not None and cached[1] is face and cached[0] == current_key():
             return cached[2]
-        # Kept only if no transaction began while the domain was built: an edit
-        # that rolls back restores the revision, the Face and the key.
+        # Kept only if no transaction was open or began while the domain was
+        # built (an edit that rolls back restores the revision, the Face and
+        # the key): the token is stored before the journal is read, and a
+        # transaction that begins later clears it.  The key is read after the
+        # build, which resolves the arcs' cached circles.
         building, token = ("building", int(face_id)), object()
         cache[building] = token
+        committed = self._transaction_journal is None
         try:
             domain = ma.MaterialDomain.from_model(self, face_id)
+            key = current_key() if committed else None
         finally:
-            undisturbed = cache.get(building) is token
-            if undisturbed:
-                del cache[building]
-        if undisturbed and self._transaction_journal is None:
+            undisturbed = cache.pop(building, None) is token
+        if committed and undisturbed and key is not None:
             cache[int(face_id)] = (key, face, domain)
         return domain
 
