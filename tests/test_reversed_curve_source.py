@@ -722,3 +722,70 @@ def test_what_the_mesher_passes_stays_accepted_on_a_reversed_curve(point, tolera
     line = LinePath((1., 0., 0.), (1., 0., 1.))
     assert same(lambda: curve_junctions(r, line, tolerance=tolerance),
                 lambda: curve_junctions(r, line, tolerance=plain))
+
+# --- Codex re-check, round 8 (on d95464b): the allowlist compares exact types by identity --------------------------
+
+
+class _Float64Subclass(np.float64):
+    pass
+
+
+class _ClaimsFloat(type):
+    def __eq__(cls, other):
+        return other is float or type.__eq__(cls, other)
+
+    __hash__ = type.__hash__
+
+
+class _PretendFloat(float, metaclass=_ClaimsFloat):
+    pass
+
+
+def _foreign_numbers():
+    import weakref
+    held = _Float64Subclass(.5)
+    array_subclass = type("_ArraySubclass", (np.ndarray,), {})
+    return held, [weakref.proxy(held), held, _PretendFloat(.5), np.array(.5).view(array_subclass)]
+
+
+def test_a_foreign_number_refuses_on_a_reversed_curve():
+    """B r8 M: a weakref proxy of a float64 subclass passed isinstance(np.generic) and answered; a metaclass claiming
+    equality with float passed ``type(x) in (...)``. Only the exact allowed types pass."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    held, foreign = _foreign_numbers()
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    for bad in foreign:
+        for call in (lambda: plane_roots(view, (0, 1, 0), bad), lambda: plane_roots(view, (0, bad, 0), 0.),
+                     lambda: point_parameters(r, (bad, 0, 0)), lambda: point_parameters(view, (1, 0, 0), tolerance=bad),
+                     lambda: curve_junctions(r, LinePath((1., 0., 0.), (1., 0., 1.)), tolerance=bad)):
+            with pytest.raises(GeometryError):
+                call()
+    del held
+
+
+def test_junctions_on_a_backward_view_use_the_same_input_gate():
+    """B r8 L: curve_junctions on a reader-local backward view took the ordinary branch and raised a raw NumPy error
+    for a NaT tolerance."""
+    from anygeometry.exact_curves import reading
+    view = reading(EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.))
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    for call in (lambda: curve_junctions(view, line, tolerance=np.timedelta64('NaT')),
+                 lambda: curve_junctions(line, view, tolerance=np.timedelta64('NaT'))):
+        with pytest.raises(GeometryError):
+            call()
+
+
+@pytest.mark.parametrize("point", [(1., 0., 0.), [1, 0, 0], (np.float64(1), np.float64(0), 0),
+                                   np.array([1., 0., 0.]), [np.float64(1.), 0., 0.]], ids=repr)
+@pytest.mark.parametrize("tolerance", [1e-10, np.float64(1e-10), 0], ids=repr)
+def test_the_mesher_inputs_get_answers_on_a_reversed_curve(point, tolerance):
+    """B r8 L: the mesher-input test also passed when every input refused; these calls must answer (no refusal)."""
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    assert point_parameters(r, point, tolerance=tolerance) == (1.0,)        # the authored start, read backwards
+    assert point_parameters(view, point, tolerance=tolerance) == (1.0,)
+    assert curve_junctions(r, line, tolerance=tolerance) == ((1.0, 0.0),)

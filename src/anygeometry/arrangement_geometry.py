@@ -982,22 +982,27 @@ def _exact_point(point):
     return None if any(item is None for item in values) else values
 
 
-_ALLOWED_NUMBERS = (bool, int, float, Fraction)      # exact Python types (decision 141)
-_ALLOWED_KINDS = 'biuf'                               # NumPy bool, signed and unsigned integer, floating
+# Decision 141: the exact types a reversed curve accepts, compared by identity (``type(x) is T``), never by
+# isinstance or ``==`` (B r8: a proxy or a metaclass could otherwise claim to be one).
+_ALLOWED_NUMBERS = (bool, int, float, Fraction,
+                    *{np.dtype(code).type for code in '?' + np.typecodes['AllInteger'] + np.typecodes['Float']})
+_ALLOWED_KINDS = 'biuf'                               # dtype kinds of a plain array: bool, integer, floating
 
 
 def _allowed_number(value):
-    """Decision 141: an exact Python bool, int, float or Fraction, or a NumPy scalar of a bool, integer or floating
-    dtype (by dtype kind: a timedelta64 is a NumPy integer subclass but of kind 'm')."""
-    return type(value) in _ALLOWED_NUMBERS or (isinstance(value, np.generic) and value.dtype.kind in _ALLOWED_KINDS)
+    """An exact Python bool, int, float or Fraction, or an exact NumPy bool, integer or floating scalar type
+    (timedelta64 and datetime64 are not among them)."""
+    kind = type(value)
+    return any(kind is allowed for allowed in _ALLOWED_NUMBERS)
 
 
 def _allowed_input(value, shape):
-    if type(value) is np.ndarray:                     # a plain array, never a subclass (masked arrays, matrices)
-        return value.dtype.kind in _ALLOWED_KINDS
+    kind = type(value)
+    if kind is np.ndarray:                            # a plain array, never a subclass (masked arrays, matrices)
+        return value.dtype.kind in _ALLOWED_KINDS and any(value.dtype.type is t for t in _ALLOWED_NUMBERS)
     if shape == ():
         return _allowed_number(value)
-    return type(value) in (tuple, list) and all(_allowed_number(item) for item in value)
+    return (kind is tuple or kind is list) and all(_allowed_number(item) for item in value)
 
 
 def _real_binary64(value, shape, name):
@@ -1287,6 +1292,8 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
 def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     """``_curve_junctions_main``; reversed curves (design section 13, F2) are decided on their authored curves."""
     sources = (authored_reading(first)[0], authored_reading(second)[0])
+    if type(first) is BackwardReading or type(second) is BackwardReading:
+        tolerance = float(_finite_tolerance(tolerance))     # a reader-local view: the same input gate (B r8)
     if sources[0] is first and sources[1] is second:
         return _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
     tolerance = float(_finite_tolerance(tolerance))         # contract A

@@ -589,6 +589,16 @@ else refuses with GeometryError. Regressions that fail on d480599:
 `test_what_the_mesher_passes_stays_accepted_on_a_reversed_curve` confirms that what the mesher passes (Python float
 and int, NumPy float64 scalars and arrays, tuples and lists of them) is answered as the binary64 values.
 
+**Codex re-check, round 8 (on d95464b).** The round-7 defects are fixed. One Medium: the allowlist admitted a
+foreign object (a `weakref.proxy` of a float64 subclass passed `isinstance(np.generic)`; a metaclass claiming
+equality with `float` passed `type(x) in (...)`). The allowlist now compares exact types by identity
+(`type(x) is T`) against an explicit list: Python bool, int, float, Fraction and the NumPy bool, integer and
+floating scalar types; a plain array's dtype type must be one of them. Two Low: `curve_junctions` on a reader-local
+backward view now passes the same input gate, and the mesher-input test now requires answers (it fails when the
+gate refuses everything). Regressions that fail on d95464b: `test_a_foreign_number_refuses_on_a_reversed_curve`,
+`test_junctions_on_a_backward_view_use_the_same_input_gate`; `test_the_mesher_inputs_get_answers_on_a_reversed_curve`
+guards the accepted inputs.
+
 The two `test_decision_sites` failures new on the branch (71be8e7 against main 0cbea47) came from the wrapper:
 main's endpoint-identity tolerance compare moved into `_point_parameters_main`, and the inventory anchor B3
 (`tools/decision_audit.py`) now follows it.
