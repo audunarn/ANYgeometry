@@ -9,6 +9,7 @@
 5. Keep carriers outside the native contract (translated along the common axis) on the old `no published-output bound` refusal and fallbacks? **Recommend yes**; widen only with its own proof.
 6. Accept the evaluator id-keyed cache limit on in-place carrier mutation (bound loops are reused only for the same objects with bitwise-equal storage)? **Recommend yes**; fix belongs at evaluator level.
 7. Leave the slow `closest_edge_point` for in-hole projections (pre-existing) for a separate task? **Recommend yes**.
+8. Is "a fold gap up to the requested tolerance is accepted, a larger one refuses at any query offset" the contract you want for fold continuity (a property of the loop, not of the query)? **Recommend yes**.
 
 Status: design and acceptance criteria for slice GAP1 (2026-12-15). Requirement:
 ANYmesher integration note, priority 1 ("certify partial material loops"). Base: `origin/main` 1372aae
