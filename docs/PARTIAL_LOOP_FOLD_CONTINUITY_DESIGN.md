@@ -42,8 +42,10 @@ treats connector boxes as boundary pieces and needs no relation between gap and 
 
 **C1 (fold continuity, a property of the authored curve).** A `both_sine` CIC span is *continuous at `tau`* iff the
 exact world points of its two anchored halves at `t = 1/2` (start-anchored `fold_ranges([1/2,1/2])`, end-anchored
-`fold_ranges([1/2, 1/2+2^-100], meeting=True)`) are proved within world distance `tau` (exact interval enclosure,
-squared comparison). Proved farther: typed refusal `angular_loop_closure` ("both_sine halves cannot meet within the
+`fold_ranges([1/2, 1/2+2^-100], meeting=True)`) are proved within world distance `tau`: the squared distance
+between the two world boxes `side[2]` themselves (no `_local_point`, no metric factor, no station error),
+compared exactly; a comparison that is not proved (the distance interval straddles `tau`) refuses. Proved farther
+or undecided: typed refusal `angular_loop_closure` ("both_sine halves cannot meet within the
 band"). Not enclosable (`fold_ranges` refuses: node-treated chart, non-identity transform, evaluator-rejected
 anchors, undecided radicand sign): typed refusal `angular_loop_closure` ("both_sine halves cannot be enclosed at
 1/2"). The measure is the world distance of the curve's own points: no chart lift, no radial-error subtraction, no
@@ -53,7 +55,8 @@ this one measure; on a native carrier both points lie on the support up to the a
 differ by at most that residual.)
 
 **C2 (connector closure).** Unchanged measure (`_check_closure`: projected for point queries, radial-reduced
-otherwise), but always decided at the requested tolerance `tau`, never at a query-widened or narrowed band.
+otherwise, at `tau` less the station error as today), but always decided at the requested tolerance `tau`, never
+at a query-widened or narrowed band (QueryTrim offset, station error, radial projection, publication error).
 
 **C3 (loop closed at `tau`).** A loop is closed at `tau` iff every connector satisfies C2 and every `both_sine` CIC
 span of the loop satisfies C1. Every decision on a loop at requested tolerance `tau` first requires the loop closed
@@ -66,26 +69,44 @@ the reversed copy (both evaluators' outputs are enclosed, decision 26 read conse
 authored curve. Forward and reversed uses of one edge therefore have the same exact curve and the same C1 verdict.
 
 What is certified: Interior / Exterior / Boundary of a query against the hulled exact authored boundary (exact
-branch hulled with the published output), for loops closed at `tau`. What is typed-refused: an open loop at `tau`
-(C1/C2), an unenclosable fold, everything refused today.
+branch hulled with the published output, connectors and fold gaps closed by their hull boxes), for loops closed at
+`tau`. The walk's soundness does not need the band to exceed a gap (design review L-1: an uncleared connector or
+split box yields Boundary at an end or refuses); a gap wider than a narrow band only costs availability near the gap
+chord. What is typed-refused: an open loop at `tau` (C1/C2), an unenclosable fold, everything refused today.
+
+**Curve identity (design review M-A).** The distance-zero shortcut "the query curve is a span of the loop" holds
+only for the authored curve of the path (`_authored(path)[0] is curve`; for a reversed path the station parameter
+maps to `1-t`). A query on the reversed copy (the alias) of a path with provenance is not on the authored boundary
+and takes the walk.
+
+**Limit of the unbound routes (design review M-C).** The curve-identity shortcut and the `_LOOP_SPAN_UNBOUND`
+fallback (G26-G28) build no polygon and decide no connector closure today; they get C1, not C2. Their answers on a
+loop holding a `both_sine` CIC are Boundary only (distance to a boundary piece; `_cic_span_state` is undecided for
+every fold chart), which does not depend on connector closure. Stated as a documented limit (owner question 4).
 
 ## 3. Mechanism
 
 **Reversal provenance (C4).** `ArrangementPath` gets one field, `reversal_of` (default `None`, kw-only,
-`compare=False, hash=False, repr=False, metadata={"definition": False}`, the pattern of `event`): the curve `X` with
+`repr=False`; part of the definition and of equality, so planning qualification recurses into it as into
+`path.curve` instead of declining a non-definition field, design review L-6): the curve `X` with
 `path.curve == X.subcurve(1., 0.)`. Set only where a path is built that way for a CIC: `MaterialDomain.from_model`
 (reversed uses; only on partial `Cylinder` supports, the only charts where CIC spans bind, so full-turn domains and
-every non-CIC path keep `None` and stay bit-identical, including planning qualification), and `_chain_loop`
-(arrangement cycles). `r3.bound_path` propagates it like `event`. A new helper
-`r4_angular_loop._authored(path) -> (curve, reversed)` returns `(X, True)` only if `type(X) is type(path.curve) is
-CIC` and `stored_geometry(X.subcurve(1., 0.)) == stored_geometry(path.curve)` (bitwise; recomputed, so a stale
-or substituted field is ignored and the path's own curve is the authored one, as for every path without provenance).
-The bind snapshot (`_snapshot`) includes the `reversal_of` curves, so an in-place change of the authored curve is a
-stale bind.
+every non-CIC path keep `None` and stay bit-identical), and `_chain_loop` (arrangement cycles). `r3.bound_path`
+propagates it. A new helper `r4_angular_loop._authored(path) -> (curve, reversed)`: no provenance gives
+`(path.curve, False)`; with provenance it needs `type(X) is type(path.curve) is CIC` and
+`stored_geometry(X.subcurve(1., 0.)) == stored_geometry(path.curve)` (bitwise, recomputed; `GeometryError` and
+`_BudgetExhausted` caught), else the typed refusal `angular_loop_source` ("reversed span lost its authored
+anchors"); a mismatch never falls back to the alias (design review L-3). The check is consistency, not a proof of
+authorship (reversal is many-to-one); provenance is trusted from the two construction sites. The bind snapshot
+(`_snapshot`) includes the `reversal_of` curves, so an in-place change of the authored curve is a stale bind.
 
-**Span reversal.** `_Span` gets `reverse: bool = False` and `alias: object = None` (the reversed copy, for its
-published output). Only `kind == "cylinder_branch"` uses them, in `_cylinder_box`: exact branch and authored published
-range over `1 - t`, alias published range over `t`, hulled. The walk, the end/connector code and `witnessed` keep
+**Span reversal.** `_Span` gets `reverse: bool = False` and `alias: object = None` (`compare=False`; the reversed
+copy, for its published output). Only `kind == "cylinder_branch"` uses them, in `_cylinder_box`: the box `t` is
+mapped to `1 - t` FIRST, then the exact branch (`cylinder_uv`, with the fold split applied to the mapped box: a span
+box `[x, 1/2]` maps to `[1/2, 1-x]`) and the authored published range are read on it; the alias published range is
+read over `t`; all hulled. Consequence (design review L-4): near the fold the reversed span's boxes are wider by the
+alias's own published offset, so a query near the fold can decide in one orientation and refuse in the other;
+verdicts away from the fold agree. The walk, the end/connector code and `witnessed` keep
 reading span parameters (a binary64 `t` is a published parameter of the alias; the box always holds the exact
 authored point at `1-t`, a true boundary point). `AngularLoop._bind` and the probe pieces (`_loop_pieces`) bind
 through `_authored`.
@@ -98,6 +119,13 @@ requested tolerance (default: `band`, so every direct caller is bit-identical); 
 `certified` set is not used for closure (far runs are off for projected walks anyway). `QueryTrim._verdict` calls
 `require_closed(tau, projected=True)` for every loop first, then passes `closure=tau` to the wide and narrow walks
 and to `_boundary_witness` (whose clause (b) now calls `require_closed(tau)`). This fixes M1 (narrow pass) and M3.
+
+Every other caller that widens or narrows the band passes the requested tolerance too (design review M-B):
+`_within_error` (station error, radial projection: `tau -+ error`), `_main_station_answer` (`bound -+ radial`),
+`_exact_station_membership`, `contains_uv` / `certificate.classify` (`AuthoredAngularLoops`), the fallback entry,
+the ownership probes. During the change `closure` is made a required keyword so that every call site is visited;
+the final code keeps the default `closure=band` only for callers whose band is the requested tolerance. For
+ordinary loops (connector gaps at rounding level) the verdict is unchanged, since closure passes at both values.
 
 **C1 off the bound walk (M2).** A module function `require_fold_continuity(chart, paths, tau)` (C1 over the
 `both_sine` CIC paths, authored via `_authored`; a no-op for loops without one) is the single implementation; the
@@ -138,4 +166,16 @@ with `-o pythonpath=` and an explicit `PYTHONPATH`.
    **Recommend yes.**
 2. C4: bind the authored curve for reversed CIC paths and hull both evaluators' published outputs? **Recommend yes.**
 3. M2: refuse an unenclosable `both_sine` fold on the unbound routes too (fail closed), subject to the measured
-   no-change on ordinary inputs? **Recommend yes**, with the fallback stated in section 4.
+   no-change on ordinary inputs? **Recommend yes**, with the fallback stated in section 4. (Design review L-7: the
+   remaining risk is a non-identity transform or a node strictly inside a `both_sine` chart; anchors at a node drop
+   the node treatment, so split equal-radius tees stay enclosable.)
+4. Unbound routes (G26-G28, curve identity) get C1 but not C2 (they decide no connector closure and answer only
+   Boundary on fold loops)? **Recommend yes** as a documented limit.
+5. C1 checks the authored halves only; the reversed copy's own published halves can jump by more than `tau` while
+   the loop is admitted (sound: they are enclosed, but the published boundary is then open at `tau`). Accept?
+   **Recommend yes.**
+
+## 7. Design review (Opus, 2026-12-16, on 4ec0b31)
+
+No High; Mediums M-A (curve identity under C4), M-B (closure at `tau` on every direct caller), M-C (C2 on unbound
+routes) and Lows L-1..L-8 are folded in above (sections 2, 3, 6).
