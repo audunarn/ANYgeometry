@@ -653,6 +653,25 @@ def test_builtin_projection_is_batched_and_builds_trim_once(
 
     monkeypatch.setattr(GeometryModel, "face_trim_loops_uv", counted)
     monkeypatch.setattr(MaterialDomain, "from_model", classmethod(counted_domain))
+    # The batch builds the domain once from a cold model; the warm-up projections above would
+    # otherwise leave it in the domain cache (reuse is pinned in test_r4_perf_domain_cache).
+    geometry._material_domain_cache.clear()
+    batches = []
+    original_batch = GeometryModel._project_builtin_face_many
+
+    def counted_batch(self, face_id, projection_surface, targets, trim_loops):
+        batches.append(len(targets))
+        return original_batch(self, face_id, projection_surface, targets, trim_loops)
+
+    monkeypatch.setattr(GeometryModel, "_project_builtin_face_many", counted_batch)
+    candidates = []
+    original_candidates = GeometryModel._builtin_projection_uv_many
+
+    def counted_candidates(self, projection_surface, targets):
+        candidates.append(len(targets))
+        return original_candidates(self, projection_surface, targets)
+
+    monkeypatch.setattr(GeometryModel, "_builtin_projection_uv_many", counted_candidates)
     projected, made_uv, distances = geometry.project_to_face_many(
         face,
         points,
@@ -660,6 +679,8 @@ def test_builtin_projection_is_batched_and_builds_trim_once(
     )
 
     assert (sampled_calls, certified_calls) == ((1, 0) if type(surface) is Plane else (0, 1))
+    assert batches == [len(points)]
+    assert candidates == [len(points)]
     assert projected == pytest.approx(np.asarray([item[0] for item in expected]))
     assert made_uv == pytest.approx(np.asarray([item[1] for item in expected]))
     assert distances == pytest.approx(np.asarray([item[2] for item in expected]))
