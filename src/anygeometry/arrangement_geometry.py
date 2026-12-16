@@ -880,10 +880,15 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
         # Design section 13: the roots of the authored curve, read backwards; a root whose reflected parameter no
         # longer identifies the contact refuses (Codex revcurve r1 H4).
         band = _finite_tolerance(tolerance)
-        tolerance = float(band)                     # contract A: main runs on the binary64 tolerance
+        tolerance = float(band)                     # contract A: main runs on the binary64 tolerance, normal, offset
+        normal = _query_point(normal, "plane normal")
+        try:
+            offset = float(offset)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise GeometryError("reversed curve: the plane offset is not a finite number") from error
+        if not math.isfinite(offset):
+            raise GeometryError("reversed curve: the plane offset is not a finite number")
         exact_normal, exact_offset = _exact_point(normal), _exact_scalar(offset)
-        if exact_normal is None or exact_offset is None or len(exact_normal) != 3:
-            raise GeometryError("reversed curve: the plane is not three finite coordinates and a finite offset")
         roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
         if roots is None:
             return None
@@ -989,11 +994,15 @@ def _finite_tolerance(tolerance):
     return band
 
 
-def _query_point(point):
-    """A reversed curve's query point: three binary64 coordinates, as main computes with (contract A)."""
-    point = np.asarray(point, dtype=float)
-    if point.shape != (3,):
-        raise GeometryError("reversed curve: the query point is not three coordinates")
+def _query_point(point, name="query point"):
+    """A reversed curve's query point or plane normal: three finite binary64 coordinates, as main computes with
+    (contract A); otherwise a refusal."""
+    try:
+        point = np.asarray(point, dtype=float)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise GeometryError(f"reversed curve: the {name} is not three finite coordinates") from error
+    if point.shape != (3,) or not np.all(np.isfinite(point)):
+        raise GeometryError(f"reversed curve: the {name} is not three finite coordinates")
     return point
 
 

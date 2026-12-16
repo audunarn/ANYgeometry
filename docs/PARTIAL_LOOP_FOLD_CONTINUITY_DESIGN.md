@@ -560,6 +560,15 @@ curves keep main's handling bit for bit. Regressions that fail on 9a1f7a3:
 `test_a_malformed_point_on_a_reversed_curve_refuses` (Low). `test_contract_inputs_are_the_binary64_values_main_computes_with`
 records M1 and M2 as the contract.
 
+**Codex re-check of contract A, round 5 (on 15e7b82).** M3 and the non-finite tolerance are fixed; no new
+regression. One Medium and one Low completed contract A: a backward view's plane search ran on the caller's raw
+normal and offset (an unsigned offset overflowed and lost the root, a float16 normal underflowed into a false
+coincidence), and a non-finite point or a (1, 3) normal raised a raw Python error. The view now hands the authored
+search the binary64 normal, offset and tolerance, and a query point or normal that is not three finite binary64
+coordinates, or an offset that is not a finite number, refuses (GeometryError). Regressions that fail on 15e7b82:
+`test_a_reflected_plane_search_runs_on_the_binary64_plane`,
+`test_a_non_finite_or_malformed_point_on_a_reversed_curve_refuses`, `test_a_malformed_plane_on_a_reversed_view_refuses`.
+
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.
 * F2: `test_junctions_on_a_reversed_arc_read_the_authored_arc[-T+s/2]`,

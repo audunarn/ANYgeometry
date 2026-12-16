@@ -578,3 +578,44 @@ def test_contract_inputs_are_the_binary64_values_main_computes_with():
     assert plane_roots(view, (np.int64(N), 0, 0), np.int64(N)) == tuple(1-t for t in reversed(authored))
     q = (Fraction(1) + Fraction(1, 2**55), 0, 0)
     assert point_parameters(r, q, tolerance=1e-18) == point_parameters(r, np.asarray(q, dtype=float), tolerance=1e-18)
+
+# --- Codex re-check of contract A, round 5 (gpt-6.3-astra, on 15e7b82) ---------------------------------------------
+
+
+def _r5_view():
+    from anygeometry.exact_curves import reading
+    a = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 5.)
+    b = Cylinder((0, 1, 0), (1, 0, 0), (0, 1, 0), 1., 5.)
+    return reading(CylinderIntersectionCurve(a, b, 0., 1., 1).subcurve(1., 0.))
+
+
+def test_a_reflected_plane_search_runs_on_the_binary64_plane():
+    """B r5 M: the authored search ran on the raw operands; an unsigned offset overflowed (no root) and a float16
+    normal underflowed (false coincidence)."""
+    from anygeometry.arrangement_geometry import plane_roots
+    view = _r5_view()
+    assert plane_roots(view, (0, 2, 0), np.uint64(1)) == plane_roots(view, (0, 2, 0), 1.0)
+    normal = np.array([0, 2**-24, 0], dtype=np.float16)
+    assert plane_roots(view, normal, 0.) == plane_roots(view, normal.astype(float), 0.)
+
+
+@pytest.mark.parametrize("point", [(np.nan, 0, 0), (np.inf, 0, 0), [[1, 0, 0]], "abc"])
+def test_a_non_finite_or_malformed_point_on_a_reversed_curve_refuses(point):
+    """B r5 L: a non-finite query point raised ValueError."""
+    from anygeometry.exact_curves import reading
+    r, view = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.), None
+    view = reading(r)
+    for curve in (r, view):
+        with pytest.raises(GeometryError):
+            point_parameters(curve, point)
+
+
+@pytest.mark.parametrize("normal, offset", [([[0, 1, 0]], 0.), ([[0], [1], [0]], 0.), ((np.nan, 1, 0), 0.),
+                                            ((0, 1, 0), np.inf), ((0, 1, 0), "x")])
+def test_a_malformed_plane_on_a_reversed_view_refuses(normal, offset):
+    """B r5 L: a (1, 3) or (3, 1) normal passed the flattened length check and raised TypeError."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    view = reading(EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.))
+    with pytest.raises(GeometryError):
+        plane_roots(view, normal, offset)
