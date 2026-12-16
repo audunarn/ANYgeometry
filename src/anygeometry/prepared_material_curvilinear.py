@@ -158,6 +158,7 @@ class PreparedMaterialCurvilinearCells:
     local_field_fingerprint: tuple = ()
     surface_errors_by_cell: tuple = ()
     local_footprints_by_cell: tuple = ()
+    station_correspondence: tuple = ()
 
 
 _LOCAL_CHORD_ALLOCATIONS = WeakKeyDictionary()
@@ -806,15 +807,57 @@ def _uv_interval(support, curve, lo, hi):
     raise GeometryError('source boundary interval has no declared chart enclosure')
 
 
+def _exact_station_uv(reference, edge_id, t):
+    """Nearest binary64 of the exact true uv of an interior station whose true box is a point, ``None`` when it is not a point.
+    A failed lookup is refused, never published with the default float row."""
+    if t in (0, 1):
+        return None
+    try:
+        box = reference.node(edge_id, t, None).box
+    except GeometryError as exc:
+        raise GeometryError('exact station lookup failed') from exc
+    if len(box) != 2 or any(lo != hi for lo, hi in box):
+        return None
+    return tuple(float(lo) for lo, _hi in box)
+
+
+def _exact_station_xyz(model, source_faces, plane_references, edge_id, t, default):
+    """Nearest binary64 of the exact world point of the true station, from the first face that can give it.
+    A supported (Plane/NurbsSurface) point station whose exact evaluation fails is refused, never floated."""
+    if t in (0, 1):
+        return default
+    from ._quadratic_source_cells import exact_world_point
+    for face_id in model.faces_using_edge(edge_id):
+        if face_id not in source_faces:
+            continue
+        uv = _exact_station_uv(plane_references[face_id], edge_id, t)
+        if uv is None:
+            continue
+        box = plane_references[face_id].node(edge_id, t, None).box
+        try:
+            world = exact_world_point(source_faces[face_id].support, tuple(lo for lo, _hi in box))
+        except (GeometryError, ValueError, ArithmeticError) as exc:
+            raise GeometryError('exact station world point could not be evaluated') from exc
+        if world is None:
+            continue
+        return tuple(float(x) for x in world)
+    return default
+
+
 def query_prepared_material_boundary_chords(model, regions, edge_intervals, *,
-        expected_revision=None, chord_error, cancellation_check=None, local_approximation=None):
+        expected_revision=None, chord_error, cancellation_check=None, local_approximation=None,
+        exact_stations=False):
+    """``exact_stations=True`` (the quadratic T6/Q8 route) publishes the literal uv and xyz of every INTERIOR
+    station as the single nearest-binary64 rounding of the exact rational station (plane/NURBS straight-uv edges
+    whose true station is a point). Off by default: the published rows of every other request are unchanged."""
     return _query_boundary_chords(model, regions, edge_intervals, expected_revision=expected_revision,
-        chord_error=chord_error, cancellation_check=cancellation_check, local_approximation=local_approximation)
+        chord_error=chord_error, cancellation_check=cancellation_check, local_approximation=local_approximation,
+        exact_stations=exact_stations)
 
 
 def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=None,
         chord_error, cancellation_check=None, local_approximation=None, references=None,
-        frozen_curves=None, terminal_bounds=None):
+        frozen_curves=None, terminal_bounds=None, exact_stations=False):
     # Private operation-local arithmetic only. All live receipt qualification below still runs.
     from .nurbs_metric import certify_projected_chart
     from .nurbs_domain import _exact_segment_distance, ChartContainmentUndecided
@@ -879,6 +922,9 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
                 raise GeometryError('local chord crosses a required trim corner station')
         xyz = tuple(tuple(float(v) for v in (model.vertex_position(edge.start) if t == 0 else
                     model.vertex_position(edge.end) if t == 1 else curve.evaluate(float(t)))) for t in (a, b))
+        if exact_stations:
+            xyz = tuple(_exact_station_xyz(model, source_faces, plane_references, handle.id, t, target)
+                        for t, target in zip((a, b), xyz))
         for t, target in zip((a, b), xyz):
             if t in (0, 1):
                 endpoint_error = max(sum(abs(x-Q(v)) for x, v in zip(point, target))
@@ -941,7 +987,9 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
                     true = plane_references[face_id].node(handle.id, t, vertex)
                     uv.append(tuple(float((lo+hi)/2) for lo, hi in true.box))
                 else:
-                    uv.append(tuple(float(x) for x in chart.domain.uv(occurrence_curve, float(t))))
+                    exact = _exact_station_uv(plane_references[face_id], handle.id, t) if exact_stations else None
+                    uv.append(exact if exact is not None else
+                              tuple(float(x) for x in chart.domain.uv(occurrence_curve, float(t))))
             uv = tuple(uv)
             q0, q1 = [tuple(map(Q, q)) for q in uv]
             for lo, hi in pieces:
@@ -2079,6 +2127,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
     limits=dict(local_limits)
     if local_limits and any(cell.face.id not in limits for cell in live_rows):raise GeometryError('cell missing local field allocation')
     local_errors, local_footprints = (), ()
+    stations = ()
     local_query = None
     if local_approximation is not None:
         from .local_approximation_field import prepare_local_cell_limit_query
@@ -2107,9 +2156,11 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
         _check(cancellation_check, 'curvilinear source-cell receipt reuse')
         nodes, reference_uv, bounds, boundaries = (previous.reference_nodes, previous.reference_uv_by_cell,
                                                    previous.source_map_bounds, previous.boundary_correspondence)
+        stations = previous.station_correspondence
     else:
         from .source_cell_complex import certify_source_cells
         allocation_records = {}
+        station_records = {}
         callback_failures = []
         def proof_check():
             try:
@@ -2125,7 +2176,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                 nodes, reference_uv, bounds, boundaries = certify_source_cells(model, regions, chords, rows, Q(error),
                     closed_check if closed_check is not None else proof_check,
                     face_error_limits=local_limits, local_limit_query=local_query,
-                    local_allocation_records=allocation_records)
+                    local_allocation_records=allocation_records, station_records=station_records)
         except Exception as failure:
             from .errors import SourceCellRefinementRequired, SourceCellApproximationInconclusive
             if (local_approximation is not None and
@@ -2138,6 +2189,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
                         ref(failure), _literal(tuple(sorted(vars(failure).items()))), input_signature, ref(chords),
                         allocation_records[key][0])
             raise
+        stations = tuple(sorted(station_records.values(), key=lambda row: (row[0].id, row[1])))
         if local_query is not None:
             ordered = tuple(allocation_records[(cell.face.id, tuple(cell.node_ids))] for cell in rows)
             local_errors = tuple(row[0] for row in ordered)
@@ -2156,7 +2208,7 @@ def validate_prepared_material_curvilinear_cells(model, regions, chords, cells, 
     if previous is not None:
         validate_prepared_material_curvilinear_cells_binding(model, regions, previous, expected_revision=revision)
     result = PreparedMaterialCurvilinearCells(model.model_id, revision, checksum, rows, error,
-                                              nodes, reference_uv, bounds, boundaries, local_fingerprint, local_errors, local_footprints)
+                                              nodes, reference_uv, bounds, boundaries, local_fingerprint, local_errors, local_footprints, stations)
     if local_approximation is not None:
         validate_local_approximation_allocation(model,local_approximation)
         _LOCAL_CELL_ALLOCATIONS[result]=local_approximation

@@ -18,7 +18,7 @@ PINS = (
     ("_cert_exact_runtime.py","68427a0294a160c10c32af712fb374eb4ac95d249fc719940f629e2a798c4afa"),
     ("plane_nurbs.py","77c8155418b33b7c1dbb22b5ee7f831ea43ef25ef89db206150b8fdf137868aa"),
     ("tolerance.py","994f4ce8306e796c5ac77b8e960e4cee917665a657ec0974059e32fca35b425e"),
-    ("errors.py","a6da540fff83f27e8f4fc5cc2b187f8413da6d2d3460461fa64b820429e04c89"),
+    ("errors.py","d2a2350a5796d3125352d734326460fdaf335de71f8a5a38d5fac801f9072a9b"),
 )
 
 
