@@ -267,11 +267,16 @@ def _float_spans(loop):
         return None
 
 def _float_span(span):
+    # A span read backwards (design section 11: a reversed EllipticArc) guesses on its authored curve backwards;
+    # the witness is certified at the span parameter (Opus section 11 review F2).
+    reverse = getattr(span, "reverse", False)
     if span.kind == "ellipse":
         center, u, v, angle, sweep = span.coefficients
+        angle, sweep = (angle+sweep, -sweep) if reverse else (angle, sweep)
         return ("ellipse", tuple(map(float, center)), tuple(map(float, u)), tuple(map(float, v)),
                 float(angle), float(sweep))
-    return ("polynomial", tuple(tuple(map(float, control)) for control in span.coefficients))
+    controls = span.coefficients[::-1] if reverse else span.coefficients
+    return ("polynomial", tuple(tuple(map(float, control)) for control in controls))
 
 
 def _float_point(shape, t):

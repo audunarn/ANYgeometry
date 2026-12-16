@@ -671,7 +671,8 @@ def _snapshot(loop, chart=None):
 
 def register_reversal(chart, alias, authored, reversed_=True):
     """Record on ``chart`` that ``alias`` is ``authored.subcurve(1., 0.)`` (``reversed_``) or its double reversal
-    (``reversed_`` False: the authored curve traversed forwards). Only CylinderIntersectionCurve aliases are kept."""
+    (``reversed_`` False: the authored curve traversed forwards). CylinderIntersectionCurve and EllipticArc aliases
+    are kept (design section 11; a reversed LinePath is stored as its exact reversal and needs none)."""
     reversals = getattr(chart, "_reversals", None)
     if (type(reversals) is dict and type(alias) is type(authored)
             and type(alias) in (CylinderIntersectionCurve, EllipticArc)):
@@ -1082,7 +1083,10 @@ def _far_record(span, envelope):
     """The span's ``_FarRecord`` inside the envelope, or None (the span is walked): its profile's root is formed
     (``single``), and its end boxes and error bounds are formed without a lift, sine, cosine or arctangent of
     the span's own data. Polynomial ends are the walk's own point boxes and radial errors (``radial_parts``, no
-    lift); ellipse ends are bounded (A8, A9)."""
+    lift); ellipse ends are bounded (A8, A9). A span read backwards or hulled with a reversed copy (section 11) is
+    walked: its ends and profile widths are not the authored source's forward ones (Opus section 11 review F1)."""
+    if span.kind != "cylinder_branch" and (span.reverse or span.alias_span is not None):
+        return None
     profile = _span_profile(span, envelope)
     if profile is None or not profile.single:
         return None

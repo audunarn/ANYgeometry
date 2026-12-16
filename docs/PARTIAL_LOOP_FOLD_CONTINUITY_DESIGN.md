@@ -355,3 +355,17 @@ Measured: digests, full suite and battery (gap1 report).
 * `test_reversed_arc_span_reads_the_authored_arc_backwards`
 
 All but the last fail on 1db5877.
+
+**Design review (Opus, on c886a40).** One High, one Medium, three Low.
+
+* F1 High fixed. `_far_record` read a reversed arc span's authored source forwards (its ends swapped). Such a span is now walked
+  (`_far_record` returns None). Regression `test_reversed_arc_span_has_no_forward_far_record`, which fails on
+  c886a40. Cost: reversed rim arcs lose far-run grouping (performance only).
+* F2 Medium fixed. The QueryTrim float witness (`_float_span`) now guesses on the authored arc read backwards. Regression
+  `test_reversed_arc_rim_point_keeps_the_boundary_answer` passes on c886a40 too (coverage: classify decided).
+* F3 Low (limit): `witnessed` and the `_loop_pieces` fold-side order are further blockers to registering
+  BezierQuadricCurve. Those classes are frozen, but their supports may hold mutable arrays.
+* F4 Low (limit): probe pieces bind the authored arc without hulling the copy's published output (ulp level).
+* F5 Low (changed results): `_chain_loop` registers EllipticArc double reversals. `_float_cycle` now passes a chart
+  for faces whose only reversals are arcs. `_probe_station` reads the authored arc at 1/2, a few ulps from the copy.
+  Two earlier tests now pick the CIC registry entries (the registry also holds arcs).

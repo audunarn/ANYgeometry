@@ -665,8 +665,8 @@ def test_unsplit_reversed_copy_keeps_its_provenance_in_the_arrangement():
     m = _l9_slot_model()
     face = min(m.faces)
     domain = MaterialDomain.from_model(m, face)
-    aliases = [alias for alias, _authored in domain._reversals]
-    assert aliases
+    aliases = [alias for alias, _authored in domain._reversals if type(alias) is CylinderIntersectionCurve]
+    assert aliases                         # (reversed EllipticArc uses are registered too: section 11)
     arrangement = arrange_material(domain, (), tolerance=1e-9)
     curves = [path.curve for path in arrangement.paths]
     assert all(any(curve is alias for curve in curves) for alias in aliases)
@@ -681,7 +681,7 @@ def test_reversed_copy_is_probed_on_its_authored_curve(monkeypatch):
     m = _l9_slot_model()
     domain = MaterialDomain.from_model(m, min(m.faces))
     chart = domain._stored_angular_chart()
-    alias, authored = domain._reversals[0]
+    alias, authored = next(entry for entry in domain._reversals if type(entry[0]) is CylinderIntersectionCurve)
     seen = []
     original = r4_angular_loop.station_uv
 
@@ -1150,3 +1150,33 @@ def test_reversed_arc_span_reads_the_authored_arc_backwards():
             inside = span._points(engine, Box(t, t))[1]
             exact = authored._points(engine, Box(1-t, 1-t))[1]
             assert all(a.lo <= b.lo and b.hi <= a.hi for a, b in zip(inside, exact))
+
+
+def _reversed_arc_face(reverse):
+    main = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 8.5, 1.)
+    lower = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 9.-.1+2**-40, .2-2**-41)
+    upper = EllipticArc((0, 0, 5.), (1, 0, 0), (0, 1, 0), 9.+.1-2**-41, -.2+2**-41)
+    return _query_trim_face(main, lower, upper, reverse), upper
+
+
+def test_reversed_arc_span_has_no_forward_far_record():
+    """Opus section 11 review F1: the far-run record read a reversed arc span's authored source forwards (its ends
+    swapped); such a span is walked instead."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_loop import AngularLoop, _chart_envelope, _far_record
+
+    query, _upper = _reversed_arc_face(True)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    chart = domain._stored_angular_chart()
+    walk = AngularLoop._bind(chart, domain.boundaries[0])
+    envelope = _chart_envelope(chart)
+    assert all(_far_record(span, envelope) is None for span in walk.spans if span.reverse)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reversed_arc_rim_point_keeps_the_boundary_answer(reverse):
+    """Opus section 11 review F2: the QueryTrim witness guessed on a reversed arc's authored curve forwards and
+    missed; a point on the rim arc is Boundary in both orientations."""
+    query, upper = _reversed_arc_face(reverse)
+    for t in (.25, .5):
+        assert query.verdict(tuple(upper.evaluate(t)), 1e-9)[0] == "Boundary"
