@@ -808,13 +808,14 @@ def _uv_interval(support, curve, lo, hi):
 
 
 def _exact_station_uv(reference, edge_id, t):
-    """Nearest binary64 of the exact true uv of an interior station whose true box is a point, else ``None``."""
+    """Nearest binary64 of the exact true uv of an interior station whose true box is a point, ``None`` when it is not a point.
+    A failed lookup is refused, never published with the default float row."""
     if t in (0, 1):
         return None
     try:
         box = reference.node(edge_id, t, None).box
-    except GeometryError:
-        return None
+    except GeometryError as exc:
+        raise GeometryError('exact station lookup failed') from exc
     if len(box) != 2 or any(lo != hi for lo, hi in box):
         return None
     return tuple(float(lo) for lo, _hi in box)
