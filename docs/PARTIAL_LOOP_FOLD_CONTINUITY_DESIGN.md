@@ -545,6 +545,21 @@ makes every contract check an exact rational comparison. Each has a regression t
 * L2: `test_contacts_far_below_the_float_range_of_a_norm_are_decided_exactly`.
 * L3: `test_a_float32_tolerance_is_compared_exactly`.
 
+**Codex review of option B, round 4 (on 9a1f7a3), and contract A (owner decision 2026-12-16).** The round-3
+reproducers are fixed. It found three Medium and one Low on how the exact checks read their inputs: an int above
+2**53 or a Fraction query was rounded to binary64, a Fraction tolerance with NumPy int64 parts overflowed, and a
+non-finite tolerance or a malformed point raised a raw Python error. Main rounds every input to binary64 on
+ordinary curves (measured on a line: an int offset 2**53+1 is accepted, a Fraction query is rounded, a NaN
+tolerance gives no root, an infinite one every root). The owner chose contract A: a reversed curve's checks are
+exact on the same binary64-rounded inputs main computes with (int, Fraction and NumPy numbers rounded once with
+`float`), main's candidate search on a reversed curve runs on the binary64 tolerance, and a reversed curve refuses
+a non-finite tolerance and a query point or plane that is not three finite coordinates (GeometryError). Ordinary
+curves keep main's handling bit for bit. Regressions that fail on 9a1f7a3:
+`test_a_fraction_tolerance_with_numpy_parts_is_rounded_to_binary64` (M3),
+`test_a_non_finite_tolerance_on_a_reversed_curve_refuses[nan|inf|-inf]` and
+`test_a_malformed_point_on_a_reversed_curve_refuses` (Low). `test_contract_inputs_are_the_binary64_values_main_computes_with`
+records M1 and M2 as the contract.
+
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.
 * F2: `test_junctions_on_a_reversed_arc_read_the_authored_arc[-T+s/2]`,

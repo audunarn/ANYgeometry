@@ -519,3 +519,62 @@ def test_a_float32_tolerance_is_compared_exactly():
     tolerance = np.float32(1e-10)
     _answers_or_refuses(lambda: point_parameters(r, q, tolerance=tolerance),
                         lambda t: _exact_near(r.evaluate(float(t)), q, tolerance))
+
+# --- Codex review of option B, round 4 (gpt-6.3-astra, on 9a1f7a3); owner decision 2026-12-16: contract A ----------
+# The contract checks compare exactly on the same binary64-rounded inputs main computes with; a non-finite tolerance
+# on a reversed curve refuses (GeometryError).
+
+
+def _r4_curves():
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    return r, reading(r)
+
+
+def test_a_fraction_tolerance_with_numpy_parts_is_rounded_to_binary64():
+    """B r4 M3: a Fraction tolerance with NumPy int64 parts overflowed in the exact check and admitted a contact."""
+    from fractions import Fraction
+    r, _view = _r4_curves()
+    q = (1. + 2**-32, 0., 2**-60)
+    tolerance = Fraction(1, np.int64(2**32))
+    line = LinePath(q, (q[0], 0., 1.))
+    _answers_or_refuses(lambda: point_parameters(r, q, tolerance=tolerance),
+                        lambda t: _exact_near(r.evaluate(float(t)), q, tolerance))
+    _answers_or_refuses(lambda: curve_junctions(r, line, tolerance=tolerance),
+                        lambda pair: _exact_near(r.evaluate(float(pair[0])), line.evaluate(float(pair[1])), tolerance))
+
+
+@pytest.mark.parametrize("tolerance", [np.nan, np.inf, -np.inf])
+def test_a_non_finite_tolerance_on_a_reversed_curve_refuses(tolerance):
+    """B r4 L: a non-finite tolerance raised ValueError or OverflowError, or plane_roots returned None."""
+    from anygeometry.arrangement_geometry import plane_roots
+    r, view = _r4_curves()
+    with pytest.raises(GeometryError):
+        point_parameters(r, (1, 0, 0), tolerance=tolerance)
+    with pytest.raises(GeometryError):
+        point_parameters(view, (1, 0, 0), tolerance=tolerance)
+    with pytest.raises(GeometryError):
+        curve_junctions(r, LinePath((1., 0., 0.), (1., 0., 1.)), tolerance=tolerance)
+    with pytest.raises(GeometryError):
+        plane_roots(view, (0, 1, 0), 0, tolerance=tolerance)
+
+
+def test_a_malformed_point_on_a_reversed_curve_refuses():
+    """B r4 L: a point that is not three coordinates raised a zip ValueError."""
+    c = EllipticArc((-1, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    with pytest.raises(GeometryError):
+        point_parameters(c, [0])
+
+
+def test_contract_inputs_are_the_binary64_values_main_computes_with():
+    """B r4 M1, M2 under contract A: an int offset or a Fraction query is decided on its binary64 value, as main
+    decides the authored curve; the reversed answer is the authored answer read backwards."""
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import plane_roots
+    r, view = _r4_curves()
+    N = 2**53
+    authored = plane_roots(view.source, (N, 0, 0), float(N+1))
+    assert plane_roots(view, (N, 0, 0), N+1) == tuple(1-t for t in reversed(authored))
+    assert plane_roots(view, (np.int64(N), 0, 0), np.int64(N)) == tuple(1-t for t in reversed(authored))
+    q = (Fraction(1) + Fraction(1, 2**55), 0, 0)
+    assert point_parameters(r, q, tolerance=1e-18) == point_parameters(r, np.asarray(q, dtype=float), tolerance=1e-18)

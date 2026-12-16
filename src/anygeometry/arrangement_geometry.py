@@ -879,12 +879,16 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
     if type(curve) is BackwardReading:
         # Design section 13: the roots of the authored curve, read backwards; a root whose reflected parameter no
         # longer identifies the contact refuses (Codex revcurve r1 H4).
+        band = _finite_tolerance(tolerance)
+        tolerance = float(band)                     # contract A: main runs on the binary64 tolerance
+        exact_normal, exact_offset = _exact_point(normal), _exact_scalar(offset)
+        if exact_normal is None or exact_offset is None or len(exact_normal) != 3:
+            raise GeometryError("reversed curve: the plane is not three finite coordinates and a finite offset")
         roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
         if roots is None:
             return None
-        # Exact checks (B r3): the displacement from the authored root within the scalar band's world width
-        # (|d|^2 |n|^2 <= tol^2) and the returned point within the band of the plane (B r2 M1).
-        exact_normal, exact_offset, band = _exact_point(normal), _exact_scalar(offset), _exact_scalar(tolerance)
+        # Exact checks (B r3, contract A): the displacement from the authored root within the scalar band's world
+        # width (|d|^2 |n|^2 <= tol^2) and the returned point within the band of the plane (B r2 M1).
         def world(p, q):
             d = _exact_difference(p, q)
             return (d is not None and exact_normal is not None and band is not None
@@ -966,16 +970,31 @@ def _clamped(t):
 
 
 def _exact_scalar(value):
-    """The exact value of a number (a Fraction as it is; a float, NumPy float or int exactly), None if not finite."""
-    if isinstance(value, Fraction):
-        return value
-    value = float(value)                            # exact for float32 and float64
+    """The exact value of the binary64 number main computes with (contract A, owner 2026-12-16: an int, Fraction or
+    NumPy number is rounded once to binary64; float32 and float64 are exact), None if not finite."""
+    value = float(value)
     return Fraction(value) if math.isfinite(value) else None
 
 
 def _exact_point(point):
-    values = [_exact_scalar(item) for item in np.asarray(point).reshape(-1)]
+    values = [_exact_scalar(item) for item in np.asarray(point, dtype=float).reshape(-1)]
     return None if any(item is None for item in values) else values
+
+
+def _finite_tolerance(tolerance):
+    """A reversed curve's tolerance as an exact binary64 value; a non-finite tolerance refuses (contract A)."""
+    band = _exact_scalar(tolerance)
+    if band is None:
+        raise GeometryError("reversed curve: the tolerance is not finite")
+    return band
+
+
+def _query_point(point):
+    """A reversed curve's query point: three binary64 coordinates, as main computes with (contract A)."""
+    point = np.asarray(point, dtype=float)
+    if point.shape != (3,):
+        raise GeometryError("reversed curve: the query point is not three coordinates")
+    return point
 
 
 def _exact_difference(first, second):
@@ -1033,9 +1052,10 @@ def _authored_terms(curves, own, authored, contact, holds):
 
 def point_parameters(curve, point, *, tolerance=1e-10):
     """``_point_parameters_main``; a reversed curve (design section 13) is decided on its authored curve."""
-    point = np.asarray(point, dtype=float)
     on = lambda t: _within(tolerance)(curve.evaluate(_clamped(t)), point)
     if type(curve) is BackwardReading:
+        tolerance = float(_finite_tolerance(tolerance))     # contract A
+        point = _query_point(point)
         found = []
         for t in point_parameters(curve.source, point, tolerance=tolerance):
             mapped = _reflected_root(curve, t, _within(tolerance))
@@ -1043,10 +1063,12 @@ def point_parameters(curve, point, *, tolerance=1e-10):
                 raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
             found.append(mapped)
         return tuple(found)
-    own = _point_parameters_main(curve, point, tolerance=tolerance)
     source, _reverse = authored_reading(curve)
     if source is curve:
-        return own
+        return _point_parameters_main(curve, point, tolerance=tolerance)
+    tolerance = float(_finite_tolerance(tolerance))         # contract A
+    point = _query_point(point)
+    own = _point_parameters_main(curve, point, tolerance=tolerance)
     authored = _point_parameters_main(source, point, tolerance=tolerance)
     return tuple(t for (t,) in _authored_terms((curve,), [(t,) for t in own], [(t,) for t in authored],
                                               _within(tolerance), lambda values: on(values[0])))
@@ -1232,10 +1254,11 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
 
 def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     """``_curve_junctions_main``; reversed curves (design section 13, F2) are decided on their authored curves."""
-    own = _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
     sources = (authored_reading(first)[0], authored_reading(second)[0])
     if sources[0] is first and sources[1] is second:
-        return own
+        return _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
+    tolerance = float(_finite_tolerance(tolerance))         # contract A
+    own = _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
     authored = _curve_junctions_main(*sources, tolerance=tolerance, cancellation_check=cancellation_check)
     meets = lambda values: _within(tolerance)(first.evaluate(_clamped(values[0])), second.evaluate(_clamped(values[1])))
     return _authored_terms((first, second), own, authored, _within(tolerance), meets)
