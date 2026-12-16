@@ -626,10 +626,10 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     class Overflow(Exception):
         pass
 
-    def bounded(scale):
-        if scale >= scale_limit:
+    def bounded(*scales):
+        """G36: a pure size PREDICATE (it charges nothing): every given magnitude is below ``2^1000``."""
+        if any(scale >= scale_limit for scale in scales):
             raise Overflow()
-        return scale
 
     def variable(engine, lo, hi):
         if not data.angular:
@@ -673,7 +673,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         for row in matrix:
             value = engine.add(row[3], engine.add(engine.mul(row[0], local[0]), engine.add(
                 engine.mul(row[1], local[1]), engine.mul(row[2], local[2]))))
-            scale = bounded(abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3)))
+            scale = abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3))
+            bounded(scale, abs(row[3])+sum(abs(row[j]) for j in range(3)))
             result.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
         return result
 
@@ -783,7 +784,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 trig_p = abs(p_rows[1][i])+abs(p_rows[2][i])
                 trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
                 inner = sum(abs(row[i]) for row in d_rows)
-                terms = bounded(abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner+size)
+                terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                bounded(terms, size, inner, size*inner)
                 error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
             return point, error
 
@@ -821,8 +823,10 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
                                                             engine.mul(d_rows[2][i], sine)))
                     value = engine.add(base[i], engine.add(p, engine.mul(s, d)))
-                    scale = bounded(abs(base[i])+sum(abs(row[i]) for row in p_rows)
-                                    + _magnitude(s)*sum(abs(row[i]) for row in d_rows)+_magnitude(s))
+                    inner = sum(abs(row[i]) for row in d_rows)
+                    scale = (abs(base[i])+sum(abs(row[i]) for row in p_rows)
+                             + _magnitude(s)*inner)
+                    bounded(scale, _magnitude(s), inner)
                     point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
                 if not within(engine, world(engine, point)):
                     return False
@@ -911,7 +915,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             for i in range(3):
                 least, most = _bernstein_range(rows_p[i], lo, hi)
                 point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
-                scale = bounded(abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])+_magnitude(s))
+                scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
             return point, error
 
@@ -925,7 +930,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 least, most = _bernstein_range(p_power[i], lo, hi)
                 p = engine.box(least-_FLOAT_ALLOWANCE*p_slack[i], most+_FLOAT_ALLOWANCE*p_slack[i])
                 value = engine.add(base[i], engine.add(p, engine.mul(s, direction[i])))
-                scale = bounded(abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])+_magnitude(s))
+                scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
             return within(engine, world(engine, point))
 
@@ -1119,8 +1125,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
                 engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
             world_point.append(engine.sub(value_, face_origin[i]))
-            world_scale = bounded(abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j])
-                                                          for j in range(3)))
+            world_scale = abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))
+            bounded(world_scale)
             world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*world_scale)
         if matrix is not None:
             # G35: a Cylinder face's function does not depend on the axial coordinate, so its (finite, ``bounded``)
@@ -1711,13 +1717,55 @@ def _require_trace_on_face(domain, curve, tolerance, check):
             proved = _clamped_radical_on_face(curve, support, tolerance, published=True)
         except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
             proved = False
-    if proved:
+    if proved and _published_scale_ok(curve):
         return
     partial = getattr(domain, "_default_partial_trim", None)
     if partial is not None and partial[0] is None:
         raise _r4_trim.TrimMembershipRefusal(domain.face_id, "partial_trim_source", _PARTIAL_SOURCE_MISSING) from cause
     raise _r4_trim.TrimMembershipRefusal(domain.face_id, "main_route_trace",
                                          "retained trace is not proved on the face's surface") from cause
+
+
+def _published_scale_ok(curve) -> bool:
+    """G36: an accepted QuadricIntersectionCurve/BezierQuadricCurve trace is only kept when its evaluator cannot
+    overflow: every proof above (exact-branch certificate or published-point bound) reasons about real or relatively
+    rounded values, and an intermediate ``inf`` publishes ``inf`` or ``nan`` (e.g. a transform row summing terms near
+    ``DBL_MAX``, or a ruling direction sum overflowing before a zero factor). A pure size predicate (it changes no
+    bound): the absolute sum of each group of stored data the evaluator combines (each transform row, the plan's
+    rows/origin/direction, its coefficient polynomials, the extrusion controls) is below ``2^1000``, and the evaluator's
+    published points at ``tau = k/1024`` (array path) and ``0, 1/2, 1`` (scalar path) are finite. Other curve types
+    pass unchanged (fail-closed limit: a trace finite at those stations whose root ``s`` alone overflows between them
+    relies on the published-point proof's own size guard where that proof ran)."""
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
+        return True
+    limit = 2.0**1000
+
+    def flat(value):
+        if isinstance(value, (int, float, Fraction, np.floating, np.integer)):
+            return [float(value)]
+        found = []
+        for item in value:
+            found.extend(flat(item))
+        return found
+    try:
+        fs = curve.plan().floats()
+        if type(curve) is QuadricIntersectionCurve:
+            groups = [fs.p_rows, fs.d_rows, fs.origin, *fs.abc[0], fs.disc[0]]
+        else:
+            plan = curve.plan()
+            groups = [fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc,
+                      curve.first.controls]
+        groups.extend(curve.transform[:3])
+        for group in groups:
+            total = sum(abs(v) for v in flat(group))
+            if not (math.isfinite(total) and total < limit):
+                return False
+        with np.errstate(all="ignore"):
+            points = [np.asarray(curve.evaluate(np.arange(1025)/1024.0), dtype=float)]
+            points.extend(np.asarray(curve.evaluate(t), dtype=float) for t in (0.0, 0.5, 1.0))
+        return all(bool(np.isfinite(p).all()) for p in points)
+    except (GeometryError, *_ADMISSION_ERRORS, ArithmeticError, ValueError, TypeError, AttributeError):
+        return False
 
 
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
