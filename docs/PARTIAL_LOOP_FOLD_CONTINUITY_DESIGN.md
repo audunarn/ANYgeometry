@@ -75,7 +75,7 @@ split box yields Boundary at an end or refuses); a gap wider than a narrow band 
 chord. What is typed-refused: an open loop at `tau` (C1/C2), an unenclosable fold, everything refused today.
 
 **Curve identity (design review M-A).** The distance-zero shortcut "the query curve is a span of the loop" holds
-only for the authored curve of the path (`_authored(path)[0] is curve`; for a reversed path the station parameter
+only for the authored curve of the path (`_authored(chart, path)[0] is curve`; for a reversed path the station parameter
 maps to `1-t`). A query on the reversed copy (the alias) of a path with provenance is not on the authored boundary
 and takes the walk.
 
@@ -86,19 +86,27 @@ every fold chart), which does not depend on connector closure. Stated as a docum
 
 ## 3. Mechanism
 
-**Reversal provenance (C4).** `ArrangementPath` gets one field, `reversal_of` (default `None`, kw-only,
-`repr=False`; part of the definition and of equality, so planning qualification recurses into it as into
-`path.curve` instead of declining a non-definition field, design review L-6): the curve `X` with
-`path.curve == X.subcurve(1., 0.)`. Set only where a path is built that way for a CIC: `MaterialDomain.from_model`
-(reversed uses; only on partial `Cylinder` supports, the only charts where CIC spans bind, so full-turn domains and
-every non-CIC path keep `None` and stay bit-identical), and `_chain_loop` (arrangement cycles). `r3.bound_path`
-propagates it. A new helper `r4_angular_loop._authored(path) -> (curve, reversed)`: no provenance gives
-`(path.curve, False)`; with provenance it needs `type(X) is type(path.curve) is CIC` and
-`stored_geometry(X.subcurve(1., 0.)) == stored_geometry(path.curve)` (bitwise, recomputed; `GeometryError` and
-`_BudgetExhausted` caught), else the typed refusal `angular_loop_source` ("reversed span lost its authored
-anchors"); a mismatch never falls back to the alias (design review L-3). The check is consistency, not a proof of
-authorship (reversal is many-to-one); provenance is trusted from the two construction sites. The bind snapshot
-(`_snapshot`) includes the `reversal_of` curves, so an in-place change of the authored curve is a stale bind.
+**Reversal provenance (C4), revised after design re-review (High-1, Medium-1, Medium-2 against a path field).**
+Provenance is kept off `ArrangementPath` (no definition, equality, checksum, canary or plan-codec change). It is a
+property of the domain that made the reversed copy: `MaterialDomain` gets `_reversals` (default `None`, kw-only,
+`compare=False, hash=False, repr=False, metadata={"definition": False}`, the pattern of `_default_partial_trim`): a
+tuple of `(alias, authored)` pairs, set by `from_model` only for reversed CIC uses on a partial `Cylinder` support.
+Every such domain already carries a non-`None` `_default_partial_trim`, so planning qualification and transport of
+these domains are unchanged; every other domain keeps `None` and is bit-identical. `replace(domain, ...)` keeps it.
+The chart carries the lookup: `StoredChart` gets `_reversals: dict` (like `_binds`; `id(alias) -> (alias,
+authored)`, holding the alias so its id cannot be reused), filled when `MaterialDomain._stored_angular_chart()`
+builds the chart and on the chart `from_model` builds for `AuthoredAngularLoops`. Provenance is keyed on the alias
+OBJECT, so `replace(path, curve=piece)` (clipped pieces, subcurves, translations) cannot carry stale provenance: a
+new curve object simply has none. Helper `r4_angular_loop._authored(chart, path) -> (curve, reversed)`: the
+registered authored curve when `path.curve` is a registered alias (and the bitwise consistency check
+`stored_geometry(X.subcurve(1., 0.)) == stored_geometry(path.curve)` holds; else typed refusal `angular_loop_source`
+"reversed span lost its authored anchors", which can only follow an in-place mutation), else `(path.curve, False)`
+exactly as today. The bind snapshot includes the registered authored curves (in-place change = stale bind).
+Documented limits: (a) a reversed copy made elsewhere (arrangement cycles in `_chain_loop`, a domain rebuilt
+without `from_model`, a transported domain) has no provenance and binds its own curve, i.e. today's behaviour;
+in hole ownership the domain's own outer and hole loops (which do have provenance) are classified in the same
+`decide`, so an alias-only cycle loop can cost availability but cannot admit an open authored fold; (b)
+`_authored` may raise inside the curve-identity shortcut (a typed refusal).
 
 **Span reversal.** `_Span` gets `reverse: bool = False` and `alias: object = None` (`compare=False`; the reversed
 copy, for its published output). Only `kind == "cylinder_branch"` uses them, in `_cylinder_box`: the box `t` is
@@ -179,3 +187,10 @@ with `-o pythonpath=` and an explicit `PYTHONPATH`.
 
 No High; Mediums M-A (curve identity under C4), M-B (closure at `tau` on every direct caller), M-C (C2 on unbound
 routes) and Lows L-1..L-8 are folded in above (sections 2, 3, 6).
+
+Re-review (Opus, on deeec9a): M-A, M-B, M-C resolved; the path-field provenance raised High-1 (definition
+checksums and the planner canary golden), Medium-1 (plan codec) and Medium-2 (stale provenance under
+`replace(path, curve=...)`). All three are removed by moving provenance to the domain and chart, keyed on the
+alias object (section 3). Also adopted: a guard that refuses any non-Boundary answer of the unbound routes on a
+loop holding a `both_sine` CIC, so the M-C limit fails closed if G27 ever decides fold charts; regression tests
+for the M-C limit and for a clipped reversed CIC piece (binds its own curve, no refusal).
