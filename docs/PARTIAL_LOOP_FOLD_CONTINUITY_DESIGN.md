@@ -391,3 +391,25 @@ Low.
   None of these is an arrangement copy (M4/M5). Fixing them means resolving authored geometry in main's float
   route and in the arrangement's boundary predicates, which changes results there for reversed arcs and CICs.
   This is the first round under the section 11 contract.
+
+## 12. Split and merge readiness (owner decision 2026-12-16)
+
+The owner split owner question 10 (reversed copies in main's float parity, in clipping/incidence/junctions and in
+area/conservation quadrature) into its own slice, to start after this branch merges. All three were measured as
+pre-existing on main 6009337; none was found newly reachable through this branch.
+
+After merging main 6009337 (a2696c2) the full suite found three regressions from c886a40: the native partial-loop
+bind measured a reversed EllipticArc with a negated traversal direction. Fixed in e9e44b4 and 3be2ea7.
+
+* **Changed against main:** an EllipticArc in a loop traversed against the native template is no longer certified by
+  `NativePartialLoop` (`_edge_error` returns None, the caller falls back). On main the angular derivative and the
+  sweep are both negated there, so the bound accepts the opposite semicircle at bind level (Codex High on e9e44b4).
+  Admitting backward arc loops natively is a separate slice. Regression:
+  `test_native_rim_error_separates_the_two_semicircles`.
+* **Pre-existing limit:** a thin cylinder loop (h = 0.1, sector [0, pi]) with swapped rims can bind natively with
+  boundary error 0.222 and then refuse membership instead of falling back (Codex Medium on 3be2ea7). Main 6009337
+  gives the same class, error and message.
+
+Measured on 3be2ea7: full suite 29 failed, 15052 passed. Against main's baseline (27 failed, 17eb99b lineage) five
+ids differ, all in `test_planning_cancellation_process`; all five pass alone on the branch. Source pins 70/0 drifted.
+Digests rings8 930925cb0953487d, pipes6 e3075f70e029fb9d, unchanged.
