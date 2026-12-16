@@ -36,6 +36,8 @@ literal stored frame) must agree with every exact verdict, or the pair refuses (
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from itertools import permutations
 from math import ceil, floor
@@ -49,6 +51,106 @@ class LegacyPlaneCylinderRefusal(RoundCylinderRefusal):
     """The legacy plane/cylinder records could not be certified against the exact stored supports."""
 
     subject = "plane/cylinder support certificate"
+
+
+# None (off) when idle: the planning ledger requires an idle context variable to be None.
+_INCIDENT = ContextVar("anygeometry_sector_endpoint_incidence", default=None)
+
+#: Storage-rounding allowance in units of the machine epsilon (absolute radians), the SAME at every decision site. The
+#: producer's root slack is ``min(tolerance / max(radius, 1), 4 eps)`` (``analytic_supports._events``): the convention
+#: applies only where that slack is the full ``4 eps`` (``_gated``), so the allowance leaves a margin of ``2 eps`` for the
+#: producer's root rounding. A tolerance/radius below the gate keeps the exact-window refusal (fail closed).
+ENDPOINT_ROUNDING_EPS = 2
+_SLACK_GATE_EPS = 4
+
+
+def sector_endpoint_incidence_enabled():
+    """The opt-in is active and no other R4 context is (their support routes do not implement the convention)."""
+    if _INCIDENT.get() is not True:
+        return False
+    from .analytic_supports import _r4_contexts_on
+    return not _r4_contexts_on()
+
+
+@contextmanager
+def experimental_sector_endpoint_incidence():
+    """Opt in to docs/SECTOR_ENDPOINT_INCIDENCE.md: a shared sector endpoint is closed for both neighbours.
+
+    Default off: owner decision 2026-12-09 option A (stored window ends are read exactly) stays in force."""
+    token = _INCIDENT.set(True)
+    try:
+        yield
+    finally:
+        _INCIDENT.reset(token)
+
+
+@contextmanager
+def sector_endpoint_incidence_suspended():
+    """Run a classifier that does not implement the convention (the single-pair fallback) with the opt-in off."""
+    token = _INCIDENT.set(None)
+    try:
+        yield
+    finally:
+        _INCIDENT.reset(token)
+
+
+def endpoint_allowance():
+    """Storage-rounding allowance (radians, exact rational) of a stored sector endpoint.
+
+    A stored window end is the double nearest the intended boundary angle, not the real boundary. An exact event within
+    this allowance of an open window end is incident to the closed end (the shared endpoint of adjacent sectors). The
+    model tolerance enters only through the gate ``_gated`` (producer slack not reduced), never as a larger allowance."""
+    return Fraction(ENDPOINT_ROUNDING_EPS, 2**52)
+
+
+def _gated(tolerance, radius):
+    return exact(tolerance)/max(exact(radius), 1) >= Fraction(_SLACK_GATE_EPS, 2**52)
+
+
+class _IncidentWindow(RoundCylinder):
+    """The round cylinder with each open window end widened by the endpoint allowance (rulings of a parallel plane)."""
+
+    def window(self, engine):
+        ends = super().window(engine)
+        if self.closed:
+            return ends
+        lower, upper = ends
+        allowance = endpoint_allowance()
+        return lower - allowance, upper + allowance
+
+
+def _widens(round_, tolerance):
+    """Widening applies to a partial sweep that stays a partial turn after widening (no periodic copies)."""
+    return (sector_endpoint_incidence_enabled() and _gated(tolerance, round_.r) and not round_.closed
+            and abs(round_.sweep) + 2*endpoint_allowance() < exact(_TAU_FLOAT))
+
+
+def start_edge_incident(plane, cylinder, tolerance):
+    """Whether an exactly axial plane has a ruling within the allowance of the stored START edge of an open sweep
+    (angular proof, not a distance bound: near tangency a small residual does not bound the angle). Refused rulings
+    that are not established return False."""
+    if not sector_endpoint_incidence_enabled():
+        return False
+    try:
+        round_, n, c0, slope = _source(plane, cylinder)
+        if slope or round_.closed or not _widens(round_, tolerance):
+            return False
+        rho2, y, x = round_.harmonic(n)
+        view = object.__new__(_IncidentWindow)
+        view.__dict__.update(round_.__dict__)
+        allowance = endpoint_allowance()
+
+        def near(engine):
+            for event in _events(engine, view, rho2, y, x, c0):
+                if event.hi - event.lo > allowance/4:
+                    raise _Undecided("event width")
+                if round_.start-allowance <= event.lo and event.hi <= round_.start+allowance:
+                    return True
+            return False
+
+        return levels(near, LegacyPlaneCylinderRefusal("ruling_enclosure"))
+    except RoundCylinderRefusal:
+        return False
 
 
 def _events(engine, cylinder, rho2, y, x, c):
@@ -143,6 +245,10 @@ def certify_parallel(plane, cylinder, segments, tolerance, check):
     if slope:
         raise LegacyPlaneCylinderRefusal("parallel_route_mismatch")
     tolerance = exact(tolerance)
+    if _widens(round_, tolerance):
+        incident = object.__new__(_IncidentWindow)
+        incident.__dict__.update(round_.__dict__)
+        round_ = incident
     rho2, y, x = round_.harmonic(n)
     width = tolerance/64
 
