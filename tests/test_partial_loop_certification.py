@@ -1042,3 +1042,111 @@ def test_world_closure_does_not_depend_on_subdivision():
     domain = MaterialDomain(1, main, (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),))
     uv = tuple((p+q)/2 for p, q in zip(domain.uv(edges[1], .5), domain.uv(edges[-1], .5)))
     assert _main_route_membership(domain, uv, 1e-9) is True
+
+
+# --- Owner decision 2026-12-16 (owner question 8, Codex gap1 r4 High): every reversed path is decided on its
+# authored curve. LinePath: the reversed copy is the exact reversal (stored ends swapped). EllipticArc: registered
+# like a CylinderIntersectionCurve and read backwards (``_Span.reverse``, ``alias_span``). BezierPath and LineRange
+# reverse exactly already. Design section 11.
+
+def _tall_face(main, lift):
+    """A face whose ruling at angle b is authored from (b, 2**21) down to (b, lift) while the bottom arc ends at
+    height 0: ``subcurve(1., 0.)`` of that ruling starts at height 0 (fl(2**21 + fl(lift - 2**21)) = 0)."""
+    from anygeometry.exact_curves import EllipticArc
+
+    a, b, top = 9.-.1, 9.+.1, float(2**21)
+    m = GeometryModel()
+    p, q, v, s = m.add_points([(cos(a), sin(a), 0.), (cos(b), sin(b), lift), (cos(b), sin(b), top),
+                               (cos(a), sin(a), top)])
+    bottom = m.add_curve(p, q, EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), a, b-a))
+    ruling = m.add_line(v, q)
+    upper = m.add_curve(v, s, EllipticArc((0, 0, top), (1, 0, 0), (0, 1, 0), b, a-b))
+    back = m.add_line(s, p)
+    face = m.add_face_from_loop((OrientedEdge(bottom, True), OrientedEdge(ruling, False), OrientedEdge(upper, True),
+                                 OrientedEdge(back, True)), surface=main)
+    return m, face, ruling
+
+
+@pytest.mark.parametrize("kind", _SUPPORTS)
+def test_reversed_line_copy_is_the_authored_segment(kind):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+
+    main = {"partial": Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 8.5, 1.),
+            "full": Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 9.-pi, 2*pi)}.get(kind)
+    if main is None:
+        from anygeometry.surfaces import Cone
+        main = Cone((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 1., 2.**22, 8.5, 1.)
+    model, face, ruling = _tall_face(main, 2.**-34)
+    from anygeometry.material_arrangement import freeze_edge
+
+    authored = freeze_edge(model, ruling)
+    domain = MaterialDomain.from_model(model, face)
+    copy = domain.boundaries[0][1].curve
+    assert type(copy) is LinePath
+    assert tuple(map(float, copy.start)) == tuple(map(float, authored.end))      # was height 0 (subcurve)
+    assert tuple(map(float, copy.end)) == tuple(map(float, authored.start))
+
+
+def test_reversed_line_connector_is_decided_on_the_authored_segment():
+    """The authored ruling ends 2**-34 (5.8e-11) above the bottom arc's end; its re-evaluated reversal met it
+    exactly, so membership answered at 2**-35. Decided on the authored segment, the connector is open there."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    main = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 8.5, 1.)
+    model, face, _ruling = _tall_face(main, 2.**-34)
+    domain = MaterialDomain.from_model(model, face)
+    uv = domain.uv(domain.boundaries[0][3].curve, .5)
+    uv = (.5, uv[1])
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        domain.contains_uv(uv, 2.**-35)
+    assert caught.value.predicate == "angular_loop_closure"
+    assert domain.contains_uv(uv, 1e-10) is True
+
+
+@pytest.mark.parametrize("kind", ("partial", "full"))
+def test_reversed_arc_is_bound_on_the_authored_arc(kind):
+    """A reversed EllipticArc use is registered and bound as its authored arc read backwards, its copy's published
+    output hulled (``alias_span``); its connector ends are the authored arc's."""
+    from anygeometry.exact_predicates import Canonical
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_loop import _path_end, _registered, _station_point
+
+    main = (Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 8.5, 1.) if kind == "partial"
+            else Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 9.-pi, 2*pi))
+    lower = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 9.-.1+2**-40, .2-2**-41)
+    upper = EllipticArc((0, 0, 5.), (1, 0, 0), (0, 1, 0), 9.+.1-2**-41, -.2+2**-41)
+    query = _query_trim_face(main, lower, upper, True)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    chart = domain._stored_angular_chart()
+    arcs = [path for path in domain.boundaries[0] if type(path.curve) is EllipticArc]
+    assert arcs and all(_registered(chart, path.curve) is not None for path in arcs)
+    engine = Canonical(1)
+    for path in arcs:
+        authored = _registered(chart, path.curve)[1]
+        assert _path_end(engine, chart, path, False) == _station_point(engine, chart, authored, 1)
+        assert _path_end(engine, chart, path, True) == _station_point(engine, chart, authored, 0)
+
+
+def test_reversed_arc_span_reads_the_authored_arc_backwards():
+    from anygeometry.exact_predicates import Box, Canonical
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_angular_loop import AngularLoop, _Span
+
+    main = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.**22, 8.5, 1.)
+    lower = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 9.-.1+2**-40, .2-2**-41)
+    upper = EllipticArc((0, 0, 5.), (1, 0, 0), (0, 1, 0), 9.+.1-2**-41, -.2+2**-41)
+    query = _query_trim_face(main, lower, upper, True)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    chart = domain._stored_angular_chart()
+    walk = AngularLoop._bind(chart, domain.boundaries[0])
+    arcs = [span for span in walk.spans if span.kind == "ellipse"]
+    assert len(arcs) == 2 and all(span.reverse and span.alias_span is not None for span in arcs)
+    engine = Canonical(1)
+    for span in arcs:
+        authored = _Span.bind(chart, span.source)
+        for t in (0, 1):
+            inside = span._points(engine, Box(t, t))[1]
+            exact = authored._points(engine, Box(1-t, 1-t))[1]
+            assert all(a.lo <= b.lo and b.hi <= a.hi for a, b in zip(inside, exact))

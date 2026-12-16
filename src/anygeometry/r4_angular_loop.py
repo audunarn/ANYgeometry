@@ -200,6 +200,9 @@ class _Span:
     # output the span also encloses.
     reverse: bool = False
     alias: object = field(default=None, compare=False)
+    # Any other span kind (an EllipticArc, design section 11): ``reverse`` reads the authored curve at 1-t in
+    # ``_enclose``; ``alias_span`` is the bound reversed copy, whose published output is enclosed too (hulled).
+    alias_span: object = field(default=None, compare=False)
     # Enclosures already formed, by engine level, parameter box with its endpoint types (a
     # float and a Fraction box of equal value enclose apart; Codex r12 LOW) and ``radial``: a walk
     # revisits the same boxes for every query on a loop. Each one depends only on the span and
@@ -418,6 +421,16 @@ class _Span:
         return found
 
     def _enclose(self, engine, t):
+        if (self.reverse or self.alias_span is not None) and self.kind != "cylinder_branch":
+            inner = replace(self, reverse=False, alias_span=None)
+            found = inner._enclose(engine, Box(1-exact(t.hi), 1-exact(t.lo)) if self.reverse else t)
+            if self.alias_span is None:
+                return found
+            other = self.alias_span._points(engine, t)
+            extra = None if found[2] is None or other[2] is None else max(found[2], other[2])
+            rho = (None if found[3] is None or other[3] is None
+                   else Box(min(found[3].lo, other[3].lo), max(found[3].hi, other[3].hi)))
+            return _hull(found[0], other[0]), _hull(found[1], other[1]), extra, rho
         chart = self.chart
         if self.kind == "bezier_quadric":
             from .r4_branch_station import branch_jet
@@ -660,13 +673,14 @@ def register_reversal(chart, alias, authored, reversed_=True):
     """Record on ``chart`` that ``alias`` is ``authored.subcurve(1., 0.)`` (``reversed_``) or its double reversal
     (``reversed_`` False: the authored curve traversed forwards). Only CylinderIntersectionCurve aliases are kept."""
     reversals = getattr(chart, "_reversals", None)
-    if type(reversals) is dict and type(alias) is CylinderIntersectionCurve and type(authored) is CylinderIntersectionCurve:
+    if (type(reversals) is dict and type(alias) is type(authored)
+            and type(alias) in (CylinderIntersectionCurve, EllipticArc)):
         reversals[id(alias)] = (alias, authored, reversed_)
 
 
 def _registered(chart, curve):
     reversals = getattr(chart, "_reversals", None)
-    entry = reversals.get(id(curve)) if type(reversals) is dict and type(curve) is CylinderIntersectionCurve else None
+    entry = reversals.get(id(curve)) if type(reversals) is dict else None
     return entry if entry is not None and entry[0] is curve else None
 
 
@@ -1245,8 +1259,12 @@ class AngularLoop:
                 chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
             if authored is not path.curve:
                 # The path's own copy (a reversal, or a double reversal read forwards) is also published: its output
-                # is enclosed too (Codex gap1 r1 M5).
-                bound = replace(bound, reverse=reversed_, alias=path.curve)
+                # is enclosed too (Codex gap1 r1 M5; any span kind, section 11).
+                if type(path.curve) is CylinderIntersectionCurve:
+                    bound = replace(bound, reverse=reversed_, alias=path.curve)
+                else:
+                    copy = replace(_Span.bind(chart, path.curve), scale=scale, split=True).with_widths(engine)
+                    bound = replace(bound, reverse=reversed_, alias_span=copy)
             spans.append(replace(bound, scale=scale, split=True).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
@@ -2200,7 +2218,9 @@ def _curve_spans(chart, curve, reverse=False):
         # Probes use the exact branch, as before the published bound, with the fold split: a both_sine box across or
         # starting at 1/2 is the hull of both anchored halves (ANYmesher L9: unsplit, such a box never clears).
         span = replace(span, source=None, split=True, reverse=reverse)
-    spans = ([replace(span, fold_side=side) for side in (0, 1)]
+    elif reverse:
+        span = replace(span, reverse=True)            # the authored curve read backwards (section 11)
+    spans = ([replace(span, fold_side=side) for side in ((1, 0) if reverse else (0, 1))]
              if type(curve) is BezierQuadricCurve and curve.parameterization == "both_sine" else [span])
     if abs(chart.sweep) < exact(tau):
         return spans

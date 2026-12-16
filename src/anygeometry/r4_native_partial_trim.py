@@ -69,6 +69,10 @@ class NativePartialLoop:
         if len(loop) != len(template) or stored_corners is None:
             chart.refuse("partial_trim_source", "loop needs a closed authored rim and rulings")
         curves = tuple(path.curve for path in loop)
+        # Design section 11: a registered reversed copy (an EllipticArc) is measured as its authored curve traversed
+        # the other way.
+        from .r4_angular_loop import _authored
+        authored = tuple(_authored(chart, path) for path in loop)
         if any(type(curve) not in (EllipticArc, LinePath, LineRange) for curve in curves):
             chart.refuse("partial_trim_source", "unsupported curve on nominal angular loop")
         points = tuple(tuple(engine.box(value) for value in _coordinates(p, chart.origin, chart.frame))
@@ -77,9 +81,9 @@ class NativePartialLoop:
         for direction in (1, -1):
             for offset in range(len(curves)):
                 indices = tuple((offset+direction*i) % len(curves) for i in range(len(curves)))
-                uses = tuple(curves[i if direction == 1 else (i-1) % len(curves)] for i in indices)
-                bounds = tuple(_edge_error(engine, chart, curve, native, direction)
-                               for curve, native in zip(uses, template, strict=True))
+                uses = tuple(authored[i if direction == 1 else (i-1) % len(curves)] for i in indices)
+                bounds = tuple(_edge_error(engine, chart, curve, native, -direction if reverse else direction)
+                               for (curve, reverse), native in zip(uses, template, strict=True))
                 if any(value is None for value in bounds):
                     continue
                 candidates.append(max(*bounds, *(_residual(points[i], vertex)

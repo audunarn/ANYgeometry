@@ -1456,14 +1456,20 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         return None                                     # G28: seam copies (full turn), no single polygon
     spans, branches, order = [], [], []
     for path in loop:
+        # Design C4 / section 11: every path is decided on its authored curve (a reversed copy reads it backwards).
+        authored, reverse = loops._authored(chart, path)
         if type(path.curve) is CylinderIntersectionCurve:
-            branches.append(path.curve)
+            branches.append((authored, reverse))
             order.append(("branch", len(branches)-1))
             continue
         order.append(("span", len(spans)))
         if type(path.curve) in (LinePath, LineRange, BezierPath, EllipticArc):
             stored_geometry(path.curve)                 # binary64 storage, as the bind requires
-        spans.append(_replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine))
+        span = loops._Span.bind(chart, authored)
+        if authored is not path.curve:
+            copy = _replace(loops._Span.bind(chart, path.curve), scale=scale).with_widths(engine)
+            span = _replace(span, reverse=reverse, alias_span=copy)
+        spans.append(_replace(span, scale=scale).with_widths(engine))
     walk = loops.AngularLoop(chart, tuple(spans), error)
     station = loops._station_error()
     band, outer = exact(tolerance)-station, exact(tolerance)+station
@@ -1478,15 +1484,17 @@ def _bindable_spans_state(domain, loop, uv, tolerance):
         hull = loops._hull(*boxes)
         return not all(hull[i].lo <= point_q[i] <= hull[i].hi for i in range(2))
     pieces = {}
-    for index, curve in enumerate(branches):
-        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``).
+    for index, (curve, reverse) in enumerate(branches):
+        # G27: the CylinderIntersectionCurve spans themselves, by their published points (``_cic_span_state``), on
+        # the authored curve; a reversed path's piece runs backwards.
         state = _cic_span_state(chart, curve, target, band, outer, point_q)
         if state == "Boundary":
             return "Boundary"
         if state is None:
             undecided = True
         else:
-            pieces[("branch", index)] = state[1]
+            first, vertices, last = state[1]
+            pieces[("branch", index)] = (last, vertices[::-1], first) if reverse else state[1]
     for position, span in enumerate(spans):
         engine = loops._renewed(engine)
         ((first, first_error), _), ((last, last_error), _) = walk._span_ends(engine, spans, position)
@@ -2308,8 +2316,13 @@ class MaterialDomain:
                 curve = freeze_edge(model, use.edge)
                 original_curve=curve
                 if not use.forward:
-                    curve = curve.subcurve(1., 0.)
-                    if provenance and type(curve) is CylinderIntersectionCurve:
+                    if provenance and type(curve) is LinePath:
+                        # Design section 11: the exact reversal (stored ends swapped), the authored segment itself;
+                        # ``subcurve(1., 0.)`` re-evaluates the start and can move it (Codex gap1 r4 High).
+                        curve = LinePath(curve.end, curve.start)
+                    else:
+                        curve = curve.subcurve(1., 0.)
+                    if provenance and type(curve) in (CylinderIntersectionCurve, EllipticArc):
                         reversals.append((curve, original_curve))
                 decomposition = "intersection_decomposition_seam" in model.tags_for(
                     EntityRef("edge", use.edge))
@@ -2346,6 +2359,7 @@ class MaterialDomain:
                     if ends != starts[1:]+starts[:1]:
                         chart.refuse("partial_trim_source", "native corner incidence is open")
                     positions = tuple(model.vertex_position(vertex) for vertex in starts)
+                    _register_reversals(chart, reversals)
                     partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
@@ -5681,7 +5695,7 @@ def _probe_station(domain, path):
     """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
     negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
     curve = path.curve
-    chart = domain._stored_angular_chart() if type(curve) is CylinderIntersectionCurve and domain._reversals else None
+    chart = domain._stored_angular_chart() if domain._reversals else None
     if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
         authored, reverse = r4_angular_loop._authored(chart, path)
         if authored is not curve:

@@ -316,3 +316,42 @@ backwards reads the arrangement's reversed copy (the M5 limit, out of scope).
 Regressions: `test_generated_cycle_requires_closure_on_an_admitted_partial_face`,
 `test_main_route_station_fallback_takes_the_default_route`, `test_world_closure_does_not_depend_on_subdivision`
 (each fails on d4e854a). These fixes were not reviewed by Codex again; the owner allowed one round.
+
+## 11. Every reversed path is decided on its authored curve (owner decision 2026-12-16, owner question 8)
+
+The owner decided this in the slice after Codex round 4. The three-attempt count restarts for this contract.
+
+**Contract.** On Cylinder and Cone faces, a path that `from_model` reverses is decided on its authored curve read
+backwards, for every path type. This covers membership, closure, fold, probe and native-partial reads.
+
+**Inventory of reversal copies and the readers that make decisions from them:**
+
+| Path type | `subcurve(1., 0.)` | Now |
+|---|---|---|
+| LinePath | re-evaluates the start: `start + 1*(end - start)` can move it (2**21 -> 2**-34 gives 0) | `from_model` stores the exact reversal `LinePath(end, start)`, the authored segment itself; every reader reads authored geometry |
+| EllipticArc | re-rounds the start angle `fl(s + w)` | registered (`register_reversal`, like a CIC) and read backwards: `_Span.reverse` maps t -> 1-t in `_enclose`, `alias_span` hulls the copy's published output; probes (`_curve_spans`, `_left_probe_segment`, `_probe_station`), world closure (`_path_end`), G26 spans (`_bindable_spans_state`) and `NativePartialLoop` (`_edge_error` with the direction reversed) |
+| CylinderIntersectionCurve | re-anchors | registered (sections 3, 9, 10); G26/G27 now also reads the authored branch, its piece reversed |
+| BezierPath | exact (controls reversed) | unchanged |
+| LineRange | exact (rational domain) | unchanged |
+| BezierQuadricCurve, QuadricIntersectionCurve | re-anchor | **limit, owner question 9**: `stored_geometry` has no snapshot for them, so the registry's in-place-change check (`_authored`) cannot hold. Their reversed copies are read as before. |
+
+**Unchanged:**
+* Other supports (Plane, NURBS) have none of these routes.
+* Arrangement copies (`_chain_loop` reversals of arrangement edges, unsplit forward pieces, ordering jets): M4/M5, out of scope.
+* `_registered_alias`, which keeps an unsplit registered copy in the arrangement, stays CIC-only (M5).
+
+**Changed results (by construction):**
+* A reversed LinePath use on a Cylinder or Cone face now has its exact authored end where `start + (end - start)`
+  rounds away from `end`. Size: up to half an ulp of the larger coordinate (for example 5.8e-11 at 2**21).
+* A reversed EllipticArc's spans enclose the authored arc and the copy (the hull), never the copy alone.
+
+Measured: digests, full suite and battery (gap1 report).
+
+**Regressions:**
+* `test_reversed_line_copy_is_the_authored_segment` (3 supports)
+* `test_reversed_line_connector_is_decided_on_the_authored_segment` (open authored connector at 2**-35, closed
+  copy)
+* `test_reversed_arc_is_bound_on_the_authored_arc`
+* `test_reversed_arc_span_reads_the_authored_arc_backwards`
+
+All but the last fail on 1db5877.
