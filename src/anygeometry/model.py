@@ -487,6 +487,11 @@ class GeometryModel:
         self._attachment_junctions: Dict[int, Set[int]] = {}
         self._orientation_members: Dict[EntityKey, Set[int]] = {}
         self._construction_vertices: Dict[int, int | None] = {}
+        # Owner decision 135: a split retires the replaced arc's authored via point
+        # as a control (never deleted); vertex -> ids of the edges it controlled.
+        # A construction-marked key is a via point split_edge itself created, mapped to
+        # its arc. An empty value is an ended record (in memory only).
+        self._retired_controls: Dict[int, Tuple[int, ...]] = {}
         self._structural_replacement_history: Dict[
             EntityKey, Tuple[EntityKey, ...]
         ] = {}
@@ -554,6 +559,24 @@ class GeometryModel:
         """Read-only mapping from construction vertex to optional owning part."""
 
         return MappingProxyType(self._construction_vertices)
+
+    @property
+    def retired_controls(self) -> Mapping[int, Tuple[int, ...]]:
+        """Read-only: authored points whose arc-control role a split retired."""
+
+        return MappingProxyType({
+            vertex_id: edges for vertex_id, edges in self._retired_controls.items()
+            if edges and vertex_id not in self._construction_vertices
+        })
+
+    @property
+    def split_controls(self) -> Mapping[int, int]:
+        """Read-only: via points that ``split_edge`` created, with the arc each controls."""
+
+        return MappingProxyType({
+            vertex_id: edges[0] for vertex_id, edges in self._retired_controls.items()
+            if self._split_control_is_effective(vertex_id)
+        })
 
     @property
     def last_structural_validation_diagnostics(
@@ -1458,6 +1481,228 @@ class GeometryModel:
         elif kind == "edge":
             self._arc_cache.pop(identifier, None)
             self._edge_length_cache.pop(identifier, None)
+            if self._retired_controls and isinstance(value, Edge):
+                # Owner decision 135: any new use of a retired point ends its
+                # retirement for good (fail closed: audited as a real vertex).
+                for used in self._edge_vertex_ids(value):
+                    record = self._retired_controls.get(used)
+                    if record and not (
+                        used in self._construction_vertices and record == (value.id,)
+                    ):
+                        self._drop_retired_control(used)
+
+    def _edge_vertex_ids(self, edge: Edge) -> Tuple[int, ...]:
+        used = [edge.start, edge.end]
+        if isinstance(edge.curve, Arc):
+            used.append(edge.curve.via_vertex)
+        elif isinstance(edge.curve, Spline):
+            used.extend(edge.curve.control_vertices)
+        return tuple(int(v) for v in used)
+
+    def _drop_retired_control(self, vertex_id: int) -> None:
+        self._capture_mapping(
+            "retired_control", vertex_id, self._retired_controls.get(vertex_id, _MISSING)
+        )
+        # kept as an empty (ended) record, so incremental audits revisit this vertex
+        self._retired_controls[vertex_id] = ()
+        if self._transaction_journal is not None:
+            self._transaction_journal.ownership_changes.add(("vertex", vertex_id))
+
+    def _retired_control_errors(self, vertex_id: int, *, geometric: bool = False) -> List[str]:
+        errors: List[str] = []
+        if vertex_id not in self.vertices:
+            return [f"retired control references missing vertex {vertex_id}"]
+        edges = self._retired_controls[vertex_id]
+        if not edges:
+            return []
+        if vertex_id in self._construction_vertices:
+            # a split-created control that no longer qualifies is inert; only a
+            # document claiming one is rejected
+            if geometric and not self._split_control_is_effective(vertex_id):
+                return [f"split control vertex {vertex_id} is not the sole-use via of arc {edges}"]
+            return []
+        if not self._retired_control_is_clean(vertex_id):
+            errors.append(
+                f"retired control vertex {vertex_id} is used by an edge, attachment or orientation"
+            )
+        for other, other_edges in self._retired_controls.items():
+            if (other != vertex_id and other not in self._construction_vertices
+                    and set(other_edges) & set(edges)):
+                errors.append(
+                    f"retired control vertices {vertex_id} and {other} claim the same replaced edge"
+                )
+        if len(set(edges)) != len(edges):
+            errors.append(f"retired control vertex {vertex_id} has invalid replaced edges")
+        for edge_id in edges:
+            if edge_id < 1 or edge_id in self.edges or edge_id >= self._next_id["edge"]:
+                errors.append(
+                    f"retired control vertex {vertex_id} names live or unallocated edge {edge_id}"
+                )
+            elif not self._replacement_history.get(EntityRef("edge", edge_id)):
+                errors.append(
+                    f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
+                )
+            elif geometric:
+                errors.extend(self._retired_provenance_errors(vertex_id, edge_id))
+        return errors
+
+    def _split_control_is_effective(self, vertex_id: int) -> bool:
+        """A split-created via that still serves its own arc and nothing else."""
+
+        record = self._retired_controls.get(vertex_id, ())
+        if len(record) != 1 or vertex_id not in self._construction_vertices:
+            return False
+        edge = self.edges.get(record[0])
+        if edge is None or not isinstance(edge.curve, Arc) or edge.curve.via_vertex != vertex_id:
+            return False
+        key = ("vertex", vertex_id)
+        return not (
+            self._vertex_topology_edges.get(vertex_id)
+            or set(self._vertex_control_edges.get(vertex_id, ())) != {record[0]}
+            or self._source_attachments.get(key)
+            or self._target_attachments.get(key)
+            or self._orientation_members.get(key)
+        )
+
+    def _adopt_split_control(
+        self, source: "GeometryModel", source_vertex: int, vertex_id: int,
+        edge_id_for: Callable[[int], int | None],
+    ) -> None:
+        """Carry a source model's split-created control record onto its copy."""
+
+        if not source._retired_controls or not source._split_control_is_effective(source_vertex):
+            return
+        edge_id = edge_id_for(source._retired_controls[source_vertex][0])
+        if edge_id is None:
+            return
+        self._capture_mapping(
+            "retired_control", vertex_id, self._retired_controls.get(vertex_id, _MISSING)
+        )
+        self._retired_controls[vertex_id] = (int(edge_id),)
+
+    def _retired_control_is_effective(self, vertex_id: int) -> bool:
+        """Clean and still on the live arcs that replaced its edge (else inert, audited)."""
+
+        if vertex_id in self._construction_vertices or not self._retired_control_is_clean(vertex_id):
+            return False
+        edges = self._retired_controls.get(vertex_id, ())
+        return bool(edges) and all(
+            not self._retired_provenance_errors(vertex_id, edge_id) for edge_id in edges
+        )
+
+    def _retired_provenance_errors(self, vertex_id: int, edge_id: int) -> List[str]:
+        """The replaced edge must trace to live arcs that the retired point lies on."""
+
+        if not self._replacement_history.get(EntityRef("edge", edge_id)):
+            return [
+                f"retired control vertex {vertex_id} names edge {edge_id} with no replacement record"
+            ]
+        leaves: List[int] = []
+        stack = [EntityRef("edge", edge_id)]
+        seen: Set[EntityRef] = set()
+        while stack:
+            ref = stack.pop()
+            if ref in seen:
+                continue
+            seen.add(ref)
+            if ref.id in self.edges and ref.kind == "edge":
+                leaves.append(ref.id)
+            else:
+                stack.extend(self._replacement_history.get(ref, ()))
+        if any(not isinstance(self.edges[leaf].curve, Arc) for leaf in leaves):
+            return [
+                f"retired control vertex {vertex_id} names edge {edge_id}, which was not an arc"
+            ]
+        if not leaves:
+            return [
+                f"retired control vertex {vertex_id}: no live arc remains from edge {edge_id}"
+            ]
+        position = self.vertex_position(vertex_id)
+        for leaf in leaves:
+            tolerance = self.tolerance.effective_length(self.edge_length(leaf))
+            if self._point_within_bounded_arc(leaf, position, tolerance):
+                return []
+        return [
+            f"retired control vertex {vertex_id} does not lie on the arcs that replaced edge {edge_id}"
+        ]
+
+    def _point_within_bounded_arc(
+        self, edge_id: int, point: Sequence[float], tolerance: float
+    ) -> bool:
+        """Whether ``point`` is within ``tolerance`` of the arc through the stored points.
+
+        Decided in exact rational arithmetic: a float circle loses the answer by
+        cancellation on shallow arcs and tight tolerances.
+        """
+
+        def exact(values: Sequence[float]) -> Tuple[Fraction, ...]:
+            return tuple(Fraction(float(value)) for value in values)
+
+        def sub(x, y):
+            return tuple(i - j for i, j in zip(x, y))
+
+        def dot(x, y):
+            return sum(i * j for i, j in zip(x, y))
+
+        def cross(x, y):
+            return (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
+
+        edge = self.edges[edge_id]
+        start = exact(self.vertex_position(edge.start))
+        via = exact(self.vertex_position(edge.curve.via_vertex))
+        end = exact(self.vertex_position(edge.end))
+        target = exact(point)
+        limit = Fraction(float(tolerance)) ** 2
+        for corner in (start, end):
+            gap = sub(target, corner)
+            if dot(gap, gap) <= limit:
+                return True
+        u, v = sub(via, start), sub(end, start)
+        normal = cross(u, v)
+        nn = dot(normal, normal)
+        if not nn:
+            return False
+        uu, vv = dot(u, u), dot(v, v)
+        to_center = tuple(
+            value / (2 * nn)
+            for value in cross(tuple(uu * j - vv * i for i, j in zip(u, v)), normal)
+        )
+        radial = sub(sub(target, start), to_center)
+        axial = dot(radial, normal)
+        radial = tuple(i - axial * j / nn for i, j in zip(radial, normal))
+        radial_sq, radius_sq = dot(radial, radial), dot(to_center, to_center)
+        if radial_sq:
+            # is the nearest circle point on the via's side of the chord?
+            alpha = dot(cross(v, to_center), normal)
+            beta = dot(cross(v, radial), normal)
+            scale = radius_sq / radial_sq
+            if alpha <= 0 and beta <= 0:
+                inside = True
+            elif alpha > 0 and beta > 0:
+                inside = False
+            elif alpha <= 0:
+                inside = beta * beta * scale <= alpha * alpha
+            else:
+                inside = beta * beta * scale >= alpha * alpha
+            if not inside:
+                return False  # the nearest arc point is an endpoint, rejected above
+        # (sqrt(radial_sq) - sqrt(radius_sq))**2 <= remaining, without square roots
+        remaining = limit - axial * axial / nn
+        if remaining < 0:
+            return False
+        excess = radial_sq + radius_sq - remaining
+        return excess <= 0 or excess * excess <= 4 * radial_sq * radius_sq
+
+    def _retired_control_is_clean(self, vertex_id: int) -> bool:
+        """A retired point stays retired only while nothing else uses it."""
+
+        key = ("vertex", vertex_id)
+        return not (
+            self._vertex_edges.get(vertex_id)
+            or self._source_attachments.get(key)
+            or self._target_attachments.get(key)
+            or self._orientation_members.get(key)
+        )
 
     def _capture_direct_mutations(self, journal: _TransactionJournal) -> None:
         """Discover legacy direct field/store writes before commit.
@@ -1544,6 +1789,7 @@ class GeometryModel:
                 "replacement": self._replacement_history,
                 "structural_replacement": self._structural_replacement_history,
                 "construction_vertex": self._construction_vertices,
+                "retired_control": self._retired_controls,
                 "solid_region": self._solid_regions,
                 "interior_edge": self._interior_edges,
             }.get(namespace)
@@ -1689,7 +1935,7 @@ class GeometryModel:
             if reference in self._tags and not self._contains_entity(kind, identifier):
                 errors.append(f"tags reference missing entity {kind}{identifier}")
         structural_mapping_change = any(
-            namespace in ("construction_vertex", "structural_replacement")
+            namespace in ("construction_vertex", "structural_replacement", "retired_control")
             for namespace, _key in journal.mapping_before
         )
         geometry_removal = any(
@@ -2183,6 +2429,7 @@ class GeometryModel:
                 self._structural_replacement_history
             ),
             "construction_vertices": dict(self._construction_vertices),
+            **({"retired_controls": dict(self._retired_controls)} if self._retired_controls else {}),
             "replacements": list(self._replacements),
             "structural": {
                 "parts": dict(self.parts),
@@ -2293,6 +2540,9 @@ class GeometryModel:
         ):
             if self._construction_vertices.get(vertex_id, _MISSING) != candidate._construction_vertices.get(vertex_id, _MISSING):
                 structural_changes["ownership"].add(("vertex", vertex_id))
+        for vertex_id in set(self._retired_controls) | set(candidate._retired_controls):
+            if self._retired_controls.get(vertex_id, _MISSING) != candidate._retired_controls.get(vertex_id, _MISSING):
+                structural_changes["ownership"].add(("vertex", vertex_id))
         for key in (
             set(self._structural_replacement_history)
             | set(candidate._structural_replacement_history)
@@ -2325,6 +2575,7 @@ class GeometryModel:
             or self._solid_regions != candidate._solid_regions
             or self._interior_edges != candidate._interior_edges
             or self._construction_vertices != candidate._construction_vertices
+            or self._retired_controls != candidate._retired_controls
         )
         if not changed_geometry and not semantic_change:
             return
@@ -2351,6 +2602,7 @@ class GeometryModel:
         self._interior_edges.update(candidate._interior_edges)
         self._rebuild_interior_incidence()
         self._construction_vertices = dict(candidate._construction_vertices)
+        self._retired_controls = dict(candidate._retired_controls)
         self._replacements = list(candidate._replacements)
         self._next_id.update(candidate._next_id)
         self._next_structural_id.update(candidate._next_structural_id)
@@ -2473,6 +2725,15 @@ class GeometryModel:
         self._construction_vertices = dict(  # type: ignore[arg-type]
             snapshot.get("construction_vertices", {})
         )
+        def _integral(value: object) -> int:
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+                raise GeometryError(f"retired control id {value!r} is not an integer")
+            return int(value)
+
+        self._retired_controls = {
+            _integral(vertex): tuple(_integral(edge) for edge in edges)
+            for vertex, edges in dict(snapshot.get("retired_controls", {})).items()  # type: ignore[arg-type]
+        }
         self._replacements = list(snapshot.get("replacements", []))  # type: ignore[arg-type]
         structural = snapshot.get("structural", {})
         if isinstance(structural, Mapping):
@@ -2729,6 +2990,16 @@ class GeometryModel:
             self._detach_structural_incidence(kind, previous)
         store[identifier] = value
         self._attach_structural_incidence(kind, value)
+        if self._retired_controls:
+            # any new attachment/orientation use ends a retirement (fail closed)
+            keys = ()
+            if kind == "attachment" and isinstance(value, Attachment):
+                keys = (value.target_key, value.source_key)
+            elif kind == "member" and isinstance(value, Member):
+                keys = (value.orientation_reference,)
+            for ref in keys:
+                if ref is not None and ref[0] == "vertex" and ref[1] in self._retired_controls:
+                    self._drop_retired_control(int(ref[1]))
 
     def _delete_structural(self, kind: str, identifier: int) -> object:
         store = self._structural_store(kind)
@@ -2746,6 +3017,17 @@ class GeometryModel:
                 journal.ownership_changes.add(key)
         previous = store.pop(identifier)
         self._detach_structural_incidence(kind, previous)
+        if journal is not None and self._retired_controls:
+            # a vertex that loses an attachment or orientation use may change role
+            # (retired controls included): let incremental audits revisit it
+            keys = ()
+            if kind == "attachment" and isinstance(previous, Attachment):
+                keys = (previous.source_key, previous.target_key)
+            elif kind == "member" and isinstance(previous, Member):
+                keys = (previous.orientation_reference,)
+            for ref in keys:
+                if ref is not None and ref[0] == "vertex" and ref[1] in self._retired_controls:
+                    journal.ownership_changes.add(("vertex", int(ref[1])))
         return previous
 
     def _detach_structural_incidence(self, kind: str, value: object) -> None:
@@ -3249,6 +3531,9 @@ class GeometryModel:
                         f"junction {junction.id} attachment reverse incidence is stale"
                     )
 
+        for namespace, key in journal.mapping_before:
+            if namespace == "retired_control" and int(key) in self._retired_controls:
+                errors.extend(self._retired_control_errors(int(key)))
         construction_keys = {
             key
             for namespace, key in journal.mapping_before
@@ -3375,6 +3660,8 @@ class GeometryModel:
                 edge.id: (edge.start, edge.end) for edge in self.edges.values()
             },
         ))
+        for vertex_id in sorted(self._retired_controls):
+            errors.extend(self._retired_control_errors(vertex_id))
         for vertex_id, part_id in sorted(self._construction_vertices.items()):
             if vertex_id not in self.vertices:
                 errors.append(
@@ -4550,11 +4837,17 @@ class GeometryModel:
         control = bool(self._vertex_control_edges.get(vertex_id))
         construction = vertex_id in self._construction_vertices
         if sum((topological, control, construction)) > 1:
+            # Only a via point that split_edge itself created reads as an authored
+            # control point; every other construction-marked control stays mixed.
+            if construction and self._split_control_is_effective(vertex_id):
+                return VertexRole.CURVE_CONTROL
             return VertexRole.MIXED
         if control:
             return VertexRole.CURVE_CONTROL
         if construction:
             return VertexRole.CONSTRUCTION
+        if vertex_id in self._retired_controls and self._retired_control_is_effective(vertex_id):
+            return VertexRole.RETIRED_CONTROL
         return VertexRole.TOPOLOGICAL
 
     def orphan_control_vertices(self) -> Tuple[int, ...]:
@@ -4577,6 +4870,11 @@ class GeometryModel:
             raise GeometryError(f"no part {part_id}")
         for vertex_id in tuple(int(value) for value in vertex_ids):
             self._require_vertex(vertex_id)
+            if self._retired_controls.get(vertex_id) and vertex_id not in self._construction_vertices:
+                raise GeometryError(
+                    f"vertex {vertex_id} is a retired arc control of authored data; "
+                    "it cannot become kernel-owned construction geometry"
+                )
             self._capture_mapping(
                 "construction_vertex",
                 vertex_id,
@@ -4595,6 +4893,8 @@ class GeometryModel:
                     "construction_vertex", vertex_id, self._construction_vertices[vertex_id]
                 )
                 del self._construction_vertices[vertex_id]
+                if self._retired_controls.get(vertex_id):
+                    self._drop_retired_control(vertex_id)
                 assert self._transaction_journal is not None
                 self._transaction_journal.ownership_changes.add(("vertex", vertex_id))
 
@@ -4886,6 +5186,11 @@ class GeometryModel:
             )
         if vertex_id in self._construction_vertices:
             self.unmark_construction_vertices((vertex_id,))
+        if vertex_id in self._retired_controls:
+            self._capture_mapping(
+                "retired_control", vertex_id, self._retired_controls[vertex_id]
+            )
+            del self._retired_controls[vertex_id]
         self._delete_entity("vertex", vertex_id)
         if record:
             self.record_replacement(EntityRef("vertex", vertex_id), ())
@@ -6469,6 +6774,9 @@ class GeometryModel:
             self.mark_construction_vertices((first_via, second_via))
             first = self.add_arc(edge.start, first_via, new_vertex)
             second = self.add_arc(new_vertex, second_via, edge.end)
+            for via_vertex, arc_id in ((first_via, first), (second_via, second)):
+                self._capture_mapping("retired_control", via_vertex, _MISSING)
+                self._retired_controls[via_vertex] = (int(arc_id),)
         elif isinstance(edge.curve, EXACT_CURVES):
             from .line_ranges import LineRange
             from .rational_conic_span import RationalConicSpan
@@ -6498,7 +6806,9 @@ class GeometryModel:
 
         self._delete_entity("edge", edge_id)
         for control_vertex in old_controls:
-            self._retire_unreferenced_owned_control(control_vertex)
+            if not self._retire_unreferenced_owned_control(control_vertex):
+                if isinstance(edge.curve, Arc):
+                    self._retire_replaced_control(control_vertex, edge_id)
         for use_id in member_use_ids:
             original_use = self.member_edge_uses[use_id]
             member = self.members[original_use.member_id]
@@ -6538,6 +6848,22 @@ class GeometryModel:
             (EntityRef("edge", first), EntityRef("edge", second)),
         )
         return new_vertex, (first, second)
+
+    def _retire_replaced_control(self, vertex_id: int, edge_id: int) -> None:
+        """Retire an authored via point of a replaced arc; never delete it."""
+
+        if vertex_id not in self.vertices or vertex_id in self._construction_vertices:
+            return
+        if not self._retired_control_is_clean(vertex_id):
+            return
+        self._capture_mapping(
+            "retired_control", vertex_id, self._retired_controls.get(vertex_id, _MISSING)
+        )
+        self._retired_controls[vertex_id] = (
+            *self._retired_controls.get(vertex_id, ()), int(edge_id)
+        )
+        assert self._transaction_journal is not None
+        self._transaction_journal.ownership_changes.add(("vertex", vertex_id))
 
     def _retire_unreferenced_owned_control(self, vertex_id: int) -> bool:
         """Retire an explicitly owned, now-unreferenced control point safely."""

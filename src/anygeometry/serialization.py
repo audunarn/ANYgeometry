@@ -94,6 +94,14 @@ _RETAINED_CYLINDER_VERSION = 11
 _ALGEBRAIC_TRIM_VERSION = 12
 _CONE_GRAPH_VERSION = 13
 _TANGENT_GENERATOR_VERSION = 14
+_RETIRED_CONTROLS_EXTENSION = "anygeometry:retired_controls"
+_RETIRED_CONTROLS_KERNEL = "anygeometry.split_edge/1"
+
+
+def _is_kernel_retired_controls(payload: object) -> bool:
+    """A payload without the kernel marker is somebody else's opaque extension."""
+
+    return isinstance(payload, Mapping) and payload.get("kernel") == _RETIRED_CONTROLS_KERNEL
 _RECORD_VERSIONS = {
     "cone_cylinder_graph": _CONE_GRAPH_VERSION,
     "tangent_generator": _TANGENT_GENERATOR_VERSION,
@@ -805,6 +813,42 @@ def _serialized_model_state(
 
     extensions = deepcopy(getattr(geometry, "_serialization_extensions", {}))
     extensions = _object(extensions, "extensions")
+    # Owner decision 135: retired arc controls travel as a kernel extension record
+    # (no schema-version bump; an older reader keeps it opaque and, fail closed,
+    # audits the old point again). Inert records (moved point, edited seam) are
+    # not written, so every document loads.
+    effective = {
+        vertex_id: edges for vertex_id, edges in geometry.retired_controls.items()
+        if geometry._retired_control_is_effective(vertex_id)  # noqa: SLF001
+    }
+    split_controls = {
+        vertex_id: edge_id for vertex_id, edge_id in geometry.split_controls.items()
+        if geometry._split_control_is_effective(vertex_id)  # noqa: SLF001
+    }
+    # ended or inert records keep only their vertex: incremental audits revisit it
+    ended = sorted(
+        int(vertex_id) for vertex_id in geometry._retired_controls  # noqa: SLF001
+        if vertex_id in geometry.vertices
+        and vertex_id not in effective and vertex_id not in split_controls
+    )
+    if _RETIRED_CONTROLS_EXTENSION in extensions and (
+        effective or split_controls or ended
+        or _is_kernel_retired_controls(extensions[_RETIRED_CONTROLS_EXTENSION])
+    ):
+        raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} is reserved by the kernel")
+    if effective or split_controls or ended:
+        extensions[_RETIRED_CONTROLS_EXTENSION] = {
+            "kernel": _RETIRED_CONTROLS_KERNEL,
+            "records": [
+                {"vertex_id": int(vertex_id), "replaced_edges": [int(e) for e in edges]}
+                for vertex_id, edges in sorted(effective.items())
+            ],
+            "split_controls": [
+                {"vertex_id": int(vertex_id), "edge_id": int(edge_id)}
+                for vertex_id, edge_id in sorted(split_controls.items())
+            ],
+            "ended": ended,
+        }
     for namespace, value in extensions.items():
         if not namespace or ":" not in namespace:
             raise GeometryError("extension keys must be non-empty namespaces containing ':'")
@@ -1963,6 +2007,54 @@ def _decode_semantics(
         geometry._replacement_history[old] = replacements  # noqa: SLF001
 
 
+def _decode_retired_controls(payload: object, geometry: GeometryModel) -> None:
+    """Owner decision 135: retired arc controls and the via points their split created."""
+
+    record = _object(payload, "retired-controls extension")
+    _exact_fields(
+        record, required={"kernel", "records", "split_controls", "ended"},
+        name="retired-controls extension",
+    )
+    seen: set[int] = set()
+    for raw in _list(record["split_controls"], "split controls"):
+        item = _object(raw, "split-control record")
+        _exact_fields(item, required={"vertex_id", "edge_id"}, name="split-control record")
+        vertex_id = _positive_integer(item["vertex_id"], "split control vertex ID")
+        edge_id = _positive_integer(item["edge_id"], "split control edge ID")
+        if vertex_id in seen:
+            raise GeometryError(f"duplicate split control {vertex_id}")
+        if vertex_id not in geometry.construction_vertices:
+            raise GeometryError(f"split control {vertex_id} is not a construction vertex")
+        seen.add(vertex_id)
+        geometry._retired_controls[vertex_id] = (edge_id,)  # noqa: SLF001
+    for raw in _list(record["records"], "retired controls"):
+        item = _object(raw, "retired-control record")
+        _exact_fields(item, required={"vertex_id", "replaced_edges"}, name="retired-control record")
+        vertex_id = _positive_integer(item["vertex_id"], "retired control vertex ID")
+        if vertex_id in seen:
+            raise GeometryError(f"duplicate retired control {vertex_id}")
+        seen.add(vertex_id)
+        edges = tuple(
+            _positive_integer(value, "retired control edge ID")
+            for value in _list(item["replaced_edges"], "retired control edges")
+        )
+        if not edges or vertex_id in geometry.construction_vertices:
+            raise GeometryError(f"retired control {vertex_id} has no authored provenance")
+        geometry._retired_controls[vertex_id] = edges  # noqa: SLF001
+    errors = [
+        message for vertex_id in sorted(seen)
+        for message in geometry._retired_control_errors(vertex_id, geometric=True)  # noqa: SLF001
+    ]
+    if errors:
+        raise GeometryError("; ".join(errors))
+    for value in _list(record["ended"], "ended controls"):
+        vertex_id = _positive_integer(value, "ended control vertex ID")
+        if vertex_id in seen or vertex_id not in geometry.vertices:
+            raise GeometryError(f"ended control {vertex_id} is duplicated or missing")
+        seen.add(vertex_id)
+        geometry._retired_controls[vertex_id] = ()  # noqa: SLF001
+
+
 def _decode_additive_kernel_state(
     document: Mapping[str, object], geometry: GeometryModel
 ) -> None:
@@ -2129,6 +2221,8 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
                     "extension keys must be non-empty namespaces containing ':'"
                 )
             _json_value(value)
+        if not current and _is_kernel_retired_controls(extensions.get(_RETIRED_CONTROLS_EXTENSION)):
+            raise GeometryError(f"extension {_RETIRED_CONTROLS_EXTENSION!r} needs a current schema")
         if "anygeometry:intersection_planning" in extensions:
             # Topology-certified planning record (ADR-T2 v2 section 7 row 3, matrix row 14):
             # missing or mismatched route identity fields are rejected at load.
@@ -2158,6 +2252,13 @@ def from_dict(document: Mapping[str, Any]) -> GeometryModel:
         _decode_semantics(document, geometry, strict=strict_document)
         if current:
             _decode_additive_kernel_state(document, geometry)
+        if current and _is_kernel_retired_controls(
+            geometry._serialization_extensions.get(_RETIRED_CONTROLS_EXTENSION)  # noqa: SLF001
+        ):
+            _decode_retired_controls(
+                geometry._serialization_extensions.pop(_RETIRED_CONTROLS_EXTENSION),  # noqa: SLF001
+                geometry,
+            )
         if version >= 2 and "features" in document:
             geometry._install_feature_history(  # noqa: SLF001
                 _decode_feature_history(

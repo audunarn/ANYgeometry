@@ -289,7 +289,9 @@ def test_a_plate_with_a_hole(box, hole_inside):
         assert set(result.original_boundary_edges) == {e for e, s in result.source_edges.items() if s[0] in arcs}
         assert assert_audit_provenance(model, result) == 0
     else:
-        assert assert_audit_provenance(model, result, imprint_via_vertices=True) >= 1
+        # Arc control ownership (docs/ARC_CONTROL_OWNERSHIP.md): these via points come from split_edge, so they
+        # are control-only and raise no VERTEX_FACE_INTERIOR; every other finding still lifts.
+        assert assert_audit_provenance(model, result, imprint_via_vertices=True) == 0
     assert_inside(result)
 
 

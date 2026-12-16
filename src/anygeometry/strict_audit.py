@@ -1295,6 +1295,10 @@ class _StrictAuditState:
                         add_sheet(sheet_id)
                     for member_id in part.member_ids:
                         add_member(member_id)
+            elif kind == "vertex":
+                # only points with a split_edge control record can change role here
+                if identifier in getattr(self.model, "_retired_controls", ()):
+                    add_vertex(identifier, dependants=False)
             elif kind == "sheet":
                 add_sheet(identifier)
             elif kind == "face_use":
@@ -1405,7 +1409,7 @@ class _StrictAuditState:
         if callable(role_getter):
             role = role_getter(vertex_id)
             value = getattr(role, "value", role)
-            if str(value) in {"curve_control", "construction"}:
+            if str(value) in {"curve_control", "construction", "retired_control"}:
                 return True
             if str(value) in {"topological", "mixed"}:
                 return False

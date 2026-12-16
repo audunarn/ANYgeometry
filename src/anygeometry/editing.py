@@ -542,6 +542,10 @@ def _copy_structural_closure(
                 None if old_part_id is None else part_map[old_part_id]
             ),
         )
+        destination._adopt_split_control(  # noqa: SLF001
+            source, old_vertex_id, entity_mapping[EntityRef("vertex", old_vertex_id)].id,
+            lambda edge: getattr(entity_mapping.get(EntityRef("edge", edge)), "id", None),
+        )
     # ``_put_structural`` maintains every reverse-incidence bucket above. The
     # surrounding owner transaction validates the complete changed structural
     # closure at commit, so no full destination-model rebuild or scan is

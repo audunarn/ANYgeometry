@@ -706,6 +706,9 @@ def extract_model_closure(
                     (ids["vertex"][source_id],),
                     part_id=(None if part_id is None else ids["part"].get(part_id)),
                 )
+                work._adopt_split_control(  # noqa: SLF001
+                    geometry, source_id, ids["vertex"][source_id], ids["edge"].get
+                )
 
         # Copy only mapped neutral-geometry semantics; source-local IDs can
         # never leak into the detached model.
