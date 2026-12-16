@@ -219,3 +219,25 @@ requires it to read the same authored curve, else `angular_loop_source`).
 * Low (not changed): a reversed linear CIC near its branch transition is decided on the authored curve, which can
   differ from the re-rounded copy by more than the tolerance at ordinary scale. That is C4 by design; main refused
   every CIC loop bind, so this is no change against main.
+
+## 9. Codex review round 2 (GPT-6.3 Astra, on ce1aad8)
+
+Two High, four Medium, one Low. Fixed in the next commit, each with a regression that fails on ce1aad8:
+
+* High 1 and 2: main's route now answers a loop holding a `both_sine` CIC, on any support (a Cone with equal radii
+  too), only when its bound walk proves it closed at the requested tolerance (C1, C2: `require_closed`); a loop
+  that does not bind refuses (typed). This supersedes the section 8 limit (main's connector closure).
+* M6: `AngularLoop.require_closed` drops enclosures formed from a changed storage on refusal and cancellation (the
+  `classify` discipline).
+* M3: the float cycle probe and the float hole-ownership probe read the authored curve of a registered reversed copy
+  or double reversal (`_probe_station`).
+* L7: the bind snapshot records the direction of each registered path.
+
+Open, owner decision (owner question 6): M4 (junction ordering jets read the arrangement copy) and M5 (an unsplit
+forward CIC becomes `subcurve(0., 1.)`, whose anchors can differ in the last bit; a cycle that traverses it backwards
+makes an unregistered reversal). Both extend C4 from the authored loop's own uses to every arrangement traversal.
+Neither is a change against main (main read the copies on these paths too). Fixing them changes arrangement
+topology inputs (ordering endpoints, edge curve objects), so it is result-changing beyond this gap and is left for
+the owner: either C4 covers arrangement traversals (keep authored CIC objects through the arrangement, register
+cycle reversals, resolve ordering endpoints through the registry), or C4 stays membership-only and these remain
+documented limits. This is the third review round in which provenance gaps of this kind were found.
