@@ -617,6 +617,19 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
     else:
         start, sweep = curve.start, curve.sweep
     matrix = None if curve.transform == IDENTITY else [[_F(v) for v in row] for row in curve.transform]
+    # G35: every rounding model below is relative to the magnitudes of the terms the evaluator sums; it holds only
+    # while no binary64 intermediate can overflow. A term-magnitude scale (an upper bound of every partial sum and
+    # product the model charges) at or above ``2^1000`` is not modelled: the box refuses (``decide``), whichever
+    # candidate would bound it (an intermediate ``inf`` can publish ``inf`` or cancel to ``nan``).
+    scale_limit = _F(2**1000)
+
+    class Overflow(Exception):
+        pass
+
+    def bounded(*scales):
+        """G36: a pure size PREDICATE (it charges nothing): every given magnitude is below ``2^1000``."""
+        if any(scale >= scale_limit for scale in scales):
+            raise Overflow()
 
     def variable(engine, lo, hi):
         if not data.angular:
@@ -661,6 +674,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value = engine.add(row[3], engine.add(engine.mul(row[0], local[0]), engine.add(
                 engine.mul(row[1], local[1]), engine.mul(row[2], local[2]))))
             scale = abs(row[3])+sum(abs(row[j])*_magnitude(local[j]) for j in range(3))
+            bounded(scale, abs(row[3])+sum(abs(row[j]) for j in range(3)))
             result.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
         return result
 
@@ -771,6 +785,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 trig_d = abs(d_rows[1][i])+abs(d_rows[2][i])
                 inner = sum(abs(row[i]) for row in d_rows)
                 terms = abs(base[i])+abs(p_rows[0][i])+trig_p+size*inner
+                bounded(terms, size, inner, size*inner)
                 error.append((5*u*trig_p+size*u*(5*trig_d+3*inner)+4*u*terms*(1+5*u))*(1+_F(1, 2**40)))
             return point, error
 
@@ -808,8 +823,10 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     d = engine.add(d_rows[0][i], engine.add(engine.mul(d_rows[1][i], cosine),
                                                             engine.mul(d_rows[2][i], sine)))
                     value = engine.add(base[i], engine.add(p, engine.mul(s, d)))
+                    inner = sum(abs(row[i]) for row in d_rows)
                     scale = (abs(base[i])+sum(abs(row[i]) for row in p_rows)
-                             + _magnitude(s)*sum(abs(row[i]) for row in d_rows))
+                             + _magnitude(s)*inner)
+                    bounded(scale, _magnitude(s), inner)
                     point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
                 if not within(engine, world(engine, point)):
                     return False
@@ -899,6 +916,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 least, most = _bernstein_range(rows_p[i], lo, hi)
                 point.append(engine.add(engine.box(least, most), engine.mul(s, direction[i])))
                 scale = abs(base[i])+max(abs(least), abs(most))+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 error.append(_FLOAT_ALLOWANCE*p_slack[i]+4*_FLOAT_ALLOWANCE*(scale+_FLOAT_ALLOWANCE*p_slack[i]))
             return point, error
 
@@ -913,6 +931,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 p = engine.box(least-_FLOAT_ALLOWANCE*p_slack[i], most+_FLOAT_ALLOWANCE*p_slack[i])
                 value = engine.add(base[i], engine.add(p, engine.mul(s, direction[i])))
                 scale = abs(base[i])+_magnitude(p)+_magnitude(s)*abs(direction[i])
+                bounded(scale, _magnitude(s))
                 point.append(_widened(value, 4*_FLOAT_ALLOWANCE*scale))
             return within(engine, world(engine, point))
 
@@ -969,6 +988,46 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         similarity = _similarity_square(linear_map)
         first_gaps = [remainders(mu_, m_1, l_1, c_1) for mu_ in _ratio_candidates(
             pulled, m_1, () if similarity is None else (similarity,))]
+    # G34: a PLANE second support ``L2(x) = 2 l.x + c`` (zero matrix): the face may lie in the ideal of the carrier and
+    # the plane (``F' = mu1 Q1 + L2 M``, e.g. tilted rulings over a circular section cut by a plane parallel to it), and
+    # then the termwise bound of ``D1 = F' - mu1 Q1`` loses the cancellation the plane imposes. ``D1`` is split exactly
+    # along the plane: with ``k`` the plane's largest normal coordinate and ``y = x - delta e_k`` on the plane
+    # (``delta = L2(x) / (2 l_k)``), ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk`` where ``R(x) = D1(y)`` is the
+    # exact restriction of ``D1`` to the plane (rationals, zero in the ideal case); ``mu1`` is also taken from the
+    # restrictions of ``F'`` and ``Q1`` to the plane. ``|L2|`` at the published point is the second support's own
+    # charged bound (``charged``).
+    plane_gaps = []
+
+    def sum_boxes(engine, items):
+        total = items[0]
+        for item in items[1:]:
+            total = engine.add(total, item)
+        return total
+    if first_form is not None and linear_plan and not any(any(row) for row in m_q):
+        k = max(range(3), key=lambda i: abs(l_q[i]))
+        if l_q[k]:
+            # x = P x + t on the plane (row k replaced by the solved coordinate, column k zero)
+            beta = [_F(0) if j == k else -l_q[j]/l_q[k] for j in range(3)]
+            project = [[beta[j] if i == k else _F(int(i == j and j != k)) for j in range(3)] for i in range(3)]
+            shift = [-c_q/(2*l_q[k]) if i == k else _F(0) for i in range(3)]
+
+            def restricted(m_):
+                return [[sum(project[a][i]*m_[a][b]*project[b][j] for a in range(3) for b in range(3))
+                         for j in range(3)] for i in range(3)]
+            (m_1, l_1, c_1), _first_coefficients = first_form
+            mus = [gap[0] for gap in first_gaps]
+            for mu_ in _ratio_candidates(restricted(pulled), restricted(m_1)):
+                if mu_ not in mus:
+                    mus.append(mu_)
+            for mu_ in mus:
+                _mu, d_m, d_l, d_c = remainders(mu_, m_1, l_1, c_1)
+                dm_t = [sum(d_m[i][j]*shift[j] for j in range(3)) for i in range(3)]
+                r_l = [face_engine.add(sum(project[a][i]*dm_t[a] for a in range(3)), sum_boxes(
+                    face_engine, [face_engine.mul(project[a][i], d_l[a]) for a in range(3)])) for i in range(3)]
+                r_c = face_engine.add(sum(shift[i]*dm_t[i] for i in range(3)), face_engine.add(
+                    d_c, face_engine.mul(2, sum_boxes(face_engine, [face_engine.mul(shift[i], d_l[i])
+                                                                    for i in range(3)]))))
+                plane_gaps.append((mu_, (restricted(d_m), r_l, r_c), (d_m, d_l), k, abs(2*l_q[k])))
     radius_start = r0
 
     def positive(engine, lo, hi):
@@ -1032,22 +1091,33 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         point, error = local_point(engine, lo, hi, s)
         moved = [_widened(point[i], error[i]) for i in range(3)]
         bounds = []
-        if second_gaps:
-            bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
-                     + gap_a*size*size+gap_b*size+gap_c_)
-            bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
+        if second_gaps or plane_gaps:
+            # ``|Q|`` at every published point of the box (``Q`` the plan's second quadric)
+            second_bound = (value+slope*ds+_magnitude(a)*ds*ds+ea*size*size+eb*size+ec
+                            + gap_a*size*size+gap_b*size+gap_c_)
+            second_bound += _quadric_gradient_bound(engine, m_q, l_q, point, error)
             for mu, gap_m, gap_l, gap_c in second_gaps:
-                bounds.append(abs(mu)*bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
-        if first_gaps:
+                bounds.append(abs(mu)*second_bound+_quadric_value_bound(engine, gap_m, gap_l, gap_c, moved))
+        if first_gaps or plane_gaps:
             # G30: the published point against the ruling carrier: ``Q1`` along the float ruling at ``s`` (exact
             # stored-row residual, any ``s``), the point's rounding (gradient), and the transform's deviation
             # from mapping the carrier onto the face, ``D1`` (term magnitudes; zero for an exact preserver).
             (m_1, l_1, _c_1), first_coefficients = first_form
             a_1, b_1, c_1 = (exact_trig(engine, poly, lo, hi) for poly in first_coefficients)
-            bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s), c_1)))
-                     + _quadric_gradient_bound(engine, m_1, l_1, point, error))
+            first_bound = (_magnitude(engine.add(engine.mul(a_1, engine.square(s)), engine.add(engine.mul(b_1, s),
+                                                                                                c_1)))
+                           + _quadric_gradient_bound(engine, m_1, l_1, point, error))
             for mu_1, gap_m1, gap_l1, gap_c1 in first_gaps:
-                bounds.append(abs(mu_1)*bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+                bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, gap_m1, gap_l1, gap_c1, moved))
+        for mu_1, (r_m, r_l, r_c), (d_m, d_l), k, normal in plane_gaps:
+            # G34: ``D1(x) = R(x) + delta dD1/dx_k(y) + delta^2 D1_kk``, ``|delta| <= |L2(x)| / |2 l_k|`` and ``y``
+            # within ``|delta|`` of ``x`` along ``e_k``
+            delta = second_bound/normal
+            near_plane = [_widened(moved[i], delta) if i == k else moved[i] for i in range(3)]
+            derivative = engine.mul(2, engine.add(d_l[k], engine.add(engine.mul(d_m[k][0], near_plane[0]), engine.add(
+                engine.mul(d_m[k][1], near_plane[1]), engine.mul(d_m[k][2], near_plane[2])))))
+            bounds.append(abs(mu_1)*first_bound+_quadric_value_bound(engine, r_m, r_l, r_c, moved)
+                          + delta*_magnitude(derivative)+delta*delta*abs(d_m[k][k]))
         bound = min(bounds)
         absolute = [engine.add(plan_origin[i], moved[i]) for i in range(3)]
         world_point, world_error = [], []
@@ -1055,9 +1125,12 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
             value_ = engine.add(translation[i], engine.add(engine.mul(linear_map[i][0], absolute[0]), engine.add(
                 engine.mul(linear_map[i][1], absolute[1]), engine.mul(linear_map[i][2], absolute[2]))))
             world_point.append(engine.sub(value_, face_origin[i]))
-            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*(
-                abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))))
+            world_scale = abs(translation[i])+sum(abs(linear_map[i][j])*_magnitude(absolute[j]) for j in range(3))
+            bounded(world_scale)
+            world_error.append(_F(0) if matrix is None else 4*_FLOAT_ALLOWANCE*world_scale)
         if matrix is not None:
+            # G35: a Cylinder face's function does not depend on the axial coordinate, so its (finite, ``bounded``)
+            # axial rounding has a zero gradient there; a Cone's is charged through ``radius_low`` below
             bound += _quadric_gradient_bound(engine, m_f, l_f, world_point, world_error)
         if type(support) is Cylinder:
             radius_low = radius_start
@@ -1082,7 +1155,7 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
         ``s* = -c/b`` its quadratic is ``a s*^2`` (``b s* + c = 0``; ``a`` is the stored leading coefficient, zero for
         a plane), with derivative ``2 a s* + b``, and the quotient's rounding is at most ``u |s*|`` (charged as
         ``5u``). A box where ``b`` may vanish is undecided (the caller bisects or runs the evaluator itself)."""
-        if not second_gaps and not first_gaps:
+        if not second_gaps and not first_gaps and not plane_gaps:
             return False
         (a_e, ea), (b_e, eb), (c_e, ec), _radicand = coefficients(engine, lo, hi)
         a, b, c = (_widened(v, e) for v, e in ((a_e, ea), (b_e, eb), (c_e, ec)))
@@ -1138,6 +1211,8 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                     return True
                 if radicand.hi < 0 and near(engine, first, last):
                     return True
+        except Overflow:
+            return False        # G35: a reachable binary64 intermediate may overflow (not modelled): refuse
         except (_BudgetExhausted, ZeroDivisionError):
             pass
         values = _doubles(first, last, _CLAMP_DOUBLES)
@@ -1151,6 +1226,17 @@ def _clamped_radical_on_face(curve, support, tolerance, published=False) -> bool
                 return False
         return True
 
+    try:
+        # G35: the evaluator's coefficient sums (and the quadratic-root terms they feed) must stay far from overflow
+        if quadric:
+            for poly in (a_poly, b_poly, c_poly, d_poly):
+                bounded(2*sum(abs(v) for v in poly))
+        else:
+            bounded(2*abs(a0))
+            for power in (b_power, c_power, d_power):
+                bounded(2*max([abs(v) for v in (_bernstein(power) if len(power) > 1 else power)]+[_F(0)]))
+    except Overflow:
+        return False
     pending, spent = [(0, _F(0), _F(1))], 0
     while pending:
         depth, lo, hi = pending.pop()
@@ -1631,13 +1717,99 @@ def _require_trace_on_face(domain, curve, tolerance, check):
             proved = _clamped_radical_on_face(curve, support, tolerance, published=True)
         except (_BudgetExhausted, *_ADMISSION_ERRORS, AttributeError, GeometryError):
             proved = False
-    if proved:
+    if proved and _published_scale_ok(curve):
         return
     partial = getattr(domain, "_default_partial_trim", None)
     if partial is not None and partial[0] is None:
         raise _r4_trim.TrimMembershipRefusal(domain.face_id, "partial_trim_source", _PARTIAL_SOURCE_MISSING) from cause
     raise _r4_trim.TrimMembershipRefusal(domain.face_id, "main_route_trace",
                                          "retained trace is not proved on the face's surface") from cause
+
+
+def _published_scale_ok(curve) -> bool:
+    """G36/G37: an accepted QuadricIntersectionCurve/BezierQuadricCurve trace is only kept when its evaluator cannot
+    overflow: every proof above (exact-branch certificate or published-point bound) reasons about real or relatively
+    rounded values, and an intermediate ``inf`` publishes ``inf`` or ``nan`` (e.g. a transform row summing terms near
+    ``DBL_MAX``, or a ruling direction sum overflowing before a zero factor). A pure size predicate (it changes no
+    bound): the exact absolute sum of each group of stored data the evaluator combines is below ``2^1000`` (and every
+    stored double is finite), and the evaluator's published points at ``tau = k/1024`` (array path) and ``0, 1/2, 1``
+    (scalar path) are finite.
+
+    G37: the groups are chosen per type, explicitly (no attribute probing, no exception swallowed: an unexpected
+    error propagates instead of turning into a refusal or an accept):
+    - every QIC/BQC: the three affine rows of its transform (identity included);
+    - QuadricIntersectionCurve (first support RuledSupport or EllipticRuledSupport, normalised by the curve): the
+      plan's float ruling rows ``p_rows``/``d_rows``, its origin, ``A, B, C`` and the discriminant polynomial;
+    - BezierQuadricCurve: the plan's float origin and direction, ``a0`` and the exact ``A, B, C``/discriminant power
+      polynomials, and the directrix: BezierRuledSupport ``controls``; PlaneRuledSupport ``base``,
+      ``directrix_vector``, ``ruling``, ``t0``, ``length`` and ``relative_controls()``;
+    - G38: the first support is dispatched by ``isinstance`` (PlaneRuledSupport, then BezierRuledSupport, the only
+      bases the curve admits): a subclass is checked on the data its parent stores, read through the parent's own
+      accessors (a subclass overriding them is not modelled beyond that, as in the proof); any other type refuses;
+    - G38: every BernsteinForm the BQC evaluator runs (B, C, discriminant and directrix forms and their derivative
+      orders): the sums of its binomial-weighted ``forward`` and ``backward`` weights (the Horner partial sums are
+      bounded by them, ratio at most 1), so a high-degree directrix whose weights overflow refuses.
+    Other curve types reaching ``_require_trace_on_face`` (LinePath, BezierPath, EllipticArc,
+    CylinderIntersectionCurve) are outside this guard and pass unchanged (their own exact certificates). Fail-closed
+    limit: a trace finite at those stations whose root ``s`` alone overflows between them relies on the
+    published-point proof's own size guard where that proof ran."""
+    from .branch_algebra import BezierRuledSupport
+    from .plane_ruled import PlaneRuledSupport
+    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)) and type(curve) not in (
+            QuadricIntersectionCurve, BezierQuadricCurve):
+        return False            # G39: a curve subclass is uncertified by the exact-type dispatch; fail closed here too
+    if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
+        return True
+    limit = Fraction(2**1000)
+
+    def values_of(value):
+        if isinstance(value, (int, float, Fraction, np.floating, np.integer)):
+            return [value]
+        found = []
+        for item in value:
+            found.extend(values_of(item))
+        return found
+
+    def small(group):
+        total = Fraction(0)
+        for value in values_of(group):
+            if isinstance(value, (float, np.floating)) and not math.isfinite(float(value)):
+                return False
+            total += abs(Fraction(value))
+        return total < limit
+
+    if type(curve) is BezierQuadricCurve and not isinstance(curve.first, (PlaneRuledSupport, BezierRuledSupport)):
+        return False            # G38: an unknown base type refuses before any of its data is read
+    plan = curve.plan()
+    fs = plan.floats()
+    groups = [list(row) for row in curve.transform[:3]]
+    if type(curve) is QuadricIntersectionCurve:
+        groups.extend([fs.p_rows, fs.d_rows, fs.origin, *fs.abc[0], fs.disc[0]])
+    else:
+        groups.extend([fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc])
+        first = curve.first
+        # G38: subclasses are checked on the data their parent class stores (read through the parent's own
+        # accessors, as the proof reads it); an unknown base type refuses
+        if isinstance(first, PlaneRuledSupport):
+            groups.extend([first.base, first.directrix_vector, first.ruling, [first.t0, first.length],
+                           PlaneRuledSupport.relative_controls(first)])
+        elif isinstance(first, BezierRuledSupport):
+            groups.append(first.controls)
+        else:
+            return False
+        # G38: the evaluator's Bernstein forms run a Horner recurrence on BINOMIAL-weighted coefficients with a ratio
+        # of at most 1 before rescaling, so every partial sum is bounded by the sum of the stored weights of the side
+        # it uses (``forward``/``backward``); each such sum (B, C, discriminant and directrix forms, every derivative
+        # order) must be below ``2^1000`` (a high-degree directrix overflows there although its coordinates are small)
+        for forms in (fs.B_forms, fs.C_forms, fs.D_forms, *fs.P_forms):
+            for form in forms:
+                groups.extend([form.forward, form.backward])
+    if not all(small(group) for group in groups):
+        return False
+    with np.errstate(all="ignore"):
+        points = [np.asarray(curve.evaluate(np.arange(1025)/1024.0), dtype=float)]
+        points.extend(np.asarray(curve.evaluate(t), dtype=float) for t in (0.0, 0.5, 1.0))
+    return all(bool(np.isfinite(point).all()) for point in points)
 
 
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
