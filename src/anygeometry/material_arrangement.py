@@ -2140,9 +2140,9 @@ class MaterialDomain:
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _default_partial_trim: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
-    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each reversed
-    # CylinderIntersectionCurve use of a partial Cylinder face (``alias = authored.subcurve(1., 0.)``), registered on
-    # the domain's stored chart so that loop spans read the exact authored anchors.
+    # Reversals ``from_model`` made (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each
+    # reversed use (``alias = authored.subcurve(1., 0.)``). The provenance is on the curve (``reversal_of``, section
+    # 13); this record gates the probe station and the arrangement's alias rule as before.
     _reversals: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _angular_chart_cache: _r4_default_order.StoredChart | None = field(

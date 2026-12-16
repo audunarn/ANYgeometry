@@ -883,8 +883,8 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
         if roots is None:
             return None
         normal = np.asarray(normal)
-        return tuple(_reflected_root(curve, t, lambda miss: abs(float(normal @ miss)) <= tolerance)
-                     for t in reversed(roots))
+        world = tolerance/float(np.linalg.norm(normal))          # the scalar band's world width
+        return tuple(_reflected_root(curve, t, _within(world)) for t in reversed(roots))
     normal = np.asarray(normal)
     if isinstance(curve, LinePath):
         start = float(normal @ curve.start-offset)
@@ -950,23 +950,29 @@ def _clamped(t):
     return min(1., max(0., float(t)))
 
 
+def _within(tolerance):
+    return lambda miss: float(np.linalg.norm(miss)) <= tolerance
+
+
 def _reflected_root(view, t, near):
-    """The parameter of ``view`` (a BackwardReading) for its source's parameter ``t``, when ``near`` accepts the
-    displacement between the two evaluated points; otherwise a refusal (design section 13, Codex revcurve r1 H4)."""
+    """The parameter of ``view`` (a BackwardReading) for its source's parameter ``t``, when the world displacement
+    between the two evaluated points passes ``near``; otherwise a refusal (design section 13, Codex revcurve r1 H4,
+    B r1 H1: the whole displacement, not its normal component)."""
     mapped = 1-t
     if not near(view.evaluate(_clamped(mapped))-view.source.evaluate(_clamped(t))):
         raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
     return mapped
 
 
-def _authored_terms(curves, own, authored, contact):
+def _authored_terms(curves, own, authored, contact, holds):
     """Design section 13, F2: a predicate on reversed curves decided on their authored curves.
 
     ``curves`` are the curves asked about, ``own`` main's answer on them (tuples of their parameters), ``authored``
-    the answer on their authored curves ``(authored, reverse)`` (tuples of authored parameters). Main's answer is
-    kept when it is the authored answer: the same number of contacts, and each of main's (in order) within
-    ``contact`` of the authored contact. Otherwise the authored answer is returned, each parameter reflected onto
-    the asked curve where it reads backwards, and refused when the reflected parameter misses the contact."""
+    the answer on their authored curves (tuples of authored parameters). Main's answer is kept when it is the
+    authored answer: the same number of contacts, and each of main's (in order) within ``contact`` of the authored
+    contact. Otherwise the authored answer is returned, each parameter reflected onto the asked curve where it reads
+    backwards; a returned contact must satisfy the predicate's own contract ``holds`` on the returned parameters
+    (B r1 H2), else the predicate refuses."""
     readings = [authored_reading(curve) for curve in curves]
     def point(curve, t):
         return curve.evaluate(_clamped(t))
@@ -978,29 +984,32 @@ def _authored_terms(curves, own, authored, contact):
         return tuple(own)
     result = []
     for item in authored:
-        mapped = []
-        for curve, (source, reverse), t in zip(curves, readings, item):
-            value = 1-t if reverse else t
-            if not contact(point(curve, value)-point(source, t)):
-                raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
-            mapped.append(value)
-        result.append(tuple(mapped))
+        mapped = tuple(1-t if reverse else t for (_source, reverse), t in zip(readings, item))
+        if not holds(mapped):
+            raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
+        result.append(mapped)
     return tuple(result)
 
 
 def point_parameters(curve, point, *, tolerance=1e-10):
     """``_point_parameters_main``; a reversed curve (design section 13) is decided on its authored curve."""
+    point = np.asarray(point, dtype=float)
+    on = lambda t: float(np.linalg.norm(curve.evaluate(_clamped(t))-point)) <= tolerance
     if type(curve) is BackwardReading:
-        within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
-        return tuple(_reflected_root(curve, t, within)
-                     for t in point_parameters(curve.source, point, tolerance=tolerance))
+        found = []
+        for t in point_parameters(curve.source, point, tolerance=tolerance):
+            mapped = _reflected_root(curve, t, _within(tolerance))
+            if not on(mapped):
+                raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
+            found.append(mapped)
+        return tuple(found)
     own = _point_parameters_main(curve, point, tolerance=tolerance)
     source, _reverse = authored_reading(curve)
     if source is curve:
         return own
     authored = _point_parameters_main(source, point, tolerance=tolerance)
-    within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
-    return tuple(t for (t,) in _authored_terms((curve,), [(t,) for t in own], [(t,) for t in authored], within))
+    return tuple(t for (t,) in _authored_terms((curve,), [(t,) for t in own], [(t,) for t in authored],
+                                              _within(tolerance), lambda values: on(values[0])))
 
 
 def _point_parameters_main(curve, point, *, tolerance=1e-10):
@@ -1188,8 +1197,9 @@ def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     if sources[0] is first and sources[1] is second:
         return own
     authored = _curve_junctions_main(*sources, tolerance=tolerance, cancellation_check=cancellation_check)
-    within = lambda miss: float(np.linalg.norm(miss)) <= tolerance
-    return _authored_terms((first, second), own, authored, within)
+    meets = lambda values: float(np.linalg.norm(first.evaluate(_clamped(values[0]))
+                                                -second.evaluate(_clamped(values[1])))) <= tolerance
+    return _authored_terms((first, second), own, authored, _within(tolerance), meets)
 
 
 def _curve_junctions_main(first, second, *, tolerance=1e-10,cancellation_check=None):

@@ -434,18 +434,22 @@ two defect classes in it. Some decisions mixed stored-angle and authored reads, 
 * No other reader changes.
 
 **Representation.**
-* `subcurve(lower, upper)` returns main's stored piece. A backward piece (`upper < lower`) carries `reversal_of` =
-  the forward piece `subcurve(upper, lower)`, which is the curve itself for `1 .. 0`. A forward piece of a reversed
-  curve carries `reversal_of` = the reflected piece of its source, `source.subcurve(1 - upper, 1 - lower)`.
-  `reversal_of` can therefore be a chain. `authored_reading(curve)` walks the chain and returns the authored curve
-  and the parity: a double reversal reads its authored curve forwards, and keeps main's re-re-rounded fields.
+* `subcurve(lower, upper)` returns main's stored piece. A backward piece (`upper < lower`) reads the forward piece
+  `subcurve(upper, lower)` backwards, which is the curve itself for `1 .. 0`. A forward piece of a reversed curve
+  reads the reflected piece of its source, `source.subcurve(1 - upper, 1 - lower)`, backwards. The reflection must
+  be exact: `1 - t` must be representable at both ends.
+* The provenance is normalized onto the authored curve (Codex B r1 L2), so a chain is at most two deep however
+  often a curve is reversed. A curve that reads its authored curve backwards holds that curve in `reversal_of`. A
+  curve that reads it forwards (a double reversal, which keeps main's re-re-rounded fields) holds the authored
+  curve's reversal. `authored_reading(curve)` returns the authored curve and the direction.
 * Construction enforces the traversal invariant (Codex r1 M1). The type and carrier must match the source, the
   sweeps must have opposite signs, and the exact stored end angles must match the source's swapped ends within a
   rounding slack of `2**-44 (1 + |angles|)`. On a branch, the regularized (square or sine) ends must match swapped.
   `replace(arc, reversal_of=arc)` and a copy with an edited angle are refused.
-* A piece whose reflection is not faithful is main's copy without provenance, read on its stored geometry as on
-  main. The reflection is not faithful when it collapses, or when `fl(1 - t)` lands on an end that the piece does not
-  have (Codex r1 H3: `copy.subcurve(2**-55, 1.)` of a both_sine branch).
+* A piece whose reflection is not exact is main's copy without provenance, read on its stored geometry as on main.
+  Examples: `copy.subcurve(2**-55, 1.)`, where `fl(1 - 2**-55)` is 1, on a both_sine branch (Codex r1 H3) and on a
+  linear branch (B r1 M1).
+* The carrier of an EllipticArc subclass is the ellipse's (B r1 L1).
 * `reversal_of` takes part in equality, hashing, the definition checksum (`omit_none`, so a forward curve's
   checksum is unchanged), the bind snapshot (`stored_geometry`) and both planning codecs. Arrangement shortcuts
   skip it.
@@ -455,19 +459,24 @@ two defect classes in it. Some decisions mixed stored-angle and authored reads, 
 * Section 11's loop readers (`_registered`, `_authored`; spans, probes, closure, NativePartialLoop) resolve the
   chain instead of the chart registry. Retired: `register_reversal`, the chart's `_reversals` dict,
   `_register_reversals`, and the `_chain_loop` double-reversal bookkeeping. `_probe_station` and
-  `_registered_alias` keep main's gating by the domain's own reversals. `station_uv` and `_Span.bind` read the
+  `_registered_alias` keep main's gating by the domain's own reversals. An R3 parameter source (the model's curve,
+  which may itself be a reversal) must read the same authored curve, in the direction its anchors state (B r1 M2).
+  `station_uv` and `_Span.bind` read the
   stored fields, as on main, so a station and its publication error are always on the same curve (Codex r1 H1-H3).
 * F1. On a Cylinder or Cone support, main's float ray parity reads each reversed path through a reader-local
   backward view, `BackwardReading(authored)`. Its roots, points and tangents are the authored curve's. It has no
   stored angles, so a reader of them fails instead of mixing two curves. `plane_roots` and `point_parameters` of a
   view are the authored curve's, reflected. A reflected root is refused when its point misses the authored contact
-  (Codex r1 H4). `_cylinder_loop_admitted` takes a reversed arc's stations on the authored arc at the exact
+  by more than the tolerance in world distance (Codex r1 H4). The whole displacement is measured, not its normal
+  component (B r1 H1). `_cylinder_loop_admitted` takes a reversed arc's stations on the authored arc at the exact
   parameters 1, 1/2 and 0, with its direction reversed.
 * F2. `curve_junctions` and `point_parameters` decide a reversed curve on its authored curve. Main's answer on the
   copy is kept, bit for bit, when it is the authored answer: the same number of contacts, each within the tolerance
-  of the authored contact. Otherwise the authored contacts are returned, reflected onto the copy. A reflected
-  parameter whose copy point misses the authored contact by more than the tolerance is refused (H4: the contact at
-  2**-55 reflects to the copy's end, 7.45e-9 away). This covers `_clip_intervals`, incidence and seam admission.
+  of the authored contact. Otherwise the authored contacts are returned, reflected onto the copy. Each returned
+  contact must satisfy the predicate on the returned parameters, otherwise the predicate refuses (H4: the contact at
+  2**-55 reflects to the copy's end, 7.45e-9 away). For `point_parameters` that is the distance to the query point,
+  and for `curve_junctions` the distance between the two curves' points (B r1 H2). This covers `_clip_intervals`,
+  incidence and seam admission.
 * F3. On a Cylinder or Cone support, a reversed path contributes the negated Green integral of its authored curve
   (`_integrate_loop`, `orient`). The other paths are summed as before.
 
@@ -496,6 +505,17 @@ Measured: see the PR (corpus digests, paired full suite).
   LineRange reversals are exact.
 * `_cylinder_loop_admitted` now reads the authored arc, but no verdict difference was found on the r5 face. Its
   regression checks which curve it reads.
+
+**Codex review of option B, round 1 (GPT-6.3 Astra, high, on 67d0369).** Two High, two Medium and two Low
+findings, all reproduced and all fixed in the next commit. Each has a regression that fails on 67d0369.
+* H1: `test_reflected_plane_root_is_checked_in_world_distance` and
+  `test_forced_parity_keeps_the_boundary_of_a_wide_reversed_arc[True]` (the reversed orientation had answered
+  Outside where main answers Boundary).
+* H2: `test_reflected_contacts_satisfy_the_tolerance_on_the_returned_parameters`.
+* M1: `test_a_linear_piece_with_an_inexact_reflection_has_no_provenance`.
+* M2: `test_a_reversed_model_curve_keeps_its_r3_source_identity`.
+* L1: `test_a_subclass_arc_reverses`.
+* L2: `test_repeated_reversal_keeps_a_short_chain`.
 
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.

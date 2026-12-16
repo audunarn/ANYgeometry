@@ -691,9 +691,13 @@ def _authored(chart, path):
         return curve, False
     _alias, authored, reversed_ = entry
     source = getattr(path, "parameter_source", None)
-    if source is not None and (source.curve is not authored
-                               or (source.start, source.end) != ((1, 0) if reversed_ else (0, 1))):
-        chart.refuse("angular_loop_source", "reversed span lost its authored anchors")
+    if source is not None:
+        # The r3 source is the model's curve, which may itself be a reversal (B r1 M2): it must read the same
+        # authored curve, and the path must read the source in the direction its anchors state.
+        held, held_reverse = authored_reading(source.curve)
+        if (held is not authored
+                or (source.start, source.end) != ((1, 0) if reversed_ != held_reverse else (0, 1))):
+            chart.refuse("angular_loop_source", "reversed span lost its authored anchors")
     return authored, reversed_
 
 

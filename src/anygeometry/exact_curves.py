@@ -68,7 +68,7 @@ def _reversal_consistent(curve, source):
     parameter rounds onto an end (r1 H3)."""
     if type(source) is not type(curve):
         return False
-    carrier = (("center", "u_vector", "v_vector") if type(curve) is EllipticArc
+    carrier = (("center", "u_vector", "v_vector") if isinstance(curve, EllipticArc)
                else ("first", "second", "branch", "transform"))
     if any(getattr(source, name) != getattr(curve, name) for name in carrier):
         return False
@@ -94,23 +94,34 @@ def _subcurve(curve, lower, upper, piece):
     """``curve.subcurve(lower, upper)``: main's stored piece ``piece(lower, upper)`` (without provenance), carrying
     ``reversal_of`` when it reads a curve backwards. A backward piece reads the forward piece ``subcurve(upper,
     lower)`` backwards (the curve itself for ``1 .. 0``); a forward piece of a reversed curve reads the reflected
-    piece of its source backwards. Where that reflection is not faithful (it collapses, or ``fl(1 - t)`` lands on an
-    end the piece does not have) the piece is main's copy without provenance."""
+    piece of its source backwards. The reflection must be exact (``1 - t`` representable at both ends); otherwise the
+    piece is main's copy without provenance (Codex revcurve r1 H3, B r1 M1).
+
+    The provenance is normalized onto the authored curve (B r1 L2): a curve reading its authored curve backwards
+    holds that curve; one reading it forwards (a double reversal) holds the authored curve's reversal. A chain is at
+    most two deep, however often a curve is reversed."""
     lower, upper = _parameters((lower, upper))
     result = piece(lower, upper)
     lower, upper = float(lower), float(upper)
     if upper < lower:
         source = curve if (upper, lower) == (0., 1.) else curve.subcurve(upper, lower)
     elif curve.reversal_of is not None:
+        low, high = 1.-upper, 1.-lower
+        if Fraction(low) != 1-Fraction(upper) or Fraction(high) != 1-Fraction(lower):
+            return result
         try:
-            low, high = 1.-upper, 1.-lower
             source = (curve.reversal_of if (low, high) == (0., 1.)
                       else curve.reversal_of.subcurve(low, high))
         except GeometryError:
             return result
     else:
         return result
-    return replace(result, reversal_of=source) if _reversal_consistent(result, source) else result
+    authored, reverse = authored_reading(source)
+    if reverse:                                     # the result reads the authored curve forwards
+        authored = authored.subcurve(1., 0.)
+        if authored.reversal_of is None:
+            return result
+    return replace(result, reversal_of=authored) if _reversal_consistent(result, authored) else result
 
 
 def authored_reading(curve):

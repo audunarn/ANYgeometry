@@ -263,3 +263,124 @@ def test_stage_value_codec_carries_the_reversal_source():
             back = decode_value(encode_value(copy, codec=codec), codec=codec)
             assert back == copy and back.reversal_of == curve
             assert np.array_equal(back.evaluate(1.), copy.evaluate(1.))
+
+
+# --- Codex review of option B, round 1 (gpt-6.3-astra, on 67d0369) ----------------------------------------------
+
+
+def _answers_or_refuses(call, holds):
+    """A reflected contact is returned only when it satisfies the predicate on the returned parameters; otherwise
+    the predicate refuses (GeometryError)."""
+    try:
+        found = call()
+    except GeometryError:
+        return
+    assert all(holds(item) for item in found)
+
+
+def _wide_arc():
+    return EllipticArc((0, 0, 0), (1e7, 0, 0), (0, 1e7, 1), 0., 3.)
+
+
+def test_reflected_plane_root_is_checked_in_world_distance():
+    """B r1 H1: the reflected root of a backward view missed the authored contact by 1.16e-9 in the plane while its
+    normal component passed a 1e-10 band."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = _wide_arc()
+    view = reading(arc.subcurve(1., 0.))
+    level = math.sin(.125)
+    contact = arc.evaluate(1/24)
+    _answers_or_refuses(lambda: plane_roots(view, (0, 0, 1), level, tolerance=1e-10),
+                        lambda t: np.linalg.norm(view.evaluate(float(t)) - contact) <= 1e-10)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_forced_parity_keeps_the_boundary_of_a_wide_reversed_arc(reverse):
+    """B r1 H1 through the membership route: the reversed orientation answered Outside where main and the forward
+    orientation answer Boundary; it must answer Boundary or refuse."""
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, _run_in_frame
+
+    main = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1e7, 2., 0., 3.)
+    bottom = _wide_arc()
+    top = EllipticArc((0, 0, 1.5), (1e7, 0, 0), (0, 1e7, 0), 3., -3.)
+    ends = [tuple(c.evaluate(t)) for c in (bottom, top) for t in (0., 1.)]
+    curves = (bottom, LinePath(ends[1], ends[2]), top, LinePath(ends[3], ends[0]))
+    if reverse:                                     # from_model's reversal: exact lines, arcs read backwards
+        curves = tuple(LinePath(c.end, c.start) if type(c) is LinePath else c.subcurve(1., 0.) for c in curves[::-1])
+    domain = MaterialDomain(0, main, (tuple(ArrangementPath(c) for c in curves),))
+    uv = np.asarray((1/24, math.sin(.125)/2))
+    answer = _outcome(lambda: _run_in_frame(domain, "main", lambda: domain.contains_loop(
+        domain.boundaries[0], uv, 1e-10, boundary=True)))
+    inside = _outcome(lambda: _run_in_frame(domain, "main", lambda: domain.contains_loop(
+        domain.boundaries[0], uv, 1e-10, boundary=False)))
+    assert answer is True or (isinstance(answer, tuple) and answer[0] in ("GeometryError", "TrimMembershipRefusal"))
+    assert inside is not True                     # never Interior: the query lies on the boundary
+
+
+def _branch_pair():
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 5.)
+    second = Cylinder((0, 1, 0), (1, 0, 0), (0, 1, 0), 1., 5.)
+    return first, second
+
+
+def test_reflected_contacts_satisfy_the_tolerance_on_the_returned_parameters():
+    """B r1 H2: the authored contact (9e-9 away) reflected onto the copy's end returned a junction whose points are
+    1.6e-8 apart at tolerance 1e-8."""
+    first, second = _branch_pair()
+    arc = CylinderIntersectionCurve(first, second, 2**-55, 1., 1)
+    r = arc.subcurve(1., 0.)
+    q = arc.evaluate(0.) + [0, 0, 9e-9]
+    line = LinePath(tuple(q), tuple(q + [1, 0, 0]))
+    _answers_or_refuses(lambda: point_parameters(r, q, tolerance=1e-8),
+                        lambda t: np.linalg.norm(r.evaluate(float(t)) - q) <= 1e-8)
+    _answers_or_refuses(lambda: curve_junctions(r, line, tolerance=1e-8),
+                        lambda pair: np.linalg.norm(r.evaluate(float(pair[0])) - line.evaluate(float(pair[1]))) <= 1e-8)
+
+
+def test_a_linear_piece_with_an_inexact_reflection_has_no_provenance():
+    """B r1 M1: ``fl(1 - 2**-55)`` is 1 on a linear branch too; the piece is main's copy and keeps its own start."""
+    first, second = _branch_pair()
+    c = CylinderIntersectionCurve(first, second, 1., -1., 1)
+    p = c.subcurve(1., 0.).subcurve(2**-55, 1.)
+    assert p.reversal_of is None
+    assert 0. in point_parameters(p, p.evaluate(0.), tolerance=1e-10)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_reversed_model_curve_keeps_its_r3_source_identity(monkeypatch, reverse):
+    """B r1 M2: a model edge whose curve is itself a double reversal; with R3 source stations the reversed path's
+    parameter source (the model curve) reads the same authored arc."""
+    import test_reversed_curve_source as fixture
+    from anygeometry.r3_source_stations import experimental_source_station_identity
+
+    original = fixture._arc
+    monkeypatch.setattr(fixture, "_arc", lambda: original().subcurve(1., 0.).subcurve(1., 0.))
+    with experimental_source_station_identity():
+        domain, _rim, _bottom = fixture._domain(reverse)
+        assert domain.contains_loop(domain.boundaries[0], np.array([.25, .5]), 1e-8) is True
+
+
+def test_a_subclass_arc_reverses():
+    """B r1 L1: the carrier of an EllipticArc subclass is the ellipse's."""
+    class DerivedArc(EllipticArc):
+        pass
+
+    copy = DerivedArc((0, 0, 0), (1, 0, 0), (0, 1, 0)).subcurve(1., 0.)
+    assert type(copy) is DerivedArc and copy.reversal_of is not None
+
+
+def test_repeated_reversal_keeps_a_short_chain():
+    """B r1 L2: 1100 reversals exhausted the recursion limit; the chain is normalized onto the authored arc."""
+    from anygeometry.r4_published_span import stored_geometry
+
+    arc = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.)
+    curve = arc
+    for _ in range(1100):
+        curve = curve.subcurve(1., 0.)
+    depth, link = 0, curve
+    while link.reversal_of is not None:
+        depth, link = depth + 1, link.reversal_of
+    assert depth <= 2
+    hash(curve), curve.transformed(np.eye(4)), curve.subcurve(.25, .5), stored_geometry(curve)
