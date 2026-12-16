@@ -607,6 +607,17 @@ backward view or a curve with `reversal_of`); a reversed copy's plane search the
 offset and tolerance and otherwise evaluates as on main. Regressions that fail on cd289d9:
 `test_plane_roots_on_a_reversed_copy_gates_its_inputs`, `test_the_junction_helpers_gate_a_reversed_curve`.
 
+**Codex re-check, round 10 (on 31c1a2d).** The round-9 findings are fixed. One Medium: the round-9 gate on a
+reversed copy's `plane_roots` handed main converted values, and `astype(float)` of a negatively strided float64
+normal made a contiguous copy on which main's dot product rounded differently and lost a root; a Low: an int
+tolerance above 2**53 was rounded. On a reversed copy and in the public junction helpers the gate now only
+validates, and main runs on the caller's own values, so a reversed copy computes exactly as on main (option B).
+The binary64 rewrite stays where contract A decides it: the reflected-answer checks, the backward view's search,
+and the F2 decisions of `point_parameters` and `curve_junctions`. A second Low: the gate now recognises a backward
+view by isinstance, so a subclass passes it. Regressions that fail on 31c1a2d:
+`test_plane_roots_on_a_reversed_copy_computes_as_main[strided]` and `[huge-int-tolerance]`,
+`test_a_backward_view_subclass_passes_the_gate`.
+
 The two `test_decision_sites` failures new on the branch (71be8e7 against main 0cbea47) came from the wrapper:
 main's endpoint-identity tolerance compare moved into `_point_parameters_main`, and the inventory anchor B3
 (`tools/decision_audit.py`) now follows it.

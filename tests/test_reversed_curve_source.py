@@ -829,3 +829,43 @@ def test_the_junction_helpers_gate_a_reversed_curve():
                  lambda: ellipse_on_branch_supports(r, r, nat)):
         with pytest.raises(GeometryError):
             call()
+
+# --- Codex re-check, round 10 (on 31c1a2d): a reversed copy's gate validates and main runs on the caller's values --
+
+
+def _main_plane_roots(curve, normal, offset, tolerance):
+    """Main's plane_roots on the same copy, with the provenance removed (option B: the copy computes as on main)."""
+    from dataclasses import replace as _replace
+    from anygeometry.arrangement_geometry import plane_roots
+    return _outcome(lambda: plane_roots(_replace(curve, reversal_of=None), normal, offset, tolerance=tolerance))
+
+
+_UNIT = ((0, 0, 0), (1, 0, 0), (0, 1, 0))
+
+
+@pytest.mark.parametrize("frame, normal, offset, tolerance", [
+    (((0, 0, 0), (.1, .1, 3), (0, 1, -1)), np.full(3, .1)[::-1], .32000000000000006, 1e-12),   # B r10 M
+    (((0, 0, 2**53 + 4), (1, 0, 0), (0, 1, 0)), (0, 0, 1), 0, 2**53 + 3),                      # B r10 L
+    (_UNIT, [0., 1., 0.], np.float64(.5), np.float64(1e-12)),
+    (_UNIT, np.array([0, 1, 0]), 1, 0)], ids=["strided", "huge-int-tolerance", "float64", "int-array"])
+def test_plane_roots_on_a_reversed_copy_computes_as_main(frame, normal, offset, tolerance):
+    """B r10: the gate converted a strided float64 normal (main's dot product then rounded differently and lost a
+    root) and rounded an int tolerance; main now runs on the caller's own values."""
+    from anygeometry.arrangement_geometry import plane_roots
+    r = EllipticArc(*frame, 0., 1.).subcurve(1., 0.)
+    assert r.reversal_of is not None
+    assert _outcome(lambda: plane_roots(r, normal, offset, tolerance=tolerance)) == \
+        _main_plane_roots(r, normal, offset, tolerance)
+
+
+def test_a_backward_view_subclass_passes_the_gate():
+    """B r10 L: an exact-type check let a BackwardReading subclass skip the gate (raw UFuncTypeError for NaT)."""
+    from anygeometry.arrangement_geometry import line_curve_junctions
+    from anygeometry.exact_curves import BackwardReading
+
+    class _View(BackwardReading):
+        pass
+
+    view = _View(EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.))
+    with pytest.raises(GeometryError):
+        line_curve_junctions(LinePath((1., 0., 0.), (1., 0., 1.)), view, tolerance=np.timedelta64('NaT'))

@@ -878,16 +878,16 @@ def _angle_parameter(curve, angle):
 def _reversed(*curves):
     """Whether any curve is reversed: a reader-local backward view or a curve with reversal provenance (design
     section 13). Every public predicate of this module passes such a call through the decision-141 input gate."""
-    return any(type(curve) is BackwardReading or getattr(curve, "reversal_of", None) is not None for curve in curves)
+    return any(isinstance(curve, BackwardReading) or getattr(curve, "reversal_of", None) is not None
+               for curve in curves)
 
 
 def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=None):
     """Every curve/plane root; None denotes coincidence with the whole curve."""
     if type(curve) is not BackwardReading and _reversed(curve):
-        # A reversed copy evaluates as on main (option B); its inputs pass the same gate (B r9, decision 141).
-        tolerance = float(_finite_tolerance(tolerance))
-        normal = _query_point(normal, "plane normal")
-        offset = float(_real_binary64(offset, (), "plane offset"))
+        # A reversed copy computes exactly as on main (option B): its inputs pass the gate (B r9, decision 141) and
+        # main then runs on the caller's own values, unconverted (B r10: a converted copy changed main's rounding).
+        _finite_tolerance(tolerance), _query_point(normal, "plane normal"), _real_binary64(offset, (), "plane offset")
     if type(curve) is BackwardReading:
         # Design section 13: the roots of the authored curve, read backwards; a root whose reflected parameter no
         # longer identifies the contact refuses (Codex revcurve r1 H4).
@@ -1195,7 +1195,7 @@ def _point_parameters(curve, point, *, tolerance=1e-10):
 def line_curve_junctions(line, curve, *, tolerance=1e-10,cancellation_check=None):
     """All isolated crossings and overlap endpoints of a line and a curve."""
     if _reversed(line, curve):
-        tolerance = float(_finite_tolerance(tolerance))     # decision 141 input gate (B r9)
+        _finite_tolerance(tolerance)     # decision 141 input gate (B r9); main runs on the caller's value (B r10)
     direction = np.asarray(line.end)-line.start
     if np.linalg.norm(direction) <= tolerance:
         raise GeometryError("degenerate arrangement line")
@@ -1229,7 +1229,7 @@ def line_curve_junctions(line, curve, *, tolerance=1e-10,cancellation_check=None
 def ellipse_curve_junctions(ellipse, curve, *, tolerance=1e-10,cancellation_check=None):
     """Analytic ellipse intersections with coplanar lines and ellipses."""
     if _reversed(ellipse, curve):
-        tolerance = float(_finite_tolerance(tolerance))     # decision 141 input gate (B r9)
+        _finite_tolerance(tolerance)     # decision 141 input gate (B r9); main runs on the caller's value (B r10)
     if isinstance(curve, LinePath):
         return tuple((second, first) for first, second in line_curve_junctions(curve, ellipse, tolerance=tolerance,
                                                                            cancellation_check=cancellation_check))
@@ -1299,7 +1299,7 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
     cancellation. Branch selection remains a separate chart-point inversion.
     """
     if _reversed(ellipse, curve):
-        tolerance = float(_finite_tolerance(tolerance))     # decision 141 input gate (B r9)
+        _finite_tolerance(tolerance)     # decision 141 input gate (B r9); main runs on the caller's value (B r10)
     from .member_arrangements import _support_roots
     original=ellipse.transformed(np.linalg.inv(np.asarray(curve.transform)))
     return all(_support_roots(original,parent.surface(),tolerance,lambda:None,certify_roots=False) is None
@@ -1309,7 +1309,7 @@ def ellipse_on_branch_supports(ellipse,curve,tolerance):
 def curve_junctions(first, second, *, tolerance=1e-10,cancellation_check=None):
     """``_curve_junctions_main``; reversed curves (design section 13, F2) are decided on their authored curves."""
     sources = (authored_reading(first)[0], authored_reading(second)[0])
-    if type(first) is BackwardReading or type(second) is BackwardReading:
+    if isinstance(first, BackwardReading) or isinstance(second, BackwardReading):
         tolerance = float(_finite_tolerance(tolerance))     # a reader-local view: the same input gate (B r8)
     if sources[0] is first and sources[1] is second:
         return _curve_junctions_main(first, second, tolerance=tolerance, cancellation_check=cancellation_check)
