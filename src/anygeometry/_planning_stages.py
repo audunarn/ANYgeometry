@@ -44,7 +44,7 @@ class WorkerModel:
         view=GeometryModel(model_id=self.model.model_id,tolerance=self.model.tolerance)
         view.__dict__.update(vars(self.model))
         # These are constructor-defined empty caches already verified at admission.
-        for name in ('_arc_cache','_edge_length_cache','_trim_loops_cache','_topology_corner_cache','_chain_arrays'):
+        for name in ('_arc_cache','_edge_length_cache','_trim_loops_cache','_topology_corner_cache','_material_domain_cache','_chain_arrays'):
             setattr(view,name,{})
         view._change_hooks=[]
         view._faces=dict(self.model.faces)

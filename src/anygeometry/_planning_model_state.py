@@ -12,7 +12,7 @@ from ._planning_qualification import QualificationDecline
 
 _MODEL_DICT_CACHES = (
     '_arc_cache', '_edge_length_cache', '_trim_loops_cache',
-    '_topology_corner_cache', '_chain_arrays',
+    '_topology_corner_cache', '_material_domain_cache', '_chain_arrays',
 )
 
 _MODEL_PUBLIC_VIEWS = (

@@ -1,8 +1,9 @@
 """Default-route projection reuses a face's material domain only while nothing it reads can change."""
 
 import numpy as np
+import pytest
 
-from anygeometry import EntityRef, GeometryError
+from anygeometry import EntityRef, GeometryError, GeometryModel
 from anygeometry import material_arrangement as ma
 from anygeometry.generators import cone as make_cone, cylinder as make_cylinder
 from anygeometry.r4_trim_membership import experimental_trim_membership
@@ -219,3 +220,73 @@ def test_the_lazy_band_check_gives_the_complete_verdict():
                       (1e-12, .5), (-1e-12, .5), (1+1e-12, .3), (.3, -1e-10), (.3, 1+1e-9), (-.3, .5), (2.5, .5)]
             for uv in points:
                 assert _verdict(certificate, tuple(map(float, uv)), tolerance) == _verdict(complete, tuple(map(float, uv)), tolerance)
+
+
+# Codex review of the merged branch (2def30b): H1, H2, M1, M2, M3.
+
+
+def test_a_vertex_array_changed_in_place_is_not_answered_from_the_cache():
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    point = model.face_point(face, .5, .5)
+    model.project_to_face(face, point)
+    position = model.vertex_position(model.edges[model.faces[face].loop[0].edge].start)
+    position.dtype = np.int64                     # read-only does not forbid this; no revision bump
+    with pytest.raises(GeometryError, match="input_range"):
+        model.project_to_face(face, point)
+
+
+class _RollBack(Exception):
+    pass
+
+
+def test_a_domain_built_while_another_edit_ran_and_rolled_back_is_not_kept(monkeypatch):
+    model = make_cone(.5, 1.5, 3., circumferential_segments=8)
+    face = min(model.faces)
+    original = ma.MaterialDomain.from_model.__func__
+    built = []
+
+    def during_an_edit(cls, owner, face_id):
+        if built:
+            return original(cls, owner, face_id)
+        built.append(None)
+        try:
+            with owner.transaction():
+                owner.add_point(9., 9., 9.)
+                built[0] = original(cls, owner, face_id)
+                raise _RollBack
+        except _RollBack:
+            return built[0]
+
+    monkeypatch.setattr(ma.MaterialDomain, "from_model", classmethod(during_an_edit))
+    revision = model.revision
+    poisoned = model._material_domain(face)
+    assert poisoned is built[0] and model.revision == revision
+    assert model._material_domain(face) is not poisoned
+
+
+def test_an_underflow_raised_by_numpy_in_the_arc_objective_still_raises():
+    model = GeometryModel()
+    edge = model.add_arc(model.add_point(5, 0, 0), model.add_point(3, 4, 8e-306), model.add_point(0, 5, 1e-305))
+    model.arc_frame(edge)
+    with np.errstate(under="raise"), pytest.raises(FloatingPointError):
+        model.closest_edge_point(edge, (5, .06, 1))
+
+
+def test_an_underflow_raised_by_an_arc_that_cannot_win_still_raises():
+    model = make_cylinder(1., 3., circumferential_segments=8)
+    face = min(model.faces)
+    with np.errstate(under="raise"), pytest.raises(FloatingPointError):
+        model.project_to_face(face, (-1, 1e-160, .5))
+
+
+def test_a_model_with_a_reused_domain_still_qualifies_for_planning():
+    from anygeometry._planning_executor import freeze_model
+    from anygeometry._planning_model_state import clone_for_planning
+
+    model = make_cylinder(1., 3., circumferential_segments=8)
+    face = min(model.faces)
+    model.project_to_face(face, model.face_point(face, .5, .5))
+    assert model._material_domain_cache
+    freeze_model(model)
+    clone_for_planning(model)

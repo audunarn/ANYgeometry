@@ -224,6 +224,62 @@ class StructuralValidationDiagnostics:
         return len(self.visited_keys)
 
 
+def _arc_arithmetic_is_silent(frame, target: np.ndarray) -> bool:
+    """Whether numpy evaluates distances from ``target`` to the arc without raising or warning.
+
+    Underflow must be ignored (numpy's default) and the magnitudes must exclude
+    overflow and invalid operations.  Outside this, an arc is evaluated by numpy
+    as written, so the caller's ``np.errstate`` sees every operation, and no arc
+    search is skipped.
+    """
+
+    if np.geterr()["under"] != "ignore":
+        return False
+    values = (*frame.center, *frame.e1, *frame.e2, frame.radius, frame.sweep, *target)
+    return all(abs(float(value)) < 1e100 for value in values)
+
+
+def _array_fingerprint(value) -> Any:
+    if isinstance(value, np.ndarray):
+        return (value.dtype.str, value.shape, value.tobytes())
+    if type(value) in (float, int, bool):
+        return (type(value), value)
+    return None
+
+
+def _material_domain_inputs(model, face: Face) -> Any:
+    """Content of the arrays a quadric face's material domain reads, or ``None`` if not reusable.
+
+    Stored arrays can change in place without a revision (their dtype can be
+    reassigned although they are read-only), so identity is not enough.
+    """
+
+    surface = face.surface
+    if type(surface) not in (Cylinder, Cone):
+        return None
+    if face.parameterization is not None and face.parameterization is not surface:
+        return None
+    parts = []
+    for item in fields(surface):
+        made = _array_fingerprint(getattr(surface, item.name))
+        if made is None:
+            return None
+        parts.append(made)
+    for loop in (face.loop, *face.holes):
+        for use in loop:
+            edge = model._edges[use.edge]
+            curve = edge.curve
+            if type(curve) is Arc:
+                vertices = (edge.start, edge.end, curve.via_vertex)
+            elif type(curve) is Straight:
+                vertices = (edge.start, edge.end)
+            else:
+                return None
+            for vertex in vertices:
+                parts.append((vertex, _array_fingerprint(model._vertices[vertex].position)))
+    return tuple(parts)
+
+
 def _r4_model_contexts_on() -> bool:
     """Whether an opt-in R4 context (trim membership or angular patch) is active.
 
@@ -827,6 +883,9 @@ class GeometryModel:
                 allocator_state_before=(dict(self._next_id),dict(self._next_structural_id)),
             )
             self._transaction_journal = journal
+            # A material domain still being built may read this edit's
+            # intermediate state; see ``_material_domain``.
+            self._material_domain_cache.clear()
         journal.depth += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
@@ -6969,7 +7028,7 @@ class GeometryModel:
         first = upper-ratio*(upper-lower)
         second = lower+ratio*(upper-lower)
 
-        if isinstance(edge.curve, Arc):
+        if isinstance(edge.curve, Arc) and _arc_arithmetic_is_silent(frame, target):
             # The same IEEE operations as ``sample(np.asarray([parameter]))[0] - target``
             # (``sample_arc``: angle = t*sweep, center + radius*(cos*e1 + sin*e2)), one
             # correctly rounded product or sum at a time and in the same order, on
@@ -7915,14 +7974,28 @@ class GeometryModel:
             return ma.MaterialDomain.from_model(self, face_id)
         face = self._require_face(face_id)
         from .entities import EntityRef
-        key = (self._revision, self._tolerance, tuple(
+        inputs = _material_domain_inputs(self, face)
+        if inputs is None:
+            return ma.MaterialDomain.from_model(self, face_id)
+        key = (self._revision, self._tolerance, inputs, tuple(
             "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
             for loop in (face.loop, *face.holes) for use in loop))
-        cached = self._material_domain_cache.get(int(face_id))
+        cache = self._material_domain_cache
+        cached = cache.get(int(face_id))
         if cached is not None and cached[0] == key and cached[1] is face:
             return cached[2]
-        domain = ma.MaterialDomain.from_model(self, face_id)
-        self._material_domain_cache[int(face_id)] = (key, face, domain)
+        # Kept only if no transaction began while the domain was built: an edit
+        # that rolls back restores the revision, the Face and the key.
+        building, token = ("building", int(face_id)), object()
+        cache[building] = token
+        try:
+            domain = ma.MaterialDomain.from_model(self, face_id)
+        finally:
+            undisturbed = cache.get(building) is token
+            if undisturbed:
+                del cache[building]
+        if undisturbed and self._transaction_journal is None:
+            cache[int(face_id)] = (key, face, domain)
         return domain
 
     def _project_builtin_face_many(
@@ -8408,6 +8481,8 @@ class GeometryModel:
 
         frame = self._arc_frame(edge)
         e1, e2 = frame.e1, frame.e2
+        if not _arc_arithmetic_is_silent(frame, target):
+            return None
         if not (abs(float(e1 @ e1) - 1.0) < 1e-12 and abs(float(e2 @ e2) - 1.0) < 1e-12
                 and abs(float(e1 @ e2)) < 1e-12 and np.isfinite(frame.radius) and frame.radius > 0.0):
             return None
