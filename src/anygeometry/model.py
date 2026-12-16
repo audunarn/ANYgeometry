@@ -224,6 +224,74 @@ class StructuralValidationDiagnostics:
         return len(self.visited_keys)
 
 
+def _arc_arithmetic_is_silent(frame, target: np.ndarray) -> bool:
+    """Whether numpy evaluates distances from ``target`` to the arc without raising or warning.
+
+    Underflow must be ignored (numpy's default) and the magnitudes must exclude
+    overflow and invalid operations.  Outside this, an arc is evaluated by numpy
+    as written, so the caller's ``np.errstate`` sees every operation, and no arc
+    search is skipped.
+    """
+
+    if np.geterr()["under"] != "ignore":
+        return False
+    values = (*frame.center, *frame.e1, *frame.e2, frame.radius, frame.sweep, *target)
+    return all(abs(float(value)) < 1e100 for value in values)
+
+
+def _array_fingerprint(value) -> Any:
+    if isinstance(value, np.ndarray):
+        return (value.dtype.str, value.shape, value.tobytes())
+    if type(value) in (float, int, bool):
+        return (type(value), value)
+    if isinstance(value, np.generic):
+        return (value.dtype.str, value.tobytes())
+    return None
+
+
+def _material_domain_inputs(model, face: Face) -> Any:
+    """Content of the arrays a quadric face's material domain reads, or ``None`` if not reusable.
+
+    Stored arrays can change in place without a revision (their dtype can be
+    reassigned although they are read-only), so identity is not enough.
+    """
+
+    surface = face.surface
+    if type(surface) not in (Cylinder, Cone):
+        return None
+    if face.parameterization is not None and face.parameterization is not surface:
+        return None
+    parts = []
+    for item in fields(surface):
+        made = _array_fingerprint(getattr(surface, item.name))
+        if made is None:
+            return None
+        parts.append(made)
+    for loop in (face.loop, *face.holes):
+        for use in loop:
+            edge = model._edges[use.edge]
+            curve = edge.curve
+            if type(curve) is Arc:
+                vertices = (edge.start, edge.end, curve.via_vertex)
+                # The domain freezes the edge through the cached circle, whose arrays are public.
+                resolved = model._arc_cache.get(edge.id)
+                if resolved is None:
+                    parts.append((edge.id, None))
+                else:
+                    frame = resolved[1]
+                    circle = tuple(_array_fingerprint(getattr(frame, item.name)) for item in fields(frame))
+                    if None in circle:
+                        return None
+                    parts.append((edge.id, resolved[0], circle))
+            elif type(curve) is Straight:
+                vertices = (edge.start, edge.end)
+            else:
+                return None
+            for vertex in vertices:
+                parts.append((vertex, _array_fingerprint(model._vertices[vertex].position)))
+    return tuple(parts)
+
+
 def _r4_model_contexts_on() -> bool:
     """Whether an opt-in R4 context (trim membership or angular patch) is active.
 
@@ -365,6 +433,8 @@ class GeometryModel:
         # face ID -> (revision, Face, sides, corners) of a topology Coons map;
         # same validity rule as ``_trim_loops_cache``.
         self._topology_corner_cache: Dict[int, Tuple[int, Face, Any, Any]] = {}
+        # face ID -> (key, Face, MaterialDomain); see ``_material_domain``.
+        self._material_domain_cache: Dict[int, Tuple[Any, Face, Any]] = {}
         # Exact edge-length tuple -> (lengths, total, cumulative) arrays.
         self._chain_arrays: Dict[
             Tuple[float, ...], Tuple[np.ndarray, float, np.ndarray]
@@ -825,6 +895,9 @@ class GeometryModel:
                 allocator_state_before=(dict(self._next_id),dict(self._next_structural_id)),
             )
             self._transaction_journal = journal
+            # A material domain still being built may read this edit's
+            # intermediate state; see ``_material_domain``.
+            self._material_domain_cache.clear()
         journal.depth += 1
 
     def _exit_transaction(self, error: BaseException | None) -> None:
@@ -2512,6 +2585,7 @@ class GeometryModel:
         made._revision = self._revision
         made._trim_loops_cache.clear()
         made._topology_corner_cache.clear()
+        made._material_domain_cache.clear()
         made._entity_versions = dict(self._entity_versions)
         made._units = self._units
         made._local_origin = np.array(self._local_origin, dtype=float, copy=True)
@@ -6946,7 +7020,19 @@ class GeometryModel:
             made = start + parameter*vector
             return made, parameter, float(np.linalg.norm(made-target))
         parameters = np.linspace(0.0, 1.0, 65)
-        samples = self.sample_edge(edge_id, parameters)
+        # The edge and (for an arc) its resolved circle are fixed for this
+        # search: resolve them once instead of in each of the ~100 evaluations
+        # (the same ``sample_arc`` / ``_sample_edge_object`` calls, same bits).
+        if isinstance(edge.curve, Arc):
+            frame = self._arc_frame(edge)
+
+            def sample(values: np.ndarray) -> np.ndarray:
+                return sample_arc(frame, values)
+        else:
+            def sample(values: np.ndarray) -> np.ndarray:
+                return self._sample_edge_object(edge, values)
+
+        samples = sample(parameters)
         index = int(np.argmin(np.linalg.norm(samples-target, axis=1)))
         lower = float(parameters[max(0, index-1)])
         upper = float(parameters[min(len(parameters)-1, index+1)])
@@ -6954,9 +7040,31 @@ class GeometryModel:
         first = upper-ratio*(upper-lower)
         second = lower+ratio*(upper-lower)
 
-        def objective(parameter: float) -> float:
-            offset = self.sample_edge(edge_id, np.asarray([parameter]))[0]-target
-            return float(offset @ offset)
+        if isinstance(edge.curve, Arc) and _arc_arithmetic_is_silent(frame, target):
+            # The same IEEE operations as ``sample(np.asarray([parameter]))[0] - target``
+            # (``sample_arc``: angle = t*sweep, center + radius*(cos*e1 + sin*e2)), one
+            # correctly rounded product or sum at a time and in the same order, on
+            # Python floats instead of 1x3 arrays; cos and sin still come from numpy's
+            # own loop on a one-element array and the dot product from ``@`` on a
+            # contiguous (3,) float64 array, so every objective value has the same bits.
+            cx, cy, cz = (float(value) for value in frame.center)
+            ax, ay, az = (float(value) for value in frame.e1)
+            bx, by, bz = (float(value) for value in frame.e2)
+            radius, sweep = frame.radius, frame.sweep
+            tx, ty, tz = (float(value) for value in target)
+            cos, sin, array = np.cos, np.sin, np.array
+
+            def objective(parameter: float) -> float:
+                angle = array((parameter*sweep,), dtype=float)
+                c, s = float(cos(angle)[0]), float(sin(angle)[0])
+                offset = array((cx + radius*(c*ax + s*bx) - tx,
+                                cy + radius*(c*ay + s*by) - ty,
+                                cz + radius*(c*az + s*bz) - tz), dtype=float)
+                return float(offset @ offset)
+        else:
+            def objective(parameter: float) -> float:
+                offset = sample(np.asarray([parameter]))[0]-target
+                return float(offset @ offset)
 
         first_value, second_value = objective(first), objective(second)
         for _ in range(48):
@@ -6969,7 +7077,7 @@ class GeometryModel:
                 second = lower+ratio*(upper-lower)
                 second_value = objective(second)
         parameter = 0.5*(lower+upper)
-        made = self.sample_edge(edge_id, np.asarray([parameter]))[0]
+        made = sample(np.asarray([parameter]))[0]
         return made, parameter, float(np.linalg.norm(made-target))
 
     def arc_frame(self, edge_id: int) -> ArcFrame:
@@ -7236,7 +7344,7 @@ class GeometryModel:
             owner = chart_model(self, face_id) if has_sweep_chart(face) else self
             from .nurbs_domain import chart_curve_of
             from .material_arrangement import MaterialDomain
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             curve = owner.edges[edge_id].curve
             chart_curve_of(domain, curve)
             return np.asarray(curve.chart(values), dtype=float).reshape(values.shape+(2,))
@@ -7851,6 +7959,67 @@ class GeometryModel:
             (delta / surface.sweep_angle, axial / surface.height)
         )
 
+    def _material_domain(self, face_id: int):
+        """``MaterialDomain.from_model``, reused for default users while nothing it reads changed.
+
+        The domain is a function of the committed model and the ambient R4
+        state.  It is reused only outside a transaction, with every R4/R3
+        context and recorder at its default (those record coverage, ledgers or
+        main answers while building), for the same Face object at the same
+        revision, tolerance and per-edge decomposition-seam tags (``tag`` does
+        not advance the revision).  A refusal is never cached.
+        """
+
+        from . import material_arrangement as ma
+        if self._transaction_journal is not None:
+            return ma.MaterialDomain.from_model(self, face_id)
+        from . import r3_source_stations as r3, r4_stored_ruling_join as srj
+        from .r4_angular_patch import angular_patch_enabled
+        from . import r4_trim_membership as tm
+        ambient_default = not (
+            tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
+            or tm._coverage.get() is not None or tm._persisting.get() is not None
+            or ma._CONTEXTS_OFF_ROUTE.get() is not None or ma._MAIN_ANSWERS.get() is not None
+            or ma._PREDICATE_LEDGER.get() is not None
+        )
+        if not ambient_default:
+            return ma.MaterialDomain.from_model(self, face_id)
+        face = self._require_face(face_id)
+        from .entities import EntityRef
+        def current_key():
+            # ``None`` means "do not reuse"; that includes a model another
+            # caller is changing under this read, so nothing is raised here.
+            try:
+                inputs = _material_domain_inputs(self, face)
+                if inputs is None:
+                    return None
+                return (self._revision, self._tolerance, inputs, tuple(
+                    "intersection_decomposition_seam" in self._tags.get(EntityRef("edge", use.edge), ())
+                    for loop in (face.loop, *face.holes) for use in loop))
+            except Exception:
+                return None
+
+        cache = self._material_domain_cache
+        cached = cache.get(int(face_id))
+        if cached is not None and cached[1] is face and cached[0] == current_key():
+            return cached[2]
+        # Kept only if the key reads the same before and after the build (so
+        # a build that first resolves an arc's cached circle is not kept) and no transaction was open or began meanwhile (an edit
+        # that rolls back restores the key): the token is stored before the
+        # journal is read, and a transaction that begins later clears it.
+        building, token = ("building", int(face_id)), object()
+        cache[building] = token
+        committed = self._transaction_journal is None
+        before = current_key()
+        try:
+            domain = ma.MaterialDomain.from_model(self, face_id)
+            after = current_key()
+        finally:
+            undisturbed = cache.pop(building, None) is token
+        if committed and undisturbed and before is not None and before == after:
+            cache[int(face_id)] = (before, face, domain)
+        return domain
+
     def _project_builtin_face_many(
         self,
         face_id: int,
@@ -7866,7 +8035,7 @@ class GeometryModel:
             from .material_arrangement import MaterialDomain
             from .r4_trim_membership import TrimMembershipRefusal
 
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             if domain.support is not surface and not _r4_model_contexts_on():
                 # An equal copy of the chart (document round trip, replace())
                 # is unsupported here; with both R4 contexts off it keeps
@@ -8084,7 +8253,7 @@ class GeometryModel:
 
             if not np.all(np.isfinite(candidate)):
                 return False
-            domain = MaterialDomain.from_model(self, face_id)
+            domain = self._material_domain(face_id)
             tolerance = self.tolerance.length
             return domain.contains_uv(candidate, tolerance)
         return self._face_contains_uv_polygons(
@@ -8297,19 +8466,75 @@ class GeometryModel:
     ) -> np.ndarray:
         target = np.asarray(point, dtype=float)
         face = self._require_face(face_id)
-        best_distance = float("inf")
-        best_point: np.ndarray | None = None
-        for loop in (face.loop,) + face.holes:
-            for item in loop:
-                candidate, _parameter, distance = self.closest_edge_point(
-                    item.edge, target
-                )
-                if distance < best_distance:
-                    best_distance = distance
-                    best_point = candidate
-        if best_point is None:
+        # Same winner as visiting the edges in loop order and keeping the first
+        # strictly nearest.  An arc is searched only if the distance from the
+        # point to its full circle (a lower bound of every distance the arc
+        # search can return, less a margin far above rounding) does not exceed
+        # the best distance found so far; the other edges are cheap and go first.
+        items = [item for loop in (face.loop,) + face.holes for item in loop]
+        best = None                                   # (distance, order, point)
+        deferred = []
+        for order, item in enumerate(items):
+            edge = self._require_edge(item.edge)
+            if isinstance(edge.curve, Arc) and isinstance(target, np.ndarray) and target.shape == (3,):
+                bound = self._arc_circle_distance_bound(edge, target)
+                if bound is not None:
+                    deferred.append((bound, order, item))
+                    continue
+            candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if best is None or (distance, order) < best[:2]:
+                best = (distance, order, candidate)
+        for bound, order, item in sorted(deferred, key=lambda entry: (entry[0], entry[1])):
+            if best is not None and bound > best[0]:
+                break                                 # sorted: no later arc can win either
+            candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if best is None or (distance, order) < best[:2]:
+                best = (distance, order, candidate)
+        if best is None:
             raise GeometryError(f"face {face_id} has no boundary")
-        return best_point
+        return best[2]
+
+    def _arc_circle_distance_bound(self, edge: Edge, target: np.ndarray) -> float | None:
+        """A rigorous lower bound of the distance from ``target`` to the arc, or ``None``.
+
+        The distance to the full circle of the arc's orthonormal frame (or to the
+        nearer endpoint when the query's angle is clearly outside the sweep),
+        reduced by a margin of 1e-6 of the geometry's scale (rounding is ~1e-16)."""
+
+        frame = self._arc_frame(edge)
+        e1, e2 = frame.e1, frame.e2
+        if not _arc_arithmetic_is_silent(frame, target):
+            return None
+        if not (abs(float(e1 @ e1) - 1.0) < 1e-12 and abs(float(e2 @ e2) - 1.0) < 1e-12
+                and abs(float(e1 @ e2)) < 1e-12 and np.isfinite(frame.radius) and frame.radius > 0.0):
+            return None
+        offset = target - frame.center
+        x, y = float(offset @ e1), float(offset @ e2)
+        out_of_plane_squared = max(float(offset @ offset) - x * x - y * y, 0.0)
+        scale = float(np.linalg.norm(offset)) + float(frame.radius) + 1.0 + float(np.linalg.norm(frame.center))
+        bound =float(np.sqrt(out_of_plane_squared + (np.hypot(x, y) - float(frame.radius)) ** 2))
+        if not np.isfinite(bound):
+            return None
+        # Along the circle the squared distance is h^2 + rho^2 + R^2 - 2 rho R cos(theta - phi):
+        # it grows with the angular distance from the query's angle phi.  When phi lies
+        # clearly outside the swept range [min(0, sweep), max(0, sweep)] (by more than
+        # 1e-6 rad, far above the rounding of phi while rho >= 1e-6 x scale), the nearest
+        # arc point is an endpoint, so the nearer endpoint is a lower bound as well.
+        radial = float(np.hypot(x, y))
+        sweep = float(frame.sweep)
+        margin = 1e-6
+        full = 2.0 * float(np.pi)
+        if radial >= 1e-6 * scale and abs(sweep) + 2.0 * margin < full:
+            phi = float(np.arctan2(y, x))
+            low, high = min(0.0, sweep) - margin, max(0.0, sweep) + margin
+            if not any(low <= phi + turn * full <= high for turn in (-2, -1, 0, 1, 2)):
+                end = float(frame.radius) * (np.cos(sweep) * e1 + np.sin(sweep) * e2)
+                start = float(frame.radius) * e1
+                nearest = min(float(np.linalg.norm(offset - start)), float(np.linalg.norm(offset - end)))
+                if np.isfinite(nearest):
+                    bound = max(bound, nearest)
+        # out_of_plane_squared is a difference of squares: allow its cancellation error too.
+        return max(bound - 1e-6 * scale, 0.0)
 
     def face_normal(self, face_id: int, u: float, v: float) -> np.ndarray:
         """Deterministic unit normal, including topology-backed Coons faces."""
