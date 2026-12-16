@@ -201,3 +201,21 @@ regression: a reversed `both_sine` hole with an open authored fold refuses); L2 
 re-pins its planning source pins, routine); L3 (`_chain_loop` traverses a registered alias backwards as its
 registered authored curve instead of a double reversal); L4 (when an r3 `parameter_source` is present, `_authored`
 requires it to read the same authored curve, else `angular_loop_source`).
+
+## 8. Codex review round 1 (GPT-6.3 Astra, on 47866e2)
+
+1 High, 4 Medium, 1 Low; each reproduced first as a regression that fails on 47866e2:
+* High: main's route (an arrangement retry, `contains_loop` on `"main"`) answered by float parity without C1. Now
+  `_require_main_folds` requires C1 for a Cylinder loop holding a `both_sine` CIC; main's parity is otherwise kept
+  and its connector closure stays a documented limit of that route.
+* M2: the angular-window Exterior returned before the connector closure; it now requires C2 at the requested
+  tolerance first (closed loops unchanged).
+* M3: the bind cache ignored a changed r3 parameter source of a registered path; the snapshot carries it.
+* M4: the arrangement re-made unsplit edges with `subcurve(0., 1.)`, losing the registered copy; an unsplit
+  registered copy keeps its object.
+* M5: double reversals dropped the copy's published output, and probes started on the copy; every registered copy
+  keeps its published output (`alias`), and probes start on the authored curve (left side reversed when read
+  backwards).
+* Low (not changed): a reversed linear CIC near its branch transition is decided on the authored curve, which can
+  differ from the re-rounded copy by more than the tolerance at ordinary scale. That is C4 by design; main refused
+  every CIC loop bind, so this is no change against main.

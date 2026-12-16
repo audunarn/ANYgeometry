@@ -591,3 +591,104 @@ def test_l9_slot_chart_is_accepted():
     uses = [m.handle("face_use", key) for key in m.face_uses]
     result = query_trimmed_surface_charts(m, uses, expected_revision=m.revision)
     assert len(result.charts) == 1
+
+
+# --- Codex review round 1 on 47866e2 (gap1) ---------------------------------------------------------------------
+
+def _open_fold_domain(reverse):
+    """The H1 face (fold gap 1.24e-9) as a MaterialDomain built by ``from_model``."""
+    from anygeometry.material_arrangement import MaterialDomain
+
+    C, R, k, h = 9., 1600., .001, .0625
+    x, y, d = cos(C), sin(C), sqrt(1-k*k)
+    main = Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., C-.3, .6)
+    tool = Cylinder((0, 0, -R*d/k), (k*x, k*y, d), (-y, x, 0.), R*sin(h), 2e6, 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool, C-h, 2*h-2**-50, 1, "both_sine")
+    bottom = EllipticArc((0, 0, -20000.), (R, 0, 0), (0, R, 0), C+h, -2*h)
+    query = _query_trim_face(main, bottom, top, reverse)
+    return MaterialDomain.from_model(query.model, query.face_id), top
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_main_route_membership_requires_the_fold(reverse):
+    """Codex gap1 r1 High: main's route (an arrangement retry) answered by float parity on a loop whose fold is open
+    at the requested tolerance; it now requires design C1 as every other route does."""
+    from anygeometry.material_arrangement import _run_in_frame
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    domain, _top = _open_fold_domain(reverse)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _run_in_frame(domain, "main", lambda: domain.contains_loop(domain.boundaries[0], (.5, .13), 1e-9))
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+def test_angular_window_exterior_requires_a_closed_loop():
+    """Codex gap1 r1 M2: a chart point beyond the angular window was Exterior before the connector closure check;
+    the M3 loop (connector gap 5e-10) is open at 3e-10 for that query too."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    main, bottom, top, _rim, _middle = _tilted_slot()
+    query = _query_trim_face(main, bottom, top, shift=(0., 0., 5e-10))
+    query._bind()
+    _chart, outer, _holes = query._loops
+    assert outer.classify((5., .5), 6e-10) == "Exterior"
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        outer.classify((5., .5), 3e-10)
+    assert caught.value.predicate == "angular_loop_closure"
+
+
+def test_cached_bind_sees_a_changed_parameter_source():
+    """Codex gap1 r1 M3: a registered reversed path whose r3 parameter source reads the authored curve forwards is
+    refused; a cached bind of the same (mutable) loop must not hide the change."""
+    from types import SimpleNamespace
+
+    from anygeometry.r3_source_stations import ParameterSource
+    from anygeometry.r4_angular_loop import AngularLoop
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    domain, top = _open_fold_domain(True)
+    chart = domain._stored_angular_chart()
+    loop = list(domain.boundaries[0])
+    AngularLoop.bind(chart, loop)
+    index = next(i for i, path in enumerate(loop) if type(path.curve) is CylinderIntersectionCurve)
+    loop[index] = SimpleNamespace(curve=loop[index].curve, parameter_source=ParameterSource(top))
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        AngularLoop.bind(chart, loop)
+    assert caught.value.predicate == "angular_loop_source"
+
+
+def test_unsplit_reversed_copy_keeps_its_provenance_in_the_arrangement():
+    """Codex gap1 r1 M4: the arrangement re-made an unsplit edge with ``subcurve(0., 1.)``, losing the registered
+    reversed copy; it keeps the registered object now."""
+    from anygeometry.material_arrangement import MaterialDomain, arrange_material
+
+    m = _l9_slot_model()
+    face = min(m.faces)
+    domain = MaterialDomain.from_model(m, face)
+    aliases = [alias for alias, _authored in domain._reversals]
+    assert aliases
+    arrangement = arrange_material(domain, (), tolerance=1e-9)
+    curves = [path.curve for path in arrangement.paths]
+    assert all(any(curve is alias for curve in curves) for alias in aliases)
+
+
+def test_reversed_copy_is_probed_on_its_authored_curve(monkeypatch):
+    """Codex gap1 r1 M5: the left probe of a registered reversed copy starts on the authored curve's station (a
+    both_sine station at 1/2 then refuses as before: the fold has no single station there)."""
+    from anygeometry import r4_angular_loop
+    from anygeometry.material_arrangement import MaterialDomain
+
+    m = _l9_slot_model()
+    domain = MaterialDomain.from_model(m, min(m.faces))
+    chart = domain._stored_angular_chart()
+    alias, authored = domain._reversals[0]
+    seen = []
+    original = r4_angular_loop.station_uv
+
+    def station_uv(chart, curve, parameter):
+        seen.append(curve)
+        return original(chart, curve, parameter)
+    monkeypatch.setattr(r4_angular_loop, "station_uv", station_uv)
+    with pytest.raises(r4_angular_loop.TrimMembershipRefusal):
+        r4_angular_loop._left_probe_segment(chart, alias, 1e-9)
+    assert seen and seen[0] is authored

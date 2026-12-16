@@ -644,7 +644,13 @@ def _snapshot(loop, chart=None):
     registered = tuple(entry[1] for entry in (_registered(chart, curve) for curve in curves) if entry is not None)
     curves += registered
     keys = _snapshot_keys(curves)
-    return None if keys is None else (curves, keys)
+    if keys is None:
+        return None
+    # The r3 parameter source of a registered path is part of its provenance (``_authored``; Codex gap1 r1 M3).
+    sources = tuple((id(source.curve), source.curve, source.start, source.end) if source is not None else None
+                    for source in (getattr(path, "parameter_source", None) for path in loop
+                                   if _registered(chart, path.curve) is not None))
+    return curves, (*keys, sources)
 
 
 def register_reversal(chart, alias, authored, reversed_=True):
@@ -1194,8 +1200,10 @@ class AngularLoop:
                 # A branch outside the native-carrier contract keeps the old refusal, which selects the G26-G28
                 # main-route fallback (``_unsupported_default_refusal``).
                 chart.refuse("angular_loop_source", "CylinderIntersectionCurve span has no published-output bound")
-            if reversed_:
-                bound = replace(bound, reverse=True, alias=path.curve)
+            if authored is not path.curve:
+                # The path's own copy (a reversal, or a double reversal read forwards) is also published: its output
+                # is enclosed too (Codex gap1 r1 M5).
+                bound = replace(bound, reverse=reversed_, alias=path.curve)
             spans.append(replace(bound, scale=scale, split=True).with_widths(engine))
         return cls(chart, tuple(spans), error)
 
@@ -1451,6 +1459,8 @@ class AngularLoop:
             # touches the cut is handled below as a cut representative.
             # Pinned by test_standalone_winding_uses_source_enclosures.
             if relative.lo > pi.hi or relative.hi < -pi.hi:
+                # Design C3: the answer still needs the loop closed at the requested tolerance (Codex gap1 r1 M2).
+                self._check_closure(engine, tolerance if closure is None else closure, check, projected=projected)
                 return "Exterior"
             # A query at the angular cut opposite the chart centre has two chart
             # representatives. Its patch point is still exact, so the boundary
@@ -2066,9 +2076,12 @@ def _periodic_probe_station(chart, curve):
         return None
 
 
-def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32):
+def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32, reverse=False):
     endpoint = interval.Endpoint(chart, curve, Fraction(1, 2), 1)
     (du, dv), _ = endpoint.jet(engine)
+    if reverse:
+        # The authored curve of a reversed path (design C4): its traversal, and so its left side, is backwards.
+        du, dv = interval._scale(du, -1), interval._scale(dv, -1)
     r0, r1 = _radii(chart.support)
     radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
     angular = interval._product(radius, interval._scale(dv, chart.sweep))
@@ -2091,8 +2104,10 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32):
 
 def _left_probe_segment(chart, curve, tolerance, steps=32):
     """``(station, probe)``: the chart boxes of the curve's station at 1/2 and of the point
-    ``steps`` tolerances along the left chart normal."""
+    ``steps`` tolerances along the left chart normal. A registered reversed copy is probed on its authored curve
+    (design C4: the station at 1/2 is the same parameter, the left side is reversed)."""
     engine = Canonical(1)
+    curve, reverse = _authored(chart, curve)
     try:
         uv = station_uv(chart, curve, Fraction(1, 2))
     except TrimMembershipRefusal:
@@ -2101,12 +2116,12 @@ def _left_probe_segment(chart, curve, tolerance, steps=32):
         if uv is None:
             raise
         try:
-            return uv, _probe_step(engine, chart, curve, tolerance, uv, True, steps)
+            return uv, _probe_step(engine, chart, curve, tolerance, uv, True, steps, reverse)
         except (_BudgetExhausted, TrimMembershipRefusal):
             pass
         raise
     try:
-        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps)
+        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps, reverse)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 

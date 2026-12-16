@@ -2648,6 +2648,7 @@ class MaterialDomain:
 
     def contains_loop(self, loop, uv, tolerance, *, boundary=True):
         if _on_main_route(self):
+            _require_main_folds(self, loop, tolerance)
             return self._contains_loop_main(loop, uv, tolerance, boundary=boundary)
         if _fallback_eligible(self):
             try:
@@ -5330,7 +5331,9 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
                 curve = stations.to_line(piece)
                 start, end = vertex(None, piece[0]), vertex(None, piece[1])
             else:
-                curve = path.curve if ordering is not None else path.curve.subcurve(a, b)
+                # An unsplit registered reversed copy keeps its object, so its provenance stays (Codex gap1 r1 M4).
+                curve = (path.curve if ordering is not None or ((a, b) == (0, 1) and _registered_alias(domain, path.curve))
+                         else path.curve.subcurve(a, b))
                 if exact_identity:
                     resolved=tuple(source_cuts.get((path_index,Fraction(t))) for t in (a,b))
                     source_pair=tuple(value[0] if value is not None else r3.path_station(path,t)
@@ -5648,6 +5651,20 @@ class _ArrangementProbeBounds:
                         chart, *r4_angular_loop._authored(chart, self.edges[index].curve)))
             self.pieces = r4_angular_loop.ProbePieces(pieces)
         return self.pieces
+
+
+def _require_main_folds(domain, loop, tolerance):
+    """Design C1 on main's route (Codex gap1 r1 High): a Cylinder loop holding a both_sine CylinderIntersectionCurve
+    is answered there only when its folds hold at the requested tolerance. Main's float parity is otherwise kept;
+    its connector closure stays a documented limit of that route."""
+    if type(domain.support) is Cylinder and any(type(path.curve) is CylinderIntersectionCurve
+                                                 and path.curve.parameterization == "both_sine" for path in loop):
+        r4_angular_loop.require_fold_continuity(domain._stored_angular_chart(), loop, tolerance)
+
+
+def _registered_alias(domain, curve):
+    """Whether ``curve`` is a reversed copy the domain registered (design C4)."""
+    return type(curve) is CylinderIntersectionCurve and any(alias is curve for alias, _ in domain._reversals or ())
 
 
 def _register_reversals(chart, reversals):
