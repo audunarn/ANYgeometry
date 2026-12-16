@@ -26,6 +26,9 @@ class StoredChart:
     frame: tuple
     # ``AngularLoop.bind`` results on this chart by id(loop), holding the loop (its lifetime, not module state).
     _binds: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
+    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): id(alias) -> (alias, authored) for the
+    # reversed copies ``alias = authored.subcurve(1., 0.)`` that the owning domain made; holding the alias pins its id.
+    _reversals: dict = field(default_factory=dict, init=False, compare=False, hash=False, repr=False)
 
     @classmethod
     def bind(cls, face_id, support):
