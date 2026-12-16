@@ -250,7 +250,7 @@ class EllipticArc:
     start_angle: float = 0.0
     sweep_angle: float = math.tau
     # Design section 13: the forward arc this arc reads backwards (``subcurve(1., 0.)`` and backward pieces), or None.
-    reversal_of: EllipticArc | None = field(default=None, repr=False)
+    reversal_of: EllipticArc | None = field(default=None, repr=False, metadata={'omit_none': True})
 
     def __post_init__(self):
         for name in ("center", "u_vector", "v_vector"):
@@ -1018,7 +1018,7 @@ class CylinderIntersectionCurve:
         (1., 0., 0., 0.), (0., 1., 0., 0.),
         (0., 0., 1., 0.), (0., 0., 0., 1.))
     # Design section 13: the forward branch this branch reads backwards, or None (see EllipticArc).
-    reversal_of: CylinderIntersectionCurve | None = field(default=None, repr=False)
+    reversal_of: CylinderIntersectionCurve | None = field(default=None, repr=False, metadata={'omit_none': True})
 
     def __post_init__(self):
         object.__setattr__(self, "first", _CylinderSupport.from_surface(self.first))
