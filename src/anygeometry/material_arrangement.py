@@ -1755,6 +1755,9 @@ def _published_scale_ok(curve) -> bool:
     published-point proof's own size guard where that proof ran."""
     from .branch_algebra import BezierRuledSupport
     from .plane_ruled import PlaneRuledSupport
+    if isinstance(curve, (QuadricIntersectionCurve, BezierQuadricCurve)) and type(curve) not in (
+            QuadricIntersectionCurve, BezierQuadricCurve):
+        return False            # G39: a curve subclass is uncertified by the exact-type dispatch; fail closed here too
     if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
         return True
     limit = Fraction(2**1000)
