@@ -9,7 +9,6 @@ import dataclasses
 from dataclasses import dataclass
 from fractions import Fraction
 import math
-import numbers
 import warnings
 import numpy as np
 
@@ -983,17 +982,32 @@ def _exact_point(point):
     return None if any(item is None for item in values) else values
 
 
+_ALLOWED_NUMBERS = (bool, int, float, Fraction)      # exact Python types (decision 141)
+_ALLOWED_KINDS = 'biuf'                               # NumPy bool, signed and unsigned integer, floating
+
+
+def _allowed_number(value):
+    """Decision 141: an exact Python bool, int, float or Fraction, or a NumPy scalar of a bool, integer or floating
+    dtype (by dtype kind: a timedelta64 is a NumPy integer subclass but of kind 'm')."""
+    return type(value) in _ALLOWED_NUMBERS or (isinstance(value, np.generic) and value.dtype.kind in _ALLOWED_KINDS)
+
+
+def _allowed_input(value, shape):
+    if type(value) is np.ndarray:                     # a plain array, never a subclass (masked arrays, matrices)
+        return value.dtype.kind in _ALLOWED_KINDS
+    if shape == ():
+        return _allowed_number(value)
+    return type(value) in (tuple, list) and all(_allowed_number(item) for item in value)
+
+
 def _real_binary64(value, shape, name):
-    """The one input gate of a reversed curve (contract A, owner 2026-12-16; B r4-r6): real numbers only (bool, int,
-    float, Fraction or a NumPy real), rounded once to binary64 as main computes with, finite and of ``shape``;
-    anything else (complex, text, ragged, out of range, non-finite) refuses with GeometryError."""
+    """The one input gate of a reversed curve (contract A, owner 2026-12-16; strict allowlist, decision 141): an
+    allowed number, a plain ndarray of a real dtype, or a tuple/list of allowed numbers, rounded once to binary64 as
+    main computes with, finite and of ``shape``; anything else refuses with GeometryError."""
     try:
-        array = np.asarray(value)
-        if array.dtype.kind == 'O':
-            if not all(isinstance(item, numbers.Real) for item in array.reshape(-1)):
-                raise TypeError(name)
-        elif array.dtype.kind not in 'biuf':
+        if not _allowed_input(value, shape):
             raise TypeError(name)
+        array = np.asarray(value)
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             with np.errstate(all='raise'):

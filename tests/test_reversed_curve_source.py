@@ -659,3 +659,66 @@ def test_real_inputs_of_every_kind_are_accepted_on_a_reversed_curve():
     assert plane_roots(view, (False, True, np.int8(0)), Fraction(1, 2)) == expected
     assert plane_roots(view, np.array([0, 1, 0], dtype=np.float32), np.float16(.5)) == expected
     assert point_parameters(r, (Fraction(1), 0, np.int64(0))) == point_parameters(r, (1., 0., 0.))
+
+# --- Codex re-check, round 7 (on 71be8e7); owner decision 141: a strict allowlist for reversed-curve inputs -------
+
+
+def _r7_calls(bad):
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    return [lambda: plane_roots(view, (0, 1, 0), 0., tolerance=bad),
+            lambda: plane_roots(view, (0, 1, 0), bad),
+            lambda: point_parameters(r, (1, 0, 0), tolerance=bad),
+            lambda: point_parameters(view, (1, 0, 0), tolerance=bad),
+            lambda: curve_junctions(r, line, tolerance=bad)]
+
+
+@pytest.mark.parametrize("bad", [np.ma.array(1., mask=True), np.ma.array(1e-10), np.timedelta64(1, 'D'),
+                                 np.timedelta64('NaT'), np.datetime64('2026-12-16')], ids=repr)
+def test_a_scalar_outside_the_allowlist_refuses_on_a_reversed_curve(bad):
+    """B r7 M1, M2 (decision 141): a masked array answered from its hidden value; a timedelta (or NaT) passed as a
+    number."""
+    for call in _r7_calls(bad):
+        with pytest.raises(GeometryError):
+            call()
+
+
+@pytest.mark.parametrize("bad", [np.ma.array([1., 0., 0.]), np.array([1, 0, 0], dtype='m8[D]'),
+                                 np.array([1., 0., 0.], dtype=object), (np.timedelta64(1, 'D'), 0., 0.)], ids=repr)
+def test_a_point_outside_the_allowlist_refuses_on_a_reversed_curve(bad):
+    """Decision 141: a query point or plane normal is a plain ndarray of a real dtype or a tuple/list of allowed
+    numbers; anything else refuses."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    for call in (lambda: point_parameters(r, bad), lambda: point_parameters(reading(r), bad),
+                 lambda: plane_roots(reading(r), bad, 0.)):
+        with pytest.raises(GeometryError):
+            call()
+
+
+@pytest.mark.parametrize("point", [(1., 0., 0.), [1, 0, 0], (np.float64(1), np.float64(0), 0),
+                                   np.array([1., 0., 0.]), [np.float64(1.), 0., 0.]], ids=repr)
+@pytest.mark.parametrize("tolerance", [1e-10, 0, np.float64(1e-10)], ids=repr)
+def test_what_the_mesher_passes_stays_accepted_on_a_reversed_curve(point, tolerance):
+    """Decision 141: Python float and int, NumPy float64 scalars and arrays, and tuples/lists of them are accepted
+    and answered as the binary64 values."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    reference, plain = (1., 0., 0.), float(tolerance)
+    same = lambda call, expected: _outcome(call) == _outcome(expected)    # an answer or the same refusal
+    assert same(lambda: point_parameters(r, point, tolerance=tolerance),
+                lambda: point_parameters(r, reference, tolerance=plain))
+    assert same(lambda: point_parameters(view, point, tolerance=tolerance),
+                lambda: point_parameters(view, reference, tolerance=plain))
+    normal = np.array([0., 1., 0.]) if isinstance(point, np.ndarray) else type(point)((point[1], point[0], point[2]))
+    assert same(lambda: plane_roots(view, normal, np.float64(.5), tolerance=tolerance),
+                lambda: plane_roots(view, (0., 1., 0.), .5, tolerance=plain))
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    assert same(lambda: curve_junctions(r, line, tolerance=tolerance),
+                lambda: curve_junctions(r, line, tolerance=plain))

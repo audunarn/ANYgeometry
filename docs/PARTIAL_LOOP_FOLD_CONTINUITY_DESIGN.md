@@ -578,6 +578,21 @@ finite and of the expected shape; anything else refuses with GeometryError. Regr
 binary64 range; NaN already refused); `test_real_inputs_of_every_kind_are_accepted_on_a_reversed_curve` guards the
 accepted kinds.
 
+**Codex re-check, round 7 (on 71be8e7), and owner decision 141 (2026-12-16): a strict allowlist.** Two Medium: a
+NumPy masked array lost its mask in the gate and answered from the hidden value, and a `timedelta64` (a NumPy
+integer subclass; NaT too) passed as a number. The gate is now an allowlist: an exact Python bool, int, float or
+Fraction; a NumPy scalar of dtype kind bool, integer or floating (by kind, so timedelta and datetime refuse); a
+plain `np.ndarray` (exact type, never a subclass) of such a dtype; or a tuple or list of allowed numbers. Anything
+else refuses with GeometryError. Regressions that fail on d480599:
+`test_a_scalar_outside_the_allowlist_refuses_on_a_reversed_curve` (masked) and
+`test_a_point_outside_the_allowlist_refuses_on_a_reversed_curve` (masked, object array, timedelta in a tuple).
+`test_what_the_mesher_passes_stays_accepted_on_a_reversed_curve` confirms that what the mesher passes (Python float
+and int, NumPy float64 scalars and arrays, tuples and lists of them) is answered as the binary64 values.
+
+The two `test_decision_sites` failures new on the branch (71be8e7 against main 0cbea47) came from the wrapper:
+main's endpoint-identity tolerance compare moved into `_point_parameters_main`, and the inventory anchor B3
+(`tools/decision_audit.py`) now follows it.
+
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.
 * F2: `test_junctions_on_a_reversed_arc_read_the_authored_arc[-T+s/2]`,
