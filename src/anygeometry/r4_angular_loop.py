@@ -650,7 +650,10 @@ def _snapshot(loop, chart=None):
     sources = tuple((id(source.curve), source.curve, source.start, source.end) if source is not None else None
                     for source in (getattr(path, "parameter_source", None) for path in loop
                                    if _registered(chart, path.curve) is not None))
-    return curves, (*keys, sources)
+    # So is the direction of each registered path (reversed copy or double reversal; Codex gap1 r2 L7).
+    directions = tuple(entry[2] for entry in (_registered(chart, curve) for curve in curves[:len(loop)])
+                       if entry is not None)
+    return curves, (*keys, sources, directions)
 
 
 def register_reversal(chart, alias, authored, reversed_=True):
@@ -1383,14 +1386,24 @@ class AngularLoop:
         """Design C3: the loop is closed at the REQUESTED ``tolerance`` (fold continuity C1, connector closure C2 at
         ``tolerance`` less the station error, as the walk measures it). Every walk on the loop for a query at that
         tolerance requires it, whatever band the walk itself is given."""
-        self.require_fold_continuity(tolerance, check)
-        band = exact(tolerance)-_station_error()
-        if band < 0:
-            self.chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+        self._require_bound_storage()
         try:
-            self._check_closure(Canonical(1), band, check, projected=projected)
-        except _BudgetExhausted:
-            self.chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
+            self.require_fold_continuity(tolerance, check)
+            band = exact(tolerance)-_station_error()
+            if band < 0:
+                self.chart.refuse("angular_loop_membership", "membership band must be nonnegative")
+            try:
+                self._check_closure(Canonical(1), band, check, projected=projected)
+            except _BudgetExhausted:
+                self.chart.refuse("angular_loop_membership", "lift, closure or boundary band could not be certified")
+        except TrimMembershipRefusal:
+            # The storage discipline of ``classify`` (Codex gap1 r2 M6): a refusal of a check whose ``check``
+            # changed the loop reports the change and drops the enclosures formed from it.
+            self._require_bound_storage()
+            raise
+        except BaseException:
+            self._drop_if_changed()
+            raise
         self._require_bound_storage()
 
     def _check_closure(self, engine, tolerance, check=None, certified=frozenset(), projected=False):

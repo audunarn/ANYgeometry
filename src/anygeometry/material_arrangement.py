@@ -5654,12 +5654,30 @@ class _ArrangementProbeBounds:
 
 
 def _require_main_folds(domain, loop, tolerance):
-    """Design C1 on main's route (Codex gap1 r1 High): a Cylinder loop holding a both_sine CylinderIntersectionCurve
-    is answered there only when its folds hold at the requested tolerance. Main's float parity is otherwise kept;
-    its connector closure stays a documented limit of that route."""
-    if type(domain.support) is Cylinder and any(type(path.curve) is CylinderIntersectionCurve
-                                                 and path.curve.parameterization == "both_sine" for path in loop):
-        r4_angular_loop.require_fold_continuity(domain._stored_angular_chart(), loop, tolerance)
+    """Design C1-C3 on main's route (Codex gap1 r1 High, r2 High 1-2): a loop holding a both_sine
+    CylinderIntersectionCurve, on any support, is answered there by main's float parity only when it is closed at the
+    requested tolerance: its folds (C1) and its connectors (C2), measured by its bound walk on the stored chart. A
+    loop that does not bind is refused (typed) after its folds are checked: main's parity is not a certified answer
+    for it."""
+    if not any(type(path.curve) is CylinderIntersectionCurve and path.curve.parameterization == "both_sine"
+               for path in loop):
+        return
+    chart = domain._stored_angular_chart()
+    r4_angular_loop.require_fold_continuity(chart, loop, tolerance)
+    r4_angular_loop.AngularLoop.bind(chart, loop).require_closed(tolerance)
+
+
+def _probe_station(domain, path):
+    """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
+    negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
+    curve = path.curve
+    chart = domain._stored_angular_chart() if type(curve) is CylinderIntersectionCurve and domain._reversals else None
+    if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
+        authored, reverse = r4_angular_loop._authored(chart, path)
+        if authored is not curve:
+            tangent = domain.tangent(authored, .5)
+            return domain.uv(authored, .5), (-tangent if reverse else tangent)
+    return domain.uv(curve, .5), domain.tangent(curve, .5)
 
 
 def _registered_alias(domain, curve):
@@ -5740,9 +5758,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
                                                         check=check)
         return (chain, loop, area) if material else None
-    middle = domain.uv(curve, .5)
-    tangent = domain.tangent(curve, .5)
-    probe = domain.left_probe(middle, tangent, 2*tolerance)
+    probe = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
     material = (domain.contains_loop(domain.boundaries[0], probe, tolerance, boundary=False)
                 and not any(domain.contains_loop(hole, probe, tolerance, boundary=True)
                             for hole in domain.boundaries[1:]))
@@ -5773,7 +5789,7 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
             owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
                                                          unique_owner, check=check)
         else:
-            point = domain.left_probe(domain.uv(curve,.5), domain.tangent(curve,.5), 2*tolerance)
+            point = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
             containers = [i for i, (_chain, outer, _area) in enumerate(positive)
                           if domain.contains_loop(outer, point, tolerance, boundary=False)]
             if not containers:

@@ -1356,3 +1356,34 @@ def test_bezier_quadric_range_refuses_overflow_and_other_kinds_and_is_empty_with
         bezier_quadric_published_range(Canonical(1), _sample_curves()[0], Box(Fraction(0), Fraction(1)))
     tenth = Fraction(1, 10)
     assert bezier_quadric_published_range(Canonical(1), curve, Box(tenth, tenth)) is None
+
+
+@pytest.mark.parametrize("interrupt", ["refusal", "cancellation"])
+def test_an_interrupted_closure_check_does_not_poison_the_bind(interrupt):
+    # Codex gap1 review r2 (M6): ``require_closed`` kept enclosures formed while its check had moved an edge
+    # when the check refused or raised; after the edge was restored the cached bind reused them. It now has
+    # the storage discipline of ``classify``: a refusal reports the change, a cancellation keeps its identity.
+    edge = LinePath([1.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+    chart = StoredChart.bind(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1, 4, -.5, 1.5))
+    loop = tuple(ArrangementPath(path) for path in _vertical_loop(edge))
+    classifier = AngularLoop.bind(chart, loop)
+    calls = [0]
+
+    class Cancelled(Exception):
+        pass
+
+    def check():
+        calls[0] += 1
+        if calls[0] == 1:
+            edge.start[2] += 2.0
+            edge.end[2] += 2.0
+        elif calls[0] == 3 and interrupt == "cancellation":
+            raise Cancelled()
+
+    with pytest.raises(Cancelled if interrupt == "cancellation" else TrimMembershipRefusal):
+        classifier.require_closed(1e-9, check=check)
+    edge.start[2] -= 2.0
+    edge.end[2] -= 2.0
+    assert not AngularLoop.bind(chart, loop)._drop_if_changed()
+    assert all(key == "snapshot" or type(key) is not tuple or key[0] != "closed" for key in classifier._memo)
+    assert AngularLoop.bind(chart, loop).classify((.5, .125), 1e-9) == "Interior"

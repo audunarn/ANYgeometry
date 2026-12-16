@@ -692,3 +692,112 @@ def test_reversed_copy_is_probed_on_its_authored_curve(monkeypatch):
     with pytest.raises(r4_angular_loop.TrimMembershipRefusal):
         r4_angular_loop._left_probe_segment(chart, alias, 1e-9)
     assert seen and seen[0] is authored
+
+
+# --- Codex review round 2 on ce1aad8 (gap1) ---------------------------------------------------------------------
+
+def _main_route_membership(domain, uv, tolerance):
+    from anygeometry.material_arrangement import _run_in_frame
+
+    return _run_in_frame(domain, "main", lambda: domain.contains_loop(domain.boundaries[0], uv, tolerance))
+
+
+def _slot_middle(domain):
+    paths = domain.boundaries[0]
+    points = [domain.uv(paths[i].curve, .5) for i in (0, 2)]
+    return tuple((a+b)/2 for a, b in zip(*points))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_main_route_membership_requires_connector_closure(reverse):
+    """Codex gap1 r2 High 1: main's route decided float parity on a loop whose connector (gap 5e-10) is open at the
+    requested 3e-10; it now requires the loop closed at the requested tolerance (design C3), and still answers at
+    6e-10."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    main, bottom, top, _rim, _middle = _tilted_slot()
+    query = _query_trim_face(main, bottom, top, reverse, shift=(0., 0., 5e-10))
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    uv = _slot_middle(domain)
+    with pytest.raises(TrimMembershipRefusal) as caught:
+        _main_route_membership(domain, uv, 3e-10)
+    assert caught.value.predicate == "angular_loop_closure"
+    assert _main_route_membership(domain, uv, 6e-10) is True
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_main_route_cone_support_requires_the_fold(reverse):
+    """Codex gap1 r2 High 2: the H1 loop (fold gap 1.24e-9) on a Cone support with equal radii (the same surface)
+    skipped the Cylinder-only fold guard of main's route; the fold contract C1 now holds on every support."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.surfaces import Cone
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    C, R, k, h = 9., 1600., .001, .0625
+    x, y, d = cos(C), sin(C), sqrt(1-k*k)
+    main = Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., C-.3, .6)
+    tool = Cylinder((0, 0, -R*d/k), (k*x, k*y, d), (-y, x, 0.), R*sin(h), 2e6, 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool, C-h, 2*h-2**-50, 1, "both_sine")
+    bottom = EllipticArc((0, 0, -20000.), (R, 0, 0), (0, R, 0), C+h, -2*h)
+    cone = Cone((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, R, 270000., C-.3, .6)
+    query = _query_trim_face(cone, bottom, top, reverse)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    with pytest.raises(GeometryError) as caught:
+        _main_route_membership(domain, _slot_middle(domain), 1e-9)
+    assert getattr(caught.value, "predicate", None) in ("angular_loop_closure", "angular_loop_source")
+
+
+def test_cached_bind_sees_a_changed_reversal_direction():
+    """Codex gap1 r2 L7: the bind snapshot recorded the authored curve of a registered path but not its direction;
+    re-registering the same alias as a double reversal must not reuse the cached bind."""
+    from anygeometry.r4_angular_loop import AngularLoop, _registered, register_reversal
+
+    domain, _top = _open_fold_domain(True)
+    chart = domain._stored_angular_chart()
+    loop = domain.boundaries[0]
+    bound = AngularLoop.bind(chart, loop)
+    alias, authored, direction = next(entry for entry in (_registered(chart, path.curve) for path in loop) if entry)
+    assert direction
+    register_reversal(chart, alias, authored, False)
+    try:
+        assert AngularLoop.bind(chart, loop) is not bound
+    except GeometryError:
+        pass                                          # a fresh bind of the contradictory registration may refuse
+    finally:
+        register_reversal(chart, alias, authored, True)
+
+
+@pytest.mark.parametrize("hole", [False, True])
+def test_float_cycle_probe_reads_the_authored_curve(monkeypatch, hole):
+    """Codex gap1 r2 M3: the float-route cycle probe (and hole-ownership probe) evaluated the midpoint and tangent of
+    a registered reversed copy; it now reads the authored curve (t -> 1 - t, tangent negated)."""
+    import anygeometry.material_arrangement as arrangement
+    from anygeometry.material_arrangement import MaterialDomain, _float_cycle, _float_material_cells
+    from anygeometry.r4_angular_loop import _registered
+
+    main, bottom, top, _rim, _middle = _tilted_slot()
+    query = _query_trim_face(main, bottom, top, True)
+    domain = MaterialDomain.from_model(query.model, query.face_id)
+    paths = domain.boundaries[0]
+    chart = domain._stored_angular_chart()
+    first = next(i for i, path in enumerate(paths) if _registered(chart, path.curve) is not None)
+    alias, authored, _direction = _registered(chart, paths[first].curve)
+    edges = list(paths)
+    chain = [(index % len(paths), True) for index in range(first, first+len(paths))]
+    seen = []
+    uv, tangent = MaterialDomain.uv, MaterialDomain.tangent
+    monkeypatch.setattr(MaterialDomain, "uv", lambda self, curve, t: (seen.append((curve, t)), uv(self, curve, t))[1])
+    monkeypatch.setattr(MaterialDomain, "tangent",
+                        lambda self, curve, t: (seen.append((curve, t)), tangent(self, curve, t))[1])
+    monkeypatch.setattr(arrangement, "_on_main_route", lambda _domain: True)
+    if hole:
+        loop = tuple(paths[index] for index, _ in chain)
+        try:
+            _float_material_cells(domain, [(chain, domain.boundaries[0], 1.), (chain, loop, -1.)], 1e-9, 1e-6)
+        except GeometryError:
+            pass
+    else:
+        _float_cycle(domain, edges, chain, 1e-9, 1e-6)
+    probes = [curve for curve, t in seen if t == .5]
+    assert probes and all(curve is authored for curve in probes) and not any(curve is alias for curve in probes)
