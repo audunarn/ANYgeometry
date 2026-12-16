@@ -277,9 +277,11 @@ def test_fold_gap_is_not_admitted_by_a_widened_band():
         walk.require_fold_continuity(2e-8)                  # the gap is inside a requested 2e-8 band
 
 
-def test_projected_fold_continuity_measures_the_lifted_patch_points():
-    """The two halves of this branch are 4.0e-6 apart in space but 4.7e-5 apart between the patch points of their
-    lifts on the second carrier's chart: the projected check refuses at 5e-6."""
+def test_fold_continuity_is_the_world_distance_of_the_halves():
+    """Design C1 (changed contract, docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md): the two halves of this branch are
+    4.0e-6 apart in space but 4.7e-5 apart between the patch points of their lifts on the second carrier's chart.
+    Fold continuity is the world distance of the authored curve's halves, independent of the chart: it refuses at
+    3e-6 and holds at 5e-6 (the projected measure refused at 5e-6)."""
     from anygeometry.exact_predicates import Canonical
     from anygeometry.r4_angular_loop import AngularLoop
     from anygeometry.r4_default_ordering import StoredChart
@@ -292,10 +294,10 @@ def test_projected_fold_continuity_measures_the_lifted_patch_points():
     lower = EllipticArc((.1, 0, 0), (0, .2, 0), (0, 0, .2), 0., pi)
     loop = tuple(ArrangementPath(c, i+1) for i, c in enumerate((lower, upper)))
     walk = AngularLoop.bind(StoredChart.bind(1, second), loop)
-    engine = Canonical(1)
     with pytest.raises(TrimMembershipRefusal) as caught:
-        walk._check_fold_continuity(engine, 5e-6, projected=True)
+        walk.require_fold_continuity(3e-6)
     assert caught.value.predicate == "angular_loop_closure" and "both_sine" in caught.value.reason
+    walk.require_fold_continuity(5e-6)
 
 
 def test_neighbour_sector_station_lifts_on_an_ordinary_face():
@@ -428,35 +430,38 @@ def test_open_fold_is_refused_at_the_requested_tolerance_not_the_query_widened_b
     walk.require_fold_continuity(1e-6)                       # a loop whose halves meet within the band binds
 
 
-def test_fold_continuity_is_checked_by_the_query_trim_at_the_requested_tolerance():
-    """QueryTrim checks every loop's fold continuity before the widened classification."""
+def test_loop_closure_is_checked_by_the_query_trim_at_the_requested_tolerance():
+    """QueryTrim requires every loop closed at the requested tolerance (design C3) before the widened classification;
+    the bound regressions are the QueryTrim.verdict tests below (M1, M3, H1)."""
     from anygeometry import r4_query_trim
 
     calls = []
 
     class Loop:
-        def require_fold_continuity(self, tolerance, check=None):
-            calls.append(tolerance)
+        def require_closed(self, tolerance, check=None, *, projected=False):
+            calls.append((tolerance, projected))
 
-    r4_query_trim._require_fold_continuity((Loop(), (Loop(),)), 3)
-    assert calls == [3, 3]
+    r4_query_trim._require_closed((Loop(), (Loop(),)), 3)
+    assert calls == [(3, True), (3, True)]
 
 
-# --- Codex confirmation round on 1ddf116 (docs/PARTIAL_LOOP_CERTIFICATION.md, owner question 8): open findings.
-# The tests below are the reproducers it supplied; they are strict xfails until the owner decides the contract.
+# --- Fold continuity and loop closure contract (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md): Codex confirmation
+# findings on 1ddf116 (H1, M1, M2, M3) and the ANYmesher L9 chart regression.
 
-def _query_trim_face(main, bottom, top, reverse=False):
+def _query_trim_face(main, bottom, top, reverse=False, shift=None):
     from anygeometry.r4_query_trim import QueryTrim
 
     m = GeometryModel()
-    p, q, v, s = m.add_points([tuple(c.evaluate(t)) for c in (bottom, top) for t in (0, 1)])
+    points = [tuple(c.evaluate(t)) for c in (bottom, top) for t in (0, 1)]
+    if shift is not None:                          # move the top start vertex: a connector gap of |shift|
+        points[2] = tuple(a+b for a, b in zip(points[2], shift))
+    p, q, v, s = m.add_points(points)
     edges = (m.add_curve(p, q, bottom), m.add_line(q, v), m.add_curve(v, s, top), m.add_line(s, p))
     loop = tuple(OrientedEdge(i, not reverse) for i in (edges[::-1] if reverse else edges))
     return QueryTrim(m, m.add_face_from_loop(loop, surface=main))
 
 
-@pytest.mark.xfail(strict=True, reason="Codex M1: the narrow query pass re-checks fold continuity at tolerance-offset")
-def test_tilted_slot_keeps_the_requested_fold_tolerance_in_the_narrow_pass():
+def _tilted_slot():
     C, R, k = -5.697369953321067, 10., .05
     e, r = 1.5236098139739643, .9265878652046879
     x, y = cos(C), sin(C)
@@ -468,15 +473,26 @@ def test_tilted_slot_keeps_the_requested_fold_tolerance_in_the_narrow_pass():
     top = CylinderIntersectionCurve(main, tool(0.), a, b-a, 1, "both_sine")
     bottom = CylinderIntersectionCurve(main, tool(-3.), b, a-b, -1, "both_sine")
     z = (top.evaluate(0)[2]+bottom.evaluate(1)[2])/2
-    query = _query_trim_face(main, bottom, top)
-    point = lambda d: ((R+d)*cos(a), (R+d)*sin(a), z)           # noqa: E731
-    assert query.verdict(point(0.), 1e-9) == ("Boundary", True)
-    assert query.verdict(point(9.999e-10), 1e-9) == ("Boundary", True)
+    return main, bottom, top, (lambda d: ((R+d)*cos(a), (R+d)*sin(a), z)), (lambda d: ((R+d)*cos((a+b)/2),
+                                                                                       (R+d)*sin((a+b)/2), z))
 
 
-@pytest.mark.parametrize("reverse", [False, pytest.param(True, marks=pytest.mark.xfail(
-    strict=True, reason="Codex H1: reversing an edge re-rounds the end angle, so the reversed fold gap differs"))])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_tilted_slot_keeps_the_requested_fold_tolerance_in_the_narrow_pass(reverse):
+    """M1: the narrow pass (tolerance - offset) must not re-decide the fold (gap 1.5e-13) at its own band 1e-13; the
+    loop's closure is decided once at the requested 1e-9. Both orientations, through ``QueryTrim.verdict`` (L2)."""
+    main, bottom, top, rim, middle = _tilted_slot()
+    query = _query_trim_face(main, bottom, top, reverse)
+    assert query.verdict(rim(0.), 1e-9) == ("Boundary", True)
+    assert query.verdict(rim(9.999e-10), 1e-9) == ("Boundary", True)
+    assert query.verdict(middle(0.), 1e-9) == ("Interior", True)
+    assert query.verdict(middle(5e-10), 1e-9) == ("Interior", True)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 def test_open_fold_refusal_survives_reversal(reverse):
+    """H1: the reversed edge binds the AUTHORED curve (exact authored anchors), so its fold gap (1.24e-9) is the
+    forward one and refuses at 1e-9 in both orientations (the re-rounded reversed copy has a 1.79e-10 gap)."""
     from anygeometry.r4_trim_membership import TrimMembershipRefusal
 
     C, R, k, h = 9., 1600., .001, .0625
@@ -489,3 +505,89 @@ def test_open_fold_refusal_survives_reversal(reverse):
     with pytest.raises(TrimMembershipRefusal) as caught:
         query.verdict((R*x, R*y, -15000.), 1e-9)
     assert caught.value.predicate == "angular_loop_closure"
+    assert query.verdict((R*x, R*y, -15000.), 2e-9)[0] == "Interior"      # the gap is inside a 2e-9 band
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_connector_closure_is_decided_at_the_requested_tolerance(reverse):
+    """M3: a connector gap of 5e-10 is open at the requested 3e-10, also for a query 4e-10 off the support whose
+    widened band (7e-10) would cover it, and closed at 6e-10 also for the narrow pass of a query 4e-10 off it."""
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    main, bottom, top, _rim, middle = _tilted_slot()
+    query = _query_trim_face(main, bottom, top, reverse, shift=(0., 0., 5e-10))
+    for offset in (0., 4e-10):
+        with pytest.raises(TrimMembershipRefusal) as caught:
+            query.verdict(middle(offset), 3e-10)
+        assert caught.value.predicate == "angular_loop_closure"
+    assert query.verdict(middle(0.), 6e-10) == ("Interior", True)
+    assert query.verdict(middle(4e-10), 6e-10) == ("Interior", True)
+
+
+def test_curve_identity_station_does_not_bypass_an_open_fold():
+    """M2: on a full-turn chart the loop's CylinderIntersectionCurve spans do not bind (G26-G28 fallbacks). The
+    curve-identity shortcut answered Boundary for a station on an open both_sine fold (gap 1.24e-9 at 1e-9); the
+    fold contract C1 now holds there too."""
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import (ArrangementPath, MaterialDomain, _exact_station,
+                                                  _exact_station_membership)
+    from anygeometry.r4_trim_membership import TrimMembershipRefusal
+
+    C, R, k, h = 9., 1600., .001, .0625
+    x, y, d = cos(C), sin(C), sqrt(1-k*k)
+    main = Cylinder((0, 0, -50000.), (0, 0, 1), (1, 0, 0), R, 270000., C-pi, 2*pi)
+    tool = Cylinder((0, 0, -R*d/k), (k*x, k*y, d), (-y, x, 0.), R*sin(h), 2e6, 0., 2*pi)
+    top = CylinderIntersectionCurve(main, tool, C-h, 2*h-2**-50, 1, "both_sine")
+    bottom = EllipticArc((0, 0, -20000.), (R, 0, 0), (0, R, 0), C+h, -2*h)
+    edges = (bottom, LinePath(tuple(bottom.evaluate(1)), tuple(top.evaluate(0))), top,
+             LinePath(tuple(top.evaluate(1)), tuple(bottom.evaluate(0))))
+    loops = (tuple(ArrangementPath(edge, index+1) for index, edge in enumerate(edges)),)
+    domain = MaterialDomain(1, main, loops)
+    chart, uv, radial = _exact_station(domain, top, .25)
+    for tolerance in (Fraction(2, 10**9), Fraction(1, 10**9)):
+        band = tolerance-radial
+        if tolerance > Fraction(15, 10**10):
+            assert _exact_station_membership(domain, chart, uv, band, True, top) is True
+            continue
+        with pytest.raises(TrimMembershipRefusal) as caught:             # was True (Boundary by curve identity)
+            _exact_station_membership(domain, chart, uv, band, True, top)
+        assert caught.value.predicate == "angular_loop_closure"
+
+
+def _l9_slot_model():
+    """ANYmesher L9 (channel 2026-12-15): one oblique-rim cylinder sector with one axial both_sine slot."""
+    m = GeometryModel()
+    pitch = pi/4
+    low = m.add_points([(cos(a), sin(a), .25*sin(a)) for a in (0., pitch)])
+    high = m.add_points([(cos(a), sin(a), 3+.5*cos(a)) for a in (0., pitch)])
+    lines = [m.add_line(b, a) if i % 2 else m.add_line(a, b) for i, (a, b) in enumerate(zip(low, high))]
+    bottom = m.add_curve(low[0], low[1], EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., .25), 0., pitch))
+    main = Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 5., 0., pitch)
+    top = m.add_curve(high[0], high[1], EllipticArc((0., 0., 3.), (1., 0., .5), (0., 1., 0.), 0., pitch))
+    face = m.add_face_from_loop((OrientedEdge(bottom, True), OrientedEdge(lines[1], False),
+                                 OrientedEdge(top, False), OrientedEdge(lines[0], False)), surface=main)
+    m.add_sheet((face,))
+    z, length, radius = 1.6, 1., .155
+    a, b = CENTER-asin(radius), CENTER+asin(radius)
+    p, q, r, s = m.add_points([(cos(t), sin(t), h) for t, h in ((a, z-length/2), (a, z+length/2), (b, z+length/2),
+                                                                  (b, z-length/2))])
+
+    def cap(height, sign):
+        tool = Cylinder((0., 0., height), (cos(CENTER), sin(CENTER), 0.), (-sin(CENTER), cos(CENTER), 0.),
+                        radius, 2., 0., 2*pi)
+        return CylinderIntersectionCurve(main, tool, a, b-a, sign, "both_sine")
+    trim_face(m, face, ((OrientedEdge(m.add_line(q, p), False), OrientedEdge(m.add_curve(q, r, cap(z+length/2, 1)), True),
+                         OrientedEdge(m.add_line(r, s), True),
+                         OrientedEdge(m.add_curve(p, s, cap(z-length/2, -1)), False)),))
+    return m
+
+
+def test_l9_slot_chart_is_accepted():
+    """ANYmesher L9: main 1372aae answers this chart query (main's route after the loop bind refused); the loop now
+    binds, so hole ownership runs the certified left probe, whose both_sine span must split its fold to be cleared."""
+    from anygeometry import query_trimmed_surface_charts
+
+    m = _l9_slot_model()
+    uses = [m.handle("face_use", key) for key in m.face_uses]
+    result = query_trimmed_surface_charts(m, uses, expected_revision=m.revision)
+    assert len(result.charts) == 1

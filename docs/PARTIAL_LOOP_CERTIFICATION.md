@@ -139,7 +139,12 @@ tolerance is accepted as the band's (as every other closure gap in the walk), a 
 Direct `contains_uv` callers pass their tolerance unwidened. Tests: `test_open_fold_is_refused_at_the_requested_tolerance_not_the_query_widened_band`,
 the large-angle slot (both orientations) and the 4096/524288/2e6 offsets.
 
-### Open findings of the last Codex confirmation round (on 13a414a; not fixed, owner contract question 8)
+### Findings of the last Codex confirmation round (on 13a414a)
+
+Resolved by the rework in `PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md` (contract C1-C4, design-reviewed): H1 (authored
+anchors through reversal), M1 and M3 (closure at the requested tolerance on every pass), M2 (fold continuity on the
+unbound routes; their connector closure is a documented limit), L1 (storage re-checked), L2 (bound
+`QueryTrim.verdict` regressions), and the ANYmesher L9 chart regression. The list below is kept as found.
 
 * **H1 (regression vs 2da75e0):** reversing an edge (`subcurve(1., 0.)`) re-rounds the end angle of a `both_sine`
   CIC and recomputes the sweep, so the reversed curve's fold gap can differ from the authored one (1.24e-9
