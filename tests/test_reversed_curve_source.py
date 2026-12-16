@@ -619,3 +619,43 @@ def test_a_malformed_plane_on_a_reversed_view_refuses(normal, offset):
     view = reading(EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.))
     with pytest.raises(GeometryError):
         plane_roots(view, normal, offset)
+
+# --- Codex re-check, round 6 (gpt-6.3-astra, on 8b6d035): one input gate for every reversed-curve input ----------
+
+
+_NOT_REAL = [complex(1, np.nan), np.complex128(1), "abc", None, [1, 2], float("nan"), 10**400]
+
+
+@pytest.mark.parametrize("bad", _NOT_REAL, ids=repr)
+def test_every_reversed_curve_input_is_a_finite_real(bad):
+    """B r6: a complex normal lost its imaginary part (NaN) and answered; a text tolerance raised ValueError. The
+    tolerance, plane offset, plane normal and query point of a reversed curve are finite reals or refuse."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    calls = [lambda: plane_roots(view, (0, 1, 0), 0., tolerance=bad),
+             lambda: plane_roots(view, (0, 1, 0), bad),
+             lambda: plane_roots(view, (bad, 1, 0), 0.),
+             lambda: point_parameters(r, (1, 0, 0), tolerance=bad),
+             lambda: point_parameters(view, (1, 0, 0), tolerance=bad),
+             lambda: point_parameters(r, (bad, 0, 0)),
+             lambda: point_parameters(view, (bad, 0, 0)),
+             lambda: curve_junctions(r, line, tolerance=bad)]
+    for call in calls:
+        with pytest.raises(GeometryError):
+            call()
+
+
+def test_real_inputs_of_every_kind_are_accepted_on_a_reversed_curve():
+    """Contract A: bool, int, Fraction and NumPy reals are rounded once to binary64 and answered as floats."""
+    from fractions import Fraction
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    view = reading(r)
+    expected = plane_roots(view, (0., 1., 0.), 0.5)
+    assert plane_roots(view, (False, True, np.int8(0)), Fraction(1, 2)) == expected
+    assert plane_roots(view, np.array([0, 1, 0], dtype=np.float32), np.float16(.5)) == expected
+    assert point_parameters(r, (Fraction(1), 0, np.int64(0))) == point_parameters(r, (1., 0., 0.))

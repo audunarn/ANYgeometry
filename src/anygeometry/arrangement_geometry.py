@@ -9,6 +9,8 @@ import dataclasses
 from dataclasses import dataclass
 from fractions import Fraction
 import math
+import numbers
+import warnings
 import numpy as np
 
 from ._cross3 import _cross3
@@ -882,12 +884,7 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
         band = _finite_tolerance(tolerance)
         tolerance = float(band)                     # contract A: main runs on the binary64 tolerance, normal, offset
         normal = _query_point(normal, "plane normal")
-        try:
-            offset = float(offset)
-        except (TypeError, ValueError, OverflowError) as error:
-            raise GeometryError("reversed curve: the plane offset is not a finite number") from error
-        if not math.isfinite(offset):
-            raise GeometryError("reversed curve: the plane offset is not a finite number")
+        offset = float(_real_binary64(offset, (), "plane offset"))
         exact_normal, exact_offset = _exact_point(normal), _exact_scalar(offset)
         roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
         if roots is None:
@@ -986,24 +983,36 @@ def _exact_point(point):
     return None if any(item is None for item in values) else values
 
 
+def _real_binary64(value, shape, name):
+    """The one input gate of a reversed curve (contract A, owner 2026-12-16; B r4-r6): real numbers only (bool, int,
+    float, Fraction or a NumPy real), rounded once to binary64 as main computes with, finite and of ``shape``;
+    anything else (complex, text, ragged, out of range, non-finite) refuses with GeometryError."""
+    try:
+        array = np.asarray(value)
+        if array.dtype.kind == 'O':
+            if not all(isinstance(item, numbers.Real) for item in array.reshape(-1)):
+                raise TypeError(name)
+        elif array.dtype.kind not in 'biuf':
+            raise TypeError(name)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            with np.errstate(all='raise'):
+                array = array.astype(float)
+    except (TypeError, ValueError, ArithmeticError, Warning) as error:
+        raise GeometryError(f"reversed curve: the {name} is not finite real binary64 input") from error
+    if array.shape != shape or not np.all(np.isfinite(array)):
+        raise GeometryError(f"reversed curve: the {name} is not finite real binary64 input")
+    return array
+
+
 def _finite_tolerance(tolerance):
-    """A reversed curve's tolerance as an exact binary64 value; a non-finite tolerance refuses (contract A)."""
-    band = _exact_scalar(tolerance)
-    if band is None:
-        raise GeometryError("reversed curve: the tolerance is not finite")
-    return band
+    """A reversed curve's tolerance as an exact binary64 value (contract A); otherwise a refusal."""
+    return Fraction(float(_real_binary64(tolerance, (), "tolerance")))
 
 
 def _query_point(point, name="query point"):
-    """A reversed curve's query point or plane normal: three finite binary64 coordinates, as main computes with
-    (contract A); otherwise a refusal."""
-    try:
-        point = np.asarray(point, dtype=float)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise GeometryError(f"reversed curve: the {name} is not three finite coordinates") from error
-    if point.shape != (3,) or not np.all(np.isfinite(point)):
-        raise GeometryError(f"reversed curve: the {name} is not three finite coordinates")
-    return point
+    """A reversed curve's query point or plane normal: three finite binary64 coordinates (contract A)."""
+    return _real_binary64(point, (3,), name)
 
 
 def _exact_difference(first, second):

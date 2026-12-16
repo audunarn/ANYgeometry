@@ -569,6 +569,15 @@ coordinates, or an offset that is not a finite number, refuses (GeometryError). 
 `test_a_reflected_plane_search_runs_on_the_binary64_plane`,
 `test_a_non_finite_or_malformed_point_on_a_reversed_curve_refuses`, `test_a_malformed_plane_on_a_reversed_view_refuses`.
 
+**Codex re-check, round 6 (on 8b6d035).** The round-5 findings are fixed. A Medium (a complex normal lost its
+imaginary NaN in the binary64 conversion and answered) and a Low (a text tolerance raised ValueError) were one more
+case of the same class, so every input of a reversed curve now passes one gate, `_real_binary64`: real numbers only
+(bool, int, float, Fraction, NumPy reals), rounded once to binary64 with warnings and floating-point errors raised,
+finite and of the expected shape; anything else refuses with GeometryError. Regression that fails on 8b6d035:
+`test_every_reversed_curve_input_is_a_finite_real` (complex, NumPy complex, text, None, ragged, an int beyond the
+binary64 range; NaN already refused); `test_real_inputs_of_every_kind_are_accepted_on_a_reversed_curve` guards the
+accepted kinds.
+
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.
 * F2: `test_junctions_on_a_reversed_arc_read_the_authored_arc[-T+s/2]`,
