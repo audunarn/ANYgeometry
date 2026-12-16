@@ -789,3 +789,43 @@ def test_the_mesher_inputs_get_answers_on_a_reversed_curve(point, tolerance):
     assert point_parameters(r, point, tolerance=tolerance) == (1.0,)        # the authored start, read backwards
     assert point_parameters(view, point, tolerance=tolerance) == (1.0,)
     assert curve_junctions(r, line, tolerance=tolerance) == ((1.0, 0.0),)
+
+# --- Codex re-check, round 9 (on cd289d9): every public predicate gates a reversed curve's inputs ------------------
+
+
+def _r9_bad():
+    import weakref
+    held = _Float64Subclass(.5)
+    return held, [weakref.proxy(held), np.ma.array([0., 1., 0.]), np.timedelta64('NaT'), _PretendFloat(.5)]
+
+
+def test_plane_roots_on_a_reversed_copy_gates_its_inputs():
+    """B r9 M: plane_roots on a reversed copy (not a backward view) skipped the gate: a proxy offset and a masked
+    normal answered, a NaT offset raised a raw UFuncTypeError."""
+    from anygeometry.arrangement_geometry import plane_roots
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    held, bad = _r9_bad()
+    for value in bad:
+        for call in (lambda: plane_roots(r, (0, 1, 0), value), lambda: plane_roots(r, value, 0.),
+                     lambda: plane_roots(r, (0, 1, 0), 0., tolerance=value)):
+            with pytest.raises(GeometryError):
+                call()
+    assert plane_roots(r, (0, 1, 0), .5) == plane_roots(r, (0., 1., 0.), np.float64(.5))
+    del held
+
+
+def test_the_junction_helpers_gate_a_reversed_curve():
+    """B r9 L: line_curve_junctions called directly with a reversed curve raised a raw NumPy error for a NaT
+    tolerance; every public junction helper gates it."""
+    from anygeometry.arrangement_geometry import (ellipse_curve_junctions, ellipse_on_branch_supports,
+                                                  line_curve_junctions)
+    from anygeometry.exact_curves import reading
+    r = EllipticArc((0, 0, 0), (1, 0, 0), (0, 1, 0), 0., 1.).subcurve(1., 0.)
+    line = LinePath((1., 0., 0.), (1., 0., 1.))
+    nat = np.timedelta64('NaT')
+    for call in (lambda: line_curve_junctions(line, reading(r), tolerance=nat),
+                 lambda: line_curve_junctions(line, r, tolerance=nat),
+                 lambda: ellipse_curve_junctions(r, line, tolerance=nat),
+                 lambda: ellipse_on_branch_supports(r, r, nat)):
+        with pytest.raises(GeometryError):
+            call()

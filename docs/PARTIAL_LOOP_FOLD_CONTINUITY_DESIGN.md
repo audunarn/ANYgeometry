@@ -599,6 +599,14 @@ gate refuses everything). Regressions that fail on d95464b: `test_a_foreign_numb
 `test_junctions_on_a_backward_view_use_the_same_input_gate`; `test_the_mesher_inputs_get_answers_on_a_reversed_curve`
 guards the accepted inputs.
 
+**Codex re-check, round 9 (on cd289d9).** The round-8 findings are fixed. One Medium and one Low were paths
+outside the gate: `plane_roots` on a reversed copy (not a backward view), and the public junction helpers
+`line_curve_junctions`, `ellipse_curve_junctions` and `ellipse_on_branch_supports` called directly. Every public
+predicate of `arrangement_geometry` that takes a curve now passes the gate when any of its curves is reversed (a
+backward view or a curve with `reversal_of`); a reversed copy's plane search then runs on the binary64 normal,
+offset and tolerance and otherwise evaluates as on main. Regressions that fail on cd289d9:
+`test_plane_roots_on_a_reversed_copy_gates_its_inputs`, `test_the_junction_helpers_gate_a_reversed_curve`.
+
 The two `test_decision_sites` failures new on the branch (71be8e7 against main 0cbea47) came from the wrapper:
 main's endpoint-identity tolerance compare moved into `_point_parameters_main`, and the inventory anchor B3
 (`tools/decision_audit.py`) now follows it.
