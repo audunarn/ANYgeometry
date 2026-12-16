@@ -1727,45 +1727,71 @@ def _require_trace_on_face(domain, curve, tolerance, check):
 
 
 def _published_scale_ok(curve) -> bool:
-    """G36: an accepted QuadricIntersectionCurve/BezierQuadricCurve trace is only kept when its evaluator cannot
+    """G36/G37: an accepted QuadricIntersectionCurve/BezierQuadricCurve trace is only kept when its evaluator cannot
     overflow: every proof above (exact-branch certificate or published-point bound) reasons about real or relatively
     rounded values, and an intermediate ``inf`` publishes ``inf`` or ``nan`` (e.g. a transform row summing terms near
     ``DBL_MAX``, or a ruling direction sum overflowing before a zero factor). A pure size predicate (it changes no
-    bound): the absolute sum of each group of stored data the evaluator combines (each transform row, the plan's
-    rows/origin/direction, its coefficient polynomials, the extrusion controls) is below ``2^1000``, and the evaluator's
-    published points at ``tau = k/1024`` (array path) and ``0, 1/2, 1`` (scalar path) are finite. Other curve types
-    pass unchanged (fail-closed limit: a trace finite at those stations whose root ``s`` alone overflows between them
-    relies on the published-point proof's own size guard where that proof ran)."""
+    bound): the exact absolute sum of each group of stored data the evaluator combines is below ``2^1000`` (and every
+    stored double is finite), and the evaluator's published points at ``tau = k/1024`` (array path) and ``0, 1/2, 1``
+    (scalar path) are finite.
+
+    G37: the groups are chosen per type, explicitly (no attribute probing, no exception swallowed: an unexpected
+    error propagates instead of turning into a refusal or an accept):
+    - every QIC/BQC: the three affine rows of its transform (identity included);
+    - QuadricIntersectionCurve (first support RuledSupport or EllipticRuledSupport, normalised by the curve): the
+      plan's float ruling rows ``p_rows``/``d_rows``, its origin, ``A, B, C`` and the discriminant polynomial;
+    - BezierQuadricCurve: the plan's float origin and direction, ``a0`` and the exact ``A, B, C``/discriminant power
+      polynomials, and the directrix: BezierRuledSupport ``controls``; PlaneRuledSupport ``base``,
+      ``directrix_vector``, ``ruling``, ``t0``, ``length`` and ``relative_controls()``;
+    - a BezierQuadricCurve with any other first support (none is constructible: the curve admits only these two)
+      refuses (unmodelled data).
+    Other curve types reaching ``_require_trace_on_face`` (LinePath, BezierPath, EllipticArc,
+    CylinderIntersectionCurve) are outside this guard and pass unchanged (their own exact certificates). Fail-closed
+    limit: a trace finite at those stations whose root ``s`` alone overflows between them relies on the
+    published-point proof's own size guard where that proof ran."""
+    from .branch_algebra import BezierRuledSupport
+    from .plane_ruled import PlaneRuledSupport
     if type(curve) not in (QuadricIntersectionCurve, BezierQuadricCurve):
         return True
-    limit = 2.0**1000
+    limit = Fraction(2**1000)
 
-    def flat(value):
+    def values_of(value):
         if isinstance(value, (int, float, Fraction, np.floating, np.integer)):
-            return [float(value)]
+            return [value]
         found = []
         for item in value:
-            found.extend(flat(item))
+            found.extend(values_of(item))
         return found
-    try:
-        fs = curve.plan().floats()
-        if type(curve) is QuadricIntersectionCurve:
-            groups = [fs.p_rows, fs.d_rows, fs.origin, *fs.abc[0], fs.disc[0]]
-        else:
-            plan = curve.plan()
-            groups = [fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc,
-                      curve.first.controls]
-        groups.extend(curve.transform[:3])
-        for group in groups:
-            total = sum(abs(v) for v in flat(group))
-            if not (math.isfinite(total) and total < limit):
+
+    def small(group):
+        total = Fraction(0)
+        for value in values_of(group):
+            if isinstance(value, (float, np.floating)) and not math.isfinite(float(value)):
                 return False
-        with np.errstate(all="ignore"):
-            points = [np.asarray(curve.evaluate(np.arange(1025)/1024.0), dtype=float)]
-            points.extend(np.asarray(curve.evaluate(t), dtype=float) for t in (0.0, 0.5, 1.0))
-        return all(bool(np.isfinite(p).all()) for p in points)
-    except (GeometryError, *_ADMISSION_ERRORS, ArithmeticError, ValueError, TypeError, AttributeError):
+            total += abs(Fraction(value))
+        return total < limit
+
+    plan = curve.plan()
+    fs = plan.floats()
+    groups = [list(row) for row in curve.transform[:3]]
+    if type(curve) is QuadricIntersectionCurve:
+        groups.extend([fs.p_rows, fs.d_rows, fs.origin, *fs.abc[0], fs.disc[0]])
+    else:
+        groups.extend([fs.origin_tuple, fs.direction_tuple, [fs.a0], plan.A, plan.B, plan.C, plan.disc])
+        first = curve.first
+        if type(first) is BezierRuledSupport:
+            groups.append(first.controls)
+        elif type(first) is PlaneRuledSupport:
+            groups.extend([first.base, first.directrix_vector, first.ruling, [first.t0, first.length],
+                           first.relative_controls()])
+        else:
+            return False
+    if not all(small(group) for group in groups):
         return False
+    with np.errstate(all="ignore"):
+        points = [np.asarray(curve.evaluate(np.arange(1025)/1024.0), dtype=float)]
+        points.extend(np.asarray(curve.evaluate(t), dtype=float) for t in (0.0, 0.5, 1.0))
+    return all(bool(np.isfinite(point).all()) for point in points)
 
 
 _PARTIAL_SOURCE_MISSING = "partial material loop lacks an admitted source certificate"
