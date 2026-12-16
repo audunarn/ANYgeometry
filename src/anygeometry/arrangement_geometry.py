@@ -882,9 +882,18 @@ def plane_roots(curve, normal, offset, *, tolerance=1e-12, cancellation_check=No
         roots = plane_roots(curve.source, normal, offset, tolerance=tolerance, cancellation_check=cancellation_check)
         if roots is None:
             return None
-        normal = np.asarray(normal)
-        world = tolerance/float(np.linalg.norm(normal))          # the scalar band's world width
-        return tuple(_reflected_root(curve, t, _within(world)) for t in reversed(roots))
+        normal = np.asarray(normal, dtype=float)
+        scale = float(np.max(np.abs(normal)))       # scaled first: the norm of a tiny normal underflows (B r2 L1)
+        unit, band = normal/scale, tolerance/scale
+        world = band/float(np.linalg.norm(unit))    # the scalar band's world width
+        on_plane = lambda t: abs(float(normal @ curve.evaluate(_clamped(t)))-offset) <= tolerance   # B r2 M1
+        found = []
+        for t in reversed(roots):
+            mapped = _reflected_root(curve, t, _within(world))
+            if not on_plane(mapped):
+                raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
+            found.append(mapped)
+        return tuple(found)
     normal = np.asarray(normal)
     if isinstance(curve, LinePath):
         start = float(normal @ curve.start-offset)
@@ -968,24 +977,25 @@ def _authored_terms(curves, own, authored, contact, holds):
     """Design section 13, F2: a predicate on reversed curves decided on their authored curves.
 
     ``curves`` are the curves asked about, ``own`` main's answer on them (tuples of their parameters), ``authored``
-    the answer on their authored curves (tuples of authored parameters). Main's answer is kept when it is the
-    authored answer: the same number of contacts, and each of main's (in order) within ``contact`` of the authored
-    contact. Otherwise the authored answer is returned, each parameter reflected onto the asked curve where it reads
-    backwards; a returned contact must satisfy the predicate's own contract ``holds`` on the returned parameters
-    (B r1 H2), else the predicate refuses."""
+    the answer on their authored curves (tuples of authored parameters). Every returned contact identifies an
+    authored contact: each curve's point within ``contact`` of the authored curve's point (B r2 H2), and the predicate
+    holds on the returned parameters (``holds``, B r1 H2, B r2 H1); otherwise the predicate refuses. Main's answer is
+    returned when it is such an answer for the authored contacts in order (the same number), otherwise the authored
+    contacts reflected onto the asked curves where they read backwards."""
     readings = [authored_reading(curve) for curve in curves]
     def point(curve, t):
         return curve.evaluate(_clamped(t))
-    if len(own) == len(authored) and all(
-            contact(point(curve, a)-point(source, b))
-            for mine, theirs in zip(sorted(own), sorted(authored, key=lambda item: tuple(
-                1-t if reverse else t for t, (_s, reverse) in zip(item, readings))))
-            for curve, (source, _reverse), a, b in zip(curves, readings, mine, theirs)):
+    def identifies(values, item):
+        return holds(values) and all(contact(point(curve, a)-point(source, b))
+                                     for curve, (source, _reverse), a, b in zip(curves, readings, values, item))
+    order = lambda item: tuple(1-t if reverse else t for t, (_s, reverse) in zip(item, readings))
+    authored = sorted(authored, key=order)
+    if len(own) == len(authored) and all(identifies(mine, theirs) for mine, theirs in zip(sorted(own), authored)):
         return tuple(own)
     result = []
     for item in authored:
-        mapped = tuple(1-t if reverse else t for (_source, reverse), t in zip(readings, item))
-        if not holds(mapped):
+        mapped = order(item)
+        if not identifies(mapped, item):
             raise GeometryError("reversed curve: a reflected parameter misses the authored contact")
         result.append(mapped)
     return tuple(result)

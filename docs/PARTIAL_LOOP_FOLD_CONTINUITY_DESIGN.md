@@ -468,15 +468,19 @@ two defect classes in it. Some decisions mixed stored-angle and authored reads, 
   stored angles, so a reader of them fails instead of mixing two curves. `plane_roots` and `point_parameters` of a
   view are the authored curve's, reflected. A reflected root is refused when its point misses the authored contact
   by more than the tolerance in world distance (Codex r1 H4). The whole displacement is measured, not its normal
-  component (B r1 H1). `_cylinder_loop_admitted` takes a reversed arc's stations on the authored arc at the exact
+  component (B r1 H1). The reflected root must also lie within the scalar band of the plane (B r2 M1). The normal is
+  scaled before its norm is taken (B r2 L1). `_cylinder_loop_admitted` takes a reversed arc's stations on the
+  authored arc at the exact
   parameters 1, 1/2 and 0, with its direction reversed.
 * F2. `curve_junctions` and `point_parameters` decide a reversed curve on its authored curve. Main's answer on the
   copy is kept, bit for bit, when it is the authored answer: the same number of contacts, each within the tolerance
   of the authored contact. Otherwise the authored contacts are returned, reflected onto the copy. Each returned
-  contact must satisfy the predicate on the returned parameters, otherwise the predicate refuses (H4: the contact at
-  2**-55 reflects to the copy's end, 7.45e-9 away). For `point_parameters` that is the distance to the query point,
-  and for `curve_junctions` the distance between the two curves' points (B r1 H2). This covers `_clip_intervals`,
-  incidence and seam admission.
+  contact must identify an authored contact, otherwise the predicate refuses (H4: the contact at 2**-55 reflects to
+  the copy's end, 7.45e-9 away). Identifying means two things. Each curve's point is within the tolerance of the
+  authored curve's point (B r2 H2). And the predicate holds on the returned parameters: for `point_parameters` the
+  distance to the query point, for `curve_junctions` the distance between the two curves' points (B r1 H2). Main's
+  answer is kept only when it identifies the authored contacts in this sense (B r2 H1: main's copy answer lay 1.5
+  tolerances from the query). This covers `_clip_intervals`, incidence and seam admission.
 * F3. On a Cylinder or Cone support, a reversed path contributes the negated Green integral of its authored curve
   (`_integrate_loop`, `orient`). The other paths are summed as before.
 
@@ -516,6 +520,16 @@ findings, all reproduced and all fixed in the next commit. Each has a regression
 * M2: `test_a_reversed_model_curve_keeps_its_r3_source_identity`.
 * L1: `test_a_subclass_arc_reverses`.
 * L2: `test_repeated_reversal_keeps_a_short_chain`.
+
+**Codex review of option B, round 2 (on 28e0d7d).** The six round-1 reproducers are fixed. It found two High,
+one Medium and one Low, all on the tolerance contract of reflected answers, and all fixed in the next commit. Each
+has a regression that fails on 28e0d7d:
+* H1 (main's answer kept without the predicate check):
+  `test_main_answer_on_a_reversed_arc_is_kept_only_within_the_tolerance`.
+* H2 (two reflected curves agreeing away from the authored contact):
+  `test_two_reversed_curves_meet_at_their_authored_contact`.
+* M1 (plane residual): `test_reflected_plane_root_lies_on_the_plane`.
+* L1 (an underflowing normal norm): `test_reflected_plane_root_of_a_tiny_normal`.
 
 **Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
 * F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.

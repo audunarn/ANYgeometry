@@ -384,3 +384,54 @@ def test_repeated_reversal_keeps_a_short_chain():
         depth, link = depth + 1, link.reversal_of
     assert depth <= 2
     hash(curve), curve.transformed(np.eye(4)), curve.subcurve(.25, .5), stored_geometry(curve)
+
+
+# --- Codex review of option B, round 2 (gpt-6.3-astra, on 28e0d7d) ----------------------------------------------
+
+
+def test_main_answer_on_a_reversed_arc_is_kept_only_within_the_tolerance():
+    """B r2 H1: main's incidence and junction on the copy lay 1.5e-10 from the query at tolerance 1e-10 (its end is
+    2**-54 of the authored start away); the authored answer holds, so the reversed answer must hold or refuse."""
+    arc = EllipticArc((0, 0, 0), (1e6, 0, 0), (0, 1e6, 0), -2**-54, 1.)
+    r = arc.subcurve(1., 0.)
+    q = np.array([1e6, -1.5e-10, 0.])
+    line = LinePath(tuple(q), tuple(q + [0, 0, 1]))
+    _answers_or_refuses(lambda: point_parameters(r, q, tolerance=1e-10),
+                        lambda t: np.linalg.norm(r.evaluate(float(t)) - q) <= 1e-10)
+    _answers_or_refuses(lambda: curve_junctions(r, line, tolerance=1e-10),
+                        lambda pair: np.linalg.norm(r.evaluate(float(pair[0])) - line.evaluate(float(pair[1]))) <= 1e-10)
+
+
+def test_two_reversed_curves_meet_at_their_authored_contact():
+    """B r2 H2: both reversed copies moved together to a junction 5.55 tolerances from the authored contact."""
+    a = EllipticArc((-1e7, 0, 0), (1e7, 0, 0), (0, 1e7, 0), 2**-54, 1.)
+    b = EllipticArc((0, 0, -1e7), (0, 0, 1e7), (0, 1e7, 0), 2**-54, 1.)
+    (t, u), = curve_junctions(a, b, tolerance=1e-10)
+    contact = a.evaluate(t)
+    c, d = a.subcurve(1., 0.), b.subcurve(1., 0.)
+    _answers_or_refuses(lambda: curve_junctions(c, d, tolerance=1e-10),
+                        lambda pair: max(np.linalg.norm(c.evaluate(float(pair[0])) - contact),
+                                         np.linalg.norm(d.evaluate(float(pair[1])) - contact)) <= 1e-10)
+
+
+def test_reflected_plane_root_lies_on_the_plane():
+    """B r2 M1: a reflected root within the world band of the authored root had a plane residual of 1.16e-10 at
+    tolerance 1e-10."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = EllipticArc((0, 0, 0), (1e6, 0, 0), (0, 1e6, 0), 0., 1.)
+    view = reading(arc.subcurve(1., 0.))
+    level = 1e6*math.sin(.271)
+    _answers_or_refuses(lambda: plane_roots(view, (0, 1, 0), level, tolerance=1e-10),
+                        lambda t: abs(view.evaluate(float(t))[1] - level) <= 1e-10)
+
+
+def test_reflected_plane_root_of_a_tiny_normal():
+    """B r2 L1: the norm of a finite nonzero normal underflowed to zero (ZeroDivisionError)."""
+    from anygeometry.arrangement_geometry import plane_roots
+    from anygeometry.exact_curves import reading
+
+    arc = EllipticArc((0, 0, 0), (1e6, 0, 0), (0, 1e6, 0), 0., 1.)
+    view = reading(arc.subcurve(1., 0.))
+    assert plane_roots(view, (0, 1e-170, 0), 0., tolerance=1e-180) == (1.0,)
