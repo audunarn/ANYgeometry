@@ -104,8 +104,9 @@ registered authored curve when `path.curve` is a registered alias (and the bitwi
 exactly as today. The bind snapshot includes the registered authored curves (in-place change = stale bind).
 Documented limits: (a) a reversed copy made elsewhere (arrangement cycles in `_chain_loop`, a domain rebuilt
 without `from_model`, a transported domain) has no provenance and binds its own curve, i.e. today's behaviour;
-in hole ownership the domain's own outer and hole loops (which do have provenance) are classified in the same
-`decide`, so an alias-only cycle loop can cost availability but cannot admit an open authored fold; (b)
+an alias-only cycle loop can cost availability but cannot admit an open authored fold: every cycle that hole
+ownership (`_float_material_cells`) sees was retained by `_float_cycle`, which classified the authored outer
+and hole loops (with provenance) at the same `tau`; (b)
 `_authored` may raise inside the curve-identity shortcut (a typed refusal).
 
 **Span reversal.** `_Span` gets `reverse: bool = False` and `alias: object = None` (`compare=False`; the reversed
@@ -194,3 +195,9 @@ checksums and the planner canary golden), Medium-1 (plan codec) and Medium-2 (st
 alias object (section 3). Also adopted: a guard that refuses any non-Boundary answer of the unbound routes on a
 loop holding a `both_sine` CIC, so the M-C limit fails closed if G27 ever decides fold charts; regression tests
 for the M-C limit and for a clipped reversed CIC piece (binds its own curve, no refusal).
+
+Third review (Opus, on 699d755): no High or Medium. Adopted Lows: L1 (the ownership argument above, plus a
+regression: a reversed `both_sine` hole with an open authored fold refuses); L2 (editing `material_arrangement.py`
+re-pins its planning source pins, routine); L3 (`_chain_loop` traverses a registered alias backwards as its
+registered authored curve instead of a double reversal); L4 (when an r3 `parameter_source` is present, `_authored`
+requires it to read the same authored curve, else `angular_loop_source`).
