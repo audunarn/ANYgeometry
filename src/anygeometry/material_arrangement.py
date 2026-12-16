@@ -19,7 +19,7 @@ from ._fixed_sums import weighted_sum
 
 from .arrangement_geometry import (LinePath, BezierPath, curve_junctions,
                                    plane_roots, point_parameters, freeze_edge, _junction_bounds_policy)
-from .exact_curves import EllipticArc, CylinderIntersectionCurve
+from .exact_curves import EllipticArc, CylinderIntersectionCurve, authored_reading, reading
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
@@ -2035,8 +2035,10 @@ def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
     # ``local_uv`` whose angle snaps within 64 eps: an undecided comparison is a typed refusal, never a silent
     # "not admitted".
     for path in loop:
-        curve = path.curve
-        us = [station_uv(chart, curve, t)[0] for t in (0., .5, 1.)]
+        # Design section 13 (F1): a reversed path is admitted on its authored curve, read backwards (its stations at
+        # the exact parameters 1, 1/2, 0, its direction reversed).
+        curve, reverse = authored_reading(path.curve)
+        us = [station_uv(chart, curve, t)[0] for t in ((1., .5, 0.) if reverse else (0., .5, 1.))]
         inside = []
         for box in us:
             top, bottom = at_most(box, high), at_most(type(box)(-box.hi, -box.lo), -exact(low))
@@ -2070,6 +2072,8 @@ def _cylinder_loop_admitted(support, loop, scale, face_id=-1) -> bool:
             if not (spread > 0 and abs(normal) / spread - float(np.linalg.norm(centre)) >= .5 * radius):
                 return False
             direction = math.copysign(1., normal) * math.copysign(1., float(curve.sweep_angle)) * math.copysign(1., sweep)
+            if reverse:
+                direction = -direction
             advance = difference(us[2], us[0])
             if direction < 0:
                 advance = type(advance)(-advance.hi, -advance.lo)
@@ -2136,9 +2140,9 @@ class MaterialDomain:
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _default_partial_trim: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
-    # Reversal provenance (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each reversed
-    # CylinderIntersectionCurve use of a partial Cylinder face (``alias = authored.subcurve(1., 0.)``), registered on
-    # the domain's stored chart so that loop spans read the exact authored anchors.
+    # Reversals ``from_model`` made (docs/PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md, C4): ``(alias, authored)`` for each
+    # reversed use (``alias = authored.subcurve(1., 0.)``). The provenance is on the curve (``reversal_of``, section
+    # 13); this record gates the probe station and the arrangement's alias rule as before.
     _reversals: tuple | None = field(
         default=None, kw_only=True, hash=False, compare=False, repr=False, metadata={"definition": False})
     _angular_chart_cache: _r4_default_order.StoredChart | None = field(
@@ -2531,13 +2535,11 @@ class MaterialDomain:
                     if ends != starts[1:]+starts[:1]:
                         chart.refuse("partial_trim_source", "native corner incidence is open")
                     positions = tuple(model.vertex_position(vertex) for vertex in starts)
-                    _register_reversals(chart, reversals)
                     partial = NativePartialLoop.bind(chart, boundaries[0], positions), boundaries
                 except _r4_trim.TrimMembershipRefusal:
                     pass
             if partial[0] is None:
                 chart = _r4_default_order.StoredChart.bind(face_id, support)
-                _register_reversals(chart, reversals)
                 try:
                     for loop in (face.loop, *face.holes):
                         if any(model.oriented_end_vertex(a) != model.oriented_start_vertex(b)
@@ -2638,7 +2640,6 @@ class MaterialDomain:
         bound = self._angular_chart_cache
         if bound is None:
             bound = _r4_default_order.StoredChart.bind(self.face_id, self.support)
-            _register_reversals(bound, self._reversals or ())
             object.__setattr__(self, "_angular_chart_cache", bound)
         return bound
 
@@ -2928,6 +2929,11 @@ class MaterialDomain:
         if isinstance(self.support, NurbsSurface):        # exact level sets on the pcurves (A1e-lite)
             return nurbs_domain.contains_loop(self, loop, uv, tolerance, boundary=boundary)
         junctions = self._junction_rule_applies_to(loop, uv, tolerance)
+        if type(self.support) in (Cylinder, Cone) and any(authored_reading(path.curve)[0] is not path.curve
+                                                          for path in loop):
+            # Design section 13 (F1): the float parity reads each reversed path on its authored curve, through a
+            # backward view (roots, points and tangents of the authored geometry; no stored angle of the copy).
+            loop = tuple(replace(path, curve=reading(path.curve)) for path in loop)
         winding = 0
         level = float(uv[1])
         window = 8*np.finfo(float).eps
@@ -3206,25 +3212,32 @@ class MaterialDomain:
 
             def boundary(curve):
                 return 0.
-        return _integrate_loop(loop, boundary, integrand, tolerance)
+        # Design section 13 (F3): on an angular support a reversed path contributes the negated integral of its
+        # authored curve.
+        return _integrate_loop(loop, boundary, integrand, tolerance,
+                               orient=authored_reading if type(self.support) in (Cylinder, Cone) else None)
 
 
-def _integrate_loop(loop, boundary, integrand, tolerance):
+def _integrate_loop(loop, boundary, integrand, tolerance, *, orient=None):
     """Green-theorem loop area from Gauss rules of doubling size; adaptive when those do not settle.
 
     ``integrand(curve, parameters)`` returns the samples of one path's integrand over the
     unit parameter interval and ``boundary(curve)`` its closed-form boundary term. Two
     successive rules cannot agree below the rounding noise of their own sums, so that
-    floor bounds the requested tolerance.
+    floor bounds the requested tolerance. ``orient(curve)``: ``(curve read, negated)``, the
+    curve whose integral is taken for a path and whether it enters negated (default: the
+    path's curve as it is).
     """
+    paths = [(path.curve, False) if orient is None else orient(path.curve) for path in loop]
     previous = None
     for count in (16, 32, 64, 128, 256, 512):
         nodes, weights = _gauss_legendre(count)
         value = magnitude = 0.
-        for path in loop:
-            samples = integrand(path.curve, .5*(nodes+1))
-            edge = boundary(path.curve)
-            value += edge+.5*weighted_sum(weights, samples)                    # [-1, 1] rule on [0, 1]
+        for curve, negated in paths:
+            samples = integrand(curve, .5*(nodes+1))
+            edge = boundary(curve)
+            term = edge+.5*weighted_sum(weights, samples)                    # [-1, 1] rule on [0, 1]
+            value += -term if negated else term
             magnitude += abs(edge)+.5*weighted_sum(weights, np.abs(samples))
         if previous is not None and abs(value-previous) <= max(tolerance, 64*_EPS*magnitude):
             return value
@@ -3232,9 +3245,10 @@ def _integrate_loop(loop, boundary, integrand, tolerance):
     # A branch point just outside a path (a fold of the exact curve) converges slowly
     # in a global rule; bisection toward it resolves the same integral locally.
     value = 0.
-    for path in loop:
-        value += boundary(path.curve)+_adaptive_gauss(
-            lambda parameters, curve=path.curve: integrand(curve, parameters), tolerance/len(loop))
+    for curve, negated in paths:
+        term = boundary(curve)+_adaptive_gauss(
+            lambda parameters, curve=curve: integrand(curve, parameters), tolerance/len(loop))
+        value += -term if negated else term
     return value
 
 
@@ -5865,7 +5879,8 @@ def _require_main_folds(domain, loop, tolerance, chart=None):
 
 def _probe_station(domain, path):
     """Midpoint and tangent of the float left probe on ``path``: those of its authored curve (t -> 1 - t, tangent
-    negated) when it is a registered reversed copy (design C4; Codex gap1 r2 M3), otherwise of its curve as before."""
+    negated) when it is a reversed copy on a face with reversed boundaries (design C4, section 13; Codex gap1 r2 M3),
+    otherwise of its curve as before."""
     curve = path.curve
     chart = domain._stored_angular_chart() if domain._reversals else None
     if chart is not None and r4_angular_loop._registered(chart, curve) is not None:  # a copy or a double reversal
@@ -5877,33 +5892,16 @@ def _probe_station(domain, path):
 
 
 def _registered_alias(domain, curve):
-    """Whether ``curve`` is a reversed copy the domain registered (design C4)."""
+    """Whether ``curve`` is a reversed copy the domain made (design C4)."""
     return type(curve) is CylinderIntersectionCurve and any(alias is curve for alias, _ in domain._reversals or ())
 
 
-def _register_reversals(chart, reversals):
-    for alias, authored in reversals:
-        r4_angular_loop.register_reversal(chart, alias, authored)
-
-
 def _chain_loop(edges, chain, chart=None):
-    """The loop of an arrangement cycle. ``chart``: the domain's stored chart; an edge that is a registered reversed
-    copy, traversed backwards, is a double reversal of its authored curve: the same double-reversal object is
-    reused and registered as the authored curve read forwards (design C4, review L3)."""
-    def oriented(curve, direction):
-        if direction:
-            return curve
-        entry = None if chart is None else r4_angular_loop._registered(chart, curve)
-        if entry is None or not entry[2]:
-            return curve.subcurve(1., 0.)
-        doubles = chart._reversals
-        key = ("double", id(curve))
-        found = doubles.get(key)
-        if found is None or found[0] is not curve:
-            found = doubles[key] = (curve, curve.subcurve(1., 0.))
-            r4_angular_loop.register_reversal(chart, found[1], entry[1], False)
-        return found[1]
-    return tuple(ArrangementPath(oriented(edges[e].curve, direction)) for e, direction in chain)
+    """The loop of an arrangement cycle. An edge traversed backwards is its curve's reversal, which names the curve
+    it reads backwards (``reversal_of``; a double reversal reads the authored curve forwards, design section 13).
+    ``chart`` is not used."""
+    return tuple(ArrangementPath(edges[e].curve if direction else edges[e].curve.subcurve(1., 0.))
+                 for e, direction in chain)
 
 
 def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):

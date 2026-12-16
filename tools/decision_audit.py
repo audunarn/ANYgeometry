@@ -142,7 +142,7 @@ INVENTORY: tuple[InventoryEntry, ...] = (
     _e("B1", "arrangement_geometry", r"_point_parameters", region=(r"isinstance\(curve, LinePath\)", r"return \(\)")),
     _e("B2", "arrangement_geometry", r"_point_parameters", region=(r"isinstance\(curve, EllipticArc\)", r"return tuple\(roots\)|isinstance\(curve, BezierPath\)")),
     _e("B2", "arrangement_geometry", r"ellipse_curve_junctions", region=(r"result = \[\]", r"return")),
-    _e("B3", "arrangement_geometry", r"point_parameters"),
+    _e("B3", "arrangement_geometry", r"point_parameters|_point_parameters_main"),   # main's body (design section 13)
     _e("B4", "arrangement_geometry", r"plane_roots"),
     _e("B5", "arrangement_geometry", r"_angle_parameter"),
     _e("B5", "material_arrangement", r"MaterialDomain\.horizontal_roots", text=r"endpoint|finfo|norm"),

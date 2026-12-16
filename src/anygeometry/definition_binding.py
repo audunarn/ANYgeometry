@@ -45,7 +45,10 @@ def _definition_value(value, memo):
         # Equality/representation settings do not weaken analytic content binding.
         result = {"type":type(value).__qualname__,"fields":{
             field.name:_definition_value(getattr(value,field.name), memo) for field in fields(value)
-            if field.metadata.get("definition") is not False}}
+            if field.metadata.get("definition") is not False
+            # A field marked ``omit_none`` binds only when set (a forward curve's ``reversal_of``, design section 13):
+            # the definition of an object without it is unchanged.
+            and not (field.metadata.get("omit_none") and getattr(value, field.name) is None)}}
     elif isinstance(value, Mapping):
         result = {str(key):_definition_value(item, memo) for key,item in value.items()}
     elif isinstance(value, (tuple,list)):

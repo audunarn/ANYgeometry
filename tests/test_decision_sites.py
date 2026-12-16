@@ -216,7 +216,7 @@ def _has(report, file, function, subkind, inventory_id):
     # model._detect_corners ranking without a tolerance (A9).
     ("model.py", "GeometryModel._detect_corners", "select-by-float-key", "A9"),
     # endpoint identity, broad phase, arc frames, derived tolerances.
-    ("arrangement_geometry.py", "point_parameters", "tolerance-compare", "B3"),
+    ("arrangement_geometry.py", "_point_parameters_main", "tolerance-compare", "B3"),   # moved, design section 13
     ("batch_intersections.py", "_prepare_intersections", "tolerance-compare", "X2"),
     ("curves.py", "arc_frame", "tolerance-compare", "X1"),
     ("tolerance.py", "TolerancePolicy.effective_area", "min-max-value", "X3"),

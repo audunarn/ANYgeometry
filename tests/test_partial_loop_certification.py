@@ -749,23 +749,19 @@ def test_main_route_cone_support_requires_the_fold(reverse):
 
 
 def test_cached_bind_sees_a_changed_reversal_direction():
-    """Codex gap1 r2 L7: the bind snapshot recorded the authored curve of a registered path but not its direction;
-    re-registering the same alias as a double reversal must not reuse the cached bind."""
-    from anygeometry.r4_angular_loop import AngularLoop, _registered, register_reversal
+    """Codex gap1 r2 L7, design section 13: a reversed path's direction is part of its curve (``reversal_of``), so
+    the bind snapshot of a reversed copy differs from that of a forward curve with the same stored angles."""
+    from dataclasses import replace
+
+    from anygeometry.r4_angular_loop import _registered
+    from anygeometry.r4_published_span import stored_geometry
 
     domain, _top = _open_fold_domain(True)
     chart = domain._stored_angular_chart()
-    loop = domain.boundaries[0]
-    bound = AngularLoop.bind(chart, loop)
-    alias, authored, direction = next(entry for entry in (_registered(chart, path.curve) for path in loop) if entry)
-    assert direction
-    register_reversal(chart, alias, authored, False)
-    try:
-        assert AngularLoop.bind(chart, loop) is not bound
-    except GeometryError:
-        pass                                          # a fresh bind of the contradictory registration may refuse
-    finally:
-        register_reversal(chart, alias, authored, True)
+    alias, authored, direction = next(entry for entry in (_registered(chart, path.curve)
+                                                          for path in domain.boundaries[0]) if entry)
+    assert direction and alias.reversal_of is authored
+    assert stored_geometry(alias) != stored_geometry(replace(alias, reversal_of=None))
 
 
 @pytest.mark.parametrize("hole", [False, True])
@@ -1161,7 +1157,8 @@ def _reversed_arc_face(reverse):
 
 def test_reversed_arc_span_has_no_forward_far_record():
     """Opus section 11 review F1: the far-run record read a reversed arc span's authored source forwards (its ends
-    swapped); such a span is walked instead."""
+    swapped). Design section 13: the record of a reversed span holds the walk's own end points at t = 0 and 1."""
+    from anygeometry.exact_predicates import Canonical
     from anygeometry.material_arrangement import MaterialDomain
     from anygeometry.r4_angular_loop import AngularLoop, _chart_envelope, _far_record
 
@@ -1170,7 +1167,16 @@ def test_reversed_arc_span_has_no_forward_far_record():
     chart = domain._stored_angular_chart()
     walk = AngularLoop._bind(chart, domain.boundaries[0])
     envelope = _chart_envelope(chart)
-    assert all(_far_record(span, envelope) is None for span in walk.spans if span.reverse)
+    engine = Canonical(1)
+    reversed_spans = [span for span in walk.spans if span.reverse]
+    assert reversed_spans
+    for span in reversed_spans:
+        record = _far_record(span, envelope)
+        assert record is not None
+        for t, (box, _error) in enumerate(record.ends):
+            point, other = (span._points(engine, engine.box(value))[1] for value in (t, 1-t))
+            assert all(b.lo <= c.lo and c.hi <= b.hi for b, c in zip(box, point, strict=True))
+            assert not all(b.lo <= c.lo and c.hi <= b.hi for b, c in zip(box, other, strict=True))   # not swapped
 
 
 @pytest.mark.parametrize("reverse", [False, True])

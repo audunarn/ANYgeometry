@@ -10,7 +10,7 @@ from math import tau
 from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
 from .branch_curves import BezierQuadricCurve
-from .exact_curves import CylinderIntersectionCurve, EllipticArc
+from .exact_curves import CylinderIntersectionCurve, EllipticArc, authored_reading
 from .exact_predicates import (Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector,
                                grid_bits)
 from .line_ranges import LineRange
@@ -212,6 +212,8 @@ class _Span:
 
     @classmethod
     def bind(cls, chart, curve):
+        """The span of ``curve``'s stored fields, which its evaluator reads (a reversed curve too, design section 13).
+        Loop binds read a reversed path on its authored curve instead (``_authored``)."""
         if type(curve) in (LinePath, LineRange, BezierPath):
             if type(curve) is LineRange:
                 controls = tuple(curve.exact_point(t) for t in (0, 1))
@@ -669,48 +671,33 @@ def _snapshot(loop, chart=None):
     return curves, (*keys, sources, directions)
 
 
-def register_reversal(chart, alias, authored, reversed_=True):
-    """Record on ``chart`` that ``alias`` is ``authored.subcurve(1., 0.)`` (``reversed_``) or its double reversal
-    (``reversed_`` False: the authored curve traversed forwards). CylinderIntersectionCurve and EllipticArc aliases
-    are kept (design section 11; a reversed LinePath is stored as its exact reversal and needs none)."""
-    reversals = getattr(chart, "_reversals", None)
-    if (type(reversals) is dict and type(alias) is type(authored)
-            and type(alias) in (CylinderIntersectionCurve, EllipticArc)):
-        reversals[id(alias)] = (alias, authored, reversed_)
-
-
 def _registered(chart, curve):
-    reversals = getattr(chart, "_reversals", None)
-    entry = reversals.get(id(curve)) if type(reversals) is dict else None
-    return entry if entry is not None and entry[0] is curve else None
+    """``(curve, authored, reversed)`` when ``curve`` is a reversed EllipticArc or CylinderIntersectionCurve or a
+    double reversal (``reversed`` False): its ``reversal_of`` chain names the authored curve (design section 13;
+    ``chart`` is not consulted), otherwise None."""
+    if type(curve) not in (CylinderIntersectionCurve, EllipticArc) or curve.reversal_of is None:
+        return None
+    authored, reverse = authored_reading(curve)
+    return curve, authored, reverse
 
 
 def _authored(chart, path):
-    """``(curve, reversed)``: the authored curve a loop path stands for (design C4). A path whose curve is a
-    reversed copy registered on ``chart`` by the domain that made it reads the authored curve backwards (its exact
-    authored anchors); every other path is its own authored curve. A registered alias that no longer is the
-    recomputed reversal (an in-place change), or an r3 parameter source that reads another curve, refuses."""
+    """``(curve, reversed)``: the authored curve a loop path stands for (design C4, section 13). A reversed curve
+    names, through its ``reversal_of`` chain, the curve it reads backwards (a double reversal reads it forwards); every
+    other path is its own authored curve. An r3 parameter source that reads another curve refuses."""
     curve = path.curve if hasattr(path, "curve") else path         # a path, or an arrangement edge's own curve
     entry = _registered(chart, curve)
     if entry is None:
         return curve, False
     _alias, authored, reversed_ = entry
-    from .errors import GeometryError
-    from .r4_published_span import stored_geometry
-
-    try:
-        expected = authored.subcurve(1., 0.)
-        if not reversed_:
-            expected = expected.subcurve(1., 0.)
-        same = stored_geometry(expected) == stored_geometry(curve)
-    except (GeometryError, _BudgetExhausted):
-        same = False
     source = getattr(path, "parameter_source", None)
-    if source is not None and (source.curve is not authored
-                               or (source.start, source.end) != ((1, 0) if reversed_ else (0, 1))):
-        same = False
-    if not same:
-        chart.refuse("angular_loop_source", "reversed span lost its authored anchors")
+    if source is not None:
+        # The r3 source is the model's curve, which may itself be a reversal (B r1 M2): it must read the same
+        # authored curve, and the path must read the source in the direction its anchors state.
+        held, held_reverse = authored_reading(source.curve)
+        if (held is not authored
+                or (source.start, source.end) != ((1, 0) if reversed_ != held_reverse else (0, 1))):
+            chart.refuse("angular_loop_source", "reversed span lost its authored anchors")
     return authored, reversed_
 
 
@@ -1084,9 +1071,23 @@ def _far_record(span, envelope):
     (``single``), and its end boxes and error bounds are formed without a lift, sine, cosine or arctangent of
     the span's own data. Polynomial ends are the walk's own point boxes and radial errors (``radial_parts``, no
     lift); ellipse ends are bounded (A8, A9). A span read backwards or hulled with a reversed copy (section 11) is
-    walked: its ends and profile widths are not the authored source's forward ones (Opus section 11 review F1)."""
+    walked: its ends and profile widths are not the authored source's forward ones (Opus section 11 review F1).
+
+    Design section 13: an ellipse span read backwards and hulled with its reversed copy has the record of both. The
+    forward source's record with its ends swapped (t -> 1 - t is exact at 0 and 1) and the copy's own record: the
+    union of their v ranges holds the v range of every hulled box, and each end box is the hull of both ends with
+    the larger radial error."""
     if span.kind != "cylinder_branch" and (span.reverse or span.alias_span is not None):
-        return None
+        if span.kind != "ellipse" or not span.reverse or span.alias_span is None:
+            return None
+        inner = _far_record(replace(span, reverse=False, alias_span=None), envelope)
+        alias = _far_record(span.alias_span, envelope) if inner is not None else None
+        if alias is None:
+            return None
+        ends = tuple((tuple(Box(min(a.lo, b.lo), max(a.hi, b.hi)) for a, b in zip(first[0], second[0], strict=True)),
+                      max(first[1], second[1]))
+                     for first, second in zip(inner.ends[::-1], alias.ends, strict=True))
+        return _FarRecord(min(inner.low, alias.low), max(inner.high, alias.high), max(inner.clear, alias.clear), ends)
     profile = _span_profile(span, envelope)
     if profile is None or not profile.single:
         return None

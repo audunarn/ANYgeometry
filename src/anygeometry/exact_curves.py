@@ -6,7 +6,7 @@ by topology validation. Whole-model transformations transform the definition.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import NamedTuple
@@ -51,6 +51,112 @@ def _angles(start, sweep):
     if abs(sweep) > math.tau + 16 * np.finfo(float).eps:
         raise GeometryError("one curve interval cannot exceed a full turn")
     return start, sweep
+
+
+# Design section 13 (owner question 10, option B). ``subcurve`` of an EllipticArc or CylinderIntersectionCurve keeps
+# main's stored fields, so every reversed curve evaluates exactly as on main. Its provenance is the field
+# ``reversal_of``: the curve this one reads backwards (t -> 1 - t), itself possibly reversed. Readers that decide on
+# the authored curve resolve the chain (``authored_reading``); nothing else reads the field.
+_SQUARE_START, _SQUARE_END = ("left_square", "both_sine"), ("right_square", "both_sine")
+
+
+def _reversal_consistent(curve, source):
+    """Whether ``curve`` traverses ``source`` backwards: same type and carrier, opposite sweeps, and the exact stored
+    end angles of each within a rounding slack of the other's start (the stored angles are main's re-rounded values,
+    so they agree only to rounding). A branch also keeps its regularized ends: a square or sine end of one is the
+    matching end of the other. This rejects contradictory metadata (Codex revcurve r1 M1) and a piece whose reflected
+    parameter rounds onto an end (r1 H3)."""
+    if type(source) is not type(curve):
+        return False
+    carrier = (("center", "u_vector", "v_vector") if isinstance(curve, EllipticArc)
+               else ("first", "second", "branch", "transform"))
+    if any(getattr(source, name) != getattr(curve, name) for name in carrier):
+        return False
+    if (curve.sweep_angle > 0) == (source.sweep_angle > 0):
+        return False
+    s, w, a, b = (Fraction(value) for value in (curve.start_angle, curve.sweep_angle,
+                                                 source.start_angle, source.sweep_angle))
+    slack = Fraction(1, 2**44)*(1+abs(s)+abs(w)+abs(a)+abs(b))
+    if abs(s-(a+b)) > slack or abs(s+w-a) > slack:
+        return False
+    if type(curve) is CylinderIntersectionCurve:
+        return ((curve.parameterization in _SQUARE_START) == (source.parameterization in _SQUARE_END)
+                and (curve.parameterization in _SQUARE_END) == (source.parameterization in _SQUARE_START))
+    return True
+
+
+def _check_reversal(curve):
+    if curve.reversal_of is not None and not _reversal_consistent(curve, curve.reversal_of):
+        raise GeometryError("a reversed curve must traverse its reversal_of curve backwards")
+
+
+def _subcurve(curve, lower, upper, piece):
+    """``curve.subcurve(lower, upper)``: main's stored piece ``piece(lower, upper)`` (without provenance), carrying
+    ``reversal_of`` when it reads a curve backwards. A backward piece reads the forward piece ``subcurve(upper,
+    lower)`` backwards (the curve itself for ``1 .. 0``); a forward piece of a reversed curve reads the reflected
+    piece of its source backwards. The reflection must be exact (``1 - t`` representable at both ends); otherwise the
+    piece is main's copy without provenance (Codex revcurve r1 H3, B r1 M1).
+
+    The provenance is normalized onto the authored curve (B r1 L2): a curve reading its authored curve backwards
+    holds that curve; one reading it forwards (a double reversal) holds the authored curve's reversal. A chain is at
+    most two deep, however often a curve is reversed."""
+    lower, upper = _parameters((lower, upper))
+    result = piece(lower, upper)
+    lower, upper = float(lower), float(upper)
+    if upper < lower:
+        source = curve if (upper, lower) == (0., 1.) else curve.subcurve(upper, lower)
+    elif curve.reversal_of is not None:
+        low, high = 1.-upper, 1.-lower
+        if Fraction(low) != 1-Fraction(upper) or Fraction(high) != 1-Fraction(lower):
+            return result
+        try:
+            source = (curve.reversal_of if (low, high) == (0., 1.)
+                      else curve.reversal_of.subcurve(low, high))
+        except GeometryError:
+            return result
+    else:
+        return result
+    authored, reverse = authored_reading(source)
+    if reverse:                                     # the result reads the authored curve forwards
+        authored = authored.subcurve(1., 0.)
+        if authored.reversal_of is None:
+            return result
+    return replace(result, reversal_of=authored) if _reversal_consistent(result, authored) else result
+
+
+def authored_reading(curve):
+    """``(authored, reverse)``: the curve ``curve`` stands for and whether it reads it backwards (design section 13).
+    A curve without ``reversal_of`` is its own authored curve; a double reversal reads its authored curve forwards."""
+    reverse = False
+    while getattr(curve, "reversal_of", None) is not None:
+        curve, reverse = curve.reversal_of, not reverse
+    return curve, reverse
+
+
+class BackwardReading:
+    """The authored curve ``source`` read backwards: ``evaluate(t)`` is ``source.evaluate(1 - t)`` (``1 - t`` rounded
+    in binary64). A reader-local view (design section 13): main's float parity reads a reversed path through it. It
+    has no stored angles, so a reader of them fails instead of mixing two curves."""
+    __slots__ = ("source",)
+
+    def __init__(self, source):
+        self.source = source
+
+    def evaluate(self, parameters):
+        return self.source.evaluate(1.-_parameters(parameters))
+
+    def derivative(self, parameters):
+        return -self.source.derivative(1.-_parameters(parameters))
+
+    def second_derivative(self, parameters):
+        return self.source.second_derivative(1.-_parameters(parameters))
+
+
+def reading(curve):
+    """The curve a decision on authored geometry reads for ``curve``: its authored curve, through a backward view
+    when it reads it backwards (design section 13)."""
+    authored, reverse = authored_reading(curve)
+    return BackwardReading(authored) if reverse else authored
 
 
 def _affine(value):
@@ -200,6 +306,8 @@ class EllipticArc:
     v_vector: tuple[float, float, float]
     start_angle: float = 0.0
     sweep_angle: float = math.tau
+    # Design section 13: the arc this arc reads backwards (provenance only; evaluation reads the stored angles).
+    reversal_of: EllipticArc | None = field(default=None, repr=False, metadata={'omit_none': True})
 
     def __post_init__(self):
         for name in ("center", "u_vector", "v_vector"):
@@ -210,6 +318,7 @@ class EllipticArc:
         start, sweep = _angles(self.start_angle, self.sweep_angle)
         object.__setattr__(self, "start_angle", start)
         object.__setattr__(self, "sweep_angle", sweep)
+        _check_reversal(self)
 
     def evaluate(self, parameters):
         angle = self.start_angle + self.sweep_angle * _parameters(parameters)
@@ -239,17 +348,20 @@ class EllipticArc:
                 np.nextafter(points.max(axis=0)+margin, np.inf))
 
     def subcurve(self, lower, upper):
-        lower, upper = _parameters((lower, upper))
+        return _subcurve(self, lower, upper, self._piece)
+
+    def _piece(self, lower, upper):
         if lower == upper:
             raise GeometryError("curve interval must have positive length")
         return replace(self, start_angle=self.start_angle + lower*self.sweep_angle,
-                       sweep_angle=(upper-lower)*self.sweep_angle)
+                       sweep_angle=(upper-lower)*self.sweep_angle, reversal_of=None)
 
     def transformed(self, matrix):
         matrix = _affine(matrix)
         return replace(self, center=matrix[:3, :3] @ self.center + matrix[:3, 3],
                        u_vector=matrix[:3, :3] @ self.u_vector,
-                       v_vector=matrix[:3, :3] @ self.v_vector)
+                       v_vector=matrix[:3, :3] @ self.v_vector,
+                       reversal_of=None if self.reversal_of is None else self.reversal_of.transformed(matrix))
 
 
 @dataclass(frozen=True, slots=True)
@@ -960,6 +1072,8 @@ class CylinderIntersectionCurve:
     transform: tuple[tuple[float, ...], ...] = (
         (1., 0., 0., 0.), (0., 1., 0., 0.),
         (0., 0., 1., 0.), (0., 0., 0., 1.))
+    # Design section 13: the branch this branch reads backwards, or None (see EllipticArc).
+    reversal_of: CylinderIntersectionCurve | None = field(default=None, repr=False, metadata={'omit_none': True})
 
     def __post_init__(self):
         object.__setattr__(self, "first", _CylinderSupport.from_surface(self.first))
@@ -973,6 +1087,7 @@ class CylinderIntersectionCurve:
             raise GeometryError("invalid intersection branch parameterization")
         transform = _affine(self.transform)
         object.__setattr__(self, "transform", tuple(tuple(row) for row in transform))
+        _check_reversal(self)
         if np.linalg.norm(np.cross(self.first.axis, self.second.axis)) == 0:
             raise GeometryError("parallel cylinders require generator or region intersections")
         # A public branch chart must stay real over its entire interval.
@@ -1258,7 +1373,9 @@ class CylinderIntersectionCurve:
         return result @ np.asarray(self.transform)[:3, :3].T
 
     def subcurve(self, lower, upper):
-        lower, upper = _parameters((lower, upper))
+        return _subcurve(self, lower, upper, self._piece)
+
+    def _piece(self, lower, upper):
         angles, _ = self._angle(np.asarray((lower, upper)))
         if lower == upper:
             raise GeometryError("curve interval must have positive length")
@@ -1269,11 +1386,12 @@ class CylinderIntersectionCurve:
         if upper < lower:
             mode = {"left_square": "right_square", "right_square": "left_square"}.get(mode, mode)
         return replace(self, start_angle=float(angles[0]),
-                       sweep_angle=float(angles[1]-angles[0]), parameterization=mode)
+                       sweep_angle=float(angles[1]-angles[0]), parameterization=mode, reversal_of=None)
 
     def transformed(self, matrix):
+        source = None if self.reversal_of is None else self.reversal_of.transformed(matrix)
         matrix = _affine(matrix) @ np.asarray(self.transform)
-        return replace(self, transform=tuple(tuple(row) for row in matrix))
+        return replace(self, transform=tuple(tuple(row) for row in matrix), reversal_of=source)
 
     def bounds(self, lower=0.0, upper=1.0):
         """Outward interval enclosure of the exact analytic quadratic branch over ``lower .. upper``.

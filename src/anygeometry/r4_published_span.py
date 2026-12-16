@@ -29,6 +29,7 @@ cannot be bounded (a division by a box containing zero, an overflow) refuses.
 """
 
 import math
+from dataclasses import replace
 from fractions import Fraction
 
 from .exact_predicates import Box, _BudgetExhausted, exact
@@ -423,10 +424,17 @@ def stored_geometry(curve):
         if array.dtype != np.float64 or array.ndim != 2 or not len(array):
             raise _BudgetExhausted()
     elif kind is EllipticArc:
+        if curve.reversal_of is not None:
+            # Design section 13: the arc it reads backwards is part of its storage (provenance; the evaluator
+            # reads the stored angles).
+            return (*stored_geometry(replace(curve, reversal_of=None)), "reversal_of", stored_geometry(curve.reversal_of))
         rows = (curve.center, curve.u_vector, curve.v_vector, (curve.start_angle, curve.sweep_angle, 0.0))
     elif kind is LineRange:
         rows = (curve.a, curve.b)
     elif kind is CylinderIntersectionCurve:
+        if curve.reversal_of is not None:
+            return (*_cylinder_snapshot(replace(curve, reversal_of=None)), "reversal_of",
+                    stored_geometry(curve.reversal_of))
         return _cylinder_snapshot(curve)
     else:
         raise _BudgetExhausted()

@@ -413,3 +413,223 @@ bind measured a reversed EllipticArc with a negated traversal direction. Fixed i
 Measured on 3be2ea7: full suite 29 failed, 15052 passed. Against main's baseline (27 failed, 17eb99b lineage) five
 ids differ, all in `test_planning_cancellation_process`; all five pass alone on the branch. Source pins 70/0 drifted.
 Digests rings8 930925cb0953487d, pipes6 e3075f70e029fb9d, unchanged.
+
+## 13. A reversed curve names its authored curve (owner question 10, option B, owner decision 2026-12-16)
+
+Reversing an EllipticArc or a CylinderIntersectionCurve makes a re-rounded copy. Its start is `fl(s + w)` and its
+far end `fl(fl(s + w) - w)`; on the tilted slot it is a re-anchored branch about 2e-13 away. Section 11 sent readers
+back to the authored curve through a per-chart registry, one reader at a time. Three reader families still read the
+copy (owner question 10). A first attempt (025193a) made the copy evaluate its authored curve. Codex review r1 found
+two defect classes in it. Some decisions mixed stored-angle and authored reads, which can give a wrong answer. And
+`fl(1 - t)` cannot resolve parameters near the copy's end. The owner chose option B.
+
+**Contract (option B).**
+* A reversed copy evaluates exactly as on main. Its stored fields, `evaluate`, `derivative`, `second_derivative`,
+  `bounds` and its document are main's, bit for bit.
+* `EllipticArc` and `CylinderIntersectionCurve` have a provenance field `reversal_of`: the curve this one reads
+  backwards (t -> 1 - t), or None. This field replaces section 11's per-chart registry.
+* Three reader families decide on the authored curve, each in its own terms: F1 main's float parity and the
+  cylinder admission, F2 clipping, junctions, incidence and seam admission, and F3 the area and conservation
+  quadrature.
+* No other reader changes.
+
+**Representation.**
+* `subcurve(lower, upper)` returns main's stored piece. A backward piece (`upper < lower`) reads the forward piece
+  `subcurve(upper, lower)` backwards, which is the curve itself for `1 .. 0`. A forward piece of a reversed curve
+  reads the reflected piece of its source, `source.subcurve(1 - upper, 1 - lower)`, backwards. The reflection must
+  be exact: `1 - t` must be representable at both ends.
+* The provenance is normalized onto the authored curve (Codex B r1 L2), so a chain is at most two deep however
+  often a curve is reversed. A curve that reads its authored curve backwards holds that curve in `reversal_of`. A
+  curve that reads it forwards (a double reversal, which keeps main's re-re-rounded fields) holds the authored
+  curve's reversal. `authored_reading(curve)` returns the authored curve and the direction.
+* Construction enforces the traversal invariant (Codex r1 M1). The type and carrier must match the source, the
+  sweeps must have opposite signs, and the exact stored end angles must match the source's swapped ends within a
+  rounding slack of `2**-44 (1 + |angles|)`. On a branch, the regularized (square or sine) ends must match swapped.
+  `replace(arc, reversal_of=arc)` and a copy with an edited angle are refused.
+* A piece whose reflection is not exact is main's copy without provenance, read on its stored geometry as on main.
+  Examples: `copy.subcurve(2**-55, 1.)`, where `fl(1 - 2**-55)` is 1, on a both_sine branch (Codex r1 H3) and on a
+  linear branch (B r1 M1).
+* The carrier of an EllipticArc subclass is the ellipse's (B r1 L1).
+* `reversal_of` takes part in equality, hashing, the definition checksum (`omit_none`, so a forward curve's
+  checksum is unchanged), the bind snapshot (`stored_geometry`) and both planning codecs. Arrangement shortcuts
+  skip it.
+* Transformations transform the source.
+
+**Readers.**
+* Section 11's loop readers (`_registered`, `_authored`; spans, probes, closure, NativePartialLoop) resolve the
+  chain instead of the chart registry. Retired: `register_reversal`, the chart's `_reversals` dict,
+  `_register_reversals`, and the `_chain_loop` double-reversal bookkeeping. `_probe_station` and
+  `_registered_alias` keep main's gating by the domain's own reversals. An R3 parameter source (the model's curve,
+  which may itself be a reversal) must read the same authored curve, in the direction its anchors state (B r1 M2).
+  `station_uv` and `_Span.bind` read the
+  stored fields, as on main, so a station and its publication error are always on the same curve (Codex r1 H1-H3).
+* F1. On a Cylinder or Cone support, main's float ray parity reads each reversed path through a reader-local
+  backward view, `BackwardReading(authored)`. Its roots, points and tangents are the authored curve's. It has no
+  stored angles, so a reader of them fails instead of mixing two curves. `plane_roots` and `point_parameters` of a
+  view are the authored curve's, reflected. A reflected root is refused when its point misses the authored contact
+  by more than the tolerance in world distance (Codex r1 H4). The whole displacement is measured, not its normal
+  component (B r1 H1). The reflected root must also lie within the scalar band of the plane (B r2 M1). Both checks
+  are exact rational comparisons on the binary64 (or float32) values of the points, normal, offset and tolerance:
+  |d|^2 |n|^2 <= tol^2 and |n.p - offset| <= tol, with no rounded difference, division, norm or dot product (B r2 L1,
+  B r3 M1, M2, L1). A non-finite value is not near. `_cylinder_loop_admitted` takes a reversed arc's stations on the
+  authored arc at the exact
+  parameters 1, 1/2 and 0, with its direction reversed.
+* F2. `curve_junctions` and `point_parameters` decide a reversed curve on its authored curve. Main's answer on the
+  copy is kept, bit for bit, when it is the authored answer: the same number of contacts, each within the tolerance
+  of the authored contact. Otherwise the authored contacts are returned, reflected onto the copy. Each returned
+  contact must identify an authored contact, otherwise the predicate refuses (H4: the contact at 2**-55 reflects to
+  the copy's end, 7.45e-9 away). Identifying means two things. Each curve's point is within the tolerance of the
+  authored curve's point (B r2 H2). And the predicate holds on the returned parameters: for `point_parameters` the
+  distance to the query point, for `curve_junctions` the distance between the two curves' points (B r1 H2). Every
+  such distance is compared exactly, |p - q|^2 <= tol^2 in rationals (B r3 L2: an underflowing norm; B r3 L3: a
+  float32 tolerance). Main's
+  answer is kept only when it identifies the authored contacts in this sense (B r2 H1: main's copy answer lay 1.5
+  tolerances from the query). This covers `_clip_intervals`, incidence and seam admission.
+* F3. On a Cylinder or Cone support, a reversed path contributes the negated Green integral of its authored curve
+  (`_integrate_loop`, `orient`). The other paths are summed as before.
+
+**Changed results** (only where a reversed arc or branch is decided on its authored curve):
+* F1: main's forced float parity and the G25 float answer near a reversed curve's end. On the Codex r5 face, a
+  point 2**-30 + 2**-54 outside the authored start is no longer Boundary.
+* F2: a junction or point incidence within tolerance of the copy but not of the authored curve is dropped, and the
+  reverse case is added. A contact whose reflection misses becomes a typed refusal.
+* F3: the area of a loop or cycle with reversed paths is measured on the authored curves (6.9e-18 on the tilted
+  slot).
+* Section 11's loop readers now resolve every reversed EllipticArc or CylinderIntersectionCurve, not only those
+  registered by `from_model` and `_chain_loop`. This also covers the arrangement's backward edges and pieces.
+* The definition checksum of a reversed curve now includes its source.
+
+Measured: see the PR (corpus digests, paired full suite).
+
+**Limits and open follow-ups.**
+* **Open (follow-up):** the authored-geometry contract for reversed paths off these three families, which
+  includes every non-intersection path family. About 45 modules read the stored angles (support construction,
+  display, generated events, the stored-chart station and published-output models). They read the copy as on
+  main.
+* The document schema has no record for `reversal_of` (owner question 11). A reversed curve is written with its
+  stored fields and reads back without provenance.
+* A piece with an unfaithful reflection (above) has no provenance.
+* BezierQuadricCurve and QuadricIntersectionCurve are unchanged (owner question 9). LinePath, BezierPath and
+  LineRange reversals are exact.
+* `_cylinder_loop_admitted` now reads the authored arc, but no verdict difference was found on the r5 face. Its
+  regression checks which curve it reads.
+
+**Codex review of option B, round 1 (GPT-6.3 Astra, high, on 67d0369).** Two High, two Medium and two Low
+findings, all reproduced and all fixed in the next commit. Each has a regression that fails on 67d0369.
+* H1: `test_reflected_plane_root_is_checked_in_world_distance` and
+  `test_forced_parity_keeps_the_boundary_of_a_wide_reversed_arc[True]` (the reversed orientation had answered
+  Outside where main answers Boundary).
+* H2: `test_reflected_contacts_satisfy_the_tolerance_on_the_returned_parameters`.
+* M1: `test_a_linear_piece_with_an_inexact_reflection_has_no_provenance`.
+* M2: `test_a_reversed_model_curve_keeps_its_r3_source_identity`.
+* L1: `test_a_subclass_arc_reverses`.
+* L2: `test_repeated_reversal_keeps_a_short_chain`.
+
+**Codex review of option B, round 2 (on 28e0d7d).** The six round-1 reproducers are fixed. It found two High,
+one Medium and one Low, all on the tolerance contract of reflected answers, and all fixed in the next commit. Each
+has a regression that fails on 28e0d7d:
+* H1 (main's answer kept without the predicate check):
+  `test_main_answer_on_a_reversed_arc_is_kept_only_within_the_tolerance`.
+* H2 (two reflected curves agreeing away from the authored contact):
+  `test_two_reversed_curves_meet_at_their_authored_contact`.
+* M1 (plane residual): `test_reflected_plane_root_lies_on_the_plane`.
+* L1 (an underflowing normal norm): `test_reflected_plane_root_of_a_tiny_normal`.
+
+**Codex review of option B, round 3 (on 1c6774f).** The four round-2 reproducers are fixed. It found two Medium
+and three Low, all one class: float rounding inside the contract checks (a dot product far from the origin, a
+float32 offset, a band rounded up by two divisions, a norm that underflows, a float32 tolerance). The class fix
+makes every contract check an exact rational comparison. Each has a regression that fails on 1c6774f:
+* M1: `test_reflected_plane_root_far_from_the_origin_lies_on_the_plane`.
+* M2: `test_reflected_plane_root_with_a_float32_offset_lies_on_the_plane`.
+* L1: `test_reflected_plane_root_stays_within_the_exact_world_band`.
+* L2: `test_contacts_far_below_the_float_range_of_a_norm_are_decided_exactly`.
+* L3: `test_a_float32_tolerance_is_compared_exactly`.
+
+**Codex review of option B, round 4 (on 9a1f7a3), and contract A (owner decision 2026-12-16).** The round-3
+reproducers are fixed. It found three Medium and one Low on how the exact checks read their inputs: an int above
+2**53 or a Fraction query was rounded to binary64, a Fraction tolerance with NumPy int64 parts overflowed, and a
+non-finite tolerance or a malformed point raised a raw Python error. Main rounds every input to binary64 on
+ordinary curves (measured on a line: an int offset 2**53+1 is accepted, a Fraction query is rounded, a NaN
+tolerance gives no root, an infinite one every root). The owner chose contract A: a reversed curve's checks are
+exact on the same binary64-rounded inputs main computes with (int, Fraction and NumPy numbers rounded once with
+`float`), main's candidate search on a reversed curve runs on the binary64 tolerance, and a reversed curve refuses
+a non-finite tolerance and a query point or plane that is not three finite coordinates (GeometryError). Ordinary
+curves keep main's handling bit for bit. Regressions that fail on 9a1f7a3:
+`test_a_fraction_tolerance_with_numpy_parts_is_rounded_to_binary64` (M3),
+`test_a_non_finite_tolerance_on_a_reversed_curve_refuses[nan|inf|-inf]` and
+`test_a_malformed_point_on_a_reversed_curve_refuses` (Low). `test_contract_inputs_are_the_binary64_values_main_computes_with`
+records M1 and M2 as the contract.
+
+**Codex re-check of contract A, round 5 (on 15e7b82).** M3 and the non-finite tolerance are fixed; no new
+regression. One Medium and one Low completed contract A: a backward view's plane search ran on the caller's raw
+normal and offset (an unsigned offset overflowed and lost the root, a float16 normal underflowed into a false
+coincidence), and a non-finite point or a (1, 3) normal raised a raw Python error. The view now hands the authored
+search the binary64 normal, offset and tolerance, and a query point or normal that is not three finite binary64
+coordinates, or an offset that is not a finite number, refuses (GeometryError). Regressions that fail on 15e7b82:
+`test_a_reflected_plane_search_runs_on_the_binary64_plane`,
+`test_a_non_finite_or_malformed_point_on_a_reversed_curve_refuses`, `test_a_malformed_plane_on_a_reversed_view_refuses`.
+
+**Codex re-check, round 6 (on 8b6d035).** The round-5 findings are fixed. A Medium (a complex normal lost its
+imaginary NaN in the binary64 conversion and answered) and a Low (a text tolerance raised ValueError) were one more
+case of the same class, so every input of a reversed curve now passes one gate, `_real_binary64`: real numbers only
+(bool, int, float, Fraction, NumPy reals), rounded once to binary64 with warnings and floating-point errors raised,
+finite and of the expected shape; anything else refuses with GeometryError. Regression that fails on 8b6d035:
+`test_every_reversed_curve_input_is_a_finite_real` (complex, NumPy complex, text, None, ragged, an int beyond the
+binary64 range; NaN already refused); `test_real_inputs_of_every_kind_are_accepted_on_a_reversed_curve` guards the
+accepted kinds.
+
+**Codex re-check, round 7 (on 71be8e7), and owner decision 141 (2026-12-16): a strict allowlist.** Two Medium: a
+NumPy masked array lost its mask in the gate and answered from the hidden value, and a `timedelta64` (a NumPy
+integer subclass; NaT too) passed as a number. The gate is now an allowlist: an exact Python bool, int, float or
+Fraction; a NumPy scalar of dtype kind bool, integer or floating (by kind, so timedelta and datetime refuse); a
+plain `np.ndarray` (exact type, never a subclass) of such a dtype; or a tuple or list of allowed numbers. Anything
+else refuses with GeometryError. Regressions that fail on d480599:
+`test_a_scalar_outside_the_allowlist_refuses_on_a_reversed_curve` (masked) and
+`test_a_point_outside_the_allowlist_refuses_on_a_reversed_curve` (masked, object array, timedelta in a tuple).
+`test_what_the_mesher_passes_stays_accepted_on_a_reversed_curve` confirms that what the mesher passes (Python float
+and int, NumPy float64 scalars and arrays, tuples and lists of them) is answered as the binary64 values.
+
+**Codex re-check, round 8 (on d95464b).** The round-7 defects are fixed. One Medium: the allowlist admitted a
+foreign object (a `weakref.proxy` of a float64 subclass passed `isinstance(np.generic)`; a metaclass claiming
+equality with `float` passed `type(x) in (...)`). The allowlist now compares exact types by identity
+(`type(x) is T`) against an explicit list: Python bool, int, float, Fraction and the NumPy bool, integer and
+floating scalar types; a plain array's dtype type must be one of them. Two Low: `curve_junctions` on a reader-local
+backward view now passes the same input gate, and the mesher-input test now requires answers (it fails when the
+gate refuses everything). Regressions that fail on d95464b: `test_a_foreign_number_refuses_on_a_reversed_curve`,
+`test_junctions_on_a_backward_view_use_the_same_input_gate`; `test_the_mesher_inputs_get_answers_on_a_reversed_curve`
+guards the accepted inputs.
+
+**Codex re-check, round 9 (on cd289d9).** The round-8 findings are fixed. One Medium and one Low were paths
+outside the gate: `plane_roots` on a reversed copy (not a backward view), and the public junction helpers
+`line_curve_junctions`, `ellipse_curve_junctions` and `ellipse_on_branch_supports` called directly. Every public
+predicate of `arrangement_geometry` that takes a curve now passes the gate when any of its curves is reversed (a
+backward view or a curve with `reversal_of`); a reversed copy's plane search then runs on the binary64 normal,
+offset and tolerance and otherwise evaluates as on main. Regressions that fail on cd289d9:
+`test_plane_roots_on_a_reversed_copy_gates_its_inputs`, `test_the_junction_helpers_gate_a_reversed_curve`.
+
+**Codex re-check, round 10 (on 31c1a2d).** The round-9 findings are fixed. One Medium: the round-9 gate on a
+reversed copy's `plane_roots` handed main converted values, and `astype(float)` of a negatively strided float64
+normal made a contiguous copy on which main's dot product rounded differently and lost a root; a Low: an int
+tolerance above 2**53 was rounded. On a reversed copy and in the public junction helpers the gate now only
+validates, and main runs on the caller's own values, so a reversed copy computes exactly as on main (option B).
+The binary64 rewrite stays where contract A decides it: the reflected-answer checks, the backward view's search,
+and the F2 decisions of `point_parameters` and `curve_junctions`. A second Low: the gate now recognises a backward
+view by isinstance, so a subclass passes it. Regressions that fail on 31c1a2d:
+`test_plane_roots_on_a_reversed_copy_computes_as_main[strided]` and `[huge-int-tolerance]`,
+`test_a_backward_view_subclass_passes_the_gate`.
+
+The two `test_decision_sites` failures new on the branch (71be8e7 against main 0cbea47) came from the wrapper:
+main's endpoint-identity tolerance compare moved into `_point_parameters_main`, and the inventory anchor B3
+(`tools/decision_audit.py`) now follows it.
+
+**Regressions** (`tests/test_reversed_curve_source.py`). These fail on main 64a89eb:
+* F1: `test_main_float_parity_reads_the_authored_arc[True]`, `test_cylinder_admission_reads_the_authored_arc[True]`.
+* F2: `test_junctions_on_a_reversed_arc_read_the_authored_arc[-T+s/2]`,
+  `test_clipping_a_trace_agrees_in_both_orientations[-T+s/2]`,
+  `test_point_on_a_reversed_arc_is_decided_on_the_authored_arc`.
+* F3: `test_area_of_a_reversed_branch_loop_is_the_negated_area`.
+* Representation (no such field on main): the provenance, piece, branch, M1, H3 and codec tests.
+
+These pass on main and guard the contract: the other orientation of each F test, and
+`test_reflected_contact_that_misses_refuses` (H4). `test_reversed_arc_document_is_unchanged` records the schema
+limit.
