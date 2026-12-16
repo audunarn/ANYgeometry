@@ -726,3 +726,11 @@ def test_q8_offset_patch_with_asymmetric_stations_is_not_refused_by_a_loose_encl
                   per_edge=((.6875,), (.5,), (.3125,), (.5,)))
     receipt = certify(local, (q8(*local),), error=.05)
     assert receipt.cells and receipt.station_correspondence
+
+
+def test_quadratic_module_has_no_mutable_module_level_store():
+    """The planning ledger declines parallel planning on any unregistered module-level dict, list or set."""
+    import anygeometry._quadratic_source_cells as qc
+    stores = sorted(name for name, value in vars(qc).items()
+                    if not name.startswith('__') and type(value) in (dict, list, set))
+    assert stores == []

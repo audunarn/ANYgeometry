@@ -106,13 +106,14 @@ def _const(c):
     return {(0, 0): Q(c)} if c else {}
 
 
-_X, _Y = {(1, 0): _ONE}, {(0, 1): _ONE}
+
 
 
 def shape_functions(count):
     """Polynomials (in reference ``(x, y)``) for the canonical corner-first T6 (6) or Q8 (8) node order."""
+    x_, y_ = {(1, 0): _ONE}, {(0, 1): _ONE}     # local: a module-level dict declines planning qualification
     if count == 6:
-        l = (_padd(_const(1), _pscale(_X, -1), _pscale(_Y, -1)), _X, _Y)
+        l = (_padd(_const(1), _pscale(x_, -1), _pscale(y_, -1)), x_, y_)
         corner = [_pmul(li, _padd(_pscale(li, 2), _const(-1))) for li in l]
         mid = [_pscale(_pmul(l[a], l[b]), 4) for a, b in ((0, 1), (1, 2), (2, 0))]
         return tuple(corner + mid)
@@ -120,15 +121,15 @@ def shape_functions(count):
         corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
         out = []
         for sx, sy in corners:
-            a, b = _padd(_const(1), _pscale(_X, sx)), _padd(_const(1), _pscale(_Y, sy))
-            c = _padd(_pscale(_X, sx), _pscale(_Y, sy), _const(-1))
+            a, b = _padd(_const(1), _pscale(x_, sx)), _padd(_const(1), _pscale(y_, sy))
+            c = _padd(_pscale(x_, sx), _pscale(y_, sy), _const(-1))
             out.append(_pscale(_pmul(_pmul(a, b), c), Q(1, 4)))
-        xx, yy = _pmul(_X, _X), _pmul(_Y, _Y)
+        xx, yy = _pmul(x_, x_), _pmul(y_, y_)
         for sx, sy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
             if sx == 0:
-                out.append(_pscale(_pmul(_padd(_const(1), _pscale(xx, -1)), _padd(_const(1), _pscale(_Y, sy))), Q(1, 2)))
+                out.append(_pscale(_pmul(_padd(_const(1), _pscale(xx, -1)), _padd(_const(1), _pscale(y_, sy))), Q(1, 2)))
             else:
-                out.append(_pscale(_pmul(_padd(_const(1), _pscale(_X, sx)), _padd(_const(1), _pscale(yy, -1))), Q(1, 2)))
+                out.append(_pscale(_pmul(_padd(_const(1), _pscale(x_, sx)), _padd(_const(1), _pscale(yy, -1))), Q(1, 2)))
         return tuple(out)
     raise GeometryError('quadratic source cell has an unsupported node count')
 
