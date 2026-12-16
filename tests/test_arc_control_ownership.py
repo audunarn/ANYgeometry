@@ -793,3 +793,24 @@ def test_split_controls_lists_only_controls_of_live_arcs():
     control = m.edges[halves[0]].curve.via_vertex
     m.remove_edge(halves[0])
     assert control not in m.split_controls
+
+
+def _shallow_split():
+    from anygeometry import TolerancePolicy
+    m = GeometryModel(tolerance=TolerancePolicy(length=1e-13, relative_length=1e-13))
+    a, via, b = m.add_point(-1., 0., 0.), m.add_point(0., 1e-4, 0.), m.add_point(1., 0., 0.)
+    m.split_edge(m.add_arc(a, via, b), .25)
+    return m, via
+
+
+def test_retirement_holds_on_a_shallow_arc_at_tight_tolerance():
+    m, via = _shallow_split()
+    assert m.vertex_role(via) is VertexRole.RETIRED_CONTROL
+    assert _reload(m).vertex_role(via) is VertexRole.RETIRED_CONTROL
+
+
+def test_a_point_moved_off_a_shallow_arc_is_not_retired():
+    m, via = _shallow_split()
+    m.move_point(via, 0., 9.999999929277692e-05, 0.)
+    assert m.vertex_role(via) is VertexRole.TOPOLOGICAL
+    assert _reload(m).vertex_role(via) is VertexRole.TOPOLOGICAL

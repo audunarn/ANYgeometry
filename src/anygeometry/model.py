@@ -1619,30 +1619,79 @@ class GeometryModel:
             ]
         position = self.vertex_position(vertex_id)
         for leaf in leaves:
-            distance = self._bounded_arc_distance(leaf, position)
             tolerance = self.tolerance.effective_length(self.edge_length(leaf))
-            if distance <= tolerance:
+            if self._point_within_bounded_arc(leaf, position, tolerance):
                 return []
         return [
             f"retired control vertex {vertex_id} does not lie on the arcs that replaced edge {edge_id}"
         ]
 
-    def _bounded_arc_distance(self, edge_id: int, point: Sequence[float]) -> float:
-        """Closed-form distance to a bounded arc (the sampled search is too coarse here)."""
+    def _point_within_bounded_arc(
+        self, edge_id: int, point: Sequence[float], tolerance: float
+    ) -> bool:
+        """Whether ``point`` is within ``tolerance`` of the arc through the stored points.
+
+        Decided in exact rational arithmetic: a float circle loses the answer by
+        cancellation on shallow arcs and tight tolerances.
+        """
+
+        def exact(values: Sequence[float]) -> Tuple[Fraction, ...]:
+            return tuple(Fraction(float(value)) for value in values)
+
+        def sub(x, y):
+            return tuple(i - j for i, j in zip(x, y))
+
+        def dot(x, y):
+            return sum(i * j for i, j in zip(x, y))
+
+        def cross(x, y):
+            return (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
 
         edge = self.edges[edge_id]
-        frame = self._arc_frame(edge)
-        target = np.asarray(point, dtype=float)
-        offset = target - frame.center
-        angle = float(np.arctan2(offset @ frame.e2, offset @ frame.e1))
-        sweep = float(frame.sweep)
-        angle %= 2.0 * np.pi if sweep > 0.0 else -2.0 * np.pi
-        parameters = [0.0, 1.0] + ([angle / sweep] if angle / sweep <= 1.0 else [])
-        candidates = [
-            *sample_arc(frame, np.asarray(parameters)),
-            self.vertex_position(edge.start), self.vertex_position(edge.end),
-        ]
-        return min(float(np.linalg.norm(np.asarray(made) - target)) for made in candidates)
+        start = exact(self.vertex_position(edge.start))
+        via = exact(self.vertex_position(edge.curve.via_vertex))
+        end = exact(self.vertex_position(edge.end))
+        target = exact(point)
+        limit = Fraction(float(tolerance)) ** 2
+        for corner in (start, end):
+            gap = sub(target, corner)
+            if dot(gap, gap) <= limit:
+                return True
+        u, v = sub(via, start), sub(end, start)
+        normal = cross(u, v)
+        nn = dot(normal, normal)
+        if not nn:
+            return False
+        uu, vv = dot(u, u), dot(v, v)
+        to_center = tuple(
+            value / (2 * nn)
+            for value in cross(tuple(uu * j - vv * i for i, j in zip(u, v)), normal)
+        )
+        radial = sub(sub(target, start), to_center)
+        axial = dot(radial, normal)
+        radial = tuple(i - axial * j / nn for i, j in zip(radial, normal))
+        radial_sq, radius_sq = dot(radial, radial), dot(to_center, to_center)
+        if radial_sq:
+            # is the nearest circle point on the via's side of the chord?
+            alpha = dot(cross(v, to_center), normal)
+            beta = dot(cross(v, radial), normal)
+            scale = radius_sq / radial_sq
+            if alpha <= 0 and beta <= 0:
+                inside = True
+            elif alpha > 0 and beta > 0:
+                inside = False
+            elif alpha <= 0:
+                inside = beta * beta * scale <= alpha * alpha
+            else:
+                inside = beta * beta * scale >= alpha * alpha
+            if not inside:
+                return False  # the nearest arc point is an endpoint, rejected above
+        # (sqrt(radial_sq) - sqrt(radius_sq))**2 <= remaining, without square roots
+        remaining = limit - axial * axial / nn
+        if remaining < 0:
+            return False
+        excess = radial_sq + radius_sq - remaining
+        return excess <= 0 or excess * excess <= 4 * radial_sq * radius_sq
 
     def _retired_control_is_clean(self, vertex_id: int) -> bool:
         """A retired point stays retired only while nothing else uses it."""
