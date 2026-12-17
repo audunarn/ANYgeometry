@@ -1,6 +1,8 @@
 """Fresh exact material-chain disjointness; no historical/persisted authority.
 
 Strict slice: exact segment cycles and complete authentic closed P1 cycles.
+Holes with quadratic pcurves are admitted only when their control hulls prove them
+simple, strictly inside the outer loop and clear of the other holes.
 Uncancelled curved chains and mixed open tolerance joints are unsupported.
 """
 from dataclasses import dataclass
@@ -297,8 +299,135 @@ def _contains(loop, other, tick):
     return result
 
 
+def _positive_weights(weights):
+    # Every control-hull statement below needs strictly positive finite weights.
+    return weights is None or all(type(w) is float and 0.0 < w < float('inf') for w in weights)
+
+
+def _hole_hull(view, use, support, tick):
+    """Exact ``(start, end, controls)`` of one hole edge whose arc lies in the hull of ``controls``."""
+    tick()
+    curve = view.edges[use.edge].curve
+    _audit_curve(curve)
+    if (type(curve) is not CurveOnSurface
+            or definition_checksum(curve.support) != definition_checksum(support)
+            or curve.transform != tuple(tuple(float(i == j) for j in range(4)) for i in range(4))):
+        raise _Unsupported()
+    pcurve = curve.pcurve
+    if (pcurve.degree not in (1, 2) or len(pcurve.controls) != pcurve.degree+1
+            or not _positive_weights(pcurve.weights)):
+        raise _Unsupported()
+    controls = tuple(tuple(map(Q, point)) for point in pcurve.controls)
+    ends = tuple(tuple(map(Q, pcurve.exact_point(t))) for t in (0, 1))
+    if ends != (controls[0], controls[-1]):
+        raise _Unsupported()  # a sub-domain or reversed domain: the end controls are not the edge's ends
+    if len(controls) == 3:
+        a, b, c = controls
+        if not (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]):
+            raise _Unsupported()  # a non-degenerate control triangle makes the conic arc simple
+    if not use.forward:
+        controls = controls[::-1]
+    return controls[0], controls[-1], controls
+
+
+def _hulls_apart(first, second, tick):
+    """The closed convex hulls of two control sets (two or three points each) share no point."""
+    for a, b in _edges(first):
+        for c, d in _edges(second):
+            tick()
+            if _segments_meet(a, b, c, d):
+                return False
+    for hull, other in ((first, second), (second, first)):
+        if len(hull) == 3 and point_in_polygon(other[0], hull) is not Outcome.BELOW:
+            return False
+    return True
+
+
+def _hulls_meet_only_at(first, second, joint):
+    """Two hulls with the common vertex ``joint`` share that point and no other.
+
+    Each hull lies in the closed cone its other vertices span at ``joint``, so it
+    suffices that neither cone contains a bounding ray of the other.
+    """
+    def rays(hull):
+        return tuple((p[0]-joint[0], p[1]-joint[1]) for p in hull if p != joint)
+    def inside(ray, cone):
+        a, b = cone[0], cone[-1]
+        turn = a[0]*b[1]-a[1]*b[0]
+        if not turn:
+            return a[0]*ray[1] == a[1]*ray[0] and a[0]*ray[0]+a[1]*ray[1] > 0
+        sign = 1 if turn > 0 else -1
+        return sign*(a[0]*ray[1]-a[1]*ray[0]) >= 0 and sign*(ray[0]*b[1]-ray[1]*b[0]) >= 0
+    one, two = rays(first), rays(second)
+    return not any(inside(ray, two) for ray in one) and not any(inside(ray, one) for ray in two)
+
+
+def _curved_hole_box(view, ring, support, outer, tick):
+    """Prove one curved hole simple and strictly inside ``outer``; return its control box.
+
+    Sufficient conditions only, decided in exact rationals. Each arc lies in the
+    convex hull of its controls, so it is enough that consecutive hulls meet only
+    at their joint, the other pairs not at all, and every hull lies strictly inside
+    the outer polygon. Anything undecided is unsupported.
+    """
+    if len(ring) < 3:
+        raise _Unsupported()
+    arcs = tuple(_hole_hull(view, use, support, tick) for use in ring)
+    count = len(arcs)
+    for i, (_, end, controls) in enumerate(arcs):
+        if end != arcs[(i+1) % count][0]:
+            raise _Unsupported()  # exact endpoint closure; no tolerance welding
+        for j in range(i+1, count):
+            tick()
+            other = arcs[j][2]
+            if j == i+1:
+                apart = _hulls_meet_only_at(controls, other, end)
+            elif i == 0 and j == count-1:
+                apart = _hulls_meet_only_at(controls, other, arcs[0][0])
+            else:
+                apart = _hulls_apart(controls, other, tick)
+            if not apart:
+                raise _Unsupported()
+        for a, b in _edges(controls):
+            for c, d in _edges(outer):
+                tick()
+                if _segments_meet(a, b, c, d):
+                    raise _Unsupported()
+        # A hull that meets no outer segment is wholly inside or wholly outside.
+        if point_in_polygon(controls[0], outer) is not Outcome.ABOVE:
+            raise _Unsupported()
+    points = tuple(point for _, _, controls in arcs for point in controls)
+    return tuple((min(p[k] for p in points), max(p[k] for p in points)) for k in range(2))
+
+
+def _require_curved_holes(view, rings, loops, support, tick):
+    """Admit holes with quadratic pcurves, which the caller then leaves out of the decision.
+
+    A hole only removes material, so interiors that are disjoint without it are
+    disjoint with it. A hole proved strictly inside the outer loop and clear of the
+    other holes cannot touch the other face either, so no contact is lost.
+    """
+    if any(loop.curve is not None for loop in loops):
+        raise _Unsupported()
+    outer = loops[0].points
+    boxes = [_curved_hole_box(view, ring, support, outer, tick) for ring in rings]
+    others = [tuple((min(p[k] for p in loop.points), max(p[k] for p in loop.points)) for k in range(2))
+              for loop in loops[1:]]
+    for i, box in enumerate(boxes):
+        for other in (*boxes[i+1:], *others):
+            tick()
+            # Disjoint closed boxes exclude contact, overlap and nesting at once.
+            if all(box[k][0] <= other[k][1] and other[k][0] <= box[k][1] for k in range(2)):
+                raise _Unsupported()
+
+
 def _domain(view, face, support, tick, pin_curve):
-    loops = tuple(_loop(view, loop, support, tick, pin_curve) for loop in (face.loop, *face.holes))
+    rings = (face.loop, *face.holes)
+    curved = {i for i, ring in enumerate(rings) if i and type(support) is NurbsSurface
+              and any(type(view.edges[use.edge].curve) is CurveOnSurface
+                      and view.edges[use.edge].curve.pcurve.degree == 2 for use in ring)}
+    loops = tuple(_loop(view, loop, support, tick, pin_curve)
+                  for i, loop in enumerate(rings) if i not in curved)
     for i, first in enumerate(loops):
         for second in loops[i+1:]:
             _contacts(first, second, support, tick)
@@ -307,6 +436,8 @@ def _domain(view, face, support, tick, pin_curve):
             raise GeometryError('fresh material hole is not inside outer loop')
         if any(_contains(other, hole, tick) for j, other in enumerate(loops[1:], 1) if i != j):
             raise GeometryError('fresh material holes overlap or nest')
+    if curved:
+        _require_curved_holes(view, tuple(rings[i] for i in sorted(curved)), loops, support, tick)
     return tuple((loop, 1 if i == 0 else -1) for i, loop in enumerate(loops))
 
 
