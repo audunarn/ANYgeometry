@@ -145,3 +145,36 @@ def test_changed_region_audit_reports_the_coincidence_it_excuses(start_x, monkey
     assert AuditCode.VERTEX_EDGE_T_JUNCTION not in codes
     assert AuditCode.VERTEX_COINCIDENCE in codes
     assert not report.certifiable
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_changed_region_audit_reports_every_end_that_could_excuse(reverse, monkeypatch):
+    """Both ends of a tiny edge can excuse the vertex; the answer must not depend on orientation."""
+
+    from anygeometry import audit_changed_region
+    from anygeometry.spatial import AABBTree
+
+    model = GeometryModel()
+    ends = model.add_points([(0.0, 0.0, 0.0), (1.1e-9, 1.1e-9, 0.0)])
+    model.add_line(*(ends[::-1] if reverse else ends))
+    (free,) = model.add_points([(0.55e-9, 0.55e-9, 0.0)])
+    change = model.last_change_set
+
+    hidden = {("vertex", end) for end in ends}
+
+    def without_ends(result):
+        keys = tuple(key for key in result.keys if key not in hidden)
+        return type(result)(keys, result.diagnostics)
+
+    original = AABBTree.query
+    query_regions = AABBTree.query_regions
+    model._spatial()
+    monkeypatch.setattr(AABBTree, "query", lambda self, *x, **k: without_ends(original(self, *x, **k)))
+    monkeypatch.setattr(AABBTree, "query_regions",
+                        lambda self, *x, **k: without_ends(query_regions(self, *x, **k)))
+    report = audit_changed_region(model, change)
+    paired = {
+        frozenset(e.id for e in issue.entities if e.kind == "vertex")
+        for issue in report.issues if issue.code is AuditCode.VERTEX_COINCIDENCE
+    }
+    assert paired >= {frozenset((free, end)) for end in ends}

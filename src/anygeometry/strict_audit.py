@@ -1359,8 +1359,7 @@ class _StrictAuditState:
             if {first[0], second[0]} != {"vertex", "edge"}:
                 continue
             vertex, edge_key = (first, second) if first[0] == "vertex" else (second, first)
-            end_id = self._excusing_edge_end(vertex[1], edge_key[1])
-            if end_id is not None:
+            for end_id in self._excusing_edge_ends(vertex[1], edge_key[1]):
                 end = ("vertex", end_id)
                 pairs.add((vertex, end) if vertex < end else (end, vertex))
 
@@ -1478,34 +1477,45 @@ class _StrictAuditState:
                 )
         return _PairClassification(True)
 
-    def _excusing_edge_end(self, vertex_id: int, edge_id: int) -> int | None:
-        """The end vertex that excuses ``vertex_id`` on ``edge_id``, if one does."""
+    @staticmethod
+    def _dependent_vertices(edge: object) -> set[int]:
+        dependent_vertices = {edge.start, edge.end}
+        if isinstance(edge.curve, Arc):
+            dependent_vertices.add(edge.curve.via_vertex)
+        elif isinstance(edge.curve, Spline):
+            dependent_vertices.update(edge.curve.control_vertices)
+        return dependent_vertices
+
+    def _excusing_edge_ends(self, vertex_id: int, edge_id: int) -> tuple[int, ...]:
+        """The end vertices that excuse ``vertex_id`` on ``edge_id``."""
 
         try:
             edge = self.model.edges[edge_id]
-            if vertex_id in (edge.start, edge.end) or self._is_control_only_vertex(vertex_id):
-                return None
+            if vertex_id in self._dependent_vertices(edge) or self._is_control_only_vertex(
+                vertex_id
+            ):
+                return ()
             point = self.model.vertex_position(vertex_id)
             _closest, parameter, distance = self.model.closest_edge_point(edge_id, point)
             extent = max(self._edge_length(edge_id), distance)
             if distance > self.tolerance.effective_length(extent):
-                return None
+                return ()
             parameter_tolerance = self.tolerance.effective_parameter(
                 self._edge_length(edge_id), extent
             )
-            return self._vertex_is_at_edge_end(point, edge, parameter, parameter_tolerance)
+            return self._edge_ends_at_vertex(point, edge, parameter, parameter_tolerance)
         except Exception:
             # classify_pair meets the same failure and reports the pair as unclassified.
-            return None
+            return ()
 
-    def _vertex_is_at_edge_end(
+    def _edge_ends_at_vertex(
         self,
         point: np.ndarray,
         edge: object,
         parameter: float,
         parameter_tolerance: float,
-    ) -> int | None:
-        """The end vertex of ``edge`` that an incident vertex at ``point`` coincides with.
+    ) -> tuple[int, ...]:
+        """The end vertices of ``edge`` that an incident vertex at ``point`` coincides with.
 
         The closest parameter only selects the end.  ``effective_parameter`` has a
         dimensionless floor, which on a long edge spans many length tolerances, so
@@ -1513,6 +1523,7 @@ class _StrictAuditState:
         here is reported there as coincident with the end vertex (decision 143).
         """
 
+        ends = []
         for selected, end_id in (
             (parameter <= parameter_tolerance, edge.start),
             (parameter >= 1.0 - parameter_tolerance, edge.end),
@@ -1522,8 +1533,8 @@ class _StrictAuditState:
             end = self.model.vertex_position(end_id)
             tolerance = self.tolerance.effective_length(feature_extent((point, end)))
             if float(np.linalg.norm(point - end)) <= tolerance:
-                return int(end_id)
-        return None
+                ends.append(int(end_id))
+        return tuple(ends)
 
     def classify_vertex_edge(
         self, vertex_key: SpatialKey, edge_key: SpatialKey
@@ -1532,12 +1543,7 @@ class _StrictAuditState:
         if self._is_control_only_vertex(vertex_id):
             return _PairClassification(True)
         edge = self.model.edges[edge_id]
-        dependent_vertices = {edge.start, edge.end}
-        if isinstance(edge.curve, Arc):
-            dependent_vertices.add(edge.curve.via_vertex)
-        elif isinstance(edge.curve, Spline):
-            dependent_vertices.update(edge.curve.control_vertices)
-        if vertex_id in dependent_vertices:
+        if vertex_id in self._dependent_vertices(edge):
             return _PairClassification(True)
         point = self.model.vertex_position(vertex_id)
         closest, parameter, distance = self.model.closest_edge_point(edge_id, point)
@@ -1548,7 +1554,7 @@ class _StrictAuditState:
         parameter_tolerance = self.tolerance.effective_parameter(
             self._edge_length(edge_id), extent
         )
-        if self._vertex_is_at_edge_end(point, edge, parameter, parameter_tolerance) is None:
+        if not self._edge_ends_at_vertex(point, edge, parameter, parameter_tolerance):
             intent = self.ownership_intent(
                 vertex_key, edge_key, IntersectionKind.TOUCH_POINT
             )
