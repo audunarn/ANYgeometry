@@ -409,3 +409,13 @@ def test_sector_incidence_keeps_mains_descending_full_turn_curves():
     second = Cylinder((-2, 0, 0), (1, 0, 0), (0, 1, 0), 2, 4)
     with experimental_sector_endpoint_incidence():
         assert len(cylinder_cylinder_support(first, second, tolerance=1e-8).curves) == 4
+
+
+def test_a_contact_on_a_huge_full_cylinder_does_not_overflow():
+    # Codex r7: the half-angle denominator overflowed at radius 1.2e308; the ruling answers as at a9698fc.
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.surfaces import Cylinder, Plane
+    big = 1.2e308
+    result = plane_cylinder_support(Plane((.8*big, .6*big, 0.), (-.6, .8, 0.), (0., 0., 1.)),
+                                    Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), big, 1.), tolerance=1e294)
+    assert len(result.segments) == 1 and not result.curves and not result.points

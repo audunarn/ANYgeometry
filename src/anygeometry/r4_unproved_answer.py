@@ -16,6 +16,10 @@ leaves material of the other branch uncovered), so it still refuses (open owner 
 Every other refusal stands, and with an opt-in on (an R4 context, or sector endpoint incidence) every refusal stands, as
 on main. The answer is not proved: code that reads a certificate as a proof must call the certificate itself.
 
+Stated limit (fail closed): on a cylinder with a partial angular window the nearness bound uses libm cos/sin with an
+allowance of about ``radius * 2^-51``; where the tolerance is below a few times that (for example radius 2^18 and
+tolerance 1e-10), a contact that main answered may be refused.
+
 """
 from __future__ import annotations
 
@@ -143,7 +147,11 @@ def _distance_bound(support, point):
     theta = math.atan2(y, x)
     full = not abs(sweep) < 2*math.pi
     if full:
-        # Any point of the full circle will do: a rational one (c^2 + s^2 = 1 exactly) needs no libm term.
+        # Any point of the full circle will do: a rational one (c^2 + s^2 = 1 exactly) needs no libm term. The direction
+        # is scaled to at most 1 first (only the direction matters), so nothing below overflows.
+        scale = max(abs(x), abs(y))
+        if scale > 0:
+            x, y = x/scale, y/scale
         r_xy = math.hypot(x, y)
         if not math.isfinite(r_xy):
             return None
