@@ -38,7 +38,7 @@ unsubclassed `SheetTopologyPolicy`. The new sheet ID is returned.
 - an open transaction, a call from a change hook, and an edit to either model during the call;
 - anything `add_sheet` itself refuses.
 
-A refusal or failure leaves the clone's definitions, revision, ID allocation and lineage as they were, and no
+A refusal, or a failure before publication, leaves the clone's definitions, revision, ID allocation and lineage as they were, and no
 change hook runs. (An edit that caller code makes itself during the call is the caller's and is not undone.)
 
 ## Scope

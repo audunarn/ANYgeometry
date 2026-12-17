@@ -214,6 +214,19 @@ def test_name_subclass_is_refused():
     assert_refused_unchanged(source, model, [face], 'name', name=Name('x'))
 
 
+def test_string_orientations_are_refused_without_being_iterated():
+    iterated = []
+
+    class Text(str):
+        def __iter__(self):
+            iterated.append(True)
+            return iter(())
+
+    source, model, face = prepared()
+    assert_refused_unchanged(source, model, [face], 'orientations', orientations=Text('x'))
+    assert not iterated
+
+
 def test_interrupt_after_the_commit_point_keeps_sheet_and_lineage_together(monkeypatch):
     from anygeometry import r4_trim_membership
     source, model, face = prepared()

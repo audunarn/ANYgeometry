@@ -69,7 +69,7 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
 
     Vertices, edges, faces and native supports are unchanged, and the source routes keep their owners
     and their face and edge mappings. A model or source that changed since the lineage was issued is
-    refused, as is one that changes during the call. On any failure the model's definitions, allocator
+    refused, as is one that changes during the call. On any failure before publication the model's definitions, allocator
     state, revision and lineage are unchanged and no change hook runs. Publication is the commit point:
     change hooks run after it, an edit a hook makes is a later edit, and an interruption delivered after
     it leaves the sheet and its lineage in place together.
@@ -108,11 +108,11 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
         raise GeometryError("sheet declaration policy must be a SheetTopologyPolicy")
     try:
         faces = tuple(face_ids)
-        made = orientations if orientations is None else tuple(orientations)
+        made = orientations if orientations is None or isinstance(orientations, (str, bytes)) else tuple(orientations)
     except TypeError as error:
         raise GeometryError("sheet declaration face IDs and orientations must be ordered sequences") from error
     options = {"part_id": part_id, "name": name,
-               "orientations": orientations if isinstance(orientations, (str, bytes)) else made}
+               "orientations": made}
     if policy is not None:
         options["policy"] = policy
     unchanged(current)
