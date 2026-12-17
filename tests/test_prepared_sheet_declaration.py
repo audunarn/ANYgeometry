@@ -595,3 +595,15 @@ def test_model_is_usable_after_a_rolled_back_declaration():
     assert len(transport(source, model).footprints) == 1
     declare(source, model, [face])
     assert len(transport(source, model).footprints) == 1
+
+
+def test_importing_the_package_does_not_load_the_epoch_registries():
+    # Loading preparation_epochs at import time puts its registries in front of the planning worker ledger,
+    # which declines them: parallel planning would then fall back to serial.
+    import subprocess
+    import sys
+    code = ('import sys, anygeometry; '
+            'print("anygeometry.preparation_epochs" in sys.modules)')
+    loaded = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True,
+                            check=True, timeout=120).stdout.strip()
+    assert loaded == 'False'

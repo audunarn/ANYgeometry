@@ -12,8 +12,9 @@ from .errors import GeometryError
 from .model import GeometryModel
 from .structural import SheetTopologyPolicy
 from .native_support_snapshots import capture_native_supports
-from .preparation_epochs import _epoch_plan_required
-from . import prepared_material_source_transfer as transfer
+
+# The epoch module is imported inside the operation: loading it with the package would
+# put its registries in front of the planning worker ledger, which declines them.
 
 
 __all__ = ["declare_prepared_sheet"]
@@ -77,6 +78,8 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
     Receipts issued before the call are bound to the earlier state and must be queried again. The
     change set seen by hooks is that of an owner publication.
     """
+    from .preparation_epochs import _epoch_plan_required
+    from . import prepared_material_source_transfer as transfer
     if type(model) is not GeometryModel or type(source) is not GeometryModel:
         raise GeometryError("sheet declaration requires a GeometryModel and a GeometryModel source")
     if (model._transaction_journal is not None or model._notifying_hooks
