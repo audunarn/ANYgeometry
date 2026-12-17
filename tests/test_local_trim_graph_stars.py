@@ -154,8 +154,10 @@ def test_coincident_distinct_edges_still_refuse_in_the_trim_graph_stage():
     # A|B share one edge (graph route); B|C meet along coincident edges with different ids.
     from anygeometry.local_approximation_field import query_local_approximation_field
     model, faces = planes_in_a_row(3, coincident=(1,))
-    # The coincident branches leave the seam vertices in the same direction: no monotone star.
-    with pytest.raises(LocalApproximationNotCertified, match='trim graph branch star projection unresolved'):
+    # B and C meet at the seam vertices through no shared edge: the source-junction check refuses
+    # before the star stage, which refused here on 4fb9525 ('trim graph branch star projection
+    # unresolved').
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
         query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
 
 
@@ -259,4 +261,59 @@ def test_equivalent_tensor_rim_is_accepted_as_the_shared_edge_in_a_graph():
     stars = certify_trim_graph_stars((plane_loop, wall), (5, 1, 2, 3, 4, 6, 5, 7, 8, 9))
     for index in range(10):
         covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0
+
+
+# Source junctions: curve ends that coincide must be one source vertex (topology, not position).
+
+def test_pinched_loop_inside_one_face_refuses():
+    # Two lobes of ONE loop touch at (1,1) through two different corners; the shared edge
+    # (2,0)-(2,2) with a neighbour puts the selection on the graph route. On 4fb9525 the pinch
+    # got a positive trim clearance.
+    pinched = polygon(((0, 0), (1, 1), (2, 0), (2, 2), (1, 1), (0, 2)))
+    neighbour = polygon(((2, 2), (2, 0), (3, 0), (3, 2)))
+    edges = (1, 2, 3, 4, 5, 6, 3, 7, 8, 9)
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
+        certify_trim_graph_stars((pinched, neighbour), edges)
+
+
+def test_curves_of_different_loops_meeting_at_a_point_without_a_shared_vertex_refuse():
+    # A square and a polygon sharing (1,0)-(1,1); the polygon also reaches the square's corner
+    # (0,1) through its own corner. On 4fb9525 this got a positive trim clearance.
+    square = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    other = polygon(((1, 1), (1, 0), (3, 0), (3, 3), (-1, 3), (0, 1), (1, 2)))
+    edges = (1, 2, 3, 4, 2, 5, 6, 7, 8, 9, 10)
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
+        certify_trim_graph_stars((square, other), edges)
+
+
+def test_two_loops_touching_at_a_corner_without_any_shared_edge_refuse():
+    # Edge ids are disjoint, but a repeated id elsewhere selects the graph route.
+    first = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    second = polygon(((1, 1), (2, 1), (2, 2), (1, 2)))
+    third = polygon(((3, 0), (4, 0), (4, 1), (3, 1)))
+    fourth = polygon(((4, 1), (4, 0), (5, 0), (5, 1)))
+    edges = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 10, 13, 14, 15)
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
+        certify_trim_graph_stars((first, second, third, fourth), edges)
+
+
+def test_four_loops_at_one_source_vertex_still_certify():
+    # A 2x2 grid: four faces meet at (1,1); the centre is one source vertex through shared edges.
+    squares = (polygon(((0, 0), (1, 0), (1, 1), (0, 1))), polygon(((1, 0), (2, 0), (2, 1), (1, 1))),
+               polygon(((1, 1), (2, 1), (2, 2), (1, 2))), polygon(((0, 1), (1, 1), (1, 2), (0, 2))))
+    # Ids: bottom-left 1-4, centre spokes: right 'b-e' 2, top 'e-d' 3, etc.
+    edges = (1, 2, 3, 4,      5, 6, 7, 2,      7, 8, 9, 10,      3, 10, 11, 12)
+    stars = certify_trim_graph_stars(squares, edges)
+    for index in range(16):
+        covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0
+
+
+def test_shared_edge_used_forward_in_both_loops_passes_the_junction_check():
+    # A triangle inside a square, sharing the bottom edge in the SAME direction (curve geometry
+    # only; overlap is the spatial stage's business). The junction check must not reject it.
+    square = polygon(((0, 0), (2, 0), (2, 2), (0, 2)))
+    triangle = polygon(((0, 0), (2, 0), (1, 1)))
+    stars = certify_trim_graph_stars((square, triangle), (1, 2, 3, 4, 1, 5, 6))
     assert min(star.clearance_lower for star in stars) > 0

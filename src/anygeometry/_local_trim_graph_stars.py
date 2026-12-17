@@ -11,7 +11,9 @@ loops; every other selection keeps ``certify_curve_stars`` unchanged.
   Bezier paths, single-span polynomial NURBS curves, and full boundary
   iso-curves of single-span polynomial tensor patches). Anything else
   refuses typed; the source edge id alone is never trusted.
-* Vertices are exact endpoint anchors. A star that reaches past an endpoint
+* Vertices are source junctions: curve ends that coincide must be joined through loop
+  adjacency or through occurrences of one shared edge (each join preserves the source vertex);
+  ends that merely coincide in position refuse. Within a junction, positions are exact anchors. A star that reaches past an endpoint
   takes the near part of EVERY other branch meeting there into its outer
   domain, and each (own, branch) pair must pass the same monotone projection
   test a loop corner passes. A degree-two vertex is the loop corner; a vertex
@@ -228,6 +230,36 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
     for index, pair in enumerate(ends):
         for end in (0, 1):
             incidences.setdefault(pair[end], []).append((index, end))
+    # Junctions are topological, never positional alone: curve ends that coincide must be one
+    # source vertex, joined through loop adjacency or through occurrences of one shared edge.
+    # Ends of unrelated curves meeting at a point (a point contact, a pinch) refuse.
+    parent = {}
+
+    def root(node):
+        while parent.get(node, node) != node:
+            parent[node] = parent.get(parent[node], parent[node])   # path halving
+            node = parent[node]
+        return node
+
+    def join(a, b):
+        a, b = root(a), root(b)
+        if a != b:
+            parent[a] = b
+    offset = 0
+    for loop in loops:
+        for k in range(len(loop)):
+            join((offset+k, 1), (offset+(k+1) % len(loop), 0))
+        offset += len(loop)
+    for members in groups.values():
+        for member in members[1:]:
+            for end in (0, 1):
+                for first_end in (0, 1):
+                    if ends[member][end] == ends[members[0]][first_end]:
+                        join((member, end), (members[0], first_end))
+    for vertex, nodes in incidences.items():
+        guarded()
+        if len({root(node) for node in nodes}) != 1:
+            raise LocalApproximationNotCertified('trim graph curves meet at a point that is not one source vertex')
 
     pending = [(k, Q(j, 8), Q(j+1, 8), 0) for k in range(len(curves)) for j in range(8)]
     stars = []
