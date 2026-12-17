@@ -8,7 +8,7 @@ from ._local_curve_geometry import bound_curve_geometry
 from ._local_curvature import LocalApproximationNotCertified
 from .definition_binding import definition_checksum
 from .nurbs import CurveOnSurface,NurbsCurve,_sqrt_down
-from .arrangement_geometry import LinePath
+from .arrangement_geometry import LinePath, BezierPath
 from .regular_source_reference import source_node
 from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
 from .plane_nurbs import charge_split
@@ -26,6 +26,9 @@ class CurveStar:
 def _anchor(curve,t):
     if type(curve) is LinePath:
         return ('world_point',*(Q(x) for x in (curve.start if t==0 else curve.end)))
+    if type(curve) is BezierPath and t in (0,1):
+        # Bezier endpoints are exactly the first/last stored binary64 controls.
+        return ('world_point',*(Q(float(x)) for x in curve.controls[0 if t==0 else -1]))
     if type(curve) in (NurbsCurve,CurveOnSurface):
         return ('world_point',*(Q(x) for x in curve.exact_point(t)))
     return source_node(curve,Q(t)).identity

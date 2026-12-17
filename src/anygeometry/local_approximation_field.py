@@ -521,7 +521,7 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
             if limit<floor:raise LocalApproximationNotCertified('boundary restriction is below numerical policy floor')
 
-            box=_uv_interval(support,curve,*star.inner)
+            box=_field_uv_interval(support,curve,*star.inner)
             if id(support) in plane_covers:
                 cover=plane_covers[id(support)]
                 box=tuple(((a-lo)/(hi-lo),(b-lo)/(hi-lo)) for (a,b),(lo,hi) in zip(box,cover.chart_box))
@@ -837,6 +837,29 @@ def prepare_local_cell_limit_query(prepared,allocation,*,_boundary=False):
 
 
 
+def _field_uv_interval(support,curve,lo,hi):
+    """Chart box of a boundary interval: exact for a world BezierPath on a Plane.
+
+    The projection to plane coordinates is affine, so the hull of the exactly
+    subdivided control net's images encloses the exact polynomial's image.
+    Every other pair keeps the established ``_uv_interval`` enclosure.
+    """
+    from .arrangement_geometry import BezierPath
+    from .prepared_material_curvilinear import _uv_interval
+    if type(curve) is not BezierPath or type(support) is not Plane:
+        return _uv_interval(support,curve,lo,hi)
+    from ._local_curve_geometry import _bezier_points,_bezier_split
+    from .planar_exact import ExactPlane
+    lo,hi=sorted((Q(lo),Q(hi)))
+    if not 0<=lo<hi<=1:raise LocalApproximationNotCertified('Bezier chart interval must be nonempty within [0,1]')
+    rows=list(_bezier_points(curve))
+    if hi<1:rows=_bezier_split(rows,hi)[0]
+    if lo>0:rows=_bezier_split(rows,lo/hi)[1]
+    frame=ExactPlane.from_plane(support)
+    points=[frame.uv(p) for p in rows]
+    return tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(2))
+
+
 def prepare_local_boundary_limit_query(prepared,allocation):
 
     """Whole actual boundary interval, minimum over every issued incident face."""
@@ -873,7 +896,7 @@ def prepare_local_boundary_limit_query(prepared,allocation):
 
             curve=view.edges[edge].curve if view is not prepared else freeze_edge(prepared,edge)
 
-            box=_uv_interval(charts[face].support,curve,a,b)
+            box=_field_uv_interval(charts[face].support,curve,a,b)
 
             value,record=query(face,(box,));values.append(value);records.append((face,record))
 
