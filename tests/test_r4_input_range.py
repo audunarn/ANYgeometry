@@ -16,6 +16,13 @@ from test_r4_trim_membership import _sector
 TOLERANCE = 2.0**-30
 
 
+def _opt_ins():
+    """Every opt-in: with any of them on, the B2 small-coordinate floor stands, as on main (owner decision 150)."""
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    return (experimental_trim_membership, experimental_angular_patch, experimental_sector_endpoint_incidence)
+
+
 def require_supported_range(*args):
     r4_trim_membership.require_supported_range(*args)
 
@@ -70,6 +77,14 @@ def test_b1_compares_types_by_identity():
     (_cylinder(), 2.0**-65), (_cylinder(), inf),
 ])
 def test_b2_magnitudes(support, tolerance):
+    if tuple(map(float, support.origin)) == (2.0**-65, 0.0, 0.0):
+        # Owner decision 150 (2026-12-17): with every opt-in off a coordinate below 2^-64 is rounding residue of a zero
+        # and is accepted; with an opt-in on the B2 floor stands, as on main.
+        require_supported_range(7, support, tolerance, ())
+        for opt_in in _opt_ins():
+            with opt_in():
+                _refused("B2", support, tolerance)
+        return
     _refused("B2", support, tolerance)
 
 
@@ -229,8 +244,13 @@ def test_spline_control_vertices_are_boundary_coordinates():
 
     source = model.faces[face]
     changed = replace(source, loop=(source.loop[0], OrientedEdge(spline, True), *source.loop[2:]))
-    with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
-        r4_trim_membership.require_supported_input(_view(model, face, changed), face)
+    # Owner decision 150 (2026-12-17): the control coordinate 2^-65 is accepted with every opt-in off; with an opt-in
+    # on the B2 floor stands, as on main.
+    r4_trim_membership.require_supported_input(_view(model, face, changed), face)
+    for opt_in in _opt_ins():
+        with opt_in():
+            with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
+                r4_trim_membership.require_supported_input(_view(model, face, changed), face)
 
 
 def _view(model, face_id, face):
@@ -254,8 +274,13 @@ def test_a_coalesced_ruling_keeps_its_subdivision_vertices_in_range():
     first, second = model.add_line(ruling.start, middle), model.add_line(middle, ruling.end)
     split = replace(source, loop=(source.loop[0], OrientedEdge(first, True), OrientedEdge(second, True),
                                   *source.loop[2:]))
-    with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
-        _coalesced_trim(model, split)
+    # Owner decision 150 (2026-12-17): the vertex coordinate 2^-65 is accepted with every opt-in off; with an opt-in on
+    # the B2 floor stands, as on main.
+    _coalesced_trim(model, split)
+    for opt_in in _opt_ins():
+        with opt_in():
+            with pytest.raises(TrimMembershipRefusal, match="input_range: B2"):
+                _coalesced_trim(model, split)
 
 
 def test_trim_only_validation_reports_the_refusal():

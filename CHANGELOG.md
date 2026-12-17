@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- New public `declare_prepared_sheet(model, face_ids, *, source, ...)`: adds a structural sheet to an exact
+  `clone_prepared_geometry(geometry)` clone and keeps the clone's owner source lineage, atomically. Opt-in, sheets only;
+  epoch clones are refused and `GeometryModel.add_sheet` still invalidates the lineage. See `docs/PREPARED_SHEET_DECLARATION.md`.
 - Quadratic route stations: `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes interior
   station literals (uv and xyz) as the single nearest binary64 of the exact rational station; quadratic certification
   requires exactly that rounding. Default requests are unchanged.

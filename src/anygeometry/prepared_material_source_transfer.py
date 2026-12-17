@@ -21,6 +21,11 @@ _LINKS = WeakKeyDictionary()
 _AUXILIARY = WeakKeyDictionary()      # model -> {edge id: complete edge definition checksum}, owner-issued
 _TRANSFERS = WeakKeyDictionary()
 _EDGE_PARTITIONS = WeakKeyDictionary()
+# Clone mode issued at the owner clone boundary. An exact clone of an epoch clone stays on the epoch side.
+# ``_EXACT_CLONES`` holds the clone's own routes tuple: it matches ``_LINKS`` only until another owner
+# operation (a split, a closure qualification) publishes different routes for the model.
+_EXACT_CLONES = WeakKeyDictionary()
+_EPOCH_CLONES = WeakKeyDictionary()
 
 
 def _state(model):
@@ -275,6 +280,12 @@ def _register_source_clone(source, prepared):
     if _state(source) != source_state or _state(prepared) != prepared_state:
         raise GeometryError('source clone changed while issuing lineage')
     _LINKS[prepared] = tuple(routes)
+    from .preparation_epochs import _epoch_plan_required
+    epoch = source in _EPOCH_CLONES or _epoch_plan_required(source) or _epoch_plan_required(prepared)
+    if epoch:
+        _EPOCH_CLONES[prepared] = True
+    else:
+        _EXACT_CLONES[prepared] = _LINKS[prepared]
     # genuine owner clone boundary: qualified auxiliary edges keep their authority only when the clone
     # reproduces each complete edge definition
     carried = {edge: signature for edge, signature in _AUXILIARY.get(source, {}).items()

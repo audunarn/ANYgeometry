@@ -16,6 +16,7 @@ from .analytic_roots import trigonometric_roots
 from .errors import GeometryError
 from .exact_curves import CylinderIntersectionCurve, EllipticArc, _node_angle_images
 from .r4_angular_patch import angular_patch_contains, angular_patch_enabled, both_patch_candidates
+from .r4_unproved_answer import proved_or_main
 from .surfaces import Cylinder, Plane
 
 
@@ -152,8 +153,10 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             result = plane_ruled_cylinder_support(plane, cylinder, tolerance=tolerance,
                                                   cancellation_check=cancellation_check, face_pair=face_pair)
             # R4 E6 slice 1b: the fallback's records are published unchanged only when proved (decision 33).
-            certify_plane_chart(plane, cylinder, result, tolerance, _checker(cancellation_check))
-            return result
+            def certify(check):
+                certify_plane_chart(plane, cylinder, result, tolerance, check)
+                return result
+            return proved_or_main(certify, lambda: result, _checker(cancellation_check), plane, cylinder, tolerance)
         _increment("plane_cylinder_elliptic_routes")
     if parallel:
         # A Cylinder's orthonormal frame is part of its support definition.
@@ -162,6 +165,14 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
         # the single generator (depending only on the seam rotation). Preserve
         # the geometric tangency identity before forming that polynomial.
         from .r4_legacy_plane_cylinder import certify_parallel
+
+        def rulings(segments):
+            result = SupportIntersection(segments=tuple(segments))
+
+            def certify(check):
+                certify_parallel(plane, cylinder, segments, tolerance, check)
+                return result
+            return proved_or_main(certify, lambda: result, _checker(cancellation_check), plane, cylinder, tolerance)
         normal_length = float(np.linalg.norm(normal))
         if abs(center) == cylinder.radius * normal_length:
             start = cylinder.origin - center / float(normal @ normal) * normal
@@ -169,8 +180,7 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             if _inside(cylinder, start, tolerance):
                 end = start + cylinder.height * cylinder.axis
                 segments = ((tuple(start), tuple(end)),)
-            certify_parallel(plane, cylinder, segments, tolerance, _checker(cancellation_check))
-            return SupportIntersection(segments=segments)
+            return rulings(segments)
         angles = _linear_events(center, cosine, sine, cylinder, angle_tolerance,
                                 cancellation_check)
         segments = []
@@ -179,8 +189,7 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             end = start+cylinder.height*cylinder.axis
             if not any(np.linalg.norm(start-np.asarray(item[0])) <= tolerance for item in segments):
                 segments.append((tuple(start), tuple(end)))
-        certify_parallel(plane, cylinder, segments, tolerance, _checker(cancellation_check))
-        return SupportIntersection(segments=tuple(segments))
+        return rulings(segments)
     ellipse = EllipticArc(
         cylinder.origin-center/axial*cylinder.axis,
         cylinder.radius*e1-cosine/axial*cylinder.axis,
@@ -214,9 +223,13 @@ def plane_cylinder_support(plane, cylinder, *, tolerance=1e-10, cancellation_che
             points.append(tuple(point))
     # R4 E6: the records above are published unchanged only when proved against the exact stored supports.
     from .r4_legacy_plane_cylinder import certify_elliptic
-    certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, ellipse, route_bound, tolerance,
-                     _checker(cancellation_check))
-    return SupportIntersection(curves=tuple(curves), points=tuple(points))
+    result = SupportIntersection(curves=tuple(curves), points=tuple(points))
+
+    def certify(check):
+        certify_elliptic(plane, cylinder, events, cut_points, raw, inside, emitted, ellipse, route_bound, tolerance,
+                         check)
+        return result
+    return proved_or_main(certify, lambda: result, _checker(cancellation_check), plane, cylinder, tolerance)
 
 
 def _quadratic_trig(center, cosine, sine, radius):
@@ -569,17 +582,23 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
         if all(frame == inverse for frame, inverse in frames):
             # A7 (decision 111) kept, decision 112: with orthonormal frames the r4 producer's record (its order and
             # bits) is the default route pinned by tests/test_r4_parallel_cylinders.py; main's order is not restored.
-            result = parallel_cylinder_geometry(first, second, tolerance, check)
-            certify_parallel_pair(first, second, result, tolerance, check)
-            return result
+            def certify(check):
+                result = parallel_cylinder_geometry(first, second, tolerance, check)
+                certify_parallel_pair(first, second, result, tolerance, check)
+                return result
+            return proved_or_main(certify, lambda: _parallel(first, second, tolerance), check, first,
+                                  second, tolerance)
         candidates = []
         result = _parallel(first, second, tolerance, candidates)
-        if result.segments or result.points or result.coincident:
-            check()
-            first_frame, second_frame = (frame for frame, _ in frames)
-            refuse_separated_affine_pair(first, second, first_frame, second_frame)
-        certify_parallel_pair(first, second, result, tolerance, check, candidates=candidates)
-        return result
+
+        def certify(check):
+            if result.segments or result.points or result.coincident:
+                check()
+                first_frame, second_frame = (frame for frame, _ in frames)
+                refuse_separated_affine_pair(first, second, first_frame, second_frame)
+            certify_parallel_pair(first, second, result, tolerance, check, candidates=candidates)
+            return result
+        return proved_or_main(certify, lambda: result, check, first, second, tolerance)
     # Owner decision 81 (Codex r5): the pair (a private read-only snapshot) and the tolerance (one exact double) are
     # read once, before the first call of the caller's check; the producer, the decision-72 repair and the
     # certificate all read these, so a callback that mutates the caller's objects changes nothing. The callback is
@@ -647,20 +666,15 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
 
     # R4 E6 slice 3b: the records are proved against the exact verdict of the round supports (owner decision B), or
     # the pair refuses (NonparallelCylinderCertificateRefusal).
-    from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal, certified_support
+    from .r4_legacy_nonparallel_cylinders import certified_support
     # Owner decision 72 (a stated changed result): a refused record is repaired once from the exact events the float
     # event list misses; owner decision 76: the proved record is what is published.
-    try:
-        return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check,
-                                 nodes)
-    except NonparallelCylinderCertificateRefusal as refusal:
-        # Owner decision 111 (C5): the exact verdict does not support a descending full turn (it cuts a closed
-        # turn at the stored start and runs upward). That is an unsupported input, not a disproof: with both R4
-        # contexts off main's record is published unproved, as on main; with a context on the refusal stands.
-        # A refusal raised by (or after a failure of) the caller's callback is the caller's, never the producer's.
-        if refusal.reason != "descending_full_turn" or _r4_contexts_on() or caller_failed:
-            raise
-        return records(events, transition)
+    # Owner decision 111 (C5) and the owner on 2026-12-17: with both R4 contexts off the record is published as built in
+    # the few cases ``r4_unproved_answer`` states; every other refusal stands.
+    return proved_or_main(
+        lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check,
+                                        nodes),
+        lambda: records(events, transition), check, first, second, tolerance)
 
 
 def _parallel(first, second, tolerance, candidates=None):

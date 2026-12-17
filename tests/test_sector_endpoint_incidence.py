@@ -132,10 +132,18 @@ def test_in_tolerance_planner_offset_still_refuses(on):
 
 
 def test_default_off_keeps_the_exact_window_end_refusal():
-    # Owner decision 2026-12-09 option A: without the opt-in the stored window ends are read exactly.
+    # Owner decision 2026-12-09 option A: without the opt-in the stored window ends are read exactly; with an R4
+    # context on the centred web still refuses, as on main. Centred plate, owner decision 2026-12-17 (reverses the refusal
+    # with every opt-in off): the pre-R4 rulings are published unproved and the model joins as before R4.
+    from anygeometry import apply_intersections
+    from anygeometry.r4_angular_patch import experimental_angular_patch
     g, _ = _centered_model()
-    with pytest.raises(GeometryError, match=r"ruling_count \(published 1, exact 0\)"):
-        plan_intersections(g, tuple(g.faces), policy="connect")
+    with experimental_angular_patch():
+        with pytest.raises(GeometryError, match="uncertified_seam_ruling"):
+            plan_intersections(g, tuple(g.faces), policy="connect")
+    plan = plan_intersections(g, tuple(g.faces), policy="connect")
+    apply_intersections(g, plan, policy="connect")
+    assert (len(g.faces), len(g.edges), len(g.vertices)) == (30, 75, 68) and g.validate_topology() == ()
 
 
 def test_near_complete_sweep_is_not_widened_into_periodic_copies(on):
@@ -170,7 +178,9 @@ def test_closed_turn_is_never_incident(on):
 
 
 def test_single_pair_query_never_gains_the_convention(on):
-    # Codex r1/r3: the single-pair classifier keeps its default-off answers whatever the opt-in says.
+    # Codex r1/r3: the single-pair classifier never applies the convention. Owner decision 2026-12-17: with the opt-in
+    # off the centred web's sector faces answer (CROSS, unproved); with it on, the answers are main's (f239304), where
+    # the same faces refuse (UNCLASSIFIED) with and without the opt-in.
     from anygeometry import query_intersection
     g, web = _centered_model()
     answers = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
@@ -180,7 +190,10 @@ def test_single_pair_query_never_gains_the_convention(on):
         default = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
     finally:
         _INCIDENT.reset(token)
-    assert answers == default
+    main = {2: "DISJOINT", 3: "DISJOINT", 4: "UNCLASSIFIED", 5: "DISJOINT", 6: "DISJOINT", 7: "DISJOINT",
+            8: "UNCLASSIFIED", 9: "DISJOINT"}
+    assert answers == main
+    assert default == {**main, 4: "CROSS", 8: "CROSS"}
 
 
 def test_producer_root_coverage_matches_the_incident_proof(on):
@@ -246,4 +259,7 @@ def test_single_pair_fallback_to_the_exact_pair_does_not_apply_the_opt_in(on):
         default = [query_intersection(g, a, b, qualification=q).kind.name for a, b in asked]
     finally:
         _INCIDENT.reset(token)
-    assert enabled == default
+    # Owner decision 2026-12-17: the opt-in on gives main's (f239304) answers; default off answers.
+    main = ["UNCLASSIFIED", "DISJOINT", "UNCLASSIFIED", "UNCLASSIFIED"]
+    assert enabled == main
+    assert default == ["CROSS", "DISJOINT", "CROSS", "CROSS"]

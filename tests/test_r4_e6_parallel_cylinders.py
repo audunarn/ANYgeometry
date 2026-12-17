@@ -28,10 +28,16 @@ def test_axial_gap_below_tolerance_is_not_a_contact():
 def test_r4_module_and_e6_verdict_must_agree():
     # Decision B consistency condition: exactly orthonormal frames take r4_parallel_cylinders, whose angular
     # station admits the tangent generator 1e-12 rad outside the first window; the exact round verdict excludes it.
+    # Touching pipes, owner decision 2026-12-17: with an R4 context on the pair refuses; with both off the one
+    # generator (1e-12 m outside the window, within the tolerance) is published unproved, as before R4.
+    from anygeometry.r4_trim_membership import experimental_trim_membership
     first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 1e-12, 1.)
     second = Cylinder((2., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1., 3., 1.)
-    with pytest.raises(ParallelCylinderCertificateRefusal, match=r"record_count \(published 1, exact 0\)"):
-        cylinder_cylinder_support(first, second)
+    with experimental_trim_membership():
+        with pytest.raises(ParallelCylinderCertificateRefusal, match=r"record_count \(published 1, exact 0\)"):
+            cylinder_cylinder_support(first, second)
+    result = cylinder_cylinder_support(first, second)
+    assert not result.curves and not result.coincident and len(result.points)+len(result.segments) == 1
 
 
 def test_ordinary_parallel_pairs_keep_their_records():

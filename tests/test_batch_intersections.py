@@ -9,14 +9,46 @@ from anygeometry.structural import ConnectionIntent
 
 
 def test_finite_cylinder_point_contact_is_shared_and_bound():
-    # Owner decision 2026-12-09 (R4 E6, option A: stored angular window ends are read exactly): the two
-    # quarter-cylinder faces touch at azimuth pi of the second cylinder, whose window [fl(pi/2), 2 fl(pi/2) = fl(pi)]
-    # ends 1.2e-16 rad short of pi. Main published the point contact; the default route now refuses (typed).
+    # Touching pipes. The two quarter-cylinder faces touch at azimuth pi of the second cylinder, whose window
+    # [fl(pi/2), 2 fl(pi/2) = fl(pi)] ends 1.2e-16 rad short of pi: the exact supports have no contact. Owner decision
+    # 2026-12-17 (reverses the accepted refusal of 2026-12-09): with both R4 contexts off the pre-R4 point contact is
+    # published, unproved (r4_unproved_answer); with the R4 contexts on the pair refuses, as on main.
+    import numpy as np
+    from anygeometry import from_dict, query_trimmed_surface_charts
     from anygeometry.generators import cylinder
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
     model=cylinder(1.,1.,circumferential_segments=4)
+    first=set(model.faces)
     model.insert_model(cylinder(1.,1.,origin=(2.,0.,1.),circumferential_segments=4))
-    with pytest.raises(GeometryError,match=r'parallel cylinder support certificate refused: record_count \(published 1, exact 0\)'):
-        plan_intersections(model,tuple(model.faces),policy=ConnectionIntent.CONNECT)
+    second=set(model.faces)-first
+    before=to_dict(model)
+    with experimental_trim_membership(), experimental_angular_patch():
+        with pytest.raises(GeometryError):
+            plan_intersections(model,tuple(model.faces),policy=ConnectionIntent.CONNECT)
+    assert to_dict(model)==before
+    plan=plan_intersections(model,tuple(model.faces),policy=ConnectionIntent.CONNECT)
+    assert plan.face_contacts
+    assert all(np.linalg.norm(np.asarray(contact.position)-(1.,0.,1.))<1e-9
+               for contact in plan.face_contacts)
+    assert to_dict(model)==before
+    with pytest.raises(GeometryError,match='content binding'):
+        apply_intersections(model,replace(plan,face_contacts=()),policy=ConnectionIntent.CONNECT)
+    apply_intersections(model,plan,policy=ConnectionIntent.CONNECT)
+    vertices=[vertex.id for vertex in model.vertices.values()
+              if np.linalg.norm(np.asarray(vertex.position)-(1.,0.,1.))<1e-9]
+    assert len(vertices)==1
+    incident={face for edge in model.edges_using_vertex(vertices[0])
+              for face in model.faces_using_edge(edge)}
+    assert incident & first and incident & second
+    assert {attachment.target_id for attachment in model.attachments.values()
+            if attachment.source_kind=='vertex' and attachment.source_id==vertices[0]}==incident
+    assert model.validate_topology()==()
+    assert sum(chart.material_area for chart in query_trimmed_surface_charts(model).charts)==pytest.approx(4*np.pi)
+    assert from_dict(to_dict(model)).validate_topology()==()
+    after=to_dict(model)
+    assert apply_intersections(model,plan,policy=ConnectionIntent.CONNECT).reused
+    assert to_dict(model)==after
 
 
 

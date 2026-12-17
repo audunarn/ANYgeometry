@@ -170,9 +170,15 @@ def test_default_distinguishes_parallel_radial_gap_tangency_and_two_generators()
     def second(x):
         return cylinder(x, radius=1, radial=(-1, 0, 0), start=-1, sweep=2)
 
+    # Touching pipes, owner decision 2026-12-17: with an R4 context on a gap within the tolerance refuses; with both
+    # off the pre-R4 ruling is published, unproved (r4_unproved_answer), as it lies within the tolerance of both.
+    from anygeometry.r4_trim_membership import experimental_trim_membership
     for first, other in ((a, second(2+gap)), (second(2+gap), a)):
-        with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
-            cylinder_cylinder_support(first, other, tolerance=1e-9)
+        with experimental_trim_membership():
+            with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
+                cylinder_cylinder_support(first, other, tolerance=1e-9)
+        result = cylinder_cylinder_support(first, other, tolerance=1e-9)
+        assert not result.curves and not result.points and len(result.segments) == 1
     assert support(a, second(2+gap), gap/2).segments == ()
     assert support(a, second(2), 1e-9).segments == (((1., 0., 0.), (1., 0., 3.)),)
     lower, upper = support(a, second(2-gap), 1e-9).segments
@@ -183,8 +189,12 @@ def test_default_parallel_gap_under_a_quarter_turn():
     gap = 2**-40
     a = cylinder(0, radius=1, radial=(0, 1, 0), start=-1, sweep=2)
     b = Cylinder((0, 2+gap, 0), (0, 0, 1), (0, -1, 0), 1, 3, -1, 2)
-    with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
-        support(a, b, 1e-9)
+    # Touching pipes, owner decision 2026-12-17: refuses with an R4 context on; one unproved ruling with both off.
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    with experimental_trim_membership():
+        with pytest.raises(R4SupportRefusal, match="external cylinder gap"):
+            support(a, b, 1e-9)
+    assert len(support(a, b, 1e-9).segments) == 1
 
 
 @pytest.mark.parametrize("axial_sign", [1, -1])

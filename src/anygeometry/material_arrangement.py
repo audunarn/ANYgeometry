@@ -161,6 +161,15 @@ def _unsupported_default_refusal(error) -> bool:
         error.predicate == "partial_trim_source" and error.reason == _PARTIAL_SOURCE_MISSING)
 
 
+def _undecided_default_order(error) -> bool:
+    """The default angular outgoing order could not separate a tangent junction's rays: main's atan2/curvature order
+    decides it, as before R4 (owner decision 2026-12-17). A cone apex junction that mixes regular and collapsed
+    endpoints still refuses (owner decision 2026-12-09, "accept refusal"). With an opt-in on it refuses, as on main."""
+    from .r4_unproved_answer import opt_in_on
+    return (isinstance(error, _r4_trim.TrimMembershipRefusal) and error.predicate == "outgoing_order"
+            and not opt_in_on())
+
+
 def _identical_carrier(support, source) -> bool:
     """``source`` is the face's own Cylinder field for field (radius, origin, axis, radial direction)."""
     from .exact_predicates import exact
@@ -5116,6 +5125,7 @@ def arrange_material(domain, traces, *, tolerance, cancellation_check=None,
         unadmitted = _fallback_eligible(domain)
         return _with_main_fallback(domain, run, run, lambda error: own_refusal(error) and (
             (unadmitted and _unsupported_default_refusal(error))
+            or _undecided_default_order(error)
             or (type(error) is GeometryError and str(error) == _UNRESOLVED_BRIDGE)))
     finally:
         _PREDICATE_LEDGER.reset(ledger)
