@@ -1,6 +1,8 @@
 # Quadratic cells: true rational stations beside rounded literal rows (design)
 
-Status: design only (15 Dec 2026), base `8ef8d5c`. Request: ANYmesher reply 2026-12-15, item 1.
+Status on main: implemented and merged in PR 76 (merge `a166660`, 2026-12-16); owner decisions 136 (nearest
+binary64 rounding, confined to the quadratic route) and 139 (`station_correspondence` on the receipt). The questions
+below are kept as asked; see "Implementation status". Original status: design only (15 Dec 2026), base `8ef8d5c`. Request: ANYmesher reply 2026-12-15, item 1.
 Extends `QUADRATIC_MATERIAL_CONTRACT_DESIGN.md`; curved UV sides stay refused.
 
 ## Problem
@@ -107,7 +109,7 @@ Tests in `tests/test_quadratic_source_cells.py` (fixtures from `seamProbes/test_
 9. Precision gate: monkeypatched tiny `world_tolerance` refuses on `chi_c`; transfer re-derivation refuses
    a doctored correspondence.
 
-## Owner-level questions
+## Owner-level questions (as asked; questions 1 and 4 decided by 136 and 139)
 
 1. **Rounding rule.** Require correct (nearest-even) rounding of `U*`, or accept any faithful rounding
    (either neighbour) / any row within `chord.chart_error`? *Default: nearest; confirm the chord publisher
@@ -121,7 +123,7 @@ Tests in `tests/test_quadratic_source_cells.py` (fixtures from `seamProbes/test_
 5. **Rounding charge failure.** Rounding charge over budget: `GeometryError` (precision) rather than
    `SourceCellRefinementRequired`? *Default: `GeometryError`, since refinement cannot reduce it.*
 
-## Implementation status (owner decision 136, 15 Dec 2026)
+## Implementation status (owner decisions 136 and 139)
 
 * Rounding rule: **nearest binary64** of the exact true station, one predicate
   `_quadratic_source_cells.is_nearest_binary64` (no neighbour tolerance). The earlier provisional faithful rule is

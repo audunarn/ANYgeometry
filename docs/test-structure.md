@@ -1,7 +1,7 @@
 # Test structure and release evidence
 
 The default automatic Development workflow runs the explicit `unit` profile on
-Ubuntu/Python 3.13 under a ten-minute job cap. Its named Development gate means
+Ubuntu/Python 3.14 under a ten-minute job cap. Its named Development gate means
 that small development feedback passed. It does not establish release acceptance.
 The curated source-backed primitive predicate cases have not been measured as a
 complete cohort locally; hosted CI supplies the actual timing evidence.
@@ -24,11 +24,11 @@ union is the full collected inventory, including every parameter case. Slow mark
 and elapsed-time thresholds do not determine tier membership or remove tests.
 
 The manual Selected test profile workflow exposes unit on one shard and integration/qualification on sixteen
-Ubuntu/Python 3.13 shards and verifies their complete selected JUnit coverage.
+Ubuntu/Python 3.14 shards and verifies their complete selected JUnit coverage.
 These development selections do not exercise the required Windows qualified
 runtime. Qualification is the third tier's name; only **full** selects all tiers.
-The existing Tests workflow remains the complete multi-runtime release route and
-runs explicit `--profile full`. It preserves every original scientific, qualified
+The existing Tests workflow remains the complete multi-platform release route and
+runs explicit `--profile full` on Python 3.14, weekly on main and by manual dispatch. It preserves every original scientific, qualified
 positive, exact-shard, runtime, installed-wheel and consumer gate. The previous
 Development integration/build/installed-wheel/mesher jobs are retained together
 in the reusable Integration workflow and are required by Tests, including their

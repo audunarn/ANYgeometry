@@ -88,6 +88,52 @@ The optional reference MCP server is a separate distribution named
 that only consume geometry schema 4 do not need to adopt the automation API or
 MCP dependency.
 
+## Updating from ANYgeometry 0.3 to 0.4.5
+
+ANYgeometry 0.4.5 (released 2026-10-01) writes geometry schema 5, which stores the
+exact `EllipticArc` and `CylinderIntersectionCurve` edge definitions, and reads
+schemas 1–5. Readers limited to schema 4 reject schema-5 documents, so update every
+reader before exchanging documents written by 0.4.5. Automation protocol 1 is
+unchanged. 0.4.5 supports Python 3.11 or newer.
+
+## Updating from ANYgeometry 0.4.5 to main (0.4.7, not released)
+
+Main carries version 0.4.7 in `pyproject.toml`; it has not been tagged or
+published. Moving to it needs these steps:
+
+1. **Python 3.14.** Main requires Python 3.14 or newer. Install the required
+   dependencies `numpy>=1.26`, `psutil>=5.9` and `threadpoolctl>=3.1`.
+2. **Document schemas 5-14.** Main writes each document at the lowest schema
+   that can hold its records and reads schemas 1–14:
+
+   | Schema | Written when the document holds |
+   | --- | --- |
+   | 5 | none of the records below |
+   | 6 | quadric intersection curves (`QuadricIntersectionCurve`, Bezier/quadric branches) or extruded surfaces |
+   | 7 | NURBS records |
+   | 8 | solid regions or line ranges |
+   | 9 | interior edges |
+   | 10 | rational conic spans |
+   | 11 | retained cylinder branches |
+   | 12 | algebraic trim spans |
+   | 13 | interior edges with cone/cylinder graph provenance |
+   | 14 | interior edges with tangent-generator provenance |
+
+   A reader that stops at an older schema rejects documents that need a newer
+   one, so update readers before exchanging documents. Arc control retirement
+   after `split_edge` is stored as the kernel extension
+   `anygeometry:retired_controls` and does not raise the schema.
+3. **New typed refusals.** R4 refuses some cylinder and cone inputs and joints
+   that 0.4.5 answered. The refusals are subclasses of `GeometryError`, so
+   existing `except GeometryError` handlers still catch them; code that expected
+   a result for those joints must handle the refusal. Reversed-curve checks
+   refuse a non-finite tolerance and input types outside an allowlist. The list
+   of affected joints and the open owner decision are in
+   [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+4. **Quadratic material cells.** Callers that certify T6/Q8 cells must request
+   chords with `query_prepared_material_boundary_chords(..., exact_stations=True)`.
+   Default requests are unchanged.
+
 ## Import mapping
 
 | Historical import | Owner import |

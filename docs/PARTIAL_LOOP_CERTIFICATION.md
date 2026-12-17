@@ -11,7 +11,10 @@
 7. Leave the slow `closest_edge_point` for in-hole projections (pre-existing) for a separate task? **Recommend yes**.
 8. Is "a fold gap up to the requested tolerance is accepted, a larger one refuses at any query offset" the contract you want for fold continuity (a property of the loop, not of the query)? **Recommend yes**.
 
-Status: design and acceptance criteria for slice GAP1 (2026-12-15). Requirement:
+Status on main: implemented and merged in PR 73 (merge `64a89eb`, 2026-12-16), with the fold-continuity rework in
+[PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md](PARTIAL_LOOP_FOLD_CONTINUITY_DESIGN.md). No numbered owner decision
+records this slice; the review section below says "All 7 owner questions: yes". Original status: design and acceptance
+criteria for slice GAP1 (2026-12-15). Requirement:
 ANYmesher integration note, priority 1 ("certify partial material loops"). Base: `origin/main` 1372aae
 (R4 merged). Nothing here changes a default: the new route is reached only where the old code
 already refused with `partial_trim_source`.

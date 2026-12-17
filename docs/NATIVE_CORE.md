@@ -3,9 +3,14 @@
 ANYgeometry can carry an optional compiled module, `anygeometry._core`, written
 in C++17 against the CPython stable ABI. It holds batch kernels only; every
 kernel has a pure-Python reference with the same signature in
-`anygeometry.reference`. Status: scaffold (one kernel, `plane_evaluate`); the
-production kernels follow in the generality programme
-(`docs/agent_plans/GENERALITY_PROGRAMME_PLAN.md`, slices N1-N4).
+`anygeometry.reference`. Status on main (2026-12-17): `native/_core.cpp`
+registers two kernels, `plane_evaluate` and `bspline_evaluate` (B-spline/NURBS
+curve points and derivatives), plus `build_info`. Other kernels planned in the
+generality programme (`docs/agent_plans/GENERALITY_PROGRAMME_PLAN.md`, slices
+N1-N4) are not in this module. The Windows-only planning helpers
+`anygeometry._planning_native_core` and `anygeometry._planning_runtime_inspector`
+are separate optional modules with their own build flags (`setup.py`); they are
+not kernels of this backend.
 
 ## Backend selection and reporting
 

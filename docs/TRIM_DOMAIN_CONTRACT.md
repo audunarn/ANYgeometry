@@ -2,6 +2,11 @@
 
 ## Quadratic partition extension — candidate pending independent acceptance
 
+Status on main (checked 2026-12-17): the extension was committed in `28bba0b` (2026-09-07) and is on main
+(`exact_quadratic_partition_crosscut_v1` in `src/anygeometry/trim_domains.py`). No record of the independent
+exact-diff acceptance was found in the repository history. The "nothing committed" statements below describe the
+candidate before that commit.
+
 The bounded proposal `ANYGEOMETRY_SPLINE_PARTITION_TRIM_PROPOSAL.md`, SHA256
 `E7BED0990B8BB1F92E33BF054B3117847B33B12CB5DA8CDB681C948690B547A4`,
 authorizes an additional sufficient proof, not a general curved overlay.

@@ -1,6 +1,9 @@
 # Partial loops: fold continuity and loop closure (design, GAP1 rework)
 
-Status: design for review (2026-12-16). Supersedes the "Final design of the fold-continuity check" section of
+Status on main: merged with PR 73 (merge `64a89eb`, 2026-12-16); the reversed-curve part (section 13, option B) was
+merged in PR 77 (merge `f239304`, 2026-12-16; owner decisions 140-142). Still open: owner question 9 (BezierQuadricCurve
+and QuadricIntersectionCurve), owner question 11 (no document record for `reversal_of`) and deciding the reversed
+non-intersection paths on the authored curve. Original status: design for review (2026-12-16). Supersedes the "Final design of the fold-continuity check" section of
 `PARTIAL_LOOP_CERTIFICATION.md` and answers its open findings H1, M1, M2, M3, L1, L2 and the ANYmesher L9
 regression. Base: branch `claude/partial-loops-20261215` merged with `origin/main` c328fff. Owner choice: design
 first; exact authored anchors preserved through orientation reversal; one per-loop contract in every pass and

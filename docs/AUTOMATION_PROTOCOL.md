@@ -9,8 +9,9 @@ APIs. Prompt parsing, Python/code execution, arbitrary method dispatch,
 filesystem selection, model inference, and provider SDKs remain outside the
 kernel.
 
-The geometry document schema remains 4. Automation protocol version 1 is an
-independent request/response contract.
+Automation protocol version 1 is an independent request/response contract; it
+is not tied to the geometry document schema (4 when the protocol was introduced
+in 0.3; see [MIGRATION.md](../MIGRATION.md) for the current schemas).
 
 ## Request lifecycle
 

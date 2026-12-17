@@ -93,7 +93,8 @@ attachments are remapped by position exactly as for the children of a split.
 
 An `ExtrudedSurface` is a stored support, and an elliptic quadric curve names its supports by their defining
 vectors. **Schema 6 is written when a document stores an `ExtrudedSurface`, a `QuadricIntersectionCurve` or a
-`BezierQuadricCurve`**; every other document stays schema 5, and a reader below 6 refuses the new records.
+`BezierQuadricCurve`** (unless another record needs a later schema; see [MIGRATION.md](../MIGRATION.md)); a
+document without these or later records stays schema 5, and a reader below 6 refuses the new records.
 
 ## Cost
 

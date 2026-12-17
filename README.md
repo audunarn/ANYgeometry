@@ -18,8 +18,10 @@ See [compatibility and verification status](docs/COMPATIBILITY.md) for supported
 consumer versions, platform coverage and known limitations, and the
 [coordinate conversion contract](docs/COORDINATES.md) for model/world helpers.
 
-ANYgeometry requires Python 3.14 or newer and NumPy. Install the released
-package or a sibling checkout directly:
+The latest release on PyPI is 0.4.5; it supports Python 3.11 or newer and needs
+NumPy. The source on main (version 0.4.7 in `pyproject.toml`, not released)
+requires Python 3.14 or newer and installs NumPy, `psutil` and `threadpoolctl`.
+Install the released package or a sibling checkout directly:
 
 ```powershell
 python -m pip install ANYgeometry
@@ -284,13 +286,16 @@ geometry and structural closure once rather than cloning unrelated model data.
 
 ## Serialization and CLI
 
-ANYgeometry 0.4.5 writes deterministic, checksummed geometry schema 5. It preserves model UUID
+ANYgeometry writes deterministic, checksummed geometry documents. It preserves model UUID
 and revision, coordinates/CRS and tolerance policy, allocator high-water
 marks, support surfaces and optional parameterizations, construction/control
 ownership, curves/trims, structural ownership and qualified relationships,
 groups, tags, geometry and structural lineage, extensions, and feature
 history, including exact elliptic and cylinder-intersection curves. Schemas 1–4 migrate conservatively and one-way; malformed current
-documents fail closed:
+documents fail closed. Released 0.4.5 writes schema 5. Main writes each document at
+the lowest schema that can hold its records: schema 5 for ordinary documents, 6 for
+quadric intersection curves, 7 for NURBS records, 8 for solid regions and line ranges,
+and 9-14 for the R4 records (see [MIGRATION.md](MIGRATION.md)):
 
 ```python
 from anygeometry import read_geometry, write_geometry
@@ -307,7 +312,7 @@ write_geometry("panel.certified.anygeometry.json", geometry, certified=True)
 
 `certified=True` is a validation gate, not a persisted certificate. The audit
 report is an ephemeral result bound to the exact model UUID, revision, and
-audit policy; schema 5 intentionally stores no reusable certification flag.
+audit policy; the document intentionally stores no reusable certification flag.
 Consumers that require a qualified handoff must retain or rerun
 `strict_audit()` for that exact revision.
 
@@ -316,6 +321,8 @@ serialization remain outside ANYgeometry.
 
 Released ANYgeometry 0.4.5 reads schemas 1–5 and writes schema 5; older
 schema-4-only readers reject schema 5. Version 0.4.4 retains its schema-4 scope.
+Main reads schemas 1–14; a reader limited to an older schema rejects documents that
+need a newer one.
 Automation protocol 1 is unchanged. Consumers of the new curves must update
 their geometry owner together with the schema reader. Downstream packages should use the public codecs rather
 than parse schema records. Legacy relationship evidence migrates as

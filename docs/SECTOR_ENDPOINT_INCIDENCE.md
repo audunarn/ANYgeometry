@@ -15,7 +15,8 @@ Answers: 1 NO (typed refusal stays), 2 separate future slice, 3 NO (opt-in stays
    `tests/test_t2b_planning_route.py` refusals)? **Recommend NO for now.** Keep it opt-in until the mesher
    consumes it in production and question 2 is settled.
 
-Status: design for slice "sector-incidence" (2026-12-15). Applies to the default (legacy) plane/cylinder
+Status on main: implemented and merged in PR 71 (merge `c328fff`, 2026-12-16), opt-in and default off
+(owner decisions 134 and 137, below). Original status: design for slice "sector-incidence" (2026-12-15). Applies to the default (legacy) plane/cylinder
 support certificate (`r4_legacy_plane_cylinder.certify_parallel`) and the planner's seam guard
 (`r4_default_ordering.require_plane_seam`). R4 opt-in contexts are untouched.
 
@@ -71,5 +72,10 @@ with the opt-in.
 ## Owner decision 134 (2026-12-15)
 
 The opt-in stays default off; decision A (stored window ends read exactly) remains the default and the four pinned
-`tests/test_t2b_planning_route.py` refusals are unchanged. Open owner questions: snapping of in-tolerance offsets
-(`1e-12`), and a process-parallel carrier for the opt-in (workers run default-off, fail closed).
+`tests/test_t2b_planning_route.py` refusals are unchanged. The questions left open here were answered by decision 137.
+
+## Owner decision 137 (2026-12-15)
+
+In-tolerance offsets (`1e-12`) do not snap to the seam; the typed refusal stays. Carrying the opt-in into
+process-parallel workers is a separate future slice (workers run default-off and fail closed until then). The
+convention does not become the default now.

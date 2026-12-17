@@ -4,6 +4,47 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+`pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
+published; the latest release is 0.4.5. The entries below are on main only.
+
+- R4 certified cylinder and cone decisions (PR 70, final fixes PR 72). The full R4 routes are
+  opt-in context managers, off by default, but some default answers changed and some joints
+  that earlier code answered are now refused with typed errors (`TrimMembershipRefusal`,
+  `AngularPatchRefusal`, `R4SupportRefusal` and its subclasses; all are `GeometryError`).
+  Default cone and cylinder projection is slower than before R4. Geometry documents gain
+  records that need schema versions 9-14 (interior edges 9, `rational_conic_span` 10,
+  `retained_cylinder_branch` 11, `algebraic_trim_span` 12, interior-edge provenance
+  `cone_cylinder_graph` 13 and `tangent_generator` 14). A document is still written at the
+  lowest version that holds its records, so documents without them keep their earlier version. Details, the refused joints
+  and the open owner decision: [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Sector endpoint incidence for plane/cylinder rulings (PR 71):
+  `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
+  (owner decisions 134, 137). Default answers are unchanged. Process-parallel planning workers
+  run with it off, so a parallel plan can refuse where a serial plan with the opt-in answers.
+  See [sector endpoint incidence](docs/SECTOR_ENDPOINT_INCIDENCE.md).
+- Partial material loops (slots, saddles, pierced tubes, branch windows) on cylinders are
+  certified and planned where they were refused before (PR 73). New refusal reasons
+  `angular_loop_closure` and `angular_loop_source`; full-turn charts keep their earlier
+  refusal. See [partial loop certification](docs/PARTIAL_LOOP_CERTIFICATION.md).
+- Arc control after `split_edge` (PR 74): splitting an arc whose via point was authored
+  retires that control role (`VertexRole.RETIRED_CONTROL`, `GeometryModel.retired_controls`)
+  and keeps the point; authored points are never deleted (owner decisions 135, 138). The
+  record is stored as the kernel extension `anygeometry:retired_controls`, with no schema
+  change. Models that never split an arc are unchanged. See
+  [arc control ownership](docs/ARC_CONTROL_OWNERSHIP.md).
+- Faster default cone and cylinder projection (PR 75): bit-identical on 48,778 results,
+  cone 7.0x and cylinder 4.7x faster than at the PR 70 merge, still about 6-8x slower than
+  before R4.
+- Reversed curves (PR 77): a reversed curve keeps a link to its authored curve
+  (`reversal_of`, not stored in documents) and the planning paths decide reversed copies on
+  the authored curve; other paths read the reversed copy as before. The reversed-curve checks
+  refuse a non-finite tolerance and any input type outside an allowlist (Python `float`/`int`,
+  NumPy `float64`, tuples and lists of those) with a typed error (owner decisions 140, 141).
+- Python 3.14 or newer is required (`requires-python = ">=3.14"`, PR 65); 0.4.5 supported
+  3.11 and newer. The compiled core wheel is `cp314-abi3`.
+- `psutil>=5.9` and `threadpoolctl>=3.1` are required dependencies (used by the planner),
+  in addition to NumPy.
+
 - Quadratic route stations: `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes interior
   station literals (uv and xyz) as the single nearest binary64 of the exact rational station; quadratic certification
   requires exactly that rounding. Default requests are unchanged.
