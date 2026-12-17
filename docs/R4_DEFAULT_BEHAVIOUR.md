@@ -1,8 +1,9 @@
 # R4: default behaviour on main
 
-Status: living document, written 2026-12-17 against `main` `00f4062` (pull request 78,
-owner decisions 150 and 151), which added the ordinary-joint answers below. Before
-`00f4062`, main refused those joints. This is the one place the other documents point to
+Status: living document, written 2026-12-17 against `main` `f52f1bf` (pull request 79,
+local approximation clearance) on top of `00f4062` (pull request 78, owner decisions 150
+and 151), which added the ordinary-joint answers below. Before `00f4062`, main refused
+those joints. This is the one place the other documents point to
 for R4 default behaviour.
 
 ## What R4 is

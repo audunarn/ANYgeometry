@@ -42,9 +42,8 @@ published; the latest release is 0.4.5. The entries below are on main only.
   pcurves, partial pcurve domains, curved holes that touch or overlap the outer loop or each
   other, and curved holes that share a vertex with anything else in either face stay
   undecided.
-- DRAFT, finalise when the L18 pull request merges (source 646bb79): local approximation clearance
-  (`query_local_approximation_field`, owner decision 144). Spline (`BezierPath`) trim edges on planar faces get exact
-  local bounds. When selected faces share a trim edge, its occurrences count once if they are proved to be one curve
+- Local approximation clearance (`query_local_approximation_field`, owner decision 144, PR 79). Spline
+  (`BezierPath`) trim edges on planar faces get exact local bounds. When selected faces share a trim edge, its occurrences count once if they are proved to be one curve
   (identical definitions, or the same exact Bezier control net up to reversal); junctions are decided by source vertex,
   not by coincident position, and each (own, branch) pair at a junction is certified separately. New typed refusals
   (`LocalApproximationNotCertified`), among them: shared source edge occurrences that are not proved one curve or
