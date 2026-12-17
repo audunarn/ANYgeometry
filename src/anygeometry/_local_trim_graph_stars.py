@@ -165,7 +165,7 @@ def _one_curve(members, curves, signatures):
     return all(net == first or net == first[::-1] for net in nets[1:])
 
 
-def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
+def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None, faces=None):
     from ._local_clearance_bvh import (CompetitorPiece, ClearanceBudget, ClearanceBVHRefused,
         build_clearance_bvh, query_clearance_bvh)
     policy = policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
@@ -233,30 +233,16 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
     # Junctions are topological, never positional alone: curve ends that coincide must be one
     # source vertex, joined through loop adjacency or through occurrences of one shared edge.
     # Ends of unrelated curves meeting at a point (a point contact, a pinch) refuse.
-    parent = {}
-
-    def root(node):
-        while parent.get(node, node) != node:
-            parent[node] = parent.get(parent[node], parent[node])   # path halving
-            node = parent[node]
-        return node
-
-    def join(a, b):
-        a, b = root(a), root(b)
-        if a != b:
-            parent[a] = b
-    offset = 0
-    for loop in loops:
-        for k in range(len(loop)):
-            join((offset+k, 1), (offset+(k+1) % len(loop), 0))
-        offset += len(loop)
+    # Endpoint correspondences between occurrences of one shared edge (each preserves the
+    # source vertex).
+    links = []
     for members in groups.values():
         first = members[0]
         for member in members[1:]:
             if ends[first][0] != ends[first][1]:
                 # Distinct end positions: position fixes the endpoint correspondence.
                 for end in (0, 1):
-                    join((member, end), (first, 0 if ends[member][end] == ends[first][0] else 1))
+                    links.append(((member, end), (first, 0 if ends[member][end] == ends[first][0] else 1)))
                 continue
             # Both ends at one position: the correspondence needs the occurrences' direction.
             # Identical definitions run the same way; otherwise exact nets decide; a net equal
@@ -271,10 +257,79 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
                 if not direction:
                     raise LocalApproximationNotCertified('shared source edge endpoint correspondence is ambiguous')
             for end in (0, 1):
-                join((member, end), (first, end if direction > 0 else 1-end))
+                links.append(((member, end), (first, end if direction > 0 else 1-end)))
+    adjacency, loop_of, offset = [], [], 0
+    for number, loop in enumerate(loops):
+        for k in range(len(loop)):
+            adjacency.append(((offset+k, 1), (offset+(k+1) % len(loop), 0)))
+            loop_of.append(number)
+        offset += len(loop)
+
+    def classes(nodes_ok):
+        parent = {}
+
+        def root(node):
+            while parent.get(node, node) != node:
+                parent[node] = parent.get(parent[node], parent[node])   # path halving
+                node = parent[node]
+            return node
+        for x, y in adjacency+links:
+            if nodes_ok(x) and nodes_ok(y):
+                x, y = root(x), root(y)
+                if x != y:
+                    parent[x] = y
+        return root
+
+    # (1) Across the selection: curve ends that coincide must be one source vertex.
+    root = classes(lambda node: True)
     for vertex, nodes in incidences.items():
         if len({root(node) for node in nodes}) != 1:
             raise LocalApproximationNotCertified('trim graph curves meet at a point that is not one source vertex')
+    # (2) Within each face: a face may pass through a source vertex more than once only when its
+    # OWN topology joins the visits (loop adjacency, or two occurrences of one of its own edges,
+    # as along a seam). Visits joined only through other faces' edges are a pinch of the face.
+    owner = list(range(len(loops)))
+    if faces is not None:
+        if len(faces) != len(loops):
+            raise LocalApproximationNotCertified('trim graph face membership does not match its loops')
+        seen = {}
+        for number, members in enumerate(faces):
+            for face in members:
+                if face in seen:
+                    previous = seen[face]
+                    while owner[previous] != previous:
+                        previous = owner[previous]
+                    here = number
+                    while owner[here] != here:
+                        here = owner[here]
+                    owner[max(here, previous)] = min(here, previous)
+                else:
+                    seen[face] = number
+
+    def face_of(index):
+        number = loop_of[index]
+        while owner[number] != number:
+            number = owner[number]
+        return number
+    # Faces are disjoint, so one union-find over face-internal joins gives every face's classes.
+    faced = [face_of(index) for index in range(len(curves))]
+    parent = {}
+
+    def local_root(node):
+        while parent.get(node, node) != node:
+            parent[node] = parent.get(parent[node], parent[node])
+            node = parent[node]
+        return node
+    for x, y in adjacency+links:
+        if faced[x[0]] == faced[y[0]]:
+            x, y = local_root(x), local_root(y)
+            if x != y:
+                parent[x] = y
+    for vertex, nodes in incidences.items():
+        seen_roots = {}
+        for node in nodes:
+            if seen_roots.setdefault(faced[node[0]], local_root(node)) != local_root(node):
+                raise LocalApproximationNotCertified('a trim face passes through one source vertex more than once')
     guarded()   # the junction check runs no callback; one live check covers it
 
     pending = [(k, Q(j, 8), Q(j+1, 8), 0) for k in range(len(curves)) for j in range(8)]

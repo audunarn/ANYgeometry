@@ -356,3 +356,46 @@ def test_same_object_shared_in_one_direction_keeps_its_endpoint_roles():
     left = (cubic, line((0, 0), (-3, 1)), line((-3, 1), (-3, 0)), line((-3, 0), (0, 0)))
     with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
         certify_trim_graph_stars((below, left), (1, 2, 3, 4, 1, 5, 6, 7))
+
+
+# Combined-branch review (joint-fix, 9121beb): a face passing through one source vertex twice.
+
+def test_pinched_loop_joined_through_a_neighbour_loop_refuses():
+    # The neighbour's shared edges make both visits of (1,1) one source vertex, but the first loop
+    # passes through it twice: a pinch. d4ee48c certified 72 stars with clearance 1/16.
+    pinched = polygon(((0, 0), (1, 1), (2, 3), (2, 0), (1, 1), (0, 2)))
+    neighbour = polygon(((1, 1), (0, 0), (2, 0)))
+    with pytest.raises(LocalApproximationNotCertified, match='more than once'):
+        certify_trim_graph_stars((pinched, neighbour), (1, 2, 3, 4, 5, 6, 1, 7, 4))
+
+
+LOBE_A = polygon(((1, 1), (2, 3), (2, 0)))
+LOBE_B = polygon(((1, 1), (0, 2), (0, 0)))
+WEDGE = polygon(((1, 1), (0, 0), (2, 0)))
+LOBE_EDGES = (1, 2, 3, 4, 5, 6, 6, 7, 3)
+
+
+def test_two_loops_of_one_face_touching_at_a_vertex_through_other_faces_refuse():
+    # The same pinch, with the two lobes as two loops of ONE face.
+    with pytest.raises(LocalApproximationNotCertified, match='more than once'):
+        certify_trim_graph_stars((LOBE_A, LOBE_B, WEDGE), LOBE_EDGES, faces=({10}, {10}, {11}))
+
+
+def test_three_faces_meeting_at_one_vertex_still_certify():
+    # Same geometry as three faces: a genuine shared source vertex, not a pinch.
+    stars = certify_trim_graph_stars((LOBE_A, LOBE_B, WEDGE), LOBE_EDGES, faces=({10}, {12}, {11}))
+    for index in range(9):
+        covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0
+
+
+def test_seam_used_twice_in_one_loop_still_certifies():
+    # bottom closed curve at P, seam P->Q, top closed curve at Q, seam Q->P: the loop visits P and
+    # Q twice, joined by its own seam occurrences.
+    bottom = BezierPath(TEARDROP)
+    top = BezierPath(((0., -2., 0.), (1., -4., 0.), (-1., -4., 0.), (0., -2., 0.)))
+    loop = (bottom, line((0, 0), (0, -2)), top, line((0, -2), (0, 0)))
+    stars = certify_trim_graph_stars((loop,), (1, 2, 3, 2))
+    for index in range(4):
+        covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0

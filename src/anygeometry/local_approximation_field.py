@@ -465,7 +465,11 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
         from ._local_trim_graph_stars import certify_trim_graph_stars
 
-        stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check)
+        loop_faces=[];position=0
+        for loop in curve_loops:
+            loop_faces.append(frozenset(face for face,support,curve,edge in curve_occurrences[position:position+len(loop)]))
+            position+=len(loop)
+        stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check,faces=tuple(loop_faces))
 
         clearance=min(star.clearance_lower for star in stars)
 
