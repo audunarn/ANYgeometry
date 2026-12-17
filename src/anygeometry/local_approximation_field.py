@@ -457,7 +457,23 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
     stars=()
 
-    if all_straight:
+    occurrence_edges=tuple(edge for face,support,curve,edge in curve_occurrences)
+
+    if len(set(occurrence_edges))!=len(occurrence_edges):
+
+        # Decision 144: faces sharing trim edges use the trim-graph route; others are unchanged.
+
+        from ._local_trim_graph_stars import certify_trim_graph_stars
+
+        loop_faces=[];position=0
+        for loop in curve_loops:
+            loop_faces.append(frozenset(face for face,support,curve,edge in curve_occurrences[position:position+len(loop)]))
+            position+=len(loop)
+        stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check,faces=tuple(loop_faces))
+
+        clearance=min(star.clearance_lower for star in stars)
+
+    elif all_straight:
 
         clearance=clearance_of_straight_loops(tuple(loops),check=check)
 
@@ -521,7 +537,7 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
             if limit<floor:raise LocalApproximationNotCertified('boundary restriction is below numerical policy floor')
 
-            box=_uv_interval(support,curve,*star.inner)
+            box=_field_uv_interval(support,curve,*star.inner)
             if id(support) in plane_covers:
                 cover=plane_covers[id(support)]
                 box=tuple(((a-lo)/(hi-lo),(b-lo)/(hi-lo)) for (a,b),(lo,hi) in zip(box,cover.chart_box))
@@ -837,6 +853,42 @@ def prepare_local_cell_limit_query(prepared,allocation,*,_boundary=False):
 
 
 
+def _field_uv_interval(support,curve,lo,hi):
+    """Chart box of a boundary interval: exact for a world BezierPath on a Plane.
+
+    The projection to plane coordinates is affine, so the hull of the exactly
+    subdivided control net's images encloses the exact polynomial's image.
+    Every other pair keeps the established ``_uv_interval`` enclosure.
+    """
+    from .arrangement_geometry import BezierPath
+    from .prepared_material_curvilinear import _uv_interval
+    if type(curve) is LinePath and type(support) is Plane:
+        # Hull of the established float box and the exact affine endpoints: equal to the
+        # float box whenever that encloses the segment, larger only where it did not.
+        from .planar_exact import ExactPlane
+        box=_uv_interval(support,curve,lo,hi)
+        frame=ExactPlane.from_plane(support)
+        try:
+            start,end=(tuple(Q(x) for x in p) for p in (curve.start,curve.end))
+        except (TypeError,ValueError,OverflowError) as error:
+            raise LocalApproximationNotCertified('line chart endpoints are not finite') from error
+        points=[frame.uv(tuple(a+Q(t)*(b-a) for a,b in zip(start,end))) for t in (lo,hi)]
+        return tuple((min(low,*(p[i] for p in points)),max(high,*(p[i] for p in points)))
+                     for i,(low,high) in enumerate(box))
+    if type(curve) is not BezierPath or type(support) is not Plane:
+        return _uv_interval(support,curve,lo,hi)
+    from ._local_curve_geometry import _bezier_points,_bezier_split
+    from .planar_exact import ExactPlane
+    lo,hi=sorted((Q(lo),Q(hi)))
+    if not 0<=lo<hi<=1:raise LocalApproximationNotCertified('Bezier chart interval must be nonempty within [0,1]')
+    rows=list(_bezier_points(curve))
+    if hi<1:rows=_bezier_split(rows,hi)[0]
+    if lo>0:rows=_bezier_split(rows,lo/hi)[1]
+    frame=ExactPlane.from_plane(support)
+    points=[frame.uv(p) for p in rows]
+    return tuple((min(p[i] for p in points),max(p[i] for p in points)) for i in range(2))
+
+
 def prepare_local_boundary_limit_query(prepared,allocation):
 
     """Whole actual boundary interval, minimum over every issued incident face."""
@@ -873,7 +925,7 @@ def prepare_local_boundary_limit_query(prepared,allocation):
 
             curve=view.edges[edge].curve if view is not prepared else freeze_edge(prepared,edge)
 
-            box=_uv_interval(charts[face].support,curve,a,b)
+            box=_field_uv_interval(charts[face].support,curve,a,b)
 
             value,record=query(face,(box,));values.append(value);records.append((face,record))
 
