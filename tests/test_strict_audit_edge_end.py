@@ -109,3 +109,39 @@ def test_shared_end_vertex_of_two_edges_still_certifies():
     model.add_line(a, b)
     model.add_line(b, c)
     assert _codes(model) == (True, set())
+
+
+@pytest.mark.parametrize("start_x", [-1e-26, 0.0])
+def test_changed_region_audit_reports_the_coincidence_it_excuses(start_x, monkeypatch):
+    """The end excuses the vertex, so the vertex pair must be classified, candidate or not.
+
+    A changed-region audit only pairs seeds with their neighbours.  Here the query around
+    the new vertex is made to miss the end vertex (with ``start_x = -1e-26`` it misses by
+    rounding on its own), so the pair exists only through the edge.
+    """
+
+    from anygeometry import audit_changed_region
+    from anygeometry.spatial import AABBTree
+
+    model = GeometryModel()
+    a, b = model.add_points([(start_x, 0.0, 0.0), (100.0, 0.0, 0.0)])
+    model.add_line(a, b)
+    (free,) = model.add_points([(1e-9 if start_x else 5e-10, 0.0, 0.0)])
+    change = model.last_change_set
+
+    original = AABBTree.query
+    query_regions = AABBTree.query_regions
+
+    def without_end(result):
+        keys = tuple(key for key in result.keys if key != ("vertex", a))
+        return type(result)(keys, result.diagnostics)
+
+    model._spatial()
+    monkeypatch.setattr(AABBTree, "query", lambda self, *x, **k: without_end(original(self, *x, **k)))
+    monkeypatch.setattr(AABBTree, "query_regions",
+                        lambda self, *x, **k: without_end(query_regions(self, *x, **k)))
+    report = audit_changed_region(model, change)
+    codes = {issue.code for issue in report.issues}
+    assert AuditCode.VERTEX_EDGE_T_JUNCTION not in codes
+    assert AuditCode.VERTEX_COINCIDENCE in codes
+    assert not report.certifiable
