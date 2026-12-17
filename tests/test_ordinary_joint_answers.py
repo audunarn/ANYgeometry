@@ -388,3 +388,24 @@ def test_a_ruling_of_zero_length_still_refuses():
     second = Cylinder((.1+.2, 0., 2.**50), (0., 0., 1.), (1., 0., 0.), .2, 1/16)
     with pytest.raises(R4SupportRefusal):
         cylinder_cylinder_support(first, second, tolerance=1e-9)
+
+
+def test_a_contact_near_the_negative_radial_axis_does_not_overflow():
+    # Codex r6: the half-angle of a direction near -radial overflowed; the ruling answers as at a9698fc.
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.surfaces import Cylinder, Plane
+    result = plane_cylinder_support(Plane((-1., 0., 0.), (-1e-310, 1., 0.), (0., 0., 1.)),
+                                    Cylinder((2.**-55, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.))
+    assert len(result.segments) == 1 and not result.curves and not result.points
+
+
+def test_sector_incidence_keeps_mains_descending_full_turn_curves():
+    # Codex r6: main's descending-full-turn fallback is strict only under an R4 context, not under the sector opt-in.
+    import math
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    from anygeometry.surfaces import Cylinder
+    first = Cylinder((0, 0, -2), (0, 0, 1), (1, 0, 0), 1, 4, 0, -math.tau)
+    second = Cylinder((-2, 0, 0), (1, 0, 0), (0, 1, 0), 2, 4)
+    with experimental_sector_endpoint_incidence():
+        assert len(cylinder_cylinder_support(first, second, tolerance=1e-8).curves) == 4

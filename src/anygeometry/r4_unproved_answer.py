@@ -37,6 +37,12 @@ _GAP_WITHIN_TOLERANCE = frozenset({"external cylinder gap reaches the pair toler
 _SQRT_BITS = 128
 
 
+def _r4_context_on():
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_trim_membership import trim_membership_enabled
+    return bool(angular_patch_enabled() or trim_membership_enabled())
+
+
 def opt_in_on():
     """Whether an opt-in is active: an R4 context (angular patch, trim membership) or sector endpoint incidence. With
     one on, the default route behaves as on main (every certificate refusal, main's seam precondition and input range);
@@ -141,13 +147,13 @@ def _distance_bound(support, point):
         r_xy = math.hypot(x, y)
         if not math.isfinite(r_xy):
             return None
-        if y == 0 and x < 0:
-            c, s = Fraction(-1), Fraction(0)
-        elif r_xy == 0:
+        if r_xy == 0:
             c, s = Fraction(1), Fraction(0)
         else:
-            half = exact(y/(r_xy+x)) if x >= 0 else exact((r_xy-x)/y)
-            c, s = (1-half*half)/(1+half*half), 2*half/(1+half*half)
+            # Half-angle of the direction or of its opposite (the denominator is at least r_xy: no overflow).
+            sign = 1 if x >= 0 else -1
+            half = exact((sign*y)/(r_xy+sign*x))
+            c, s = sign*(1-half*half)/(1+half*half), sign*2*half/(1+half*half)
     else:
         low, high = sorted((exact(start), exact(start)+exact(sweep)))
         begin = float(low)
@@ -223,7 +229,13 @@ def proved_or_main(certify, main, check, first, second, tolerance):
     try:
         return certify(tracked)
     except R4SupportRefusal as refusal:
-        if strict or failed or opt_in_on():
+        if failed:
+            raise
+        if getattr(refusal, "reason", None) == "descending_full_turn":
+            # Main's own fallback (f239304): strict only under an R4 context, not under sector endpoint incidence.
+            if _r4_context_on():
+                raise
+        elif strict or opt_in_on():
             raise
         result = main()
         if not _admitted(refusal, first, second, result, tolerance):
