@@ -54,10 +54,9 @@ published; the latest release is 0.4.5. The entries below are on main only.
   position, and each (own, branch) pair at a junction is certified separately. New typed refusals
   (`LocalApproximationNotCertified`), among them: shared source edge occurrences that are not proved one curve or
   disagree at an endpoint, an ambiguous endpoint correspondence, trim graph curves that meet at a point that is not
-  one source vertex, and a face whose own loops and shared edges do not join two visits to one source vertex (a seam
-  used twice in one loop is accepted). Selections with straight trims and no shared edges keep their results, except
+  one source vertex, and a face whose own loops and shared edges do not join two visits to one source vertex. Selections with straight trims and no shared edges keep their results, except
   where the earlier float box of a straight boundary tile missed an exact endpoint. Faces joined along an edge that
-  pass the trim stage still refuse, now in the later spatial stage (`whole-tile sheet/contact clearance
+  pass the trim stage can still refuse, now in the later spatial stage (`whole-tile sheet/contact clearance
   unresolved`).
 - Sector endpoint incidence for plane/cylinder rulings (PR 71):
   `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
@@ -65,12 +64,12 @@ published; the latest release is 0.4.5. The entries below are on main only.
   run with it off, so a parallel plan can refuse where a serial plan with the opt-in answers.
   See [sector endpoint incidence](docs/SECTOR_ENDPOINT_INCIDENCE.md).
 - Partial material loops (slots, saddles, pierced tubes, branch windows) on cylinders are
-  certified and planned where they were refused before (PR 73). Loops outside it still refuse
-  with the reasons `angular_loop_closure` and `angular_loop_source`; full-turn charts keep their earlier
+  certified and planned where they were refused before (PR 73). Loops it does not admit can
+  still refuse (for example predicates `angular_loop_closure`, `angular_loop_source`, `partial_trim_source`); full-turn charts keep their earlier
   refusal. See [partial loop certification](docs/PARTIAL_LOOP_CERTIFICATION.md).
 - Arc control after `split_edge` (PR 74): splitting an arc whose via point was authored
   retires that control role (`VertexRole.RETIRED_CONTROL`, `GeometryModel.retired_controls`)
-  and keeps the point; authored points are never deleted (owner decisions 135, 138). The
+  and keeps the point and any other role it has; authored points are never deleted (owner decisions 135, 138). The
   record is stored as the kernel extension `anygeometry:retired_controls`, with no schema
   change. Models that never split an arc are unchanged. See
   [arc control ownership](docs/ARC_CONTROL_OWNERSHIP.md).

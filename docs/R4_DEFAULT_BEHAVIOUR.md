@@ -29,8 +29,8 @@ R4 is not switched on as a whole, but some default answers changed with it (owne
 decisions 111 and 112):
 
 - Projection and `face_contains_uv` on cylinder and cone faces use the certified
-  route by default in the cases it covers (decision 112); other cases, such as a
-  projection chart that is an equal but distinct copy, keep the sampled trim polygon. Points within the tolerance band near a
+  route by default where it applies (decision 112); some cases still take other
+  routes. Points within the tolerance band near a
   boundary can get a different answer than before R4.
 - Some inputs are refused when the intersections are planned. Most ordinary joints
   answer again with every opt-in off (next section); the limits are listed there.
@@ -143,14 +143,14 @@ A cylinder or cone outside the R4 supported input range is refused with
 | Code | Requirement |
 | --- | --- |
 | `B1` | binary64 storage (Python `float` / NumPy `float64` values and native float64 arrays of shape (3,)) |
-| `B2` | finite values; every nonzero length and the tolerance in [2^-64, 2^64] in magnitude; every coordinate at most 2^64 in magnitude, and, with an opt-in on, every nonzero coordinate at least 2^-64 in magnitude |
+| `B2` | finite values; every nonzero length in [2^-64, 2^64] in magnitude, and the tolerance in [2^-64, 2^64]; every coordinate at most 2^64 in magnitude, and, with an opt-in on, every nonzero coordinate at least 2^-64 in magnitude |
 | `B3` | the largest checked coordinate or length magnitude at most 2^52 tolerances |
 | `B4` | radius (a cone's larger end radius) and height magnitude at least 8 tolerances |
 | `B5` | start angle at most 64 in magnitude |
 | `B6` | sweep magnitude greater than 0 and at most one turn |
 
-Partial material loops that PR 73 does not admit refuse with the reasons
-`angular_loop_closure` and `angular_loop_source`. PR 77 refuses a non-finite tolerance
+Partial material loops that PR 73 does not admit can still refuse, for example with the
+predicates `angular_loop_closure`, `angular_loop_source` or `partial_trim_source`. PR 77 refuses a non-finite tolerance
 and any input type outside the allowlist on the reversed-curve checks (exact Python
 `bool`, `int`, `float` and `Fraction`, NumPy bool, integer and floating scalars, tuples and
 lists of those, and plain arrays of those dtypes).

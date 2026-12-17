@@ -134,7 +134,7 @@ published. Moving to it needs these steps:
 4. **Quadratic material cells.** T6/Q8 certification requires interior station
    literals rounded once to the nearest binary64 of the exact station;
    `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes
-   them that way. Default requests are unchanged.
+   them that way where the certified station box is a point. Default requests are unchanged.
 
 ## Import mapping
 
