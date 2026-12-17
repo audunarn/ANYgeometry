@@ -176,6 +176,8 @@ def _one_sign_lower(g, step, depth_limit, split=None, at_depth_limit=None):
         corners = (net[0][0], net[0][-1], net[-1][0], net[-1][-1])
         if any(c == 0 for c in corners) or (sign and any((c > 0) != (sign > 0) for c in corners)):
             raise _NotAdmitted   # corner values are exact values of g: a zero or a sign change
+        if any(c > 0 for c in corners) and any(c < 0 for c in corners):
+            raise _NotAdmitted   # g changes sign inside this box: a proven second contact
         values = [x for row in net for x in row]
         low, high = min(values), max(values)
         if low > 0 or high < 0:
@@ -305,7 +307,8 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
             else:
                 pending = None
             if pending is not None:
-                raise pending
+                from ._local_same_plane import _reraise
+                _reraise(pending)
             admitted[pair] = WedgeCertificate(patch, plane, edge, slope)
     check()
     return admitted

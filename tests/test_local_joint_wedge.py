@@ -154,6 +154,40 @@ def test_active_depth_cap_that_leaves_g_unresolved_is_a_typed_refusal():
         CURRENT_WORK.reset(token)
 
 
+def test_proven_sign_change_is_a_non_admission_even_under_a_zero_depth_cap():
+    from anygeometry.plane_nurbs import CURRENT_WORK
+    from anygeometry.section_audit import Work
+    heights = (Q(1), Q(0), Q(-1))   # g(u, 0) = 1 - 2u: the wall crosses the plane at u = 1/2
+    A = patch(tuple((p, (p[0], p[1], float(z))) for p, z in zip(STRAIGHT, heights)))
+    assert wedges(A, BezierPath(STRAIGHT), BezierPath(STRAIGHT)) == {}
+    token = CURRENT_WORK.set(Work(100, 0))
+    try:
+        assert wedges(A, BezierPath(STRAIGHT), BezierPath(STRAIGHT)) == {}
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def test_a_refusal_keeps_its_own_context_when_the_helper_runs_inside_a_handler(monkeypatch):
+    import anygeometry._local_joint_wedge as module
+    monkeypatch.setattr(module, '_CHECK_PERIOD', 1)
+    inner, outer, calls = KeyError('inner'), RuntimeError('outer'), []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:
+            try:
+                raise inner
+            except KeyError:
+                raise LocalApproximationNotCertified('cancelled')
+    try:
+        raise outer
+    except RuntimeError:
+        with pytest.raises(LocalApproximationNotCertified, match='cancelled') as raised:
+            plane_patch_wedges({1: mixed_patch(), 2: GROUND}, {1: (((BezierPath(STRAIGHT), 5),),),
+                               2: (((BezierPath(STRAIGHT), 5),),)}, check=check)
+    assert raised.value.__context__ is inner
+
+
 def test_work_guard_refusal_while_charging_a_split_is_not_swallowed():
     from anygeometry.errors import GeometryError
     from anygeometry.plane_nurbs import CURRENT_WORK

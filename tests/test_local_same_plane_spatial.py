@@ -236,6 +236,38 @@ def test_a_non_shared_loop_inside_the_other_face_is_not_admitted():
     assert same_plane_pairs({10: plane, 11: plane}, {10: left, 11: same}, check=lambda: None) == frozenset()
 
 
+def test_a_caller_error_raised_inside_the_admission_is_not_a_non_admission():
+    # Codex S2a round 4: a check() raising ZeroDivisionError inside the pair's walk was taken
+    # for the rule's own arithmetic and the pair silently left out.
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.surfaces import Plane
+    from anygeometry._local_same_plane import same_plane_pairs
+
+    def ring(points, edges):
+        return tuple((LinePath((float(a[0]), float(a[1]), 0.), (float(b[0]), float(b[1]), 0.)), e)
+                     for a, b, e in zip(points, points[1:]+points[:1], edges))
+
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    points = [(0, 0), (1, 0)]+[(1-k/64, 1) for k in range(64)]+[(0, 1)]
+    left = (ring(points, tuple(range(1, len(points)+1))),)
+    right = (ring(((1, 1), (1, 0), (4, 0), (4, 3), (1, 3)), (2, 500, 501, 502, 503)),)
+    loops, supports = {10: left, 11: right}, {10: plane, 11: plane}
+    calls = []
+    assert same_plane_pairs(supports, loops, check=lambda: calls.append(1)) == {frozenset((10, 11))}
+    assert len(calls) > 4   # 2 faces, 1 pair, at least 1 inside the walk, 1 final
+    root = ValueError('root cause')
+    for error in (ZeroDivisionError('caller'), LocalApproximationNotCertified('cancelled')):
+        seen = []
+
+        def check():
+            seen.append(1)
+            if len(seen) == 4:   # the first check made inside the pair's walk
+                raise error from root
+        with pytest.raises(type(error)) as raised:
+            same_plane_pairs(supports, loops, check=check)
+        assert raised.value is error and raised.value.__cause__ is root
+
+
 def test_corner_contact_joined_only_through_a_third_face_is_not_admitted():
     # Codex S1 round 2: square A and polygon B share b-e and also meet at d = (0,1); triangle C
     # (d, e, m) shares edges with both, so d is a topological vertex, but not one of A-B's joint.

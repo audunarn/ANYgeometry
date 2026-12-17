@@ -34,6 +34,14 @@ class _NotAdmitted(Exception):
     pass
 
 
+class _Interrupted(Exception):
+    """Carries an error raised by the caller's ``check`` past the non-admission handler."""
+
+    def __init__(self, error):
+        super().__init__(error)
+        self.error = error
+
+
 def _world_net(curve):
     from ._local_curve_geometry import _bezier_points
     if type(curve) is LinePath:
@@ -181,6 +189,15 @@ def _admit(frames, face, other, worlds, edges, step):
                 raise _NotAdmitted
 
 
+def _reraise(error):
+    """Raise ``error`` keeping its own ``__context__`` even when called inside an outer handler."""
+    context = error.__context__
+    try:
+        raise error
+    finally:
+        error.__context__ = context
+
+
 def same_plane_pairs(supports, face_loops, *, check, budget=1 << 20):
     """Exact admission of S1 pairs; returns a frozenset of frozenset({face, other}).
 
@@ -196,7 +213,10 @@ def same_plane_pairs(supports, face_loops, *, check, budget=1 << 20):
         if used > budget:
             raise LocalApproximationNotCertified('same-plane admission budget exhausted')
         if used % 256 == 0:
-            check()
+            try:
+                check()
+            except BaseException as error:
+                raise _Interrupted(error) from None
 
     worlds, edges, frames = {}, {}, {}
     for face, loops in face_loops.items():
@@ -218,8 +238,16 @@ def same_plane_pairs(supports, face_loops, *, check, budget=1 << 20):
                 continue
             try:
                 _admit(frames, face, other, worlds, edges, step)
+            except _Interrupted as interrupted:
+                # A caller's error (cancellation, refusal, anything else) is never a
+                # non-admission. Re-raised outside this handler: its own cause is kept.
+                pending = interrupted.error
             except (_NotAdmitted, ZeroDivisionError):
                 continue
+            else:
+                pending = None
+            if pending is not None:
+                _reraise(pending)
             admitted.add(frozenset((face, other)))
     check()
     return frozenset(admitted)
