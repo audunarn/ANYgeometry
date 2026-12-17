@@ -147,9 +147,34 @@ def test_same_geometry_with_different_edge_ids_still_refuses():
 
 
 def test_selection_without_shared_edges_records_no_same_plane_rows():
-    model, (left,) = planar(SQUARES, (('a', 'b', 'e', 'd'),))
-    result = field(model, (left,))
-    assert all(kind != 'same_plane_shared_edge' for f, box, c, proof in result.spatial_ledger for o, kind, p in proof)
+    points = dict(SQUARES, g=(3, 0), h=(4, 0), i=(4, 1), j=(3, 1))
+    model, (left, far) = planar(points, (('a', 'b', 'e', 'd'), ('g', 'h', 'i', 'j')), separate=True)
+    result = field(model, (left, far))
+    rows = kinds(result, left, far) | kinds(result, far, left)
+    assert rows and 'same_plane_shared_edge' not in rows
+
+
+def contact_polygon(height):
+    # Codex S1 round 1: a unit square and a polygon sharing edge (1,0)-(1,1); the polygon also
+    # reaches (0, height). At height 1 it touches the square's corner (0,1) through its own vertex.
+    points = {'a': (0, 0), 'b': (1, 0), 'e': (1, 1), 'd': (0, 1), 'c': (3, 0), 'h': (3, 3), 'k': (-1, 3),
+              'g': (0, height), 'm': (1, 2)}
+    points = {k: tuple(map(float, v)) for k, v in points.items()}
+    return planar(points, (('a', 'b', 'e', 'd'), ('b', 'c', 'h', 'k', 'g', 'm', 'e')), distinct=(), separate=True)
+
+
+def test_point_contact_through_distinct_vertices_still_refuses():
+    # Before the fix the field issued 'same_plane_shared_edge' with clearance 1/32.
+    model, faces = contact_polygon(1)
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
+        field(model, faces)
+
+
+def test_point_near_contact_gets_a_true_bound():
+    gap = Q(1, 1024)
+    model, (square, polygon) = contact_polygon(1+gap)
+    result = field(model, (square, polygon))
+    assert 0 < result.clearance_lower <= gap
 
 
 # Exact predicates.
@@ -163,8 +188,17 @@ def test_ray_parity_is_exact_for_lines_and_bezier_pieces():
     assert _strictly_outside((Q(3), Q(1)), (square,), step)
     assert _strictly_outside((Q(1), Q(0) - Q(1, 10**12)), (square,), step)
     assert not _strictly_outside((Q(1), Q(2) - Q(1, 10**12)), (square,), step)
-    # The ray passes exactly through a vertex: half-open counting stays correct.
-    assert not _strictly_outside((Q(1), Q(0) + Q(1, 2)), (square,), step)
+    # Rays exactly through vertices and along a collinear edge: half-open counting stays correct.
+    assert _strictly_outside((Q(-1), Q(0)), (square,), step)
+    diamond = (((Q(1), Q(0)), (Q(2), Q(1))), ((Q(2), Q(1)), (Q(1), Q(2))),
+               ((Q(1), Q(2)), (Q(0), Q(1))), ((Q(0), Q(1)), (Q(1), Q(0))))
+    assert not _strictly_outside((Q(1, 2), Q(1)), (diamond,), step)
+    assert _strictly_outside((Q(-1), Q(1)), (diamond,), step)
+    # A flat Bezier boundary piece: a point on it is never 'strictly outside'.
+    flat = (((Q(0), Q(0)), (Q(1), Q(0)), (Q(2), Q(0))), ((Q(2), Q(0)), (Q(2), Q(-1))),
+            ((Q(2), Q(-1)), (Q(0), Q(-1))), ((Q(0), Q(-1)), (Q(0), Q(0))))
+    with pytest.raises(_NotAdmitted):
+        _strictly_outside((Q(1), Q(0)), (flat,), step)
     with pytest.raises(_NotAdmitted):
         _strictly_outside((Q(1), Q(0)), (square,), step)       # on the boundary
     # A curved bottom: the arch y = t(1-t)*2 over x in [0,2] bulges to height 1/2.
@@ -194,8 +228,22 @@ def test_a_non_shared_loop_inside_the_other_face_is_not_admitted():
     # A clockwise hole of the left face placed inside the right face.
     hole = ring(((2, 1), (2, 2), (3, 2), (3, 1)), (20, 21, 22, 23))
     assert same_plane_pairs({10: plane, 11: plane}, {10: left+(hole,), 11: right}, check=lambda: None) == frozenset()
-    # Same side of the shared edge (orientation flipped): not admitted.
-    flipped = (ring(((1, 0), (2, 0), (2, 1), (1, 1)), (5, 6, 7, 2)),)
-    assert same_plane_pairs({10: plane, 11: plane}, {10: left, 11: flipped}, check=lambda: None) != frozenset()
-    same = (ring(((1, 1), (1, 0), (0, 0), (0, 1)), (2, 5, 6, 7)),)   # on the left face's side, reversed loop
+    # Opposite side with a smaller face: admitted.
+    opposite = (ring(((1, 0), (2, 0), (2, 1), (1, 1)), (5, 6, 7, 2)),)
+    assert same_plane_pairs({10: plane, 11: plane}, {10: left, 11: opposite}, check=lambda: None) != frozenset()
+    # Same side: a clockwise copy of the left square using the shared edge reversed.
+    same = (ring(((1, 1), (1, 0), (0, 0), (0, 1)), (2, 5, 6, 7)),)
     assert same_plane_pairs({10: plane, 11: plane}, {10: left, 11: same}, check=lambda: None) == frozenset()
+
+
+def test_corner_contact_joined_only_through_a_third_face_is_not_admitted():
+    # Codex S1 round 2: square A and polygon B share b-e and also meet at d = (0,1); triangle C
+    # (d, e, m) shares edges with both, so d is a topological vertex, but not one of A-B's joint.
+    points = {'a': (0, 0), 'b': (1, 0), 'e': (1, 1), 'd': (0, 1), 'c': (3, 0), 'h': (3, 3), 'k': (-1, 3),
+              'm': (1, 2)}
+    points = {k: tuple(map(float, v)) for k, v in points.items()}
+    # The triangle comes first so its loop starts on fresh edges (the model orients by them).
+    model, (triangle, square, polygon) = planar(
+        points, (('d', 'e', 'm'), ('a', 'b', 'e', 'd'), ('b', 'c', 'h', 'k', 'd', 'm', 'e')))
+    with pytest.raises(LocalApproximationNotCertified, match=SPATIAL):
+        field(model, (square, polygon, triangle))

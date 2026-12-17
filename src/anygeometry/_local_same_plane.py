@@ -9,7 +9,8 @@ ordinary spatial competitor, exactly as before. Conditions (l18-review/S1-CONDIT
    faces lies exactly on it.
 3. All trims of both faces are ``LinePath`` or ``BezierPath``.
 4. The faces share at least one edge; each shared edge occurs once in each face, with exact
-   control nets equal or reversed.
+   control nets equal or reversed; every curve end common to both faces is an end of one of
+   their shared edges (no extra corner contact, also not one joined through a third face).
 5. Along every shared edge the faces lie on opposite sides (exact loop areas give each face's
    orientation; loops of one face must alternate in sign with the largest loop).
 6. The exact parameter-1/2 point of every non-shared curve of each face is strictly outside the
@@ -79,6 +80,13 @@ def _crossings(net, point, step):
         if net[0] == point or net[-1] == point:
             raise _NotAdmitted   # the point is on the curve
         us, vs = [p[0] for p in net], [p[1] for p in net]
+        if len(net) > 2 and min(us) <= pu <= max(us) and min(vs) <= pv <= max(vs):
+            # The point is in the piece's box: no shortcut may skip a possible boundary point.
+            if depth >= _DEPTH:
+                raise _NotAdmitted
+            left, right = _split(net, _HALF)
+            stack.extend(((left, depth+1), (right, depth+1)))
+            continue
         if len(net) == 2:
             (u0, v0), (u1, v1) = net
             if ((u1-u0)*(pv-v0) == (v1-v0)*(pu-u0) and min(u0, u1) <= pu <= max(u0, u1)
@@ -147,6 +155,15 @@ def _admit(frames, face, other, worlds, edges, step):
     ids = {f: [e for loop in edges[f] for e in loop] for f in (face, other)}
     shared = set(ids[face]) & set(ids[other])
     if not shared or any(ids[f].count(e) != 1 for f in (face, other) for e in shared):
+        raise _NotAdmitted
+    # The trim graph lets A and B meet only at common curve ends or along shared edges. Every
+    # common end must be an end of one of THEIR shared edges: a corner joined only through a
+    # third face is a contact outside this joint.
+    joint = {p for loop, ids_ in ((charts[face], edges[face]),) for row, e in zip((n for l in loop for n in l),
+             (e for l in ids_ for e in l)) if e in shared for p in (row[0], row[-1])}
+    common = ({n[0] for l in charts[face] for n in l} | {n[-1] for l in charts[face] for n in l}) & \
+             ({n[0] for l in charts[other] for n in l} | {n[-1] for l in charts[other] for n in l})
+    if not common <= joint:
         raise _NotAdmitted
     sign = {f: _orientation(charts[f]) for f in (face, other)}
     flat = {f: dict(zip(ids[f], (net for loop in charts[f] for net in loop))) for f in (face, other)}
