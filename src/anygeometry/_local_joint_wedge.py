@@ -162,9 +162,14 @@ def _split_v(net, t):
     return tuple(left), tuple(right)
 
 
-def _one_sign_lower(g, step, depth_limit):
-    """g_min > 0 with |g| >= g_min on [0,1]^2 and g of one strict sign, or not admitted."""
-    from .plane_nurbs import charge_split
+def _one_sign_lower(g, step, depth_limit, split=None, at_depth_limit=None):
+    """g_min > 0 with |g| >= g_min on [0,1]^2 and g of one strict sign, or not admitted.
+
+    ``split`` charges one subdivision; ``at_depth_limit`` is called where an unresolved box
+    reaches ``depth_limit`` (it may raise a refusal; returning means non-admission).
+    """
+    if split is None:
+        from .plane_nurbs import charge_split as split
     stack, sign, lower = [(tuple(map(tuple, g)), 0)], 0, None
     while stack:
         net, depth = stack.pop(); step()
@@ -182,6 +187,8 @@ def _one_sign_lower(g, step, depth_limit):
             lower = bound if lower is None else min(lower, bound)
             continue
         if depth >= depth_limit:
+            if at_depth_limit is not None:
+                at_depth_limit()
             raise _NotAdmitted   # g reaches zero (tangent joint) or is not resolved
         children = [net]
         if len(net) > 1:
@@ -190,14 +197,14 @@ def _one_sign_lower(g, step, depth_limit):
             children = [half for piece in children for half in _split_v(piece, _HALF)]
         if len(children) == 1:
             raise _NotAdmitted   # constant coefficient that is not of one strict sign
-        charge_split()
+        split()
         stack.extend((child, depth+1) for child in children)
     if lower is None or lower <= 0:
         raise _NotAdmitted
     return lower
 
 
-def _slope(patch, plane, rim, step, depth_limit):
+def _slope(patch, plane, rim, step, depth_limit, split=None, at_depth_limit=None):
     from .planar_exact import ExactPlane
     points = _rim_oriented(_patch_points(patch), rim)
     frame = ExactPlane.from_plane(plane)
@@ -209,7 +216,7 @@ def _slope(patch, plane, rim, step, depth_limit):
     if n < 1:
         raise _NotAdmitted
     g = tuple(tuple(n*row[j]/j for j in range(1, n+1)) for row in h)
-    g_min = _one_sign_lower(g, step, depth_limit)
+    g_min = _one_sign_lower(g, step, depth_limit, split, at_depth_limit)
     speed2 = max(sum(((n*(b-a))**2 for a, b in zip(p, q)), Q(0))
                  for row in points for p, q in zip(row, row[1:]))
     normal2 = _dot(normal, normal)
@@ -230,9 +237,23 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
     """
     from ._local_trim_graph_stars import _exact_net
     from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
-    from .plane_nurbs import charge_box, depth_limit
+    from .plane_nurbs import PlaneNurbsNotCertified, charge_box, charge_split, depth_limit
     policy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     depth = depth_limit(policy.max_subdivision_depth)
+    # An active qualification budget whose depth cap is below this helper's own limit: an
+    # unresolved box at that cap is the budget's refusal, as in plane_nurbs, not a non-admission.
+    capped = depth < policy.max_subdivision_depth
+
+    def split():
+        try:
+            charge_split()   # a work guard may refuse here; that is never a non-admission
+        except BaseException as error:
+            raise _Interrupted(error) from None
+
+    def at_depth_limit():
+        if capped:
+            raise _Interrupted(PlaneNurbsNotCertified(
+                f'joint wedge sign not resolved within the active depth cap {depth}'))
     occurrences = {}
     for face, loops in face_loops.items():
         rows = {}
@@ -273,20 +294,25 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
                 other = _exact_net(occurrences[plane][edge][0])
                 if rim is None or other is None or (other != rim and other != rim[::-1]):
                     continue
-                slope = _slope(supports[patch], supports[plane], rim, step, depth)
+                slope = _slope(supports[patch], supports[plane], rim, step, depth, split, at_depth_limit)
             except _Interrupted as interrupted:
-                # Cancellation, a caller refusal or an exhausted qualification budget is a
-                # refusal, never a non-admission.
-                raise interrupted.error from None
+                # Cancellation, a caller refusal, a work-guard refusal or an exhausted
+                # qualification budget (boxes or depth) is a refusal, never a non-admission.
+                # Re-raised below, outside this handler, so its own cause and context are kept.
+                pending = interrupted.error
             except (_NotAdmitted, TypeError, ValueError, OverflowError, ZeroDivisionError, IndexError):
                 continue
+            else:
+                pending = None
+            if pending is not None:
+                raise pending
             admitted[pair] = WedgeCertificate(patch, plane, edge, slope)
     check()
     return admitted
 
 
 def finish_joint_wedges(certificates, face_limits, edge_clearances):
-    """The issued promise per pair, or a typed refusal when a reach exceeds its edge clearance.
+    """The issued promise per pair, or a typed refusal when a reach is not below its edge clearance.
 
     ``face_limits`` maps a face to its largest face-tile limit, which bounds every limit the
     field's queries return for it;
@@ -299,7 +325,7 @@ def finish_joint_wedges(certificates, face_limits, edge_clearances):
         reach = band+patch_limit+plane_limit
         clearance = edge_clearances.get(cert.edge)
         if clearance is None or not reach < clearance:
-            raise LocalApproximationNotCertified('joint wedge band exceeds the trim clearance at its edge')
+            raise LocalApproximationNotCertified('joint wedge reach is not below the trim clearance at its edge')
         records[pair] = JointWedge(cert.patch_face, cert.plane_face, cert.edge, cert.slope_lower,
                                    patch_limit, plane_limit, band, reach, clearance)
     return records

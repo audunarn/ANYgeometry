@@ -126,12 +126,74 @@ def test_wedge_subdivision_is_charged_to_the_active_qualification_budget():
             wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))
     finally:
         CURRENT_WORK.reset(token)
-    # A depth cap of 0 leaves g unresolved: refused, not certified.
-    token = CURRENT_WORK.set(Work(100, 0))
+    # A depth cap of 1 is enough for the one split this patch needs.
+    token = CURRENT_WORK.set(Work(100, 1))
     try:
-        assert wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT)) == {}
+        assert slope(wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))) == Q(1, 4)
     finally:
         CURRENT_WORK.reset(token)
+
+
+def test_active_depth_cap_that_leaves_g_unresolved_is_a_typed_refusal():
+    from anygeometry.plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified
+    from anygeometry.section_audit import Work
+    token = CURRENT_WORK.set(Work(100, 0))
+    try:
+        with pytest.raises(PlaneNurbsNotCertified, match='active depth cap 0'):
+            wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))
+    finally:
+        CURRENT_WORK.reset(token)
+    # A cap no tighter than the helper's own depth limit is not the budget's refusal: a
+    # tangent joint stays an ordinary non-admission.
+    heights = (Q(1), Q(-1), Q(1))   # tangent at one interior point of the edge only
+    A = patch(tuple((p, (p[0], p[1], float(z))) for p, z in zip(STRAIGHT, heights)))
+    token = CURRENT_WORK.set(Work(10_000, 32))
+    try:
+        assert wedges(A, BezierPath(STRAIGHT), BezierPath(STRAIGHT)) == {}
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def test_work_guard_refusal_while_charging_a_split_is_not_swallowed():
+    from anygeometry.errors import GeometryError
+    from anygeometry.plane_nurbs import CURRENT_WORK
+
+    class GuardedWork:
+        max_boxes, max_depth, boxes = 100, 32, 0
+
+        def take(self):
+            self.boxes += 1
+            return True
+
+        @property
+        def subdivisions(self):
+            return 0
+
+        @subdivisions.setter
+        def subdivisions(self, value):
+            raise GeometryError('work counters changed')
+    token = CURRENT_WORK.set(GuardedWork())
+    try:
+        with pytest.raises(GeometryError, match='work counters changed'):
+            wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def test_a_refusal_raised_from_inside_the_wedge_keeps_its_own_cause(monkeypatch):
+    import anygeometry._local_joint_wedge as module
+    monkeypatch.setattr(module, '_CHECK_PERIOD', 1)
+    root = ValueError('root cause')
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:
+            raise LocalApproximationNotCertified('cancelled') from root
+    with pytest.raises(LocalApproximationNotCertified, match='cancelled') as raised:
+        plane_patch_wedges({1: mixed_patch(), 2: GROUND}, {1: (((BezierPath(STRAIGHT), 5),),),
+                           2: (((BezierPath(STRAIGHT), 5),),)}, check=check)
+    assert raised.value.__cause__ is root
 
 
 def test_cancellation_inside_subdivision_is_a_refusal_not_a_non_admission(monkeypatch):
@@ -155,7 +217,7 @@ def test_reach_must_stay_strictly_inside_the_edge_clearance():
     record = finish_joint_wedges(cert, limits, {5: Q(1, 16)+Q(1, 1 << 40)})[frozenset((1, 2))]
     assert (record.band_upper, record.reach_upper) == (Q(1, 32), Q(1, 16))
     for clearance in ({5: Q(1, 16)}, {5: Q(1, 32)}, {}):
-        with pytest.raises(LocalApproximationNotCertified, match='joint wedge band exceeds'):
+        with pytest.raises(LocalApproximationNotCertified, match='joint wedge reach is not below'):
             finish_joint_wedges(cert, limits, clearance)
 
 
@@ -310,7 +372,7 @@ def test_field_issues_for_a_wall_leaning_at_45_degrees():
 
 def test_field_refuses_a_lean_whose_band_exceeds_the_edge_clearance():
     model, wall_face, ground, edge = straight_wall((0., -1., 2.**-30))
-    with pytest.raises(LocalApproximationNotCertified, match='joint wedge band exceeds the trim clearance'):
+    with pytest.raises(LocalApproximationNotCertified, match='joint wedge reach is not below the trim clearance'):
         field(model, (wall_face, ground))
 
 
