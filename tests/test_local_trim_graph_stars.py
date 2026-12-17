@@ -1,0 +1,159 @@
+"""Decision 144: trim-graph stars for selections whose faces share trim edges."""
+from dataclasses import replace
+from fractions import Fraction as Q
+
+import pytest
+
+from anygeometry.arrangement_geometry import BezierPath, LinePath
+from anygeometry.predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
+from anygeometry._local_curvature import LocalApproximationNotCertified
+from anygeometry._local_curve_stars import certify_curve_stars
+
+
+def certify_trim_graph_stars(*args, **kwargs):
+    from anygeometry._local_trim_graph_stars import certify_trim_graph_stars as certify
+    return certify(*args, **kwargs)
+
+
+def line(a, b):
+    return LinePath(tuple(map(float, (*a, 0))), tuple(map(float, (*b, 0))))
+
+
+def polygon(points):
+    return tuple(line(points[i], points[(i+1) % len(points)]) for i in range(len(points)))
+
+
+def covered(stars, index):
+    intervals = sorted(star.inner for star in stars if star.curve_index == index)
+    assert intervals[0][0] == 0 and intervals[-1][1] == 1
+    assert all(a[1] == b[0] for a, b in zip(intervals, intervals[1:]))
+
+
+def two_squares():
+    left = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    right = polygon(((1, 1), (1, 0), (2, 0), (2, 1)))   # uses the shared edge (1,1)->(1,0) reversed
+    return (left, right), (1, 2, 3, 4, 2, 5, 6, 7)
+
+
+def test_shared_straight_edge_counts_once_and_keeps_true_clearance():
+    loops, edges = two_squares()
+    with pytest.raises(LocalApproximationNotCertified):   # pooled loops: shared edge competes with itself
+        certify_curve_stars(loops)
+    stars = certify_trim_graph_stars(loops, edges)
+    for index in range(8):
+        covered(stars, index)
+    clearance = min(star.clearance_lower for star in stars)
+    assert 0 < clearance <= 1   # true feature size: opposite sides of each unit square are 1 apart
+    # The degree-three vertices (1,0) and (1,1) take every other branch into the outer domain.
+    corner = [s for s in stars if s.curve_index == 1 and s.inner[1] == 1]
+    assert {other for other, lo, hi in corner[0].outer_domains} == {1, 2, 7}
+
+
+def test_t_junction_three_faces():
+    # Square [0,2]x[0,1]: right face, left-bottom and left-top split by y=1/2; T at (1, 1/2).
+    right = polygon(((1, 0), (2, 0), (2, 1), (1, 1), (1, .5)))
+    bottom = polygon(((0, 0), (1, 0), (1, .5), (0, .5)))
+    top = polygon(((0, .5), (1, .5), (1, 1), (0, 1)))
+    edges = (10, 11, 12, 13, 14,   20, 14, 21, 22,   21, 13, 23, 24)
+    # right: (1,0)-(2,0)=10 ... (1,1)-(1,.5)=13, (1,.5)-(1,0)=14; bottom uses 14 reversed and 21 = (1,.5)-(0,.5)
+    stars = certify_trim_graph_stars((right, bottom, top), edges)
+    for index in range(13):
+        covered(stars, index)
+    assert 0 < min(star.clearance_lower for star in stars) <= Q(1, 2)
+    # A piece of edge 21 ending at the T vertex sees three branches there (13, 14, and their reversed uses).
+    # Bottom's (1,0)->(1,.5) use of edge 14 ends at the T: its star reaches 21 and both uses of 13.
+    # Indices: right 0-4, bottom 5-8 (6 = edge 14 up to the T), top 9-12.
+    t_star = [s for s in stars if s.curve_index == 6 and s.inner[1] == 1][0]
+    assert {other for other, lo, hi in t_star.outer_domains} == {6, 3, 7, 9, 10}
+
+
+def test_near_touching_unshared_edges_give_a_true_bound():
+    gap = 2.**-10
+    left = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    # Right square shares edge (1,0)-(1,1); its notch tip comes within `gap` of the left square's top edge
+    # from outside (above y=1 is outside both squares, so use a third loop above).
+    right = polygon(((1, 1), (1, 0), (2, 0), (2, 1)))
+    above = polygon(((.25, 1+gap), (.75, 1+gap), (.5, 2)))
+    stars = certify_trim_graph_stars((left, right, above), (1, 2, 3, 4, 2, 5, 6, 7, 8, 9, 10))
+    clearance = min(star.clearance_lower for star in stars)
+    assert 0 < clearance <= Q(gap)
+
+
+def test_coincident_edges_with_different_ids_are_not_shared():
+    left = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    right = polygon(((1, 1), (1, 0), (2, 0), (2, 1)))
+    policy = replace(DEFAULT_INTERSECTION_QUALIFICATION_POLICY, max_boxes_per_pair=20000)
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_trim_graph_stars((left, right), (1, 2, 3, 4, 99, 5, 6, 7), policy=policy)
+
+
+def test_shared_occurrences_must_agree_at_both_endpoints():
+    left = polygon(((0, 0), (1, 0), (1, 1), (0, 1)))
+    right = polygon(((1, 1), (1, 0), (2, 0), (2, 1)))
+    with pytest.raises(LocalApproximationNotCertified, match='disagree'):
+        certify_trim_graph_stars((left, right), (1, 2, 3, 4, 3, 5, 6, 7))   # claims (1,1)-(1,0) is edge 3
+    with pytest.raises(LocalApproximationNotCertified, match='identities'):
+        certify_trim_graph_stars((left, right), (1, 2, 3))
+
+
+def test_shared_bezier_edge_between_two_faces():
+    arch = BezierPath(((0., 0., 0.), (1., 1., 0.), (2., 0., 0.)))
+    back = BezierPath(arch.controls[::-1])
+    below = (arch, line((2, 0), (2, -1)), line((2, -1), (0, -1)), line((0, -1), (0, 0)))
+    above = (back, line((0, 0), (0, 2)), line((0, 2), (2, 2)), line((2, 2), (2, 0)))
+    stars = certify_trim_graph_stars((below, above), (5, 6, 7, 8, 5, 9, 10, 11))
+    for index in range(8):
+        covered(stars, index)
+    assert 0 < min(star.clearance_lower for star in stars) <= 1
+
+
+
+def planes_in_a_row(count, coincident=()):
+    """Unit squares side by side on one plane. Squares i, i+1 share their edge unless i is in
+    ``coincident``; then each square gets its own edge on the same segment (different ids) and
+    each side of that seam is its own sheet."""
+    import anygeometry as owner
+    from anygeometry.surfaces import Plane
+    model = owner.GeometryModel()
+    bottom = [model.add_point(float(x), 0., 0.) for x in range(count+1)]
+    top = [model.add_point(float(x), 1., 0.) for x in range(count+1)]
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    seams = {}
+    faces = []
+    for i in range(count):
+        left = seams.get(i)
+        if left is None or i-1 in coincident:
+            left = model.add_line(bottom[i], top[i])
+        right = model.add_line(bottom[i+1], top[i+1])
+        seams[i+1] = right
+        faces.append(model.add_face((model.add_line(bottom[i], bottom[i+1]), right,
+                                     model.add_line(top[i+1], top[i]), left), surface=plane))
+    sheets, current = [], [faces[0]]
+    for i in range(1, count):
+        if i-1 in coincident:
+            sheets.append(current); current = []
+        current.append(faces[i])
+    sheets.append(current)
+    for sheet in sheets:
+        model.add_sheet(tuple(sheet))
+    return model, tuple(faces)
+
+
+def test_two_planes_sharing_a_straight_edge_pass_trim_clearance_and_stop_at_spatial_stage():
+    # Regression (decision 144): on f239304 the pooled trim stage refused
+    # ('nonlocal/contact trim clearance unresolved'). Now the shared edge counts once; the
+    # selection reaches the inter-face spatial stage, which has no rule for faces joined
+    # along an edge yet and refuses typed there (owner decision pending).
+    from anygeometry.local_approximation_field import query_local_approximation_field
+    model, faces = planes_in_a_row(2)
+    with pytest.raises(LocalApproximationNotCertified, match='whole-tile sheet/contact clearance unresolved'):
+        query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+
+
+def test_coincident_distinct_edges_still_refuse_in_the_trim_graph_stage():
+    # A|B share one edge (graph route); B|C meet along coincident edges with different ids.
+    from anygeometry.local_approximation_field import query_local_approximation_field
+    model, faces = planes_in_a_row(3, coincident=(1,))
+    # The coincident branches leave the seam vertices in the same direction: no monotone star.
+    with pytest.raises(LocalApproximationNotCertified, match='trim graph branch star projection unresolved'):
+        query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)

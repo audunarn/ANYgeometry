@@ -457,7 +457,19 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
     stars=()
 
-    if all_straight:
+    occurrence_edges=tuple(edge for face,support,curve,edge in curve_occurrences)
+
+    if len(set(occurrence_edges))!=len(occurrence_edges):
+
+        # Decision 144: faces sharing trim edges use the trim-graph route; others are unchanged.
+
+        from ._local_trim_graph_stars import certify_trim_graph_stars
+
+        stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check)
+
+        clearance=min(star.clearance_lower for star in stars)
+
+    elif all_straight:
 
         clearance=clearance_of_straight_loops(tuple(loops),check=check)
 
