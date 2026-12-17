@@ -1604,9 +1604,9 @@ def _certify(first, second, result, tolerance, check, nodes):
                                   else (-pieces, 2*pieces))
         cursor = (0, 0, Fraction(0))
         for lo, hi in spans:
-            _joint(cursor, lo, material, branch, omissible_run, arc_ok, angles)
+            _joint(cursor, lo, material, branch, omissible_run, arc_ok)
             cursor = hi
-        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible_run, arc_ok, angles)
+        _joint(cursor, (pieces, 0, Fraction(0)), material, branch, omissible_run, arc_ok)
     _isolated(prepared, record.points, limit)
     if a_ends and not _a5_stated(prepared.src, tolerance):
         raise NonparallelCylinderCertificateRefusal("a5_stated_bound")
@@ -3064,11 +3064,7 @@ def _locate(point, angle, candidates, limit, angles, pieces):
     for k in range(pieces):
         if angles[k].hi < angle < angles[k+1].lo:
             return k, 1, angle
-    refusal = NonparallelCylinderCertificateRefusal("cut_not_inside_a_piece")
-    seam = _SEAM_ULPS*_EPS*max(1, abs(angle))
-    refusal.rounding_only = any(abs(angle-bound) <= seam for event in angles for bound in (event.lo, event.hi))
-    refusal.rounding_angle = seam
-    raise refusal
+    raise NonparallelCylinderCertificateRefusal("cut_not_inside_a_piece")
 
 
 def _cluster(found, material, branch, omissible):
@@ -3086,7 +3082,7 @@ def _cluster(found, material, branch, omissible):
     return found
 
 
-def _joint(previous, following, material, branch, omissible, arc_ok, angles):
+def _joint(previous, following, material, branch, omissible, arc_ok):
     """Check the stretch between one span's end and the next span's start (or a window end); a run of material
     pieces between two matched events may be left uncovered only when ``omissible`` (decision 48)."""
     if previous == following:
@@ -3102,7 +3098,7 @@ def _joint(previous, following, material, branch, omissible, arc_ok, angles):
         raise NonparallelCylinderCertificateRefusal("curves_overlap", f"branch {branch}")
     if previous[1] or following[1]:
         raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
-    k, refused, widest = previous[0], None, 0
+    k = previous[0]
     while k < following[0]:
         if not material[k][branch]:
             k += 1
@@ -3111,16 +3107,8 @@ def _joint(previous, following, material, branch, omissible, arc_ok, angles):
         while end < following[0] and material[end][branch]:
             end += 1
         if not omissible(k, end):
-            refused = refused or NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
-            seam = _SEAM_ULPS*_EPS*max(1, abs(angles[end].hi))
-            if angles[end].hi-angles[k].lo > seam:
-                raise refused
-            widest = max(widest, seam)
+            raise NonparallelCylinderCertificateRefusal("material_not_covered", f"branch {branch}")
         k = end
-    if refused is not None:
-        refused.rounding_only = True                     # every uncovered run is a rounding of one window end
-        refused.rounding_angle = widest
-        raise refused
 
 
 def _isolated(prepared, published, limit):

@@ -3,30 +3,34 @@
 With both R4 contexts off, the pre-R4 record of a pair is published although its certificate refuses, in exactly these
 cases, all of them ordinary joints whose stored doubles are one rounding away from the incidence they describe:
 
-- the record is one contact (a point or a ruling), the exact supports have none, and the published contact lies within
-  the model tolerance of both patches (a tangent plate, touching pipes, the node of equal pipes);
-- the only defect found is at a window end that coincides with an event: a published end, or an uncovered piece, within
-  the window's own angle rounding (``rounding_only``), and the tolerance covers that rounding allowance in space (the
-  allowance times the larger radius). A tolerance finer than the stored angles can resolve, or a radius so large that
-  their rounding exceeds it, keeps the refusal.
-  Near a fold an angle rounding is of the order of its square root in space (1e-8 at unit scale), so such a record may
-  exceed the tolerance by that much, as before R4;
+- the record is one contact (a point or a ruling), the exact supports have none (the certificate found none, or the
+  exact parallel verdict is a gap within the tolerance), and the published contact lies within the tolerance of both
+  stored patches, decided in exact arithmetic (``_near``): a tangent plate, touching pipes, the node of equal pipes;
 - a descending full turn (owner decision 111).
 
-Every other refusal stands, and with an R4 context on every refusal stands, as on main. The answer is not proved: code that reads a
-certificate as a proof must call the certificate itself.
+A nonparallel record whose only defect lies at a window end within the angle rounding (a curve end at a fold ~1e-16 rad
+beyond the stored window) is not admitted: such a record is not the exact answer of any pair with widened windows (it
+leaves material of the other branch uncovered), so it still refuses (open owner question, 2026-12-17).
+
+Every other refusal stands, and with an R4 context on every refusal stands, as on main. The answer is not proved: code
+that reads a certificate as a proof must call the certificate itself.
 """
 from __future__ import annotations
 
 import math
-
-import numpy as np
+from fractions import Fraction
 
 from .r4_support_events import R4SupportRefusal
 
 #: ``(reason, detail)`` of a certificate that found no exact contact for the one published.
 _ONE_CONTACT = frozenset({("isolated_correspondence", "published 1, exact 0"), ("ruling_count", "published 1, exact 0"),
                           ("record_count", "published 1, exact 0")})
+#: Exact parallel verdicts that prove the supports apart by a gap within the tolerance (``r4_parallel_cylinders``).
+_GAP_WITHIN_TOLERANCE = frozenset({"external cylinder gap reaches the pair tolerance",
+                                   "nested cylinder gap reaches the pair tolerance"})
+#: Relative error bound of the azimuth ``atan2`` of two correctly rounded coordinates and of its reduction against a
+#: window of stored angles up to ``scale`` (a generous multiple of the double unit roundoff 2^-53).
+_AZIMUTH_ULPS = 64
 
 
 def contexts_on():
@@ -44,23 +48,68 @@ def seam_precondition_on():
     return contexts_on() or _INCIDENT.get() is True
 
 
-def _near(support, point, tolerance):
-    """Whether ``point`` lies within ``tolerance`` of a stored plane, or of a stored cylinder patch."""
-    from .surfaces import Cylinder
-    offset = np.asarray(point, dtype=float)-np.asarray(support.origin, dtype=float)
-    if not isinstance(support, Cylinder):
-        return abs(float(offset @ np.asarray(support.normal))) <= tolerance
-    axial = float(offset @ np.asarray(support.axis))
-    low, high = sorted((0.0, float(support.height)))
-    x = float(offset @ np.asarray(support.radial_direction))
-    y = float(offset @ np.asarray(support.circumferential_direction))
-    if not (abs(math.hypot(x, y)-support.radius) <= tolerance and low-tolerance <= axial <= high+tolerance):
+def _exact_vector(values):
+    from .exact_predicates import exact
+    return tuple(exact(float(value)) for value in values)
+
+
+def _dot(a, b):
+    return sum((x*y for x, y in zip(a, b, strict=True)), Fraction(0))
+
+
+def _at_least(value, factor, norm_squared):
+    """Exactly ``value >= factor * sqrt(norm_squared)``."""
+    if value >= 0 and factor <= 0:
+        return True
+    if value < 0 and factor >= 0:
         return False
-    start, end = sorted((float(support.start_angle), float(support.start_angle+support.sweep_angle)))
+    if value >= 0:
+        return value*value >= factor*factor*norm_squared
+    return value*value <= factor*factor*norm_squared
+
+
+def _near(support, point, tolerance):
+    """Whether ``point`` lies within ``tolerance`` of a stored plane, or of a stored cylinder patch.
+
+    Distances to the plane, to the cylinder's axis and along it are exact. The azimuth against the angular window is a
+    double ``atan2`` of the exactly computed, once-rounded frame coordinates; it is accepted only with a margin that
+    bounds its rounding (``_AZIMUTH_ULPS``), so a point that is not within the tolerance is never accepted."""
+    from .exact_predicates import exact
+    from .surfaces import Cylinder
+    if not all(math.isfinite(float(value)) for value in (*point, *support.origin, tolerance)):
+        return False
+    t = exact(float(tolerance))
+    offset = tuple(p-o for p, o in zip(_exact_vector(point), _exact_vector(support.origin), strict=True))
+    if not isinstance(support, Cylinder):
+        normal = _exact_vector(support.normal)
+        distance = _dot(offset, normal)
+        return distance*distance <= t*t*_dot(normal, normal)
+    axis = _exact_vector(support.axis)
+    aa = _dot(axis, axis)
+    radius, height = exact(float(support.radius)), exact(float(support.height))
+    if aa == 0 or radius <= 0:
+        return False
+    along = _dot(offset, axis)
+    squared = _dot(offset, offset)-along*along/aa         # squared distance from the axis line
+    if squared > (radius+t)**2 or (radius > t and squared < (radius-t)**2):
+        return False
+    low, high = sorted((Fraction(0), height))
+    if not (_at_least(along, low-t, aa) and _at_least(-along, -(high+t), aa)):
+        return False
+    start, sweep = float(support.start_angle), float(support.sweep_angle)
+    if abs(sweep) >= 2*math.pi:
+        return True
+    x = float(_dot(offset, _exact_vector(support.radial_direction)))
+    y = float(_dot(offset, _exact_vector(support.circumferential_direction)))
+    begin, end = sorted((start, start+sweep))
+    scale = max(1., abs(begin), abs(end))
+    margin = _AZIMUTH_ULPS*2.**-53*scale
     turn = 2*math.pi
-    beyond = (math.atan2(y, x)-start) % turn             # from the window's start, in [0, turn)
-    gap = max(0.0, min(beyond-(end-start), turn-beyond))
-    return gap*support.radius <= tolerance
+    beyond = (math.atan2(y, x)-begin) % turn             # from the window's start, in [0, turn)
+    gap = max(0., min(beyond-(end-begin), turn-beyond))
+    if gap == 0. and margin < min(beyond, end-begin-beyond):
+        return True                                      # inside the window by more than the rounding
+    return (gap+margin)*float(radius)*(1+2.**-50) <= float(t)
 
 
 def _one_near_contact(first, second, result, tolerance):
@@ -74,12 +123,9 @@ def _admitted(refusal, first, second, result, tolerance):
     reason = getattr(refusal, "reason", None)
     if reason == "descending_full_turn":
         return True
-    if getattr(refusal, "rounding_only", False):
-        angle = getattr(refusal, "rounding_angle", None)
-        radius = max(float(getattr(support, "radius", 0.0)) for support in (first, second))
-        return angle is not None and math.isfinite(radius) and float(angle)*radius <= tolerance
-    return ((reason, getattr(refusal, "detail", None)) in _ONE_CONTACT
-            and _one_near_contact(first, second, result, tolerance))
+    one_contact = ((reason, getattr(refusal, "detail", None)) in _ONE_CONTACT
+                   or (type(refusal) is R4SupportRefusal and str(refusal) in _GAP_WITHIN_TOLERANCE))
+    return one_contact and _one_near_contact(first, second, result, tolerance)
 
 
 def proved_or_main(certify, main, check, first, second, tolerance):

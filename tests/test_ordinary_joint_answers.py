@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import (ConnectionIntent, apply_intersections, from_dict, plan_intersections,
+from anygeometry import (ConnectionIntent, GeometryError, apply_intersections, from_dict, plan_intersections,
                          query_trimmed_surface_charts, to_dict)
 from anygeometry.generators import cone, cylinder
 
@@ -192,7 +192,16 @@ EXPECTED = {
 }
 
 
-@pytest.mark.parametrize("name", EXPECTED)
+#: Open owner question (2026-12-17): the pre-R4 record of one pipe pair in each of these ends a curve at a fold about
+#: 1e-16 rad beyond the stored window and leaves material of the other branch uncovered; it is not the exact answer of
+#: any pair with windows widened by their rounding, so the default route still refuses it (cut_not_inside_a_piece).
+ROUNDING_ONLY = {"pipes r=0.5 exact 90deg n=12", "pipes r=0.5 90deg n=12", "pipes r=0.5 60deg n=12",
+                 "pipes r=0.5 45deg n=12", "pipes r=0.5 30deg n=12", "pipes offset=0.2 exact 90deg n=12"}
+
+
+@pytest.mark.parametrize("name", [pytest.param(name, marks=pytest.mark.xfail(
+    strict=True, raises=GeometryError, reason="open owner question: window-end rounding at a fold"))
+    if name in ROUNDING_ONLY else name for name in EXPECTED])
 def test_an_ordinary_joint_keeps_its_answer(name):
     model = CASES[name]()
     before = _area(model)
@@ -226,3 +235,41 @@ def test_coaxial_radii_equal_only_within_tolerance_still_refuse(radius):
     model = _coaxial(radius)
     with pytest.raises(GeometryError, match="parallel cylinder support coincidence is tolerance-only"):
         plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+
+
+def test_a_gap_at_large_scale_is_not_taken_for_a_tangent_plate():
+    # Codex r1 High 1: at 2^50 the gap 1/32 vanishes in doubles; the fallback decides nearness exactly.
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
+    from anygeometry.surfaces import Cylinder, Plane
+    plane = Plane((2.**50, 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    support = Cylinder((-1/32, 0., 0.), (0., 0., 1.), (1., 0., 0.), 2.**50, 1., 0., 1.)
+    with pytest.raises(LegacyPlaneCylinderRefusal):
+        plane_cylinder_support(plane, support, tolerance=1e-9)
+
+
+@pytest.mark.parametrize("first, second", [
+    # Codex r1 High 2: an interior cap event at angle zero, far from both window ends.
+    (((0., 0., 2.**50), (0., 0., 1.), (1., 0., 0.), 1., 4., -.5, 1.),
+     ((-1., .2, 2.**50+2), (1., 0., 0.), (0., 1., 0.), 1., 2.)),
+    # Codex r1 Medium 3: runs between an interior cap and a fold.
+    (((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 2., .2, 1.),
+     ((math.sqrt(.75), 0., 0.), (1., 0., 0.), (0., 1., 0.), .5, 2.**-50)),
+])
+def test_a_defect_away_from_a_window_end_still_refuses(first, second):
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    from anygeometry.surfaces import Cylinder
+    with pytest.raises(NonparallelCylinderCertificateRefusal):
+        cylinder_cylinder_support(Cylinder(*first), Cylinder(*second), tolerance=1e-9)
+
+
+def test_touching_pipes_of_unequal_radii_answer_with_one_ruling():
+    # Codex r1 Medium 4: the exact parallel verdict is an external gap within the tolerance; the pre-R4 ruling is
+    # published when it lies within the tolerance of both patches.
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.surfaces import Cylinder
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .1, 1.)
+    second = Cylinder((.1+.2, 0., 0.), (0., 0., 1.), (1., 0., 0.), .2, 1.)
+    result = cylinder_cylinder_support(first, second, tolerance=1e-9)
+    assert not result.curves and not result.coincident and len(result.points)+len(result.segments) == 1

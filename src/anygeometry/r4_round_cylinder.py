@@ -30,10 +30,6 @@ class RoundCylinderRefusal(R4SupportRefusal):
 
     def __init__(self, reason, detail=""):
         self.reason, self.detail = reason, detail
-        #: The defect lies within the rounding of a window end's angle (see ``r4_unproved_answer``).
-        self.rounding_only = False
-        #: With ``rounding_only``: the angle rounding allowance the defect lies within, in radians (exact rational).
-        self.rounding_angle = None
         super().__init__(f"{self.subject} refused: {reason}" + (f" ({detail})" if detail else ""))
 
 
