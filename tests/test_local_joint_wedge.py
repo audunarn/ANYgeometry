@@ -99,6 +99,55 @@ def test_weights_that_only_look_constant_are_refused(weights):
     assert wedges(A, BezierPath(ARCH), BezierPath(ARCH)) == {}
 
 
+def mixed_patch():
+    # g(u) has Bernstein coefficients (1, -1/2, 1): positive (minimum 1/4 at u = 1/2), but only
+    # subdivision shows it.
+    return patch(tuple((p, (p[0], 0., z)) for p, z in zip(STRAIGHT, (1., -.5, 1.))))
+
+
+def test_positive_g_with_mixed_coefficients_is_admitted_after_subdivision():
+    A = mixed_patch()
+    assert slope(wedges(A, BezierPath(STRAIGHT), BezierPath(STRAIGHT))) == Q(1, 4)
+
+
+def test_wedge_subdivision_is_charged_to_the_active_qualification_budget():
+    from anygeometry.plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified
+    from anygeometry.section_audit import Work
+    work = Work(100, 32)
+    token = CURRENT_WORK.set(work)
+    try:
+        assert slope(wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))) == Q(1, 4)
+    finally:
+        CURRENT_WORK.reset(token)
+    assert work.boxes == 3 and work.subdivisions == 1
+    token = CURRENT_WORK.set(Work(2, 32))
+    try:
+        with pytest.raises(PlaneNurbsNotCertified):
+            wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT))
+    finally:
+        CURRENT_WORK.reset(token)
+    # A depth cap of 0 leaves g unresolved: refused, not certified.
+    token = CURRENT_WORK.set(Work(100, 0))
+    try:
+        assert wedges(mixed_patch(), BezierPath(STRAIGHT), BezierPath(STRAIGHT)) == {}
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def test_reversed_transformed_rim_occurrence_must_match_the_patch_exactly():
+    base = wall(ARCH, (0., 0., 1.))
+    moved = wall(lifted(ARCH, (1., 0., 0.)), (0., 0., 1.))
+    shift = ((1., 0., 0., 1.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    rim = CurveOnSurface(base, NurbsCurve(1, (0., 0., 1., 1.), ((1., 0.), (0., 0.))), transform=shift)
+    world = lifted(ARCH, (1., 0., 0.))
+    assert slope(wedges(moved, rim, BezierPath(world))) == 1
+    # One ULP off in the transform: the occurrence is no longer the patch's rim.
+    import math
+    ulp = ((1., 0., 0., math.nextafter(1., 2.)),)+shift[1:]
+    rim = CurveOnSurface(base, NurbsCurve(1, (0., 0., 1., 1.), ((1., 0.), (0., 0.))), transform=ulp)
+    assert wedges(moved, rim, BezierPath(world)) == {}
+
+
 def test_tangent_joint_is_refused():
     # h = v^2: the wall leaves the plane tangentially along the whole edge.
     A = patch(tuple((p, (p[0], p[1]-.5, 0.), (p[0], p[1]-1., 1.)) for p in ARCH))
@@ -196,6 +245,11 @@ def joint_rows(result, face, other):
 
 
 def check_promise(result, wall_face, ground, edge):
+    # Every tile of either face carries the joint row for the other, all with one record.
+    for face, other in ((wall_face, ground), (ground, wall_face)):
+        for f, box, clearance, proof in result.spatial_ledger:
+            if f == face:
+                assert [kind for o, kind, record in proof if o == other] == [JOINT_WEDGE]
     records = joint_rows(result, wall_face, ground) | joint_rows(result, ground, wall_face)
     assert len(records) == 1
     record, = records
@@ -263,3 +317,6 @@ def test_field_issues_for_a_wall_on_an_arch_splitting_a_plane():
         assert check_promise(result, wall_face, ground, arch).slope_lower == 1
     assert {kind for f, box, clearance, proof in result.spatial_ledger if f == low
             for o, kind, record in proof if o == high} == {'same_plane_shared_edge'}
+    # Binding this field to prepared geometry (cell and boundary queries) is not exercised here:
+    # on ccc7d29 binding already refuses any field on an extruded-spline wall ('local field
+    # footprint changed its native chart'), independent of S2a.

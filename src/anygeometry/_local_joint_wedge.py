@@ -70,8 +70,12 @@ class JointWedge:
     clearance claim between A and B: the positive tile clearance in the ledger must not be read
     as "no contact" there. Contact inside the reach is the joint itself, to be connected by
     shared nodes on E; any other contact there is the consumer's refusal. The field refuses
-    (typed) when ``reach_upper`` exceeds ``edge_clearance_lower``, the trim-graph clearance of
-    E's occurrences, so the reach never touches another trim feature.
+    (typed) when ``reach_upper`` exceeds ``edge_clearance_lower``, the least trim-graph
+    clearance of E's occurrences. That clearance bounds the distance from E to the trim curves
+    NOT incident to E, so the reach reaches none of them. Curves that end at E's vertices (the
+    patch's side edges, the plane face's neighbouring edges) do enter the reach near those
+    vertices: the reach makes no claim about them, and the pairs they belong to keep their own
+    certificates.
     """
     patch_face: int
     plane_face: int
@@ -152,6 +156,7 @@ def _split_v(net, t):
 
 def _one_sign_lower(g, step, depth_limit):
     """g_min > 0 with |g| >= g_min on [0,1]^2 and g of one strict sign, or not admitted."""
+    from .plane_nurbs import charge_split
     stack, sign, lower = [(tuple(map(tuple, g)), 0)], 0, None
     while stack:
         net, depth = stack.pop(); step()
@@ -177,6 +182,7 @@ def _one_sign_lower(g, step, depth_limit):
             children = [half for piece in children for half in _split_v(piece, _HALF)]
         if len(children) == 1:
             raise _NotAdmitted   # constant coefficient that is not of one strict sign
+        charge_split()
         stack.extend((child, depth+1) for child in children)
     if lower is None or lower <= 0:
         raise _NotAdmitted
@@ -216,7 +222,7 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
     """
     from ._local_trim_graph_stars import _exact_net
     from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
-    from .plane_nurbs import depth_limit
+    from .plane_nurbs import PlaneNurbsNotCertified, charge_box, depth_limit
     policy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     depth = depth_limit(policy.max_subdivision_depth)
     occurrences = {}
@@ -248,6 +254,7 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
                 used += 1
                 if used > policy.max_boxes_per_pair:
                     raise _NotAdmitted
+                charge_box()   # every visit counts against an active qualification budget
                 if used % 256 == 0:
                     check()
             try:
@@ -256,6 +263,8 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
                 if rim is None or other is None or (other != rim and other != rim[::-1]):
                     continue
                 slope = _slope(supports[patch], supports[plane], rim, step, depth)
+            except PlaneNurbsNotCertified:
+                raise   # an exhausted qualification budget is a refusal, not a non-admission
             except (_NotAdmitted, TypeError, ValueError, OverflowError, ZeroDivisionError, IndexError):
                 continue
             admitted[pair] = WedgeCertificate(patch, plane, edge, slope)
