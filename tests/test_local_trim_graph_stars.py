@@ -399,3 +399,72 @@ def test_seam_used_twice_in_one_loop_still_certifies():
     for index in range(4):
         covered(stars, index)
     assert min(star.clearance_lower for star in stars) > 0
+
+
+# Decision 156: within a face, shared-edge occurrences link to that face's own representative,
+# so the verdict does not depend on loop order.
+
+def seam_loop():
+    bottom = BezierPath(TEARDROP)
+    top = BezierPath(((0., -2., 0.), (1., -4., 0.), (-1., -4., 0.), (0., -2., 0.)))
+    return (bottom, line((0, 0), (0, -2)), top, line((0, -2), (0, 0)))
+
+
+SEAM_NEIGHBOUR = polygon(((0, -2), (0, 0), (-2, -1)))   # uses the seam edge (id 2)
+
+
+def star_records(stars, remap):
+    return sorted((remap[star.curve_index], star.inner, star.clearance_lower,
+                   tuple(sorted((remap[d[0]],)+tuple(d[1:]) for d in star.outer_domains))) for star in stars)
+
+
+def test_seam_with_a_neighbour_certifies_in_either_loop_order():
+    seam_first = certify_trim_graph_stars((seam_loop(), SEAM_NEIGHBOUR), (1, 2, 3, 2, 2, 4, 5))
+    neighbour_first = certify_trim_graph_stars((SEAM_NEIGHBOUR, seam_loop()), (2, 4, 5, 1, 2, 3, 2))
+    # curve k of the seam-first order is curve (k+3) % 7 of the neighbour-first order
+    assert star_records(seam_first, list(range(7))) == star_records(neighbour_first, [4, 5, 6, 0, 1, 2, 3])
+    for index in range(7):
+        covered(neighbour_first, index)
+
+
+def _rotated(loop, ids, shift):
+    return loop[shift:]+loop[:shift], ids[shift:]+ids[:shift]
+
+
+ORDER_CASES = {
+    'two_squares': (two_squares()[0], two_squares()[1], None, True),
+    'seam_neighbour': ((seam_loop(), SEAM_NEIGHBOUR), (1, 2, 3, 2, 2, 4, 5), None, True),
+    'three_faces': ((LOBE_A, LOBE_B, WEDGE), LOBE_EDGES, ({10}, {12}, {11}), True),
+    'pinch_repro': ((polygon(((0, 0), (1, 1), (2, 3), (2, 0), (1, 1), (0, 2))), WEDGE),
+                    (1, 2, 3, 4, 5, 6, 1, 7, 4), None, False),
+    'pinch_two_loops': ((LOBE_A, LOBE_B, WEDGE), LOBE_EDGES, ({10}, {10}, {11}), False),
+    'pinch_alone': ((polygon(((0, 0), (1, 1), (2, 3), (2, 0), (1, 1), (0, 2))),), (1, 2, 3, 4, 5, 6), None, False),
+}
+
+
+@pytest.mark.parametrize('name', sorted(ORDER_CASES))
+def test_verdict_does_not_depend_on_loop_order_or_loop_start(name):
+    loops, edges, faces, certifies = ORDER_CASES[name]
+    split, position = [], 0
+    for loop in loops:
+        split.append(tuple(edges[position:position+len(loop)]))
+        position += len(loop)
+    orders = {tuple(range(len(loops))), tuple(reversed(range(len(loops)))),
+              tuple(range(1, len(loops)))+(0,)}
+    for order in sorted(orders):
+        for shift in (0, 1):
+            new_loops, new_edges, new_faces = [], [], []
+            for number in order:
+                loop, ids = _rotated(loops[number], split[number], shift % len(loops[number]))
+                new_loops.append(loop)
+                new_edges.extend(ids)
+                new_faces.append(faces[number] if faces else {number})
+            call = lambda: certify_trim_graph_stars(tuple(new_loops), tuple(new_edges), faces=tuple(new_faces))
+            if certifies:
+                stars = call()
+                assert sorted(star.clearance_lower for star in stars) == sorted(
+                    star.clearance_lower for star in certify_trim_graph_stars(loops, edges, faces=tuple(
+                        faces[n] if faces else {n} for n in range(len(loops)))))
+            else:
+                with pytest.raises(LocalApproximationNotCertified):
+                    call()
