@@ -195,8 +195,8 @@ def require_supported_range(face_id, support, tolerance=None, positions=()):
 
 
 def _contexts_on():
-    from .r4_unproved_answer import contexts_on
-    return contexts_on()
+    from .r4_unproved_answer import opt_in_on
+    return opt_in_on()
 
 
 def _unsupported_bound(support, tolerance, positions):

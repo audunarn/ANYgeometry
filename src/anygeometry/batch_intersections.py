@@ -2847,9 +2847,9 @@ def _pair_paths(first, second, model, tolerance, check, *, point_contacts=None, 
     try:
         if not cap_events and {type(first.support), type(second.support)} == {Plane, Cylinder}:
             from .r4_default_ordering import require_plane_seam
-            from .r4_unproved_answer import seam_precondition_on
+            from .r4_unproved_answer import opt_in_on
 
-            if seam_precondition_on():            # with every opt-in off there is no seam precondition, as before R4
+            if opt_in_on():            # with every opt-in off there is no seam precondition, as before R4
                 plane, cylinder = (first, second) if type(first.support) is Plane else (second, first)
                 require_plane_seam(plane.support, cylinder.support, model.tolerance.length,
                                    tuple(sorted((first.face_id, second.face_id))))

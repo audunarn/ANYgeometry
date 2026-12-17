@@ -273,3 +273,49 @@ def test_touching_pipes_of_unequal_radii_answer_with_one_ruling():
     second = Cylinder((.1+.2, 0., 0.), (0., 0., 1.), (1., 0., 0.), .2, 1.)
     result = cylinder_cylinder_support(first, second, tolerance=1e-9)
     assert not result.curves and not result.coincident and len(result.points)+len(result.segments) == 1
+
+
+def test_a_plane_gap_is_measured_on_the_exact_normal():
+    # Codex r2 High 1: the stored unit normal is rounded; the exact u x v puts this ruling 7.9e-4 off the plane.
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
+    from anygeometry.surfaces import Cylinder, Plane
+    plane = Plane((-2.**44-4, -3*2.**44, 0.), (1., 3., 0.), (0., 0., 1.))
+    support = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 3.7939453125000004, 1.)
+    with pytest.raises(LegacyPlaneCylinderRefusal):
+        plane_cylinder_support(plane, support, tolerance=0.00065)
+
+
+def test_radial_and_axial_gaps_are_added():
+    # Codex r2 High 2: each gap alone is below the tolerance, together they are not.
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.r4_support_events import R4SupportRefusal
+    from anygeometry.surfaces import Cylinder
+    t = 2.**-10
+    d = 15*t/16
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    second = Cylinder((2.+d, 0., 1.+d), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    with pytest.raises(R4SupportRefusal):
+        cylinder_cylinder_support(first, second, tolerance=t)
+
+
+def test_an_axial_gap_within_tolerance_answers_with_one_point():
+    # Codex r2 Medium 4: the exact verdict is an axial gap within the tolerance; the pre-R4 point is near both.
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.surfaces import Cylinder
+    t = 2.**-10
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    second = Cylinder((2., 0., 1.+15*t/16), (0., 0., 1.), (1., 0., 0.), 1., 1.)
+    result = cylinder_cylinder_support(first, second, tolerance=t)
+    assert not result.curves and not result.coincident and len(result.points)+len(result.segments) == 1
+
+
+def test_the_sector_incidence_opt_in_keeps_main_refusals_in_the_batch_planner():
+    # Codex r2 Medium 3: with the opt-in on, the batch planner behaves as on main (the refusal stands).
+    from anygeometry import GeometryModel
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    model = cylinder(1., 2., origin=(-2.**-54, 0., -1.), radial_direction=(0., 1., 0.), circumferential_segments=5)
+    model.add_plate(model.add_points([(1., -.5, -.5), (1., .5, -.5), (1., .5, .5), (1., -.5, .5)]))
+    with experimental_sector_endpoint_incidence():
+        with pytest.raises(GeometryError, match=r"ruling_count \(published 1, exact 0\)"):
+            plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
