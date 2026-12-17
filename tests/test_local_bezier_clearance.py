@@ -172,3 +172,101 @@ def test_field_chart_box_is_exact_for_bezier_and_delegates_otherwise():
     assert _field_uv_interval(plane, line, Q(0), Q(1)) == _uv_interval(plane, line, Q(0), Q(1))
     with pytest.raises(LocalApproximationNotCertified):
         _field_uv_interval(plane, curve, Q(1, 2), Q(1, 2))
+
+
+# Codex round 1 (scalar admission class, subdivision jets, real boundary budget query).
+
+def test_non_binary64_integer_endpoint_cannot_close_a_seam():
+    big = 2**53
+    bezier = BezierPath(((0, 0, 0), (big//2, 1, 0), (big+1, 0, 0)))
+    with pytest.raises(LocalApproximationNotCertified, match='exactly binary64'):
+        bound_curve_geometry(bezier)
+    loop = (bezier, LinePath((big, 0, 0), (big, 4, 0)), LinePath((big, 4, 0), (0, 4, 0)),
+            LinePath((0, 4, 0), (0, 0, 0)))
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_curve_stars((loop,))
+    exact = BezierPath(((0, 0, 0), (big//2, 1, 0), (big, 0, 0)))  # representable ints are admitted
+    covers(bound_curve_geometry(exact))
+
+
+class _Liar(float):
+    def __float__(self):
+        return 20.
+
+
+def test_float_subclass_and_mid_operation_control_swap_refuse():
+    with pytest.raises(LocalApproximationNotCertified):
+        bound_curve_geometry(BezierPath(((0., 0., 0.), (_Liar(1.), 0., 0.))))
+    curve = BezierPath(((0., 0., 0.), (1., 0., 0.), (2., 1., 0.)))
+    def swap(phase):
+        object.__setattr__(curve, 'controls', ((0., 0., 0.), (_Liar(1.), 0., 0.), (2., 1., 0.)))
+        return False
+    with pytest.raises(LocalApproximationNotCertified):
+        bound_curve_geometry(curve, cancellation_check=swap)
+
+
+@pytest.mark.parametrize('bad', (10**400, np.longdouble(1), float('nan'), float('inf')))
+def test_malformed_controls_refuse_typed_at_star_entry(bad):
+    bezier = BezierPath(((0., 0., 0.), (bad, 1., 0.), (2., 0., 0.)))
+    loop = (bezier, LinePath((2., 0., 0.), (2., 3., 0.)), LinePath((2., 3., 0.), (0., 3., 0.)),
+            LinePath((0., 3., 0.), (0., 0., 0.)))
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_curve_stars((loop,))
+    with pytest.raises(LocalApproximationNotCertified):
+        bound_curve_geometry(bezier)
+
+
+@pytest.mark.parametrize('interval', ((0, 1), (Q(7, 9), Q(1, 5))))
+def test_subdivided_jets_enclose_acceleration_and_exact_curvature(interval):
+    # x'(t)=3(1-2t)^2 vanishes at t=1/2 while y'(t)=6t(1-t)>0 inside: on [0,1] both derivative hulls
+    # contain 0, so certification must subdivide; every piece must still enclose the exact jet.
+    controls = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (1., 1., 0.))
+    result = bound_curve_geometry(BezierPath(controls), *interval)
+    covers(result)
+    if interval == (0, 1):  # both derivative hulls contain 0 there; a subinterval may not need splits
+        assert result.subdivisions > 0 and len(result.pieces) > 1
+    sign = 1 if interval[1] > interval[0] else -1
+    first = [tuple(3*(b-a) for a, b in zip(map(Q, p), map(Q, q))) for p, q in zip(controls, controls[1:])]
+    second = [tuple(2*(b-a) for a, b in zip(p, q)) for p, q in zip(first, first[1:])]
+    for piece in result.pieces:
+        lo, hi = sorted(piece.parameter_range)
+        for k in range(9):
+            t = lo+(hi-lo)*Q(k, 8)
+            v = tuple(sign*x for x in exact_point(first, t))
+            a = exact_point(second, t)
+            assert all(l <= x <= h for x, (l, h) in zip(v, piece.tangent))
+            assert all(l <= x <= h for x, (l, h) in zip(a, piece.acceleration))
+            cross = (v[1]*a[2]-v[2]*a[1], v[2]*a[0]-v[0]*a[2], v[0]*a[1]-v[1]*a[0])
+            speed2 = sum(x*x for x in v)
+            assert sum(x*x for x in cross) <= piece.curvature_upper**2*speed2**3  # kappa^2 = |vxa|^2/|v|^6
+
+
+def test_boundary_budget_query_on_a_skew_chart_selects_the_issued_tile_minimum():
+    from anygeometry.local_approximation_field import (bind_local_approximation_field,
+        prepare_local_boundary_limit_query, prepare_local_cell_limit_query, _field_uv_interval)
+    model = owner.GeometryModel()
+    a, b, c, d, k = (model.add_point(*p) for p in
+                     ((0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (.5, .3, 0.)))
+    edges = (model.add_spline(a, (k,), b), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a))
+    plane = Plane((-.25, -.5, 0.), (2., .5, 0.), (.25, 1.5, 0.))
+    face = model.add_face(edges, surface=plane)
+    field = query_local_approximation_field(model, (face,), relative_accuracy=.01, scale_error=.02,
+                                            policy_floor=1e-8)
+    prepared = owner.clone_prepared_geometry(model, new_preparation_epoch=True)
+    regions = owner.query_material_surface_regions(prepared, (face,))
+    allocation = bind_local_approximation_field(model, prepared, field, regions)
+    boundary = prepare_local_boundary_limit_query(prepared, allocation)
+    whole = prepare_local_cell_limit_query(prepared, allocation, _boundary=True)
+    support = next(c.support for r in owner.query_material_surface_regions(prepared, (face,)).regions
+                   for c in r.sources if c.face.id == face)
+    curve = prepared.edges[edges[0]].curve
+    for lo, hi in ((Q(0), Q(1)), (Q(1, 8), Q(3, 8)), (Q(5, 8), Q(1))):
+        value, records = boundary(edges[0], lo, hi)
+        (_, (kind, _)), = records
+        assert kind == 'intersected_tiles'
+        from anygeometry.arrangement_geometry import freeze_edge
+        expected, _ = whole(face, (_field_uv_interval(support, freeze_edge(prepared, edges[0]), lo, hi),))
+        assert value == expected
+        tiles = [row[2] for row in field.boundary_tiles
+                 if row[3][0] == edges[0] and row[3][2][0] < hi and lo < row[3][2][1]]
+        assert value <= min(tiles)

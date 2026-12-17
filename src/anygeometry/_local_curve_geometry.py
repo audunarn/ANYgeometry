@@ -171,9 +171,25 @@ def _affine_uv_map(pcurve):
     return offset,velocity
 
 
+def _bezier_scalar(x):
+    """Exact value of one stored control: only exact float/int types (no subclasses), finite and binary64."""
+    import numpy as np
+    kind=type(x)
+    if kind not in (float,int,np.float64,np.int64,np.int32):
+        raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate')
+    try:value=float(x)
+    except OverflowError as error:
+        raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate') from error
+    if value!=value or value in (float('inf'),float('-inf')):
+        raise LocalApproximationNotCertified('Bezier control is not finite')
+    exact=Q(value)
+    if kind in (int,np.int64,np.int32) and exact!=int(x):
+        raise LocalApproximationNotCertified('Bezier integer control is not exactly binary64')
+    return exact
+
+
 def _bezier_points(curve):
     """Exact binary64 controls of a world BezierPath; the polynomial they define is the bounded curve."""
-    from numbers import Integral, Real
     rows=curve.controls
     if type(rows) is not tuple or len(rows)<2:
         raise LocalApproximationNotCertified('Bezier path needs at least two controls')
@@ -181,15 +197,7 @@ def _bezier_points(curve):
     for row in rows:
         if type(row) is not tuple or len(row)!=3:
             raise LocalApproximationNotCertified('world Bezier path must be three dimensional')
-        values=[]
-        for x in row:
-            if isinstance(x,bool) or not isinstance(x,(Integral,Real)) or isinstance(x,Q):
-                raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate')
-            value=float(x)
-            if value!=value or value in (float('inf'),float('-inf')):
-                raise LocalApproximationNotCertified('Bezier control is not finite')
-            values.append(Q(value))
-        points.append(tuple(values))
+        points.append(tuple(_bezier_scalar(x) for x in row))
     return tuple(points)
 
 
@@ -245,6 +253,8 @@ def bound_curve_geometry(curve, lower=0, upper=1, *, policy=None, cancellation_c
             raise LocalApproximationNotCertified('curve bound policy changed during callback')
         if definition_checksum(curve)!=signature:
             raise LocalApproximationNotCertified('curve definition changed during callback')
+        if bezier is not None and _bezier_points(curve)!=bezier:
+            raise LocalApproximationNotCertified('Bezier controls changed')
     def native():
         if kind is NurbsCurve: validate_curve_runtime(curve)
         elif kind is CurveOnSurface:

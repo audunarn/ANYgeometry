@@ -28,7 +28,8 @@ def _anchor(curve,t):
         return ('world_point',*(Q(x) for x in (curve.start if t==0 else curve.end)))
     if type(curve) is BezierPath and t in (0,1):
         # Bezier endpoints are exactly the first/last stored binary64 controls.
-        return ('world_point',*(Q(float(x)) for x in curve.controls[0 if t==0 else -1]))
+        from ._local_curve_geometry import _bezier_points
+        return ('world_point',*_bezier_points(curve)[0 if t==0 else -1])
     if type(curve) in (NurbsCurve,CurveOnSurface):
         return ('world_point',*(Q(x) for x in curve.exact_point(t)))
     return source_node(curve,Q(t)).identity
@@ -44,6 +45,9 @@ def certify_curve_stars(loops,*,check=lambda:None,policy=None):
     policy=policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     curves=tuple(c for loop in loops for c in loop)
     if not curves:raise LocalApproximationNotCertified('empty curve star source')
+    from ._local_curve_geometry import _bezier_points
+    for curve in curves:
+        if type(curve) is BezierPath:_bezier_points(curve)  # typed refusal before hashing
     signatures=tuple(definition_checksum(c) for c in curves)
     used=0
     budget=None
