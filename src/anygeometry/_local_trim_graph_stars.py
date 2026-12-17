@@ -5,8 +5,12 @@ loops; every other selection keeps ``certify_curve_stars`` unchanged.
 
 * Occurrences of one source edge are one feature: they never compete with
   each other. Each occurrence still competes with its own complement, as in
-  ``certify_curve_stars``. All occurrences of an edge must have the same pair
-  of exact endpoint anchors, else the selection refuses.
+  ``certify_curve_stars``. The exclusion needs the occurrences to be one
+  curve: all must have the same exact endpoint anchors AND either identical
+  definitions or the same exact Bezier control net up to reversal (lines,
+  Bezier paths, single-span polynomial NURBS curves, and full boundary
+  iso-curves of single-span polynomial tensor patches). Anything else
+  refuses typed; the source edge id alone is never trusted.
 * Vertices are exact endpoint anchors. A star that reaches past an endpoint
   takes the near part of EVERY other branch meeting there into its outer
   domain, and each (own, branch) pair must pass the same monotone projection
@@ -23,7 +27,8 @@ from dataclasses import replace
 from ._local_curve_geometry import bound_curve_geometry, _bezier_points
 from ._local_curve_stars import CurveStar, _anchor, _dot_lower
 from ._local_curvature import LocalApproximationNotCertified
-from .arrangement_geometry import BezierPath
+from .arrangement_geometry import BezierPath, LinePath
+from .nurbs import NurbsCurve, NurbsSurface, CurveOnSurface
 from .definition_binding import definition_checksum
 from .nurbs import _sqrt_down
 from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
@@ -58,8 +63,79 @@ def _negated(tangent):
     return tuple((-hi, -lo) for lo, hi in tangent)
 
 
+def _single_span(knots, degree):
+    knots = tuple(map(Q, knots))
+    return (len(knots) == 2*(degree+1) and len(set(knots[:degree+1])) == 1
+            and len(set(knots[degree+1:])) == 1 and knots[0] < knots[-1])
+
+
+def _polynomial(weights):
+    return weights is None or len({Q(w) for w in weights}) == 1 and Q(weights[0]) > 0
+
+
+def _exact_net(curve):
+    """Exact world Bezier control net of the whole curve in its own direction, or None."""
+    try:
+        kind = type(curve)
+        if kind is LinePath:
+            if len(curve.start) != 3 or len(curve.end) != 3:
+                return None
+            return (tuple(Q(x) for x in curve.start), tuple(Q(x) for x in curve.end))
+        if kind is BezierPath:
+            return _bezier_points(curve)
+        if kind is NurbsCurve:
+            if (curve.dimension != 3 or not _polynomial(curve.weights)
+                    or not _single_span(curve.knots, curve.degree)):
+                return None
+            a, b = map(Q, curve.domain)
+            ends = (Q(curve.knots[0]), Q(curve.knots[-1]))
+            net = tuple(tuple(Q(x) for x in row) for row in curve.controls)
+            return net if (a, b) == ends else net[::-1] if (b, a) == ends else None
+        if kind is CurveOnSurface and type(curve.support) is NurbsSurface:
+            from ._local_curve_geometry import _affine_uv_map
+            surface, affine = curve.support, _affine_uv_map(curve.pcurve)
+            if affine is None or not _polynomial(surface.weights):
+                return None
+            (u0, v0), (du, dv) = affine
+            rows = surface.controls
+            if dv == 0 and abs(du) == 1 and v0 in (0, 1) and u0 == (0 if du > 0 else 1):
+                if not _single_span(surface.knots_u, surface.degree_u) or \
+                        tuple(map(Q, surface.u_range)) != (Q(surface.knots_u[0]), Q(surface.knots_u[-1])):
+                    return None
+                net = [row[0 if v0 == 0 else -1] for row in rows]
+            elif du == 0 and abs(dv) == 1 and u0 in (0, 1) and v0 == (0 if dv > 0 else 1):
+                if not _single_span(surface.knots_v, surface.degree_v) or \
+                        tuple(map(Q, surface.v_range)) != (Q(surface.knots_v[0]), Q(surface.knots_v[-1])):
+                    return None
+                net = list(rows[0 if u0 == 0 else -1])
+            else:
+                return None
+            if du < 0 or dv < 0:
+                net = net[::-1]
+            matrix = tuple(tuple(map(Q, row)) for row in curve.transform)
+            if len(matrix) < 3 or any(len(row) != 4 for row in matrix[:3]):
+                return None
+            if len(matrix) == 4 and matrix[3] != (0, 0, 0, 1):
+                return None
+            return tuple(tuple(sum((matrix[i][j]*Q(p[j]) for j in range(3)), matrix[i][3]) for i in range(3))
+                         for p in net)
+    except (TypeError, ValueError, OverflowError, AttributeError, IndexError, LocalApproximationNotCertified):
+        return None
+    return None
+
+
+def _one_curve(members, curves, signatures):
+    if len({signatures[m] for m in members}) == 1:
+        return True
+    nets = [_exact_net(curves[m]) for m in members]
+    if any(net is None for net in nets):
+        return False
+    first = nets[0]
+    return all(net == first or net == first[::-1] for net in nets[1:])
+
+
 def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
-    from ._local_clearance_bvh import (CompetitorPiece, ClearanceBudget,
+    from ._local_clearance_bvh import (CompetitorPiece, ClearanceBudget, ClearanceBVHRefused,
         build_clearance_bvh, query_clearance_bvh)
     policy = policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     curves = tuple(c for loop in loops for c in loop)
@@ -111,14 +187,14 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
     groups = {}
     for index, edge in enumerate(edges):
         groups.setdefault(edge, []).append(index)
-    same = {}
     for members in groups.values():
+        guarded()
         pair = sorted(ends[members[0]], key=repr)
         for member in members[1:]:
             if sorted(ends[member], key=repr) != pair:
                 raise LocalApproximationNotCertified('shared source edge occurrences disagree at an endpoint')
-        for member in members:
-            same[member] = frozenset(members)-{member}
+        if len(members) > 1 and not _one_curve(members, curves, signatures):
+            raise LocalApproximationNotCertified('shared source edge occurrences are not proven to be one curve')
     incidences = {}
     for index, pair in enumerate(ends):
         for end in (0, 1):
@@ -141,7 +217,8 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
             if overflow >= 1:
                 raise LocalApproximationNotCertified('trim graph star overflows a whole branch')
             vertex = ends[k][end]
-            branches = [(j, e) for j, e in incidences[vertex] if (j, e) != (k, end) and j not in same[k]]
+            branches = [(j, e) for j, e in incidences[vertex]
+                        if (j, e) != (k, end) and (j == k or edges[j] != edges[k])]
             if not branches:
                 raise LocalApproximationNotCertified('trim graph vertex has no continuation')
             for j, e in branches:
@@ -168,7 +245,7 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
             excluded.setdefault(other, []).append((lo, hi))
         competitors = []
         for other in range(len(curves)):
-            if other in same[k]:
+            if other != k and edges[other] == edges[k]:   # another occurrence of the same edge
                 continue
             intervals = sorted(excluded.get(other, ()))
             cursor = Q(0)
@@ -182,9 +259,12 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
             raise LocalApproximationNotCertified('empty curve competitor domain needs separate proof')
         for refinement in range(policy.max_subdivision_depth+1):
             guarded()
-            tree = build_clearance_bvh(tuple(CompetitorPiece((other, lo, hi), box)
-                for other, lo, hi, box in competitors), budget=budget)
-            results = [query_clearance_bvh(tree, box, budget=budget) for lo, hi, box in inners]
+            try:
+                tree = build_clearance_bvh(tuple(CompetitorPiece((other, lo, hi), box)
+                    for other, lo, hi, box in competitors), budget=budget)
+                results = [query_clearance_bvh(tree, box, budget=budget) for lo, hi, box in inners]
+            except ClearanceBVHRefused as error:
+                raise LocalApproximationNotCertified(str(error)) from error
             if all(result.status == 'positive' for result in results):
                 distance = _sqrt_down(min(result.minimum_squared for result in results))
                 break

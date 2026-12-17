@@ -157,3 +157,71 @@ def test_coincident_distinct_edges_still_refuse_in_the_trim_graph_stage():
     # The coincident branches leave the seam vertices in the same direction: no monotone star.
     with pytest.raises(LocalApproximationNotCertified, match='trim graph branch star projection unresolved'):
         query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+
+
+# Codex review of 8f490a8.
+
+def test_same_id_same_endpoints_but_crossing_interiors_refuse():
+    # A straight edge and a reversed cubic with the same endpoints that crosses it mid-span.
+    straight = line((0, 0), (2, 0))
+    cubic = BezierPath(((2., 0., 0.), (1.5, 1., 0.), (.5, -1., 0.), (0., 0., 0.)))
+    below = (straight, line((2, 0), (2, -1)), line((2, -1), (0, -1)), line((0, -1), (0, 0)))
+    above = (cubic, line((0, 0), (0, 2)), line((0, 2), (2, 2)), line((2, 2), (2, 0)))
+    with pytest.raises(LocalApproximationNotCertified, match='not proven to be one curve'):
+        certify_trim_graph_stars((below, above), (5, 6, 7, 8, 5, 9, 10, 11))
+
+
+def rim_patch(row, top=None):
+    from anygeometry.nurbs import NurbsSurface
+    top = top or tuple((x, y, z+1.) for x, y, z in row)
+    return NurbsSurface(len(row)-1, 1, (0.,)*len(row)+(1.,)*len(row), (0., 0., 1., 1.),
+                        tuple((p, q) for p, q in zip(row, top)))
+
+
+def test_tensor_rim_occurrence_is_proven_equal_to_the_bezier_and_a_different_rim_is_not():
+    from anygeometry.nurbs import NurbsCurve, CurveOnSurface
+    from anygeometry._local_trim_graph_stars import _exact_net
+    row = ((.5, .5, 0.), (1.5, 1.5, 0.), (2.5, .5, 0.))
+    bezier = BezierPath(row)
+    bottom = NurbsCurve(1, (0., 0., 1., 1.), ((0., 0.), (1., 0.)))
+    rim = CurveOnSurface(rim_patch(row), bottom)
+    assert _exact_net(rim) == _exact_net(bezier)
+    backwards = CurveOnSurface(rim_patch(row), NurbsCurve(1, (0., 0., 1., 1.), ((1., 0.), (0., 0.))))
+    assert _exact_net(backwards) == _exact_net(bezier)[::-1]
+    bent = CurveOnSurface(rim_patch(((.5, .5, 0.), (1.5, 1.25, 0.), (2.5, .5, 0.))), bottom)
+    assert _exact_net(bent) != _exact_net(bezier)
+    interior = CurveOnSurface(rim_patch(row), NurbsCurve(1, (0., 0., 1., 1.), ((0., .5), (1., .5))))
+    assert _exact_net(interior) is None   # not a full boundary iso-curve: no certificate
+    # In a graph, the bent rim sharing the Bezier's id and endpoints refuses.
+    plane_loop = (bezier, line((2.5, .5), (3, .5)), line((3, .5), (3, 0)), line((3, 0), (0, 0)),
+                  line((0, 0), (0, .5)), line((0, .5), (.5, .5)))
+    wall = (BezierPath(row[::-1]), LinePath((.5, .5, 0.), (.5, .5, 1.)),
+            LinePath((.5, .5, 1.), (2.5, .5, 1.)), LinePath((2.5, .5, 1.), (2.5, .5, 0.)))
+    wall_bent = (CurveOnSurface(rim_patch(((.5, .5, 0.), (1.5, 1.25, 0.), (2.5, .5, 0.))),
+                                NurbsCurve(1, (0., 0., 1., 1.), ((1., 0.), (0., 0.)))),) + wall[1:]
+    with pytest.raises(LocalApproximationNotCertified, match='not proven to be one curve'):
+        certify_trim_graph_stars((plane_loop, wall_bent), (5, 1, 2, 3, 4, 6, 5, 7, 8, 9))
+
+
+def test_bvh_depth_refusal_is_typed_in_both_star_routes():
+    policy = replace(DEFAULT_INTERSECTION_QUALIFICATION_POLICY, max_subdivision_depth=1)
+    loops, edges = two_squares()
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_trim_graph_stars(loops, edges, policy=policy)
+    arch = BezierPath(((0., 0., 0.), (1., .5, 0.), (2., 0., 0.)))
+    loop = (arch, line((2, 0), (2, 1)), line((2, 1), (0, 1)), line((0, 1), (0, 0)))
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_curve_stars((loop,), policy=policy)
+
+
+def test_line_chart_box_encloses_a_tiny_exact_endpoint_and_keeps_ordinary_boxes():
+    from anygeometry.surfaces import Plane
+    from anygeometry.local_approximation_field import _field_uv_interval
+    from anygeometry.prepared_material_curvilinear import _uv_interval
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    tiny = LinePath((-1., 0., 0.), (2.**-54, 0., 0.))
+    (u_lo, u_hi), _ = _field_uv_interval(plane, tiny, Q(7, 8), Q(1))
+    assert u_hi >= Q(2.**-54) and u_lo <= Q(-1)+Q(7, 8)*(1+Q(2.**-54))
+    ordinary = LinePath((0., 0., 0.), (2., 1., 0.))
+    for lo, hi in ((Q(0), Q(1)), (Q(1, 8), Q(1, 4)), (Q(3, 8), Q(1, 2))):
+        assert _field_uv_interval(plane, ordinary, lo, hi) == _uv_interval(plane, ordinary, lo, hi)

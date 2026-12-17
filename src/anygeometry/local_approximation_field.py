@@ -858,6 +858,19 @@ def _field_uv_interval(support,curve,lo,hi):
     """
     from .arrangement_geometry import BezierPath
     from .prepared_material_curvilinear import _uv_interval
+    if type(curve) is LinePath and type(support) is Plane:
+        # Hull of the established float box and the exact affine endpoints: equal to the
+        # float box whenever that encloses the segment, larger only where it did not.
+        from .planar_exact import ExactPlane
+        box=_uv_interval(support,curve,lo,hi)
+        frame=ExactPlane.from_plane(support)
+        try:
+            start,end=(tuple(Q(x) for x in p) for p in (curve.start,curve.end))
+        except (TypeError,ValueError,OverflowError) as error:
+            raise LocalApproximationNotCertified('line chart endpoints are not finite') from error
+        points=[frame.uv(tuple(a+Q(t)*(b-a) for a,b in zip(start,end))) for t in (lo,hi)]
+        return tuple((min(low,*(p[i] for p in points)),max(high,*(p[i] for p in points)))
+                     for i,(low,high) in enumerate(box))
     if type(curve) is not BezierPath or type(support) is not Plane:
         return _uv_interval(support,curve,lo,hi)
     from ._local_curve_geometry import _bezier_points,_bezier_split

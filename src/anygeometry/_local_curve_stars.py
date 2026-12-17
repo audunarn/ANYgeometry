@@ -40,7 +40,7 @@ def _dot_lower(q,box):
 
 
 def certify_curve_stars(loops,*,check=lambda:None,policy=None):
-    from ._local_clearance_bvh import (CompetitorPiece,ClearanceBudget,
+    from ._local_clearance_bvh import (CompetitorPiece,ClearanceBudget,ClearanceBVHRefused,
         build_clearance_bvh,query_clearance_bvh)
     policy=policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     curves=tuple(c for loop in loops for c in loop)
@@ -114,9 +114,13 @@ def certify_curve_stars(loops,*,check=lambda:None,policy=None):
         if not competitors:raise LocalApproximationNotCertified('empty curve competitor domain needs separate proof')
         for refinement in range(policy.max_subdivision_depth+1):
             guarded()
-            tree=build_clearance_bvh(tuple(CompetitorPiece((other,lo,hi),box)
-                for other,lo,hi,box in competitors),budget=budget)
-            results=[query_clearance_bvh(tree,box,budget=budget) for lo,hi,box in inners]
+            try:
+                tree=build_clearance_bvh(tuple(CompetitorPiece((other,lo,hi),box)
+                    for other,lo,hi,box in competitors),budget=budget)
+                results=[query_clearance_bvh(tree,box,budget=budget) for lo,hi,box in inners]
+            except ClearanceBVHRefused as error:
+                # Typed refusal at the producer boundary (failure path only).
+                raise LocalApproximationNotCertified(str(error)) from error
             if all(result.status=='positive' for result in results):
                 distance=_sqrt_down(min(result.minimum_squared for result in results));break
             if refinement==policy.max_subdivision_depth:
