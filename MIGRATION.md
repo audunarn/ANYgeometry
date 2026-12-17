@@ -131,9 +131,10 @@ published. Moving to it needs these steps:
    for those inputs must handle the refusal. Reversed-curve checks refuse a
    non-finite tolerance and input types outside an allowlist. Details and limits
    are in [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
-4. **Quadratic material cells.** Callers that certify T6/Q8 cells must request
-   chords with `query_prepared_material_boundary_chords(..., exact_stations=True)`.
-   Default requests are unchanged.
+4. **Quadratic material cells.** T6/Q8 certification requires interior station
+   literals rounded once to the nearest binary64 of the exact station;
+   `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes
+   them that way. Default requests are unchanged.
 
 ## Import mapping
 

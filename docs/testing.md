@@ -45,8 +45,9 @@ only; it is not release acceptance.
 When the Development workflow is dispatched by hand (`workflow_dispatch`), it also
 calls the **Integration and installed artifact gates** workflow (`integration.yml`):
 change classification, the integration profile in eight shards each on Ubuntu and
-Windows (Python 3.14), a **Development kernel shards complete** job that proves from
-each shard's report that every selected test ran in exactly one shard, one candidate
+Windows (Python 3.14), a **Development kernel shards complete** job that checks from
+each shard's report that every selected test was assigned to exactly one shard and
+reported by it, one candidate
 wheel and installed-wheel and mesher consumer checks. The gate then also requires
 the integration jobs. Pull-request and push runs skip them.
 

@@ -29,13 +29,15 @@ R4 is not switched on as a whole, but some default answers changed with it (owne
 decisions 111 and 112):
 
 - Projection and `face_contains_uv` on cylinder and cone faces use the certified
-  route by default (decision 112). Points within the tolerance band near a
+  route by default in the cases it covers (decision 112); other cases, such as a
+  projection chart that is an equal but distinct copy, keep the sampled trim polygon. Points within the tolerance band near a
   boundary can get a different answer than before R4.
 - Some inputs are refused when the intersections are planned. Most ordinary joints
   answer again with every opt-in off (next section); the limits are listed there.
 
-Default cone and cylinder projection is about 6-8 times slower than before R4
-(about 0.65-0.71 ms per call against about 0.1 ms), after PR 75 made it 4.7-7 times
+Default cone and cylinder projection measured about 6-8 times slower than before R4
+(about 0.65-0.71 ms per call against about 0.1 ms, on the PR 75 benchmark; the tests do not
+check timings), after PR 75 made it 4.7-7 times
 faster than at the PR 70 merge (owner decision 131: merge and document the slowdown).
 
 ## Ordinary joints
@@ -50,9 +52,10 @@ these cases (`anygeometry/r4_unproved_answer.py`):
   (reasons `isolated_correspondence`, `ruling_count` or `record_count`, each with
   "published 1, exact 0"), or the exact parallel verdict is a radial or axial gap within
   the tolerance; **and** the record is a single point or a single ruling of nonzero length,
-  and every point of it lies within the tolerance of both stored patches. "Within the
-  tolerance" is decided on an exact upper bound of the distance (exact plane normal; for
-  the cylinder its frame drift, height range and angular window);
+  and that point, or both ends of the ruling, lie within the tolerance of both stored
+  supports. "Within the tolerance" is decided on an exact upper bound of the distance (to
+  the plane through its exact normal; for the cylinder with its frame drift, height range
+  and angular window). Points between the two ends of a ruling are not checked separately;
 - or the cylinder pair runs a descending full turn. This fallback was already on
   `f239304` (decision 111) and has no nearness check; it refuses only under an R4 context
   (angular patch or trim membership).
@@ -78,17 +81,18 @@ sector seam, touching pipes (side by side or end to end), and the node of equal 
 Pipes across a real gap (1e-8 or 1e-6) are not joined, and coaxial pipes whose radii are
 equal only within tolerance (1 against 1+1e-10 or 1+1e-12) still refuse.
 
-`tests/test_ordinary_joint_answers.py` plans and applies 105 pipe, plate and cone joints
-at 4, 8 and 12 segments. 98 of them give the face, edge and vertex counts that `a9698fc`
-(the last main before R4) gave. One answers differently from `a9698fc`: a branch pipe of
+`tests/test_ordinary_joint_answers.py` runs 105 pipe, plate and cone joints at 4, 8 and
+12 segments through planning and, where planning answers, applying. 98 of them give the
+face, edge and vertex counts that `a9698fc` (the test's pre-R4 baseline) gave. One answers differently from `a9698fc`: a branch pipe of
 radius 0.3 at offset 0.5 and exactly 90 degrees on 4-segment pipes gives 13 faces, 36 edges
 and 40 vertices (one face with one hole), where `a9698fc` split the pipe face around the
 branch into 18 faces, 49 edges and 56 vertices. The other 6 refuse (next section but one).
 
 ### With an opt-in on
 
-Behaviour is that of `f239304`: every certificate refusal, the seam precondition and the
-full input range apply. The single-pair `query_intersection` never applies the sector
+Behaviour is that of `f239304`: the certificate refusals, the seam precondition and the
+full input range apply. As on `f239304`, the descending-full-turn fallback still applies
+under sector endpoint incidence alone. The single-pair `query_intersection` never applies the sector
 endpoint incidence convention, on any path; when the caller has opted in, it keeps main's
 refusals as well.
 
@@ -101,8 +105,8 @@ refusals as well.
   it is not the answer of the pair with its windows widened by their rounding.
 - On a cylinder with a partial angular window, the nearness bound allows for libm `cos` and
   `sin` errors of about `radius * 2^-51`. Where the tolerance is not much larger than that
-  (for example radius 2^18 and tolerance 1e-10), a contact that main answered before R4 is
-  refused.
+  (for example radius 2^18 and tolerance 1e-10), a contact that main answered before R4 can
+  be refused (not every such contact: the allowance is zero where the angle used is zero).
 
 ### Tests whose expectations changed
 
@@ -139,16 +143,17 @@ A cylinder or cone outside the R4 supported input range is refused with
 | Code | Requirement |
 | --- | --- |
 | `B1` | binary64 storage (Python `float` / NumPy `float64` values and native float64 arrays of shape (3,)) |
-| `B2` | finite values; every nonzero length and the tolerance in [2^-64, 2^64]; every coordinate at most 2^64 in magnitude, and, with an opt-in on, every nonzero coordinate at least 2^-64 |
-| `B3` | model extent at most 2^52 tolerances |
-| `B4` | radius (a cone's larger end radius) and height at least 8 tolerances |
+| `B2` | finite values; every nonzero length and the tolerance in [2^-64, 2^64] in magnitude; every coordinate at most 2^64 in magnitude, and, with an opt-in on, every nonzero coordinate at least 2^-64 in magnitude |
+| `B3` | the largest checked coordinate or length magnitude at most 2^52 tolerances |
+| `B4` | radius (a cone's larger end radius) and height magnitude at least 8 tolerances |
 | `B5` | start angle at most 64 in magnitude |
-| `B6` | sweep greater than 0 and at most one turn |
+| `B6` | sweep magnitude greater than 0 and at most one turn |
 
-PR 73 adds the refusal reasons `angular_loop_closure` and `angular_loop_source` for
-partial material loops. PR 77 refuses a non-finite tolerance and any input type
-outside the allowlist on the reversed-curve checks (Python `float`/`int`, NumPy
-`float64`, tuples and lists of those).
+Partial material loops that PR 73 does not admit refuse with the reasons
+`angular_loop_closure` and `angular_loop_source`. PR 77 refuses a non-finite tolerance
+and any input type outside the allowlist on the reversed-curve checks (exact Python
+`bool`, `int`, `float` and `Fraction`, NumPy bool, integer and floating scalars, tuples and
+lists of those, and plain arrays of those dtypes).
 
 ## History: the audit of `f239304`
 
