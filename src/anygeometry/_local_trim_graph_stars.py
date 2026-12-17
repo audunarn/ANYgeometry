@@ -70,7 +70,34 @@ def _single_span(knots, degree):
 
 
 def _polynomial(weights):
-    return weights is None or len({Q(w) for w in weights}) == 1 and Q(weights[0]) > 0
+    if weights is None:
+        return True
+    flat = [w for row in weights for w in row] if weights and isinstance(weights[0], (tuple, list)) else list(weights)
+    values = {Q(w) for w in flat}
+    return len(values) == 1 and next(iter(values)) > 0
+
+
+def _clamped(knots, degree):
+    knots = tuple(map(Q, knots))
+    return (len(knots) > 2*degree+1 and len(set(knots[:degree+1])) == 1
+            and len(set(knots[-(degree+1):])) == 1 and knots[0] < knots[-1])
+
+
+def _boundary_index(normalized, chart_range, knots, degree):
+    """Net row/column index of the exact boundary iso-curve at a normalized chart coordinate, else None.
+
+    The coordinate is mapped through the support range first; only an exact clamped end knot
+    selects the first or last row (an interior iso-curve or a reversed range never matches blindly).
+    """
+    if not _clamped(knots, degree):
+        return None
+    low, high = map(Q, chart_range)
+    value = low+normalized*(high-low)
+    if value == Q(knots[0]):
+        return 0
+    if value == Q(knots[-1]):
+        return -1
+    return None
 
 
 def _exact_net(curve):
@@ -99,15 +126,17 @@ def _exact_net(curve):
             (u0, v0), (du, dv) = affine
             rows = surface.controls
             if dv == 0 and abs(du) == 1 and v0 in (0, 1) and u0 == (0 if du > 0 else 1):
-                if not _single_span(surface.knots_u, surface.degree_u) or \
+                index = _boundary_index(v0, surface.v_range, surface.knots_v, surface.degree_v)
+                if index is None or not _single_span(surface.knots_u, surface.degree_u) or \
                         tuple(map(Q, surface.u_range)) != (Q(surface.knots_u[0]), Q(surface.knots_u[-1])):
                     return None
-                net = [row[0 if v0 == 0 else -1] for row in rows]
+                net = [row[index] for row in rows]
             elif du == 0 and abs(dv) == 1 and u0 in (0, 1) and v0 == (0 if dv > 0 else 1):
-                if not _single_span(surface.knots_v, surface.degree_v) or \
+                index = _boundary_index(u0, surface.u_range, surface.knots_u, surface.degree_u)
+                if index is None or not _single_span(surface.knots_v, surface.degree_v) or \
                         tuple(map(Q, surface.v_range)) != (Q(surface.knots_v[0]), Q(surface.knots_v[-1])):
                     return None
-                net = list(rows[0 if u0 == 0 else -1])
+                net = list(rows[index])
             else:
                 return None
             if du < 0 or dv < 0:

@@ -171,11 +171,11 @@ def test_same_id_same_endpoints_but_crossing_interiors_refuse():
         certify_trim_graph_stars((below, above), (5, 6, 7, 8, 5, 9, 10, 11))
 
 
-def rim_patch(row, top=None):
+def rim_patch(row, top=None, **options):
     from anygeometry.nurbs import NurbsSurface
     top = top or tuple((x, y, z+1.) for x, y, z in row)
     return NurbsSurface(len(row)-1, 1, (0.,)*len(row)+(1.,)*len(row), (0., 0., 1., 1.),
-                        tuple((p, q) for p, q in zip(row, top)))
+                        tuple((p, q) for p, q in zip(row, top)), **options)
 
 
 def test_tensor_rim_occurrence_is_proven_equal_to_the_bezier_and_a_different_rim_is_not():
@@ -206,12 +206,15 @@ def test_tensor_rim_occurrence_is_proven_equal_to_the_bezier_and_a_different_rim
 def test_bvh_depth_refusal_is_typed_in_both_star_routes():
     policy = replace(DEFAULT_INTERSECTION_QUALIFICATION_POLICY, max_subdivision_depth=1)
     loops, edges = two_squares()
-    with pytest.raises(LocalApproximationNotCertified):
+    from anygeometry._local_clearance_bvh import ClearanceBVHRefused
+    with pytest.raises(LocalApproximationNotCertified) as graph:
         certify_trim_graph_stars(loops, edges, policy=policy)
+    assert type(graph.value.__cause__) is ClearanceBVHRefused
     arch = BezierPath(((0., 0., 0.), (1., .5, 0.), (2., 0., 0.)))
     loop = (arch, line((2, 0), (2, 1)), line((2, 1), (0, 1)), line((0, 1), (0, 0)))
-    with pytest.raises(LocalApproximationNotCertified):
+    with pytest.raises(LocalApproximationNotCertified) as curve:
         certify_curve_stars((loop,), policy=policy)
+    assert type(curve.value.__cause__) is ClearanceBVHRefused
 
 
 def test_line_chart_box_encloses_a_tiny_exact_endpoint_and_keeps_ordinary_boxes():
@@ -225,3 +228,35 @@ def test_line_chart_box_encloses_a_tiny_exact_endpoint_and_keeps_ordinary_boxes(
     ordinary = LinePath((0., 0., 0.), (2., 1., 0.))
     for lo, hi in ((Q(0), Q(1)), (Q(1, 8), Q(1, 4)), (Q(3, 8), Q(1, 2))):
         assert _field_uv_interval(plane, ordinary, lo, hi) == _uv_interval(plane, ordinary, lo, hi)
+
+
+# Codex review of 313a0f3.
+
+def test_rim_row_is_chosen_through_the_support_range_never_from_the_raw_chart_coordinate():
+    from anygeometry.nurbs import NurbsCurve, CurveOnSurface
+    from anygeometry._local_trim_graph_stars import _exact_net
+    row = ((.5, .5, 0.), (1.5, 1.5, 0.), (2.5, .5, 0.))
+    top = ((2.5, .5, 1.), (1.5, -.5, 1.), (.5, .5, 1.))
+    bottom = NurbsCurve(1, (0., 0., 1., 1.), ((0., 0.), (1., 0.)))
+    flipped = CurveOnSurface(rim_patch(row, top, v_range=(1., 0.)), bottom)
+    # Chart v=0 is knot v=1 here: the TOP row, not the bottom one.
+    assert _exact_net(flipped) == tuple(tuple(Q(x) for x in p) for p in top)
+    assert _exact_net(flipped) != _exact_net(BezierPath(row))
+    half = CurveOnSurface(rim_patch(row, top, v_range=(.5, 1.)), bottom)
+    assert _exact_net(half) is None      # chart v=0 is an interior iso-curve
+    weighted = CurveOnSurface(rim_patch(row, weights=((2., 2.),)*3), bottom)
+    assert _exact_net(weighted) == _exact_net(BezierPath(row))   # constant weights are polynomial
+
+
+def test_equivalent_tensor_rim_is_accepted_as_the_shared_edge_in_a_graph():
+    from anygeometry.nurbs import NurbsCurve, CurveOnSurface
+    row = ((.5, .5, 0.), (1.5, 1.5, 0.), (2.5, .5, 0.))
+    plane_loop = (BezierPath(row), line((2.5, .5), (3, .5)), line((3, .5), (3, 0)), line((3, 0), (0, 0)),
+                  line((0, 0), (0, .5)), line((0, .5), (.5, .5)))
+    rim = CurveOnSurface(rim_patch(row), NurbsCurve(1, (0., 0., 1., 1.), ((1., 0.), (0., 0.))))
+    wall = (rim, LinePath((.5, .5, 0.), (.5, .5, 1.)), LinePath((.5, .5, 1.), (2.5, .5, 1.)),
+            LinePath((2.5, .5, 1.), (2.5, .5, 0.)))
+    stars = certify_trim_graph_stars((plane_loop, wall), (5, 1, 2, 3, 4, 6, 5, 7, 8, 9))
+    for index in range(10):
+        covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0
