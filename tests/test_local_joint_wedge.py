@@ -134,6 +134,31 @@ def test_wedge_subdivision_is_charged_to_the_active_qualification_budget():
         CURRENT_WORK.reset(token)
 
 
+def test_cancellation_inside_subdivision_is_a_refusal_not_a_non_admission(monkeypatch):
+    import anygeometry._local_joint_wedge as module
+    monkeypatch.setattr(module, '_CHECK_PERIOD', 1)
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 3:   # the first check made from inside the subdivision
+            raise LocalApproximationNotCertified('cancelled')
+    with pytest.raises(LocalApproximationNotCertified, match='cancelled'):
+        plane_patch_wedges({1: mixed_patch(), 2: GROUND}, {1: (((BezierPath(STRAIGHT), 5),),),
+                           2: (((BezierPath(STRAIGHT), 5),),)}, check=check)
+
+
+def test_reach_must_stay_strictly_inside_the_edge_clearance():
+    from anygeometry._local_joint_wedge import WedgeCertificate, finish_joint_wedges
+    cert = {frozenset((1, 2)): WedgeCertificate(1, 2, 5, Q(1))}
+    limits = {1: Q(1, 64), 2: Q(1, 64)}   # band 1/32, reach 1/16
+    record = finish_joint_wedges(cert, limits, {5: Q(1, 16)+Q(1, 1 << 40)})[frozenset((1, 2))]
+    assert (record.band_upper, record.reach_upper) == (Q(1, 32), Q(1, 16))
+    for clearance in ({5: Q(1, 16)}, {5: Q(1, 32)}, {}):
+        with pytest.raises(LocalApproximationNotCertified, match='joint wedge band exceeds'):
+            finish_joint_wedges(cert, limits, clearance)
+
+
 def test_reversed_transformed_rim_occurrence_must_match_the_patch_exactly():
     base = wall(ARCH, (0., 0., 1.))
     moved = wall(lifted(ARCH, (1., 0., 0.)), (0., 0., 1.))
@@ -263,7 +288,7 @@ def check_promise(result, wall_face, ground, edge):
         assert _planning_limit(result, face) <= limits[face]
     total = record.patch_limit_upper+record.plane_limit_upper
     assert record.band_upper == total/record.slope_lower
-    assert record.reach_upper == record.band_upper+total <= record.edge_clearance_lower
+    assert record.reach_upper == record.band_upper+total < record.edge_clearance_lower
     assert all(limit <= result.clearance_lower/10 for face, matrix, rows in result.face_tiles
                for box, limit, upper in rows)
     return record

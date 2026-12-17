@@ -34,11 +34,19 @@ from .surfaces import Plane
 from ._local_curvature import LocalApproximationNotCertified
 
 JOINT_WEDGE = 'joint_wedge'
+_CHECK_PERIOD = 256   # box visits between caller checks
 _HALF = Q(1, 2)
 
 
 class _NotAdmitted(Exception):
     pass
+
+
+class _Interrupted(Exception):
+    """Carries a caller check or budget refusal past the non-admission handler unchanged."""
+    def __init__(self, error):
+        super().__init__(error)
+        self.error = error
 
 
 @dataclass(frozen=True)
@@ -70,7 +78,7 @@ class JointWedge:
     clearance claim between A and B: the positive tile clearance in the ledger must not be read
     as "no contact" there. Contact inside the reach is the joint itself, to be connected by
     shared nodes on E; any other contact there is the consumer's refusal. The field refuses
-    (typed) when ``reach_upper`` exceeds ``edge_clearance_lower``, the least trim-graph
+    (typed) unless ``reach_upper`` is strictly below ``edge_clearance_lower``, the least trim-graph
     clearance of E's occurrences. That clearance bounds the distance from E to the trim curves
     NOT incident to E, so the reach reaches none of them. Curves that end at E's vertices (the
     patch's side edges, the plane face's neighbouring edges) do enter the reach near those
@@ -222,7 +230,7 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
     """
     from ._local_trim_graph_stars import _exact_net
     from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
-    from .plane_nurbs import PlaneNurbsNotCertified, charge_box, depth_limit
+    from .plane_nurbs import charge_box, depth_limit
     policy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     depth = depth_limit(policy.max_subdivision_depth)
     occurrences = {}
@@ -252,19 +260,24 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
             def step():
                 nonlocal used
                 used += 1
+                try:
+                    charge_box()   # every visit counts against an active qualification budget
+                    if used % _CHECK_PERIOD == 0:
+                        check()
+                except BaseException as error:
+                    raise _Interrupted(error) from None
                 if used > policy.max_boxes_per_pair:
                     raise _NotAdmitted
-                charge_box()   # every visit counts against an active qualification budget
-                if used % 256 == 0:
-                    check()
             try:
                 rim = _exact_net(occurrences[patch][edge][0])
                 other = _exact_net(occurrences[plane][edge][0])
                 if rim is None or other is None or (other != rim and other != rim[::-1]):
                     continue
                 slope = _slope(supports[patch], supports[plane], rim, step, depth)
-            except PlaneNurbsNotCertified:
-                raise   # an exhausted qualification budget is a refusal, not a non-admission
+            except _Interrupted as interrupted:
+                # Cancellation, a caller refusal or an exhausted qualification budget is a
+                # refusal, never a non-admission.
+                raise interrupted.error from None
             except (_NotAdmitted, TypeError, ValueError, OverflowError, ZeroDivisionError, IndexError):
                 continue
             admitted[pair] = WedgeCertificate(patch, plane, edge, slope)
@@ -285,7 +298,7 @@ def finish_joint_wedges(certificates, face_limits, edge_clearances):
         band = (patch_limit+plane_limit)/cert.slope_lower
         reach = band+patch_limit+plane_limit
         clearance = edge_clearances.get(cert.edge)
-        if clearance is None or not reach <= clearance:
+        if clearance is None or not reach < clearance:
             raise LocalApproximationNotCertified('joint wedge band exceeds the trim clearance at its edge')
         records[pair] = JointWedge(cert.patch_face, cert.plane_face, cert.edge, cert.slope_lower,
                                    patch_limit, plane_limit, band, reach, clearance)
