@@ -1,6 +1,9 @@
 # Arc control ownership after splitting
 
-## Owner questions (yes/no, recommended answer first)
+Status on main: implemented and merged in PR 74 (merge `426c4fe`, 2026-12-16). Owner decisions 135 (the split retires
+the replaced control role and keeps the point) and 138 (all four questions below answered as recommended).
+
+## Owner questions (answered yes by owner decision 138)
 
 1. Keep the retired-control record as a kernel extension (`anygeometry:retired_controls`, no schema bump)? **Yes.** A schema-15 attempt changed the version of existing cone/pipe models.
 2. Reuse of a retired point ends its retirement for good (the point-to-edge link is dropped; the edge's replacements stay in `replacement_history`)? **Yes.**
@@ -76,7 +79,7 @@ authored directly as two arcs has plain (unmarked) via points: role
      the r4 split sites are not covered; an attachment removal exposes a point to
      incremental audit via a vertex ownership change.
 
-## Owner questions (open)
+## Owner questions (answered by decision 138; kept as asked)
 
 - Extension record (chosen) versus a schema-version bump: the extension adds a key
   to the document of every model that splits an arc with an authored via (extensions

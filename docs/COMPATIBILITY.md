@@ -1,9 +1,26 @@
 # Compatibility and verification status
 
 The current release is ANYgeometry **0.4.5**, dated **2026-10-01**, with its
-[immutable release ledger](release/anygeometry-0.4.5-ledger.json). It writes
-schema 5 and reads schemas 1–5. Version 0.4.4 retains its schema-4 scope and
-[ledger](release/anygeometry-0.4.4-ledger.json).
+[immutable release ledger](release/anygeometry-0.4.5-ledger.json). It supports
+Python 3.11 or newer, writes schema 5 and reads schemas 1–5. Version 0.4.4
+retains its schema-4 scope and [ledger](release/anygeometry-0.4.4-ledger.json).
+
+## Main after 0.4.5 (not released)
+
+Main carries version 0.4.7 in `pyproject.toml`; neither 0.4.6 nor 0.4.7 has been
+tagged or published, and nothing on this page qualifies them. Differences from
+0.4.5 that a consumer must plan for:
+
+- Python 3.14 or newer (`requires-python = ">=3.14"`); the compiled core wheel is
+  `cp314-abi3`.
+- Required dependencies: `numpy>=1.26`, `psutil>=5.9`, `threadpoolctl>=3.1`.
+- Documents are written at the lowest schema that holds their records (5 to 14);
+  main reads schemas 1–14. See [MIGRATION.md](../MIGRATION.md).
+- R4 (pull requests 70-77) changed some default answers on cylinder and cone faces
+  and refuses some inputs that 0.4.5 answered; most ordinary joints answer as in
+  0.4.5 with every R4 opt-in off, with stated limits. See
+  [R4 default behaviour](R4_DEFAULT_BEHAVIOUR.md).
+- Hosted CI runs Python 3.14 only. See [testing guidance](testing.md).
 
 The [general-intersection contract](general_intersections.md) passed a new
 32-job source gate and 48 installed native meshes. The exact 0.4.5 release
@@ -25,6 +42,9 @@ Their wording must not override the published artifact identity or imply that
 new source changes were included in that artifact.
 
 ## Historical maintenance verification matrix
+
+The Python 3.11–3.14 rows below describe the 2026-09-22 candidate; main now
+requires Python 3.14.
 
 The maintenance implementation at `14e360f5dde8b4125a674df8593a3e4a6d3429bd`
 passed [all 29 hosted jobs](https://github.com/audunarn/ANYgeometry/actions/runs/35708515183)

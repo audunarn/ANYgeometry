@@ -1,5 +1,9 @@
 # Maintenance owner handoffs
 
+Historical record of the 2026-09-22 maintenance (published release then: 0.4.3).
+The versions below are not current; see [compatibility status](COMPATIBILITY.md)
+for the current release and main.
+
 Implementation is confined to ANYgeometry. These are reviewable follow-up
 requirements for the other owners, not edits or messages sent to those owners.
 

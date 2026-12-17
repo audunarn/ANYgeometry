@@ -28,29 +28,28 @@ Reports record the selection, interpreter, command, duration and exit status;
 pytest retains ordinary output and prints the slowest 20 tests. Save reports
 outside the checkout so they do not become inputs to subsequent selection.
 
-On the measured local Windows/Python 3.13 environment, smoke passed 102 tests
+Measured before main moved to Python 3.14, on local Windows/Python 3.13, smoke passed 102 tests
 in 1.21 seconds (2.78 seconds including startup); the full kernel passed 1,099
 in 184.87 seconds. These scopes establish different coverage. Smoke deliberately
 excludes release-authority mutation fixtures, which remain in full kernel CI.
 
 ## Automatic development CI
 
-The **Development** workflow runs on pull requests and updates to main. Kernel
-changes (anything the selector does not narrow) run the complete kernel on Windows
-and Linux/Python 3.13 in three duration-balanced shards per platform; other runtime
-changes (changed test files, coordinate and serialization modules) run the fast tier
-(every test not marked `slow`) in three shards plus the changed test files completely.
-A **Development kernel shards complete** job proves from each shard's report that every
-selected test ran in exactly one shard, and that no test outside the `slow` tier took
-longer than 20 s (otherwise the duration table must be refreshed, below). It builds one
-candidate wheel, check it in isolated Linux and Apple-silicon macOS environments
-with and without Shapely, and exercise installed ANYmesher against candidate and
-released baseline wheels. Import origins, artifact hashes, dependency resolution,
-license checks and consumer failure classification retain their existing rules.
-JUnit results include individual timings. Installed-artifact logs and reports are
-retained. The aggregate **Development gate** fails when an applicable job fails,
-is cancelled or is unexpectedly skipped. Documentation-only changes run change
-classification and whitespace checks, then the aggregate gate.
+The **Development feedback** workflow (`.github/workflows/development.yml`) runs on
+pull requests and on pushes to main. Its one automatic test job runs the curated
+`unit` profile (`python tools/ci_isolated_tests.py --profile unit`; the seven modules
+listed in `tools/ci_test_profiles.py`) on Ubuntu with Python 3.14 under a ten-minute
+cap. The **Development gate** passes when that job passes. This is quick feedback
+only; it is not release acceptance.
+
+When the Development workflow is dispatched by hand (`workflow_dispatch`), it also
+calls the **Integration and installed artifact gates** workflow (`integration.yml`):
+change classification, the integration profile in eight shards each on Ubuntu and
+Windows (Python 3.14), a **Development kernel shards complete** job that checks from
+each shard's report that every selected test was assigned to exactly one shard and
+reported by it, one candidate
+wheel and installed-wheel and mesher consumer checks. The gate then also requires
+the integration jobs. Pull-request and push runs skip them.
 
 For a prose-only follow-up inside a runtime PR, CI can reuse a complete successful
 development run. It checks the same PR/base, every job of `integration.yml` and the Git
@@ -64,8 +63,6 @@ not reused or granted by this mechanism.
 The lookup is inactive at present: `integration.yml` passes an empty base, and
 pull-request runs of the Development workflow do not run the integration jobs.
 
-There are thirteen expanded automatic jobs for runtime changes (six kernel shards).
-The shards cut wall time; acceptance criteria are unchanged.
 
 ## Test tiers, shards and the duration table
 
@@ -79,15 +76,16 @@ tests for the completeness check (`tools/ci_shards.py verify`). Each kernel shar
 its 20 slowest tests to the job summary (`tools/ci_durations.py summary`; a soft
 120 s budget per test is reported, not enforced). Refresh the table when tests become
 slower or new slow tests appear (the shards job reports them), from the JUnit results
-of a green run on main:
+of a green run on main that ran the integration jobs (a dispatched Development or
+Tests run), which retain eight `development-kernel-<os>-<k>` artifacts per platform:
 
 ```console
 gh run download <run-id> --repo audunarn/ANYgeometry --pattern 'development-kernel-*' --dir runs
 w=runs/development-kernel-windows-latest
 u=runs/development-kernel-ubuntu-latest
 python tools/ci_durations.py build --run <run-id> \
-    "windows=$w-1/kernel-results.xml,$w-2/kernel-results.xml,$w-3/kernel-results.xml" \
-    "ubuntu=$u-1/kernel-results.xml,$u-2/kernel-results.xml,$u-3/kernel-results.xml"
+    "windows=$(for k in 1 2 3 4 5 6 7 8; do printf '%s,' "$w-$k/kernel-results.xml"; done | sed 's/,$//')" \
+    "ubuntu=$(for k in 1 2 3 4 5 6 7 8; do printf '%s,' "$u-$k/kernel-results.xml"; done | sed 's/,$//')"
 ```
 
 Each platform takes its shards' JUnit files, comma-separated (merged before use).
@@ -95,19 +93,22 @@ Each platform takes its shards' JUnit files, comma-separated (merged before use)
 
 ## Full qualification
 
-The **Tests** workflow (`ci.yml`) is the final path. It runs weekly on main (Monday
-03:00 UTC) and is dispatched for the exact review branch/head before a release or
-whenever full qualification is needed; each platform x Python lane runs the full suite
-in three duration-balanced shards (five on macOS Intel, which runs about 2x slower), and **pytest shards complete** proves every lane ran
-every test exactly once:
+The **Tests** workflow (`ci.yml`) is the final path and the only automatic run of the
+full suite. It runs weekly on main (Monday 03:00 UTC) and is dispatched for the exact
+review branch/head before a release or whenever full qualification is needed. All its
+lanes use Python 3.14. The full profile runs in sixteen duration-balanced shards each
+on Ubuntu, macOS 15 Apple silicon and macOS 15 Intel, and in sixty-four qualified
+shards on Windows; **pytest shards complete** proves every lane ran every test exactly
+once:
 
 ```console
 gh workflow run ci.yml --repo audunarn/ANYgeometry --ref <review-branch>
 ```
 
-Its 32 jobs, Windows/Linux/macOS architectures, Python 3.11–3.14 kernel matrix,
-minimum dependencies, all installed consumers, native fixtures, timeouts, scientific
-tolerances, source pins and retained evidence are unchanged. Intel macOS downstream
+It also runs the minimum-dependency, planar-absence, wheel, installed-wheel and
+consumer jobs and calls `integration.yml`. The split into development feedback and
+full qualification did not change its native fixtures, timeouts, scientific
+tolerances, source pins or retained evidence. Intel macOS downstream
 native support remains unqualified. Release and support claims require applicable
 full qualification and normal release authority; a green development gate alone
 is insufficient. Numerical/topology changes require their applicable scientific

@@ -38,9 +38,9 @@ most two, so a branch is `s = (-B +- sqrt(B^2 - 4AC)) / (2A)` (a single rational
 * Operations: `evaluate`, `derivative`, `second_derivative`, `bounds` (interval enclosure), `subcurve`
   (including reversal), `transformed`, `roots_on(surface)` (exact, with `None` when the chart lies on the
   surface) and `parameters_of(point)`.
-* Serialization: **schema 6 is written only for a document that stores a `QuadricIntersectionCurve`**; every
-  other document stays schema 5, so schema-5 readers are unaffected. Readers accept schemas 1-6; a schema
-  below 6 refuses the new record.
+* Serialization: a document is written at the lowest schema that holds its records. A
+  `QuadricIntersectionCurve` needs schema 6, so a reader below 6 refuses it; a document with no record that
+  needs schema 6 or later stays schema 5. Main reads schemas 1-14 (table in [MIGRATION.md](../MIGRATION.md)).
 
 ## How a support pair is solved
 

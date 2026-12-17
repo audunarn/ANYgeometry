@@ -46,8 +46,9 @@ world_metres = world_mm / 1000  # Explicit output-unit conversion, exactly once.
 
 Automation converts unit-bearing inputs into model units before using this
 mapping. Its `model_local`/`world` names, unit rules and protocol version 1 stay
-unchanged. Geometry schema 4 gains no fields or migration requirement.
+unchanged. The helpers add no fields to the geometry document and need no
+migration.
 
-These APIs are maintenance additions under Unreleased. The published 0.4.3
-wheel does not acquire them retroactively. CAD owners must accept an exact
+These APIs were first released in 0.4.4. The published 0.4.3 wheel does not
+have them. CAD owners must accept an exact
 updated source/artifact before adopting the [owner handoff](OWNER_HANDOFFS.md).

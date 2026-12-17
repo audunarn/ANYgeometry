@@ -1,6 +1,11 @@
 # General intersection contract
 
-The geometry implementation is published as 0.4.5. Use the
+The geometry implementation is published as 0.4.5 (the latest release). Main has
+moved on since: it requires Python 3.14, writes schemas 5-14 and, after R4, refuses
+some cylinder and cone inputs that 0.4.5 answers (see
+[compatibility status](COMPATIBILITY.md) and
+[R4 default behaviour](R4_DEFAULT_BEHAVIOUR.md)); the evidence on this page was not
+rerun for main. Use the
 [release and consumer handoff](general_intersections_release_handoff.md) for
 exact commits, wheel hashes, current qualification and outstanding consumer
 gates. The development evidence below retains its original source scope;

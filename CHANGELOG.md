@@ -4,9 +4,102 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- New public `declare_prepared_sheet(model, face_ids, *, source, ...)`: adds a structural sheet to an exact
-  `clone_prepared_geometry(geometry)` clone and keeps the clone's owner source lineage, atomically. Opt-in, sheets only;
-  epoch clones are refused and `GeometryModel.add_sheet` still invalidates the lineage. See `docs/PREPARED_SHEET_DECLARATION.md`.
+`pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
+published; the latest release is 0.4.5. The entries below are on main only.
+
+- R4 certified cylinder and cone decisions (PR 70, final fixes PR 72). The full R4 routes are
+  opt-in context managers, off by default, but some default answers changed and some inputs
+  are refused with typed errors (`TrimMembershipRefusal`, `AngularPatchRefusal`,
+  `R4SupportRefusal` and its subclasses; all are `GeometryError`). Default cone and cylinder
+  projection is slower than before R4. Geometry documents gain
+  records that need schema versions 9-14 (interior edges 9, `rational_conic_span` 10,
+  `retained_cylinder_branch` 11, `algebraic_trim_span` 12, interior-edge provenance
+  `cone_cylinder_graph` 13 and `tangent_generator` 14). A document is still written at the
+  lowest version that holds its records, so documents without them keep their earlier version.
+  Details: [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Ordinary joints answer again with every opt-in off (owner decision 150). Where an R4
+  certificate refuses a plane/cylinder or cylinder/cylinder pair because it found no exact
+  contact for the one published, or because the exact parallel verdict is a gap within the
+  tolerance, the pre-R4 record is published if it is a single point or a ruling of nonzero
+  length whose point or two ends lie within the tolerance of both stored supports (or the
+  pair runs a descending full turn, as before). These answers are tolerance-based, not
+  proved; the diagnostics counter `r4_unproved_main_answers` counts them. With every opt-in
+  off there is also no plane/cylinder seam precondition, an undecided outgoing order falls
+  back to the pre-R4 order, and `B2` no longer refuses coordinates below 2^-64. With any
+  opt-in on, behaviour is as before this change. Of 105 test joints, 98 give the pre-R4 counts and one
+  (a 4-segment offset branch) keeps the one-hole answer it has had since R4; six
+  12-segment pipe joints still refuse, and with very tight tolerances at large radii on a
+  partial window a contact can be refused. Pipes across a real gap and coaxial radii equal only within tolerance still
+  do not join. See [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Strict audit (owner decision 143): a vertex is excused as an edge end only when it is
+  within the vertex coincidence tolerance of that end, in metres. An unshared vertex near an
+  edge end but farther from it than that tolerance, and within the edge's incidence tolerance,
+  is now reported as `AuditCode.VERTEX_EDGE_T_JUNCTION`, or as
+  `AuditCode.INTENTIONAL_COINCIDENCE` where an ownership intent declares it (before, a vertex 9e-9 m from the end of a 100 m edge at a 1e-9 m
+  tolerance was certified). `audit_changed_region` also reports the vertex pair the excuse
+  relies on. The change can add findings and removes none.
+- `query_same_support_material_disjoint_interiors` (owner decision 145): a hole bounded by
+  quadratic pcurves (for example a circular opening next to a material seam) is admitted when
+  exact control-hull tests prove it simple, strictly inside its outer loop and clear of the
+  other holes; before, the query did not decide such faces. An admitted hole is left out of
+  the decision: material of the other face inside it does not make the faces disjoint, so the
+  answer can still be `False`. Curved outer loops, cubic
+  pcurves, partial pcurve domains, curved holes that touch or overlap the outer loop or each
+  other, and curved holes that share a vertex with anything else in either face stay
+  undecided.
+- Local approximation clearance (`query_local_approximation_field`, owner decision 144, PR 79). Spline
+  (`BezierPath`) trim edges on planar faces get exact local bounds, so such selections can now certify. When selected
+  faces share a trim edge, its occurrences count once if they are proved to be one curve (identical definitions, or
+  the same exact Bezier control net up to reversal); junctions are decided by source vertex, not by coincident
+  position, and each (own, branch) pair at a junction is certified separately. New typed refusals
+  (`LocalApproximationNotCertified`), among them: shared source edge occurrences that are not proved one curve or
+  disagree at an endpoint, an ambiguous endpoint correspondence, trim graph curves that meet at a point that is not
+  one source vertex, and a face whose own loops and shared edges do not join two visits to one source vertex. Selections with straight trims and no shared edges keep their results, except
+  where the earlier float box of a straight boundary tile missed an exact endpoint. Faces joined along an edge that
+  pass the trim stage can still refuse, now in the later spatial stage (`whole-tile sheet/contact clearance
+  unresolved`).
+- Sector endpoint incidence for plane/cylinder rulings (PR 71):
+  `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
+  (owner decisions 134, 137). Default answers are unchanged. Process-parallel planning workers
+  run with it off, so a parallel plan can refuse where a serial plan with the opt-in answers.
+  See [sector endpoint incidence](docs/SECTOR_ENDPOINT_INCIDENCE.md).
+- Partial material loops (slots, saddles, pierced tubes, branch windows) on cylinders are
+  certified and planned where they were refused before (PR 73). Loops it does not admit can
+  still refuse (for example predicates `angular_loop_closure`, `angular_loop_source`, `partial_trim_source`); full-turn charts keep their earlier
+  refusal. See [partial loop certification](docs/PARTIAL_LOOP_CERTIFICATION.md).
+- Arc control after `split_edge` (PR 74): splitting an arc whose via point was authored
+  retires that control role (`VertexRole.RETIRED_CONTROL`, `GeometryModel.retired_controls`)
+  and keeps the point and any other role it has; authored points are never deleted (owner decisions 135, 138). The
+  record is stored as the kernel extension `anygeometry:retired_controls`, with no schema
+  change. Models that never split an arc are unchanged. See
+  [arc control ownership](docs/ARC_CONTROL_OWNERSHIP.md).
+- Faster default cone and cylinder projection (PR 75): bit-identical on 48,778 results,
+  cone 7.0x and cylinder 4.7x faster than at the PR 70 merge, still about 6-8x slower than
+  before R4.
+- Reversed curves (PR 77): a reversed curve keeps a link to its authored curve
+  (`reversal_of`, not stored in documents) and the planning paths decide reversed copies on
+  the authored curve; other paths read the reversed copy as before. The reversed-curve checks
+  refuse a non-finite tolerance and any input type outside an allowlist (exact Python
+  `bool`/`int`/`float`/`Fraction` and NumPy bool, integer and floating scalars; tuples and lists of those; plain
+  arrays of those dtypes) with a typed error (owner decisions 140, 141).
+- New public `declare_prepared_sheet(model, face_ids, *, source, ...)` (owner decision 148): adds a structural sheet to
+  an exact `clone_prepared_geometry(geometry)` clone and keeps the clone's owner source lineage. Opt-in, sheets only;
+  epoch clones are refused and `GeometryModel.add_sheet` still invalidates the lineage. A refusal or a failure before
+  publication undoes the declaration's own changes (an edit that caller code makes during the call is not undone); change hooks run after publication, and an edit a hook makes is a later edit
+  that makes the lineage stale. Member declarations, epoch clones and lineage through `apply_intersections` are not
+  covered. See [prepared sheet declaration](docs/PREPARED_SHEET_DECLARATION.md).
+- Known limits on main:
+  - Strict audit, declared junctions (owner decision 158): a declaration covers relations within
+    max(the parameter floor, 1e-10 by default, of the member length; the effective length tolerance) along each member, so a second, undeclared
+    crossing that close can be hidden (5 nm on a 50 m member, 50 nm on 500 m). Unchanged since before R4.
+  - Opted-in parallel planning can fall back to serial on Python 3.14 after code has read
+    `GeometryError.__annotations__` (any `@dataclass` subclass does): the host's code pin then differs from a fresh
+    worker's. This affects speed only; results are the same.
+- Python 3.14 or newer is required (`requires-python = ">=3.14"`, PR 65); 0.4.5 supported
+  3.11 and newer. The compiled core wheel is `cp314-abi3`.
+- `psutil>=5.9` and `threadpoolctl>=3.1` are required dependencies (used by the planner),
+  in addition to NumPy.
+
 - Quadratic route stations: `query_prepared_material_boundary_chords(..., exact_stations=True)` publishes interior
   station literals (uv and xyz) as the single nearest binary64 of the exact rational station; quadratic certification
   requires exactly that rounding. Default requests are unchanged.
@@ -18,8 +111,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   periodic seams are refused. Linear T3/Q4 behaviour and results are unchanged. Design: `docs/QUADRATIC_MATERIAL_CONTRACT_DESIGN.md`.
 - R4 supported input range: a cylinder or cone outside it is refused at entry
   (`TrimMembershipRefusal`, predicate `input_range`, reason `B1`-`B6`): binary64 storage; lengths, coordinates and
-  tolerance in [2^-64, 2^64]; extent at most 2^52 tolerances; radius and height at least 8 tolerances; start angle at
-  most 64 in magnitude; sweep at most one turn.
+  tolerance in [2^-64, 2^64] (with every opt-in off a coordinate may be smaller, see the ordinary-joint entry); largest
+  checked coordinate or length at most 2^52 tolerances; radius and height magnitude at least 8 tolerances; start angle
+  at most 64 in magnitude; sweep magnitude greater than 0 and at most one turn.
 - Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
   `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no
   planning-layer change and no result change.
