@@ -3,8 +3,9 @@
 ``GeometryModel.add_sheet`` is an ordinary mutation and invalidates the live source lineage of a clone,
 because that lineage is bound to the complete document state. This owner operation performs the same
 declaration itself: it stages the sheet on a detached copy, verifies that nothing but the sheet's own
-structural records changed, and re-pins the unchanged source routes to the published state. Every
-refusal and failure leaves the model's definitions and its lineage entry as they were.
+structural records changed, and re-pins the unchanged source routes to the published state. A
+refusal, or a failure before publication, leaves the model's definitions and its lineage entry as
+they were; publication is the commit point, so an error raised after it does not undo the sheet.
 """
 from __future__ import annotations
 
