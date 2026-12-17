@@ -139,15 +139,15 @@ def planes_in_a_row(count, coincident=()):
     return model, tuple(faces)
 
 
-def test_two_planes_sharing_a_straight_edge_pass_trim_clearance_and_stop_at_spatial_stage():
+def test_two_planes_sharing_a_straight_edge_pass_trim_clearance_and_the_spatial_stage():
     # Regression (decision 144): on f239304 the pooled trim stage refused
-    # ('nonlocal/contact trim clearance unresolved'). Now the shared edge counts once; the
-    # selection reaches the inter-face spatial stage, which has no rule for faces joined
-    # along an edge yet and refuses typed there (owner decision pending).
+    # ('nonlocal/contact trim clearance unresolved'). Now the shared edge counts once. Until
+    # decision 153 (L18 S1) the spatial stage then refused ('whole-tile sheet/contact clearance
+    # unresolved'); same-plane faces joined along the edge are now admitted exactly.
     from anygeometry.local_approximation_field import query_local_approximation_field
     model, faces = planes_in_a_row(2)
-    with pytest.raises(LocalApproximationNotCertified, match='whole-tile sheet/contact clearance unresolved'):
-        query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+    result = query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+    assert result.clearance_lower > 0
 
 
 def test_coincident_distinct_edges_still_refuse_in_the_trim_graph_stage():

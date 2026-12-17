@@ -457,6 +457,8 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
     stars=()
 
+    same_plane=frozenset()
+
     occurrence_edges=tuple(edge for face,support,curve,edge in curve_occurrences)
 
     if len(set(occurrence_edges))!=len(occurrence_edges):
@@ -472,6 +474,14 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
         stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check,faces=tuple(loop_faces))
 
         clearance=min(star.clearance_lower for star in stars)
+
+        if not sweep_unions:
+
+            # Decision 153 (L18 S1): same-plane faces joined along shared edges, admitted exactly.
+
+            from ._local_same_plane import same_plane_pairs
+
+            same_plane=same_plane_pairs(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},check=check)
 
     elif all_straight:
 
@@ -497,7 +507,7 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
         {row[0]:hull for row,hull in zip(inputs,bounds)},curvatures,
 
-        connect_intent=connect_intent,check=numeric_callback,initial_work=sum(c.boxes for _,_,c in curvatures),contact_registry=contact_registry,numerical_boundary=boundary,span_atlases=span_atlases,plane_covers=plane_covers,sweep_unions=sweep_unions)
+        connect_intent=connect_intent,check=numeric_callback,initial_work=sum(c.boxes for _,_,c in curvatures),contact_registry=contact_registry,numerical_boundary=boundary,span_atlases=span_atlases,plane_covers=plane_covers,sweep_unions=sweep_unions,same_plane_pairs=same_plane)
 
     face_tiles=[];ledger=[]
 
