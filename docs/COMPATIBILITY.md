@@ -17,7 +17,8 @@ tagged or published, and nothing on this page qualifies them. Differences from
 - Documents are written at the lowest schema that holds their records (5 to 14);
   main reads schemas 1–14. See [MIGRATION.md](../MIGRATION.md).
 - R4 (pull requests 70-77) changed some default answers on cylinder and cone faces
-  and refuses some joints that 0.4.5 answered. See
+  and refuses some inputs that 0.4.5 answered; most ordinary joints answer as in
+  0.4.5 with every R4 opt-in off, with stated limits. See
   [R4 default behaviour](R4_DEFAULT_BEHAVIOUR.md).
 - Hosted CI runs Python 3.14 only. See [testing guidance](testing.md).
 

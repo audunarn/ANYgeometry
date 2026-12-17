@@ -8,15 +8,46 @@ All notable user-visible changes to ANYgeometry are documented here.
 published; the latest release is 0.4.5. The entries below are on main only.
 
 - R4 certified cylinder and cone decisions (PR 70, final fixes PR 72). The full R4 routes are
-  opt-in context managers, off by default, but some default answers changed and some joints
-  that earlier code answered are now refused with typed errors (`TrimMembershipRefusal`,
-  `AngularPatchRefusal`, `R4SupportRefusal` and its subclasses; all are `GeometryError`).
-  Default cone and cylinder projection is slower than before R4. Geometry documents gain
+  opt-in context managers, off by default, but some default answers changed and some inputs
+  are refused with typed errors (`TrimMembershipRefusal`, `AngularPatchRefusal`,
+  `R4SupportRefusal` and its subclasses; all are `GeometryError`). Default cone and cylinder
+  projection is slower than before R4. Geometry documents gain
   records that need schema versions 9-14 (interior edges 9, `rational_conic_span` 10,
   `retained_cylinder_branch` 11, `algebraic_trim_span` 12, interior-edge provenance
   `cone_cylinder_graph` 13 and `tangent_generator` 14). A document is still written at the
-  lowest version that holds its records, so documents without them keep their earlier version. Details, the refused joints
-  and the open owner decision: [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+  lowest version that holds its records, so documents without them keep their earlier version.
+  Details: [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Ordinary joints answer again with every opt-in off (owner decision 150). Where an R4
+  certificate refuses a plane/cylinder or cylinder/cylinder pair, the pre-R4 record is
+  published if it is a single point or ruling within the tolerance of both stored patches
+  (or the pair runs a descending full turn, as before). These answers are tolerance-based, not
+  proved; the diagnostics counter `r4_unproved_main_answers` counts them. With every opt-in
+  off there is also no plane/cylinder seam precondition, an undecided outgoing order falls
+  back to the pre-R4 order, and `B2` no longer refuses coordinates below 2^-64. With any
+  opt-in on, behaviour is unchanged. Of 105 test joints, 99 give the pre-R4 counts; six
+  12-segment pipe joints still refuse, and very tight tolerances at large radii on a partial
+  window refuse. Pipes across a real gap and coaxial radii equal only within tolerance still
+  do not join. See [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Strict audit (owner decision 143): a vertex is excused as an edge end only when it is
+  within the vertex coincidence tolerance of that end, in metres. An unshared vertex near an
+  edge end but farther from it than that tolerance is now reported as
+  `AuditCode.VERTEX_EDGE_T_JUNCTION` (before, a vertex 9e-9 m from the end of a 100 m edge at a 1e-9 m
+  tolerance was certified). `audit_changed_region` also reports the vertex pair the excuse
+  relies on. The change can add findings and removes none.
+- `query_same_support_material_disjoint_interiors` (owner decision 145): a hole bounded by
+  quadratic pcurves (for example a circular opening next to a material seam) is admitted when
+  exact control-hull tests prove it simple, strictly inside its outer loop and clear of the
+  other holes; before, the query did not decide such faces. Curved outer loops, cubic
+  pcurves, partial pcurve domains, curved holes that touch or overlap the outer loop or each
+  other, and curved holes that share a vertex with anything else in either face stay
+  undecided.
+- Local approximation clearance (`query_local_approximation_field`, owner decision 144):
+  spline (`BezierPath`) trim edges on planar faces get exact local bounds, and an edge shared
+  by several selected faces counts once when its occurrences are proved to be the same curve;
+  points where three or more edges meet are certified separately. Selections without shared
+  edges keep their results, except where the earlier float box of a straight boundary tile
+  missed an exact endpoint. Faces joined along an edge still refuse, now in the later spatial
+  stage (`whole-tile sheet/contact clearance unresolved`).
 - Sector endpoint incidence for plane/cylinder rulings (PR 71):
   `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
   (owner decisions 134, 137). Default answers are unchanged. Process-parallel planning workers
@@ -56,7 +87,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   periodic seams are refused. Linear T3/Q4 behaviour and results are unchanged. Design: `docs/QUADRATIC_MATERIAL_CONTRACT_DESIGN.md`.
 - R4 supported input range: a cylinder or cone outside it is refused at entry
   (`TrimMembershipRefusal`, predicate `input_range`, reason `B1`-`B6`): binary64 storage; lengths, coordinates and
-  tolerance in [2^-64, 2^64]; extent at most 2^52 tolerances; radius and height at least 8 tolerances; start angle at
+  tolerance in [2^-64, 2^64] (with every opt-in off a coordinate may be smaller, see the ordinary-joint entry); extent at most 2^52 tolerances; radius and height at least 8 tolerances; start angle at
   most 64 in magnitude; sweep at most one turn.
 - Fix: parallel planning was declined (and ran serially) since RS-1, because two constant lookups in
   `exact_predicates` were module dicts the planning ledger does not register. They are now immutable; no

@@ -123,13 +123,14 @@ published. Moving to it needs these steps:
    one, so update readers before exchanging documents. Arc control retirement
    after `split_edge` is stored as the kernel extension
    `anygeometry:retired_controls` and does not raise the schema.
-3. **New typed refusals.** R4 refuses some cylinder and cone inputs and joints
-   that 0.4.5 answered. The refusals are subclasses of `GeometryError`, so
-   existing `except GeometryError` handlers still catch them; code that expected
-   a result for those joints must handle the refusal. Reversed-curve checks
-   refuse a non-finite tolerance and input types outside an allowlist. The list
-   of affected joints and the open owner decision are in
-   [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+3. **New typed refusals.** R4 refuses some cylinder and cone inputs that 0.4.5
+   answered. With every R4 opt-in off, most ordinary joints answer as in 0.4.5,
+   but some still refuse (six 12-segment pipe joints, and very tight tolerances
+   at large radii). The refusals are subclasses of `GeometryError`, so existing
+   `except GeometryError` handlers still catch them; code that expected a result
+   for those inputs must handle the refusal. Reversed-curve checks refuse a
+   non-finite tolerance and input types outside an allowlist. Details and limits
+   are in [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
 4. **Quadratic material cells.** Callers that certify T6/Q8 cells must request
    chords with `query_prepared_material_boundary_chords(..., exact_stations=True)`.
    Default requests are unchanged.

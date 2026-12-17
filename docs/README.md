@@ -28,7 +28,7 @@ sections that name a release or a date keep that scope.
 | [QUADRATIC_MATERIAL_CONTRACT_DESIGN.md](QUADRATIC_MATERIAL_CONTRACT_DESIGN.md) | Quadratic (T6/Q8) material source cells |
 | [QUADRATIC_STATION_DESIGN.md](QUADRATIC_STATION_DESIGN.md) | Quadratic cells: rational stations |
 | [QUADRIC_INTERSECTIONS.md](QUADRIC_INTERSECTIONS.md) | Cone supports and quadric intersection branches |
-| [R4_DEFAULT_BEHAVIOUR.md](R4_DEFAULT_BEHAVIOUR.md) | R4 default answers, typed refusals and refused joints on main (open owner decision) |
+| [R4_DEFAULT_BEHAVIOUR.md](R4_DEFAULT_BEHAVIOUR.md) | R4 default answers, ordinary joints with every opt-in off, known limits and typed refusals |
 | [SECTOR_ENDPOINT_INCIDENCE.md](SECTOR_ENDPOINT_INCIDENCE.md) | Sector endpoint incidence (R4, opt-in) |
 | [general_intersections.md](general_intersections.md) | General intersection contract (evidence for 0.4.5) |
 | [loft.md](loft.md) | Ruled loft construction |

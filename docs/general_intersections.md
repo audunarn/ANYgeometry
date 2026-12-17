@@ -2,7 +2,7 @@
 
 The geometry implementation is published as 0.4.5 (the latest release). Main has
 moved on since: it requires Python 3.14, writes schemas 5-14 and, after R4, refuses
-some cylinder and cone joints that 0.4.5 answers (see
+some cylinder and cone inputs that 0.4.5 answers (see
 [compatibility status](COMPATIBILITY.md) and
 [R4 default behaviour](R4_DEFAULT_BEHAVIOUR.md)); the evidence on this page was not
 rerun for main. Use the
