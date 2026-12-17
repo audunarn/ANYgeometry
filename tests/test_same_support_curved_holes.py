@@ -6,6 +6,7 @@ is proved simple. It is then left out of the disjointness decision, which is sou
 because a hole only removes material. Everything else stays unknown (``False``).
 """
 from dataclasses import replace
+from fractions import Fraction
 
 import pytest
 
@@ -301,3 +302,68 @@ def test_shared_seam_contacts_are_those_of_the_same_faces_without_the_hole():
     plain = ledger([])
     assert plain[0] is True and any(row[0] == 'edge' for row in plain[1])
     assert ledger([DISK]) == plain
+
+
+# ------------------------------- found by independent review of b487ea3
+
+
+class _LyingCurve(NurbsCurve):
+    """Reports its first control as its start, whatever its domain says."""
+
+    __slots__ = ()
+
+    def exact_point(self, parameter):
+        if parameter == 0:
+            return tuple(Fraction(value) for value in self.controls[0])
+        return NurbsCurve.exact_point(self, parameter)
+
+
+def test_pcurve_subclass_cannot_vouch_for_its_own_endpoints():
+    model = GeometryModel()
+    first = face(model, rectangle(0., .5), [DISK])
+    edge = model.edges[model.faces[first].holes[0][0].edge]
+    controls, weights = DISK[0]
+    curve = _LyingCurve(2, K2, controls, weights, (2.**-8, 1.))
+    assert curve.exact_point(0) == tuple(map(Fraction, controls[0]))
+    assert NurbsCurve.exact_point(curve, 0) != curve.exact_point(0)
+    object.__setattr__(edge, 'curve', CurveOnSurface(SUPPORT, curve))
+    with pytest.raises(_Unsupported):
+        _domain(model, model.faces[first], SUPPORT, lambda: None, lambda curve: None)
+
+
+@pytest.mark.parametrize('shared', [False, True], ids=['own-vertex', 'vertex-of-the-other-face'])
+def test_hole_on_a_vertex_of_the_other_face_is_refused(shared):
+    # The fit tolerance lets the hole's east point use a vertex 2e away from it.
+    e = 2.**-29
+    model = GeometryModel()
+    second = face(model, rectangle(.5+e, 1., .5, 1.))
+    corner = model.edges[model.faces[second].loop[0].edge].start
+    rows = circle(.34375, .5, .15625-e)
+    ids = list(model.add_points(tuple((*controls[0], 0.) for controls, _ in rows)))
+    if shared:
+        spare = ids[2]
+        ids[2] = corner
+        with model.transaction():
+            model.remove_vertex(spare)
+    edges = tuple(OrientedEdge(model.add_curve(ids[i], ids[(i+1) % 4],
+        CurveOnSurface(SUPPORT, NurbsCurve(2, K2, controls, weights))), True)
+        for i, (controls, weights) in enumerate(rows))
+    first = face(model, rectangle(0., .5))
+    with model.transaction():
+        model._put_entity('face', replace(model.faces[first], holes=(edges,)))
+    assert not model.validate_topology()
+    contacts = []
+    answer = _query_material_pair(model, model.handle('face', first), model.handle('face', second),
+                                  contact_ledger=contacts)
+    assert answer is (not shared)
+    assert query(model, model.handle('face', second), model.handle('face', first)) is (not shared)
+
+
+def test_hole_on_a_vertex_of_its_own_outer_loop_is_refused():
+    model = GeometryModel()
+    first = face(model, rectangle(0., .5), [DISK])
+    loaded = model.faces[first]
+    edge = model.edges[loaded.holes[0][0].edge]
+    object.__setattr__(edge, 'start', model.edges[loaded.loop[0].edge].start)
+    with pytest.raises(_Unsupported):
+        _domain(model, loaded, SUPPORT, lambda: None, lambda curve: None)

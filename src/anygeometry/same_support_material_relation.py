@@ -304,6 +304,31 @@ def _positive_weights(weights):
     return weights is None or all(type(w) is float and 0.0 < w < float('inf') for w in weights)
 
 
+def _is_curved_hole(view, ring, support):
+    return type(support) is NurbsSurface and any(
+        type(view.edges[use.edge].curve) is CurveOnSurface and view.edges[use.edge].curve.pcurve.degree == 2
+        for use in ring)
+
+
+def _ring_vertices(view, ring):
+    return {vertex for use in ring for vertex in (view.edges[use.edge].start, view.edges[use.edge].end)}
+
+
+def _require_private_curved_holes(views, faces, support):
+    """No curved hole may use a vertex of anything else in either face.
+
+    The fit tolerance lets an arc end off its vertex, so hull clearance does not
+    exclude shared topology, and an omitted hole contributes no contact rows.
+    """
+    rings = [(view, ring, i > 0 and _is_curved_hole(view, ring, support))
+             for view, face in zip(views, faces)
+             for i, ring in enumerate((view.faces[face.id].loop, *view.faces[face.id].holes))]
+    for i, (view, ring, curved) in enumerate(rings):
+        for other_view, other, other_curved in rings[i+1:]:
+            if (curved or other_curved) and _ring_vertices(view, ring) & _ring_vertices(other_view, other):
+                raise _Unsupported()
+
+
 def _hole_hull(view, use, support, tick):
     """Exact ``(start, end, controls)`` of one hole edge whose arc lies in the hull of ``controls``."""
     tick()
@@ -314,7 +339,10 @@ def _hole_hull(view, use, support, tick):
             or curve.transform != tuple(tuple(float(i == j) for j in range(4)) for i in range(4))):
         raise _Unsupported()
     pcurve = curve.pcurve
-    if (pcurve.degree not in (1, 2) or len(pcurve.controls) != pcurve.degree+1
+    from .nurbs import NurbsCurve
+    # Exact type: the hull statements are about the canonical evaluation law.
+    if (type(pcurve) is not NurbsCurve or pcurve.domain != (pcurve.knots[0], pcurve.knots[-1])
+            or pcurve.degree not in (1, 2) or len(pcurve.controls) != pcurve.degree+1
             or not _positive_weights(pcurve.weights)):
         raise _Unsupported()
     controls = tuple(tuple(map(Q, point)) for point in pcurve.controls)
@@ -423,9 +451,9 @@ def _require_curved_holes(view, rings, loops, support, tick):
 
 def _domain(view, face, support, tick, pin_curve):
     rings = (face.loop, *face.holes)
-    curved = {i for i, ring in enumerate(rings) if i and type(support) is NurbsSurface
-              and any(type(view.edges[use.edge].curve) is CurveOnSurface
-                      and view.edges[use.edge].curve.pcurve.degree == 2 for use in ring)}
+    curved = {i for i, ring in enumerate(rings) if i and _is_curved_hole(view, ring, support)}
+    if curved:
+        _require_private_curved_holes((view,), (face,), support)
     loops = tuple(_loop(view, loop, support, tick, pin_curve)
                   for i, loop in enumerate(rings) if i not in curved)
     for i, first in enumerate(loops):
@@ -650,6 +678,7 @@ def _query_material_pair(model, first_face, second_face, *, cancellation_check=N
                 from .planar_exact import ExactPlane
                 ExactPlane.from_plane(support)
             domains = tuple(_domain(view, view.faces[face.id], support, tick, pin_curve) for view, face in zip(views, faces))
+            _require_private_curved_holes(views, faces, support)
             result = _reduced_winding(_reduced_segments(domains, tick), tick)
             if result and contact_ledger is not None:
                 contact_ledger.extend(_existing_contacts(domains, tick))
