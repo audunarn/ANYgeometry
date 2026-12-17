@@ -24,7 +24,8 @@ published; the latest release is 0.4.5. The entries below are on main only.
   proved; the diagnostics counter `r4_unproved_main_answers` counts them. With every opt-in
   off there is also no plane/cylinder seam precondition, an undecided outgoing order falls
   back to the pre-R4 order, and `B2` no longer refuses coordinates below 2^-64. With any
-  opt-in on, behaviour is unchanged. Of 105 test joints, 99 give the pre-R4 counts; six
+  opt-in on, behaviour is unchanged. Of 105 test joints, 98 give the pre-R4 counts and one
+  (a 4-segment offset branch) keeps the one-hole answer it has had since R4; six
   12-segment pipe joints still refuse, and very tight tolerances at large radii on a partial
   window refuse. Pipes across a real gap and coaxial radii equal only within tolerance still
   do not join. See [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
@@ -41,36 +42,30 @@ published; the latest release is 0.4.5. The entries below are on main only.
   pcurves, partial pcurve domains, curved holes that touch or overlap the outer loop or each
   other, and curved holes that share a vertex with anything else in either face stay
   undecided.
-- Local approximation clearance (`query_local_approximation_field`, owner decision 144):
-  spline (`BezierPath`) trim edges on planar faces get exact local bounds, and an edge shared
-  by several selected faces counts once when its occurrences are proved to be the same curve;
-  points where three or more edges meet are certified separately. Selections without shared
-  edges keep their results, except where the earlier float box of a straight boundary tile
-  missed an exact endpoint. Faces joined along an edge still refuse, now in the later spatial
-  stage (`whole-tile sheet/contact clearance unresolved`).
-- Sector endpoint incidence for plane/cylinder rulings (PR 71):
-  `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
-  (owner decisions 134, 137). Default answers are unchanged. Process-parallel planning workers
-  run with it off, so a parallel plan can refuse where a serial plan with the opt-in answers.
-  See [sector endpoint incidence](docs/SECTOR_ENDPOINT_INCIDENCE.md).
-- Partial material loops (slots, saddles, pierced tubes, branch windows) on cylinders are
-  certified and planned where they were refused before (PR 73). New refusal reasons
-  `angular_loop_closure` and `angular_loop_source`; full-turn charts keep their earlier
-  refusal. See [partial loop certification](docs/PARTIAL_LOOP_CERTIFICATION.md).
-- Arc control after `split_edge` (PR 74): splitting an arc whose via point was authored
-  retires that control role (`VertexRole.RETIRED_CONTROL`, `GeometryModel.retired_controls`)
-  and keeps the point; authored points are never deleted (owner decisions 135, 138). The
-  record is stored as the kernel extension `anygeometry:retired_controls`, with no schema
-  change. Models that never split an arc are unchanged. See
-  [arc control ownership](docs/ARC_CONTROL_OWNERSHIP.md).
-- Faster default cone and cylinder projection (PR 75): bit-identical on 48,778 results,
-  cone 7.0x and cylinder 4.7x faster than at the PR 70 merge, still about 6-8x slower than
-  before R4.
-- Reversed curves (PR 77): a reversed curve keeps a link to its authored curve
-  (`reversal_of`, not stored in documents) and the planning paths decide reversed copies on
-  the authored curve; other paths read the reversed copy as before. The reversed-curve checks
-  refuse a non-finite tolerance and any input type outside an allowlist (Python `float`/`int`,
-  NumPy `float64`, tuples and lists of those) with a typed error (owner decisions 140, 141).
+- DRAFT, finalise when the L18 pull request merges (source 646bb79): local approximation clearance
+  (`query_local_approximation_field`, owner decision 144). Spline (`BezierPath`) trim edges on planar faces get exact
+  local bounds. When selected faces share a trim edge, its occurrences count once if they are proved to be one curve
+  (identical definitions, or the same exact Bezier control net up to reversal); junctions are decided by source vertex,
+  not by coincident position, and each (own, branch) pair at a junction is certified separately. New typed refusals
+  (`LocalApproximationNotCertified`), among them: shared source edge occurrences that are not proved one curve or
+  disagree at an endpoint, an ambiguous endpoint correspondence, trim graph curves that meet at a point that is not
+  one source vertex, and a trim face that passes through one source vertex more than once. Selections without shared
+  edges keep their results, except where the earlier float box of a straight boundary tile missed an exact endpoint.
+  Faces joined along an edge still refuse, now in the later spatial stage (`whole-tile sheet/contact clearance
+  unresolved`).
+- New public `declare_prepared_sheet(model, face_ids, *, source, ...)` (owner decision 148): adds a structural sheet to
+  an exact `clone_prepared_geometry(geometry)` clone and keeps the clone's owner source lineage. Opt-in, sheets only;
+  epoch clones are refused and `GeometryModel.add_sheet` still invalidates the lineage. A refusal or a failure before
+  publication leaves the clone as it was; change hooks run after publication, and an edit a hook makes is a later edit
+  that makes the lineage stale. Member declarations, epoch clones and lineage through `apply_intersections` are not
+  covered. See [prepared sheet declaration](docs/PREPARED_SHEET_DECLARATION.md).
+- Known limits on main:
+  - Strict audit, declared junctions (owner decision 158): a declaration covers relations within
+    max(1e-10 of the member length, the effective length tolerance) along the member, so a second, undeclared
+    crossing that close can be hidden (5 nm on a 50 m member, 50 nm on 500 m). Unchanged since before R4.
+  - Opted-in parallel planning can fall back to serial on Python 3.14 after code has read
+    `GeometryError.__annotations__` (any `@dataclass` subclass does): the host's code pin then differs from a fresh
+    worker's. This affects speed only; results are the same.
 - Python 3.14 or newer is required (`requires-python = ">=3.14"`, PR 65); 0.4.5 supported
   3.11 and newer. The compiled core wheel is `cp314-abi3`.
 - `psutil>=5.9` and `threadpoolctl>=3.1` are required dependencies (used by the planner),

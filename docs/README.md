@@ -77,6 +77,7 @@ living document win.
 | [PREPARED_MIXED_SHEET_NETWORK.md](PREPARED_MIXED_SHEET_NETWORK.md) | Prepared mixed Sheet network receipt |
 | [PREPARED_MODEL_SCOPE.md](PREPARED_MODEL_SCOPE.md) | Complete persisted owner-input scope |
 | [PREPARED_PLANAR_MEMBER_SHEET_NETWORK.md](PREPARED_PLANAR_MEMBER_SHEET_NETWORK.md) | Prepared planar Member/Sheet network |
+| [PREPARED_SHEET_DECLARATION.md](PREPARED_SHEET_DECLARATION.md) | `declare_prepared_sheet`: a sheet on a prepared clone that keeps source lineage |
 | [PREPARED_SHEET_JOINT_COMPONENT.md](PREPARED_SHEET_JOINT_COMPONENT.md) | Prepared Sheet joint component |
 | [PREPARED_VERTEX_PREIMAGES.md](PREPARED_VERTEX_PREIMAGES.md) | Prepared vertex identity ancestry |
 | [REFERENCE_AND_IDENTITY_MODEL.md](REFERENCE_AND_IDENTITY_MODEL.md) | Reference and identity model |

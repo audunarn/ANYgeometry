@@ -1,10 +1,9 @@
 # R4: default behaviour on main
 
-Status: living document, written 2026-12-17. It describes `main` after the merge of the
-ordinary-joint fix (owner decisions 150 and 151, branch commit `304983b` on top of
-`f239304`). **Update the status line with the merge commit; until that merge, main
-(`f239304`) refuses the joints listed under "Ordinary joints" instead of answering them.**
-This is the one place the other documents point to for R4 default behaviour.
+Status: living document, written 2026-12-17 against `main` `00f4062` (pull request 78,
+owner decisions 150 and 151), which added the ordinary-joint answers below. Before
+`00f4062`, main refused those joints. This is the one place the other documents point to
+for R4 default behaviour.
 
 ## What R4 is
 
@@ -79,8 +78,11 @@ Pipes across a real gap (1e-8 or 1e-6) are not joined, and coaxial pipes whose r
 equal only within tolerance (1 against 1+1e-10 or 1+1e-12) still refuse.
 
 `tests/test_ordinary_joint_answers.py` plans and applies 105 pipe, plate and cone joints
-at 4, 8 and 12 segments. 99 of them give the face, edge and vertex counts that `a9698fc`
-(the last main before R4) gave. The other 6 refuse (next section but one).
+at 4, 8 and 12 segments. 98 of them give the face, edge and vertex counts that `a9698fc`
+(the last main before R4) gave. One answers differently from `a9698fc`: a branch pipe of
+radius 0.3 at offset 0.5 and exactly 90 degrees on 4-segment pipes gives 13 faces, 36 edges
+and 40 vertices (one face with one hole), where `a9698fc` split the pipe face around the
+branch into 18 faces, 49 edges and 56 vertices. The other 6 refuse (next section but one).
 
 ### With an opt-in on
 
@@ -157,5 +159,5 @@ eccentric pipes (`input_range: B2`), pipe/pipe T joints at 60, 45 and 30 degrees
 (`isolated_correspondence`, and `cut_not_inside_a_piece` for branch radius 0.5 at 12
 segments), plate/pipe axial joints (`ruling_count`), touching parallel pipes
 (`record_count`) and pipe/cone T joints (`outgoing_order`). The fix above addresses these
-classes; the 12-segment cases are among the known limits. That none answered only after R4
-held for those 99 cases only.
+classes; the 12-segment cases are among the known limits. That no answer changed apart
+from refusals held for those 99 cases only (see the 4-segment offset branch above).

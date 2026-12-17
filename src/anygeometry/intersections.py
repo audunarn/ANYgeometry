@@ -3253,11 +3253,12 @@ def _query_face_face(
             return cap
     from .r4_default_ordering import require_plane_seam
     from .r4_angular_patch import AngularPatchRefusal
+    from .r4_unproved_answer import opt_in_on
 
     planes = ((first_plane, second_surface), (second_plane, first_surface))
     try:
         for plane, angular in planes:
-            if plane is not None and type(angular) is Cylinder:
+            if plane is not None and type(angular) is Cylinder and opt_in_on():
                 require_plane_seam(plane, angular, geometry.tolerance.length,
                                    tuple(sorted((first.id, second.id))), incident=False)
     except AngularPatchRefusal as error:
@@ -4432,7 +4433,14 @@ def query_intersection(
     face IDs remain accepted compatibility forms and are normalized before
     dispatch.  Unsupported operand pairs return a typed fail-closed result.
     """
+    # The single-pair classifier never applies the sector endpoint incidence convention (docs/SECTOR_ENDPOINT_INCIDENCE.md)
+    # on any path; an opted-in caller still gets main's refusals instead of the default route's unproved answers.
+    from .r4_unproved_answer import single_pair_scope
+    with single_pair_scope():
+        return _query_intersection(geometry, first, second, qualification=qualification)
 
+
+def _query_intersection(geometry, first, second, *, qualification=None):
     if not isinstance(geometry, GeometryModel):
         raise TypeError("query_intersection needs a GeometryModel")
     qualified_policy = (

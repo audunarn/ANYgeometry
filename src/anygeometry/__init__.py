@@ -140,6 +140,7 @@ from .cylinder_charts import (
 from .closure import ModelClosure, extract_model_closure
 from .closure import model_closure_to_dict, model_closure_from_dict
 from .closure_source import qualify_model_closure_source
+from .prepared_sheet_declaration import declare_prepared_sheet
 from .cancellation import CancellationSignal, is_cancellation_signal
 from .component_partition import (
     IndependentComponent, ComponentMergeReason, ComponentRefusal, ComponentPartition,
@@ -446,6 +447,7 @@ __all__ = [
     "query_prepared_native_material_reference_scope",
     "validate_prepared_native_material_reference_scope_binding",
     "clone_prepared_geometry",
+    "declare_prepared_sheet",
     "set_prepared_face_corners",
     "TrimmedSurfaceChart",
     "TrimmedSurfaceCharts",
