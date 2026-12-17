@@ -107,8 +107,7 @@ def test_same_document_as_add_sheet(case):
     plain = model.clone(preserve_identity=True)
     expected = plain.add_sheet([face], name='temporary')
     assert declare(source, model, [face], name='temporary') == expected
-    assert g.to_dict(model)['structural'] == g.to_dict(plain)['structural']
-    assert g.to_dict(model)['id_state'] == g.to_dict(plain)['id_state']
+    assert g.to_dict(model) == g.to_dict(plain)
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -161,6 +160,87 @@ def test_later_owner_split_composes_with_the_declaration():
         Plane((.6, 0., 0.), (0., 1., 0.), (0., 0., 1.))), policy='imprint')
     regions = g.query_material_surface_regions(model, sorted(model.faces))
     assert len(query_local_field_transport(source, model, regions).footprints) == 2
+
+
+def _unowned_nurbs_source():
+    import test_closure_source_transfer as closure_tests
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(GeometryModel, 'add_sheet', lambda *a, **k: None)
+        source, face, _ = closure_tests.source_fixture()
+    return source, face
+
+
+def test_clone_already_split_by_an_owner_is_no_longer_an_exact_clone():
+    source, face = _unowned_nurbs_source()
+    model = g.clone_prepared_geometry(source)
+    g.apply_plane_split(model, g.plan_plane_split(model, [face],
+        Plane((.6, 0., 0.), (0., 1., 0.), (0., 0., 1.))), policy='imprint')
+    assert transfer._prepared_partition_context(model)[2]          # lineage itself is current
+    assert_refused_unchanged(source, model, sorted(model.faces)[:1], 'exact clone_prepared_geometry')
+
+
+def test_route_registered_later_by_closure_qualification_is_not_a_clone_route():
+    source, _ = make('ruled')
+    closure = g.extract_model_closure(source, [source.handle('face', 1)], include_features=False)
+    origin = closure.working_model
+    model = g.clone_prepared_geometry(origin)
+    other = g.extract_model_closure(source, [source.handle('face', 1)], include_features=False)
+    from dataclasses import replace as _replace
+    from anygeometry.identity import EntityHandle
+    def rebase(handle):
+        return EntityHandle(model.model_id, handle.kind, handle.id)
+    other = _replace(other, working_model=model,
+                     source_to_work={k: rebase(v) for k, v in other.source_to_work.items()},
+                     work_to_source={rebase(k): v for k, v in other.work_to_source.items()})
+    issued = transfer._LINKS[model]
+    g.qualify_model_closure_source(source, other)
+    assert transfer._LINKS[model] is not issued and transfer._LINKS[model][0][0]() is source
+    assert_refused_unchanged(source, model, [1], 'exact clone_prepared_geometry')
+
+
+def test_policy_subclass_is_refused():
+    class Watching(g.SheetTopologyPolicy):
+        pass
+
+    source, model, face = prepared()
+    assert_refused_unchanged(source, model, [face], 'SheetTopologyPolicy', policy=Watching())
+
+
+def test_name_subclass_is_refused():
+    class Name(str):
+        pass
+
+    source, model, face = prepared()
+    assert_refused_unchanged(source, model, [face], 'name', name=Name('x'))
+
+
+def test_interrupt_after_the_commit_point_keeps_sheet_and_lineage_together(monkeypatch):
+    from anygeometry import r4_trim_membership
+    source, model, face = prepared()
+    real = r4_trim_membership.observing_change
+    links = transfer._LINKS[model]
+
+    def interrupted():
+        # publication has finished once the model is notifying its hooks about the re-pinned state
+        if model._notifying_hooks and transfer._LINKS.get(model) is not links:
+            raise KeyboardInterrupt
+        return real()
+
+    monkeypatch.setattr(r4_trim_membership, 'observing_change', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        declare(source, model, [face])
+    monkeypatch.undo()
+    assert len(model.sheets) == 1
+    assert len(transport(source, model).footprints) == 1
+
+
+def test_edit_made_by_a_change_hook_is_a_later_edit():
+    source, model, face = prepared()
+    model.add_change_hook(lambda change: source.add_points(((5., 5., 5.),)))
+    sheet = declare(source, model, [face])
+    assert sheet in model.sheets
+    with pytest.raises(GeometryError, match=STALE):
+        transport(source, model)
 
 
 def test_ancestor_route_is_kept_as_well():
@@ -301,8 +381,9 @@ def test_call_from_a_change_hook_is_refused():
 @pytest.mark.parametrize('faces,options', [
     ([], {}), ([999], {}), ([1, 1], {}), ([1], {'part_id': 999}),
     ([1], {'orientations': (1, 1)}), ([1], {'orientations': (0,)}),
+    ([1], {'orientations': 1}), (1, {}), ([1], {'name': None}), ([1], {'policy': object()}),
 ])
-def test_invalid_sheet_arguments_roll_back(faces, options):
+def test_invalid_sheet_arguments_are_refused_without_change(faces, options):
     source, model, face = prepared()
     assert face == 1
     assert_refused_unchanged(source, model, faces, None, **options)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from .errors import GeometryError
 from .model import GeometryModel
+from .structural import SheetTopologyPolicy
 from .native_support_snapshots import capture_native_supports
 from .preparation_epochs import _epoch_plan_required
 from . import prepared_material_source_transfer as transfer
@@ -62,12 +63,16 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
 
     ``model`` must come from ``clone_prepared_geometry(geometry)`` in its default (exact) mode, and
     ``source`` must be a live model from which ``model`` currently holds an owner-issued source route.
-    The other arguments are those of :meth:`GeometryModel.add_sheet`. Returns the new sheet ID.
+    The other arguments are those of :meth:`GeometryModel.add_sheet`, with a plain ``str`` name and an
+    unsubclassed ``SheetTopologyPolicy``. Returns the new sheet ID. Declare sheets before any other owner
+    operation on the clone: after a split or a closure qualification it is no longer an exact clone.
 
     Vertices, edges, faces and native supports are unchanged, and the source routes keep their owners
     and their face and edge mappings. A model or source that changed since the lineage was issued is
     refused, as is one that changes during the call. On any failure the model's definitions, allocator
-    state, revision and lineage are unchanged and no change hook runs.
+    state, revision and lineage are unchanged and no change hook runs. Publication is the commit point:
+    change hooks run after it, an edit a hook makes is a later edit, and an interruption delivered after
+    it leaves the sheet and its lineage in place together.
 
     Receipts issued before the call are bound to the earlier state and must be queried again. The
     change set seen by hooks is that of an owner publication.
@@ -77,12 +82,12 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
     if (model._transaction_journal is not None or model._notifying_hooks
             or source._transaction_journal is not None):
         raise GeometryError("sheet declaration requires idle committed models")
-    if model not in transfer._EXACT_CLONES or _epoch_plan_required(model):
-        raise GeometryError("sheet declaration requires an exact clone_prepared_geometry(geometry) clone")
     links = transfer._LINKS.get(model)
+    if links is None or transfer._EXACT_CLONES.get(model) is not links or _epoch_plan_required(model):
+        raise GeometryError("sheet declaration requires an exact clone_prepared_geometry(geometry) clone")
     current = transfer._state(model)
     owners = []
-    for owner, original, bound, mapping, edge_map in links or ():
+    for owner, original, bound, mapping, edge_map in links:
         ancestor = owner()
         # A collected ancestor cannot be compared with its recorded state.
         if ancestor is None or bound != current or transfer._state(ancestor) != original:
@@ -97,10 +102,17 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
             raise GeometryError("source or prepared geometry changed during the sheet declaration")
 
     # Caller-supplied iterables can run caller code: read them once, then recheck every operand.
-    faces = tuple(face_ids)
+    if type(name) is not str:
+        raise GeometryError("sheet declaration name must be a plain string")
+    if policy is not None and type(policy) is not SheetTopologyPolicy:
+        raise GeometryError("sheet declaration policy must be a SheetTopologyPolicy")
+    try:
+        faces = tuple(face_ids)
+        made = orientations if orientations is None else tuple(orientations)
+    except TypeError as error:
+        raise GeometryError("sheet declaration face IDs and orientations must be ordered sequences") from error
     options = {"part_id": part_id, "name": name,
-               "orientations": orientations if orientations is None or isinstance(orientations, (str, bytes))
-               else tuple(orientations)}
+               "orientations": orientations if isinstance(orientations, (str, bytes)) else made}
     if policy is not None:
         options["policy"] = policy
     unchanged(current)
@@ -123,18 +135,24 @@ def declare_prepared_sheet(model, face_ids, *, source, part_id=None, name="", po
         if (transfer._LINKS.get(model) is not links
                 or any(transfer._state(ancestor) != original for ancestor, original in owners)):
             raise GeometryError("source or prepared geometry changed during the sheet declaration")
+        repinned = tuple((owner, original, published, mapping, edge_map)
+                         for owner, original, _, mapping, edge_map in links)
         try:
-            transfer._LINKS[model] = tuple((owner, original, published, mapping, edge_map)
-                                           for owner, original, _, mapping, edge_map in links)
+            transfer._LINKS[model] = repinned
+            transfer._EXACT_CLONES[model] = repinned
         except BaseException:
             transfer._LINKS[model] = links
+            transfer._EXACT_CLONES[model] = links
             raise
 
     from .translational_imprint import _publish_qualified
     try:
         _publish_qualified(model, staged, None, checksum, register=register)
     except BaseException:
-        if transfer._LINKS.get(model) is not links:
+        # Before the commit point the publisher has restored the model; restore the lineage with it.
+        # After it, sheet and re-pinned lineage are both published and stay together.
+        if model.revision == current[0]:
             transfer._LINKS[model] = links
+            transfer._EXACT_CLONES[model] = links
         raise
     return sheet_id

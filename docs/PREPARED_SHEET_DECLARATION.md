@@ -17,11 +17,13 @@ regions = g.query_material_surface_regions(work, [face_id], source_tensors=True)
 transport = query_local_field_transport(source, work, regions)
 ```
 
-`face_ids`, `part_id`, `name`, `policy` and `orientations` are those of `add_sheet`. The new sheet ID is returned.
+`face_ids`, `part_id`, `name`, `policy` and `orientations` are those of `add_sheet`, with a plain `str` name and an
+unsubclassed `SheetTopologyPolicy`. The new sheet ID is returned.
 
 ## What is checked
 
-- `work` was issued by `clone_prepared_geometry` in exact mode, and not from an epoch clone.
+- `work` was issued by `clone_prepared_geometry` in exact mode, not from an epoch clone, and no other owner
+  operation (a split, a closure qualification) has published new source routes for it. Declare sheets first.
 - Every source route of `work` is bound to its current state, every routed model is alive and unchanged, and
   exactly one route comes from `source`.
 - The sheet is staged on a detached copy first. Vertices, edges, faces, native supports and every other document
@@ -40,6 +42,9 @@ A refusal or failure leaves the clone's definitions, revision, ID allocation and
 change hook runs. (An edit that caller code makes itself during the call is the caller's and is not undone.)
 
 ## Scope
+
+Publication of the sheet and its lineage is the commit point. Change hooks run after it, so an edit that a hook
+makes to either model is a later edit and makes the lineage stale in the usual way.
 
 Receipts issued before the call are bound to the earlier state and must be queried again. The declaration does
 not extend any other receipt: an intersection preparation receipt goes stale as with `add_sheet`. Member
