@@ -251,15 +251,31 @@ def certify_trim_graph_stars(loops, edges, *, check=lambda: None, policy=None):
             join((offset+k, 1), (offset+(k+1) % len(loop), 0))
         offset += len(loop)
     for members in groups.values():
+        first = members[0]
         for member in members[1:]:
+            if ends[first][0] != ends[first][1]:
+                # Distinct end positions: position fixes the endpoint correspondence.
+                for end in (0, 1):
+                    join((member, end), (first, 0 if ends[member][end] == ends[first][0] else 1))
+                continue
+            # Both ends at one position: the correspondence needs the occurrences' direction.
+            # Identical definitions run the same way; otherwise exact nets decide; a net equal
+            # to its own reverse leaves it ambiguous (refuse rather than merge vertices).
+            if signatures[member] == signatures[first]:
+                direction = 1
+            else:
+                a, b = _exact_net(curves[first]), _exact_net(curves[member])
+                if a is None or b is None or a == a[::-1]:
+                    raise LocalApproximationNotCertified('shared source edge endpoint correspondence is ambiguous')
+                direction = 1 if a == b else -1 if a == b[::-1] else 0
+                if not direction:
+                    raise LocalApproximationNotCertified('shared source edge endpoint correspondence is ambiguous')
             for end in (0, 1):
-                for first_end in (0, 1):
-                    if ends[member][end] == ends[members[0]][first_end]:
-                        join((member, end), (members[0], first_end))
+                join((member, end), (first, end if direction > 0 else 1-end))
     for vertex, nodes in incidences.items():
-        guarded()
         if len({root(node) for node in nodes}) != 1:
             raise LocalApproximationNotCertified('trim graph curves meet at a point that is not one source vertex')
+    guarded()   # the junction check runs no callback; one live check covers it
 
     pending = [(k, Q(j, 8), Q(j+1, 8), 0) for k in range(len(curves)) for j in range(8)]
     stars = []

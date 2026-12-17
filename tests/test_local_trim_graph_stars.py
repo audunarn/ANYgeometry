@@ -317,3 +317,33 @@ def test_shared_edge_used_forward_in_both_loops_passes_the_junction_check():
     triangle = polygon(((0, 0), (2, 0), (1, 1)))
     stars = certify_trim_graph_stars((square, triangle), (1, 2, 3, 4, 1, 5, 6))
     assert min(star.clearance_lower for star in stars) > 0
+
+
+# Codex junction review round 1: a shared edge whose two ends are at one position.
+
+TEARDROP = ((0., 0., 0.), (1., 2., 0.), (-1., 2., 0.), (0., 0., 0.))
+
+
+def test_shared_edge_with_both_ends_at_one_position_keeps_its_endpoint_roles():
+    # Both loops pass the teardrop's position twice (a pinch per loop). Joining each end of the
+    # shared cubic to both ends of the other occurrence merged the pinch's two vertices.
+    cubic = BezierPath(TEARDROP)
+    below = (cubic, line((0, 0), (1, -1)), line((1, -1), (-1, -1)), line((-1, -1), (0, 0)))
+    right = (BezierPath(TEARDROP[::-1]), line((0, 0), (3, 1)), line((3, 1), (3, 0)), line((3, 0), (0, 0)))
+    with pytest.raises(LocalApproximationNotCertified, match='not one source vertex'):
+        certify_trim_graph_stars((below, right), (1, 2, 3, 4, 1, 5, 6, 7))
+
+
+def test_shared_closed_single_curve_loop_still_certifies():
+    # One closed teardrop bounds an inner face and the hole of an outer face. The hole's copy is a
+    # different (reversed) definition, so the direction comes from the exact nets (-1). A closed
+    # net equal to its own reverse would be ambiguous and refuses; such a curve traces out and
+    # back and is refused by the star stage anyway, so that branch is defensive only.
+    inner = (BezierPath(TEARDROP),)
+    outer = polygon(((-2, -1), (2, -1), (2, 3), (-2, 3)))
+    hole = (BezierPath(TEARDROP[::-1]),)
+    stars = certify_trim_graph_stars((inner, outer, hole), (1, 2, 3, 4, 5, 1))
+    for index in range(6):
+        covered(stars, index)
+    assert min(star.clearance_lower for star in stars) > 0
+
