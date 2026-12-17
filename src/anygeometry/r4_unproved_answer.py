@@ -16,9 +16,6 @@ leaves material of the other branch uncovered), so it still refuses (open owner 
 Every other refusal stands, and with an opt-in on (an R4 context, or sector endpoint incidence) every refusal stands, as
 on main. The answer is not proved: code that reads a certificate as a proof must call the certificate itself.
 
-Stated limit: the azimuth of a point against a cylinder window is a double ``atan2`` with a rounding margin of about
-``1e-14 * max(1, |window ends|)`` radians; at a tolerance below that margin times the radius a contact at a window end is
-refused (fail closed).
 """
 from __future__ import annotations
 
@@ -36,9 +33,6 @@ _GAP_WITHIN_TOLERANCE = frozenset({"external cylinder gap reaches the pair toler
                                    "axial cylinder gap reaches the pair tolerance"})
 #: Bits of the outward square-root bounds in ``_sqrt_bounds``.
 _SQRT_BITS = 128
-#: Relative error bound of the azimuth ``atan2`` of two correctly rounded coordinates and of its reduction against a
-#: window of stored angles up to ``scale`` (a generous multiple of the double unit roundoff 2^-53).
-_AZIMUTH_ULPS = 64
 
 
 def opt_in_on():
@@ -73,17 +67,28 @@ def _sqrt_bounds(value):
 
 
 def _distance_bound(support, point):
-    """An upper bound (exact rational) of the distance from ``point`` to the stored plane or cylinder patch, or None.
+    """An upper bound (exact rational) of the distance from ``point`` to the stored plane or round cylinder patch, or
+    None.
 
-    Plane: the exact distance to the plane through the stored origin with the exact normal ``u x v``. Cylinder: the
-    length of a path to the patch, radially to the cylinder, then along the axis into the height range, then around
-    the circle into the angular window; radial and axial terms are exact with outward square-root bounds, the arc is a
-    double ``atan2`` with the margin ``_AZIMUTH_ULPS``."""
+    Plane: the exact distance to the plane through the stored origin with the exact normal ``u x v``.
+
+    Cylinder: the round patch of the R4 certificates (radius ``r`` about the exact stored axis ``a``, the axial range
+    ``h a`` for ``h`` between 0 and the height, the window measured in the exact frame ``e1``, ``e2``: ``e1`` the stored
+    radial ``u`` made perpendicular to ``a`` and unit, ``e2 = a/|a| x e1``). The bound is the distance to one patch point
+    plus two error terms. The point ``Q = o + r (c u + s v) + h a`` uses the stored ``u`` and ``v = fl(a x u)``, an
+    angle ``theta`` in the stored window and ``c, s`` its libm cosine and sine; ``|X - Q|`` is exact with an outward
+    square-root bound. The round point at the same ``theta`` and ``h`` differs from ``Q`` by at most
+    ``r (|cos - c| |u| + |sin - s| |v|) + r (|u - e1| + |v - e2|)``, bounded by ``r (|u| + |v|) 2^-51`` (libm within 2
+    ulps) and ``r K`` with ``|u - e1| <= |u.a|/|a| + |u.u - 1| + (u.a)^2/(a.a)`` and
+    ``|v - e2| <= |v - a x u| + |a.a - 1| |u| + |u - e1|`` (all exact rationals). Doubles only choose ``theta`` and
+    ``h``: the bound holds for any choice."""
     from .exact_predicates import exact
     from .surfaces import Cylinder
     if not all(math.isfinite(float(value)) for value in (*point, *support.origin)):
         return None
-    offset = tuple(p-o for p, o in zip(_exact_vector(point), _exact_vector(support.origin), strict=True))
+    target = _exact_vector(point)
+    origin = _exact_vector(support.origin)
+    offset = tuple(p-o for p, o in zip(target, origin, strict=True))
     if not isinstance(support, Cylinder):
         (ux, uy, uz), (vx, vy, vz) = _exact_vector(support.u_vector), _exact_vector(support.v_vector)
         normal = (uy*vz-uz*vy, uz*vx-ux*vz, ux*vy-uy*vx)
@@ -92,33 +97,47 @@ def _distance_bound(support, point):
             return None
         along = _dot(offset, normal)
         return _sqrt_bounds(along*along/norm_squared)[1]
-    axis = _exact_vector(support.axis)
+    axis, radial = _exact_vector(support.axis), _exact_vector(support.radial_direction)
+    circumferential = _exact_vector(support.circumferential_direction)
     aa = _dot(axis, axis)
     radius, height = exact(float(support.radius)), exact(float(support.height))
-    if aa == 0 or radius <= 0:
+    if aa == 0 or radius <= 0 or not all(math.isfinite(float(x)) for x in (*circumferential, height)):
         return None
-    along = _dot(offset, axis)
-    rho_low, rho_high = _sqrt_bounds(max(Fraction(0), _dot(offset, offset)-along*along/aa))
-    radial = max(rho_high-radius, radius-rho_low, Fraction(0))
-    norm_low, norm_high = _sqrt_bounds(aa)
-    z_low, z_high = (along/norm_high, along/norm_low) if along >= 0 else (along/norm_low, along/norm_high)
-    low, high = sorted((Fraction(0), height))
-    axial = max(low-z_low, z_high-high, Fraction(0))
+    # Choose the patch parameters (doubles; any choice gives a bound).
+    along = float(_dot(offset, axis)/aa)
+    fraction = min(1., max(0., along/float(height))) if float(height) != 0 else 0.
+    x, y = float(_dot(offset, radial)), float(_dot(offset, circumferential))
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(fraction)):
+        return None
     start, sweep = float(support.start_angle), float(support.sweep_angle)
-    arc = Fraction(0)
+    theta = math.atan2(y, x)
     if abs(sweep) < 2*math.pi:
-        x = float(_dot(offset, _exact_vector(support.radial_direction)))
-        y = float(_dot(offset, _exact_vector(support.circumferential_direction)))
-        if not (math.isfinite(x) and math.isfinite(y)):
-            return None
-        begin, end = sorted((start, start+sweep))
-        margin = _AZIMUTH_ULPS*2.**-53*max(1., abs(begin), abs(end))
+        low, high = sorted((exact(start), exact(start)+exact(sweep)))
+        begin = float(low)
         turn = 2*math.pi
-        beyond = (math.atan2(y, x)-begin) % turn         # from the window's start, in [0, turn)
-        gap = max(0., min(beyond-(end-begin), turn-beyond))
-        if not (gap == 0. and margin < min(beyond, end-begin-beyond)):
-            arc = exact(gap+margin)*radius*(1+Fraction(1, 2**40))
-    return radial+axial+arc
+        theta = begin+(theta-begin) % turn
+        if exact(theta) > high:
+            past, before = theta-float(high), begin+turn-theta
+            theta = float(high) if past <= before else begin
+        while exact(theta) > high:
+            theta = math.nextafter(theta, -math.inf)
+        while exact(theta) < low:
+            theta = math.nextafter(theta, math.inf)
+    c, s = exact(math.cos(theta)), exact(math.sin(theta))
+    level = exact(fraction)*height
+    patch = tuple(o+radius*(c*u+s*v)+level*a for o, u, v, a in zip(origin, radial, circumferential, axis, strict=True))
+    gap = tuple(t-q for t, q in zip(target, patch, strict=True))
+    distance = _sqrt_bounds(_dot(gap, gap))[1]
+    u_norm, v_norm = _sqrt_bounds(_dot(radial, radial))[1], _sqrt_bounds(_dot(circumferential, circumferential))[1]
+    a_low = _sqrt_bounds(aa)[0]
+    ua = _dot(radial, axis)
+    u_off = abs(ua)/a_low+abs(_dot(radial, radial)-1)+ua*ua/aa
+    cross = (axis[1]*radial[2]-axis[2]*radial[1], axis[2]*radial[0]-axis[0]*radial[2],
+             axis[0]*radial[1]-axis[1]*radial[0])
+    v_drift = _sqrt_bounds(sum((w-z)**2 for w, z in zip(circumferential, cross, strict=True)))[1]
+    v_off = v_drift+abs(aa-1)*u_norm+u_off
+    trig = radius*(u_norm+v_norm)*Fraction(1, 2**51)
+    return distance+trig+radius*(u_off+v_off)
 
 
 def _near(support, point, tolerance):

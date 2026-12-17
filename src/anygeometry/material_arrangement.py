@@ -164,8 +164,10 @@ def _unsupported_default_refusal(error) -> bool:
 def _undecided_default_order(error) -> bool:
     """The default angular outgoing order could not separate a tangent junction's rays: main's atan2/curvature order
     decides it, as before R4 (owner decision 2026-12-17). A cone apex junction that mixes regular and collapsed
-    endpoints still refuses (owner decision 2026-12-09, "accept refusal")."""
-    return isinstance(error, _r4_trim.TrimMembershipRefusal) and error.predicate == "outgoing_order"
+    endpoints still refuses (owner decision 2026-12-09, "accept refusal"). With an opt-in on it refuses, as on main."""
+    from .r4_unproved_answer import opt_in_on
+    return (isinstance(error, _r4_trim.TrimMembershipRefusal) and error.predicate == "outgoing_order"
+            and not opt_in_on())
 
 
 def _identical_carrier(support, source) -> bool:

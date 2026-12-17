@@ -319,3 +319,27 @@ def test_the_sector_incidence_opt_in_keeps_main_refusals_in_the_batch_planner():
     with experimental_sector_endpoint_incidence():
         with pytest.raises(GeometryError, match=r"ruling_count \(published 1, exact 0\)"):
             plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+
+
+@pytest.mark.parametrize("level, support, tolerance", [
+    # Codex r3 High 1: the stored axis is not unit; the patch ends at height * |axis|, 0.011 from the ruling's end.
+    (1., ((2.**46, 2.**46, -2.**-54), (1., 1., 0.), (0., 0., 1.), 1., 2.**44), .01),
+    # Codex r3 High 2: the stored radial direction is not perpendicular to the exact axis; the azimuth is off by 0.07.
+    (-1., ((0., 2.**50, 2.**-54), (1., 1., 0.), (1., 0., 0.), 1., 2.**48, 0., 1.6), .1),
+])
+def test_nearness_is_measured_on_the_round_support(level, support, tolerance):
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.r4_legacy_plane_cylinder import LegacyPlaneCylinderRefusal
+    from anygeometry.surfaces import Cylinder, Plane
+    with pytest.raises(LegacyPlaneCylinderRefusal):
+        plane_cylinder_support(Plane((0., 0., level), (1., 0., 0.), (0., 1., 0.)), Cylinder(*support),
+                               tolerance=tolerance)
+
+
+def test_the_sector_incidence_opt_in_keeps_the_strict_outgoing_order():
+    # Codex r3 Medium: with the opt-in on, the undecided tangent order refuses, as on main.
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    model = CASES["pipe and cone n=4"]()
+    with experimental_sector_endpoint_incidence():
+        with pytest.raises(GeometryError, match="outgoing_order"):
+            plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
