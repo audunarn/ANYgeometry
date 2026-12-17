@@ -194,6 +194,11 @@ def require_supported_range(face_id, support, tolerance=None, positions=()):
         raise TrimMembershipRefusal(face_id, "input_range", bound)
 
 
+def _contexts_on():
+    from .r4_unproved_answer import opt_in_on
+    return opt_in_on()
+
+
 def _unsupported_bound(support, tolerance, positions):
     import numpy as np
 
@@ -206,9 +211,13 @@ def _unsupported_bound(support, tolerance, positions):
             or any(type(array) is not np.ndarray or array.dtype.type is not np.float64
                    or not array.dtype.isnative or array.shape != (3,) for array in arrays)):
         return "B1"
-    sized = [abs(float(value)) for value in lengths]
-    sized += [abs(float(value)) for array in (support.origin, *positions) for value in array]
-    if (any(value != 0 and not 2.0**-64 <= value <= 2.0**64 for value in sized)
+    magnitudes = [abs(float(value)) for value in lengths]
+    coordinates = [abs(float(value)) for array in (support.origin, *positions) for value in array]
+    sized = magnitudes+coordinates
+    # A coordinate below 2^-64 is rounding residue of a zero (``3*cos(pi/2)`` products), not a scale: with both R4
+    # contexts off it is accepted, as before R4 (owner decision 2026-12-17). A length that small still refuses.
+    floored = sized if _contexts_on() else magnitudes
+    if (any(value != 0 and value < 2.0**-64 for value in floored) or any(value > 2.0**64 for value in sized)
             or not all(math.isfinite(value) for value in scalars)
             or not all(math.isfinite(value) for array in arrays for value in array)
             or tolerance is not None and not 2.0**-64 <= tolerance <= 2.0**64):

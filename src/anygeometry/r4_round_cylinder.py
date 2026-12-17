@@ -29,7 +29,7 @@ class RoundCylinderRefusal(R4SupportRefusal):
     subject = "round cylinder support certificate"
 
     def __init__(self, reason, detail=""):
-        self.reason = reason
+        self.reason, self.detail = reason, detail
         super().__init__(f"{self.subject} refused: {reason}" + (f" ({detail})" if detail else ""))
 
 
