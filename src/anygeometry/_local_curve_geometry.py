@@ -10,7 +10,7 @@ from fractions import Fraction as Q
 from contextlib import nullcontext
 
 from .definition_binding import definition_checksum
-from .arrangement_geometry import LinePath
+from .arrangement_geometry import LinePath, BezierPath
 from .nurbs import NurbsCurve, NurbsSurface, CurveOnSurface, _exact_refine, _sqrt_down, _sqrt_up
 from .support_curves import PlaneNurbsCurve
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
@@ -171,6 +171,59 @@ def _affine_uv_map(pcurve):
     return offset,velocity
 
 
+def _bezier_scalar(x):
+    """Exact value of one stored control: only exact float/int types (no subclasses), finite and binary64."""
+    import numpy as np
+    kind=type(x)
+    # Identity, not equality: a metaclass can make a subclass compare equal to float.
+    if not any(kind is allowed for allowed in (float,int,np.float64,np.int64,np.int32)):
+        raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate')
+    try:value=float(x)
+    except OverflowError as error:
+        raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate') from error
+    if value!=value or value in (float('inf'),float('-inf')):
+        raise LocalApproximationNotCertified('Bezier control is not finite')
+    exact=Q(value)
+    if any(kind is allowed for allowed in (int,np.int64,np.int32)) and exact!=int(x):
+        raise LocalApproximationNotCertified('Bezier integer control is not exactly binary64')
+    return exact
+
+
+def _bezier_points(curve):
+    """Exact binary64 controls of a world BezierPath; the polynomial they define is the bounded curve."""
+    rows=curve.controls
+    if type(rows) is not tuple or len(rows)<2:
+        raise LocalApproximationNotCertified('Bezier path needs at least two controls')
+    points=[]
+    for row in rows:
+        if type(row) is not tuple or len(row)!=3:
+            raise LocalApproximationNotCertified('world Bezier path must be three dimensional')
+        points.append(tuple(_bezier_scalar(x) for x in row))
+    return tuple(points)
+
+
+def _bezier_split(rows,t):
+    left,right=[rows[0]],[rows[-1]];work=list(rows)
+    for size in range(len(work)-1,0,-1):
+        work=[tuple((1-t)*x+t*y for x,y in zip(p,q)) for p,q in zip(work[:size],work[1:size+1])]
+        left.append(work[0]);right.append(work[-1])
+    return left,right[::-1]
+
+
+def _bezier_jet(points,lo,hi):
+    """Exact control nets of the subcurve on [lo,hi]; hulls enclose position and r-derivatives."""
+    rows=list(points)
+    if hi<1:rows=_bezier_split(rows,hi)[0]
+    if lo>0:rows=_bezier_split(rows,lo/hi)[1]
+    def deriv(net):
+        n=len(net)-1
+        return [tuple(n*(y-x)/(hi-lo) for x,y in zip(p,q)) for p,q in zip(net,net[1:])] if n else [tuple(Q(0) for _ in net[0])]
+    def hull(net):
+        return tuple(I(min(p[k] for p in net),max(p[k] for p in net)) for k in range(3))
+    first=deriv(rows);second=deriv(first)
+    return hull(rows),hull(first),hull(second)
+
+
 def bound_curve_geometry(curve, lower=0, upper=1, *, policy=None, cancellation_check=None):
     """Cover the entire oriented descriptor interval with exact one-sided bounds.
 
@@ -182,22 +235,29 @@ def bound_curve_geometry(curve, lower=0, upper=1, *, policy=None, cancellation_c
     if not 0<=lo<=1 or not 0<=hi<=1 or lo==hi:
         raise LocalApproximationNotCertified('curve interval must be nonempty within [0,1]')
     kind=type(curve)
-    if kind not in (LinePath,NurbsCurve,CurveOnSurface,PlaneNurbsCurve,NurbsSurfaceIntersectionCurve):
+    if kind not in (LinePath,BezierPath,NurbsCurve,CurveOnSurface,PlaneNurbsCurve,NurbsSurfaceIntersectionCurve):
         raise LocalApproximationNotCertified('curve family has no exact geometry adapter')
     if kind is LinePath and (len(curve.start)!=3 or len(curve.end)!=3):
         raise LocalApproximationNotCertified('world line must be three dimensional')
+    bezier=_bezier_points(curve) if kind is BezierPath else None
     policy=policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     signature=definition_checksum(curve)
     policy_signature=definition_checksum(policy)
+    def same_bezier():
+        # Before any hashing: a swapped control refuses typed even when it would not serialize.
+        if bezier is not None and _bezier_points(curve)!=bezier:
+            raise LocalApproximationNotCertified('Bezier controls changed')
     def check():
         if definition_checksum(policy)!=policy_signature:
             raise LocalApproximationNotCertified('curve bound policy changed')
+        same_bezier()
         if definition_checksum(curve)!=signature:
             raise LocalApproximationNotCertified('curve definition changed')
         if cancellation_check is not None and cancellation_check('local curve geometry'):
             raise LocalApproximationNotCertified('local curve geometry cancelled')
         if definition_checksum(policy)!=policy_signature:
             raise LocalApproximationNotCertified('curve bound policy changed during callback')
+        same_bezier()
         if definition_checksum(curve)!=signature:
             raise LocalApproximationNotCertified('curve definition changed during callback')
     def native():
@@ -253,6 +313,9 @@ def bound_curve_geometry(curve, lower=0, upper=1, *, policy=None, cancellation_c
                     delta=tuple(Q(y)-Q(x) for x,y in zip(curve.start,curve.end))
                     positions=tuple(I(min(Q(x)+a*d,Q(x)+b*d),max(Q(x)+a*d,Q(x)+b*d)) for x,d in zip(curve.start,delta))
                     rows=[(positions,tuple(I(d) for d in delta),(I(0),)*3,'oriented descriptor coordinate r=sign*t',())]
+                elif kind is BezierPath:
+                    x,v,acc=_bezier_jet(bezier,a,b)
+                    rows=[(x,v,acc,'oriented descriptor coordinate r=sign*t',())]
                 elif kind is NurbsCurve:
                     x,v,acc=_curve_jet(curve,a,b)
                     if len(x)!=3: raise LocalApproximationNotCertified('world curve must be three dimensional')

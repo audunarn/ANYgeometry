@@ -8,7 +8,7 @@ from ._local_curve_geometry import bound_curve_geometry
 from ._local_curvature import LocalApproximationNotCertified
 from .definition_binding import definition_checksum
 from .nurbs import CurveOnSurface,NurbsCurve,_sqrt_down
-from .arrangement_geometry import LinePath
+from .arrangement_geometry import LinePath, BezierPath
 from .regular_source_reference import source_node
 from .predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
 from .plane_nurbs import charge_split
@@ -26,6 +26,10 @@ class CurveStar:
 def _anchor(curve,t):
     if type(curve) is LinePath:
         return ('world_point',*(Q(x) for x in (curve.start if t==0 else curve.end)))
+    if type(curve) is BezierPath and t in (0,1):
+        # Bezier endpoints are exactly the first/last stored binary64 controls.
+        from ._local_curve_geometry import _bezier_points
+        return ('world_point',*_bezier_points(curve)[0 if t==0 else -1])
     if type(curve) in (NurbsCurve,CurveOnSurface):
         return ('world_point',*(Q(x) for x in curve.exact_point(t)))
     return source_node(curve,Q(t)).identity
@@ -36,16 +40,22 @@ def _dot_lower(q,box):
 
 
 def certify_curve_stars(loops,*,check=lambda:None,policy=None):
-    from ._local_clearance_bvh import (CompetitorPiece,ClearanceBudget,
+    from ._local_clearance_bvh import (CompetitorPiece,ClearanceBudget,ClearanceBVHRefused,
         build_clearance_bvh,query_clearance_bvh)
     policy=policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     curves=tuple(c for loop in loops for c in loop)
     if not curves:raise LocalApproximationNotCertified('empty curve star source')
+    from ._local_curve_geometry import _bezier_points
+    # Exact Bezier controls, validated before hashing and re-read at every guard
+    # (a checksum-preserving control swap must not reach publication).
+    beziers={i:_bezier_points(c) for i,c in enumerate(curves) if type(c) is BezierPath}
     signatures=tuple(definition_checksum(c) for c in curves)
     used=0
     budget=None
     def guarded():
         check()
+        if any(_bezier_points(curves[i])!=points for i,points in beziers.items()):
+            raise LocalApproximationNotCertified('curve star Bezier controls changed')
         if budget is not None and used+budget.counters.operations>policy.max_boxes_per_pair:
             raise LocalApproximationNotCertified('combined curve-star work budget exhausted')
         if tuple(definition_checksum(c) for c in curves)!=signatures:
@@ -104,9 +114,13 @@ def certify_curve_stars(loops,*,check=lambda:None,policy=None):
         if not competitors:raise LocalApproximationNotCertified('empty curve competitor domain needs separate proof')
         for refinement in range(policy.max_subdivision_depth+1):
             guarded()
-            tree=build_clearance_bvh(tuple(CompetitorPiece((other,lo,hi),box)
-                for other,lo,hi,box in competitors),budget=budget)
-            results=[query_clearance_bvh(tree,box,budget=budget) for lo,hi,box in inners]
+            try:
+                tree=build_clearance_bvh(tuple(CompetitorPiece((other,lo,hi),box)
+                    for other,lo,hi,box in competitors),budget=budget)
+                results=[query_clearance_bvh(tree,box,budget=budget) for lo,hi,box in inners]
+            except ClearanceBVHRefused as error:
+                # Typed refusal at the producer boundary (failure path only).
+                raise LocalApproximationNotCertified(str(error)) from error
             if all(result.status=='positive' for result in results):
                 distance=_sqrt_down(min(result.minimum_squared for result in results));break
             if refinement==policy.max_subdivision_depth:
