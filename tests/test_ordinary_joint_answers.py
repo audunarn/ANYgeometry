@@ -343,3 +343,27 @@ def test_the_sector_incidence_opt_in_keeps_the_strict_outgoing_order():
     with experimental_sector_endpoint_incidence():
         with pytest.raises(GeometryError, match="outgoing_order"):
             plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+
+
+@pytest.mark.parametrize("support, tolerance", [
+    # Codex r4: theta = 0 has exact trig values; the ruling lies 5.6e-17 from the patch.
+    (((0., 0., -2.**-54), (1., 0., 0.), (0., 0., 1.), 1., 1.), 4e-16),
+    # Codex r4: the axial offset must not shift the chosen angle (stored radial not exactly perpendicular).
+    (((0., 0., -2.**-54), (1., 1., 0.), (1., 0., 1.), 1., 2.**24), 1e-10),
+])
+def test_a_tangent_ruling_within_a_tiny_tolerance_answers(support, tolerance):
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.surfaces import Cylinder, Plane
+    result = plane_cylinder_support(Plane((0., 0., 1.), (1., 0., 0.), (0., 1., 0.)), Cylinder(*support),
+                                    tolerance=tolerance)
+    assert len(result.segments) == 1 and not result.curves and not result.points
+
+
+def test_a_long_cylinder_touching_a_short_one_answers():
+    # Codex r4: the axial level is chosen exactly (a float fraction of a long height displaced it by 9e-10).
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.surfaces import Cylinder
+    first = Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 3*2.**25)
+    second = Cylinder((2., 2.**-54, 2.**24), (0., 0., 1.), (1., 0., 0.), 1., 10.)
+    result = cylinder_cylinder_support(first, second, tolerance=1e-10)
+    assert not result.curves and len(result.points)+len(result.segments) == 1

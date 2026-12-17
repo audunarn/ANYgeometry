@@ -78,8 +78,9 @@ def _distance_bound(support, point):
     plus two error terms. The point ``Q = o + r (c u + s v) + h a`` uses the stored ``u`` and ``v = fl(a x u)``, an
     angle ``theta`` in the stored window and ``c, s`` its libm cosine and sine; ``|X - Q|`` is exact with an outward
     square-root bound. The round point at the same ``theta`` and ``h`` differs from ``Q`` by at most
-    ``r (|cos - c| |u| + |sin - s| |v|) + r (|u - e1| + |v - e2|)``, bounded by ``r (|u| + |v|) 2^-51`` (libm within 2
-    ulps) and ``r K`` with ``|u - e1| <= |u.a|/|a| + |u.u - 1| + (u.a)^2/(a.a)`` and
+    ``r (|cos - c| |u| + |sin - s| |v|) + r (|u - e1| + |v - e2|)``, bounded by
+    ``r (|u| |c| + |v| |s|) 2^-51`` plus a subnormal floor (libm within 2 ulps; zero at ``theta = 0``) and ``r K``
+    with ``|u - e1| <= |u.a|/|a| + |u.u - 1| + (u.a)^2/(a.a)`` and
     ``|v - e2| <= |v - a x u| + |a.a - 1| |u| + |u - e1|`` (all exact rationals). Doubles only choose ``theta`` and
     ``h``: the bound holds for any choice."""
     from .exact_predicates import exact
@@ -103,11 +104,13 @@ def _distance_bound(support, point):
     radius, height = exact(float(support.radius)), exact(float(support.height))
     if aa == 0 or radius <= 0 or not all(math.isfinite(float(x)) for x in (*circumferential, height)):
         return None
-    # Choose the patch parameters (doubles; any choice gives a bound).
-    along = float(_dot(offset, axis)/aa)
-    fraction = min(1., max(0., along/float(height))) if float(height) != 0 else 0.
-    x, y = float(_dot(offset, radial)), float(_dot(offset, circumferential))
-    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(fraction)):
+    # Choose the patch parameters (any choice gives a bound): the axial level exactly, clamped into the height range;
+    # the angle in doubles from the offset made exactly perpendicular to the axis.
+    along = _dot(offset, axis)/aa
+    level = min(max(along, min(Fraction(0), height)), max(Fraction(0), height))
+    across = tuple(d-along*a for d, a in zip(offset, axis, strict=True))
+    x, y = float(_dot(across, radial)), float(_dot(across, circumferential))
+    if not (math.isfinite(x) and math.isfinite(y)):
         return None
     start, sweep = float(support.start_angle), float(support.sweep_angle)
     theta = math.atan2(y, x)
@@ -123,8 +126,7 @@ def _distance_bound(support, point):
             theta = math.nextafter(theta, -math.inf)
         while exact(theta) < low:
             theta = math.nextafter(theta, math.inf)
-    c, s = exact(math.cos(theta)), exact(math.sin(theta))
-    level = exact(fraction)*height
+    c, s = (Fraction(1), Fraction(0)) if theta == 0 else (exact(math.cos(theta)), exact(math.sin(theta)))
     patch = tuple(o+radius*(c*u+s*v)+level*a for o, u, v, a in zip(origin, radial, circumferential, axis, strict=True))
     gap = tuple(t-q for t, q in zip(target, patch, strict=True))
     distance = _sqrt_bounds(_dot(gap, gap))[1]
@@ -136,7 +138,9 @@ def _distance_bound(support, point):
              axis[0]*radial[1]-axis[1]*radial[0])
     v_drift = _sqrt_bounds(sum((w-z)**2 for w, z in zip(circumferential, cross, strict=True)))[1]
     v_off = v_drift+abs(aa-1)*u_norm+u_off
-    trig = radius*(u_norm+v_norm)*Fraction(1, 2**51)
+    # libm cos/sin within 2 ulps of the result (relative 2^-51, plus a subnormal floor); exact at theta = 0.
+    floor = Fraction(1, 2**1073)
+    trig = 0 if theta == 0 else radius*(u_norm*(abs(c)/2**51+floor)+v_norm*(abs(s)/2**51+floor))
     return distance+trig+radius*(u_off+v_off)
 
 
