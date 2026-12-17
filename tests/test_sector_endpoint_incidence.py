@@ -132,10 +132,18 @@ def test_in_tolerance_planner_offset_still_refuses(on):
 
 
 def test_default_off_keeps_the_exact_window_end_refusal():
-    # Owner decision 2026-12-09 option A: without the opt-in the stored window ends are read exactly.
+    # Owner decision 2026-12-09 option A: without the opt-in the stored window ends are read exactly; with an R4
+    # context on the centred web still refuses, as on main. Centred plate, owner decision 2026-12-17 (reverses the refusal
+    # with every opt-in off): the pre-R4 rulings are published unproved and the model joins as before R4.
+    from anygeometry import apply_intersections
+    from anygeometry.r4_angular_patch import experimental_angular_patch
     g, _ = _centered_model()
-    with pytest.raises(GeometryError, match=r"ruling_count \(published 1, exact 0\)"):
-        plan_intersections(g, tuple(g.faces), policy="connect")
+    with experimental_angular_patch():
+        with pytest.raises(GeometryError, match="uncertified_seam_ruling"):
+            plan_intersections(g, tuple(g.faces), policy="connect")
+    plan = plan_intersections(g, tuple(g.faces), policy="connect")
+    apply_intersections(g, plan, policy="connect")
+    assert (len(g.faces), len(g.edges), len(g.vertices)) == (30, 75, 68) and g.validate_topology() == ()
 
 
 def test_near_complete_sweep_is_not_widened_into_periodic_copies(on):

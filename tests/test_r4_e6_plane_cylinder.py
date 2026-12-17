@@ -12,10 +12,20 @@ from anygeometry.surfaces import Cylinder, Plane
 @pytest.mark.parametrize("offset,exact_rulings", [(2.**-55, 2), (-2.**-55, 0)])
 def test_float_tangency_shortcut_is_not_a_certificate(offset, exact_rulings):
     # The rounded centre offset equals the radius in both cases, but the stored doubles are secant or disjoint.
+    # Tangent plate, owner decision 2026-12-17: with an R4 context on both refuse. With both off the secant case still
+    # refuses (the exact supports have two rulings), and the disjoint case (2^-55 apart, within the tolerance)
+    # publishes the pre-R4 tangent ruling, unproved.
+    from anygeometry.r4_trim_membership import experimental_trim_membership
     cylinder = Cylinder((offset, 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 2.)
     plane = Plane((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
-    with pytest.raises(LegacyPlaneCylinderRefusal, match=f"ruling_count .published 1, exact {exact_rulings}"):
-        plane_cylinder_support(plane, cylinder)
+    with experimental_trim_membership():
+        with pytest.raises(LegacyPlaneCylinderRefusal, match=f"ruling_count .published 1, exact {exact_rulings}"):
+            plane_cylinder_support(plane, cylinder)
+    if exact_rulings:
+        with pytest.raises(LegacyPlaneCylinderRefusal, match=f"ruling_count .published 1, exact {exact_rulings}"):
+            plane_cylinder_support(plane, cylinder)
+    else:
+        assert len(plane_cylinder_support(plane, cylinder).segments) == 1
 
 
 def test_section_just_below_the_patch_is_not_admitted_by_slack():

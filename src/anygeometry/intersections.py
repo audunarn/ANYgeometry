@@ -3253,11 +3253,12 @@ def _query_face_face(
             return cap
     from .r4_default_ordering import require_plane_seam
     from .r4_angular_patch import AngularPatchRefusal
+    from .r4_unproved_answer import contexts_on
 
     planes = ((first_plane, second_surface), (second_plane, first_surface))
     try:
         for plane, angular in planes:
-            if plane is not None and type(angular) is Cylinder:
+            if plane is not None and type(angular) is Cylinder and contexts_on():
                 require_plane_seam(plane, angular, geometry.tolerance.length,
                                    tuple(sorted((first.id, second.id))), incident=False)
     except AngularPatchRefusal as error:
