@@ -118,8 +118,9 @@ def test_near_touching_bezier_clearance_is_positive_and_below_the_true_gap(gap):
         assert all(a[1] == b[0] for a, b in zip(intervals, intervals[1:]))
 
 
-def test_touching_bezier_refuses_typed():
-    policy = replace(DEFAULT_INTERSECTION_QUALIFICATION_POLICY, max_boxes_per_pair=4000)
+def test_touching_bezier_refuses_typed_where_the_separated_slab_certifies():
+    policy = replace(DEFAULT_INTERSECTION_QUALIFICATION_POLICY, max_boxes_per_pair=30000)
+    assert min(star.clearance_lower for star in certify_curve_stars((slab(2.**-4),), policy=policy)) > 0
     with pytest.raises(LocalApproximationNotCertified):
         certify_curve_stars((slab(0.),), policy=policy)
 
@@ -216,14 +217,14 @@ def test_malformed_controls_refuse_typed_at_star_entry(bad):
         bound_curve_geometry(bezier)
 
 
-@pytest.mark.parametrize('interval', ((0, 1), (Q(7, 9), Q(1, 5))))
+@pytest.mark.parametrize('interval', ((0, 1), (Q(7, 9), Q(1, 5)), (Q(1, 2), Q(0))))
 def test_subdivided_jets_enclose_acceleration_and_exact_curvature(interval):
     # x'(t)=3(1-2t)^2 vanishes at t=1/2 while y'(t)=6t(1-t)>0 inside: on [0,1] both derivative hulls
     # contain 0, so certification must subdivide; every piece must still enclose the exact jet.
     controls = ((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), (1., 1., 0.))
     result = bound_curve_geometry(BezierPath(controls), *interval)
     covers(result)
-    if interval == (0, 1):  # both derivative hulls contain 0 there; a subinterval may not need splits
+    if 0 in interval:  # both derivative hulls contain 0 there; [1/5,7/9] needs no split
         assert result.subdivisions > 0 and len(result.pieces) > 1
     sign = 1 if interval[1] > interval[0] else -1
     first = [tuple(3*(b-a) for a, b in zip(map(Q, p), map(Q, q))) for p, q in zip(controls, controls[1:])]
@@ -250,8 +251,9 @@ def test_boundary_budget_query_on_a_skew_chart_selects_the_issued_tile_minimum()
     edges = (model.add_spline(a, (k,), b), model.add_line(b, c), model.add_line(c, d), model.add_line(d, a))
     plane = Plane((-.25, -.5, 0.), (2., .5, 0.), (.25, 1.5, 0.))
     face = model.add_face(edges, surface=plane)
-    field = query_local_approximation_field(model, (face,), relative_accuracy=.01, scale_error=.02,
-                                            policy_floor=1e-8)
+    # Small relative accuracy: curvature (largest at the apex) binds the boundary limits, so they vary.
+    field = query_local_approximation_field(model, (face,), relative_accuracy=.0005, scale_error=.02,
+                                            policy_floor=1e-10)
     prepared = owner.clone_prepared_geometry(model, new_preparation_epoch=True)
     regions = owner.query_material_surface_regions(prepared, (face,))
     allocation = bind_local_approximation_field(model, prepared, field, regions)
@@ -259,8 +261,8 @@ def test_boundary_budget_query_on_a_skew_chart_selects_the_issued_tile_minimum()
     whole = prepare_local_cell_limit_query(prepared, allocation, _boundary=True)
     support = next(c.support for r in owner.query_material_surface_regions(prepared, (face,)).regions
                    for c in r.sources if c.face.id == face)
-    curve = prepared.edges[edges[0]].curve
-    for lo, hi in ((Q(0), Q(1)), (Q(1, 8), Q(3, 8)), (Q(5, 8), Q(1))):
+    values = {}
+    for lo, hi in ((Q(0), Q(1)), (Q(0), Q(1, 8)), (Q(7, 16), Q(9, 16)), (Q(7, 8), Q(1))):
         value, records = boundary(edges[0], lo, hi)
         (_, (kind, _)), = records
         assert kind == 'intersected_tiles'
@@ -270,3 +272,60 @@ def test_boundary_budget_query_on_a_skew_chart_selects_the_issued_tile_minimum()
         tiles = [row[2] for row in field.boundary_tiles
                  if row[3][0] == edges[0] and row[3][2][0] < hi and lo < row[3][2][1]]
         assert value <= min(tiles)
+        values[lo, hi] = value
+    whole_face = whole(face, (((Q(0), Q(1)), (Q(0), Q(1))),))[0]
+    assert values[Q(0), Q(1)] == values[Q(7, 16), Q(9, 16)] == whole_face
+    assert values[Q(0), Q(1, 8)] > whole_face and values[Q(7, 8), Q(1)] > whole_face
+
+
+class _EqualMeta(type):
+    def __eq__(cls, other):
+        return other is float or type.__eq__(cls, other)
+    __hash__ = type.__hash__
+
+
+class _Spoof(float, metaclass=_EqualMeta):
+    def __float__(self):
+        return 8.
+
+
+def test_metaclass_spoofed_scalar_cannot_close_a_seam():
+    bezier = BezierPath(((0., 0., 0.), (4., 2., 0.), (_Spoof(7.), 0., 0.)))
+    loop = (bezier, LinePath((8., 0., 0.), (8., 4., 0.)), LinePath((8., 4., 0.), (0., 4., 0.)),
+            LinePath((0., 4., 0.), (0., 0., 0.)))
+    with pytest.raises(LocalApproximationNotCertified):
+        certify_curve_stars((loop,))
+    with pytest.raises(LocalApproximationNotCertified):
+        bound_curve_geometry(bezier)
+
+
+# _Liar(4.) serializes like the original 4. (same checksum) but converts to 20.
+@pytest.mark.parametrize('bad', (_Liar(4.), float('nan'), np.longdouble(2)))
+def test_control_swap_in_any_star_callback_refuses_typed(bad):
+    curve = BezierPath(((8., 1., 0.), (4., -.5, 0.), (0., 1., 0.)))
+    loop = (LinePath((0., 0., 0.), (8., 0., 0.)), LinePath((8., 0., 0.), (8., 1., 0.)), curve,
+            LinePath((0., 1., 0.), (0., 0., 0.)))
+    calls = [0]
+    def last_callback():
+        calls[0] += 1
+    certify_curve_stars((loop,), check=last_callback)
+    final = calls[0]
+    for when in (1, final//2, final):
+        object.__setattr__(curve, 'controls', ((8., 1., 0.), (4., -.5, 0.), (0., 1., 0.)))
+        seen = [0]
+        def swap():
+            seen[0] += 1
+            if seen[0] == when:
+                object.__setattr__(curve, 'controls', ((8., 1., 0.), (bad, -.5, 0.), (0., 1., 0.)))
+        with pytest.raises(LocalApproximationNotCertified):
+            certify_curve_stars((loop,), check=swap)
+
+
+@pytest.mark.parametrize('bad', (float('nan'), np.longdouble(1)))
+def test_unserializable_swap_during_bound_callback_refuses_typed(bad):
+    curve = BezierPath(((0., 0., 0.), (1., 0., 0.), (2., 1., 0.)))
+    def swap(phase):
+        object.__setattr__(curve, 'controls', ((0., 0., 0.), (bad, 0., 0.), (2., 1., 0.)))
+        return False
+    with pytest.raises(LocalApproximationNotCertified):
+        bound_curve_geometry(curve, cancellation_check=swap)

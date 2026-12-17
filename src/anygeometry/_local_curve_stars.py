@@ -46,13 +46,16 @@ def certify_curve_stars(loops,*,check=lambda:None,policy=None):
     curves=tuple(c for loop in loops for c in loop)
     if not curves:raise LocalApproximationNotCertified('empty curve star source')
     from ._local_curve_geometry import _bezier_points
-    for curve in curves:
-        if type(curve) is BezierPath:_bezier_points(curve)  # typed refusal before hashing
+    # Exact Bezier controls, validated before hashing and re-read at every guard
+    # (a checksum-preserving control swap must not reach publication).
+    beziers={i:_bezier_points(c) for i,c in enumerate(curves) if type(c) is BezierPath}
     signatures=tuple(definition_checksum(c) for c in curves)
     used=0
     budget=None
     def guarded():
         check()
+        if any(_bezier_points(curves[i])!=points for i,points in beziers.items()):
+            raise LocalApproximationNotCertified('curve star Bezier controls changed')
         if budget is not None and used+budget.counters.operations>policy.max_boxes_per_pair:
             raise LocalApproximationNotCertified('combined curve-star work budget exhausted')
         if tuple(definition_checksum(c) for c in curves)!=signatures:

@@ -175,7 +175,8 @@ def _bezier_scalar(x):
     """Exact value of one stored control: only exact float/int types (no subclasses), finite and binary64."""
     import numpy as np
     kind=type(x)
-    if kind not in (float,int,np.float64,np.int64,np.int32):
+    # Identity, not equality: a metaclass can make a subclass compare equal to float.
+    if not any(kind is allowed for allowed in (float,int,np.float64,np.int64,np.int32)):
         raise LocalApproximationNotCertified('Bezier control is not a binary64 coordinate')
     try:value=float(x)
     except OverflowError as error:
@@ -183,7 +184,7 @@ def _bezier_scalar(x):
     if value!=value or value in (float('inf'),float('-inf')):
         raise LocalApproximationNotCertified('Bezier control is not finite')
     exact=Q(value)
-    if kind in (int,np.int64,np.int32) and exact!=int(x):
+    if any(kind is allowed for allowed in (int,np.int64,np.int32)) and exact!=int(x):
         raise LocalApproximationNotCertified('Bezier integer control is not exactly binary64')
     return exact
 
@@ -242,19 +243,23 @@ def bound_curve_geometry(curve, lower=0, upper=1, *, policy=None, cancellation_c
     policy=policy or DEFAULT_INTERSECTION_QUALIFICATION_POLICY
     signature=definition_checksum(curve)
     policy_signature=definition_checksum(policy)
+    def same_bezier():
+        # Before any hashing: a swapped control refuses typed even when it would not serialize.
+        if bezier is not None and _bezier_points(curve)!=bezier:
+            raise LocalApproximationNotCertified('Bezier controls changed')
     def check():
         if definition_checksum(policy)!=policy_signature:
             raise LocalApproximationNotCertified('curve bound policy changed')
+        same_bezier()
         if definition_checksum(curve)!=signature:
             raise LocalApproximationNotCertified('curve definition changed')
         if cancellation_check is not None and cancellation_check('local curve geometry'):
             raise LocalApproximationNotCertified('local curve geometry cancelled')
         if definition_checksum(policy)!=policy_signature:
             raise LocalApproximationNotCertified('curve bound policy changed during callback')
+        same_bezier()
         if definition_checksum(curve)!=signature:
             raise LocalApproximationNotCertified('curve definition changed during callback')
-        if bezier is not None and _bezier_points(curve)!=bezier:
-            raise LocalApproximationNotCertified('Bezier controls changed')
     def native():
         if kind is NurbsCurve: validate_curve_runtime(curve)
         elif kind is CurveOnSurface:
