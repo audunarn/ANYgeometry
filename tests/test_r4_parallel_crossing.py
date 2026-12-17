@@ -239,13 +239,25 @@ def test_parallel_crossing_retains_shared_joint_and_owner_only_seams(interior,ex
 
 
 def test_default_batch_refuses_parallel_axial_gap_without_mutation():
+    # Pipes end to end across an axial gap of 2^-40, within the tolerance. With an R4 context on the exact verdict
+    # refuses without mutation, as on main. Owner decision 2026-12-17 (touching pipes): with every opt-in off the
+    # pre-R4 contact is published unproved (r4_unproved_answer) and the model joins as at a9698fc (2 faces, 10 edges,
+    # 17 vertices, the counts of the exactly touching pair).
     gap = 2.**-40
-    model, _, sheets = _fixture((0, 1), (1+gap, 2+gap))
-    before = to_dict(model)
-    for order in (sheets, sheets[::-1]):
-        with pytest.raises(GeometryError, match="axial cylinder gap reaches the pair tolerance"):
-            plan_intersections(model, order, policy="connect")
-    assert to_dict(model) == before
+    for context in (experimental_trim_membership, experimental_angular_patch):
+        model, _, sheets = _fixture((0, 1), (1+gap, 2+gap))
+        before = to_dict(model)
+        with context():
+            for order in (sheets, sheets[::-1]):
+                with pytest.raises(GeometryError, match="axial cylinder gap reaches the pair tolerance"):
+                    plan_intersections(model, order, policy="connect")
+        assert to_dict(model) == before
+    for order in (0, 1):
+        model, _, sheets = _fixture((0, 1), (1+gap, 2+gap))
+        plan = plan_intersections(model, sheets if order == 0 else sheets[::-1], policy="connect")
+        apply_intersections(model, plan, policy="connect")
+        assert (len(model.faces), len(model.edges), len(model.vertices)) == (2, 10, 17)
+        assert model.validate_topology() == ()
 
 
 @pytest.mark.parametrize(

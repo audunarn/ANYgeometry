@@ -178,7 +178,9 @@ def test_closed_turn_is_never_incident(on):
 
 
 def test_single_pair_query_never_gains_the_convention(on):
-    # Codex r1/r3: the single-pair classifier keeps its default-off answers whatever the opt-in says.
+    # Codex r1/r3: the single-pair classifier never applies the convention. Owner decision 2026-12-17: with the opt-in
+    # off the centred web's sector faces answer (CROSS, unproved); with it on, the answers are main's (f239304), where
+    # the same faces refuse (UNCLASSIFIED) with and without the opt-in.
     from anygeometry import query_intersection
     g, web = _centered_model()
     answers = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
@@ -188,7 +190,10 @@ def test_single_pair_query_never_gains_the_convention(on):
         default = {face: query_intersection(g, face, web).kind.name for face in range(2, 10)}
     finally:
         _INCIDENT.reset(token)
-    assert answers == default
+    main = {2: "DISJOINT", 3: "DISJOINT", 4: "UNCLASSIFIED", 5: "DISJOINT", 6: "DISJOINT", 7: "DISJOINT",
+            8: "UNCLASSIFIED", 9: "DISJOINT"}
+    assert answers == main
+    assert default == {**main, 4: "CROSS", 8: "CROSS"}
 
 
 def test_producer_root_coverage_matches_the_incident_proof(on):
@@ -254,4 +259,7 @@ def test_single_pair_fallback_to_the_exact_pair_does_not_apply_the_opt_in(on):
         default = [query_intersection(g, a, b, qualification=q).kind.name for a, b in asked]
     finally:
         _INCIDENT.reset(token)
-    assert enabled == default
+    # Owner decision 2026-12-17: the opt-in on gives main's (f239304) answers; default off answers.
+    main = ["UNCLASSIFIED", "DISJOINT", "UNCLASSIFIED", "UNCLASSIFIED"]
+    assert enabled == main
+    assert default == ["CROSS", "DISJOINT", "CROSS", "CROSS"]

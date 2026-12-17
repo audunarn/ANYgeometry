@@ -20,6 +20,8 @@ on main. The answer is not proved: code that reads a certificate as a proof must
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 
 from .r4_support_events import R4SupportRefusal
@@ -42,7 +44,26 @@ def opt_in_on():
     from .r4_angular_patch import angular_patch_enabled
     from .r4_legacy_plane_cylinder import _INCIDENT
     from .r4_trim_membership import trim_membership_enabled
-    return bool(angular_patch_enabled() or trim_membership_enabled() or _INCIDENT.get() is True)
+    return bool(angular_patch_enabled() or trim_membership_enabled() or _INCIDENT.get() is True
+                or _SECTOR_OPT_IN_SUSPENDED.get() is True)
+
+
+#: Set while ``query_intersection`` runs with sector endpoint incidence suspended from an opted-in caller: the convention
+#: is off for the single-pair classifier, but the opt-in still keeps main's refusals (``opt_in_on``).
+_SECTOR_OPT_IN_SUSPENDED = ContextVar("anygeometry_sector_opt_in_suspended", default=None)
+
+
+@contextmanager
+def single_pair_scope():
+    """Suspend sector endpoint incidence for the single-pair classifier, remembering an opt-in for ``opt_in_on``."""
+    from .r4_legacy_plane_cylinder import _INCIDENT, sector_endpoint_incidence_suspended
+    token = _SECTOR_OPT_IN_SUSPENDED.set(True if _SECTOR_OPT_IN_SUSPENDED.get() is True or _INCIDENT.get() is True
+                                         else None)
+    try:
+        with sector_endpoint_incidence_suspended():
+            yield
+    finally:
+        _SECTOR_OPT_IN_SUSPENDED.reset(token)
 
 
 def _exact_vector(values):
@@ -114,7 +135,20 @@ def _distance_bound(support, point):
         return None
     start, sweep = float(support.start_angle), float(support.sweep_angle)
     theta = math.atan2(y, x)
-    if abs(sweep) < 2*math.pi:
+    full = not abs(sweep) < 2*math.pi
+    if full:
+        # Any point of the full circle will do: a rational one (c^2 + s^2 = 1 exactly) needs no libm term.
+        r_xy = math.hypot(x, y)
+        if not math.isfinite(r_xy):
+            return None
+        if y == 0 and x < 0:
+            c, s = Fraction(-1), Fraction(0)
+        elif r_xy == 0:
+            c, s = Fraction(1), Fraction(0)
+        else:
+            half = exact(y/(r_xy+x)) if x >= 0 else exact((r_xy-x)/y)
+            c, s = (1-half*half)/(1+half*half), 2*half/(1+half*half)
+    else:
         low, high = sorted((exact(start), exact(start)+exact(sweep)))
         begin = float(low)
         turn = 2*math.pi
@@ -126,7 +160,7 @@ def _distance_bound(support, point):
             theta = math.nextafter(theta, -math.inf)
         while exact(theta) < low:
             theta = math.nextafter(theta, math.inf)
-    c, s = (Fraction(1), Fraction(0)) if theta == 0 else (exact(math.cos(theta)), exact(math.sin(theta)))
+        c, s = (Fraction(1), Fraction(0)) if theta == 0 else (exact(math.cos(theta)), exact(math.sin(theta)))
     patch = tuple(o+radius*(c*u+s*v)+level*a for o, u, v, a in zip(origin, radial, circumferential, axis, strict=True))
     gap = tuple(t-q for t, q in zip(target, patch, strict=True))
     distance = _sqrt_bounds(_dot(gap, gap))[1]
@@ -138,9 +172,10 @@ def _distance_bound(support, point):
              axis[0]*radial[1]-axis[1]*radial[0])
     v_drift = _sqrt_bounds(sum((w-z)**2 for w, z in zip(circumferential, cross, strict=True)))[1]
     v_off = v_drift+abs(aa-1)*u_norm+u_off
-    # libm cos/sin within 2 ulps of the result (relative 2^-51, plus a subnormal floor); exact at theta = 0.
+    # libm cos/sin within 2 ulps of the result (relative 2^-51, plus a subnormal floor); none at theta = 0 or on a full
+    # circle (rational point).
     floor = Fraction(1, 2**1073)
-    trig = 0 if theta == 0 else radius*(u_norm*(abs(c)/2**51+floor)+v_norm*(abs(s)/2**51+floor))
+    trig = 0 if full or theta == 0 else radius*(u_norm*(abs(c)/2**51+floor)+v_norm*(abs(s)/2**51+floor))
     return distance+trig+radius*(u_off+v_off)
 
 
@@ -157,6 +192,8 @@ def _one_near_contact(first, second, result, tolerance):
     if result.curves or result.coincident or len(result.points)+len(result.segments) != 1:
         return False
     points = result.points or result.segments[0]
+    if not result.points and tuple(map(float, points[0])) == tuple(map(float, points[-1])):
+        return False                                    # a ruling of zero length is a collapsed record: refuse
     return all(_near(support, point, tolerance) for support in (first, second) for point in points)
 
 

@@ -367,3 +367,24 @@ def test_a_long_cylinder_touching_a_short_one_answers():
     second = Cylinder((2., 2.**-54, 2.**24), (0., 0., 1.), (1., 0., 0.), 1., 10.)
     result = cylinder_cylinder_support(first, second, tolerance=1e-10)
     assert not result.curves and len(result.points)+len(result.segments) == 1
+
+
+def test_a_tangent_ruling_after_a_seam_rotation_answers():
+    # Codex r5: a full cylinder needs no libm term (a rational point of the circle); the ruling lies 1.5e-11 off.
+    from anygeometry.analytic_supports import plane_cylinder_support
+    from anygeometry.surfaces import Cylinder, Plane
+    result = plane_cylinder_support(Plane((0., 0., 2.**18), (1., 0., 0.), (0., 1., 0.)),
+                                    Cylinder((0., 0., -2.**-36), (1., 0., 0.), (0., 0., -1.), 2.**18, 1.),
+                                    tolerance=1e-10)
+    assert len(result.segments) == 1 and not result.curves and not result.points
+
+
+def test_a_ruling_of_zero_length_still_refuses():
+    # Codex r5: the pre-R4 record collapses to one point; the certificate's refusal stands.
+    from anygeometry.analytic_supports import cylinder_cylinder_support
+    from anygeometry.r4_support_events import R4SupportRefusal
+    from anygeometry.surfaces import Cylinder
+    first = Cylinder((0., 0., 2.**50), (0., 0., 1.), (1., 0., 0.), .1, 1/16)
+    second = Cylinder((.1+.2, 0., 2.**50), (0., 0., 1.), (1., 0., 0.), .2, 1/16)
+    with pytest.raises(R4SupportRefusal):
+        cylinder_cylinder_support(first, second, tolerance=1e-9)

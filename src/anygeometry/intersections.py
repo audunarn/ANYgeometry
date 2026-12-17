@@ -4433,11 +4433,10 @@ def query_intersection(
     face IDs remain accepted compatibility forms and are normalized before
     dispatch.  Unsupported operand pairs return a typed fail-closed result.
     """
-    # The single-pair classifier keeps its default-off answers whatever the sector endpoint incidence opt-in says
-    # (docs/SECTOR_ENDPOINT_INCIDENCE.md); with the opt-in suspended that holds on every path, including the default
-    # route's unproved answers (r4_unproved_answer), which the opt-in otherwise keeps strict.
-    from .r4_legacy_plane_cylinder import sector_endpoint_incidence_suspended
-    with sector_endpoint_incidence_suspended():
+    # The single-pair classifier never applies the sector endpoint incidence convention (docs/SECTOR_ENDPOINT_INCIDENCE.md)
+    # on any path; an opted-in caller still gets main's refusals instead of the default route's unproved answers.
+    from .r4_unproved_answer import single_pair_scope
+    with single_pair_scope():
         return _query_intersection(geometry, first, second, qualification=qualification)
 
 
