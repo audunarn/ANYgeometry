@@ -200,7 +200,8 @@ ROUNDING_ONLY = {"pipes r=0.5 exact 90deg n=12", "pipes r=0.5 90deg n=12", "pipe
 
 
 @pytest.mark.parametrize("name", [pytest.param(name, marks=pytest.mark.xfail(
-    strict=True, raises=GeometryError, reason="open owner question: window-end rounding at a fold"))
+    strict=True, raises=GeometryError,
+    reason="known limit, owner decision 150 (2026-12-17): window-end rounding at a fold refuses"))
     if name in ROUNDING_ONLY else name for name in EXPECTED])
 def test_an_ordinary_joint_keeps_its_answer(name):
     model = CASES[name]()
