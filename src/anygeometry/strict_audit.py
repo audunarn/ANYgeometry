@@ -1466,6 +1466,33 @@ class _StrictAuditState:
                 )
         return _PairClassification(True)
 
+    def _vertex_is_at_edge_end(
+        self,
+        point: np.ndarray,
+        edge: object,
+        parameter: float,
+        parameter_tolerance: float,
+    ) -> bool:
+        """True when a vertex incident on an edge is that edge's end point.
+
+        The closest parameter only selects the end.  ``effective_parameter`` has a
+        dimensionless floor, which on a long edge spans many length tolerances, so
+        the excuse itself is the test of ``classify_vertex_vertex``: a vertex excused
+        here is reported there as coincident with the end vertex (decision 143).
+        """
+
+        for selected, end_id in (
+            (parameter <= parameter_tolerance, edge.start),
+            (parameter >= 1.0 - parameter_tolerance, edge.end),
+        ):
+            if not selected:
+                continue
+            end = self.model.vertex_position(end_id)
+            tolerance = self.tolerance.effective_length(feature_extent((point, end)))
+            if float(np.linalg.norm(point - end)) <= tolerance:
+                return True
+        return False
+
     def classify_vertex_edge(
         self, vertex_key: SpatialKey, edge_key: SpatialKey
     ) -> _PairClassification:
@@ -1489,7 +1516,7 @@ class _StrictAuditState:
         parameter_tolerance = self.tolerance.effective_parameter(
             self._edge_length(edge_id), extent
         )
-        if parameter_tolerance < parameter < 1.0 - parameter_tolerance:
+        if not self._vertex_is_at_edge_end(point, edge, parameter, parameter_tolerance):
             intent = self.ownership_intent(
                 vertex_key, edge_key, IntersectionKind.TOUCH_POINT
             )
