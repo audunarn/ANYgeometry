@@ -876,3 +876,93 @@ def test_planning_and_the_curvilinear_module_do_not_load_the_spline_route():
                     'anygeometry.source_cell_complex', 'anygeometry.regular_source_reference'}
     assert 'anygeometry.prepared_material_curvilinear' in loaded
     assert not loaded & spline_route, sorted(loaded & spline_route)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Decision 169: a module still being imported (by another thread) never enters the pinned set.
+
+_SPLINE_QUERY = r'''
+import anygeometry as g
+from fractions import Fraction as Q
+from anygeometry.surfaces import Plane
+def spline_query(callback=lambda *_: False):
+    m = g.GeometryModel()
+    ids = m.add_points(((0., 0., 0.), (1., 1., 0.), (2., 0., 0.)))
+    middle = m.add_point(1., 0., 0.)
+    face = m.add_face((m.add_spline(ids[0], (ids[1],), ids[2]), m.add_line(ids[2], middle), m.add_line(middle, ids[0])),
+                      surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    m.add_sheet((face,))
+    p = g.clone_prepared_geometry(m)
+    regions = g.query_material_surface_regions(p, (face,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    return g.query_prepared_material_boundary_sampling(
+        p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
+        chord_error=.01, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=callback)
+'''
+
+_PAUSED_IMPORT = _SPLINE_QUERY + r'''
+import importlib, importlib.abc, importlib.util, sys, threading
+import anygeometry.plane_source_reference
+NAME = 'anygeometry.source_cell_complex'
+assert NAME not in sys.modules
+gate, started = threading.Event(), threading.Event()
+class Pausing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != NAME:
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        real = spec.loader
+        class Paused(importlib.abc.Loader):
+            def create_module(self, spec):
+                return real.create_module(spec)
+            def exec_module(self, module):
+                started.set()
+                assert gate.wait(120)
+                real.exec_module(module)
+        spec.loader = Paused()
+        return spec
+sys.meta_path.insert(0, Pausing())
+worker = threading.Thread(target=importlib.import_module, args=(NAME,))
+worker.start()
+assert started.wait(120)
+assert sys.modules[NAME].__spec__._initializing
+from anygeometry._planar_spline_embedding import check_calculators
+check_calculators()                       # first snapshot while the other thread is inside the import
+gate.set()
+worker.join()
+check_calculators()                       # the completed import is not a calculator change
+spline_query()
+spline_query(None)
+print('ok')
+'''
+
+_CONCURRENT_FIRST_QUERIES = _SPLINE_QUERY + r'''
+import sys, threading
+assert 'anygeometry._planar_spline_embedding' not in sys.modules
+barrier, failures = threading.Barrier(2), []
+def run():
+    barrier.wait()
+    try:
+        spline_query()
+    except Exception as error:
+        failures.append(repr(error))
+threads = [threading.Thread(target=run) for _ in range(2)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+assert not failures, failures
+spline_query(None)
+print('ok')
+'''
+
+
+@pytest.mark.parametrize('script', (_PAUSED_IMPORT, _CONCURRENT_FIRST_QUERIES), ids=('paused-import', 'two-first-queries'))
+def test_a_module_still_being_imported_never_enters_the_pinned_set(script):
+    import os, pathlib, subprocess, sys
+    import anygeometry
+    src = pathlib.Path(anygeometry.__file__).resolve().parents[1]
+    result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, timeout=600,
+                            env=dict(os.environ, PYTHONPATH=str(src)))
+    assert result.returncode == 0 and result.stdout.split()[-1:] == ['ok'], result.stderr[-3000:]
