@@ -8,7 +8,7 @@ qualified exactly, on by default, when every control point lies exactly in the f
 only companions are straight edges, its lineage records no split, and its loops pass the exact embedding
 certificate of ``_planar_spline_embedding``. Callback contract (decision 165, option A): a caller's
 cancellation callback is trusted not to rebind module code or write private state (monkeypatching is not
-defended, as in the solver); the spline calculator pins are a tripwire for the bindings they list.
+defended, as in the solver; no calculator tripwire is kept, decision 170).
 """
 from dataclasses import dataclass
 from fractions import Fraction as Q
@@ -227,11 +227,10 @@ class PlaneReference:
         exact positions); no spline may descend from a recorded edge split; every control lies exactly in the
         plane; and the loops carry the exact embedding, regularity and nesting certificate.
         """
-        from ._planar_spline_embedding import certify_planar_loops, face_nets, check_calculators
+        from ._planar_spline_embedding import certify_planar_loops, face_nets
         for use in uses:
             if type(model.edges[use.edge].curve) is Spline:
                 check_planar_spline_degree(model.edges[use.edge])
-        check_calculators()
         if families - {Straight, Spline}:
             raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
         spline_edges = {use.edge for use in uses if type(model.edges[use.edge].curve) is Spline}

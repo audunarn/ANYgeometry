@@ -208,24 +208,6 @@ def _detached(value):
     raise GeometryError('source-cell proof input is not a detachable literal')
 
 
-def _check_planar_spline_calculators():
-    """Planar spline calculator tripwire (L46, decisions 165 and 168): refuse when a pinned calculator differs
-    from the snapshot ``_planar_spline_embedding`` took when a spline route first imported it."""
-    from ._planar_spline_embedding import check_calculators
-    check_calculators()
-
-
-def _selects_spline(model, regions, Spline):
-    """Whether a selected region face has a ``Spline`` boundary edge (L46 pins apply only then); an
-    unreadable selection counts as one, so the tripwire stays on."""
-    try:
-        faces = {chart.face.id for region in regions.regions for chart in region.sources}
-        return any(type(model.edges[use.edge].curve) is Spline for face in faces
-                   for loop in (model.faces[face].loop, *model.faces[face].holes) for use in loop)
-    except (AttributeError, KeyError, TypeError):
-        return any(type(edge.curve) is Spline for edge in model.edges.values())
-
-
 def _pinned_callback(model, regions, callback, operands=()):
     """No user callback may alter any operand subsequently read by proof.
 
@@ -245,11 +227,6 @@ def _pinned_callback(model, regions, callback, operands=()):
     from .serialization import _qualified_model_state
     native = capture_native_supports(model)
     revision, checksum = model.revision, _checksum(model)
-    from .curves import Spline
-    spline_check = (_check_planar_spline_calculators     # captured: a rebinding cannot vouch for itself
-                    if _selects_spline(model, regions, Spline) else None)
-    if spline_check is not None:
-        spline_check()
     region_signature = definition_checksum(regions)
     signatures = tuple(_literal(value) for value in operands)
     def pinned(phase):
@@ -261,8 +238,6 @@ def _pinned_callback(model, regions, callback, operands=()):
             current_native = capture_native_supports(model)
             _qualified_model_state(model,expected_checksum=checksum,
                 changed_message='curvilinear proof source changed during callback')
-            if spline_check is not None:
-                spline_check()
             if (model.revision != revision
                     or current_native != native
                     or definition_checksum(regions) != region_signature
@@ -2299,4 +2274,3 @@ def _local_resolution_failure_limit(model, allocation, failure, cells, chords):
             or record[2] != _literal(tuple(cells)) or record[3]() is not chords):
         raise GeometryError('local resolution failure has no current owner allocation')
     return record[4]
-

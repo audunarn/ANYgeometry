@@ -466,10 +466,8 @@ def test_quadrilateral_cell_with_a_spline_side_is_certified():
     assert result.cells == (cell,)
 
 
-def test_callback_cannot_swap_the_spline_calculators():
-    """Without the swap the coarse cell is refused (the arc is 1/8 from its chord); a callback that
-    replaces the spline side's enclosures by straight-chord ones must not obtain a receipt."""
-    from anygeometry import plane_source_reference as plane
+def test_coarse_cell_over_the_spline_arc_is_refused():
+    """The coarse cell is refused: the arc is 1/8 from its chord."""
     m, face, spline = direct(QUADRATIC)
     regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
     edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
@@ -479,24 +477,6 @@ def test_callback_cannot_swap_the_spline_calculators():
     cells = fan_cells(m, face, chords, (Q(1), Q(1, 5), Q(0)), {})
     with pytest.raises(GeometryError):
         g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001)
-    original = plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative
-
-    def chord_box(self, lo, hi):
-        return tuple((min(x[0]+(y[0]-x[0])*Q(t) for t in (lo, hi)), max(x[0]+(y[0]-x[0])*Q(t) for t in (lo, hi)))
-                     for x, y in zip(self.start.box, self.end.box))
-
-    def chord_rate(self, lo, hi):
-        return tuple((y[0]-x[0],)*2 for x, y in zip(self.start.box, self.end.box))
-
-    def swap(*_):
-        plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative = chord_box, chord_rate
-        return False
-    try:
-        with pytest.raises(GeometryError, match='planar spline calculator changed'):
-            g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001,
-                                                           cancellation_check=swap)
-    finally:
-        plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative = original
 
 
 def test_spline_split_in_the_source_model_refuses_at_sampling():
@@ -554,57 +534,16 @@ def test_embedding_certificate_refuses_a_self_intersecting_cubic_and_accepts_the
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Review round 2: indirect dispatch, early tampering, ray tangency, work budget, exact magnitudes.
+# Review round 2: slotted sides, ray tangency, work budget, exact magnitudes.
 
 def _net(*points):
     return tuple(tuple(Q(x) for x in p) for p in points)
 
 
-def test_callback_cannot_redirect_spline_side_dispatch_and_instances_cannot_shadow_methods():
-    from anygeometry import plane_source_reference as plane
-    m, face, spline = direct(QUADRATIC)
-    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
-    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
-    pieces = ((0., .25), (.25, .5), (.5, .75), (.75, 1.))
-    chords = g.query_prepared_material_boundary_chords(m, regions, tuple((m.handle('edge', e), lo, hi)
-        for e in edges for lo, hi in (pieces if e == spline else ((0., 1.),))), chord_error=1.)
-    cells = fan_cells(m, face, chords, (Q(1), Q(1, 5), Q(0)), {})
+def test_spline_side_instances_cannot_shadow_methods():
     side = _spline_side(QUADRATIC, Q(0), Q(1))
     with pytest.raises((AttributeError, TypeError)):
         object.__setattr__(side, 'box', lambda lo, hi: None)
-
-    def redirect(*_):
-        def lookup(self, name):
-            if name in ('box', 'derivative'):
-                return lambda lo, hi: object.__getattribute__(self, name)(Q(0), Q(1))
-            return object.__getattribute__(self, name)
-        plane.PlaneSplineSide.__getattribute__ = lookup
-        return False
-    try:
-        with pytest.raises(GeometryError, match='planar spline calculator changed'):
-            g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001,
-                                                           cancellation_check=redirect)
-    finally:
-        if '__getattribute__' in vars(plane.PlaneSplineSide):
-            del plane.PlaneSplineSide.__getattribute__
-
-
-def test_tampering_after_the_snapshot_and_before_the_operation_is_refused_at_spline_admission():
-    """Decision 168(b): the snapshot is taken when a spline route first imports ``_planar_spline_embedding``
-    (never by planning), so this tripwire covers a rebinding made after that import; one made before any
-    spline use becomes the baseline (decision 165: callbacks and callers are trusted)."""
-    from anygeometry import plane_source_reference as plane
-    import anygeometry._planar_spline_embedding                     # snapshot (if not taken already)
-    m, face, _ = direct(QUADRATIC)
-    p = g.clone_prepared_geometry(m)
-    original = plane._bezier_piece
-    plane._bezier_piece = lambda points, lo, hi: original(points, lo, hi)
-    try:
-        with pytest.raises(GeometryError, match='planar spline calculator changed'):
-            sample(p, (face,))
-    finally:
-        plane._bezier_piece = original
-    sample(p, (face,))
 
 
 def test_witness_ray_tangent_to_another_hole_is_decided_exactly():
@@ -681,9 +620,9 @@ def test_published_chart_error_covers_the_interior_arc_deviation():
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Decision 165: cancellation inside the certificate and the spline area; pins only for selected splines.
-# Callback contract (option A): callbacks are trusted not to rebind module code; the tests above that swap
-# pinned bindings check the tripwire for those bindings only.
+# Decision 165: cancellation inside the certificate and the spline area.
+# Callback contract (option A): callbacks are trusted not to rebind module code; no calculator tripwire is
+# kept (decision 170).
 
 class _Stop(Exception):
     pass
@@ -735,7 +674,7 @@ def test_cancellation_is_polled_inside_the_spline_area_certificate():
         loop_area(m, m.faces[face].loop, ExactPlane.from_plane(m.faces[face].surface), cancel)
 
 
-def test_spline_pins_apply_only_to_selections_with_a_spline_edge():
+def test_a_callback_on_a_selection_without_splines_keeps_the_ordinary_result():
     from anygeometry import plane_source_reference as plane
     m, _, _ = direct(QUADRATIC)
     square = m.add_plate(m.add_points(((5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0))))
@@ -845,7 +784,7 @@ def test_above_the_degree_cap_refuses_before_any_unpolled_work(route):
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Decision 168(b): the spline pin snapshot must not widen the modules a planning process loads.
+# Decision 168(b): the spline route must not widen the modules a planning process loads.
 
 PLANNING_PROBE = r'''
 import sys
@@ -879,7 +818,7 @@ def test_planning_and_the_curvilinear_module_do_not_load_the_spline_route():
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Decision 169: a module still being imported (by another thread) never enters the pinned set.
+# Two threads making the first spline queries of a process both succeed (the spline route's imports race).
 
 _SPLINE_QUERY = r'''
 import anygeometry as g
@@ -898,43 +837,6 @@ def spline_query(callback=lambda *_: False):
     return g.query_prepared_material_boundary_sampling(
         p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
         chord_error=.01, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=callback)
-'''
-
-_PAUSED_IMPORT = _SPLINE_QUERY + r'''
-import importlib, importlib.abc, importlib.util, sys, threading
-import anygeometry.plane_source_reference
-NAME = 'anygeometry.source_cell_complex'
-assert NAME not in sys.modules
-gate, started = threading.Event(), threading.Event()
-class Pausing(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path, target=None):
-        if name != NAME:
-            return None
-        sys.meta_path.remove(self)
-        spec = importlib.util.find_spec(name)
-        real = spec.loader
-        class Paused(importlib.abc.Loader):
-            def create_module(self, spec):
-                return real.create_module(spec)
-            def exec_module(self, module):
-                started.set()
-                assert gate.wait(120)
-                real.exec_module(module)
-        spec.loader = Paused()
-        return spec
-sys.meta_path.insert(0, Pausing())
-worker = threading.Thread(target=importlib.import_module, args=(NAME,))
-worker.start()
-assert started.wait(120)
-assert sys.modules[NAME].__spec__._initializing
-from anygeometry._planar_spline_embedding import check_calculators
-check_calculators()                       # first snapshot while the other thread is inside the import
-gate.set()
-worker.join()
-check_calculators()                       # the completed import is not a calculator change
-spline_query()
-spline_query(None)
-print('ok')
 '''
 
 _CONCURRENT_FIRST_QUERIES = _SPLINE_QUERY + r'''
@@ -958,8 +860,8 @@ print('ok')
 '''
 
 
-@pytest.mark.parametrize('script', (_PAUSED_IMPORT, _CONCURRENT_FIRST_QUERIES), ids=('paused-import', 'two-first-queries'))
-def test_a_module_still_being_imported_never_enters_the_pinned_set(script):
+def test_two_concurrent_first_spline_queries_succeed():
+    script = _CONCURRENT_FIRST_QUERIES
     import os, pathlib, subprocess, sys
     import anygeometry
     src = pathlib.Path(anygeometry.__file__).resolve().parents[1]

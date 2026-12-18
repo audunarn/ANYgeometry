@@ -145,8 +145,8 @@ stretch between two cancellation checks was 20 ms at degree 4, 26 ms at degree 6
 
 Callback contract (decision 165): a caller's cancellation callback is trusted not to rebind module code
 (functions, classes, aliases, default values) or write private state; monkeypatching is not defended, as
-in the solver. The planar spline calculator pins are a tripwire for the bindings they list, active only
-when a selected face has a spline edge.
+in the solver. No calculator tripwire is kept (decision 170): rebinding module code is outside the
+contract, as it is for every other route.
 
 Known limits: splines above degree 7 refuse (see the degree cap above). A spline edge copied into another model without its replacement history (for example by
 `extract_model_closure`) is qualified as the authored spline it is; recording split provenance across

@@ -18,11 +18,7 @@ The operation's cancellation check is polled at the start and every ``POLL_EVERY
 
 Callback contract (owner decision 165, option A): a caller's cancellation callback is trusted not to rebind
 module code (functions, classes, aliases, default values) or write private state; as in the solver,
-monkeypatching is not defended. The calculator pins (``calculator_pins``) are a tripwire for the bindings
-they list, not a defence against every rebinding. The first pins are taken when this module is first imported,
-which only a spline route does, and cover only the modules already fully imported then (decision 168: a
-planning process must load no extra module); a module still being imported by another thread is pinned the
-first time a check sees it fully imported, exactly once (decision 169).
+monkeypatching is not defended, and no calculator tripwire is kept (decision 170).
 """
 from fractions import Fraction as Q
 
@@ -225,93 +221,3 @@ def face_nets(model, face, frame):
             nets.append(net if use.forward else net[::-1])
         loops.append(tuple(nets))
     return tuple(loops)
-
-
-# Calculator tripwire (decisions 165 and 168). Groups: (module, classes, other names).
-_PIN_GROUPS = (
-    ('anygeometry.plane_source_reference', ('PlaneSplineSide', 'PlaneReference'),
-     ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
-      'check_planar_spline_degree', 'PLANAR_SPLINE_MAX_DEGREE', 'SourceNode', 'Q')),
-    ('anygeometry.plane_section_plate', (), ('loop_area', '_spline_loop_area', '_line_endpoints', 'Q')),
-    ('anygeometry._planar_spline_embedding', ('_Budget',),
-     ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane', '_cone_separated',
-      '_monotone_pieces', '_pair', '_crossings', 'certify_planar_loops', 'face_nets', 'calculator_pins',
-      'check_calculators', '_fully_imported', '_pin_new_modules', '_PIN_GROUPS', '_PIN_LOCK', '_PINNED', 'Q')),
-    ('anygeometry.curvilinear_reference_maps', (),
-     ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
-    ('anygeometry.regular_source_reference', (), ('parameter_transport_bound',)),
-    ('anygeometry.source_cell_complex', (), ('certify_source_cells', '_boundary_proof')),
-    ('anygeometry.prepared_material_curvilinear', (),
-     ('_check_planar_spline_calculators', '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback',
-      '_selects_spline', '_sampling_references', '_exact_arithmetic_context')),
-)
-
-
-def _row(value):
-    return (value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
-            getattr(value, '__kwdefaults__', None))
-
-
-def _fully_imported(module, owner):
-    """Whether ``owner`` has finished its import. A module another thread is still importing has
-    ``__spec__._initializing`` set and may lack names; it is never pinned (decision 169). This module counts
-    once its body has defined everything below, i.e. when the first pins are taken at its end."""
-    return owner is not None and (module == __name__
-                                  or not getattr(getattr(owner, '__spec__', None), '_initializing', False))
-
-
-def calculator_pins(modules=None):
-    """Live identities of the planar spline calculators in the fully imported ``modules`` (all if ``None``):
-    ``(module, rows, exact-arithmetic context or None)`` per module.
-
-    Each class with its metaclass, slots and every attribute (so an added ``__getattribute__`` or any
-    redirected method is seen), and each named helper with its code and defaults. Modules not loaded, or still
-    being imported, are left out: taking the pins never imports anything."""
-    import sys
-    groups = []
-    for module, classes, names in _PIN_GROUPS:
-        owner = sys.modules.get(module)
-        if (modules is not None and module not in modules) or not _fully_imported(module, owner):
-            continue
-        rows = []
-        for name in classes:
-            cls = vars(owner).get(name)
-            rows.append((name, cls, type(cls), getattr(cls, '__slots__', None)))
-            rows.extend((key, *_row(value)) for key, value in sorted(vars(cls).items()))
-        rows.extend((name, *_row(vars(owner).get(name))) for name in names)
-        context = (owner._exact_arithmetic_context() if module == 'anygeometry.prepared_material_curvilinear'
-                   else None)
-        groups.append((module, tuple(rows), context))
-    return tuple(groups)
-
-
-def _pin_new_modules():
-    """Pin each module's calculators the first time the module is seen fully imported, exactly once."""
-    with _PIN_LOCK:
-        for module, rows, context in calculator_pins({m for m, _, _ in _PIN_GROUPS} - _PINNED.keys()):
-            _PINNED.setdefault(module, (rows, context))
-
-
-def check_calculators():
-    """Refuse when a pinned calculator differs from its pin (rows by identity; the exact-arithmetic context,
-    a fresh tuple of pinned identities, by value). Modules fully imported since the last check are pinned
-    first; a module still being imported by another thread is not checked until it has finished."""
-    _pin_new_modules()
-    with _PIN_LOCK:
-        expected = dict(_PINNED)
-    current = {module: (rows, context) for module, rows, context in calculator_pins(expected.keys())}
-    if expected.keys() != current.keys():
-        raise GeometryError('planar spline calculator changed')
-    for module, (rows, context) in expected.items():
-        now, now_context = current[module]
-        if context != now_context or len(rows) != len(now) or any(
-                len(row) != len(live) or any(a is not b and not (type(a) is type(b) is str and a == b)
-                                             for a, b in zip(row, live))
-                for row, live in zip(rows, now)):
-            raise GeometryError('planar spline calculator changed')
-
-
-import threading as _threading
-_PIN_LOCK = _threading.Lock()
-_PINNED = {}            # module -> (rows, context); written only by _pin_new_modules, never cleared
-_pin_new_modules()      # the first pins: every module already fully imported, and this one
