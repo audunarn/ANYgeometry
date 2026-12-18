@@ -459,8 +459,8 @@ def parameter_transport_bound(side):
         return Q(0)
     if isinstance(side,IntersectionSourceSide):
         return Q(0)  # exact same algebraic station/parameter map, no proxy transport
-    from .plane_source_reference import PlaneSide
-    if type(side) is PlaneSide:
+    from .plane_source_reference import PlaneSide, PlaneSplineSide
+    if type(side) in (PlaneSide, PlaneSplineSide):
         return side.transport_bound()
     if side.curve is None:
         return Q(side.endpoint_transport)

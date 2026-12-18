@@ -1084,7 +1084,9 @@ def _cell_reference_calculator_context():
         (source.NurbsReference, ('__init__','node','side')),
         (plane.PlaneReference, ('__init__','_node','node','side')),
         (plane.PlaneSide, ('box','derivative')),
-        (plane, ('project','source_node','source_side','derivative_intervals','add','mul')),
+        (plane.PlaneSplineSide, ('_range','box','derivative','transport_bound')),
+        (plane, ('project','source_node','source_side','derivative_intervals','add','mul',
+            '_blossom','_bezier_piece','_hull','planar_spline_controls')),
         (maps._SideMemo, ('__init__','__getattr__','_ranges','box','derivative')),
         (maps, ('_source_box','_float_down','_float_up')),
         (enclosure, ('source_enclosure','_context','_canonical_literals','_keywords')),
@@ -1119,7 +1121,7 @@ def _cell_reference_calculator_context():
     plane_constructor = _chord_function_pin(planar.ExactPlane.from_plane.__func__)
     classes = (source.SourceNode,source.SourceSide,source.RationalSourceSide,
         source.IntersectionSourceSide,source.NurbsReference,plane.PlaneReference,
-        plane.PlaneSide,maps._SideMemo,_chord_jets.I,_chord_intervals.Interval,planar.ExactPlane)
+        plane.PlaneSide,plane.PlaneSplineSide,maps._SideMemo,_chord_jets.I,_chord_intervals.Interval,planar.ExactPlane)
     aliases = (source.Q,plane.Q,maps.Q,metric.Q,_chord_jets.Q,_chord_nurbs.Fraction)
     return (classes,functions,aliases,plane_constructor,enclosure_functions,
         enclosure_bindings,enclosure_declarations,exact_arithmetic,
