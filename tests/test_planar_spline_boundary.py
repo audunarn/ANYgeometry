@@ -818,7 +818,8 @@ def test_planning_and_the_curvilinear_module_do_not_load_the_spline_route():
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Two threads making the first spline queries of a process both succeed (the spline route's imports race).
+# First spline queries succeed while the spline route is being imported: by another thread paused inside an
+# import, or by two threads querying at once.
 
 _SPLINE_QUERY = r'''
 import anygeometry as g
@@ -837,6 +838,41 @@ def spline_query(callback=lambda *_: False):
     return g.query_prepared_material_boundary_sampling(
         p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
         chord_error=.01, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=callback)
+'''
+
+_PAUSED_IMPORT = _SPLINE_QUERY + r'''
+import importlib, importlib.abc, importlib.util, sys, threading
+import anygeometry.plane_source_reference
+NAME = 'anygeometry.source_cell_complex'
+assert NAME not in sys.modules
+gate, started = threading.Event(), threading.Event()
+class Pausing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != NAME:
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        real = spec.loader
+        class Paused(importlib.abc.Loader):
+            def create_module(self, spec):
+                return real.create_module(spec)
+            def exec_module(self, module):
+                started.set()
+                assert gate.wait(120)
+                real.exec_module(module)
+        spec.loader = Paused()
+        return spec
+sys.meta_path.insert(0, Pausing())
+worker = threading.Thread(target=importlib.import_module, args=(NAME,))
+worker.start()
+assert started.wait(120)
+assert sys.modules[NAME].__spec__._initializing
+import anygeometry._planar_spline_embedding     # the spline route loads while the other thread is inside the import
+gate.set()
+worker.join()
+spline_query()
+spline_query(None)
+print('ok')
 '''
 
 _CONCURRENT_FIRST_QUERIES = _SPLINE_QUERY + r'''
@@ -860,8 +896,8 @@ print('ok')
 '''
 
 
-def test_two_concurrent_first_spline_queries_succeed():
-    script = _CONCURRENT_FIRST_QUERIES
+@pytest.mark.parametrize('script', (_PAUSED_IMPORT, _CONCURRENT_FIRST_QUERIES), ids=('paused-import', 'two-first-queries'))
+def test_first_spline_queries_succeed_while_the_route_is_being_imported(script):
     import os, pathlib, subprocess, sys
     import anygeometry
     src = pathlib.Path(anygeometry.__file__).resolve().parents[1]
