@@ -332,7 +332,8 @@ def _source_quad_fan(uv_boxes, boundary, side, s, t, *, corner_hull=False):
     # Intersect the algebraic enclosure with its exact corner convex hull.
     base = [((max(value[0], min(p[axis][0] for p in uv_boxes))),
              (min(value[1], max(p[axis][1] for p in uv_boxes)))) for axis, value in enumerate(base)]
-    if boundary.curve is None:
+    from .plane_source_reference import PlaneSplineSide
+    if type(boundary) is not PlaneSplineSide and boundary.curve is None:
         correction = derivative_correction = (constant(Q(0)),)*2
     else:
         from .regular_source_reference import SourceSide

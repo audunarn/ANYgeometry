@@ -167,9 +167,8 @@ class PlaneReference:
             raise GeometryError('planar source curve family is not qualified')
         if Spline in families and PlaneNurbsCurve in families:
             raise GeometryError('planar spline joined with a section curve is not qualified')
-        for use in uses:
-            if type(model.edges[use.edge].curve) is Spline:
-                self.splines[use.edge] = planar_spline_controls(model, model.edges[use.edge], self.frame)
+        if Spline in families:
+            self._admit_splines(model, face, uses, families)
         # A vertex where a straight piece and a section block meet is a MIXED joint: it is the canonical true
         # root of the section against the plate line (recomputed from complete definitions, the same symbol and
         # enclosure the NURBS protocol consumes); anything else mixed refuses.
@@ -198,6 +197,36 @@ class PlaneReference:
                 if old is not None and old.identity != node.identity:
                     raise GeometryError('planar source vertex has incompatible true root identities')
                 self.vertices[vertex] = node
+
+    def _admit_splines(self, model, face, uses, families):
+        """Exact admission of a face with spline boundary pieces (decision 164).
+
+        Only straight pieces may accompany a spline (a retained ``LineRange`` joint could give one vertex two
+        exact positions); no spline may descend from a recorded edge split; every control lies exactly in the
+        plane; and the loops carry the exact embedding, regularity and nesting certificate.
+        """
+        from ._planar_spline_embedding import certify_planar_loops, face_nets
+        if families - {Straight, Spline}:
+            raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
+        spline_edges = {use.edge for use in uses if type(model.edges[use.edge].curve) is Spline}
+        history = getattr(model, 'replacement_history', None)
+        if not callable(history):
+            raise GeometryError('planar spline edge lineage is unknown')
+        from .entities import EntityRef
+        records = history()
+        descendants, pending = set(), [new for old, news in records.items()
+                                       if old.kind == 'edge' and len(news) > 1 for new in news]
+        while pending:
+            reference = pending.pop()
+            if reference in descendants:
+                continue
+            descendants.add(reference)
+            pending.extend(records.get(reference, ()))
+        if any(EntityRef('edge', edge) in descendants for edge in spline_edges):
+            raise GeometryError('split planar spline is not qualified')
+        for edge in sorted(spline_edges):
+            self.splines[edge] = planar_spline_controls(model, model.edges[edge], self.frame)
+        certify_planar_loops(face_nets(model, face, self.frame))
 
     def _node(self, edge, t, vertex):
         curve = edge.curve

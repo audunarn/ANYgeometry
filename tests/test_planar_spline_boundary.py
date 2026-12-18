@@ -389,3 +389,165 @@ def test_preparation_cannot_split_a_spline_face_and_a_spline_partition_refuses_t
     assert all(type(m.edges[child].curve).__name__ == 'Spline' for child in children)
     with pytest.raises(GeometryError, match='producer edge partition curve family is not qualified'):
         _record_edge_partition_split(draft, m, spline, .5, children, before)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Review round 1: exact enclosures, receipts, Q4, callbacks, lineage, regularity, embedding.
+
+def _bezier(points, t):
+    rows = [tuple(Q(x) for x in p[:2]) for p in points]
+    while len(rows) > 1:
+        rows = [tuple((1-t)*a+t*b for a, b in zip(u, v)) for u, v in zip(rows, rows[1:])]
+    return rows[0]
+
+
+def _hodograph(points, t):
+    n = len(points)-1
+    return _bezier([tuple(n*(Q(b)-Q(a)) for a, b in zip(u[:2], v[:2])) for u, v in zip(points, points[1:])], t)
+
+
+def _spline_side(points, a, b):
+    from anygeometry.plane_source_reference import PlaneReference
+    m, face, spline = direct(points)
+    reference = PlaneReference(m, m.faces[face])
+    edge = m.edges[spline]
+    nodes = [reference.node(spline, t, edge.start if t == 0 else edge.end if t == 1 else None) for t in (a, b)]
+    return reference.side(spline, (a, b), *nodes)
+
+
+@pytest.mark.parametrize('points', (QUADRATIC, CUBIC), ids=('degree2', 'degree3'))
+@pytest.mark.parametrize('a, b', ((Q(0), Q(1)), (Q(3, 4), Q(1, 8)), (Q(1, 5), Q(7, 9))))
+def test_spline_side_enclosures_contain_interior_extrema_exactly(points, a, b):
+    """Dense exact samples (including the interior extremum of the position and of the cubic's
+    derivative) lie in the side's value and derivative enclosures, on reversed partial sides too."""
+    side = _spline_side(points, a, b)
+    for lo, hi in ((Q(0), Q(1)), (Q(1, 4), Q(3, 4)), (Q(1, 3), Q(1, 3))):
+        box, rates = side.box(lo, hi), side.derivative(lo, hi)
+        for k in range(33):
+            s = lo+(hi-lo)*Q(k, 32)
+            t = a+(b-a)*s
+            assert all(x <= p <= y for (x, y), p in zip(box, _bezier(points, t)))
+            assert all(x <= (b-a)*d <= y for (x, y), d in zip(rates, _hodograph(points, t)))
+    assert side.box(Q(0), Q(0)) == tuple((x, x) for x in _bezier(points, a))
+    peak = max(_bezier(points, Q(1, 2))[1], _bezier(points, a)[1])
+    assert side.box(Q(0), Q(1))[1][1] >= peak
+
+
+def test_published_chord_enclosures_contain_the_exact_spline_station():
+    from anygeometry.planar_exact import ExactPlane
+    m, face, spline = direct(CUBIC)
+    p = g.clone_prepared_geometry(m)
+    regions = g.query_material_surface_regions(p, (face,), source_tensors=True)
+    for exact_stations in (False, True):
+        chords = g.query_prepared_material_boundary_chords(p, regions,
+            ((p.handle('edge', spline), 0., .2), (p.handle('edge', spline), .2, 1.)), chord_error=1.,
+            exact_stations=exact_stations)
+        frame = ExactPlane.from_plane(p.faces[face].surface)
+        for chord in chords.intervals:
+            for t, box in zip(chord.parameter_range, chord.occurrences[0].uv_enclosures):
+                point = frame.uv((*_bezier(CUBIC, Q(t)), Q(0)))
+                assert all(Q(lo) <= x <= Q(hi) for (lo, hi), x in zip(box, point))
+
+
+def test_quadrilateral_cell_with_a_spline_side_is_certified():
+    m = GeometryModel()
+    a, b, c, top, d = m.add_points(((0., 0., 0.), (2., 0., 0.), (2., 1., 0.), (1., 1.125, 0.), (0., 1., 0.)))
+    edges = (m.add_line(a, b), m.add_line(b, c), m.add_spline(c, (top,), d), m.add_line(d, a))
+    from anygeometry.surfaces import Plane
+    face = m.add_face(edges, surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
+    chords = g.query_prepared_material_boundary_chords(m, regions,
+        tuple((m.handle('edge', e), 0., 1.) for e in edges), chord_error=1.)
+    order = [chords.intervals.index(next(c for c in chords.intervals if c.edge.id == e)) for e in edges]
+    uv = ((0., 0.), (2., 0.), (2., 1.), (0., 1.))
+    cell = CurvilinearMaterialCell(m.handle('face', face), (0, 1, 2, 3), uv, tuple((*q, 0.) for q in uv),
+                                   tuple((i, order[i], True) for i in range(4)))
+    result = g.validate_prepared_material_curvilinear_cells(m, regions, chords, (cell,), surface_error=.1)
+    assert result.cells == (cell,)
+
+
+def test_callback_cannot_swap_the_spline_calculators():
+    """Without the swap the coarse cell is refused (the arc is 1/8 from its chord); a callback that
+    replaces the spline side's enclosures by straight-chord ones must not obtain a receipt."""
+    from anygeometry import plane_source_reference as plane
+    m, face, spline = direct(QUADRATIC)
+    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    pieces = ((0., .25), (.25, .5), (.5, .75), (.75, 1.))
+    chords = g.query_prepared_material_boundary_chords(m, regions, tuple((m.handle('edge', e), lo, hi)
+        for e in edges for lo, hi in (pieces if e == spline else ((0., 1.),))), chord_error=1.)
+    cells = fan_cells(m, face, chords, (Q(1), Q(1, 5), Q(0)), {})
+    with pytest.raises(GeometryError):
+        g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001)
+    original = plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative
+
+    def chord_box(self, lo, hi):
+        return tuple((min(x[0]+(y[0]-x[0])*Q(t) for t in (lo, hi)), max(x[0]+(y[0]-x[0])*Q(t) for t in (lo, hi)))
+                     for x, y in zip(self.start.box, self.end.box))
+
+    def chord_rate(self, lo, hi):
+        return tuple((y[0]-x[0],)*2 for x, y in zip(self.start.box, self.end.box))
+
+    def swap(*_):
+        plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative = chord_box, chord_rate
+        return False
+    try:
+        with pytest.raises(GeometryError, match='planar spline calculator changed'):
+            g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001,
+                                                           cancellation_check=swap)
+    finally:
+        plane.PlaneSplineSide.box, plane.PlaneSplineSide.derivative = original
+
+
+def test_spline_split_in_the_source_model_refuses_at_sampling():
+    m, face, spline = direct(QUADRATIC)
+    m.split_edge(spline, .5)
+    p = g.clone_prepared_geometry(m)
+    with pytest.raises(GeometryError, match='split planar spline is not qualified'):
+        sample(p, (face,))
+
+
+def test_spline_with_an_exact_zero_derivative_refuses():
+    m, face, _ = direct(((0., 0., 0.), (1., 1., 0.), (-1., 0., 0.), (3., 0., 0.)))   # B'(1/3) = 0
+    p = g.clone_prepared_geometry(m)
+    with pytest.raises(GeometryError, match='regularity is not certified'):
+        sample(p, (face,))
+
+
+@pytest.mark.parametrize('lift', (2.**-36, 0.), ids=('crossing', 'touching'))
+def test_spline_hole_crossing_or_touching_the_outer_loop_refuses(lift):
+    """The hole's top quadratic peaks at t = 1/3 (between the model validator's samples at k/16) at
+    ``1 + 4 lift / 3``: just above, or exactly on, the deck rim ``y = 1``. Only the exact certificate sees it."""
+    from dataclasses import replace
+    from anygeometry import OrientedEdge
+    m = GeometryModel()
+    deck = m.add_plate(m.add_points(((0, 0, 0), (3, 0, 0), (3, 1, 0), (0, 1, 0))))
+    y0 = .8125+lift
+    a, control, b, e = m.add_points(((1., y0, 0.), (1.5, 2*y0-.25, 0.), (2., .25, 0.), (1., .25, 0.)))
+    assert max(_bezier(((1., y0), (1.5, 2*y0-.25), (2., .25)), Q(k, 16))[1] for k in range(17)) < 1
+    assert _bezier(((1., y0), (1.5, 2*y0-.25), (2., .25)), Q(1, 3))[1] == 1+Q(4, 3)*Q(lift)
+    loop = (m.add_spline(a, (control,), b), m.add_line(b, e), m.add_line(e, a))
+    with m.transaction():
+        m._put_entity('face', replace(m.faces[deck], holes=(tuple(OrientedEdge(x, True) for x in loop),)))
+    m.add_sheet((deck,))
+    p = g.clone_prepared_geometry(m)
+    with pytest.raises(GeometryError, match='embedding is not certified|not strictly nested'):
+        sample(p, (deck,))
+
+
+def test_embedding_certificate_refuses_a_self_intersecting_cubic_and_accepts_the_simple_loops():
+    from anygeometry._planar_spline_embedding import certify_planar_loops
+    net = lambda *points: tuple(tuple(Q(x) for x in p) for p in points)
+    looped = net((0, 0), (3, 2), (-1, 2), (2, 0))          # crosses itself above the chord
+    with pytest.raises(GeometryError, match='not certified'):
+        certify_planar_loops(((looped, net((2, 0), (1, -1)), net((1, -1), (0, 0))),))
+    for points in (QUADRATIC, CUBIC):
+        arc = net(*(p[:2] for p in points))
+        certify_planar_loops(((arc, net((2, 0), (1, 0)), net((1, 0), (0, 0))),))
+    outer = (net((0, 0), (3, 0)), net((3, 0), (3, 2)), net((3, 2), (0, 2)), net((0, 2), (0, 0)))
+    hole = (net((1, 1), (Q(3, 2), Q(3, 2)), (2, 1)), net((2, 1), (Q(15, 8), Q(5, 8)), (Q(3, 2), Q(1, 2))),
+            net((Q(3, 2), Q(1, 2)), (1, 1)))
+    certify_planar_loops((outer, hole))
+    outside = tuple(tuple((x+4, y) for x, y in piece) for piece in hole)
+    with pytest.raises(GeometryError, match='not strictly nested'):
+        certify_planar_loops((outer, outside))

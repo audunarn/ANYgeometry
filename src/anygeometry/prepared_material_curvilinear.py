@@ -208,6 +208,44 @@ def _detached(value):
     raise GeometryError('source-cell proof input is not a detachable literal')
 
 
+def _planar_spline_calculator_pins():
+    """Live identities of every calculator a planar spline proof reads (L46).
+
+    Captured before the first caller callback of an operation on a model with a ``Spline`` edge and
+    compared at every callback frontier: a callback cannot swap the spline side, its exact Bezier helpers,
+    the loop area, the embedding certificate or the fan certifier for the rest of the proof."""
+    from . import plane_source_reference as plane, plane_section_plate as plate
+    from . import _planar_spline_embedding as embedding, curvilinear_reference_maps as maps
+    from . import regular_source_reference as source, source_cell_complex as cells
+    owners = (
+        (plane.PlaneSplineSide, ('_range', 'box', 'derivative', 'transport_bound')),
+        (plane.PlaneReference, ('__init__', '_admit_splines', '_node', 'node', 'side')),
+        (plane, ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
+                 'PlaneSplineSide', 'PlaneReference')),
+        (plate, ('loop_area', '_spline_loop_area', '_line_endpoints')),
+        (embedding, ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane',
+                     '_cone_separated', '_monotone_pieces', '_pair', '_crossings', '_monotone_axis_strict',
+                     'certify_planar_loops', 'face_nets')),
+        (maps, ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
+        (source, ('parameter_transport_bound',)),
+        (cells, ('certify_source_cells', '_boundary_proof')),
+        (_planar_spline_calculator_pins, ()),
+        (_same_pins, ()),
+        (_plane_bezier_hull, ()), (_uv_box, ()), (_uv_interval, ()))
+    rows = []
+    for owner, names in owners:
+        for value in ((owner,) if not names else tuple(vars(owner).get(name, getattr(owner, name, None))
+                                                        for name in names)):
+            rows.append((value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
+                         getattr(value, '__kwdefaults__', None)))
+    return tuple(rows)
+
+
+def _same_pins(expected, current):
+    return len(expected) == len(current) and all(
+        a is b for row, now in zip(expected, current) for a, b in zip(row, now))
+
+
 def _pinned_callback(model, regions, callback, operands=()):
     """No user callback may alter any operand subsequently read by proof.
 
@@ -227,6 +265,9 @@ def _pinned_callback(model, regions, callback, operands=()):
     from .serialization import _qualified_model_state
     native = capture_native_supports(model)
     revision, checksum = model.revision, _checksum(model)
+    from .curves import Spline
+    pins_now, same_pins = _planar_spline_calculator_pins, _same_pins     # captured: a rebinding cannot vouch for itself
+    spline_pins = (pins_now() if any(type(edge.curve) is Spline for edge in model.edges.values()) else None)
     region_signature = definition_checksum(regions)
     signatures = tuple(_literal(value) for value in operands)
     def pinned(phase):
@@ -238,6 +279,8 @@ def _pinned_callback(model, regions, callback, operands=()):
             current_native = capture_native_supports(model)
             _qualified_model_state(model,expected_checksum=checksum,
                 changed_message='curvilinear proof source changed during callback')
+            if spline_pins is not None and not same_pins(spline_pins, pins_now()):
+                raise GeometryError('planar spline calculator changed')
             if (model.revision != revision
                     or current_native != native
                     or definition_checksum(regions) != region_signature
@@ -770,6 +813,21 @@ def _world_chord(curve,lo,hi,endpoints,error,check):
     return result
 
 
+def _plane_bezier_hull(support, curve, lo, hi):
+    """Exact chart hull of a world Bezier (a frozen ``Spline``) restricted to ``[lo, hi]`` on a Plane.
+
+    The chart map is affine, so the hull of the exactly restricted control net's chart images encloses
+    the exact curve; no float evaluation is involved (L46)."""
+    from .planar_exact import ExactPlane
+    from .plane_source_reference import _bezier_piece, _hull
+    lo, hi = sorted((Q(lo), Q(hi)))
+    if not 0 <= lo <= hi <= 1:
+        raise GeometryError('planar Bezier chart interval is outside its curve')
+    frame = ExactPlane.from_plane(support)
+    world = tuple(tuple(Q(float(x)) for x in row) for row in curve.controls)
+    return _hull(tuple(frame.uv(p) for p in _bezier_piece(world, lo, hi)))
+
+
 def _uv_box(support, curve, parameter):
     if isinstance(support, NurbsSurface):
         if isinstance(curve,NurbsSurfaceIntersectionCurve):
@@ -781,7 +839,10 @@ def _uv_box(support, curve, parameter):
             from .nurbs_section_faces import _Chart
             return _Chart(support).rect(*curve.chart_enclosure(float(parameter)))
         raise GeometryError('source boundary has no declared chart on this NURBS support')
+    from .arrangement_geometry import BezierPath
     if isinstance(support, Plane):
+        if type(curve) is BezierPath:
+            return _plane_bezier_hull(support, curve, parameter, parameter)
         from .planar_exact import ExactPlane
         frame = ExactPlane.from_plane(support)
         points = [frame.uv(p) for p in _box_corners(_charged_bounds(curve, float(parameter), float(parameter)))]
@@ -799,6 +860,9 @@ def _uv_interval(support, curve, lo, hi):
         if isinstance(curve, CurveOnSurface) and curve.support == support and curve.transform == _IDENTITY:
             hull = curve.pcurve.exact_hull(lo, hi)
             return tuple((min(p[i] for p in hull), max(p[i] for p in hull)) for i in range(2))
+    from .arrangement_geometry import BezierPath
+    if isinstance(support, Plane) and type(curve) is BezierPath:
+        return _plane_bezier_hull(support, curve, lo, hi)
     if isinstance(support, Plane):
         from .planar_exact import ExactPlane
         frame = ExactPlane.from_plane(support)
