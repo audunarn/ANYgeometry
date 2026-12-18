@@ -56,6 +56,25 @@ def kinds(result, face, other):
 SQUARES = {'a': (0, 0), 'b': (1, 0), 'c': (2, 0), 'd': (0, 1), 'e': (1, 1), 'f': (2, 1)}
 
 
+def test_joint_wedge_admission_runs_only_under_its_opt_in(monkeypatch):
+    # Decision 163: with the opt-in off the field never calls the joint-wedge admission, so its
+    # answers are main's plus the same-plane rule; with it on, the admission is called.
+    import anygeometry._local_joint_wedge as module
+    calls = []
+    original = module.plane_patch_wedges
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(module, 'plane_patch_wedges', spy)
+    model, (left, right) = planar(SQUARES, (('a', 'b', 'e', 'd'), ('b', 'c', 'f', 'e')))
+    off = field(model, (left, right))
+    assert calls == [] and kinds(off, left, right) == {'same_plane_shared_edge'}
+    with module.experimental_joint_wedge():
+        on = field(model, (left, right))
+    assert calls == [1] and on.spatial_ledger == off.spatial_ledger
+
+
 def test_two_planes_sharing_one_straight_edge_issue_a_field():
     # Regression: refused on f239304 (trim stage) and on 4fb9525 (spatial stage).
     model, (left, right) = planar(SQUARES, (('a', 'b', 'e', 'd'), ('b', 'c', 'f', 'e')))

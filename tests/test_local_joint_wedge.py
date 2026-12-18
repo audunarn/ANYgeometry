@@ -4,7 +4,8 @@ from fractions import Fraction as Q
 import pytest
 
 from anygeometry._local_curvature import LocalApproximationNotCertified
-from anygeometry._local_joint_wedge import JOINT_WEDGE, JointWedge, plane_patch_wedges
+from anygeometry._local_joint_wedge import (JOINT_WEDGE, JOINT_WEDGE_ACKNOWLEDGEMENT, JointWedge,
+                                            experimental_joint_wedge, joint_wedge_enabled, plane_patch_wedges)
 from anygeometry.arrangement_geometry import BezierPath, LinePath
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.surfaces import Plane
@@ -252,6 +253,7 @@ def test_reach_must_stay_strictly_inside_the_edge_clearance():
     limits = {1: Q(1, 64), 2: Q(1, 64)}   # band 1/32, reach 1/16
     record = finish_joint_wedges(cert, limits, {5: Q(1, 16)+Q(1, 1 << 40)})[frozenset((1, 2))]
     assert (record.band_upper, record.reach_upper) == (Q(1, 32), Q(1, 16))
+    assert record.acknowledgement == JOINT_WEDGE_ACKNOWLEDGEMENT
     for clearance in ({5: Q(1, 16)}, {5: Q(1, 32)}, {}):
         with pytest.raises(LocalApproximationNotCertified, match='joint wedge reach is not below'):
             finish_joint_wedges(cert, limits, clearance)
@@ -343,9 +345,32 @@ def test_out_of_scope_pairs_are_refused():
 
 # --- the field ------------------------------------------------------------------------------
 
-def field(model, faces):
+def field(model, faces, *, opt_in=True):
     from anygeometry.local_approximation_field import query_local_approximation_field
-    return query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+    if not opt_in:
+        return query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+    with experimental_joint_wedge():
+        return query_local_approximation_field(model, faces, relative_accuracy=.01, scale_error=.02, policy_floor=1e-8)
+
+
+def test_joint_wedge_opt_in_is_off_by_default_and_scoped():
+    assert not joint_wedge_enabled()
+    with experimental_joint_wedge():
+        assert joint_wedge_enabled()
+        with experimental_joint_wedge():
+            assert joint_wedge_enabled()
+        assert joint_wedge_enabled()
+    assert not joint_wedge_enabled()
+
+
+@pytest.mark.slow   # about 10 min: the spatial stage refuses only at its budget, as on main
+def test_field_without_the_opt_in_refuses_an_angled_joint_as_on_main():
+    # Decision 163: default off. The vertical wall issues a JointWedge only with the opt-in
+    # (test below); without it the pair stays a spatial competitor and refuses as on main.
+    # The fast check that the admission is not even called is in test_local_same_plane_spatial.
+    model, wall_face, ground, edge = straight_wall()
+    with pytest.raises(LocalApproximationNotCertified, match='local spatial clearance budget exhausted'):
+        field(model, (wall_face, ground), opt_in=False)
 
 
 def straight_wall(vector=(0., 0., 1.), middle=(1., 0.)):
@@ -378,6 +403,7 @@ def check_promise(result, wall_face, ground, edge):
     record, = records
     assert type(record) is JointWedge
     assert (record.patch_face, record.plane_face, record.edge) == (wall_face, ground, edge)
+    assert record.acknowledgement == JOINT_WEDGE_ACKNOWLEDGEMENT == 'experimental_joint_wedge'
     limits = {face: max(limit for box, limit, upper in rows) for face, matrix, rows in result.face_tiles}
     assert (record.patch_limit_upper, record.plane_limit_upper) == (limits[wall_face], limits[ground])
     # Every limit a consumer can be given for a face is at most its largest face-tile limit.

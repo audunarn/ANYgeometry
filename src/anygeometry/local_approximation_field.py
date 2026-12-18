@@ -188,6 +188,9 @@ def _sweep_boundary_occurrences(model,union):
 def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,policy_floor,cancellation_check=None,connect_intent=False):
 
     if type(connect_intent) is not bool:raise GeometryError('contact intent must be an explicit boolean')
+    # Decision 163: the joint-wedge exception is opt-in, read once here (before any callback).
+    from ._local_joint_wedge import joint_wedge_enabled
+    joint_wedge_opt_in=joint_wedge_enabled()
 
     before=_state(model)
 
@@ -483,10 +486,12 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
             from ._local_same_plane import same_plane_pairs
 
             same_plane=same_plane_pairs(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},check=check)
-            # Decision 157 (L18 S2a): a plane meeting a polynomial patch at an angle along one shared edge.
-            from ._local_joint_wedge import plane_patch_wedges
-            joint_wedges=plane_patch_wedges(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},
-                check=check,exclude=same_plane)
+            if joint_wedge_opt_in:
+                # Decision 157 (L18 S2a): a plane meeting a polynomial patch at an angle along one shared
+                # edge; opt-in only (decision 163, experimental_joint_wedge()).
+                from ._local_joint_wedge import plane_patch_wedges
+                joint_wedges=plane_patch_wedges(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},
+                    check=check,exclude=same_plane)
 
     elif all_straight:
 

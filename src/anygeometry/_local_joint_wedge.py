@@ -1,5 +1,10 @@
 """L18 S2a (decision 157): a plane meeting a polynomial patch at an angle along one shared edge.
 
+Opt-in, default off (decision 163, after ANYmesher L41): the field admits joint wedges only
+inside ``experimental_joint_wedge()``, and every issued ``JointWedge`` record carries that
+acknowledgement. With the opt-in off the field never calls this admission, so its answers are
+those of main plus the same-plane rule (decision 153).
+
 Admission is exact and fails closed: a pair that does not meet every condition stays an
 ordinary spatial competitor, exactly as before (and then refuses, since the faces touch).
 Design: l18-review/L18-S2-DESIGN-NOTE.md sections 2, 3 and 7.
@@ -26,6 +31,8 @@ patch and with no band limit. In particular A meets B's plane only along E. ``sl
 is an exact rational lower bound of s. What the field then promises is stated once, in
 ``JointWedge``.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from fractions import Fraction as Q
 
@@ -34,6 +41,30 @@ from .surfaces import Plane
 from ._local_curvature import LocalApproximationNotCertified
 
 JOINT_WEDGE = 'joint_wedge'
+#: Recorded in every issued ``JointWedge``: the consumer opted in to the joint-wedge exception.
+JOINT_WEDGE_ACKNOWLEDGEMENT = 'experimental_joint_wedge'
+# None (off) when idle, as for the other opt-ins.
+_OPT_IN = ContextVar('anygeometry_experimental_joint_wedge', default=None)
+
+
+@contextmanager
+def experimental_joint_wedge():
+    """Opt in to the joint-wedge exception (decisions 157, 163), default off.
+
+    Inside, ``query_local_approximation_field`` may admit a plane and a polynomial patch that
+    meet at an angle along one shared edge and record a ``JointWedge`` for the pair. The
+    consumer must then honour the whole promise stated in ``JointWedge``, in particular refuse
+    any other contact inside ``reach_upper``. The setting is read once, when the query starts.
+    """
+    token = _OPT_IN.set(True)
+    try:
+        yield
+    finally:
+        _OPT_IN.reset(token)
+
+
+def joint_wedge_enabled():
+    return _OPT_IN.get() is True
 _CHECK_PERIOD = 256   # box visits between caller checks
 _HALF = Q(1, 2)
 
@@ -60,8 +91,10 @@ class WedgeCertificate:
 
 @dataclass(frozen=True)
 class JointWedge:
-    """The local field's promise for an angled joint (W3, provisional: ANYmesher has not yet
-    answered L36). This docstring is the one place where the promise is stated.
+    """The local field's promise for an angled joint (W3). This docstring is the one place
+    where the promise is stated. Issued only under ``experimental_joint_wedge()``; ANYmesher
+    accepts it conditionally (L41) and no certification may rely on it without that opt-in,
+    which ``acknowledgement`` records (always ``JOINT_WEDGE_ACKNOWLEDGEMENT``).
 
     Let E be source edge ``edge``, shared by ``patch_face`` (A) and ``plane_face`` (B), and
     s = ``slope_lower``: every point a of A satisfies dist(a, B) >= s*dist(a, E). Let dA =
@@ -94,6 +127,7 @@ class JointWedge:
     band_upper: Q
     reach_upper: Q
     edge_clearance_lower: Q
+    acknowledgement: str
 
 
 def _dot(a, b):
@@ -329,5 +363,6 @@ def finish_joint_wedges(certificates, face_limits, edge_clearances):
         if clearance is None or not reach < clearance:
             raise LocalApproximationNotCertified('joint wedge reach is not below the trim clearance at its edge')
         records[pair] = JointWedge(cert.patch_face, cert.plane_face, cert.edge, cert.slope_lower,
-                                   patch_limit, plane_limit, band, reach, clearance)
+                                   patch_limit, plane_limit, band, reach, clearance,
+                                   JOINT_WEDGE_ACKNOWLEDGEMENT)
     return records
