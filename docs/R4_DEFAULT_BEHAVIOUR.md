@@ -152,6 +152,22 @@ Known limits: splines above degree 7 refuse (see the degree cap above). A spline
 `extract_model_closure`) is qualified as the authored spline it is; recording split provenance across
 copies would need a schema decision.
 
+Cancellation latency is best effort (owner decision 167). The stretches measured above are bounded; outside
+them, work that grows with the size of the input can run between two cancellation checks:
+
+- the chord and sampling queries revalidate the selected regions (material area and spline control points)
+  before the degree cap is checked, so a spline above degree 7 can still cost that revalidation before it
+  refuses;
+- spline admission copies the model's whole edge replacement history before its first check;
+- control nets, the loop closure check and the exact spline area are built over every edge of a face's loops
+  without a check, so a long boundary or many holes lengthen that stretch;
+- source transfer, on a cold cache, revalidates the cell receipt (including the spline area) before its first
+  check.
+
+Ordinary faces on main do the same kind of region and receipt revalidation, and other work that grows with the
+model, without a check. None of these can produce a false certificate: a late cancellation still raises and
+returns no receipt, and every refusal and certificate is unchanged.
+
 ## New typed refusals
 
 All are subclasses of `GeometryError`, so code that catches `GeometryError` still
