@@ -87,15 +87,30 @@ def _hull(points):
     return tuple((min(p[i] for p in points), max(p[i] for p in points)) for i in range(len(points[0])))
 
 
+# Highest qualified planar spline degree (owner decision 166): the kernel's NURBS degree limit. Measured on the
+# worst path (a nearly parallel spline running the certificate to its work budget), the longest stretch between
+# two cancellation polls was 20 ms at degree 4, 26 ms at degree 6 and 33 ms at degree 8 (75 ms at degree 12).
+from .nurbs import MAX_DEGREE as PLANAR_SPLINE_MAX_DEGREE
+
+
+def check_planar_spline_degree(edge):
+    """Refuse a spline above the qualified degree before any work that is not polled for cancellation."""
+    degree = len(edge.curve.control_vertices)+1
+    if degree > PLANAR_SPLINE_MAX_DEGREE:
+        raise GeometryError(f'planar spline degree {degree} is above the qualified cap {PLANAR_SPLINE_MAX_DEGREE} '
+                            '(the cap keeps every stretch between cancellation checks to tens of milliseconds)')
+
+
 def planar_spline_controls(model, edge, frame):
     """Exact chart Bernstein controls of a polynomial ``Spline`` edge lying EXACTLY in ``frame``'s plane.
 
-    The world net is the same one sampling freezes (``source_tensor_chart._edge_curve``: the stored
+    Refuses above the qualified degree first. The world net is the same one sampling freezes (``source_tensor_chart._edge_curve``: the stored
     binary64 vertex positions, read exactly). Every control must satisfy the exact plane equation
     ``N . X = N . origin``; then the curve is a convex combination of in-plane points, so its chart image
     is the uv Bezier of the projected controls and ``frame.world(uv)`` is the exact world point. No
     tolerance is applied: a control off the plane by any amount refuses.
     """
+    check_planar_spline_degree(edge)
     from .curves import Spline
     from .planar_exact import exact_vector, exact_dot
     curve = edge.curve
@@ -214,6 +229,9 @@ class PlaneReference:
         """
         from ._planar_spline_embedding import certify_planar_loops, face_nets
         from .prepared_material_curvilinear import _check_planar_spline_calculators
+        for use in uses:
+            if type(model.edges[use.edge].curve) is Spline:
+                check_planar_spline_degree(model.edges[use.edge])
         _check_planar_spline_calculators()
         if families - {Straight, Spline}:
             raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
@@ -226,6 +244,8 @@ class PlaneReference:
         descendants, pending = set(), [new for old, news in records.items()
                                        if old.kind == 'edge' and len(news) > 1 for new in news]
         while pending:
+            if check is not None and len(descendants) % 256 == 0:
+                check()
             reference = pending.pop()
             if reference in descendants:
                 continue

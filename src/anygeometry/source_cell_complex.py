@@ -256,7 +256,7 @@ def _rational_loop_area(owner, loop, reference):
     raise GeometryError('source-cell polynomial boundary orientation is not certified')
 
 
-def _boundary_proof(owner, face, support):
+def _boundary_proof(owner, face, support, check=None):
     """Reuse exact owner embedding only for unchanged complete source images."""
     directions = {}
     from .nurbs_intersection_faces import has_intersection_edges, validate_intersection_face,loop_area
@@ -279,7 +279,9 @@ def _boundary_proof(owner, face, support):
             raise GeometryError('; '.join(problems))
         frame = ExactPlane.from_plane(support)
         for index, loop in enumerate((face.loop, *face.holes)):
-            area = loop_area(owner, loop, frame, lambda: None)
+            from .curves import Spline
+            spline = check is not None and any(type(owner.edges[use.edge].curve) is Spline for use in loop)
+            area = loop_area(owner, loop, frame, check if spline else (lambda: None))
             sign, desired = (1 if area[0] > 0 else -1), (1 if index == 0 else -1)
             for use in loop:
                 directions[use.edge] = use.forward if sign == desired else not use.forward
@@ -604,7 +606,7 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
             raise GeometryError('source-cell support family is not qualified')
         owner = _support_owner(model, face_id)
         face = owner.faces[face_id]
-        directions = _boundary_proof(owner, face, chart.support)
+        directions = _boundary_proof(owner, face, chart.support, check)
         from .plane_source_reference import PlaneReference
         from .regular_source_reference import NurbsReference
         plane_reference = PlaneReference(owner, face, check) if isinstance(chart.support, Plane) else NurbsReference(owner, face)

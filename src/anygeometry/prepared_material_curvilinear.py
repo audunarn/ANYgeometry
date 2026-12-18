@@ -228,6 +228,7 @@ def _planar_spline_calculator_pins():
                          getattr(value, '__kwdefaults__', None)))
     for owner, names in (
             (plane, ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
+                     'check_planar_spline_degree', 'PLANAR_SPLINE_MAX_DEGREE',
                      'PlaneSplineSide', 'PlaneReference', 'SourceNode', 'Q')),
             (plate, ('loop_area', '_spline_loop_area', '_line_endpoints', 'Q')),
             (embedding, ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane',

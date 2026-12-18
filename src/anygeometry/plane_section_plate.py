@@ -337,7 +337,10 @@ def _spline_loop_area(model, loop, frame, check=None):
 
     Each spline contributes its exact Bezier area integral, each straight piece its exact shoelace term
     from the same stored vertex positions; any other family in such a loop refuses."""
-    from .plane_source_reference import planar_spline_controls, bezier_signed_area
+    from .plane_source_reference import planar_spline_controls, bezier_signed_area, check_planar_spline_degree
+    for use in loop:
+        if type(model.edges[use.edge].curve) is Spline:
+            check_planar_spline_degree(model.edges[use.edge])
     from ._planar_spline_embedding import certify_planar_loops, face_nets
     from types import SimpleNamespace
     certify_planar_loops(face_nets(model, SimpleNamespace(loop=loop, holes=()), frame), nesting=False, check=check)

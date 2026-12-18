@@ -754,3 +754,87 @@ def test_spline_pins_apply_only_to_selections_with_a_spline_edge():
     finally:
         plane._blossom = original
     assert wrapped.edge_parameters == plain.edge_parameters and wrapped.chords.intervals == plain.chords.intervals
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Decision 166: the public cell query polls cancellation in the spline area certificate; degree cap.
+
+def test_public_cell_query_cancels_during_the_spline_area_certificate():
+    m, face, spline = direct(QUADRATIC)
+    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    pieces = ((0., .25), (.25, .5), (.5, .75), (.75, 1.))
+    chords = g.query_prepared_material_boundary_chords(m, regions, tuple((m.handle('edge', e), lo, hi)
+        for e in edges for lo, hi in (pieces if e == spline else ((0., 1.),))), chord_error=1.)
+    cells = fan_cells(m, face, chords, (Q(1), Q(1, 5), Q(0)), {})
+    asked = []
+    def cancel(*_):
+        if _inside('_boundary_proof', '_spline_loop_area'):
+            asked.append(True)
+            return True
+        return False
+    with pytest.raises(GeometryError, match='cancel'):
+        g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001,
+                                                       cancellation_check=cancel)
+    assert asked
+
+
+def _degree_face(degree, shape='bump'):
+    from anygeometry.surfaces import Plane
+    m = GeometryModel()
+    if shape == 'bump':
+        ids = m.add_points([(2.*i/degree, 0. if i in (0, degree) else 1., 0.) for i in range(degree+1)])
+        closing = m.add_point(1., -1., 0.),
+    else:
+        gap = 2.**-20
+        ids = m.add_points([(i/degree, i/degree, 0.) for i in range(degree+1)])
+        closing = m.add_points(((1., 1.+gap, 0.), (0., gap, 0.)))
+    ring = (ids[-1], *closing, ids[0])
+    face = m.add_face((m.add_spline(ids[0], tuple(ids[1:-1]), ids[-1]),
+                       *(m.add_line(a, b) for a, b in zip(ring, ring[1:]))),
+                      surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    m.add_sheet((face,))
+    return m, face
+
+
+def test_the_degree_cap_itself_is_admitted_exactly():
+    from anygeometry.plane_source_reference import PlaneReference, PLANAR_SPLINE_MAX_DEGREE
+    from anygeometry.planar_exact import ExactPlane
+    from anygeometry.plane_section_plate import loop_area
+    assert PLANAR_SPLINE_MAX_DEGREE == 7
+    m, face = _degree_face(PLANAR_SPLINE_MAX_DEGREE)
+    p = g.clone_prepared_geometry(m)
+    reference = PlaneReference(p, p.faces[face])
+    assert len(reference.splines) == 1
+    area = loop_area(m, m.faces[face].loop, ExactPlane.from_plane(m.faces[face].surface), lambda: None)
+    assert area[0] == area[1] != 0
+
+
+@pytest.mark.slow
+def test_degree4_spline_face_qualifies_through_sampling():
+    m, face = _degree_face(4)
+    p = g.clone_prepared_geometry(m)
+    _, receipt = sample(p, (face,))
+    assert any(len(row[1]) > 2 for row in receipt.edge_parameters)
+
+
+@pytest.mark.parametrize('route', ('sampling', 'area'))
+def test_above_the_degree_cap_refuses_before_any_unpolled_work(route):
+    from anygeometry.planar_exact import ExactPlane
+    from anygeometry.plane_section_plate import loop_area
+    m, face = _degree_face(8, shape='parallel')
+    entered = []
+    def poll(*_):
+        entered.append(_inside('certify_planar_loops'))
+        return False
+    with pytest.raises(GeometryError, match='planar spline degree 8 is above the qualified cap 7'):
+        if route == 'area':
+            loop_area(m, m.faces[face].loop, ExactPlane.from_plane(m.faces[face].surface), poll)
+        else:
+            p = g.clone_prepared_geometry(m)
+            regions = g.query_material_surface_regions(p, (face,), source_tensors=True)
+            edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+            g.query_prepared_material_boundary_sampling(
+                p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
+                chord_error=CHORD_ERROR, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=poll)
+    assert not any(entered)
