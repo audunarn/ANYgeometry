@@ -4,6 +4,7 @@ Boundary receipts describe source intervals and approximation enclosures. They
 alone grant no whole-cell material coverage authority.
 """
 from dataclasses import dataclass, fields, is_dataclass
+import sys
 from fractions import Fraction as Q
 from itertools import product
 from weakref import WeakKeyDictionary, ref
@@ -211,39 +212,55 @@ def _detached(value):
 def _planar_spline_calculator_pins():
     """Live identities of every calculator a planar spline proof reads (L46).
 
-    Captured before the first caller callback of an operation on a model with a ``Spline`` edge and
-    compared at every callback frontier: a callback cannot swap the spline side, its exact Bezier helpers,
-    the loop area, the embedding certificate or the fan certifier for the rest of the proof."""
+    Every attribute of the spline side and reference classes (so an added ``__getattribute__`` or any
+    redirected method is seen), every helper function with its code, defaults and keyword defaults, the
+    rational aliases and the exact-arithmetic admission context. Compared with the snapshot taken when this
+    module was imported, at spline admission and at every caller-callback frontier of an operation on a
+    model with a ``Spline`` edge; the side class has slots, so an instance cannot shadow a method."""
     from . import plane_source_reference as plane, plane_section_plate as plate
     from . import _planar_spline_embedding as embedding, curvilinear_reference_maps as maps
     from . import regular_source_reference as source, source_cell_complex as cells
-    owners = (
-        (plane.PlaneSplineSide, ('_range', 'box', 'derivative', 'transport_bound')),
-        (plane.PlaneReference, ('__init__', '_admit_splines', '_node', 'node', 'side')),
-        (plane, ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
-                 'PlaneSplineSide', 'PlaneReference')),
-        (plate, ('loop_area', '_spline_loop_area', '_line_endpoints')),
-        (embedding, ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane',
-                     '_cone_separated', '_monotone_pieces', '_pair', '_crossings', '_monotone_axis_strict',
-                     'certify_planar_loops', 'face_nets')),
-        (maps, ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
-        (source, ('parameter_transport_bound',)),
-        (cells, ('certify_source_cells', '_boundary_proof')),
-        (_planar_spline_calculator_pins, ()),
-        (_same_pins, ()),
-        (_plane_bezier_hull, ()), (_uv_box, ()), (_uv_interval, ()))
     rows = []
-    for owner, names in owners:
-        for value in ((owner,) if not names else tuple(vars(owner).get(name, getattr(owner, name, None))
-                                                        for name in names)):
-            rows.append((value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
+    for cls in (plane.PlaneSplineSide, plane.PlaneReference):
+        rows.append((cls, type(cls), getattr(cls, '__slots__', None)))
+        for name, value in sorted(vars(cls).items()):
+            rows.append((name, value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
                          getattr(value, '__kwdefaults__', None)))
+    for owner, names in (
+            (plane, ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
+                     'PlaneSplineSide', 'PlaneReference', 'SourceNode', 'Q')),
+            (plate, ('loop_area', '_spline_loop_area', '_line_endpoints', 'Q')),
+            (embedding, ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane',
+                         '_cone_separated', '_monotone_pieces', '_pair', '_crossings', 'certify_planar_loops',
+                         'face_nets', '_Budget', 'Q')),
+            (maps, ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
+            (source, ('parameter_transport_bound',)),
+            (cells, ('certify_source_cells', '_boundary_proof')),
+            (sys.modules[__name__], ('_planar_spline_calculator_pins', '_check_planar_spline_calculators',
+                                     '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback'))):
+        for name in names:
+            value = vars(owner).get(name)
+            rows.append((owner.__name__, name, value, getattr(value, '__code__', None),
+                         getattr(value, '__defaults__', None), getattr(value, '__kwdefaults__', None)))
+    rows.append(_exact_arithmetic_context())
     return tuple(rows)
 
 
-def _same_pins(expected, current):
-    return len(expected) == len(current) and all(
-        a is b for row, now in zip(expected, current) for a, b in zip(row, now))
+def _check_planar_spline_calculators(_snapshot=[]):
+    """Refuse when any planar spline calculator differs from its import-time identity."""
+    current = _planar_spline_calculator_pins()
+    if not _snapshot:
+        raise GeometryError('planar spline calculator snapshot is missing')
+    expected = _snapshot[0]
+    # the exact-arithmetic context (last row) is a fresh tuple of pinned identities and ids: compare by value
+    if expected[-1] != current[-1]:
+        raise GeometryError('planar spline calculator changed')
+    expected, current = expected[:-1], current[:-1]
+    if len(expected) != len(current) or any(
+            len(row) != len(now) or any(a is not b and not (type(a) is type(b) is str and a == b)
+                                        for a, b in zip(row, now))
+            for row, now in zip(expected, current)):
+        raise GeometryError('planar spline calculator changed')
 
 
 def _pinned_callback(model, regions, callback, operands=()):
@@ -266,8 +283,10 @@ def _pinned_callback(model, regions, callback, operands=()):
     native = capture_native_supports(model)
     revision, checksum = model.revision, _checksum(model)
     from .curves import Spline
-    pins_now, same_pins = _planar_spline_calculator_pins, _same_pins     # captured: a rebinding cannot vouch for itself
-    spline_pins = (pins_now() if any(type(edge.curve) is Spline for edge in model.edges.values()) else None)
+    spline_check = (_check_planar_spline_calculators     # captured: a rebinding cannot vouch for itself
+                    if any(type(edge.curve) is Spline for edge in model.edges.values()) else None)
+    if spline_check is not None:
+        spline_check()
     region_signature = definition_checksum(regions)
     signatures = tuple(_literal(value) for value in operands)
     def pinned(phase):
@@ -279,8 +298,8 @@ def _pinned_callback(model, regions, callback, operands=()):
             current_native = capture_native_supports(model)
             _qualified_model_state(model,expected_checksum=checksum,
                 changed_message='curvilinear proof source changed during callback')
-            if spline_pins is not None and not same_pins(spline_pins, pins_now()):
-                raise GeometryError('planar spline calculator changed')
+            if spline_check is not None:
+                spline_check()
             if (model.revision != revision
                     or current_native != native
                     or definition_checksum(regions) != region_signature
@@ -1148,9 +1167,7 @@ def _cell_reference_calculator_context():
         (source.NurbsReference, ('__init__','node','side')),
         (plane.PlaneReference, ('__init__','_node','node','side')),
         (plane.PlaneSide, ('box','derivative')),
-        (plane.PlaneSplineSide, ('_range','box','derivative','transport_bound')),
-        (plane, ('project','source_node','source_side','derivative_intervals','add','mul',
-            '_blossom','_bezier_piece','_hull','planar_spline_controls')),
+        (plane, ('project','source_node','source_side','derivative_intervals','add','mul')),
         (maps._SideMemo, ('__init__','__getattr__','_ranges','box','derivative')),
         (maps, ('_source_box','_float_down','_float_up')),
         (enclosure, ('source_enclosure','_context','_canonical_literals','_keywords')),
@@ -1185,7 +1202,7 @@ def _cell_reference_calculator_context():
     plane_constructor = _chord_function_pin(planar.ExactPlane.from_plane.__func__)
     classes = (source.SourceNode,source.SourceSide,source.RationalSourceSide,
         source.IntersectionSourceSide,source.NurbsReference,plane.PlaneReference,
-        plane.PlaneSide,plane.PlaneSplineSide,maps._SideMemo,_chord_jets.I,_chord_intervals.Interval,planar.ExactPlane)
+        plane.PlaneSide,maps._SideMemo,_chord_jets.I,_chord_intervals.Interval,planar.ExactPlane)
     aliases = (source.Q,plane.Q,maps.Q,metric.Q,_chord_jets.Q,_chord_nurbs.Fraction)
     return (classes,functions,aliases,plane_constructor,enclosure_functions,
         enclosure_bindings,enclosure_declarations,exact_arithmetic,
@@ -2319,3 +2336,7 @@ def _local_resolution_failure_limit(model, allocation, failure, cells, chords):
             or record[2] != _literal(tuple(cells)) or record[3]() is not chords):
         raise GeometryError('local resolution failure has no current owner allocation')
     return record[4]
+
+
+# L46: import-time identities of the planar spline calculators (see _planar_spline_calculator_pins)
+_check_planar_spline_calculators.__defaults__[0].append(_planar_spline_calculator_pins())

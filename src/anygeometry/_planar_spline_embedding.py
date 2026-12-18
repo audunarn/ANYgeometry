@@ -13,12 +13,26 @@ stored binary64 control positions:
 * every hole's first vertex lies strictly inside the outer loop and strictly outside every other hole
   (exact crossing parity of the horizontal ray, decided by bounded subdivision).
 
-Nothing is tolerance-based. Anything not decided within the depth limit refuses with a typed error.
+Nothing is tolerance-based. Anything not decided within the depth limit or the finite work budget refuses with a typed error.
 """
 from fractions import Fraction as Q
 
 from .errors import GeometryError
 from .plane_nurbs import charge_box, charge_split, depth_limit
+
+
+class _Budget:
+    """Finite work meter of one certificate: every examined box counts; exhaustion refuses."""
+    __slots__ = ('left',)
+
+    def __init__(self, boxes):
+        self.left = boxes
+
+    def spend(self):
+        charge_box()
+        self.left -= 1
+        if self.left < 0:
+            raise GeometryError('planar spline boundary certificate exceeds its work budget')
 
 
 def _split(net, t=Q(1, 2)):
@@ -80,11 +94,11 @@ def _cone_separated(a, b, joint):
     return _open_half_plane(vectors)
 
 
-def _monotone_pieces(net, limit):
+def _monotone_pieces(net, limit, budget):
     pending, pieces = [(net, 0)], []
     while pending:
         current, depth = pending.pop()
-        charge_box()
+        budget.spend()
         if _monotone_axis(current) is not None:
             pieces.append(current)
             continue
@@ -97,12 +111,12 @@ def _monotone_pieces(net, limit):
     return pieces
 
 
-def _pair(a, b, joint, limit):
+def _pair(a, b, joint, limit, budget):
     """Certify that ``a`` and ``b`` meet nowhere, or only at ``joint`` when it is given."""
     pending = [(a, b, joint, 0)]
     while pending:
         a, b, joint, depth = pending.pop()
-        charge_box()
+        budget.spend()
         if _disjoint(_box(a), _box(b)):
             continue
         if joint is not None and _cone_separated(a, b, joint):
@@ -118,20 +132,21 @@ def _pair(a, b, joint, limit):
                 pending.append((x, y, shared, depth+1))
 
 
-def _crossings(net, point, limit):
+def _crossings(net, point, limit, budget):
     """Parity contribution of ``net`` to the ray ``{(x, point.y): x > point.x}`` (half-open rule)."""
     px, py = point
     pending, count = [(net, 0)], 0
     while pending:
         current, depth = pending.pop()
-        charge_box()
+        budget.spend()
         (xlo, xhi), (ylo, yhi) = _box(current)
         if yhi < py or ylo > py or xhi < px or ylo == yhi:
             # a net on the ray's line has both ends at py: no crossing under the half-open rule
             continue
-        straddles = (current[0][1] > py) != (current[-1][1] > py)
-        if xlo > px and _monotone_axis_strict(current, 1):
-            count += straddles
+        if xlo > px:
+            # wholly right of the witness: the piece's crossings of the line y = py have the parity of
+            # its endpoint sign change (half-open rule); tangencies contribute an even number
+            count += (current[0][1] > py) != (current[-1][1] > py)
             continue
         if depth >= limit:
             raise GeometryError('planar spline loop containment is not certified')
@@ -140,20 +155,16 @@ def _crossings(net, point, limit):
     return count
 
 
-def _monotone_axis_strict(net, axis):
-    differences = [y[axis]-x[axis] for x, y in zip(net, net[1:])]
-    return all(v > 0 for v in differences) or all(v < 0 for v in differences)
-
-
 def certify_planar_loops(loops, *, nesting=True):
     """``loops``: exact uv nets per loop, each a tuple of oriented piece nets (consecutive pieces share
     their exact end/start point and the last piece ends at the first piece's start)."""
     limit = depth_limit(24)
+    budget = _Budget(1 << 16)
     pieces = []        # (loop index, position in loop, net)
     for index, loop in enumerate(loops):
         if len(loop) < 2 or any(a[-1] != b[0] for a, b in zip(loop, loop[1:]+loop[:1])):
             raise GeometryError('planar spline boundary loop is not closed exactly')
-        sequence = [piece for net in loop for piece in _monotone_pieces(net, limit)]
+        sequence = [piece for net in loop for piece in _monotone_pieces(net, limit, budget)]
         pieces.extend((index, k, net) for k, net in enumerate(sequence))
     sizes = {}
     for index, k, _net in pieces:
@@ -166,7 +177,7 @@ def certify_planar_loops(loops, *, nesting=True):
                     joint = a[-1]
                 elif ki == 0 and kj == sizes[li]-1:
                     joint = a[0]
-            _pair(a, b, joint, limit)
+            _pair(a, b, joint, limit, budget)
     if not nesting or len(loops) == 1:
         return
     for hole in range(1, len(loops)):
@@ -174,7 +185,7 @@ def certify_planar_loops(loops, *, nesting=True):
         for other in range(len(loops)):
             if other == hole:
                 continue
-            parity = sum(_crossings(net, point, limit) for net in loops[other]) % 2
+            parity = sum(_crossings(net, point, limit, budget) for net in loops[other]) % 2
             if parity != (1 if other == 0 else 0):
                 raise GeometryError('planar spline hole is not strictly nested in its face')
 

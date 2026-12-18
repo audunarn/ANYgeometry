@@ -117,7 +117,7 @@ def bezier_signed_area(controls):
     return total/2
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PlaneSplineSide:
     """Side map ``s -> B(a+(b-a)s)`` of an exactly coplanar polynomial spline in the plane chart.
 
@@ -206,6 +206,8 @@ class PlaneReference:
         plane; and the loops carry the exact embedding, regularity and nesting certificate.
         """
         from ._planar_spline_embedding import certify_planar_loops, face_nets
+        from .prepared_material_curvilinear import _check_planar_spline_calculators
+        _check_planar_spline_calculators()
         if families - {Straight, Spline}:
             raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
         spline_edges = {use.edge for use in uses if type(model.edges[use.edge].curve) is Spline}

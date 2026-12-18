@@ -551,3 +551,126 @@ def test_embedding_certificate_refuses_a_self_intersecting_cubic_and_accepts_the
     outside = tuple(tuple((x+4, y) for x, y in piece) for piece in hole)
     with pytest.raises(GeometryError, match='not strictly nested'):
         certify_planar_loops((outer, outside))
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Review round 2: indirect dispatch, early tampering, ray tangency, work budget, exact magnitudes.
+
+def _net(*points):
+    return tuple(tuple(Q(x) for x in p) for p in points)
+
+
+def test_callback_cannot_redirect_spline_side_dispatch_and_instances_cannot_shadow_methods():
+    from anygeometry import plane_source_reference as plane
+    m, face, spline = direct(QUADRATIC)
+    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    pieces = ((0., .25), (.25, .5), (.5, .75), (.75, 1.))
+    chords = g.query_prepared_material_boundary_chords(m, regions, tuple((m.handle('edge', e), lo, hi)
+        for e in edges for lo, hi in (pieces if e == spline else ((0., 1.),))), chord_error=1.)
+    cells = fan_cells(m, face, chords, (Q(1), Q(1, 5), Q(0)), {})
+    side = _spline_side(QUADRATIC, Q(0), Q(1))
+    with pytest.raises((AttributeError, TypeError)):
+        object.__setattr__(side, 'box', lambda lo, hi: None)
+
+    def redirect(*_):
+        def lookup(self, name):
+            if name in ('box', 'derivative'):
+                return lambda lo, hi: object.__getattribute__(self, name)(Q(0), Q(1))
+            return object.__getattribute__(self, name)
+        plane.PlaneSplineSide.__getattribute__ = lookup
+        return False
+    try:
+        with pytest.raises(GeometryError, match='planar spline calculator changed'):
+            g.validate_prepared_material_curvilinear_cells(m, regions, chords, cells, surface_error=.001,
+                                                           cancellation_check=redirect)
+    finally:
+        if '__getattribute__' in vars(plane.PlaneSplineSide):
+            del plane.PlaneSplineSide.__getattribute__
+
+
+def test_tampering_before_the_operation_is_refused_at_spline_admission():
+    from anygeometry import plane_source_reference as plane
+    m, face, _ = direct(QUADRATIC)
+    p = g.clone_prepared_geometry(m)
+    original = plane._bezier_piece
+    plane._bezier_piece = lambda points, lo, hi: original(points, lo, hi)
+    try:
+        with pytest.raises(GeometryError, match='planar spline calculator changed'):
+            sample(p, (face,))
+    finally:
+        plane._bezier_piece = original
+    sample(p, (face,))
+
+
+def test_witness_ray_tangent_to_another_hole_is_decided_exactly():
+    """The left hole's witness (1, 3/2) sends its ray tangent to the right hole's quadratic peak (4, 3/2)."""
+    from dataclasses import replace
+    from anygeometry import OrientedEdge
+    from anygeometry._planar_spline_embedding import certify_planar_loops
+    outer = (_net((0, 0), (6, 0)), _net((6, 0), (6, 3)), _net((6, 3), (0, 3)), _net((0, 3), (0, 0)))
+    left = (_net((1, Q(3, 2)), (Q(3, 2), 1)), _net((Q(3, 2), 1), (Q(1, 2), 1)), _net((Q(1, 2), 1), (1, Q(3, 2))))
+    right = (_net((Q(7, 2), 1), (4, 2), (Q(9, 2), 1)), _net((Q(9, 2), 1), (4, Q(1, 2))), _net((4, Q(1, 2)), (Q(7, 2), 1)))
+    certify_planar_loops((outer, left, right))
+    m = GeometryModel()
+    deck = m.add_plate(m.add_points(((0, 0, 0), (6, 0, 0), (6, 3, 0), (0, 3, 0))))
+    a, b, c = m.add_points(((1., 1.5, 0.), (1.5, 1., 0.), (.5, 1., 0.)))
+    d, top, e, f = m.add_points(((3.5, 1., 0.), (4., 2., 0.), (4.5, 1., 0.), (4., .5, 0.)))
+    holes = ((m.add_line(a, b), m.add_line(b, c), m.add_line(c, a)),
+             (m.add_spline(d, (top,), e), m.add_line(e, f), m.add_line(f, d)))
+    with m.transaction():
+        m._put_entity('face', replace(m.faces[deck], holes=tuple(tuple(OrientedEdge(x, True) for x in h) for h in holes)))
+    m.add_sheet((deck,))
+    p = g.clone_prepared_geometry(m)
+    _, receipt = sample(p, (deck,))
+    assert holes[1][0] in {row[0].id for row in receipt.edge_parameters}
+
+
+def test_holes_touching_each_other_and_a_repeated_end_control_refuse():
+    from anygeometry._planar_spline_embedding import certify_planar_loops
+    outer = (_net((0, 0), (3, 0)), _net((3, 0), (3, 3)), _net((3, 3), (0, 3)), _net((0, 3), (0, 0)))
+    lower = (_net((1, 1), (Q(3, 2), 2), (2, 1)), _net((2, 1), (Q(3, 2), Q(1, 2))), _net((Q(3, 2), Q(1, 2)), (1, 1)))
+    upper = (_net((1, Q(3, 2)), (2, Q(3, 2))), _net((2, Q(3, 2)), (Q(3, 2), Q(5, 2))), _net((Q(3, 2), Q(5, 2)), (1, Q(3, 2))))
+    with pytest.raises(GeometryError, match='embedding is not certified'):     # touch at the peak (3/2, 3/2)
+        certify_planar_loops((outer, lower, upper))
+    repeated = (_net((0, 0), (0, 0), (2, 1), (2, 0)), _net((2, 0), (1, -1)), _net((1, -1), (0, 0)))
+    with pytest.raises(GeometryError, match='regularity is not certified'):
+        certify_planar_loops((repeated,))
+
+
+def test_near_parallel_pieces_exhaust_the_finite_work_budget_and_refuse():
+    from anygeometry._planar_spline_embedding import certify_planar_loops
+    gap = Q(1, 2**20)
+    loop = (_net((0, 0), (Q(1, 2), Q(1, 2)), (1, 1)), _net((1, 1), (1, 1+gap)), _net((1, 1+gap), (0, gap)),
+            _net((0, gap), (0, 0)))
+    with pytest.raises(GeometryError, match='work budget|embedding is not certified'):
+        certify_planar_loops((loop,))
+
+
+def _boole(f):
+    """Boole's rule on [0, 1]: exact for polynomials of degree <= 5."""
+    return (7*f(Q(0))+32*f(Q(1, 4))+12*f(Q(1, 2))+32*f(Q(3, 4))+7*f(Q(1)))/90
+
+
+@pytest.mark.parametrize('points', (QUADRATIC, CUBIC), ids=('degree2', 'degree3'))
+def test_spline_loop_area_is_the_exact_enclosed_area_in_both_orientations(points):
+    from anygeometry.planar_exact import ExactPlane
+    from anygeometry.plane_section_plate import loop_area
+    from anygeometry import OrientedEdge
+    m, face, _ = direct(points)
+    loop = m.faces[face].loop
+    frame = ExactPlane.from_plane(m.faces[face].surface)
+    enclosed = _boole(lambda t: _bezier(points, t)[1]*_hodograph(points, t)[0])   # integral of y dx under the arc
+    area = loop_area(m, loop, frame, lambda: None)
+    reverse = loop_area(m, tuple(OrientedEdge(u.edge, not u.forward) for u in reversed(loop)), frame, lambda: None)
+    assert area[0] == area[1] and reverse[0] == reverse[1] == -area[0]
+    assert abs(area[0]) == enclosed
+    assert enclosed == {QUADRATIC: Q(2, 3), CUBIC: Q(21, 20)}[points]
+
+
+def test_published_chart_error_covers_the_interior_arc_deviation():
+    m, face, spline = direct(QUADRATIC)
+    regions = g.query_material_surface_regions(m, (face,), source_tensors=True)
+    chords = g.query_prepared_material_boundary_chords(m, regions, ((m.handle('edge', spline), 0., 1.),), chord_error=1.)
+    chord, = chords.intervals
+    assert chord.chart_error >= .5 and chord.world_error >= .5          # the arc peaks 1/2 above its chord
