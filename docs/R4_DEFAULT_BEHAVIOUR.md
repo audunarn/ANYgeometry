@@ -122,6 +122,29 @@ an R4 context and now expects the answer with every opt-in off:
   axial gap of 2^-40 joins);
 - three `B2` tests in `tests/test_r4_input_range.py`, for the coordinate floor above.
 
+## Planar spline boundaries (owner decisions 164 and 165)
+
+Not part of R4; on by default: a polynomial `Spline` boundary edge of a
+`Plane` face is qualified exactly (no tolerance, no root-finding) by the material boundary sampling, chord,
+curvilinear cell and source-transfer queries, when every control point lies exactly in the face's plane at
+any tilt (`N . X == offset` on the stored binary64 positions), its loops pass an exact embedding,
+regularity and hole-nesting certificate, and the face has only straight companion edges. Interior stations
+have the identity key `('plane_spline_station', plane_checksum, edge_id, t)`; spline ends reuse the vertex
+key. Typed `GeometryError` refusals: control points not exactly in the plane; a spline joined with a
+plane x NURBS section curve or a `LineRange`; a split spline or unknown edge lineage; a world `NurbsCurve`
+edge on a plane; a zero derivative; crossing, touching or not strictly nested loops; a certificate that
+exceeds its finite work budget (65,536 examined boxes, for example nearly parallel pieces).
+The cancellation check is polled every 256 examined boxes.
+
+Callback contract (decision 165): a caller's cancellation callback is trusted not to rebind module code
+(functions, classes, aliases, default values) or write private state; monkeypatching is not defended, as
+in the solver. The planar spline calculator pins are a tripwire for the bindings they list, active only
+when a selected face has a spline edge.
+
+Known limit: a spline edge copied into another model without its replacement history (for example by
+`extract_model_closure`) is qualified as the authored spline it is; recording split provenance across
+copies would need a schema decision.
+
 ## New typed refusals
 
 All are subclasses of `GeometryError`, so code that catches `GeometryError` still

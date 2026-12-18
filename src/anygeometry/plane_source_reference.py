@@ -2,6 +2,13 @@
 
 No closest-point inversion or polygon substitution establishes material.
 These maps feed the existing oriented source-cell complex proof.
+
+Planar polynomial splines (owner decisions 164 and 165): a ``Spline`` boundary edge of a Plane face is
+qualified exactly, on by default, when every control point lies exactly in the face's plane (any tilt), its
+only companions are straight edges, its lineage records no split, and its loops pass the exact embedding
+certificate of ``_planar_spline_embedding``. Callback contract (decision 165, option A): a caller's
+cancellation callback is trusted not to rebind module code or write private state (monkeypatching is not
+defended, as in the solver); the spline calculator pins are a tripwire for the bindings they list.
 """
 from dataclasses import dataclass
 from fractions import Fraction as Q
@@ -156,7 +163,7 @@ class PlaneSplineSide:
 
 
 class PlaneReference:
-    def __init__(self, model, face):
+    def __init__(self, model, face, check=None):
         self.model, self.face = model, face
         self.frame = ExactPlane.from_plane(face.surface)
         self.key = definition_checksum(face.surface)
@@ -168,7 +175,7 @@ class PlaneReference:
         if Spline in families and PlaneNurbsCurve in families:
             raise GeometryError('planar spline joined with a section curve is not qualified')
         if Spline in families:
-            self._admit_splines(model, face, uses, families)
+            self._admit_splines(model, face, uses, families, check)
         # A vertex where a straight piece and a section block meet is a MIXED joint: it is the canonical true
         # root of the section against the plate line (recomputed from complete definitions, the same symbol and
         # enclosure the NURBS protocol consumes); anything else mixed refuses.
@@ -198,7 +205,7 @@ class PlaneReference:
                     raise GeometryError('planar source vertex has incompatible true root identities')
                 self.vertices[vertex] = node
 
-    def _admit_splines(self, model, face, uses, families):
+    def _admit_splines(self, model, face, uses, families, check=None):
         """Exact admission of a face with spline boundary pieces (decision 164).
 
         Only straight pieces may accompany a spline (a retained ``LineRange`` joint could give one vertex two
@@ -228,7 +235,7 @@ class PlaneReference:
             raise GeometryError('split planar spline is not qualified')
         for edge in sorted(spline_edges):
             self.splines[edge] = planar_spline_controls(model, model.edges[edge], self.frame)
-        certify_planar_loops(face_nets(model, face, self.frame))
+        certify_planar_loops(face_nets(model, face, self.frame), check=check)
 
     def _node(self, edge, t, vertex):
         curve = edge.curve

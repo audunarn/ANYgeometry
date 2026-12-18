@@ -674,3 +674,83 @@ def test_published_chart_error_covers_the_interior_arc_deviation():
     chords = g.query_prepared_material_boundary_chords(m, regions, ((m.handle('edge', spline), 0., 1.),), chord_error=1.)
     chord, = chords.intervals
     assert chord.chart_error >= .5 and chord.world_error >= .5          # the arc peaks 1/2 above its chord
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Decision 165: cancellation inside the certificate and the spline area; pins only for selected splines.
+# Callback contract (option A): callbacks are trusted not to rebind module code; the tests above that swap
+# pinned bindings check the tripwire for those bindings only.
+
+class _Stop(Exception):
+    pass
+
+
+def _inside(*names):
+    import sys
+    frame, seen = sys._getframe(1), set()
+    while frame is not None:
+        seen.add(frame.f_code.co_name)
+        frame = frame.f_back
+    return all(name in seen for name in names)
+
+
+def _near_parallel_model():
+    gap = 2.**-20
+    m = GeometryModel()
+    a, b, c, d, e = m.add_points(((0., 0., 0.), (.5, .5, 0.), (1., 1., 0.), (1., 1.+gap, 0.), (0., gap, 0.)))
+    from anygeometry.surfaces import Plane
+    face = m.add_face((m.add_spline(a, (b,), c), m.add_line(c, d), m.add_line(d, e), m.add_line(e, a)),
+                      surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    m.add_sheet((face,))
+    return m, face
+
+
+def test_cancellation_is_polled_inside_the_embedding_certificate_on_the_public_route():
+    m, face = _near_parallel_model()
+    p = g.clone_prepared_geometry(m)
+    regions = g.query_material_surface_regions(p, (face,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    def cancel(*_):
+        if _inside('certify_planar_loops', 'spend'):
+            raise _Stop
+        return False
+    with pytest.raises(_Stop):
+        g.query_prepared_material_boundary_sampling(
+            p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
+            chord_error=CHORD_ERROR, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=cancel)
+
+
+def test_cancellation_is_polled_inside_the_spline_area_certificate():
+    from anygeometry.planar_exact import ExactPlane
+    from anygeometry.plane_section_plate import loop_area
+    m, face = _near_parallel_model()
+    def cancel():
+        if _inside('_spline_loop_area', 'spend'):
+            raise _Stop
+    with pytest.raises(_Stop):
+        loop_area(m, m.faces[face].loop, ExactPlane.from_plane(m.faces[face].surface), cancel)
+
+
+def test_spline_pins_apply_only_to_selections_with_a_spline_edge():
+    from anygeometry import plane_source_reference as plane
+    m, _, _ = direct(QUADRATIC)
+    square = m.add_plate(m.add_points(((5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0))))
+    m.add_sheet((square,))
+    p = g.clone_prepared_geometry(m)
+    regions = g.query_material_surface_regions(p, (square,), source_tensors=True)
+    edges = sorted({s.source_edge for r in regions.regions for loop in r.boundaries for s in loop})
+    rows = tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges)
+    def query(callback):
+        return g.query_prepared_material_boundary_sampling(
+            p, regions, rows, expected_revision=p.revision, chord_error=CHORD_ERROR, error_measure='cell_reference',
+            proposal_fraction=.25, cancellation_check=callback)
+    plain = query(None)
+    original = plane._blossom
+    def rebind(*_):
+        plane._blossom = lambda points, parameters: original(points, parameters)
+        return False
+    try:
+        wrapped = query(rebind)
+    finally:
+        plane._blossom = original
+    assert wrapped.edge_parameters == plain.edge_parameters and wrapped.chords.intervals == plain.chords.intervals

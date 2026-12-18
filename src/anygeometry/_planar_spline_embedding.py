@@ -14,6 +14,13 @@ stored binary64 control positions:
   (exact crossing parity of the horizontal ray, decided by bounded subdivision).
 
 Nothing is tolerance-based. Anything not decided within the depth limit or the finite work budget refuses with a typed error.
+The operation's cancellation check is polled at the start and every ``POLL_EVERY`` examined boxes.
+
+Callback contract (owner decision 165, option A): a caller's cancellation callback is trusted not to rebind
+module code (functions, classes, aliases, default values) or write private state; as in the solver,
+monkeypatching is not defended. The pins in
+``prepared_material_curvilinear._planar_spline_calculator_pins`` are a tripwire for the bindings they list,
+not a defence against every rebinding.
 """
 from fractions import Fraction as Q
 
@@ -21,18 +28,24 @@ from .errors import GeometryError
 from .plane_nurbs import charge_box, charge_split, depth_limit
 
 
-class _Budget:
-    """Finite work meter of one certificate: every examined box counts; exhaustion refuses."""
-    __slots__ = ('left',)
+POLL_EVERY = 256     # examined boxes between two polls of the operation's cancellation check
 
-    def __init__(self, boxes):
-        self.left = boxes
+
+class _Budget:
+    """Finite work meter of one certificate: every examined box counts; exhaustion refuses. The
+    operation's cancellation ``check`` (if any) is polled every ``POLL_EVERY`` boxes."""
+    __slots__ = ('left', 'check')
+
+    def __init__(self, boxes, check=None):
+        self.left, self.check = boxes, check
 
     def spend(self):
         charge_box()
         self.left -= 1
         if self.left < 0:
             raise GeometryError('planar spline boundary certificate exceeds its work budget')
+        if self.check is not None and self.left % POLL_EVERY == 0:
+            self.check()
 
 
 def _split(net, t=Q(1, 2)):
@@ -155,11 +168,13 @@ def _crossings(net, point, limit, budget):
     return count
 
 
-def certify_planar_loops(loops, *, nesting=True):
+def certify_planar_loops(loops, *, nesting=True, check=None):
     """``loops``: exact uv nets per loop, each a tuple of oriented piece nets (consecutive pieces share
     their exact end/start point and the last piece ends at the first piece's start)."""
     limit = depth_limit(24)
-    budget = _Budget(1 << 16)
+    if check is not None:
+        check()
+    budget = _Budget(1 << 16, check)
     pieces = []        # (loop index, position in loop, net)
     for index, loop in enumerate(loops):
         if len(loop) < 2 or any(a[-1] != b[0] for a, b in zip(loop, loop[1:]+loop[:1])):

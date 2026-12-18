@@ -607,7 +607,7 @@ def certify_source_cells(model, regions, chords, cells, surface_error, check, *,
         directions = _boundary_proof(owner, face, chart.support)
         from .plane_source_reference import PlaneReference
         from .regular_source_reference import NurbsReference
-        plane_reference = PlaneReference(owner, face) if isinstance(chart.support, Plane) else NurbsReference(owner, face)
+        plane_reference = PlaneReference(owner, face, check) if isinstance(chart.support, Plane) else NurbsReference(owner, face)
         source_edges = set(directions)
         boundary_sides, intervals, nodes, sides, source_station_nodes = {}, defaultdict(list), {}, {}, {}
         half_parameters, true_uv = {}, {}

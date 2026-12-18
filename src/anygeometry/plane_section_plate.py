@@ -332,7 +332,7 @@ def _polygon_area(model, loop, frame):
     return value, value
 
 
-def _spline_loop_area(model, loop, frame):
+def _spline_loop_area(model, loop, frame, check=None):
     """Exact signed area of a loop of straight pieces and exactly coplanar polynomial splines (L46).
 
     Each spline contributes its exact Bezier area integral, each straight piece its exact shoelace term
@@ -340,7 +340,7 @@ def _spline_loop_area(model, loop, frame):
     from .plane_source_reference import planar_spline_controls, bezier_signed_area
     from ._planar_spline_embedding import certify_planar_loops, face_nets
     from types import SimpleNamespace
-    certify_planar_loops(face_nets(model, SimpleNamespace(loop=loop, holes=()), frame), nesting=False)
+    certify_planar_loops(face_nets(model, SimpleNamespace(loop=loop, holes=()), frame), nesting=False, check=check)
     total = Q(0)
     for use in loop:
         edge = model.edges[use.edge]
@@ -387,7 +387,7 @@ def loop_area(model, loop, frame, check):
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
         return _polygon_area(model, loop, frame)
     if any(type(model.edges[e.edge].curve) is Spline for e in loop):
-        return _spline_loop_area(model, loop, frame)
+        return _spline_loop_area(model, loop, frame, check)
     from .regular_source_reference import source_node, source_side
     from .curvilinear_reference_maps import _source_box
     for level in range(depth_limit(8)+1):

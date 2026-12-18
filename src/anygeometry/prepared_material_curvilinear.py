@@ -221,7 +221,7 @@ def _planar_spline_calculator_pins():
     from . import _planar_spline_embedding as embedding, curvilinear_reference_maps as maps
     from . import regular_source_reference as source, source_cell_complex as cells
     rows = []
-    for cls in (plane.PlaneSplineSide, plane.PlaneReference):
+    for cls in (plane.PlaneSplineSide, plane.PlaneReference, embedding._Budget):
         rows.append((cls, type(cls), getattr(cls, '__slots__', None)))
         for name, value in sorted(vars(cls).items()):
             rows.append((name, value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
@@ -237,7 +237,8 @@ def _planar_spline_calculator_pins():
             (source, ('parameter_transport_bound',)),
             (cells, ('certify_source_cells', '_boundary_proof')),
             (sys.modules[__name__], ('_planar_spline_calculator_pins', '_check_planar_spline_calculators',
-                                     '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback'))):
+                                     '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback',
+                                     '_selects_spline', '_sampling_references'))):
         for name in names:
             value = vars(owner).get(name)
             rows.append((owner.__name__, name, value, getattr(value, '__code__', None),
@@ -263,6 +264,17 @@ def _check_planar_spline_calculators(_snapshot=[]):
         raise GeometryError('planar spline calculator changed')
 
 
+def _selects_spline(model, regions, Spline):
+    """Whether a selected region face has a ``Spline`` boundary edge (L46 pins apply only then); an
+    unreadable selection counts as one, so the tripwire stays on."""
+    try:
+        faces = {chart.face.id for region in regions.regions for chart in region.sources}
+        return any(type(model.edges[use.edge].curve) is Spline for face in faces
+                   for loop in (model.faces[face].loop, *model.faces[face].holes) for use in loop)
+    except (AttributeError, KeyError, TypeError):
+        return any(type(edge.curve) is Spline for edge in model.edges.values())
+
+
 def _pinned_callback(model, regions, callback, operands=()):
     """No user callback may alter any operand subsequently read by proof.
 
@@ -284,7 +296,7 @@ def _pinned_callback(model, regions, callback, operands=()):
     revision, checksum = model.revision, _checksum(model)
     from .curves import Spline
     spline_check = (_check_planar_spline_calculators     # captured: a rebinding cannot vouch for itself
-                    if any(type(edge.curve) is Spline for edge in model.edges.values()) else None)
+                    if _selects_spline(model, regions, Spline) else None)
     if spline_check is not None:
         spline_check()
     region_signature = definition_checksum(regions)
@@ -963,7 +975,7 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
             validate_local_approximation_allocation(model,local_approximation)
     source_faces = {chart.face.id: chart for region in regions.regions for chart in region.sources}
     if references is None:
-        references = _sampling_references(model, regions)
+        references = _sampling_references(model, regions, check)
     chart_boxes = None
     plane_references = {face: pair[1] for face, pair in references.items()}
     frozen_curves = {} if frozen_curves is None else frozen_curves
@@ -1126,7 +1138,7 @@ def validate_prepared_material_boundary_chords_binding(model, regions, result, *
         if fingerprint!=result.local_field_fingerprint:raise GeometryError('local chord field binding changed')
 
 
-def _sampling_references(model, regions):
+def _sampling_references(model, regions, check=None):
     from .plane_source_reference import PlaneReference
     from .regular_source_reference import NurbsReference
     from .source_cell_complex import _support_owner
@@ -1134,7 +1146,7 @@ def _sampling_references(model, regions):
     result = {}
     for face,chart in charts.items():
         owned = _support_owner(model,face)
-        reference = (PlaneReference(owned,owned.faces[face]) if isinstance(chart.support,Plane)
+        reference = (PlaneReference(owned,owned.faces[face],check) if isinstance(chart.support,Plane)
                      else NurbsReference(owned,owned.faces[face]))
         result[face] = (chart.support,reference)
     return result
@@ -1599,7 +1611,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
                 check();live()
                 reuse = _sampling_work_frontier()
                 if references is None:
-                    references = _sampling_references(model,regions)
+                    references = _sampling_references(model,regions,check)
                 support,curve = _sampling_box_operand(model,references,face_id,edge_id,curves)
                 from .arrangement_geometry import LinePath
                 from .nurbs import NurbsCurve
@@ -1636,7 +1648,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
             def calculate():
                 nonlocal references
                 if references is None:
-                    references=_sampling_references(model,regions)
+                    references=_sampling_references(model,regions,check)
                 if edge_id not in curves:
                     curves[edge_id]=_freeze_world_edge(model,edge_id)
                 def frontier():
@@ -2082,7 +2094,7 @@ def _query_boundary_sampling(model, regions, edge_parameters, chord_error, expec
         context_guard()
         if local_approximation is not None and ordinary:
             validate_local_approximation_allocation(model,local_approximation)
-    references = _sampling_references(model,regions)
+    references = _sampling_references(model,regions,check)
     terminal_arithmetic = _sampling_terminal_arithmetic(model,regions,check)
     frozen_curves, terminal_bounds, affine_edges = {}, {}, {}
     rows, intervals, seen = [], [], set()
