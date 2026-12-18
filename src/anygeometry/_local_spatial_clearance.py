@@ -198,8 +198,18 @@ def _ordinary(inner,support,full_hull,budget,depth,memo=None):
     return best,tuple(leaves)
 
 
-def partition_surface_clearance(model,supports,hulls,curvatures,*,connect_intent,check,initial_work=0,contact_registry=None,numerical_boundary=None,span_atlases=None,plane_covers=None,sweep_unions=()):
-    """Every source tile and every other source face must have a whole proof."""
+def partition_surface_clearance(model,supports,hulls,curvatures,*,connect_intent,check,initial_work=0,contact_registry=None,numerical_boundary=None,span_atlases=None,plane_covers=None,sweep_unions=(),same_plane_pairs=frozenset(),joint_wedges=None):
+    """Every source tile and every other source face must have a whole proof.
+
+    ``same_plane_pairs`` (decision 153, L18 S1): exactly admitted pairs of same-plane faces
+    joined along shared trim edges with disjoint interiors. They touch only along those edges;
+    their separation elsewhere is trim proximity, already bounded by the trim-graph clearance
+    that caps every tile, so they are recorded and not treated as competitors.
+
+    ``joint_wedges`` (decision 157, L18 S2a): exactly admitted plane-patch joints, keyed by
+    pair. Their ledger rows carry the certificate and no gap; the field states the promise
+    (``_local_joint_wedge.JointWedge``) once its limits are known.
+    """
     if contact_registry is None:
         contact_registry=_ContactProposalRegistry(model)
         check=contact_registry.wrap_callback(check)
@@ -270,6 +280,13 @@ def partition_surface_clearance(model,supports,hulls,curvatures,*,connect_intent
             ledger=[];gaps=[];unresolved=False
             for other in faces:
                 if other==face: continue
+                if frozenset((face,other)) in same_plane_pairs:
+                    ledger.append((other,'same_plane_shared_edge',()))
+                    continue
+                wedge=None if not joint_wedges else joint_wedges.get(frozenset((face,other)))
+                if wedge is not None:
+                    ledger.append((other,'joint_wedge',wedge))
+                    continue
                 receipt=pairs.get(frozenset((face,other)))
                 proposal=None
                 if receipt is not None:

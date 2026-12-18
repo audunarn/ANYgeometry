@@ -58,6 +58,12 @@ published; the latest release is 0.4.5. The entries below are on main only.
   where the earlier float box of a straight boundary tile missed an exact endpoint. Faces joined along an edge that
   pass the trim stage can still refuse, now in the later spatial stage (`whole-tile sheet/contact clearance
   unresolved`).
+- Local approximation field, shared edges (owner decisions 153, 157, 163). Plane faces on exactly one plane that
+  share a trim edge are joined exactly and no longer refuse at the spatial stage (same-plane rule, on by default;
+  ledger kind `same_plane_shared_edge`). A plane meeting a single-span polynomial patch at an angle along one shared
+  boundary edge can be admitted with an explicit slope, band and reach (`JointWedge`, ledger kind `joint_wedge`),
+  but only inside `_local_joint_wedge.experimental_joint_wedge()`: opt-in, default off, and recorded in each issued
+  record (`acknowledgement`). With it off, such joints refuse as before.
 - Sector endpoint incidence for plane/cylinder rulings (PR 71):
   `r4_legacy_plane_cylinder.experimental_sector_endpoint_incidence()`, opt-in, default off
   (owner decisions 134, 137). Default answers are unchanged. Process-parallel planning workers

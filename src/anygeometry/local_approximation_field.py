@@ -188,6 +188,9 @@ def _sweep_boundary_occurrences(model,union):
 def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,policy_floor,cancellation_check=None,connect_intent=False):
 
     if type(connect_intent) is not bool:raise GeometryError('contact intent must be an explicit boolean')
+    # Decision 163: the joint-wedge exception is opt-in, read once here (before any callback).
+    from ._local_joint_wedge import joint_wedge_enabled
+    joint_wedge_opt_in=joint_wedge_enabled()
 
     before=_state(model)
 
@@ -457,6 +460,9 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
     stars=()
 
+    same_plane=frozenset()
+    joint_wedges={}
+
     occurrence_edges=tuple(edge for face,support,curve,edge in curve_occurrences)
 
     if len(set(occurrence_edges))!=len(occurrence_edges):
@@ -472,6 +478,20 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
         stars=certify_trim_graph_stars(tuple(curve_loops),occurrence_edges,check=check,faces=tuple(loop_faces))
 
         clearance=min(star.clearance_lower for star in stars)
+
+        if not sweep_unions:
+
+            # Decision 153 (L18 S1): same-plane faces joined along shared edges, admitted exactly.
+
+            from ._local_same_plane import same_plane_pairs
+
+            same_plane=same_plane_pairs(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},check=check)
+            if joint_wedge_opt_in:
+                # Decision 157 (L18 S2a): a plane meeting a polynomial patch at an angle along one shared
+                # edge; opt-in only (decision 163, experimental_joint_wedge()).
+                from ._local_joint_wedge import plane_patch_wedges
+                joint_wedges=plane_patch_wedges(supports,{face:read_loops for face,support,read_loops,chart_map in inputs},
+                    check=check,exclude=same_plane)
 
     elif all_straight:
 
@@ -497,7 +517,7 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
 
         {row[0]:hull for row,hull in zip(inputs,bounds)},curvatures,
 
-        connect_intent=connect_intent,check=numeric_callback,initial_work=sum(c.boxes for _,_,c in curvatures),contact_registry=contact_registry,numerical_boundary=boundary,span_atlases=span_atlases,plane_covers=plane_covers,sweep_unions=sweep_unions)
+        connect_intent=connect_intent,check=numeric_callback,initial_work=sum(c.boxes for _,_,c in curvatures),contact_registry=contact_registry,numerical_boundary=boundary,span_atlases=span_atlases,plane_covers=plane_covers,sweep_unions=sweep_unions,same_plane_pairs=same_plane,joint_wedges=joint_wedges)
 
     face_tiles=[];ledger=[]
 
@@ -543,6 +563,20 @@ def query_local_approximation_field(model,faces,*,relative_accuracy,scale_error,
                 box=tuple(((a-lo)/(hi-lo),(b-lo)/(hi-lo)) for (a,b),(lo,hi) in zip(box,cover.chart_box))
 
             boundary_tiles.append((face,box,limit,(edge,definition_checksum(curve),star.inner)))
+
+    if joint_wedges:
+        # The W3 promise of each admitted joint needs the issued limits (``JointWedge``).
+        from ._local_joint_wedge import finish_joint_wedges,JOINT_WEDGE
+        # Every cell, boundary and planning limit is a minimum that includes one of the face's own
+        # tiles, so the largest face-tile limit bounds them all; trim tiles only lower it.
+        face_limits={face:max(row[1] for row in rows) for face,matrix,rows in face_tiles}
+        edge_clearances={}
+        for star in stars:
+            edge=curve_occurrences[star.curve_index][3]
+            edge_clearances[edge]=min(edge_clearances.get(edge,star.clearance_lower),star.clearance_lower)
+        records=finish_joint_wedges(joint_wedges,face_limits,edge_clearances)
+        ledger=[(face,box,local_clearance,tuple((other,kind,records[frozenset((face,other))] if kind==JOINT_WEDGE else data)
+            for other,kind,data in proof)) for face,box,local_clearance,proof in ledger]
 
     check();validate_trimmed_surface_charts_binding(model,charts,cancellation_check=cancellation_check);check()
 
