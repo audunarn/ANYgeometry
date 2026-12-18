@@ -18,9 +18,10 @@ The operation's cancellation check is polled at the start and every ``POLL_EVERY
 
 Callback contract (owner decision 165, option A): a caller's cancellation callback is trusted not to rebind
 module code (functions, classes, aliases, default values) or write private state; as in the solver,
-monkeypatching is not defended. The pins in
-``prepared_material_curvilinear._planar_spline_calculator_pins`` are a tripwire for the bindings they list,
-not a defence against every rebinding.
+monkeypatching is not defended. The calculator pins (``calculator_pins``) are a tripwire for the bindings
+they list, not a defence against every rebinding. Their snapshot is taken when this module is first imported,
+which only a spline route does, and covers only the modules already loaded then (decision 168: a planning
+process must load no extra module).
 """
 from fractions import Fraction as Q
 
@@ -223,3 +224,74 @@ def face_nets(model, face, frame):
             nets.append(net if use.forward else net[::-1])
         loops.append(tuple(nets))
     return tuple(loops)
+
+
+# Calculator tripwire (decisions 165 and 168). Groups: (module, classes, other names).
+_PIN_GROUPS = (
+    ('anygeometry.plane_source_reference', ('PlaneSplineSide', 'PlaneReference'),
+     ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
+      'check_planar_spline_degree', 'PLANAR_SPLINE_MAX_DEGREE', 'SourceNode', 'Q')),
+    ('anygeometry.plane_section_plate', (), ('loop_area', '_spline_loop_area', '_line_endpoints', 'Q')),
+    ('anygeometry._planar_spline_embedding', ('_Budget',),
+     ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane', '_cone_separated',
+      '_monotone_pieces', '_pair', '_crossings', 'certify_planar_loops', 'face_nets', 'calculator_pins',
+      'check_calculators', '_PIN_GROUPS', 'Q')),
+    ('anygeometry.curvilinear_reference_maps', (),
+     ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
+    ('anygeometry.regular_source_reference', (), ('parameter_transport_bound',)),
+    ('anygeometry.source_cell_complex', (), ('certify_source_cells', '_boundary_proof')),
+    ('anygeometry.prepared_material_curvilinear', (),
+     ('_check_planar_spline_calculators', '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback',
+      '_selects_spline', '_sampling_references', '_exact_arithmetic_context')),
+)
+
+
+def _row(value):
+    return (value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
+            getattr(value, '__kwdefaults__', None))
+
+
+def calculator_pins(modules=None):
+    """Live identities of the planar spline calculators in the loaded ``modules`` (all groups if ``None``).
+
+    Each class with its metaclass, slots and every attribute (so an added ``__getattribute__`` or any
+    redirected method is seen), and each named helper with its code and defaults. Modules not loaded are left
+    out: taking the pins never imports anything."""
+    import sys
+    groups = []
+    for module, classes, names in _PIN_GROUPS:
+        owner = sys.modules.get(module)
+        if owner is None or (modules is not None and module not in modules):
+            continue
+        rows = []
+        for name in classes:
+            cls = vars(owner).get(name)
+            rows.append((name, cls, type(cls), getattr(cls, '__slots__', None)))
+            rows.extend((key, *_row(value)) for key, value in sorted(vars(cls).items()))
+        rows.extend((name, *_row(vars(owner).get(name))) for name in names)
+        if module == 'anygeometry.prepared_material_curvilinear':
+            groups.append(('exact arithmetic context', owner._exact_arithmetic_context()))
+        groups.append((module, tuple(rows)))
+    return tuple(groups)
+
+
+def check_calculators():
+    """Refuse when a pinned calculator differs from the snapshot (rows by identity, the exact-arithmetic
+    context, a fresh tuple of pinned identities, by value)."""
+    expected = dict(_SNAPSHOT)
+    current = dict(calculator_pins({name for name in expected if name.startswith('anygeometry.')}))
+    if expected.keys() != current.keys():
+        raise GeometryError('planar spline calculator changed')
+    for name, rows in expected.items():
+        now = current[name]
+        if name == 'exact arithmetic context':
+            if rows != now:
+                raise GeometryError('planar spline calculator changed')
+        elif len(rows) != len(now) or any(
+                len(row) != len(live) or any(a is not b and not (type(a) is type(b) is str and a == b)
+                                             for a, b in zip(row, live))
+                for row, live in zip(rows, now)):
+            raise GeometryError('planar spline calculator changed')
+
+
+_SNAPSHOT = calculator_pins()

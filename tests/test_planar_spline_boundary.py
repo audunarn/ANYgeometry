@@ -589,8 +589,12 @@ def test_callback_cannot_redirect_spline_side_dispatch_and_instances_cannot_shad
             del plane.PlaneSplineSide.__getattribute__
 
 
-def test_tampering_before_the_operation_is_refused_at_spline_admission():
+def test_tampering_after_the_snapshot_and_before_the_operation_is_refused_at_spline_admission():
+    """Decision 168(b): the snapshot is taken when a spline route first imports ``_planar_spline_embedding``
+    (never by planning), so this tripwire covers a rebinding made after that import; one made before any
+    spline use becomes the baseline (decision 165: callbacks and callers are trusted)."""
     from anygeometry import plane_source_reference as plane
+    import anygeometry._planar_spline_embedding                     # snapshot (if not taken already)
     m, face, _ = direct(QUADRATIC)
     p = g.clone_prepared_geometry(m)
     original = plane._bezier_piece
@@ -838,3 +842,37 @@ def test_above_the_degree_cap_refuses_before_any_unpolled_work(route):
                 p, regions, tuple((p.handle('edge', e), (Q(0), Q(1))) for e in edges), expected_revision=p.revision,
                 chord_error=CHORD_ERROR, error_measure='cell_reference', proposal_fraction=.25, cancellation_check=poll)
     assert not any(entered)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Decision 168(b): the spline pin snapshot must not widen the modules a planning process loads.
+
+PLANNING_PROBE = r'''
+import sys
+from uuid import UUID
+from anygeometry import GeometryModel, plan_intersections
+from anygeometry.generators import cylinder
+from anygeometry.batch_intersections import IntersectionBatchPolicy
+model = GeometryModel(model_id=UUID(int=20261124))
+model.insert_model(cylinder(1., 6., origin=(-3., 0., 0.), axis=(1., 0., 0.), radial_direction=(0., 1., 0.),
+                            circumferential_segments=4))
+model.add_plate(model.add_points(((-2.5, -2., .2), (2.5, -2., .2), (2.5, 2., .2), (-2.5, 2., .2))))
+plan_intersections(model, sorted(model.faces), policy=IntersectionBatchPolicy())
+import anygeometry._planning_ledger, anygeometry.prepared_material_curvilinear
+print(' '.join(sorted(n for n in sys.modules if n.startswith('anygeometry'))))
+'''
+
+
+def test_planning_and_the_curvilinear_module_do_not_load_the_spline_route():
+    import os, pathlib, subprocess, sys
+    import anygeometry
+    src = pathlib.Path(anygeometry.__file__).resolve().parents[1]
+    result = subprocess.run([sys.executable, '-c', PLANNING_PROBE], capture_output=True, text=True, timeout=600,
+                            env=dict(os.environ, PYTHONPATH=str(src)))
+    assert result.returncode == 0, result.stderr[-2000:]
+    loaded = set(result.stdout.split())
+    spline_route = {'anygeometry._planar_spline_embedding', 'anygeometry.plane_source_reference',
+                    'anygeometry.plane_section_plate', 'anygeometry.curvilinear_reference_maps',
+                    'anygeometry.source_cell_complex', 'anygeometry.regular_source_reference'}
+    assert 'anygeometry.prepared_material_curvilinear' in loaded
+    assert not loaded & spline_route, sorted(loaded & spline_route)

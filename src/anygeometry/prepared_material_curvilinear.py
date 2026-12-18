@@ -4,7 +4,6 @@ Boundary receipts describe source intervals and approximation enclosures. They
 alone grant no whole-cell material coverage authority.
 """
 from dataclasses import dataclass, fields, is_dataclass
-import sys
 from fractions import Fraction as Q
 from itertools import product
 from weakref import WeakKeyDictionary, ref
@@ -209,60 +208,11 @@ def _detached(value):
     raise GeometryError('source-cell proof input is not a detachable literal')
 
 
-def _planar_spline_calculator_pins():
-    """Live identities of every calculator a planar spline proof reads (L46).
-
-    Every attribute of the spline side and reference classes (so an added ``__getattribute__`` or any
-    redirected method is seen), every helper function with its code, defaults and keyword defaults, the
-    rational aliases and the exact-arithmetic admission context. Compared with the snapshot taken when this
-    module was imported, at spline admission and at every caller-callback frontier of an operation on a
-    model with a ``Spline`` edge; the side class has slots, so an instance cannot shadow a method."""
-    from . import plane_source_reference as plane, plane_section_plate as plate
-    from . import _planar_spline_embedding as embedding, curvilinear_reference_maps as maps
-    from . import regular_source_reference as source, source_cell_complex as cells
-    rows = []
-    for cls in (plane.PlaneSplineSide, plane.PlaneReference, embedding._Budget):
-        rows.append((cls, type(cls), getattr(cls, '__slots__', None)))
-        for name, value in sorted(vars(cls).items()):
-            rows.append((name, value, getattr(value, '__code__', None), getattr(value, '__defaults__', None),
-                         getattr(value, '__kwdefaults__', None)))
-    for owner, names in (
-            (plane, ('_blossom', '_bezier_piece', '_hull', 'planar_spline_controls', 'bezier_signed_area',
-                     'check_planar_spline_degree', 'PLANAR_SPLINE_MAX_DEGREE',
-                     'PlaneSplineSide', 'PlaneReference', 'SourceNode', 'Q')),
-            (plate, ('loop_area', '_spline_loop_area', '_line_endpoints', 'Q')),
-            (embedding, ('_split', '_box', '_disjoint', '_monotone_axis', '_cross', '_open_half_plane',
-                         '_cone_separated', '_monotone_pieces', '_pair', '_crossings', 'certify_planar_loops',
-                         'face_nets', '_Budget', 'Q')),
-            (maps, ('certify_fan_subtriangle', '_certify_fan_subtriangle', '_source_quad_fan', '_source_box')),
-            (source, ('parameter_transport_bound',)),
-            (cells, ('certify_source_cells', '_boundary_proof')),
-            (sys.modules[__name__], ('_planar_spline_calculator_pins', '_check_planar_spline_calculators',
-                                     '_plane_bezier_hull', '_uv_box', '_uv_interval', '_pinned_callback',
-                                     '_selects_spline', '_sampling_references'))):
-        for name in names:
-            value = vars(owner).get(name)
-            rows.append((owner.__name__, name, value, getattr(value, '__code__', None),
-                         getattr(value, '__defaults__', None), getattr(value, '__kwdefaults__', None)))
-    rows.append(_exact_arithmetic_context())
-    return tuple(rows)
-
-
-def _check_planar_spline_calculators(_snapshot=[]):
-    """Refuse when any planar spline calculator differs from its import-time identity."""
-    current = _planar_spline_calculator_pins()
-    if not _snapshot:
-        raise GeometryError('planar spline calculator snapshot is missing')
-    expected = _snapshot[0]
-    # the exact-arithmetic context (last row) is a fresh tuple of pinned identities and ids: compare by value
-    if expected[-1] != current[-1]:
-        raise GeometryError('planar spline calculator changed')
-    expected, current = expected[:-1], current[:-1]
-    if len(expected) != len(current) or any(
-            len(row) != len(now) or any(a is not b and not (type(a) is type(b) is str and a == b)
-                                        for a, b in zip(row, now))
-            for row, now in zip(expected, current)):
-        raise GeometryError('planar spline calculator changed')
+def _check_planar_spline_calculators():
+    """Planar spline calculator tripwire (L46, decisions 165 and 168): refuse when a pinned calculator differs
+    from the snapshot ``_planar_spline_embedding`` took when a spline route first imported it."""
+    from ._planar_spline_embedding import check_calculators
+    check_calculators()
 
 
 def _selects_spline(model, regions, Spline):
@@ -2350,6 +2300,3 @@ def _local_resolution_failure_limit(model, allocation, failure, cells, chords):
         raise GeometryError('local resolution failure has no current owner allocation')
     return record[4]
 
-
-# L46: import-time identities of the planar spline calculators (see _planar_spline_calculator_pins)
-_check_planar_spline_calculators.__defaults__[0].append(_planar_spline_calculator_pins())

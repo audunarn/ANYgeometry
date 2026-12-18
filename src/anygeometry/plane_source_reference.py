@@ -227,12 +227,11 @@ class PlaneReference:
         exact positions); no spline may descend from a recorded edge split; every control lies exactly in the
         plane; and the loops carry the exact embedding, regularity and nesting certificate.
         """
-        from ._planar_spline_embedding import certify_planar_loops, face_nets
-        from .prepared_material_curvilinear import _check_planar_spline_calculators
+        from ._planar_spline_embedding import certify_planar_loops, face_nets, check_calculators
         for use in uses:
             if type(model.edges[use.edge].curve) is Spline:
                 check_planar_spline_degree(model.edges[use.edge])
-        _check_planar_spline_calculators()
+        check_calculators()
         if families - {Straight, Spline}:
             raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
         spline_edges = {use.edge for use in uses if type(model.edges[use.edge].curve) is Spline}
