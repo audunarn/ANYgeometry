@@ -266,6 +266,21 @@ def test_a_caller_error_raised_inside_the_admission_is_not_a_non_admission():
         with pytest.raises(type(error)) as raised:
             same_plane_pairs(supports, loops, check=check)
         assert raised.value is error and raised.value.__cause__ is root
+    # Codex S2a round 5: a frozen exception must reach the caller as itself.
+    import dataclasses
+
+    @dataclasses.dataclass(frozen=True)
+    class Frozen(LocalApproximationNotCertified):
+        code: str = 'frozen'
+    frozen, seen = Frozen(), []
+
+    def check():
+        seen.append(1)
+        if len(seen) == 4:
+            raise frozen
+    with pytest.raises(Frozen) as raised:
+        same_plane_pairs(supports, loops, check=check)
+    assert raised.value is frozen
 
 
 def test_corner_contact_joined_only_through_a_third_face_is_not_admitted():

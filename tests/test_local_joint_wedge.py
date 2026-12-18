@@ -167,25 +167,27 @@ def test_proven_sign_change_is_a_non_admission_even_under_a_zero_depth_cap():
         CURRENT_WORK.reset(token)
 
 
-def test_a_refusal_keeps_its_own_context_when_the_helper_runs_inside_a_handler(monkeypatch):
+def test_a_frozen_caller_exception_reaches_the_caller_unchanged(monkeypatch):
+    # Codex round 5: restoring the context through the exception's own __setattr__ replaced a
+    # frozen exception with FrozenInstanceError. (Decision 162: when the helper runs inside an
+    # outer handler, Python may set the carried error's __context__; that is accepted.)
+    import dataclasses
     import anygeometry._local_joint_wedge as module
+
+    @dataclasses.dataclass(frozen=True)
+    class Frozen(LocalApproximationNotCertified):
+        code: str = 'frozen'
     monkeypatch.setattr(module, '_CHECK_PERIOD', 1)
-    inner, outer, calls = KeyError('inner'), RuntimeError('outer'), []
+    error, calls = Frozen(), []
 
     def check():
         calls.append(1)
-        if len(calls) == 3:
-            try:
-                raise inner
-            except KeyError:
-                raise LocalApproximationNotCertified('cancelled')
-    try:
-        raise outer
-    except RuntimeError:
-        with pytest.raises(LocalApproximationNotCertified, match='cancelled') as raised:
-            plane_patch_wedges({1: mixed_patch(), 2: GROUND}, {1: (((BezierPath(STRAIGHT), 5),),),
-                               2: (((BezierPath(STRAIGHT), 5),),)}, check=check)
-    assert raised.value.__context__ is inner
+        if len(calls) == 3:   # the first check made from inside the subdivision
+            raise error
+    with pytest.raises(Frozen) as raised:
+        plane_patch_wedges({1: mixed_patch(), 2: GROUND}, {1: (((BezierPath(STRAIGHT), 5),),),
+                           2: (((BezierPath(STRAIGHT), 5),),)}, check=check)
+    assert raised.value is error
 
 
 def test_work_guard_refusal_while_charging_a_split_is_not_swallowed():

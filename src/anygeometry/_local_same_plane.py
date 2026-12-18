@@ -189,15 +189,6 @@ def _admit(frames, face, other, worlds, edges, step):
                 raise _NotAdmitted
 
 
-def _reraise(error):
-    """Raise ``error`` keeping its own ``__context__`` even when called inside an outer handler."""
-    context = error.__context__
-    try:
-        raise error
-    finally:
-        error.__context__ = context
-
-
 def same_plane_pairs(supports, face_loops, *, check, budget=1 << 20):
     """Exact admission of S1 pairs; returns a frozenset of frozenset({face, other}).
 
@@ -247,7 +238,7 @@ def same_plane_pairs(supports, face_loops, *, check, budget=1 << 20):
             else:
                 pending = None
             if pending is not None:
-                _reraise(pending)
+                raise pending
             admitted.add(frozenset((face, other)))
     check()
     return frozenset(admitted)

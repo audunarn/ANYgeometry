@@ -307,8 +307,7 @@ def plane_patch_wedges(supports, face_loops, *, check, exclude=frozenset()):
             else:
                 pending = None
             if pending is not None:
-                from ._local_same_plane import _reraise
-                _reraise(pending)
+                raise pending
             admitted[pair] = WedgeCertificate(patch, plane, edge, slope)
     check()
     return admitted
