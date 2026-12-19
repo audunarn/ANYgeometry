@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from .errors import GeometryError
 from .entities import OrientedEdge, EntityRef
-from .curves import Straight, LineRange
+from .curves import Straight, LineRange, Spline
 from .support_curves import PlaneNurbsCurve
 from .planar_exact import ExactPlane, point_in_region, region_is_simple
 from .exact_predicates import Outcome
@@ -332,6 +332,34 @@ def _polygon_area(model, loop, frame):
     return value, value
 
 
+def _spline_loop_area(model, loop, frame, check=None):
+    """Exact signed area of a loop of straight pieces and exactly coplanar polynomial splines (L46).
+
+    Each spline contributes its exact Bezier area integral, each straight piece its exact shoelace term
+    from the same stored vertex positions; any other family in such a loop refuses."""
+    from .plane_source_reference import planar_spline_controls, bezier_signed_area, check_planar_spline_degree
+    for use in loop:
+        if type(model.edges[use.edge].curve) is Spline:
+            check_planar_spline_degree(model.edges[use.edge])
+    from ._planar_spline_embedding import certify_planar_loops, face_nets
+    from types import SimpleNamespace
+    certify_planar_loops(face_nets(model, SimpleNamespace(loop=loop, holes=()), frame), nesting=False, check=check)
+    total = Q(0)
+    for use in loop:
+        edge = model.edges[use.edge]
+        if type(edge.curve) is Spline:
+            controls = planar_spline_controls(model, edge, frame)
+            total += bezier_signed_area(controls if use.forward else controls[::-1])
+        elif type(edge.curve) in (Straight, LineRange):
+            a, b = _line_endpoints(model, use, frame)
+            total += (a[0]*b[1] - a[1]*b[0])/2
+        else:
+            raise GeometryError('planar spline loop has an unsupported curved boundary')
+    if total == 0:
+        raise GeometryError('planar spline loop orientation is not certified')
+    return total, total
+
+
 def _line_endpoints(model, use, frame):
     edge = model.edges[use.edge]
     if type(edge.curve) is LineRange:
@@ -361,6 +389,8 @@ def _project_interval(frame, values, *, direction=False):
 def loop_area(model, loop, frame, check):
     if all(type(model.edges[e.edge].curve) in (Straight, LineRange) for e in loop):
         return _polygon_area(model, loop, frame)
+    if any(type(model.edges[e.edge].curve) is Spline for e in loop):
+        return _spline_loop_area(model, loop, frame, check)
     from .regular_source_reference import source_node, source_side
     from .curvilinear_reference_maps import _source_box
     for level in range(depth_limit(8)+1):

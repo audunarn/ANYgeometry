@@ -770,6 +770,21 @@ def _world_chord(curve,lo,hi,endpoints,error,check):
     return result
 
 
+def _plane_bezier_hull(support, curve, lo, hi):
+    """Exact chart hull of a world Bezier (a frozen ``Spline``) restricted to ``[lo, hi]`` on a Plane.
+
+    The chart map is affine, so the hull of the exactly restricted control net's chart images encloses
+    the exact curve; no float evaluation is involved (L46)."""
+    from .planar_exact import ExactPlane
+    from .plane_source_reference import _bezier_piece, _hull
+    lo, hi = sorted((Q(lo), Q(hi)))
+    if not 0 <= lo <= hi <= 1:
+        raise GeometryError('planar Bezier chart interval is outside its curve')
+    frame = ExactPlane.from_plane(support)
+    world = tuple(tuple(Q(float(x)) for x in row) for row in curve.controls)
+    return _hull(tuple(frame.uv(p) for p in _bezier_piece(world, lo, hi)))
+
+
 def _uv_box(support, curve, parameter):
     if isinstance(support, NurbsSurface):
         if isinstance(curve,NurbsSurfaceIntersectionCurve):
@@ -781,7 +796,10 @@ def _uv_box(support, curve, parameter):
             from .nurbs_section_faces import _Chart
             return _Chart(support).rect(*curve.chart_enclosure(float(parameter)))
         raise GeometryError('source boundary has no declared chart on this NURBS support')
+    from .arrangement_geometry import BezierPath
     if isinstance(support, Plane):
+        if type(curve) is BezierPath:
+            return _plane_bezier_hull(support, curve, parameter, parameter)
         from .planar_exact import ExactPlane
         frame = ExactPlane.from_plane(support)
         points = [frame.uv(p) for p in _box_corners(_charged_bounds(curve, float(parameter), float(parameter)))]
@@ -799,6 +817,9 @@ def _uv_interval(support, curve, lo, hi):
         if isinstance(curve, CurveOnSurface) and curve.support == support and curve.transform == _IDENTITY:
             hull = curve.pcurve.exact_hull(lo, hi)
             return tuple((min(p[i] for p in hull), max(p[i] for p in hull)) for i in range(2))
+    from .arrangement_geometry import BezierPath
+    if isinstance(support, Plane) and type(curve) is BezierPath:
+        return _plane_bezier_hull(support, curve, lo, hi)
     if isinstance(support, Plane):
         from .planar_exact import ExactPlane
         frame = ExactPlane.from_plane(support)
@@ -880,7 +901,7 @@ def _query_boundary_chords(model, regions, edge_intervals, *, expected_revision=
             validate_local_approximation_allocation(model,local_approximation)
     source_faces = {chart.face.id: chart for region in regions.regions for chart in region.sources}
     if references is None:
-        references = _sampling_references(model, regions)
+        references = _sampling_references(model, regions, check)
     chart_boxes = None
     plane_references = {face: pair[1] for face, pair in references.items()}
     frozen_curves = {} if frozen_curves is None else frozen_curves
@@ -1043,7 +1064,7 @@ def validate_prepared_material_boundary_chords_binding(model, regions, result, *
         if fingerprint!=result.local_field_fingerprint:raise GeometryError('local chord field binding changed')
 
 
-def _sampling_references(model, regions):
+def _sampling_references(model, regions, check=None):
     from .plane_source_reference import PlaneReference
     from .regular_source_reference import NurbsReference
     from .source_cell_complex import _support_owner
@@ -1051,7 +1072,7 @@ def _sampling_references(model, regions):
     result = {}
     for face,chart in charts.items():
         owned = _support_owner(model,face)
-        reference = (PlaneReference(owned,owned.faces[face]) if isinstance(chart.support,Plane)
+        reference = (PlaneReference(owned,owned.faces[face],check) if isinstance(chart.support,Plane)
                      else NurbsReference(owned,owned.faces[face]))
         result[face] = (chart.support,reference)
     return result
@@ -1516,7 +1537,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
                 check();live()
                 reuse = _sampling_work_frontier()
                 if references is None:
-                    references = _sampling_references(model,regions)
+                    references = _sampling_references(model,regions,check)
                 support,curve = _sampling_box_operand(model,references,face_id,edge_id,curves)
                 from .arrangement_geometry import LinePath
                 from .nurbs import NurbsCurve
@@ -1553,7 +1574,7 @@ def _sampling_arithmetic_producer(builder, *, chart_boxes=False, anchor_choice=F
             def calculate():
                 nonlocal references
                 if references is None:
-                    references=_sampling_references(model,regions)
+                    references=_sampling_references(model,regions,check)
                 if edge_id not in curves:
                     curves[edge_id]=_freeze_world_edge(model,edge_id)
                 def frontier():
@@ -1999,7 +2020,7 @@ def _query_boundary_sampling(model, regions, edge_parameters, chord_error, expec
         context_guard()
         if local_approximation is not None and ordinary:
             validate_local_approximation_allocation(model,local_approximation)
-    references = _sampling_references(model,regions)
+    references = _sampling_references(model,regions,check)
     terminal_arithmetic = _sampling_terminal_arithmetic(model,regions,check)
     frozen_curves, terminal_bounds, affine_edges = {}, {}, {}
     rows, intervals, seen = [], [], set()

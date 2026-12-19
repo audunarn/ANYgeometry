@@ -2,6 +2,13 @@
 
 No closest-point inversion or polygon substitution establishes material.
 These maps feed the existing oriented source-cell complex proof.
+
+Planar polynomial splines (owner decisions 164 and 165): a ``Spline`` boundary edge of a Plane face is
+qualified exactly, on by default, when every control point lies exactly in the face's plane (any tilt), its
+only companions are straight edges, its lineage records no split, and its loops pass the exact embedding
+certificate of ``_planar_spline_embedding``. Callback contract (decision 165, option A): a caller's
+cancellation callback is trusted not to rebind module code or write private state (monkeypatching is not
+defended, as in the solver; no calculator tripwire is kept, decision 170).
 """
 from dataclasses import dataclass
 from fractions import Fraction as Q
@@ -10,7 +17,7 @@ from types import SimpleNamespace
 
 from .errors import GeometryError
 from .surfaces import Plane
-from .curves import Straight, LineRange
+from .curves import Straight, LineRange, Spline
 from .support_curves import PlaneNurbsCurve
 from .regular_source_reference import SourceNode, SourceSide, source_node, source_side, parameter_transport_bound
 from .planar_exact import ExactPlane
@@ -62,15 +69,128 @@ class PlaneSide:
         return parameter_transport_bound(self.native)
 
 
+def _blossom(points, parameters):
+    """Exact blossom of a Bezier control net at ``parameters`` (one per degree)."""
+    rows = list(points)
+    for t in parameters:
+        rows = [tuple((1-t)*x+t*y for x, y in zip(u, v)) for u, v in zip(rows, rows[1:])]
+    return rows[0]
+
+
+def _bezier_piece(points, lo, hi):
+    """Exact control net of the restriction of a Bezier to ``[lo, hi]``."""
+    n = len(points)-1
+    return tuple(_blossom(points, (lo,)*(n-i)+(hi,)*i) for i in range(n+1))
+
+
+def _hull(points):
+    return tuple((min(p[i] for p in points), max(p[i] for p in points)) for i in range(len(points[0])))
+
+
+# Highest qualified planar spline degree (owner decision 166): the kernel's NURBS degree limit. Measured on the
+# worst path (a nearly parallel spline running the certificate to its work budget), the longest stretch between
+# two cancellation polls was 20 ms at degree 4, 26 ms at degree 6 and 33 ms at degree 8 (75 ms at degree 12).
+from .nurbs import MAX_DEGREE as PLANAR_SPLINE_MAX_DEGREE
+
+
+def check_planar_spline_degree(edge):
+    """Refuse a spline above the qualified degree before any work that is not polled for cancellation."""
+    degree = len(edge.curve.control_vertices)+1
+    if degree > PLANAR_SPLINE_MAX_DEGREE:
+        raise GeometryError(f'planar spline degree {degree} is above the qualified cap {PLANAR_SPLINE_MAX_DEGREE} '
+                            '(the cap keeps every stretch between cancellation checks to tens of milliseconds)')
+
+
+def planar_spline_controls(model, edge, frame):
+    """Exact chart Bernstein controls of a polynomial ``Spline`` edge lying EXACTLY in ``frame``'s plane.
+
+    Refuses above the qualified degree first. The world net is the same one sampling freezes (``source_tensor_chart._edge_curve``: the stored
+    binary64 vertex positions, read exactly). Every control must satisfy the exact plane equation
+    ``N . X = N . origin``; then the curve is a convex combination of in-plane points, so its chart image
+    is the uv Bezier of the projected controls and ``frame.world(uv)`` is the exact world point. No
+    tolerance is applied: a control off the plane by any amount refuses.
+    """
+    check_planar_spline_degree(edge)
+    from .curves import Spline
+    from .planar_exact import exact_vector, exact_dot
+    curve = edge.curve
+    if type(curve) is not Spline:
+        raise GeometryError('planar spline curve family is not qualified')
+    world = tuple(exact_vector(model.vertex_position(v)) for v in (edge.start, *curve.control_vertices, edge.end))
+    offset = frame.offset()
+    if any(exact_dot(frame.normal, point) != offset for point in world):
+        raise GeometryError('planar spline control points are not exactly in the face plane')
+    return tuple(frame.uv(point) for point in world)
+
+
+def bezier_signed_area(controls):
+    """Exact ``1/2 * integral_0^1 (u v' - v u') dt`` of a polynomial Bezier in the plane chart.
+
+    Uses ``integral B_i^n B_j^(n-1) = C(n,i) C(n-1,j) / (C(2n-1,i+j) 2n)``; degree 1 gives the shoelace term.
+    """
+    from math import comb
+    n = len(controls)-1
+    total = Q(0)
+    for i, p in enumerate(controls):
+        for j in range(n):
+            du, dv = (y-x for x, y in zip(controls[j], controls[j+1]))
+            weight = Q(n*comb(n, i)*comb(n-1, j), comb(2*n-1, i+j)*2*n)
+            total += weight*(p[0]*dv-p[1]*du)
+    return total/2
+
+
+@dataclass(frozen=True, slots=True)
+class PlaneSplineSide:
+    """Side map ``s -> B(a+(b-a)s)`` of an exactly coplanar polynomial spline in the plane chart.
+
+    Value and derivative enclosures are the exact hulls of the restricted Bezier net and of its
+    hodograph net (Fractions only, no float). The endpoint nodes are the exact points at ``a`` and ``b``.
+    """
+    start: SourceNode
+    end: SourceNode
+    controls: tuple
+    parameters: tuple
+
+    def _range(self, lo, hi):
+        lo, hi = Q(lo), Q(hi)
+        if not 0 <= lo <= hi <= 1:
+            raise GeometryError('planar spline side range outside side')
+        a, b = self.parameters
+        return tuple(sorted((a+(b-a)*lo, a+(b-a)*hi)))
+
+    def box(self, lo, hi):
+        if lo == hi == 0:
+            return self.start.box
+        if lo == hi == 1:
+            return self.end.box
+        return _hull(_bezier_piece(self.controls, *self._range(lo, hi)))
+
+    def derivative(self, lo, hi):
+        n = len(self.controls)-1
+        a, b = self.parameters
+        hodograph = tuple(tuple(n*(y-x) for x, y in zip(u, v)) for u, v in zip(self.controls, self.controls[1:]))
+        rows = _bezier_piece(hodograph, *self._range(lo, hi))
+        return tuple(tuple(sorted((low*(b-a), high*(b-a)))) for low, high in _hull(rows))
+
+    def transport_bound(self):
+        # exact true stations, exact parameter map: no proxy transport
+        return Q(0)
+
+
 class PlaneReference:
-    def __init__(self, model, face):
+    def __init__(self, model, face, check=None):
         self.model, self.face = model, face
         self.frame = ExactPlane.from_plane(face.surface)
         self.key = definition_checksum(face.surface)
-        self.vertices, self.joints = {}, {}
+        self.vertices, self.joints, self.splines = {}, {}, {}
         uses = [use for loop in (face.loop, *face.holes) for use in loop]
-        if not {type(model.edges[use.edge].curve) for use in uses} <= {Straight, LineRange, PlaneNurbsCurve}:
+        families = {type(model.edges[use.edge].curve) for use in uses}
+        if not families <= {Straight, LineRange, PlaneNurbsCurve, Spline}:
             raise GeometryError('planar source curve family is not qualified')
+        if Spline in families and PlaneNurbsCurve in families:
+            raise GeometryError('planar spline joined with a section curve is not qualified')
+        if Spline in families:
+            self._admit_splines(model, face, uses, families, check)
         # A vertex where a straight piece and a section block meet is a MIXED joint: it is the canonical true
         # root of the section against the plate line (recomputed from complete definitions, the same symbol and
         # enclosure the NURBS protocol consumes); anything else mixed refuses.
@@ -100,6 +220,41 @@ class PlaneReference:
                     raise GeometryError('planar source vertex has incompatible true root identities')
                 self.vertices[vertex] = node
 
+    def _admit_splines(self, model, face, uses, families, check=None):
+        """Exact admission of a face with spline boundary pieces (decision 164).
+
+        Only straight pieces may accompany a spline (a retained ``LineRange`` joint could give one vertex two
+        exact positions); no spline may descend from a recorded edge split; every control lies exactly in the
+        plane; and the loops carry the exact embedding, regularity and nesting certificate.
+        """
+        from ._planar_spline_embedding import certify_planar_loops, face_nets
+        for use in uses:
+            if type(model.edges[use.edge].curve) is Spline:
+                check_planar_spline_degree(model.edges[use.edge])
+        if families - {Straight, Spline}:
+            raise GeometryError('planar spline face with a non-straight companion edge is not qualified')
+        spline_edges = {use.edge for use in uses if type(model.edges[use.edge].curve) is Spline}
+        history = getattr(model, 'replacement_history', None)
+        if not callable(history):
+            raise GeometryError('planar spline edge lineage is unknown')
+        from .entities import EntityRef
+        records = history()
+        descendants, pending = set(), [new for old, news in records.items()
+                                       if old.kind == 'edge' and len(news) > 1 for new in news]
+        while pending:
+            if check is not None and len(descendants) % 256 == 0:
+                check()
+            reference = pending.pop()
+            if reference in descendants:
+                continue
+            descendants.add(reference)
+            pending.extend(records.get(reference, ()))
+        if any(EntityRef('edge', edge) in descendants for edge in spline_edges):
+            raise GeometryError('split planar spline is not qualified')
+        for edge in sorted(spline_edges):
+            self.splines[edge] = planar_spline_controls(model, model.edges[edge], self.frame)
+        certify_planar_loops(face_nets(model, face, self.frame), check=check)
+
     def _node(self, edge, t, vertex):
         curve = edge.curve
         if type(curve) in (Straight, LineRange):
@@ -111,6 +266,16 @@ class PlaneReference:
             world = tuple(a+t*(b-a) for a, b in zip(*points))
             uv = self.frame.uv(world)
             key = ('plane_vertex', self.key, self.face.id, vertex) if vertex is not None else ('plane_line_station', self.key, edge.id, t)
+            return SourceNode(key, tuple((x, x) for x in uv))
+        if type(curve) is Spline:
+            # exact in-plane point B(t); a spline end IS its stored vertex position, so the vertex node is
+            # the same ('plane_vertex', ...) node a straight piece at that vertex gives
+            # (the chart map is affine and every control is in the plane, so uv(B(t)) is the uv Bezier at t)
+            controls = self.splines.get(edge.id)
+            if controls is None:
+                raise GeometryError('planar spline edge is not a boundary of this face')
+            uv = _blossom(controls, (Q(t),)*(len(controls)-1))
+            key = ('plane_vertex', self.key, self.face.id, vertex) if vertex is not None else ('plane_spline_station', self.key, edge.id, t)
             return SourceNode(key, tuple((x, x) for x in uv))
         if not isinstance(curve, PlaneNurbsCurve):
             raise GeometryError('planar source curve family is not qualified')
@@ -166,6 +331,18 @@ class PlaneReference:
                     transport += sum(max(hi, r, s, q)-min(lo, r, s, q)
                                      for lo, hi, r, s, q in zip(low, high, raw, projected, proxy))
             return SourceSide(first, last, endpoint_transport=transport)
+        if type(edge.curve) is Spline:
+            controls = self.splines.get(edge_id)
+            if controls is None:
+                raise GeometryError('planar spline edge is not a boundary of this face')
+            a, b = map(Q, parameters)
+            if a == b or not (0 <= a <= 1 and 0 <= b <= 1):
+                raise GeometryError('planar spline side parameters are invalid')
+            for node, t in ((first, a), (last, b)):
+                point = _blossom(controls, (t,)*(len(controls)-1))
+                if node.box != tuple((x, x) for x in point):
+                    raise GeometryError('planar spline side endpoint is not its exact station')
+            return PlaneSplineSide(first, last, controls, (a, b))
         original = []
         for t in parameters:
             vertex = edge.start if t == 0 else edge.end if t == 1 else None

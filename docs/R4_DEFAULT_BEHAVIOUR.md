@@ -122,6 +122,52 @@ an R4 context and now expects the answer with every opt-in off:
   axial gap of 2^-40 joins);
 - three `B2` tests in `tests/test_r4_input_range.py`, for the coordinate floor above.
 
+## Planar spline boundaries (owner decisions 164 and 165)
+
+Not part of R4; on by default: a polynomial `Spline` boundary edge of a
+`Plane` face is qualified exactly (no tolerance, no root-finding) by the material boundary sampling, chord,
+curvilinear cell and source-transfer queries, when every control point lies exactly in the face's plane at
+any tilt (`N . X == offset` on the stored binary64 positions), its loops pass an exact embedding,
+regularity and hole-nesting certificate, and the face has only straight companion edges. Interior stations
+have the identity key `('plane_spline_station', plane_checksum, edge_id, t)`; spline ends reuse the vertex
+key. Typed `GeometryError` refusals: control points not exactly in the plane; a spline joined with a
+plane x NURBS section curve or a `LineRange`; a split spline or unknown edge lineage; a world `NurbsCurve`
+edge on a plane; a zero derivative; crossing, touching or not strictly nested loops; a certificate that
+exceeds its finite work budget (65,536 examined boxes, for example nearly parallel pieces).
+The cancellation check is polled every 256 examined boxes.
+
+Degree cap (decision 166): splines of degree 2 to 7 (the kernel's NURBS degree limit, `nurbs.MAX_DEGREE`)
+are qualified; a higher degree refuses with "planar spline degree N is above the qualified cap 7" before any
+spline work (admission, control conversion, certificate, area). Measured on the worst path (a nearly
+parallel spline that runs the certificate to its work budget, Python 3.14 on the main PC), the longest
+stretch between two cancellation checks was 20 ms at degree 4, 26 ms at degree 6 and 33 ms at degree 8
+(75 ms at degree 12); the cap keeps it to tens of milliseconds. Degrees 2, 3, 4 and 7 are tested.
+
+Callback contract (decision 165): a caller's cancellation callback is trusted not to rebind module code
+(functions, classes, aliases, default values) or write private state; monkeypatching is not defended, as
+in the solver. No calculator tripwire is kept (decision 170): rebinding module code is outside the
+contract, as it is for every other route.
+
+Known limits: splines above degree 7 refuse (see the degree cap above). A spline edge copied into another model without its replacement history (for example by
+`extract_model_closure`) is qualified as the authored spline it is; recording split provenance across
+copies would need a schema decision.
+
+Cancellation latency is best effort (owner decision 167). The stretches measured above are bounded; outside
+them, work that grows with the size of the input can run between two cancellation checks:
+
+- the chord and sampling queries revalidate the selected regions (material area and spline control points)
+  before the degree cap is checked, so a spline above degree 7 can still cost that revalidation before it
+  refuses;
+- spline admission copies the model's whole edge replacement history before its first check;
+- control nets, the loop closure check and the exact spline area are built over every edge of a face's loops
+  without a check, so a long boundary or many holes lengthen that stretch;
+- source transfer, on a cold cache, revalidates the cell receipt (including the spline area) before its first
+  check.
+
+Ordinary faces on main do the same kind of region and receipt revalidation, and other work that grows with the
+model, without a check. None of these can produce a false certificate: a late cancellation still raises and
+returns no receipt, and every refusal and certificate is unchanged.
+
 ## New typed refusals
 
 All are subclasses of `GeometryError`, so code that catches `GeometryError` still
