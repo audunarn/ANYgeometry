@@ -875,3 +875,26 @@ def test_a_fold_chart_is_not_read_on_the_unanchored_plane_identity():
     assert abs(sum(n*(p-o) for n, p, o in zip(normal, point, origin)))/math.hypot(*normal) > tol
     with pytest.raises(R4MemberSupportRefusal):
         certify_branch_support(curve, _plane(origin, normal), tol, None, lambda: None)
+
+
+def test_a_linear_slice_with_a_clamped_stretch_is_not_read_on_the_plane_identity():
+    """A slice of a fold chart is linear but keeps a stretch of negative discriminant, where the evaluator
+    clamps the radical and the band proof skips the box; the identity must not prove the rest (Codex L54 r2)."""
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    h, stretch = 2.**-40, 2.**37
+    tol = 1.2*h/(stretch+1)
+    second = QuadricSupport(kind='cylinder', origin=(0., 0., 0.), axis=(0., 0., 1.), radius=1., slope=0.,
+                            matrix=(), linear=(), constant=0., u_vector=(), v_vector=())
+    whole = BezierQuadricCurve(first=PlaneRuledSupport(base=(1+h, 1., 0.), directrix_vector=(-1., 4., stretch),
+                                                       ruling=(0., 1., 0.), t0=0., length=1.),
+                               second=second, start=0., sweep=4*h, branch=1, parameterization='left_square')
+    curve = whole.subcurve(.125, .875).transformed(((1, 0, 0, 0), (0, 1, 0, 1), (0, 0, 1, 0), (0, 0, 0, 1)))
+    assert curve.parameterization == 'linear'
+    origin, normal = (1+h, 0., -65*h/32), (stretch+1, 0., 1.)
+    worst = max(abs(sum(n*(float(p)-o) for n, p, o in zip(normal, curve.evaluate(u), origin))) for u in (0., 1.))
+    assert worst/math.hypot(*normal) > 1.5*tol
+    with pytest.raises(R4MemberSupportRefusal):
+        certify_branch_support(curve, _plane(origin, normal), tol, None, lambda: None)
