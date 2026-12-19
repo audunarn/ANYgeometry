@@ -1310,6 +1310,19 @@ def _form_value(engine, form, y):
     return total
 
 
+def _real_over_chart(data, check):
+    """Whether ``B2^2 - 4 A2 C2 >= 0`` is proved on the whole chart of a non-angular branch."""
+    a2, b2, c2 = data.abc_polynomials(data.second_form)
+    shifted = [Fraction(0)]
+    for coefficient in reversed(_padd(_pmul(b2, b2), _pscale(_pmul(a2, c2), -4))):
+        shifted = _padd(_pmul(shifted, [data.start, data.sweep]), [coefficient])
+    try:
+        _prove_polynomial_band(shifted, Fraction(0), None, check)
+    except R4MemberSupportRefusal:
+        return False
+    return True
+
+
 def _prove_branch_band(data, other, other_form, tol, check, pieces=16, references=None):
     """``None`` without declared identity (slice 1's contract): the exact branch lies within ``tol``
     of ``other`` over the whole chart.
@@ -1324,6 +1337,10 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
     sphere or any general quadric) is proved against main's own ``None`` test, the first-order band
     ``|Q| <= tol*|grad Q|`` of ``other``'s stored world equation at every branch point
     (:func:`_prove_branch_gradient_band`, as decision 64 and the quadric route of lines and arcs).
+
+    A plane against a linear chart of an affine (non-angular) ruled branch is also read on the exact identity
+    ``Q3 = b s + c(u)`` over the same boxes, where the point enclosure fails; only for a chart whose
+    rulings are all proved real.
 
     Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
     through a ruling-line branch), R4 decision 61: the resultant quotient (:class:`_BandQuotient`) on
@@ -1348,6 +1365,17 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
                         for i in range(3)),
                   tuple(other_form[1][i]-ratio*data.second_form[1][i] for i in range(3)),
                   other_form[2]-ratio*data.second_form[2])
+    # An affine ruling against a plane: Q3 = b s + c(u) exactly, contracted before boxing. Boxing the
+    # point coordinates separately loses the cancellation on an oblique plane, and the quotient below has
+    # a zero divisor when the sibling root lies in the plane too. Linear charts only: a fold chart stores
+    # sqrt(Delta - Delta(anchor)), which the root boxed here is not.  And only where every ruling of the
+    # chart is proved real: elsewhere the evaluator clamps the radical and the loop below skips the box.
+    plane = None
+    if (other.kind == "plane" and not data.angular and data.curve.parameterization == "linear"
+            and len(data.power) == 2):
+        a, b, c = data.abc_polynomials(other_form)
+        if _pzero(a) and len(b) == 1 and _real_over_chart(data, check):
+            plane = b[0], c
     quotient = _BandQuotient(data, other_form)
     pending = [(0, Box(Fraction(k, pieces), Fraction(k+1, pieces))) for k in reversed(range(pieces))]
     budget = BAND_BOXES
@@ -1364,10 +1392,21 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
                 if depth and quotient.complex(engine, box):
                     decided = True      # no real branch point on this box (a sliver past a fold end)
                     break
-                value = _form_value(engine, difference, _branch_points(data, engine, box))
+                u, p, d, root = _branch_ruling(data, engine, box)
+                value = _form_value(engine, difference,
+                                    tuple(engine.add(p[i], engine.mul(root, d[i])) for i in range(3)))
                 if max(value.lo*value.lo, value.hi*value.hi) <= limit:
                     decided = True
                     break
+                if plane is not None:       # only after the point test failed: its acceptances are unchanged
+                    slope, coefficients = plane
+                    residual = engine.box(Fraction(0))
+                    for coefficient in reversed(coefficients):
+                        residual = engine.add(engine.mul(residual, u), coefficient)
+                    value = engine.add(residual, engine.mul(slope, root))
+                    if max(value.lo*value.lo, value.hi*value.hi) <= limit:
+                        decided = True
+                        break
             except _BudgetExhausted:
                 pass
             if depth == 0 and level < L_MAX:
