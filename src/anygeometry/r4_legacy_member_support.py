@@ -1325,7 +1325,7 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
     ``|Q| <= tol*|grad Q|`` of ``other``'s stored world equation at every branch point
     (:func:`_prove_branch_gradient_band`, as decision 64 and the quadric route of lines and arcs).
 
-    A plane against an affine (non-angular) ruled branch is also read on the exact identity
+    A plane against a linear chart of an affine (non-angular) ruled branch is also read on the exact identity
     ``Q3 = b s + c(u)`` over the same boxes, where the point enclosure fails.
 
     Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
@@ -1353,9 +1353,11 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
                   other_form[2]-ratio*data.second_form[2])
     # An affine ruling against a plane: Q3 = b s + c(u) exactly, contracted before boxing. Boxing the
     # point coordinates separately loses the cancellation on an oblique plane, and the quotient below has
-    # a zero divisor when the sibling root lies in the plane too.
+    # a zero divisor when the sibling root lies in the plane too. Linear charts only: a fold chart stores
+    # sqrt(Delta - Delta(anchor)), which the root boxed here is not.
     plane = None
-    if other.kind == "plane" and not data.angular and len(data.power) == 2:
+    if (other.kind == "plane" and not data.angular and data.curve.parameterization == "linear"
+            and len(data.power) == 2):
         a, b, c = data.abc_polynomials(other_form)
         if _pzero(a) and len(b) == 1:
             plane = b[0], c

@@ -855,3 +855,23 @@ def test_oblique_plane_leaving_the_band_at_one_end_refuses(branch):
     assert distance[0] < 1e-12 and max(distance) > 1.2e-9
     with pytest.raises(R4MemberSupportRefusal):
         certify_branch_support(curve, plane, 1e-9, None, lambda: None)
+
+
+def test_a_fold_chart_is_not_read_on_the_unanchored_plane_identity():
+    """A fold chart stores sqrt(Delta(t) - Delta(anchor)); Q3 = b s + c(u) with s from sqrt(Delta(t)) is another
+    curve. This stored curve is outside the band at 9/16 while the unanchored one is inside (Codex L54 r1)."""
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.plane_ruled import PlaneRuledSupport
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    h, stretch, tol = 2.**-40, 2.**37, 1.2455255166228694e-17
+    second = QuadricSupport(kind='cylinder', origin=(0., 0., 0.), axis=(0., 0., 1.), radius=1., slope=0.,
+                            matrix=(), linear=(), constant=0., u_vector=(), v_vector=())
+    curve = BezierQuadricCurve(first=PlaneRuledSupport(base=(1+h, 1., 0.), directrix_vector=(-1., 4., stretch),
+                                                       ruling=(0., 1., 0.), t0=0., length=1.),
+                               second=second, start=0., sweep=4*h, branch=1, parameterization='left_square')
+    origin, normal = (1+h, -math.sqrt(h), 0.), (stretch+5/(8*math.sqrt(h)), 1., 1.)
+    point = tuple(map(float, curve.evaluate(9/16)))
+    assert abs(sum(n*(p-o) for n, p, o in zip(normal, point, origin)))/math.hypot(*normal) > tol
+    with pytest.raises(R4MemberSupportRefusal):
+        certify_branch_support(curve, _plane(origin, normal), tol, None, lambda: None)
