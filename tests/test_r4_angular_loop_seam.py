@@ -68,3 +68,23 @@ def test_a_chart_that_is_not_exactly_a_full_turn_refuses_its_gap(sweep):
     low, high = sorted((_START, _START+exact(sweep)))
     with pytest.raises(_BudgetExhausted):
         _lift(chart, Box(high+_EPS, high+_EPS))
+
+
+@pytest.mark.parametrize("direction", (1, -1))
+def test_native_cylinder_station_inside_an_adjacent_full_turn(direction):
+    from anygeometry import Cylinder
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.r4_angular_loop import _Span
+    from anygeometry.r4_default_ordering import StoredChart
+
+    first = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 3., 0., direction*math.tau)
+    second = Cylinder((0, 0, .5), (1, 0, 0), (0, 1, 0), 2., 2.)
+    angle = direction*math.nextafter(math.tau, math.inf)
+    curve = CylinderIntersectionCurve(first, second, angle, direction*.1, 1)
+    span = _Span.bind(StoredChart.bind(1, first), curve)
+    engine = Canonical(1)
+    with pytest.raises(_BudgetExhausted):
+        span.cylinder_uv(engine, engine.box(0))
+    (u, _), _ = span.cylinder_uv(engine, engine.box(0), turn_lift=True)
+    expected = (abs(exact(angle))-_TWO_PI)/exact(math.tau)
+    assert 0 < u.lo <= expected+F(1, 10**44) and expected-F(1, 10**44) <= u.hi < F(1, 10**15)

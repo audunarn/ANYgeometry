@@ -796,3 +796,20 @@ def test_decision_61_codex_r1_a_proved_band_violation_needs_a_real_branch_point(
     assert curve._legacy_roots_on(plane, tolerance=c+h) is None
     with pytest.raises(R4MemberSupportRefusal, match="not proved within the tolerance band"):
         certify_branch_support(curve, plane, c+h, None, lambda: None)
+
+
+def test_oblique_plane_cancellation_for_both_cylinder_branches():
+    """Both siblings lie in the plane, so dividing by the sibling residual cannot prove membership."""
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve = _plane_ruled_branch((56.464392319893776, .6794350112397475, -17.5),
+                                (-.007083671712961483, -.0007445238982637945, .9999746333178796),
+                                (-.9944966676474915, -.10452581172735692, -.007122690557092655),
+                                -7.424585283355499, 36.13361611880462,
+                                (50., 0., -24.5), (0., 0., 1.), 6.5,
+                                .2054758444032841, .6605876794881089)
+    origin = (.5463099816548534, -5.197792270443955, 0.)
+    normal = (.10452846326765297, -.9945218953682734, 0.)
+    assert curve.roots_on(_plane(origin, normal), tolerance=1e-9) is None
+    shifted = _plane(tuple(x + 5e-9*n for x, n in zip(origin, normal)), normal)
+    with pytest.raises(R4MemberSupportRefusal):
+        certify_branch_support(curve, shifted, 1e-9, None, lambda: None)

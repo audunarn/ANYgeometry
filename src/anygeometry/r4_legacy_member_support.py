@@ -1348,6 +1348,15 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
                         for i in range(3)),
                   tuple(other_form[1][i]-ratio*data.second_form[1][i] for i in range(3)),
                   other_form[2]-ratio*data.second_form[2])
+    # For affine rulings the chart weight is one. Contract the plane
+    # equation with p(u) and d exactly *before* enclosing u and s. Boxing
+    # world coordinates separately loses cancellation on oblique planes,
+    # and both sibling roots may lie in the plane (zero quotient divisor).
+    plane = None
+    if other.kind == "plane" and not data.angular and len(data.power) == 2:
+        a, b, c = data.abc_polynomials(other_form)
+        if _pzero(a) and len(b) == 1:
+            plane = b[0], c
     quotient = _BandQuotient(data, other_form)
     pending = [(0, Box(Fraction(k, pieces), Fraction(k+1, pieces))) for k in reversed(range(pieces))]
     budget = BAND_BOXES
@@ -1364,6 +1373,16 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
                 if depth and quotient.complex(engine, box):
                     decided = True      # no real branch point on this box (a sliver past a fold end)
                     break
+                if plane is not None:
+                    u, _, _, s = _branch_ruling(data, engine, box)
+                    slope, coefficients = plane
+                    residual = engine.box(Fraction(0))
+                    for coefficient in reversed(coefficients):
+                        residual = engine.add(engine.mul(residual, u), coefficient)
+                    value = engine.add(residual, engine.mul(slope, s))
+                    if max(value.lo*value.lo, value.hi*value.hi) <= limit:
+                        decided = True
+                        break
                 value = _form_value(engine, difference, _branch_points(data, engine, box))
                 if max(value.lo*value.lo, value.hi*value.hi) <= limit:
                     decided = True

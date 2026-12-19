@@ -584,7 +584,21 @@ class _Span:
         native_start = exact(chart.support.start_angle)
         center = native_start+chart.sweep/2
         if max(abs(theta.lo-center), abs(theta.hi-center)) >= engine.pi().lo:
-            if turn_lift and abs(chart.support.sweep_angle) < tau:
+            if turn_lift and abs(chart.support.sweep_angle) == tau:
+                # A neighbouring trace can extend past the tiny seam gap
+                # and land inside the next chart copy. Only adopt a lift
+                # proved wholly inside the stored interval. A sliver or
+                # ambiguous box still needs the original seam proof.
+                low, high = sorted((native_start, native_start + chart.sweep))
+                try:
+                    lifted = _turn_lift(engine, center, theta)
+                except _BudgetExhausted:
+                    lifted = None
+                if lifted is not None and low <= lifted.lo and lifted.hi <= high:
+                    theta = lifted
+                else:
+                    theta = _gap_lift(engine, chart, native_start, theta)
+            elif turn_lift and abs(chart.support.sweep_angle) < tau:
                 theta = _turn_lift(engine, center, theta)
             else:
                 theta = _gap_lift(engine, chart, native_start, theta)
