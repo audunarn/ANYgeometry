@@ -1101,6 +1101,11 @@ def closest_uv(
 ) -> tuple[float, float]:
     """Deterministic bounded Gauss-Newton closest-point parameters."""
 
+    return _bounded_closest_uv(surface, point, initial, iterations, fixed_point=False)
+
+
+def _bounded_closest_uv(surface, point, initial, iterations, *, fixed_point):
+    """Allow an exact fixed-point exit only for a known repeatable evaluator."""
     target = _vector3(point, "point")
     start = np.asarray(initial, dtype=float).copy()
     u, v = float(start[0]), float(start[1])
@@ -1115,9 +1120,17 @@ def closest_uv(
         dv = (surface.evaluate(u, high_v) - surface.evaluate(u, low_v)) / (high_v - low_v)
         jacobian = np.column_stack((du, dv))
         delta, *_ = np.linalg.lstsq(jacobian, target - current, rcond=None)
+        old_u, old_v = u, v
         u = _clamp01(u + float(delta[0]))
         v = _clamp01(v + float(delta[1]))
         if float(np.linalg.norm(delta)) <= 1.0e-12:
+            break
+        # A step pointing out of the box can be large even at a fixed
+        # point. Identical input bits give the same five samples and step
+        # on a pure patch. Equality alone would merge opposite signed zeros.
+        if (fixed_point and u == old_u and v == old_v
+                and math.copysign(1., u) == math.copysign(1., old_u)
+                and math.copysign(1., v) == math.copysign(1., old_v)):
             break
     return u, v
 

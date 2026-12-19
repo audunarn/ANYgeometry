@@ -51,6 +51,7 @@ from .surfaces import (
     Plane,
     RuledSurface,
     Surface,
+    _bounded_closest_uv,
     _clamp01,
     _closest_uv_many,
     _evaluate_surface_many,
@@ -8075,6 +8076,13 @@ class GeometryModel:
             def local_uv(self, candidate: object) -> Tuple[float, float]:
                 return closest_uv(self, candidate)
 
+        # Only the committed, built-in straight-sided patch has no
+        # external evaluator whose repeated calls could be observable.
+        if (type(self) is GeometryModel and type(face.surface) is CoonsSurface
+                and self._transaction_journal is None and len(face.corners) == 4
+                and all(len(side) == 1 and type(self.edges[side[0].edge].curve) is Straight
+                        for side in face.sides())):
+            return _bounded_closest_uv(_Support(), point, (0.5, 0.5), 30, fixed_point=True)
         return closest_uv(_Support(), point)
 
     def project_to_face(

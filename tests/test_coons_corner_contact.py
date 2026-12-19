@@ -107,3 +107,109 @@ def test_topology_coons_upper_and_right_corners_are_closed(corner, outside, uv):
     assert contact.witnesses == (corner,)
     assert contact.first_parameter == (1.,)
     assert contact.second_parameter == pytest.approx(uv, abs=np.finfo(float).eps, rel=0.)
+
+
+def test_closed_side_endpoint_respects_trimmed_material():
+    from anygeometry import IntersectionQualificationPolicy
+    from anygeometry.operations import trim_face
+
+    model = GeometryModel()
+    face, _, _ = _patch(model)
+    square = ((.25, .25), (.25, .75), (.75, .75), (.75, .25))
+    vertices = model.add_points(model.face_point(face, *uv) for uv in square)
+    hole = tuple(OrientedEdge(model.add_line(a, b), True)
+                 for a, b in zip(vertices, vertices[1:] + vertices[:1]))
+    trim_face(model, face, (hole,))
+
+    def vertical(start):
+        a, b = model.add_points((start, (start[0], start[1], 1.)))
+        edge = model.add_line(a, b)
+        return query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                  qualification=IntersectionQualificationPolicy(max_trace_segments=2))
+
+    # Reversed approach, starting at the midpoint of the right side.
+    side = vertical((2., 1.5, .0625))
+    assert side.kind == IntersectionKind.TOUCH_POINT and side.certificate.complete
+    contact, = side.components
+    assert contact.first_parameter == (0.,)
+    assert contact.witnesses == ((2., 1.5, .0625),)
+    for point in ((1.5, 1.5, .03125), (2.00001, 1.5, .0625)):
+        excluded = vertical(point)
+        assert excluded.kind == IntersectionKind.DISJOINT and excluded.certificate.complete
+        assert not excluded.components
+
+
+def test_committed_patch_matches_full_iterations_bit_for_bit(monkeypatch):
+    from anygeometry.surfaces import closest_uv
+
+    model = GeometryModel()
+    face, _, corner = _patch(model)
+
+    class Reference:
+        def evaluate(self, u, v):
+            return model._topology_face_point(face, u, v)
+
+    # Count the actual least-squares steps, including the unoptimized control.
+    original = np.linalg.lstsq
+    steps = []
+
+    def counted(*args, **kwargs):
+        steps.append(None)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "lstsq", counted)
+
+    def compare(target):
+        steps.clear()
+        expected = closest_uv(Reference(), target)
+        full = len(steps)
+        steps.clear()
+        actual = model.face_support_local_uv(face, target)
+        assert np.asarray(actual).tobytes() == np.asarray(expected).tobytes()
+        return full, len(steps)
+
+    outside = (-1., 1., 0.)
+    full, bounded = compare(outside)
+    assert full == 30 and 0 < bounded < full
+    for target in ((1., 1., -0.), (2., 2., .125), (1.25, 1.75, .03),
+                   (1.4, -3., 0.), (8., 9., 1.), (0., 2.5, .25)):
+        compare(target)
+    with pytest.raises(RuntimeError, match="rollback"):
+        with model.transaction():
+            model.move_point(corner, 2., 2., .25)
+            assert compare(outside) == (30, 30)
+            raise RuntimeError("rollback")
+    assert compare(outside) == (full, bounded)
+    model.move_point(corner, 2., 2., .375)
+    compare((2.5, 2.5, .5))
+
+
+def test_public_inverse_keeps_evaluating_user_surface():
+    from anygeometry.surfaces import closest_uv
+
+    class Callback:
+        calls = 0
+
+        def evaluate(self, u, v):
+            self.calls += 1
+            if self.calls == 51:
+                raise RuntimeError("cancelled")
+            return np.array((u, v, 0.))
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        closest_uv(Callback(), (-1., -1., 0.))
+
+
+def test_model_subclass_retains_evaluator_calls():
+    class Observed(GeometryModel):
+        calls = 0
+
+        def _topology_face_point(self, face_id, u, v):
+            self.calls += 1
+            return super()._topology_face_point(face_id, u, v)
+
+    model = Observed()
+    face, _, _ = _patch(model)
+    model.calls = 0
+    model.face_support_local_uv(face, (-1., 1., 0.))
+    assert model.calls == 30 * 5
