@@ -2198,9 +2198,17 @@ def qualified_curve_face(
         near = min(previous[3], current[3]) <= tolerance
         if not sign_change and not near:
             continue
-        candidates.append(
-            _refine_curve_surface_root(model, edge.id, face.id, previous[0], current[0], policy, chart)
+        refined = _refine_curve_surface_root(
+            model, edge.id, face.id, previous[0], current[0], policy, chart
         )
+        candidates.append(refined)
+        # Midpoint refinement can discard an exact endpoint contact. Include
+        # one-sided minima, comparing against the refined point too so a
+        # shallow crossing near an endpoint does not gain a second witness.
+        if previous[0] == 0.0 and previous[3] <= min(tolerance, current[3], refined[3]):
+            candidates.append(previous[:4])
+        if current[0] == 1.0 and current[3] <= min(tolerance, previous[3], refined[3]):
+            candidates.append(current[:4])
     for before, current, after in zip(samples, samples[1:], samples[2:]):
         if current[3] <= tolerance and current[3] <= before[3] and current[3] <= after[3]:
             candidates.append((current[0], current[1], current[2], current[3]))
@@ -2215,6 +2223,16 @@ def qualified_curve_face(
             )
         except TrimMembershipRefusal as error:
             return _query_trim_refused(edge, face, tolerance, "curve_surface_subdivision", error)
+        if not inside and query_trim is None and candidate[0] in (0.0, 1.0):
+            # Ray parity is half-open at the upper and right sides. The
+            # topology Coons outer loop is exactly the closed unit square
+            # (see _support_trim_loops). Keep the usual hole exclusions.
+            target = model.faces[face.id]
+            uv = candidate[2]
+            if (isinstance(target.surface, CoonsSurface) and not target.surface.has_boundaries
+                    and len(target.corners) == 4 and 0.0 <= uv[0] <= 1.0 and 0.0 <= uv[1] <= 1.0
+                    and (uv[0] == 1.0 or uv[1] == 1.0)):
+                inside = not any(_point_in_polygon(uv, hole) for hole in trim_loops[1:])
         if not inside:
             continue
         if unique and abs(candidate[0] - unique[-1][0]) <= parameter_tolerance:
