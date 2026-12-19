@@ -84,3 +84,26 @@ def test_shallow_crossing_near_endpoint_has_only_one_witness(reverse):
     parameter = 5.e-9 / (.001 + 5.e-9)
     assert crossing.first_parameter[0] == pytest.approx(1. - parameter if reverse else parameter,
                                                         abs=1.e-9, rel=0.)
+
+
+@pytest.mark.parametrize("corner, outside, uv", [
+    ((2., 1., 0.), (3., 1., 0.), (1., 0.)),
+    ((1., 2., 0.), (1., 3., 0.), (0., 1.)),
+    ((2., 2., .125), (3., 2., .125), (1., 1.)),
+])
+def test_topology_coons_upper_and_right_corners_are_closed(corner, outside, uv):
+    from anygeometry import IntersectionQualificationPolicy
+
+    model = GeometryModel()
+    face, _, _ = _patch(model)
+    start = model.add_point(*outside)
+    end = next(i for i in model.vertices if tuple(model.vertex_position(i)) == corner)
+    edge = model.add_line(start, end)
+    result = query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                qualification=IntersectionQualificationPolicy(max_trace_segments=1))
+    assert result.kind == IntersectionKind.TOUCH_POINT
+    assert result.certificate.complete
+    contact, = result.components
+    assert contact.witnesses == (corner,)
+    assert contact.first_parameter == (1.,)
+    assert contact.second_parameter == pytest.approx(uv, abs=np.finfo(float).eps, rel=0.)
