@@ -7,6 +7,7 @@ with centre (c,0,0), vectors (u,0,0), (0,v,0), start s and sweep w.
 """
 import math
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -796,3 +797,61 @@ def test_decision_61_codex_r1_a_proved_band_violation_needs_a_real_branch_point(
     assert curve._legacy_roots_on(plane, tolerance=c+h) is None
     with pytest.raises(R4MemberSupportRefusal, match="not proved within the tolerance band"):
         certify_branch_support(curve, plane, c+h, None, lambda: None)
+
+
+def test_oblique_plane_cancellation_for_both_cylinder_branches():
+    """Both siblings lie in the plane, so dividing by the sibling residual cannot prove membership."""
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve = _plane_ruled_branch((56.464392319893776, .6794350112397475, -17.5),
+                                (-.007083671712961483, -.0007445238982637945, .9999746333178796),
+                                (-.9944966676474915, -.10452581172735692, -.007122690557092655),
+                                -7.424585283355499, 36.13361611880462,
+                                (50., 0., -24.5), (0., 0., 1.), 6.5,
+                                .2054758444032841, .6605876794881089)
+    origin = (.5463099816548534, -5.197792270443955, 0.)
+    normal = (.10452846326765297, -.9945218953682734, 0.)
+    assert curve.roots_on(_plane(origin, normal), tolerance=1e-9) is None
+    shifted = _plane(tuple(x + 5e-9*n for x, n in zip(origin, normal)), normal)
+    with pytest.raises(R4MemberSupportRefusal):
+        certify_branch_support(curve, shifted, 1e-9, None, lambda: None)
+
+
+def _oblique_branch(branch):
+    """The sector60 face:1 ruled branch and its oblique face:4 plane (which holds both sibling roots)."""
+    curve = _plane_ruled_branch((56.464392319893776, .6794350112397475, -17.5),
+                                (-.007083671712961483, -.0007445238982637945, .9999746333178796),
+                                (-.9944966676474915, -.10452581172735692, -.007122690557092655),
+                                -7.424585283355499, 36.13361611880462,
+                                (50., 0., -24.5), (0., 0., 1.), 6.5,
+                                .2054758444032841, .6605876794881089)
+    return (replace(curve, branch=branch),
+            (.5463099816548534, -5.197792270443955, 0.), (.10452846326765297, -.9945218953682734, 0.))
+
+
+@pytest.mark.parametrize("branch", (1, -1))
+@pytest.mark.parametrize("offset", (.9e-9, -.9e-9, 1.1e-9, -1.1e-9))
+def test_oblique_plane_band_keeps_its_limit(branch, offset):
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve, origin, normal = _oblique_branch(branch)
+    plane = _plane(tuple(x + offset*n for x, n in zip(origin, normal)), normal)
+    if abs(offset) < 1e-9:
+        assert certify_branch_support(curve, plane, 1e-9, None, lambda: None) is None
+    else:
+        with pytest.raises(R4MemberSupportRefusal):
+            certify_branch_support(curve, plane, 1e-9, None, lambda: None)
+
+
+@pytest.mark.parametrize("branch", (1, -1))
+def test_oblique_plane_leaving_the_band_at_one_end_refuses(branch):
+    from anygeometry.r4_legacy_member_support import certify_branch_support
+    curve, _origin, normal = _oblique_branch(branch)
+    start, end = (tuple(map(float, curve.evaluate(u))) for u in (0., 1.))
+    # turn the plane about the line through the start point so that only the far end leaves the band
+    along = tuple(b-a for a, b in zip(start, end))
+    lean = sum(a*a for a in along)
+    tilted = tuple(n + 1.5e-9*a/lean for n, a in zip(normal, along))
+    plane = _plane(start, tilted)
+    distance = [abs(sum(n*(p-o) for n, p, o in zip(tilted, curve.evaluate(k/64), start))) for k in range(65)]
+    assert distance[0] < 1e-12 and max(distance) > 1.2e-9
+    with pytest.raises(R4MemberSupportRefusal):
+        certify_branch_support(curve, plane, 1e-9, None, lambda: None)
