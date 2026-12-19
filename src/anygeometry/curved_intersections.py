@@ -2198,9 +2198,17 @@ def qualified_curve_face(
         near = min(previous[3], current[3]) <= tolerance
         if not sign_change and not near:
             continue
-        candidates.append(
-            _refine_curve_surface_root(model, edge.id, face.id, previous[0], current[0], policy, chart)
+        refined = _refine_curve_surface_root(
+            model, edge.id, face.id, previous[0], current[0], policy, chart
         )
+        candidates.append(refined)
+        # Midpoint refinement can discard an exact endpoint contact. Include
+        # one-sided minima, comparing against the refined point too so a
+        # shallow crossing near an endpoint does not gain a second witness.
+        if previous[0] == 0.0 and previous[3] <= min(tolerance, current[3], refined[3]):
+            candidates.append(previous[:4])
+        if current[0] == 1.0 and current[3] <= min(tolerance, previous[3], refined[3]):
+            candidates.append(current[:4])
     for before, current, after in zip(samples, samples[1:], samples[2:]):
         if current[3] <= tolerance and current[3] <= before[3] and current[3] <= after[3]:
             candidates.append((current[0], current[1], current[2], current[3]))

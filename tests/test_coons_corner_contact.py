@@ -1,0 +1,86 @@
+"""Bounded Coons inversion and contacts at the two ends of a straight edge."""
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, OrientedEdge, Plane
+from anygeometry.intersections import IntersectionKind, query_intersection
+from anygeometry.predicates import DEFAULT_INTERSECTION_QUALIFICATION_POLICY
+
+
+def _patch(model):
+    a, b, c, d = model.add_points(((1., 1., 0.), (2., 1., 0.), (2., 2., 0.), (1., 2., 0.)))
+    loop = tuple(OrientedEdge(model.add_line(i, j), True)
+                 for i, j in ((a, b), (b, c), (c, d), (d, a)))
+    face = model.add_face_from_loop(
+        loop, (0, 1, 2, 3), surface=Plane(np.array((1., 1., 0.)),
+                                        np.array((1., 0., 0.)), np.array((0., 1., 0.))))
+    model.move_point(c, 2., 2., .125)
+    return face, a, c
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_corner_contact_survives_zero_signed_distance_refinement(reverse):
+    model = GeometryModel()
+    face, corner, _ = _patch(model)
+    outside = model.add_point(0., 1., 0.)
+    edge = model.add_line(corner, outside) if reverse else model.add_line(outside, corner)
+    result = query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                qualification=DEFAULT_INTERSECTION_QUALIFICATION_POLICY)
+    assert result.kind == IntersectionKind.TOUCH_POINT
+    assert result.certificate.complete
+    contact, = result.components
+    assert contact.first_parameter == (0. if reverse else 1.,)
+    assert contact.second_parameter == (0., 0.)
+    assert contact.witnesses == ((1., 1., 0.),)
+    assert contact.max_residual == 0.
+
+
+def test_coplanar_extension_alone_is_not_contact():
+    model = GeometryModel()
+    face, _, _ = _patch(model)
+    start, end = model.add_points(((-1., 1., 0.), (0., 1., 0.)))
+    edge = model.add_line(start, end)
+    result = query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                qualification=DEFAULT_INTERSECTION_QUALIFICATION_POLICY)
+    assert result.kind == IntersectionKind.DISJOINT
+    assert result.certificate.complete
+    assert not result.components
+
+
+@pytest.mark.parametrize("gap, expected", [(5.e-9, IntersectionKind.TOUCH_POINT),
+                                           (2.e-8, IntersectionKind.DISJOINT)])
+def test_corner_tolerance_on_an_outward_extension(gap, expected):
+    model = GeometryModel()
+    face, _, _ = _patch(model)
+    start, end = model.add_points(((0., 1., 0.), (1. - gap, 1., 0.)))
+    edge = model.add_line(start, end)
+    # Use the minimum admitted number of intervals.
+    from anygeometry import IntersectionQualificationPolicy
+    result = query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                qualification=IntersectionQualificationPolicy(max_trace_segments=1))
+    assert result.kind == expected
+    assert result.certificate.complete
+    if result.components:
+        contact, = result.components
+        assert contact.first_parameter == (1.,)
+        assert contact.max_residual <= result.tolerance_used
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shallow_crossing_near_endpoint_has_only_one_witness(reverse):
+    # At y=1.5 the patch has z=(x-1)/16. The first point lies within
+    # surface tolerance, but the line crosses strictly inside the edge.
+    model = GeometryModel()
+    face, _, _ = _patch(model)
+    start, end = model.add_points(((1.25, 1.5, .015625 - 5.e-9),
+                                   (1.75, 1.5, .046875 + .001)))
+    edge = model.add_line(end, start) if reverse else model.add_line(start, end)
+    result = query_intersection(model, model.handle("edge", edge), model.handle("face", face),
+                                qualification=DEFAULT_INTERSECTION_QUALIFICATION_POLICY)
+    assert result.kind == IntersectionKind.CROSS
+    assert result.certificate.complete
+    crossing, = result.components
+    parameter = 5.e-9 / (.001 + 5.e-9)
+    assert crossing.first_parameter[0] == pytest.approx(1. - parameter if reverse else parameter,
+                                                        abs=1.e-9, rel=0.)
