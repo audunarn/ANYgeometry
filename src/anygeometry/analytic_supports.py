@@ -533,7 +533,17 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
 
 
 def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_check=None):
-    """All analytic nonparallel branches, or parallel generators/coincidence."""
+    """All analytic nonparallel branches, or parallel generators/coincidence.
+
+    Owner decision 187 (tripod mitres): where the nonparallel certificate refuses, two certified answers are tried
+    before the refusal stands (:func:`_certified_rescue`). A ``node_identity`` refusal publishes the record built and
+    proved in the swapped order: its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
+    on the angle of ``second`` (the curve's ``first`` is this call's ``second``). A near miss that K6 admits with a
+    mitre support (decision 43) publishes that support (two certified bisector ellipses, the same in both orders)."""
+    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, True)
+
+
+def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, rescue):
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
     from .r4_support_events import admit_r4_inputs
@@ -671,10 +681,56 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     # event list misses; owner decision 76: the proved record is what is published.
     # Owner decision 111 (C5) and the owner on 2026-12-17: with both R4 contexts off the record is published as built in
     # the few cases ``r4_unproved_answer`` states; every other refusal stands.
-    return proved_or_main(
-        lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check,
-                                        nodes),
-        lambda: records(events, transition), check, first, second, tolerance)
+    from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    try:
+        return proved_or_main(
+            lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance,
+                                            check, nodes),
+            lambda: records(events, transition), check, first, second, tolerance)
+    except NonparallelCylinderCertificateRefusal as refusal:
+        if caller_failed or not rescue:
+            raise
+        result = _certified_rescue(first, second, tolerance, cancellation_check, refusal)
+        if result is None:
+            raise
+        return result
+
+
+def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
+    """A certified answer for a pair whose nonparallel certificate refused, or None (the refusal stands). Owner
+    decision 187. Nothing here publishes an unproved record:
+
+    - ``node_identity``: the legacy node model reads the first cylinder's stored frame, so a frame that is not exactly
+      orthonormal can hide a double fold the exact round model has (tripod arm-1 mitres). The record of the swapped
+      order, built by the same producer and proved by the same certificate against the same round verdict, is
+      published; its curves are parameterised on this call's ``second``. When the swapped order refuses too, None.
+    - any refusal of a pair that K6 admits as a near miss with a mitre support (decision 43; tripod arm-2/arm-3
+      mitres, whose rotated axes miss by O(ulp)): that support, certified within ``tolerance |a1 x a2|`` of both
+      cylinders and built in a canonical order, so both orders publish the same ellipses."""
+    if refusal.reason == "node_identity":
+        # Fail closed: any failure of the swapped order other than the caller's own (its check raised or cancelled),
+        # a refusal or an event-merge refusal alike, leaves the original refusal standing.
+        failed = []
+
+        def tracked():
+            try:
+                cancelled = cancellation_check() if cancellation_check is not None else False
+            except BaseException:
+                failed.append(True)
+                raise
+            if cancelled:
+                failed.append(True)
+            return cancelled
+        try:
+            return _cylinder_cylinder_support(second, first, tolerance, tracked, False)
+        except Exception:
+            if failed:
+                raise
+            return None
+    contact = undecidable_contact(first, second, tolerance=tolerance)
+    if contact is not None and contact.admitted and contact.support is not None:
+        return contact.support
+    return None
 
 
 def _parallel(first, second, tolerance, candidates=None):
