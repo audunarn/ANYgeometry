@@ -414,4 +414,7 @@ def test_a_planner_check_whose_truth_value_fails_later_is_never_rescued():
     with pytest.raises(Exception) as caught:
         _pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, check, point_contacts=[],
                           face_tolerances=(1e-9, 1e-9))
-    assert Flaky.evaluations == 1 and getattr(caught.value, "reason", None) != "curve_on_empty_piece"
+    # Codex tripod r4 LOW: exactly the caller's cancellation
+    from anygeometry.errors import GeometryError
+    assert Flaky.evaluations == 1 and type(caught.value) is GeometryError
+    assert str(caught.value) == "analytic root isolation cancelled"     # the first guarded consumer of the check
