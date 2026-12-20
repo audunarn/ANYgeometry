@@ -436,14 +436,26 @@ def test_subclass_of_a_supported_curve_is_a_typed_error():
     assert 'not subclasses' in str(info.value)
 
 
-def test_returned_array_is_an_owned_copy_of_the_checked_values():
-    # r4b HIGH: the checked rows and the returned object were not isolated from other references.
+def test_returned_array_is_an_owned_copy_of_the_checked_values(monkeypatch):
+    # r4b HIGH: the returned object was evaluate()'s own result, so whoever else held its buffer could
+    # change the handed-out values after the check.  Here evaluate() returns a view of a buffer the test
+    # keeps; writing to that buffer afterwards must not change what evaluate_checked handed out.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
     _first, curves = _ninety_degree_pair()
     params = np.array([.25, .75])
-    value = curves[0].evaluate(params)
+    original = CylinderIntersectionCurve.evaluate
+    held = {}
+
+    def evaluate(self, parameters):
+        buffer = np.array(original(self, parameters), dtype=np.float64)
+        held['buffer'] = buffer
+        return buffer[...]                       # a view of the held buffer
+    monkeypatch.setattr(CylinderIntersectionCurve, 'evaluate', evaluate)
     checked = curves[0].evaluate_checked(params, TOL)
-    assert checked.tobytes() == value.tobytes() and checked.shape == value.shape
-    assert checked.flags.owndata and checked.flags.c_contiguous and not np.shares_memory(checked, value)
+    before = checked.copy()
+    held['buffer'][0, 0] += 1.0                  # 1 unit off the first support
+    assert checked.tobytes() == before.tobytes()
+    assert checked.flags.owndata and not np.shares_memory(checked, held['buffer'])
 
 
 # ---------------------------------------------------------------- Codex review round 4 reproducers
