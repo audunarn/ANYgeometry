@@ -328,3 +328,62 @@ def test_transformed_refusal_does_not_claim_a_proof():
         image.evaluate_checked(0., 1e-4)
     except CheckedEvaluationRefusal as refusal:
         assert refusal.reason not in ('first_support', 'second_support')
+
+
+# ---------------------------------------------------------------- Codex review round 2 reproducers
+
+def test_bezier_witness_stays_inside_the_directrix_domain():
+    # r2 HIGH 1: start 2^-54, sweep 1 rounds to the end 1.0; the exact chart end 1 + 2^-54 lies off the wall.
+    from anygeometry.branch_algebra import BezierRuledSupport
+    from anygeometry.branch_curves import BezierQuadricCurve
+    from anygeometry.quadric_algebra import QuadricSupport
+    z = 2.0 ** 52
+    wall = BezierRuledSupport(((0., 1., z), (.5, 1., z), (1., 1., z)), (0., 0., 1.))
+    plane = QuadricSupport("plane", (1., 0., 0.), (1., -2.0 ** -54, 2.0 ** -52))
+    with pytest.raises(CheckedEvaluationRefusal):
+        BezierQuadricCurve(wall, plane, 2.0 ** -54, 1.).evaluate_checked(1., 1e-15)
+
+
+@pytest.mark.parametrize('scale', [1., 2.])
+def test_nonsymmetric_support_matrix_is_refused(scale):
+    # r2 HIGH 2: the stored plan expands a nonsymmetric matrix as if symmetric (another curve).
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    pipe = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+    support = QuadricSupport("general", matrix=(0.,) * 6 + (2.0 ** 60, 0., scale),
+                             linear=(0., -.5, 0.), constant=2.0 ** -42)
+    with pytest.raises(CheckedEvaluationRefusal) as info:
+        QuadricIntersectionCurve(pipe, support, 0., .25, 1, "left_square").evaluate_checked(0., 1e-29)
+    assert info.value.reason == 'nonsymmetric_support'
+
+
+def test_exhausted_budget_is_reported_as_undecidable():
+    # r2 MEDIUM: a budget exhausted in the witness search was reported as 'branch_piece'.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    plane = QuadricSupport("plane", (0., 0., 0.), (0., 0., 1.))
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.), plane, 1e100, .1, 1)
+    with pytest.raises(CheckedEvaluationRefusal) as info:
+        curve.evaluate_checked(.5, 1e-10)
+    assert info.value.reason == 'undecidable'
+
+
+def test_subnormal_fold_reach_is_not_rounded_up():
+    # r2 LOW: with subnormal r_small and tol the (1 - 8 eps) factor did not round down.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    tiny = math.ulp(0.)
+
+    class Stub:
+        parameterization = 'left_square'
+        first = type('S', (), {'radius': tiny})()
+        second = type('S', (), {'radius': 1.})()
+    reach = checked_reach(Stub(), 2 * tiny)
+    assert Fraction(reach) ** 2 <= 16 * Fraction(tiny) * Fraction(2 * tiny)
+
+
+def test_oversized_integer_tolerance_is_a_geometry_error():
+    # r2 LOW: float(10**400) raised OverflowError past the validation.
+    _first, curves = _ninety_degree_pair()
+    with pytest.raises(GeometryError):
+        curves[0].evaluate_checked(0., 10 ** 400)

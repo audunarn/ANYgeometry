@@ -91,7 +91,9 @@ class CheckedEvaluationRefusal(GeometryError):
     ``'undecided_first_support'`` / ``'undecided_second_support'`` (not shown within
     ``tolerance``, not proved beyond), ``'branch_piece'`` (no point of this branch piece found
     within ``reach``; not a proof that the point is off), ``'undecidable'`` (an exact step
-    overflowed or ran out of budget) or ``'nonfinite'``.  ``parameter`` is the curve parameter, ``point`` the refused float point,
+    overflowed or ran out of budget), ``'nonsymmetric_support'`` (a support stored with a
+    nonsymmetric matrix: the stored curve is not the supports' intersection, nothing is
+    certified) or ``'nonfinite'``.  ``parameter`` is the curve parameter, ``point`` the refused float point,
     ``measured`` an estimate of the distance concerned (float, informative only).
     """
 
@@ -160,6 +162,13 @@ def checked_reach(curve, tolerance):
     reach = _REACH_FACTOR * math.sqrt(radius) * math.sqrt(tolerance) * (1 - 8 * _EPS)
     if not math.isfinite(reach) or reach <= 0:
         raise GeometryError("checked evaluation: the fold reach is not a finite positive number")
+    # Proved not above the exact value (also for subnormal inputs, where the factor above is no
+    # bound): reach^2 <= 16 r_small tol, checked in rationals and stepped down if needed.
+    limit = _REACH_FACTOR ** 2 * F(radius) * F(tolerance)
+    while reach > 0 and F(reach) ** 2 > limit:
+        reach = math.nextafter(reach, 0.)
+    if reach <= 0:
+        raise GeometryError("checked evaluation: the fold reach is not a finite positive number")
     return reach
 
 
@@ -189,8 +198,15 @@ class _CurveData:
             self.first_form = _support_form(quad(first), o)
             self.second_form = _support_form(quad(second), o)
             self.second_linear = False
+            self.nonsymmetric = False
         else:
             plan = curve.plan()
+            from .r4_legacy_member_support import _nonsymmetric
+            parents = [plan.second] + ([] if self.bezier else [QuadricSupport.from_surface(first.quadric())])
+            # The stored plan expands a nonsymmetric matrix as if symmetric: the stored curve is then
+            # not the intersection the symmetric forms below describe (as in the member-support
+            # certificate, nothing about such a curve is certified).
+            self.nonsymmetric = any(_nonsymmetric(support) for support in parents)
             self.second_form = _support_form(plan.second, o)
             self.second_linear = bool(plan.linear)
             if self.bezier:
@@ -204,6 +220,12 @@ class _CurveData:
                 self.start, self.sweep = F(float(curve.start_angle)), F(float(curve.sweep_angle))
                 self.p_rows, self.d_rows, _ = first.exact_rows()
                 self.first_form = _support_form(first.quadric(), o)
+        # The piece's parameter interval: the stored chart [start, start + sweep] in exact
+        # arithmetic, and for a Bezier wall also inside its directrix domain [0, 1] (the float
+        # chart end may round onto 1 while the exact sum lies beyond it).
+        self.lo, self.hi = sorted((self.start, self.start + self.sweep))
+        if self.bezier:
+            self.lo, self.hi = max(self.lo, F(0)), min(self.hi, F(1))
         self.fo = [float(v) for v in o]
         self.forms = [None if f is None else
                       ([[float(v) for v in row] for row in f[0]], [float(v) for v in f[1]], float(f[2]))
@@ -376,13 +398,14 @@ class _CurveData:
         return (bilinear(d, d), engine.mul(2, engine.add(bilinear(p, d), linear(d))),
                 engine.add(engine.add(bilinear(p, p), engine.mul(2, linear(p))), c))
 
-    def branch_distance(self, u, y):
+    def branch_distance(self, u, y, notes=None):
         """Proved upper bound of |y - C(u)| on the exact branch at parameter ``u``, or None.
 
-        Every witness parameter passes here: one outside the stored chart is never used.
+        Every witness parameter passes here: one outside the piece's interval ``[lo, hi]`` is never
+        used.  An exhausted exact budget is recorded in ``notes`` (the refusal is then
+        'undecidable', not 'branch_piece').
         """
-        lo, hi = sorted((self.start, self.start + self.sweep))
-        if not lo <= u <= hi:
+        if not self.lo <= u <= self.hi:
             return None
         engine = Canonical(1)
         try:
@@ -404,7 +427,11 @@ class _CurveData:
             # float(total) rounds to nearest; step up so the returned float bounds the exact sqrt.
             bound = math.nextafter(math.sqrt(math.nextafter(float(total), math.inf)), math.inf)
             return bound
-        except (_BudgetExhausted, ZeroDivisionError, GeometryError, OverflowError):
+        except _BudgetExhausted:
+            if notes is not None:
+                notes.append("budget")
+            return None
+        except (ZeroDivisionError, GeometryError, OverflowError):
             return None
 
     def own_parameter(self, y, tau):
@@ -455,9 +482,13 @@ class _CurveData:
                 break
         return theta
 
-    def membership(self, y, tau, reach):
-        """Smallest proved upper bound of dist(y, branch piece) found; stops once it is <= reach."""
-        lo, hi = sorted((self.start, self.start + self.sweep))
+    def membership(self, y, tau, reach, notes=None):
+        """Smallest proved upper bound of dist(y, branch piece) found; stops once it is <= reach.
+
+        An exhausted exact budget on the way is recorded in ``notes``."""
+        lo, hi = self.lo, self.hi
+        if lo > hi:
+            return math.inf
         u0 = self.own_parameter(y, tau)
         if not math.isfinite(u0):
             u0 = float(lo + hi) / 2
@@ -467,7 +498,7 @@ class _CurveData:
         clamp = lambda u: min(max(u, lo), hi)
         u0 = clamp(F(u0))
         best = math.inf
-        result = self.branch_distance(u0, y)
+        result = self.branch_distance(u0, y, notes)
         if result is not None:
             best = result
         if best <= reach:
@@ -491,16 +522,20 @@ class _CurveData:
                     break
                 u = clamp(u - q * h / (q2 - q))
                 u = clamp(F(round(u * 2 ** 100), 2 ** 100))
-            except (_BudgetExhausted, ZeroDivisionError, GeometryError, OverflowError):
+            except _BudgetExhausted:
+                if notes is not None:
+                    notes.append("budget")
                 break
-            result = self.branch_distance(u, y)
+            except (ZeroDivisionError, GeometryError, OverflowError):
+                break
+            result = self.branch_distance(u, y, notes)
             if result is not None:
                 best = min(best, result)
             if best <= reach:
                 return best
         for end, inward in ((lo, 1), (hi, -1)):
             for nudge in (F(0), F(1, 2 ** 52), F(1, 2 ** 44)):
-                result = self.branch_distance(clamp(end + inward * nudge), y)
+                result = self.branch_distance(clamp(end + inward * nudge), y, notes)
                 if result is not None:
                     best = min(best, result)
                     break
@@ -513,7 +548,7 @@ class _CurveData:
     def _fast_constants(self):
         rows = lambda r: [tuple(float(v) for v in row) for row in r]
         m, l, c = self.second_form
-        low, high = sorted((self.start, self.start + self.sweep))
+        low, high = self.lo, self.hi
         # Chart ends rounded inward, so every float parameter between them lies on the chart.
         lo, hi = float(low), float(high)
         if F(lo) < low:
@@ -651,9 +686,11 @@ def _check_point(data, tau, point, tol, reach):
         if y is None:
             y = data.pull(point)
         local_reach = F(reach) / data.sigma
-        bound = data.membership(y, tau, float(local_reach))
+        notes = []
+        bound = data.membership(y, tau, float(local_reach), notes)
         if not (math.isfinite(bound) and F(bound) <= local_reach):
-            raise CheckedEvaluationRefusal("branch_piece", tau, point, tol, reach, _scaled(bound, data))
+            raise CheckedEvaluationRefusal("undecidable" if notes else "branch_piece", tau, point, tol, reach,
+                                           _scaled(bound, data))
     except (ArithmeticError, _BudgetExhausted) as error:          # overflow, division by zero, budget
         raise CheckedEvaluationRefusal("undecidable", tau, point, tol, reach) from error
 
@@ -666,7 +703,7 @@ def evaluate_checked(curve, parameters, tolerance):
     """
     try:
         tol = float(tolerance)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, OverflowError) as error:
         raise GeometryError("checked evaluation needs a finite positive tolerance") from error
     if not math.isfinite(tol) or tol <= 0:
         raise GeometryError("checked evaluation needs a finite positive tolerance")
@@ -680,6 +717,8 @@ def evaluate_checked(curve, parameters, tolerance):
     rows = np.asarray(points, dtype=float).reshape(-1, 3)
     if len(taus) != len(rows):
         raise GeometryError("checked evaluation: parameters and points do not match")
+    if data.nonsymmetric and len(rows):
+        raise CheckedEvaluationRefusal("nonsymmetric_support", taus[0], rows[0], tol, reach)
     for tau, point in zip(taus, rows):
         _check_point(data, float(tau), point, tol, reach)
     return points

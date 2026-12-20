@@ -33,7 +33,17 @@ Reasons: `first_support` / `second_support` (proved more than `tolerance` away; 
 without a transform), `undecided_first_support` / `undecided_second_support` (not shown within
 `tolerance`, not proved beyond; also a Bezier wall with no witness found), `branch_piece` (no
 point of the piece found within `reach`; not a proof that the point is off), `undecidable` (an
-exact step overflowed or ran out of budget), `nonfinite`.
+exact step overflowed or ran out of budget), `nonsymmetric_support` (a support stored with a
+nonsymmetric matrix: the stored plan expands it as if symmetric, so the stored curve is not the
+supports' intersection; refused as in the member-support certificate), `nonfinite`.
+
+"The exact branch over the stored chart" is the branch defined by the stored ruling data read
+exactly (for two cylinders: the first cylinder's axis, radial direction and their float cross
+product), with the second support's exact equation, over the exact chart interval
+`[start, start + sweep]`, for a Bezier wall intersected with its directrix domain `[0, 1]`.
+Rounding in the stored ruling rows can put that branch a few ulps of the radius away from the
+exact intersection of the two support surfaces; the support distances in item 1 are checked
+against the surfaces themselves.
 
 ## What is not promised
 
