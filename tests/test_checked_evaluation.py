@@ -420,8 +420,10 @@ def test_huge_affine_stretch_gives_a_typed_answer():
     assert checked.tobytes() == value.tobytes()
 
 
-def test_subclass_of_a_supported_curve_is_checked():
+def test_subclass_of_a_supported_curve_is_a_typed_error():
     # r3 LOW: dispatch by class name sent a subclass down the wrong path (AttributeError).
+    # r4b HIGH: subclass overrides could change the returned values after they were checked, so
+    # subclasses are refused with a GeometryError.
     from anygeometry.exact_curves import CylinderIntersectionCurve
 
     class Sub(CylinderIntersectionCurve):
@@ -429,12 +431,19 @@ def test_subclass_of_a_supported_curve_is_checked():
     first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
     second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1., 2.)
     curve = Sub(first, second, 0., .25, 1)
-    value = curve.evaluate(0.)
-    try:
-        checked = curve.evaluate_checked(0., 1e-10)
-    except CheckedEvaluationRefusal:
-        return
-    assert checked.tobytes() == value.tobytes()
+    with pytest.raises(GeometryError) as info:
+        curve.evaluate_checked(0., 1e-10)
+    assert 'not subclasses' in str(info.value)
+
+
+def test_returned_array_is_an_owned_copy_of_the_checked_values():
+    # r4b HIGH: the checked rows and the returned object were not isolated from other references.
+    _first, curves = _ninety_degree_pair()
+    params = np.array([.25, .75])
+    value = curves[0].evaluate(params)
+    checked = curves[0].evaluate_checked(params, TOL)
+    assert checked.tobytes() == value.tobytes() and checked.shape == value.shape
+    assert checked.flags.owndata and checked.flags.c_contiguous and not np.shares_memory(checked, value)
 
 
 # ---------------------------------------------------------------- Codex review round 4 reproducers

@@ -149,17 +149,20 @@ def _small_radius(curve):
 
 
 def _curve_kind(curve):
-    """'cylinder_pair' / 'bezier' / 'quadric' (subclasses included), else a GeometryError."""
+    """'cylinder_pair' / 'bezier' / 'quadric' for the three library classes exactly, else a GeometryError.
+
+    Subclasses are refused (a typed error): an override of ``evaluate`` or of anything the check
+    reads could make the values handed out differ from the values checked.  The library defines
+    no subclass of these classes."""
     from .branch_curves import BezierQuadricCurve
     from .exact_curves import CylinderIntersectionCurve
     from .quadric_curves import QuadricIntersectionCurve
-    if isinstance(curve, CylinderIntersectionCurve):
-        return "cylinder_pair"
-    if isinstance(curve, BezierQuadricCurve):
-        return "bezier"
-    if isinstance(curve, QuadricIntersectionCurve):
-        return "quadric"
-    raise GeometryError("checked evaluation is defined for cylinder, quadric and Bezier intersection curves")
+    kind = {CylinderIntersectionCurve: "cylinder_pair", BezierQuadricCurve: "bezier",
+            QuadricIntersectionCurve: "quadric"}.get(type(curve))
+    if kind is None:
+        raise GeometryError("checked evaluation is defined for the cylinder, quadric and Bezier intersection "
+                            "curve classes (not subclasses)")
+    return kind
 
 
 def checked_reach(curve, tolerance):
@@ -721,11 +724,11 @@ def evaluate_checked(curve, parameters, tolerance):
         raise GeometryError("checked evaluation needs a finite positive tolerance")
     _curve_kind(curve)
     points = curve.evaluate(parameters)
-    # The returned object itself is what is checked: a binary64 array whose rows are read without
-    # conversion (a subclass returning another type could otherwise hand out values that differ
-    # from the ones checked).
+    # What is checked is what is returned: an owned C-order copy of the binary64 result, which no
+    # other code holds a reference to while it is checked, read without conversion.
     if type(points) is not np.ndarray or points.dtype != np.float64 or not points.shape or points.shape[-1] != 3:
         raise GeometryError("checked evaluation needs evaluate() to return a binary64 array of 3D points")
+    points = np.array(points, dtype=np.float64, order="C", copy=True)
     reach = checked_reach(curve, tol)
     taus = np.atleast_1d(np.asarray(parameters, dtype=float)).reshape(-1)
     rows = points.reshape(-1, 3)

@@ -4,7 +4,7 @@ Owner decisions 184 and 185 (2026-12-20). Module: `anygeometry.checked_evaluatio
 
 `curve.evaluate_checked(t, tolerance)` exists on `CylinderIntersectionCurve`,
 `QuadricIntersectionCurve` and `BezierQuadricCurve`. It returns exactly what
-`curve.evaluate(t)` returns (the same array, bit for bit, scalar or array `t`), but only after
+`curve.evaluate(t)` returns (an owned copy, equal bit for bit, same shape, scalar or array `t`; the three library classes only, not subclasses), but only after
 every returned point has been checked directly against the curve's stored data. Otherwise it
 raises `CheckedEvaluationRefusal` (a `GeometryError`) with `reason`, `parameter`, `point`,
 `tolerance`, `reach` and an informative `measured` distance.
