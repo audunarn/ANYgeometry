@@ -484,3 +484,24 @@ def test_unsupported_curve_is_a_geometry_error():
     arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1.)
     with pytest.raises(GeometryError):
         evaluate_checked(arc, 0., 1e-10)
+
+
+def test_class_guard_uses_identity_not_equality():
+    # r5 MEDIUM: dict lookup of type(curve) let a metaclass that compares equal to the library class
+    # through the exact-class guard.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    class EqualToLibraryClass(type):
+        def __hash__(cls):
+            return hash(CylinderIntersectionCurve)
+
+        def __eq__(cls, other):
+            return other is cls or other is CylinderIntersectionCurve
+
+    class Derived(CylinderIntersectionCurve, metaclass=EqualToLibraryClass):
+        pass
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1., 2.)
+    with pytest.raises(GeometryError) as info:
+        Derived(first, second, 0., .25, 1).evaluate_checked(0., 1e-10)
+    assert 'not subclasses' in str(info.value)

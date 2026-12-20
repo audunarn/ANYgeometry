@@ -5,9 +5,11 @@ Owner decisions 184 and 185 (2026-12-20). Module: `anygeometry.checked_evaluatio
 `curve.evaluate_checked(t, tolerance)` exists on `CylinderIntersectionCurve`,
 `QuadricIntersectionCurve` and `BezierQuadricCurve`. It returns exactly what
 `curve.evaluate(t)` returns (an owned copy, equal bit for bit, same shape, scalar or array `t`; the three library classes only, not subclasses), but only after
-every returned point has been checked directly against the curve's stored data. Otherwise it
-raises `CheckedEvaluationRefusal` (a `GeometryError`) with `reason`, `parameter`, `point`,
-`tolerance`, `reach` and an informative `measured` distance.
+every returned point has been checked directly against the curve's stored data. A point that
+fails or cannot be decided raises `CheckedEvaluationRefusal` (a `GeometryError`) with `reason`,
+`parameter`, `point`, `tolerance`, `reach` and an informative `measured` distance. Invalid input
+(a tolerance that is not finite and positive, a parameter `evaluate()` itself rejects, a subclass or
+other curve type) raises a plain `GeometryError`, as `evaluate()` does.
 
 `evaluate()` is unchanged. It is still used for planning and everywhere else; this slice only
 adds the checked call (using it where points leave the kernel is a later slice).

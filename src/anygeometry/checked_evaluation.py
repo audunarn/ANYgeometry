@@ -157,9 +157,14 @@ def _curve_kind(curve):
     from .branch_curves import BezierQuadricCurve
     from .exact_curves import CylinderIntersectionCurve
     from .quadric_curves import QuadricIntersectionCurve
-    kind = {CylinderIntersectionCurve: "cylinder_pair", BezierQuadricCurve: "bezier",
-            QuadricIntersectionCurve: "quadric"}.get(type(curve))
-    if kind is None:
+    cls = type(curve)          # identity comparisons only: no hashing or __eq__ of the class
+    if cls is CylinderIntersectionCurve:
+        kind = "cylinder_pair"
+    elif cls is BezierQuadricCurve:
+        kind = "bezier"
+    elif cls is QuadricIntersectionCurve:
+        kind = "quadric"
+    else:
         raise GeometryError("checked evaluation is defined for the cylinder, quadric and Bezier intersection "
                             "curve classes (not subclasses)")
     return kind
