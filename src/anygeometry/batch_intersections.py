@@ -3058,7 +3058,7 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
             def tracked():
                 # Codex tripod r2: a failure of the planner's own check, whatever its type, is never rescued.
                 try:
-                    return check() or False
+                    return bool(check())        # Codex tripod r3: the truth value is the caller's too
                 except BaseException:
                     caller_failed.append(True)
                     raise

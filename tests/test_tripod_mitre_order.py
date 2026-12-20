@@ -304,11 +304,14 @@ def test_a_near_miss_mitre_half_skin_pair_takes_the_k6_support_in_the_batch():
         assert _pair_paths_exact(x, y, None, 1e-9, lambda: None, point_contacts=contacts,
                                  face_tolerances=(1e-9, 1e-9)) == ()
         found.append(sorted(map(tuple, contacts)))
-    # Codex tripod r2 LOW: the two boundary contacts (as on ff37b48), the same in both orders, on both cylinders.
-    assert len(found[0]) == len(found[1]) == 2
-    for p, q in zip(found[0], found[1], strict=True):
-        assert np.linalg.norm(np.subtract(p, q)) <= 1e-9
-        assert max(_residual(first.support, np.asarray(p)), _residual(second.support, np.asarray(p))) <= 1e-9
+    # Codex tripod r2/r3 LOW: the two distinct boundary contacts of ff37b48 (faces 152, 203), in both orders.
+    reference = [tuple(float.fromhex(x) for x in point) for point in (
+        ("-0x1.4000000000001p+4", "0x1.1520cd1372feap+5", "0x1.fffffffffffc0p-1"),
+        ("-0x1.9ffffffffffffp+4", "0x1.68443dcc7be4bp+5", "0x1.7e1db337db358p+2"))]
+    for points in found:
+        assert len(points) == 2
+        for point in reference:
+            assert min(np.linalg.norm(np.subtract(p, point)) for p in points) <= 1e-9
 
 
 def test_a_near_miss_mitre_half_skin_pair_keeps_its_refusal_with_an_opt_in_on():
@@ -384,3 +387,31 @@ def test_a_raising_truth_value_in_the_forward_order_is_the_callers(monkeypatch):
     with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
         cylinder_cylinder_support(_transition(), _crossbeam(), tolerance=1e-9, cancellation_check=check)
     assert fired and caught.value.detail == "from the caller"
+
+
+def test_a_planner_check_whose_truth_value_fails_later_is_never_rescued():
+    # Codex tripod r3 MEDIUM: a check result truthy once and raising on its second truth evaluation must not get past
+    # the batch guard (``check() or False`` handed the object on).
+    from anygeometry.batch_intersections import _pair_paths_exact
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+
+    class Flaky:
+        evaluations = 0
+
+        def __bool__(self):
+            Flaky.evaluations += 1
+            if Flaky.evaluations > 1:
+                raise NonparallelCylinderCertificateRefusal("caller", "second truth evaluation")
+            return True                                     # first evaluation: cancelled
+    handed = []
+
+    def check():
+        if not handed:
+            handed.append(True)
+            return Flaky()
+        return None
+    # evaluated once, inside the guard: the pair is cancelled, never rescued into a published answer
+    with pytest.raises(Exception) as caught:
+        _pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, check, point_contacts=[],
+                          face_tolerances=(1e-9, 1e-9))
+    assert Flaky.evaluations == 1 and getattr(caught.value, "reason", None) != "curve_on_empty_piece"
