@@ -100,7 +100,7 @@ def test_an_equal_radius_mitre_gets_one_verdict_in_both_orders(pair):
     first, second = (make() for make in pair)
     forward, backward = _outcome(first, second), _outcome(second, first)
     assert not isinstance(forward, str) and not isinstance(backward, str), (forward, backward)
-    assert len(forward.curves) == len(backward.curves) and not forward.points and not backward.points
+    assert len(forward.curves) == len(backward.curves) == 14 and not forward.points and not backward.points
     # The two curve sets are the same set in space: every sample of one order is within the tolerance of the other.
     for one, other in ((forward, backward), (backward, forward)):
         sampled = _sampled(other.curves)
@@ -165,3 +165,62 @@ def test_node_identity_is_still_required_of_a_record_that_publishes_something():
         certify_nonparallel_pair(first, second, SimpleNamespace(curves=(), points=((0., 0., 0.),)), 1e-9,
                                  lambda: None, nodes={})
     assert caught.value.reason == "node_identity"
+
+
+def test_the_swapped_retry_publishes_only_a_record_the_certificate_proves():
+    # Codex r1 HIGH 2: the swapped order of this pair refuses descending_full_turn and main's own fallback
+    # (r4_unproved_answer, f239304) answers it with the unproved record; the retry of the node_identity order must not
+    # publish that record: the original refusal stands.
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    first = Cylinder((0., 0., -2.), (0., 0., 1.), (1., 1., 0.), 1., 4.)
+    second = Cylinder((-2., 0., 0.), (1., 0., 0.), (0., 0., 1.), 1., 4., 0., -2*math.pi)
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(first, second, tolerance=1e-10)
+    assert caught.value.reason == "node_identity"
+
+
+def test_a_failing_cancellation_result_in_the_swapped_retry_is_the_callers(monkeypatch):
+    # Codex r1 MEDIUM: a callback result whose truth value raises, first returned inside the swapped retry, is the
+    # caller's failure: it propagates, never replaced by the original node_identity refusal.
+    from anygeometry import analytic_supports
+
+    class Poisoned:
+        def __bool__(self):
+            raise KeyError("caller")
+    seen, poisoned = [], []
+    rescue = analytic_supports._certified_rescue
+
+    def entered(*args):
+        poisoned.append(True)                   # from here on every check result is poisoned
+        return rescue(*args)
+    monkeypatch.setattr(analytic_supports, "_certified_rescue", entered)
+
+    def check():
+        seen.append(1)
+        return Poisoned() if poisoned else False
+    with pytest.raises(KeyError, match="caller"):
+        cylinder_cylinder_support(_transition(), _crossbeam(), tolerance=1e-9, cancellation_check=check)
+    assert poisoned
+
+
+def test_with_an_opt_in_on_every_certificate_refusal_stands():
+    # Codex r1 MEDIUM: with an R4 context on, the default route behaves as on main (``opt_in_on``): no rescue.
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    with experimental_trim_membership():
+        for first, second in ((_arm2_column(), _arm2_transition()), (_transition(), _crossbeam())):
+            with pytest.raises(NonparallelCylinderCertificateRefusal):
+                cylinder_cylinder_support(first, second, tolerance=1e-9)
+
+
+def test_a_k6_failure_keeps_the_certificate_refusal(monkeypatch):
+    # Codex r1 MEDIUM: an arithmetic failure inside K6 (seen at tolerance 1e-310) must not replace the typed refusal.
+    from anygeometry import analytic_supports
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+
+    def failing(*args, **kwargs):
+        raise ZeroDivisionError("reach denominator underflow")
+    monkeypatch.setattr(analytic_supports, "undecidable_contact", failing)
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(_arm2_column(), _arm2_transition(), tolerance=1e-9)
+    assert caught.value.reason == "curve_on_empty_piece"

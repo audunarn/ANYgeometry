@@ -540,10 +540,13 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     proved in the swapped order: its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
     on the angle of ``second`` (the curve's ``first`` is this call's ``second``). A near miss that K6 admits with a
     mitre support (decision 43) publishes that support (two certified bisector ellipses, the same in both orders)."""
-    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, True)
+    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue")
 
 
-def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, rescue):
+def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mode):
+    """``mode``: ``"rescue"`` (the public route) or ``"certified"`` (the swapped retry of
+    :func:`_certified_rescue`: on the nonparallel route only the certificate's own proof is published, never
+    ``proved_or_main``'s unproved record, and no rescue is tried)."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
     from .r4_support_events import admit_r4_inputs
@@ -682,13 +685,17 @@ def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, res
     # Owner decision 111 (C5) and the owner on 2026-12-17: with both R4 contexts off the record is published as built in
     # the few cases ``r4_unproved_answer`` states; every other refusal stands.
     from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    if mode == "certified":
+        return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check, nodes)
     try:
         return proved_or_main(
             lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance,
                                             check, nodes),
             lambda: records(events, transition), check, first, second, tolerance)
     except NonparallelCylinderCertificateRefusal as refusal:
-        if caller_failed or not rescue:
+        from .r4_unproved_answer import opt_in_on
+        # With an opt-in on, every certificate refusal stands (``opt_in_on``; Codex r1 MEDIUM).
+        if caller_failed or opt_in_on():
             raise
         result = _certified_rescue(first, second, tolerance, cancellation_check, refusal)
         if result is None:
@@ -714,7 +721,7 @@ def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
 
         def tracked():
             try:
-                cancelled = cancellation_check() if cancellation_check is not None else False
+                cancelled = bool(cancellation_check()) if cancellation_check is not None else False
             except BaseException:
                 failed.append(True)
                 raise
@@ -722,12 +729,17 @@ def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
                 failed.append(True)
             return cancelled
         try:
-            return _cylinder_cylinder_support(second, first, tolerance, tracked, False)
+            return _cylinder_cylinder_support(second, first, tolerance, tracked, "certified")
         except Exception:
             if failed:
                 raise
             return None
-    contact = undecidable_contact(first, second, tolerance=tolerance)
+    try:
+        contact = undecidable_contact(first, second, tolerance=tolerance)
+    except Exception:
+        # Fail closed (Codex r1 MEDIUM): K6 failing to decide (an arithmetic failure at an extreme tolerance, or its own
+        # refusal) keeps the certificate's refusal. K6 reads no caller callback.
+        return None
     if contact is not None and contact.admitted and contact.support is not None:
         return contact.support
     return None
