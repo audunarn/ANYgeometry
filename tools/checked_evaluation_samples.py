@@ -196,13 +196,38 @@ def run(name, tolerances=(1e-10, 1e-12), shard=0, shards=1, params=PARAMS):
     return counts, {tol: len(v) for tol, v in refused_curves.items()}, times
 
 
+def timing_batched(name, tol=1e-10, repeats=3):
+    """Per-point cost of the check in one array call of the 16 parameters (exact data built once per call):
+    min over repeats of (evaluate_checked(array) - evaluate(array)) / 16, per curve."""
+    costs = []
+    params = np.array(PARAMS)
+    for _key, _producer, _j, curve in curves(name):
+        try:
+            curve.evaluate_checked(params, tol)
+        except Exception:
+            continue
+        best_checked = best_plain = math.inf
+        for _ in range(repeats):
+            start = time.perf_counter()
+            curve.evaluate_checked(params, tol)
+            middle = time.perf_counter()
+            curve.evaluate(params)
+            end = time.perf_counter()
+            best_checked = min(best_checked, middle - start)
+            best_plain = min(best_plain, end - middle)
+        costs.append((best_checked - best_plain) / len(params))
+    costs.sort()
+    return costs
+
+
 def timing(name, tol=1e-10, repeats=5):
-    """Per-point cost of the check alone: min over repeats of (evaluate_checked - evaluate), warm cache."""
+    """Per-point cost of a scalar call (exact data built in each call): min over repeats of
+    (evaluate_checked - evaluate)."""
     costs = []
     for _key, _producer, _j, curve in curves(name):
         for tau in PARAMS:
             try:
-                curve.evaluate_checked(tau, tol)            # builds the cached exact data
+                curve.evaluate_checked(tau, tol)
             except Exception:
                 continue
             best_checked = best_plain = math.inf
@@ -230,10 +255,11 @@ def main(argv=None):
     warnings.filterwarnings('ignore')
     if args.time:
         tol = (args.tol or [1e-10])[0]
-        costs = timing(args.set, tol)
-        pick = lambda f: 1e6 * costs[min(len(costs) - 1, int(f * len(costs)))]
-        print('%s tol %g: %d accepted points, check cost median %.1f us, p90 %.1f us, p99 %.1f us, mean %.1f us'
-              % (args.set, tol, len(costs), pick(.5), pick(.9), pick(.99), 1e6 * sum(costs) / len(costs)))
+        for label, costs in (('array call of 16, per point', timing_batched(args.set, tol)),
+                             ('scalar call', timing(args.set, tol))):
+            pick = lambda f: 1e6 * costs[min(len(costs) - 1, int(f * len(costs)))]
+            print('%s tol %g, %s: %d samples, check cost median %.1f us, p90 %.1f us, p99 %.1f us, mean %.1f us'
+                  % (args.set, tol, label, len(costs), pick(.5), pick(.9), pick(.99), 1e6 * sum(costs) / len(costs)))
         return 0
     counts, refused, times = run(args.set, tuple(args.tol or (1e-10, 1e-12)), args.shard, args.shards)
     for k in sorted(counts, key=str):

@@ -97,6 +97,17 @@ in absolute values), argued in the code but not machine-checked; the branch-piec
 
 Every accepted value equals `evaluate(t)` bit for bit.
 
+## Cost
+
+The curve's exact data (support forms, ruling rows) is built once per call, about 0.3-0.4 ms on
+ordinary joints, and is not cached in module state: the planner's callable manifest reaches this
+module through the curve methods and declines qualified planning when module state holds a
+lock or cached curves. Pass an array of parameters to share one build. Measured on ordinary
+joints at 1e-10 (16 parameters per curve, shared machine, not a quiet run): scalar calls median
+455 us per point (with a per-curve cache, since removed: 45-48 us); in one array call of 16 the
+mean is about 360 us per point, dominated by the few fold-end points that need the exact
+interval test (about 1 ms each).
+
 ## Known limit
 
 Tall or wide Bezier walls against a pipe at `tolerance=1e-12`: `reach` is still too small at

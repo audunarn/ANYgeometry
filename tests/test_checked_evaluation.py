@@ -387,3 +387,51 @@ def test_oversized_integer_tolerance_is_a_geometry_error():
     _first, curves = _ninety_degree_pair()
     with pytest.raises(GeometryError):
         curves[0].evaluate_checked(0., 10 ** 400)
+
+
+# ---------------------------------------------------------------- Codex review round 3 reproducers
+# (r3 HIGH, a module-level lock rejected by the planner's callable manifest, is covered by the existing
+#  tests/test_planning_interior_compatibility.py::test_real_dormant_capture_and_context_drift.)
+
+def test_module_holds_no_lock_or_cache_state():
+    # The planner's callable manifest declines qualified planning on unsupported module state
+    # (first a lock, then a cache holding curves); after checked calls the module holds none.
+    import _thread
+    import anygeometry.checked_evaluation as module
+    _first, curves = _ninety_degree_pair()
+    for curve in curves:
+        curve.evaluate_checked(np.array(PARAMS), TOL)
+    for name, value in vars(module).items():
+        assert not isinstance(value, (_thread.LockType, _thread.RLock, dict, list, set)) or name.startswith('__'), name
+
+
+def test_huge_affine_stretch_gives_a_typed_answer():
+    # r3 MEDIUM: the stretch bound overflowed a float conversion and escaped as a plain GeometryError.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    plane = QuadricSupport("plane", (0., 0., 0.), (0., 0., 1.))
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.), plane, 0., .25, 1)
+    image = curve.transformed(((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1e155, 0.), (0., 0., 0., 1.)))
+    value = image.evaluate(0.)
+    try:
+        checked = image.evaluate_checked(0., 1e-10)
+    except CheckedEvaluationRefusal:
+        return
+    assert checked.tobytes() == value.tobytes()
+
+
+def test_subclass_of_a_supported_curve_is_checked():
+    # r3 LOW: dispatch by class name sent a subclass down the wrong path (AttributeError).
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    class Sub(CylinderIntersectionCurve):
+        __slots__ = ()
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1., 2.)
+    curve = Sub(first, second, 0., .25, 1)
+    value = curve.evaluate(0.)
+    try:
+        checked = curve.evaluate_checked(0., 1e-10)
+    except CheckedEvaluationRefusal:
+        return
+    assert checked.tobytes() == value.tobytes()

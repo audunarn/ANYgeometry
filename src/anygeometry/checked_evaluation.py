@@ -67,7 +67,6 @@ points that are in fact fine: tall or wide Bezier walls against a pipe at ``tole
 from __future__ import annotations
 
 import math
-import threading
 from fractions import Fraction as F
 
 import numpy as np
@@ -80,7 +79,6 @@ __all__ = ["CheckedEvaluationRefusal", "evaluate_checked", "checked_reach"]
 _IDENTITY = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
 _EPS = 2.0 ** -53
 _REACH_FACTOR = 4
-_CACHE_SIZE = 64
 
 
 class CheckedEvaluationRefusal(GeometryError):
@@ -178,12 +176,15 @@ class _CurveData:
     def __init__(self, curve):
         from .quadric_algebra import QuadricSupport
         self.curve = curve
-        kind = type(curve).__name__
-        self.kind = kind
+        from .branch_curves import BezierQuadricCurve
+        from .exact_curves import CylinderIntersectionCurve
+        from .quadric_curves import QuadricIntersectionCurve
+        self.bezier = isinstance(curve, BezierQuadricCurve)
+        self.cylinder_pair = isinstance(curve, CylinderIntersectionCurve)
+        if not (self.bezier or self.cylinder_pair or isinstance(curve, QuadricIntersectionCurve)):
+            raise GeometryError("checked evaluation is defined for cylinder, quadric and Bezier intersection curves")
         self.branch = curve.branch
         first, second = curve.first, curve.second
-        self.bezier = kind == "BezierQuadricCurve"
-        self.cylinder_pair = kind == "CylinderIntersectionCurve"
         self.origin = exact_vector(first.origin)
         o = self.origin
         if self.cylinder_pair:
@@ -248,11 +249,12 @@ class _CurveData:
             self.shift = [F(float(t[i][3])) for i in range(3)]
             ata = [[sum(a[k][i] * a[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
             bound = max(sum(abs(v) for v in row) for row in ata)      # >= largest eigenvalue of A'A
-            # sigma >= sqrt(bound) proved by squaring the rational.
-            sigma = F(math.nextafter(math.sqrt(float(bound)), math.inf))
-            while sigma * sigma < bound:
-                sigma = F(math.nextafter(float(sigma) * (1 + 1e-15), math.inf))
-            self.sigma = sigma
+            # sigma >= sqrt(bound) in integer arithmetic (no float range limit):
+            # sqrt(bound) = sqrt(bound * 4^k) / 2^k <= (isqrt(ceil(bound * 4^k)) + 1) / 2^k.
+            k = 64
+            scaled = bound * 4 ** k
+            ceiling = -(-scaled.numerator // scaled.denominator)
+            self.sigma = F(math.isqrt(ceiling) + 1, 2 ** k)
         self.fast = None if (self.bezier or not self.identity or self.second_linear) else self._fast_constants()
         self.fast_in_range = self.fast is not None and _in_range(
             [v for group in self.fast[:2] for row in group for v in row] + [v for row in self.fast[2] for v in row]
@@ -628,27 +630,25 @@ class _CurveData:
         return (off + 2 * q_hi * d_hi / g_lo) * (1 + k) <= reach * (1 - k)
 
 
-_CACHE: dict = {}
-_CACHE_LOCK = threading.Lock()
-
-
 def _data(curve):
-    """Cached exact data (keyed by identity; the entry holds the curve, so the id stays valid)."""
-    key = id(curve)
-    with _CACHE_LOCK:
-        entry = _CACHE.get(key)
-        if entry is not None and entry[0] is curve:
-            return entry[1]
-    data = _CurveData(curve)                    # built outside the lock; a duplicate build is harmless
-    with _CACHE_LOCK:
-        while len(_CACHE) >= _CACHE_SIZE:
-            _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = (curve, data)
-    return data
+    """The curve's exact data, built for one call.
+
+    Deliberately not cached in module state: the planner's callable manifest reaches this module
+    through the curve classes' ``evaluate_checked`` methods and declines qualified planning when
+    module state holds unsupported objects (a lock, or cached curves and their data), so a module
+    cache would send every later plan in the process to the serial route.  Pass an array of
+    parameters to share one build across many points.
+    """
+    return _CurveData(curve)
 
 
 def _scaled(dist, data):
-    return None if dist is None or not math.isfinite(dist) else dist * float(data.sigma)
+    """Informative world distance (None when not finite or not representable)."""
+    try:
+        value = None if dist is None or not math.isfinite(dist) else dist * float(data.sigma)
+    except OverflowError:
+        return None
+    return value if value is None or math.isfinite(value) else None
 
 
 def _check_point(data, tau, point, tol, reach):
@@ -708,15 +708,17 @@ def evaluate_checked(curve, parameters, tolerance):
     if not math.isfinite(tol) or tol <= 0:
         raise GeometryError("checked evaluation needs a finite positive tolerance")
     points = curve.evaluate(parameters)
-    try:
-        data = _data(curve)
-    except (ArithmeticError, _BudgetExhausted) as error:
-        raise GeometryError("checked evaluation: the curve's exact data cannot be built") from error
     reach = checked_reach(curve, tol)
     taus = np.atleast_1d(np.asarray(parameters, dtype=float)).reshape(-1)
     rows = np.asarray(points, dtype=float).reshape(-1, 3)
     if len(taus) != len(rows):
         raise GeometryError("checked evaluation: parameters and points do not match")
+    try:
+        data = _data(curve)
+    except (ArithmeticError, _BudgetExhausted) as error:
+        if not len(rows):
+            raise GeometryError("checked evaluation: the curve's exact data cannot be built") from error
+        raise CheckedEvaluationRefusal("undecidable", taus[0], rows[0], tol, reach) from error
     if data.nonsymmetric and len(rows):
         raise CheckedEvaluationRefusal("nonsymmetric_support", taus[0], rows[0], tol, reach)
     for tau, point in zip(taus, rows):
