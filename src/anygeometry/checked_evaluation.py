@@ -57,6 +57,8 @@ How it is decided
 
 Limits
 ------
+Cost: the exact data is built in every call (no cache, owner decision 188), about 0.45 ms per
+point for a scalar call on ordinary joints; pass all parameters of an edge in one array call.
 The float filters' error allowances are running error bounds (``64 eps`` times the same
 expression in absolute values) argued in the code, not machine-checked; the branch-piece filter
 assumes ``math.cos``/``math.sin`` are within one ulp.  An accepted point is subject to them.  Known refusals of
