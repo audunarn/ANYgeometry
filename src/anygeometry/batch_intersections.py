@@ -2532,6 +2532,29 @@ def _undecidable_contact_support(first, second, tolerance):
     return contact.support
 
 
+def _refused_mitre_support(first, second, tolerance):
+    """Owner decision 187 (B2, tripod arm-2/arm-3 mitres): the K6 mitre support of a pair whose nonparallel
+    certificate refused, or None (the refusal stands).
+
+    :func:`_undecidable_contact_support` returns the admitted mitre support only where a contact point must be
+    witnessed; elsewhere it sends the pair to main's path, assuming main answers there. Since R4 E6 slice 3b main's
+    path is the certificate, which refuses the legacy record of such a near miss (the record crosses the O(ulp) gap
+    where the exact branch is absent). The pair then takes the same support the contact path takes: the two bisector
+    ellipses K6 certifies within ``tolerance |a1 x a2|`` of both cylinders (canonical order, the same in both
+    orders), clipped to both faces below like every support. With an opt-in on every certificate refusal stands; a
+    failure inside K6 keeps the refusal (fail closed; K6 reads no caller callback)."""
+    from .r4_unproved_answer import opt_in_on
+    if opt_in_on():
+        return None
+    try:
+        contact = undecidable_contact(first.support, second.support, tolerance=tolerance)
+    except Exception:
+        return None
+    if contact is None or not contact.admitted or contact.support is None:
+        return None
+    return contact.support
+
+
 def _outward_curve_box(curve):
     """An axis box certified to contain ``curve`` (its stored doubles, real arithmetic), or None. A ``LinePath``: the
     float box joined with its stored ends (the segment is their convex hull). An ``EllipticArc``: the float box
@@ -3029,8 +3052,14 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
         result = (_undecidable_contact_support(first, second, tolerance) if _witness is None
                   else _witness.support)
         if result is None:
-            result = cylinder_cylinder_support(a, b, tolerance=tolerance,
-                                               cancellation_check=lambda: (check() or False))
+            from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+            try:
+                result = cylinder_cylinder_support(a, b, tolerance=tolerance,
+                                                   cancellation_check=lambda: (check() or False))
+            except NonparallelCylinderCertificateRefusal:
+                result = _refused_mitre_support(first, second, tolerance)
+                if result is None:
+                    raise
         if result.coincident and _witness is not None:
             raise _WitnessRefusal()                 # S1 exit X2: a witnessed pair never takes the coincident route
         if result.coincident:

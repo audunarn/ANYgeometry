@@ -535,11 +535,10 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
 def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_check=None):
     """All analytic nonparallel branches, or parallel generators/coincidence.
 
-    Owner decision 187 (tripod mitres): where the nonparallel certificate refuses, two certified answers are tried
-    before the refusal stands (:func:`_certified_rescue`). A ``node_identity`` refusal publishes the record built and
-    proved in the swapped order: its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
-    on the angle of ``second`` (the curve's ``first`` is this call's ``second``). A near miss that K6 admits with a
-    mitre support (decision 43) publishes that support (two certified bisector ellipses, the same in both orders)."""
+    Owner decision 187 (tripod mitres): where the nonparallel certificate refuses ``node_identity`` (and no opt-in is
+    on), the record built and proved in the swapped order is published before the refusal stands
+    (:func:`_certified_rescue`): its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
+    on the angle of ``second`` (the curve's ``first`` is this call's ``second``)."""
     return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue")
 
 
@@ -705,15 +704,13 @@ def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mod
 
 def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
     """A certified answer for a pair whose nonparallel certificate refused, or None (the refusal stands). Owner
-    decision 187. Nothing here publishes an unproved record:
-
-    - ``node_identity``: the legacy node model reads the first cylinder's stored frame, so a frame that is not exactly
-      orthonormal can hide a double fold the exact round model has (tripod arm-1 mitres). The record of the swapped
-      order, built by the same producer and proved by the same certificate against the same round verdict, is
-      published; its curves are parameterised on this call's ``second``. When the swapped order refuses too, None.
-    - any refusal of a pair that K6 admits as a near miss with a mitre support (decision 43; tripod arm-2/arm-3
-      mitres, whose rotated axes miss by O(ulp)): that support, certified within ``tolerance |a1 x a2|`` of both
-      cylinders and built in a canonical order, so both orders publish the same ellipses."""
+    decision 187 (A1); nothing here publishes an unproved record. ``node_identity``: the legacy node model reads the
+    first cylinder's stored frame, so a frame that is not exactly orthonormal can hide a double fold the exact round
+    model has (tripod arm-1 mitres). The record of the swapped order, built by the same producer and proved by the
+    same certificate against the same round verdict (``mode="certified"``: never ``proved_or_main``'s unproved
+    record), is published; its curves are parameterised on this call's ``second``. When the swapped order fails, None.
+    The near-miss mitres (B2) are rescued in the batch (``batch_intersections._refused_mitre_support``), where the K6
+    support is clipped to both faces."""
     if refusal.reason == "node_identity":
         # Fail closed: any failure of the swapped order other than the caller's own (its check raised or cancelled),
         # a refusal or an event-merge refusal alike, leaves the original refusal standing.
@@ -734,14 +731,6 @@ def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
             if failed:
                 raise
             return None
-    try:
-        contact = undecidable_contact(first, second, tolerance=tolerance)
-    except Exception:
-        # Fail closed (Codex r1 MEDIUM): K6 failing to decide (an arithmetic failure at an extreme tolerance, or its own
-        # refusal) keeps the certificate's refusal. K6 reads no caller callback.
-        return None
-    if contact is not None and contact.admitted and contact.support is not None:
-        return contact.support
     return None
 
 

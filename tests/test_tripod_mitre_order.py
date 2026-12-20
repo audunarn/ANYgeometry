@@ -115,22 +115,6 @@ def _residual(cylinder, point):
     return abs(float(np.linalg.norm(offset-(offset @ axis)*axis))-cylinder.radius)
 
 
-@pytest.mark.parametrize("pair", [(_arm2_column, _arm2_transition), (_arm2_transition, _arm2_crossbeam)],
-                         ids=["faces_152_202", "faces_202_252"])
-def test_a_near_miss_mitre_publishes_the_k6_ellipses_in_both_orders(pair):
-    # Owner decision 187 (B1): the axes miss by about 2e-15, the round model has no double fold, the certificate
-    # refuses the legacy record (it crosses the gap where the exact branch is absent), and K6 admits the pair with
-    # its mitre support: the same two certified ellipses in both orders, on both cylinders.
-    first, second = (make() for make in pair)
-    forward, backward = (cylinder_cylinder_support(x, y, tolerance=1e-9) for x, y in ((first, second), (second, first)))
-    assert len(forward.curves) == len(backward.curves) == 2 and not forward.points and not backward.points
-    for one, other in zip(forward.curves, backward.curves, strict=True):
-        assert type(one).__name__ == "EllipticArc" and one == other
-        for t in np.linspace(0., 1., 64):
-            point = one.evaluate(float(t))
-            assert max(_residual(first, point), _residual(second, point)) <= 1e-12
-
-
 def test_a_double_fold_pair_whose_windows_do_not_meet_is_empty_in_both_orders():
     # Owner decision 187 (C1): the axes meet exactly (two double folds of the round model) and both stored frames are
     # inexact, so the legacy model has no node in either order; the record is empty and proved empty.
@@ -203,24 +187,147 @@ def test_a_failing_cancellation_result_in_the_swapped_retry_is_the_callers(monke
     assert poisoned
 
 
-def test_with_an_opt_in_on_every_certificate_refusal_stands():
-    # Codex r1 MEDIUM: with an R4 context on, the default route behaves as on main (``opt_in_on``): no rescue.
+def test_with_an_opt_in_on_the_node_identity_refusal_stands():
+    # Codex r1 MEDIUM: with an R4 context on, the default route behaves as on main (``opt_in_on``): no swapped retry.
     from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
     from anygeometry.r4_trim_membership import experimental_trim_membership
-    with experimental_trim_membership():
-        for first, second in ((_arm2_column(), _arm2_transition()), (_transition(), _crossbeam())):
-            with pytest.raises(NonparallelCylinderCertificateRefusal):
-                cylinder_cylinder_support(first, second, tolerance=1e-9)
+    with experimental_trim_membership(), pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(_transition(), _crossbeam(), tolerance=1e-9)
+    assert caught.value.reason == "node_identity"
 
 
-def test_a_k6_failure_keeps_the_certificate_refusal(monkeypatch):
-    # Codex r1 MEDIUM: an arithmetic failure inside K6 (seen at tolerance 1e-310) must not replace the typed refusal.
-    from anygeometry import analytic_supports
+# Faces 152 (arm-2 column, half skin) and 203 (arm-2 transition, the other half skin) of the tripod: their supports
+# are the near-miss mitre of faces 152/202 (the same cylinders), and the two faces do not meet. Stored doubles.
+_HALF_SKINS = {'152': {'boundaries': [[{'curve': {'center': ['-0x1.6ffffffffffffp+4', '0x1.3eb2856ff771bp+5',
+                                               '-0x1.0000000000000p+4'],
+                                    'start_angle': '0x0.0p+0',
+                                    'sweep_angle': '0x1.921fb54442d18p+1',
+                                    'type': 'elliptic_arc',
+                                    'u_vector': ['-0x1.7ffffffffffffp+1', '0x1.4c8dc2e423980p+2', '0x0.0p+0'],
+                                    'v_vector': ['-0x1.4c8dc2e423980p+2', '-0x1.7ffffffffffffp+1', '0x0.0p+0']},
+                          'source_edge': 506},
+                         {'curve': {'end': ['-0x1.4000000000000p+4', '0x1.1520cd1372febp+5', '0x1.ffffffffffff8p-1'],
+                                    'start': ['-0x1.4000000000000p+4', '0x1.1520cd1372febp+5',
+                                              '-0x1.0000000000000p+4'],
+                                    'type': 'line'},
+                          'source_edge': 680},
+                         {'curve': {'center': ['-0x1.6ffffffffffffp+4', '0x1.3eb2856ff771bp+5',
+                                               '0x1.be1db337db366p+1'],
+                                    'start_angle': '0x1.921fb54442d18p+1',
+                                    'sweep_angle': '-0x1.921fb54442d18p+1',
+                                    'type': 'elliptic_arc',
+                                    'u_vector': ['-0x1.7ffffffffffffp+1', '0x1.4c8dc2e423980p+2',
+                                                 '0x1.3e1db337db368p+1'],
+                                    'v_vector': ['-0x1.4c8dc2e423980p+2', '-0x1.7ffffffffffffp+1', '0x0.0p+0']},
+                          'source_edge': 508},
+                         {'curve': {'end': ['-0x1.9ffffffffffffp+4', '0x1.68443dcc7be4bp+5', '-0x1.0000000000000p+4'],
+                                    'start': ['-0x1.9ffffffffffffp+4', '0x1.68443dcc7be4bp+5',
+                                              '0x1.7e1db337db367p+2'],
+                                    'type': 'line'},
+                          'source_edge': 679}]],
+         'support': {'axis': ['0x0.0p+0', '0x0.0p+0', '0x1.0000000000000p+0'],
+                     'height': '0x1.0be1db337db36p+5',
+                     'origin': ['-0x1.6ffffffffffffp+4', '0x1.3eb2856ff771bp+5', '-0x1.7000000000000p+4'],
+                     'radial_direction': ['-0x1.fffffffffffffp-2', '0x1.bb67ae8584cabp-1', '0x0.0p+0'],
+                     'radius': '0x1.8000000000000p+2',
+                     'start_angle': '-0x1.0c152382d7365p-4',
+                     'sweep_angle': '0x1.921fb54442d18p+2'}},
+ '203': {'boundaries': [[{'curve': {'center': ['-0x1.6ffffffffffffp+4', '0x1.3eb2856ff771bp+5',
+                                               '0x1.be1db337db366p+1'],
+                                    'start_angle': '0x1.921fb54442d18p+1',
+                                    'sweep_angle': '0x1.921fb54442d18p+1',
+                                    'type': 'elliptic_arc',
+                                    'u_vector': ['-0x1.7ffffffffffffp+1', '0x1.4c8dc2e423980p+2',
+                                                 '0x1.3e1db337db368p+1'],
+                                    'v_vector': ['-0x1.4c8dc2e423980p+2', '-0x1.7ffffffffffffp+1', '0x0.0p+0']},
+                          'source_edge': 509},
+                         {'curve': {'end': ['-0x1.2fc3b666fb66cp+4', '0x1.071159bc06599p+5', '0x1.4000000000000p+4'],
+                                    'start': ['-0x1.9ffffffffffffp+4', '0x1.68443dcc7be4bp+5',
+                                              '0x1.7e1db337db367p+2'],
+                                    'type': 'line'},
+                          'source_edge': 775},
+                         {'curve': {'center': ['-0x1.1be1db337db36p+4', '0x1.ebb2cfb8ded21p+4',
+                                               '0x1.c000000000000p+3'],
+                                    'start_angle': '0x1.921fb54442d18p+2',
+                                    'sweep_angle': '-0x1.921fb54442d18p+1',
+                                    'type': 'elliptic_arc',
+                                    'u_vector': ['-0x1.3e1db337db365p+0', '0x1.137f1df96f08bp+1',
+                                                 '0x1.8000000000000p+2'],
+                                    'v_vector': ['-0x1.4c8dc2e423980p+2', '-0x1.7ffffffffffffp+1', '0x0.0p+0']},
+                          'source_edge': 511},
+                         {'curve': {'end': ['-0x1.4000000000000p+4', '0x1.1520cd1372febp+5', '0x1.ffffffffffff8p-1'],
+                                    'start': ['-0x1.0800000000000p+4', '0x1.c942ebf9b0f10p+4',
+                                              '0x1.0000000000000p+3'],
+                                    'type': 'line'},
+                          'source_edge': 776}]],
+         'support': {'axis': ['0x1.6a09e667f3bcdp-2', '-0x1.3988e14092130p-1', '0x1.6a09e667f3bccp-1'],
+                     'height': '0x1.cdebc19b71703p+4',
+                     'origin': ['-0x1.979915335ea89p+4', '0x1.60fd7e13076bbp+5', '-0x1.76e73ffc1ea7cp+0'],
+                     'radial_direction': ['-0x1.6a09e667f3bcbp-2', '0x1.3988e1409212ep-1', '0x1.6a09e667f3bcep-1'],
+                     'radius': '0x1.8000000000000p+2',
+                     'start_angle': '0x1.89bf0c282c17dp+1',
+                     'sweep_angle': '0x1.921fb54442d18p+2'}}}
+
+
+def _half_skin(face):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+    h = lambda values: tuple(float.fromhex(value) for value in values)
+
+    def curve(record):
+        if record["type"] == "line":
+            return LinePath(h(record["start"]), h(record["end"]))
+        return EllipticArc(h(record["center"]), h(record["u_vector"]), h(record["v_vector"]),
+                           float.fromhex(record["start_angle"]), float.fromhex(record["sweep_angle"]))
+    record = _HALF_SKINS[face]
+    support = {key: h(value) if isinstance(value, list) else float.fromhex(value)
+               for key, value in record["support"].items()}
+    return MaterialDomain(int(face), Cylinder(**support),
+                          tuple(tuple(ArrangementPath(curve(path["curve"]), path["source_edge"]) for path in loop)
+                                for loop in record["boundaries"]))
+
+
+def test_a_near_miss_mitre_half_skin_pair_takes_the_k6_support_in_the_batch():
+    # Owner decision 187 (B2): K6 requires no witness here (no contact point lies in both faces), so the pair went to
+    # main's path, where the certificate refuses the legacy record (curve_on_empty_piece / anchor_not_at_simple_fold).
+    # The batch now takes the admitted mitre support, clipped to both faces: nothing, as on ff37b48. The support
+    # level keeps refusing.
+    from anygeometry.batch_intersections import _pair_paths_exact
     from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    first, second = _half_skin("152"), _half_skin("203")
+    for x, y in ((first, second), (second, first)):
+        with pytest.raises(NonparallelCylinderCertificateRefusal):
+            cylinder_cylinder_support(x.support, y.support, tolerance=1e-9)
+        assert _pair_paths_exact(x, y, None, 1e-9, lambda: None, point_contacts=[],
+                                 face_tolerances=(1e-9, 1e-9)) == ()
 
-    def failing(*args, **kwargs):
-        raise ZeroDivisionError("reach denominator underflow")
-    monkeypatch.setattr(analytic_supports, "undecidable_contact", failing)
+
+def test_a_near_miss_mitre_half_skin_pair_keeps_its_refusal_with_an_opt_in_on():
+    from anygeometry.batch_intersections import _pair_paths_exact
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    # Sector endpoint incidence (an opt-in, decisions 134 and 137): every certificate refusal stands. (Under trim
+    # membership this fixture refuses earlier: its domains carry no authored cylinder loop binding.)
+    with experimental_sector_endpoint_incidence(), pytest.raises(NonparallelCylinderCertificateRefusal):
+        _pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, lambda: None, point_contacts=[],
+                          face_tolerances=(1e-9, 1e-9))
+
+
+
+def test_a_k6_failure_in_the_batch_rescue_keeps_the_certificate_refusal(monkeypatch):
+    # Codex r1 MEDIUM: an arithmetic failure inside K6 (seen at tolerance 1e-310) must not replace the typed refusal.
+    from anygeometry import batch_intersections
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    real, calls = batch_intersections.undecidable_contact, []
+
+    def second_call_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:                  # the K6 gate runs as on main; the rescue's own call fails
+            raise ZeroDivisionError("reach denominator underflow")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(batch_intersections, "undecidable_contact", second_call_fails)
     with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
-        cylinder_cylinder_support(_arm2_column(), _arm2_transition(), tolerance=1e-9)
-    assert caught.value.reason == "curve_on_empty_piece"
+        batch_intersections._pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, lambda: None,
+                                              point_contacts=[], face_tolerances=(1e-9, 1e-9))
+    assert caught.value.reason == "curve_on_empty_piece" and len(calls) == 2
