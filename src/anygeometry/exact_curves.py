@@ -1271,6 +1271,18 @@ class CylinderIntersectionCurve:
         matrix = np.asarray(self.transform)
         return points @ matrix[:3, :3].T+matrix[:3, 3]
 
+    def evaluate_checked(self, parameters, tolerance):
+        """``evaluate(parameters)`` bit for bit, after checking every returned point (contract C).
+
+        Each point is checked after evaluation to lie within ``tolerance`` of both supports and on
+        this branch piece (within ``tolerance``, or ``4*sqrt(r_small*tolerance)`` on a fold chart);
+        otherwise :class:`~anygeometry.checked_evaluation.CheckedEvaluationRefusal` is raised.
+        Nothing is promised about curve points between checked parameters.
+        See :mod:`anygeometry.checked_evaluation`.
+        """
+        from .checked_evaluation import evaluate_checked
+        return evaluate_checked(self, parameters, tolerance)
+
     def derivative(self, parameters):
         t = _parameters(parameters)
         _base, dbase, z, a, b, root, db, dc, da = self._root(t)

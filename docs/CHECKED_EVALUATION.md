@@ -1,0 +1,92 @@
+# Checked evaluation of intersection curves (contract C)
+
+Owner decisions 184 and 185 (2026-12-20). Module: `anygeometry.checked_evaluation`.
+
+`curve.evaluate_checked(t, tolerance)` exists on `CylinderIntersectionCurve`,
+`QuadricIntersectionCurve` and `BezierQuadricCurve`. It returns exactly what
+`curve.evaluate(t)` returns (the same array, bit for bit, scalar or array `t`), but only after
+every returned point has been checked directly against the curve's stored data. Otherwise it
+raises `CheckedEvaluationRefusal` (a `GeometryError`) with `reason`, `parameter`, `point`,
+`tolerance`, `reach` and an informative `measured` distance.
+
+`evaluate()` is unchanged. It is still used for planning and everywhere else; this slice only
+adds the checked call (using it where points leave the kernel is a later slice).
+
+## What is promised
+
+For each point `p` handed out:
+
+1. `p` is within `tolerance` of the first support and within `tolerance` of the second support
+   (Euclidean distance to the support surface given by the stored binary64 data, read as exact
+   rationals). A support here is the unbounded carrier surface: the zero set of the quadric
+   (a cylinder or cone without its length limits), or a Bezier wall over its directrix
+   parameters `[0, 1]` extruded without bound along its direction.
+2. `p` is on this curve's branch piece in the sense of decision 185: within `reach` of a point of
+   the exact branch over the curve's stored chart, where
+   - `reach = 4*sqrt(r_small*tolerance)` on a fold chart (parameterization other than
+     `'linear'`), `r_small` the smallest radius of the two supports;
+   - `reach = tolerance` on a linear chart, or when neither support has a radius.
+
+   A point of the other branch is refused (unless the two branches are closer than `reach`).
+
+Reasons: `first_support` / `second_support` (proved more than `tolerance` away),
+`undecided_support` (neither proved within nor beyond), `branch_piece` (no point of the piece
+found within `reach`; not a proof that the point is off), `nonfinite`.
+
+## What is not promised
+
+- **Nothing between checked points.** A chord, mesh edge or any curve point at a parameter that
+  was not passed to `evaluate_checked` is not covered.
+- Nothing about `evaluate()`: on some fold charts it returns points far off the supports
+  (up to 421 units in the rotated sample, 4010 in the adversarial family). `evaluate_checked`
+  refuses those points; it does not repair them. The evaluator fix is a separate change.
+- Past a fold, "on the branch piece" means within `4*sqrt(r_small*tolerance)`, not within
+  `tolerance` (the float fold anchor is not the exact fold).
+
+## The existing certificates are exact-curve statements
+
+`roots_on` of `QuadricIntersectionCurve` and `BezierQuadricCurve`, and the member-support
+certificate (`r4_legacy_member_support`), prove statements about the exact curve (the exact
+branch over the stored chart), not about the float points `evaluate()` returns. Their docstrings
+now say so. Only `evaluate_checked` makes a numerical promise about handed-out points.
+
+## How it is decided
+
+- **Quadric supports** (cylinder, cone, plane, extruded ellipse): pass when
+  `|Q(p)| + |M| tol^2 <= tol |grad Q(p)|` for `Q(y) = y'My + 2l'y + c` (`|M|` the row-sum norm),
+  fail when `|Q(p)| - |M| tol^2 > tol |grad Q(p)|`. A float filter with a forward-error
+  allowance decides first; exact rational arithmetic decides the rest; a point in the band
+  between pass and fail is refused.
+- **Bezier extrusion support**: a float Newton witness `(t*, s*)` is checked exactly,
+  `|p - P(t*) - s* D| <= tol`. Finding no witness is a refusal (not a proof that `p` is off).
+- **Branch piece**: a cheap float bound first (identity transform, nonlinear second support:
+  the root along the ruling through `p`'s nearest ruling point, linearised with a margin), then
+  a proved upper bound from interval enclosures of exact branch points at parameters inside the
+  chart (`p`'s own ruling parameter, Newton corrections, the chart ends).
+- **Affine images**: `p` is pulled back exactly; `tolerance` and `reach` are divided by an upper
+  bound of the largest singular value of the linear part (conservative).
+
+The float filters' error allowances are running error bounds (`64 eps` times the same expression
+in absolute values), argued in the code but not machine-checked; the branch-piece filter assumes
+`math.cos` and `math.sin` are within one ulp.
+
+## Measured (contract-C sample sets, 16 parameters per curve)
+
+`py -3.14 tools/checked_evaluation_samples.py SET`. Same counts as the measurement
+(geometry-programme `contract-c-probe/RESULT.md`):
+
+| Set | points | refused at 1e-10 | refused at 1e-12 |
+|---|---|---|---|
+| ordinary | 43648 | 0 | 0 |
+| placed | 12896 | 0 | 0 |
+| walls | 3200 | 0 | 32 (16 curves), `branch_piece` |
+| rotated | 25200 | 502 off a support | 584 off a support |
+| adversarial | 1888 | 123 off a support | 145 off a support |
+
+Every accepted value equals `evaluate(t)` bit for bit.
+
+## Known limit
+
+Tall or wide Bezier walls against a pipe at `tolerance=1e-12`: `reach` is still too small at
+some fold-end points, which are refused as `branch_piece` although they are within `tolerance`
+of both supports (32 points on 16 curves of the wall sample). At `1e-10` all wall points pass.

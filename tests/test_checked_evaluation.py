@@ -1,0 +1,228 @@
+"""Contract C: checked evaluation of intersection curves (owner decisions 184, 185).
+
+evaluate_checked(t, tol) returns evaluate(t) bit for bit after checking each returned point against
+both supports (within tol) and its own branch piece (reach 4*sqrt(r_small*tol) on a fold chart,
+tol on a linear chart), else raises CheckedEvaluationRefusal.
+"""
+
+import importlib.util
+import math
+from pathlib import Path
+import warnings
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryError
+from anygeometry.analytic_supports import cylinder_cylinder_support
+from anygeometry.branch_supports import bezier_quadric_support
+from anygeometry.checked_evaluation import (CheckedEvaluationRefusal, _check_point, _data, checked_reach,
+                                            evaluate_checked)
+from anygeometry.extrusions import BezierDirectrix
+from anygeometry.quadric_supports import charts_support
+from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface
+
+PARAMS = [0.0, 1e-15, 1e-9, 1e-6, 1e-3, .125, .25, .5, .5 + 2 ** -52, .75, .875, 1 - 1e-3, 1 - 1e-6,
+          1 - 1e-9, 1 - 1e-15, 1.0]
+TOL = 1e-10
+
+
+def _samples():
+    path = Path(__file__).resolve().parents[1] / 'tools' / 'checked_evaluation_samples.py'
+    spec = importlib.util.spec_from_file_location('checked_evaluation_samples', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _cylinder_distance(cylinder, point):
+    axis = np.asarray(cylinder.axis, float)
+    axis = axis / np.linalg.norm(axis)
+    d = np.asarray(point, float) - np.asarray(cylinder.origin, float)
+    return abs(np.linalg.norm(d - (d @ axis) * axis) - cylinder.radius)
+
+
+def _curves(first, second):
+    out = []
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        if isinstance(first, ExtrudedSurface):
+            out += list(bezier_quadric_support(first, second).curves)
+        else:
+            out += list(charts_support(first, second).curves)
+            if type(first) is Cylinder and type(second) is Cylinder:
+                out += list(cylinder_cylinder_support(first, second).curves)
+    return [c for c in out if hasattr(c, 'evaluate_checked')]
+
+
+def _assert_all_accepted(curves, tol=TOL):
+    assert curves
+    for curve in curves:
+        for t in PARAMS:
+            value = curve.evaluate(t)
+            checked = curve.evaluate_checked(t, tol)
+            assert checked.shape == value.shape and checked.tobytes() == value.tobytes()
+        array = np.array(PARAMS)
+        checked = curve.evaluate_checked(array, tol)
+        assert checked.tobytes() == curve.evaluate(array).tobytes()
+
+
+# ---------------------------------------------------------------- the 124-off case refuses
+
+def test_point_far_off_the_second_support_is_refused():
+    # two.py of the contract-C probe: rotated reference direction, a pipe through a large pipe.
+    # evaluate() returns fold-end points about 124 units off the second cylinder; they are refused.
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), 10.0, 20.0)
+    second = Cylinder((-20., 0, 0), (1., 0, 0), (0, 1, 0), 2.5, 40.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        curves = [c for c in charts_support(first, second).curves if c.parameterization != 'linear']
+    worst, refused, off = 0.0, 0, 0
+    for curve in curves:
+        for t in PARAMS:
+            point = curve.evaluate(t)
+            far = max(_cylinder_distance(first, point), _cylinder_distance(second, point))
+            worst = max(worst, far)
+            if far > 2 * TOL:
+                off += 1
+                with pytest.raises(CheckedEvaluationRefusal) as info:
+                    curve.evaluate_checked(t, TOL)
+                assert info.value.reason in ('first_support', 'second_support')
+                assert info.value.parameter == t and info.value.point == tuple(point)
+                refused += 1
+            elif far < TOL / 2:
+                assert curve.evaluate_checked(t, TOL).tobytes() == point.tobytes()
+    assert worst > 100           # the fault is present in evaluate() (unchanged)
+    assert off == refused and refused >= 2
+
+
+def test_array_call_refuses_when_one_point_is_off():
+    first = Cylinder((0, 0, 0), (0, 0, 1), (math.cos(.3), math.sin(.3), 0.), 10.0, 20.0)
+    second = Cylinder((-20., 0, 0), (1., 0, 0), (0, 1, 0), 2.5, 40.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        curves = [c for c in charts_support(first, second).curves if c.parameterization != 'linear']
+    bad = [c for c in curves if any(_cylinder_distance(second, c.evaluate(t)) > 1 for t in (0., 1.))]
+    assert bad
+    for curve in bad:
+        with pytest.raises(CheckedEvaluationRefusal):
+            curve.evaluate_checked(np.array([.5, 0., 1.]), TOL)
+
+
+# ---------------------------------------------------------------- ordinary, placed, wall, cone joints accept
+
+@pytest.mark.parametrize('ratio,angle,off', [(.5, 90, .3), (.8, 60, 0.), (.99, 45, .6), (.25, 30, 0.)])
+def test_ordinary_cylinder_joints_accept(ratio, angle, off):
+    a = math.radians(angle)
+    d = (math.sin(a), 0., math.cos(a)) if angle != 90 else (1., 0., 0.)
+    first = Cylinder((0, 0, -4), (0, 0, 1), (1, 0, 0), 1., 8.)
+    second = Cylinder((-3 * d[0], off, -3 * d[2]), d, (0., 1., 0.), ratio, 6.)
+    _assert_all_accepted(_curves(first, second))
+
+
+def test_cone_joint_accepts():
+    a = math.radians(30)
+    d = (math.cos(a), 0., math.sin(a))
+    first = Cone((0, 0, -2), (0, 0, 1), (1, 0, 0), 1., 1 + math.tan(math.radians(15)) * 4, 4.)
+    second = Cylinder((-3 * d[0], .25, -3 * d[2]), d, (0, 1, 0), .4, 6.)
+    _assert_all_accepted(_curves(first, second))
+
+
+def test_placed_joint_far_from_the_origin_accepts():
+    a = math.radians(22.5)
+    m = (1000., 500., -250.)
+    first = Cylinder((m[0], m[1], m[2] - 1), (0, 0, 1), (math.cos(a), math.sin(a), 0.), 1., 4.)
+    d = (.6, 0., -.8)
+    origin = (m[0] - 1.5 - 100 * d[0], m[1], m[2] + 2 - 100 * d[2])
+    _assert_all_accepted(_curves(first, Cylinder(origin, d, (0, 1, 0), .4, 206.)))
+
+
+@pytest.mark.parametrize('width', [1., 100.])
+def test_bezier_wall_joint_accepts(width):
+    x0 = -width / 2
+    pts = ((x0, 0, -1), (x0 + width / 2, width * .3, -1), (x0 + width, 0, -1))
+    wall = ExtrudedSurface(BezierDirectrix(pts), (0, 0, 2))
+    pipe = Cylinder((0, -4 * max(1., width * .3), 0), (0, 1, 0), (1, 0, 0), .1, 8 * max(1., width * .3))
+    _assert_all_accepted(_curves(wall, pipe))
+
+
+def test_transformed_curve_accepts_and_keeps_values():
+    first = Cylinder((0, 0, -4), (0, 0, 1), (1, 0, 0), 1., 8.)
+    second = Cylinder((-3, .3, 0), (1., 0., 0.), (0., 1., 0.), .5, 6.)
+    c, s = math.cos(.7), math.sin(.7)
+    matrix = ((2 * c, -2 * s, 0., 5.), (2 * s, 2 * c, 0., -3.), (0., 0., 2., 1.), (0., 0., 0., 1.))
+    curves = [curve.transformed(matrix) for curve in _curves(first, second)]
+    _assert_all_accepted(curves)
+
+
+# ---------------------------------------------------------------- wrong branch and nudged points refuse
+
+def _ninety_degree_pair():
+    first = Cylinder((0, 0, -4), (0, 0, 1), (1, 0, 0), 1., 8.)
+    second = Cylinder((-3, .3, 0), (1., 0., 0.), (0., 1., 0.), .5, 6.)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        return first, list(cylinder_cylinder_support(first, second).curves)
+
+
+def test_point_of_the_other_branch_is_refused():
+    _first, curves = _ninety_degree_pair()
+    pairs = 0
+    for curve in curves:
+        for other in curves:
+            if other.branch == curve.branch or (other.start_angle, other.sweep_angle) != (
+                    curve.start_angle, curve.sweep_angle):
+                continue
+            point = other.evaluate(.5)
+            with pytest.raises(CheckedEvaluationRefusal) as info:
+                _check_point(_data(curve), .5, point, TOL, checked_reach(curve, TOL))
+            assert info.value.reason == 'branch_piece'
+            pairs += 1
+    assert pairs >= 2
+
+
+@pytest.mark.parametrize('factor', [3, 30])
+def test_point_nudged_off_the_surfaces_is_refused(factor):
+    first, curves = _ninety_degree_pair()
+    for curve in curves:
+        point = curve.evaluate(.5)
+        normal = np.cross(curve.derivative(.5), first.axis)
+        normal = normal / np.linalg.norm(normal)
+        _check_point(_data(curve), .5, point, TOL, checked_reach(curve, TOL))        # the point itself passes
+        with pytest.raises(CheckedEvaluationRefusal) as info:
+            _check_point(_data(curve), .5, point + factor * TOL * normal, TOL, checked_reach(curve, TOL))
+        assert info.value.reason in ('first_support', 'second_support', 'undecided_support')
+
+
+# ---------------------------------------------------------------- contract details
+
+def test_refusal_is_a_geometry_error_and_tolerance_is_validated():
+    assert issubclass(CheckedEvaluationRefusal, GeometryError)
+    _first, curves = _ninety_degree_pair()
+    for bad in (0., -1e-10, math.nan, math.inf, 'x'):
+        with pytest.raises(GeometryError):
+            curves[0].evaluate_checked(.5, bad)
+    with pytest.raises(GeometryError):
+        curves[0].evaluate_checked(1.5, TOL)            # evaluate()'s own refusal is kept
+
+
+def test_reach_is_decision_185():
+    _first, curves = _ninety_degree_pair()
+    for curve in curves:
+        expected = TOL if curve.parameterization == 'linear' else 4 * math.sqrt(.5 * TOL)
+        assert checked_reach(curve, TOL) == expected
+
+
+def test_module_function_matches_the_method():
+    _first, curves = _ninety_degree_pair()
+    assert evaluate_checked(curves[0], .25, TOL).tobytes() == curves[0].evaluate_checked(.25, TOL).tobytes()
+
+
+# ---------------------------------------------------------------- sample sets (contract-c-probe/RESULT.md)
+
+def test_adversarial_sample_counts_match_the_measurement():
+    counts, refused, _times = _samples().run('adversarial')
+    assert counts[(1e-10, 'accepted')] == 1765 and counts[(1e-10, 'refused second_support')] == 123
+    assert counts[(1e-12, 'accepted')] == 1743 and counts[(1e-12, 'refused second_support')] == 145
+    assert refused == {1e-10: 75, 1e-12: 76}
+    assert not any('DIFFERS' in str(k) for k in counts)

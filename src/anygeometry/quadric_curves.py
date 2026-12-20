@@ -296,6 +296,18 @@ class QuadricIntersectionCurve:
             points = self._apply_transform(points)
         return points[0] if tau.ndim == 0 else points
 
+    def evaluate_checked(self, parameters, tolerance):
+        """``evaluate(parameters)`` bit for bit, after checking every returned point (contract C).
+
+        Each point is checked after evaluation to lie within ``tolerance`` of both supports and on
+        this branch piece (within ``tolerance``, or ``4*sqrt(r_small*tolerance)`` on a fold chart);
+        otherwise :class:`~anygeometry.checked_evaluation.CheckedEvaluationRefusal` is raised.
+        Nothing is promised about curve points between checked parameters.
+        See :mod:`anygeometry.checked_evaluation`.
+        """
+        from .checked_evaluation import evaluate_checked
+        return evaluate_checked(self, parameters, tolerance)
+
     # ------------------------------------------------------------------ derivatives
 
     def derivative(self, parameters):
@@ -467,6 +479,10 @@ class QuadricIntersectionCurve:
 
         ``None`` is certified only by declared support identity; stations by the exact resultant
         roots on this branch (``r4_legacy_member_support.certify_branch_support``).
+
+        Both are statements about the exact curve (the exact branch over the stored chart), not
+        about the float points :meth:`evaluate` returns.  Points handed out with a numerical
+        promise come from :meth:`evaluate_checked` (contract C, owner decision 184).
         """
         from .r4_legacy_member_support import certify_branch_support
 
