@@ -29,9 +29,11 @@ For each point `p` handed out:
 
    A point of the other branch is refused (unless the two branches are closer than `reach`).
 
-Reasons: `first_support` / `second_support` (proved more than `tolerance` away),
-`undecided_support` (neither proved within nor beyond), `branch_piece` (no point of the piece
-found within `reach`; not a proof that the point is off), `nonfinite`.
+Reasons: `first_support` / `second_support` (proved more than `tolerance` away; only on curves
+without a transform), `undecided_first_support` / `undecided_second_support` (not shown within
+`tolerance`, not proved beyond; also a Bezier wall with no witness found), `branch_piece` (no
+point of the piece found within `reach`; not a proof that the point is off), `undecidable` (an
+exact step overflowed or ran out of budget), `nonfinite`.
 
 ## What is not promised
 

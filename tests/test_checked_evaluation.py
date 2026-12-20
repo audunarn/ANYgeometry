@@ -6,6 +6,7 @@ tol on a linear chart), else raises CheckedEvaluationRefusal.
 """
 
 import importlib.util
+from fractions import Fraction
 import math
 from pathlib import Path
 import warnings
@@ -191,7 +192,8 @@ def test_point_nudged_off_the_surfaces_is_refused(factor):
         _check_point(_data(curve), .5, point, TOL, checked_reach(curve, TOL))        # the point itself passes
         with pytest.raises(CheckedEvaluationRefusal) as info:
             _check_point(_data(curve), .5, point + factor * TOL * normal, TOL, checked_reach(curve, TOL))
-        assert info.value.reason in ('first_support', 'second_support', 'undecided_support')
+        assert info.value.reason in ('first_support', 'second_support', 'undecided_first_support',
+                                     'undecided_second_support')
 
 
 # ---------------------------------------------------------------- contract details
@@ -209,8 +211,21 @@ def test_refusal_is_a_geometry_error_and_tolerance_is_validated():
 def test_reach_is_decision_185():
     _first, curves = _ninety_degree_pair()
     for curve in curves:
-        expected = TOL if curve.parameterization == 'linear' else 4 * math.sqrt(.5 * TOL)
-        assert checked_reach(curve, TOL) == expected
+        reach = checked_reach(curve, TOL)
+        if curve.parameterization == 'linear':
+            assert reach == TOL
+        else:                                   # 4*sqrt(r_small*tol), rounded down, never above
+            exact_squared = 16 * Fraction(.5) * Fraction(TOL)
+            assert Fraction(reach) ** 2 <= exact_squared and reach > 4 * math.sqrt(.5 * TOL) * (1 - 1e-14)
+
+
+def test_fold_reach_is_not_floored_at_the_tolerance():
+    # Codex r1 LOW: decision 185 says 4*sqrt(r_small*tol) past a fold, also where that is below tol.
+    _first, curves = _ninety_degree_pair()
+    fold = [c for c in curves if c.parameterization != 'linear']
+    assert fold
+    tol = 20.                                    # r_small .5: 4*sqrt(.5*20) = 12.6 < 20
+    assert checked_reach(fold[0], tol) < 4 * math.sqrt(.5 * tol) * (1 + 1e-15) < tol
 
 
 def test_module_function_matches_the_method():
@@ -226,3 +241,90 @@ def test_adversarial_sample_counts_match_the_measurement():
     assert counts[(1e-12, 'accepted')] == 1743 and counts[(1e-12, 'refused second_support')] == 145
     assert refused == {1e-10: 75, 1e-12: 76}
     assert not any('DIFFERS' in str(k) for k in counts)
+
+
+# ---------------------------------------------------------------- Codex review round 1 reproducers
+
+def test_tiny_gradient_does_not_fool_the_float_support_filter():
+    # r1 HIGH 1: |grad Q|^2 is subnormal; the float filter accepted a point proved > tol away.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    x, g = 2. ** 51, 1.5e-162
+    first = Cylinder((x, 0, 0), (0, 0, 1), (1, 0, 0), 1000., 1.)
+    second = QuadricSupport("general", matrix=(0.,) * 8 + (g / 4,), linear=(g / 2, 0., 0.),
+                            constant=-math.nextafter(g * x, math.inf))
+    curve = QuadricIntersectionCurve(first, second, 1.570425866994842, .5, 1, "left_square")
+    with pytest.raises(CheckedEvaluationRefusal) as info:
+        curve.evaluate_checked(.047, .011879069656291536)
+    assert info.value.reason == 'second_support'
+
+
+def test_branch_witness_outside_the_stored_chart_is_not_used():
+    # r1 HIGH 2: a chart above the exact fold holds no branch point; an end nudge left the chart.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), .5, 2.)
+    curve = CylinderIntersectionCurve(first, second, math.asin(.5), 2. ** -56, 1, "left_square")
+    try:
+        curve.evaluate(0.)
+    except GeometryError:
+        pytest.skip('evaluate() itself refuses this chart')
+    with pytest.raises(CheckedEvaluationRefusal):
+        curve.evaluate_checked(0., 1e-10)
+
+
+def test_undecidable_branch_is_a_typed_refusal_not_overflow():
+    # r1 MEDIUM 1: a huge start angle made the missing-witness sentinel (inf) reach Fraction.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    plane = QuadricSupport("plane", (0., 0., 0.), (0., 0., 1.))
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.), plane, 1e100, .1, 1)
+    try:
+        curve.evaluate(.5)
+    except GeometryError:
+        pytest.skip('evaluate() itself refuses this chart')
+    with pytest.raises(GeometryError):
+        curve.evaluate_checked(.5, 1e-10)
+
+
+def test_concurrent_calls_do_not_break_the_cache():
+    # r1 MEDIUM 2: cache eviction raced ("dictionary changed size during iteration").
+    import sys
+    import threading
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    cylinder = Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.)
+    curves = [QuadricIntersectionCurve(cylinder, QuadricSupport("plane", (0., 0., z), (0., 0., 1.)), 0., .25, 1)
+              for z in np.linspace(-.5, .5, 300)]
+    errors = []
+
+    def work(part):
+        for curve in part:
+            try:
+                curve.evaluate_checked(0., 1e-10)
+            except Exception as error:          # noqa: BLE001 - collected and asserted below
+                errors.append(repr(error))
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=work, args=(curves[i::8],)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(old)
+    assert errors == []
+
+
+def test_transformed_refusal_does_not_claim_a_proof():
+    # r1 MEDIUM 3: the pull-back test cannot prove a world distance above tol.
+    from anygeometry.quadric_algebra import QuadricSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    plane = QuadricSupport("plane", (0., 0., .3), (0., 0., 1.))
+    curve = QuadricIntersectionCurve(Cylinder((0, 0, -1), (0, 0, 1), (1, 0, 0), 1., 2.), plane, 0., .25, 1)
+    image = curve.transformed(((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., .01, 2. ** 40), (0., 0., 0., 1.)))
+    try:
+        image.evaluate_checked(0., 1e-4)
+    except CheckedEvaluationRefusal as refusal:
+        assert refusal.reason not in ('first_support', 'second_support')

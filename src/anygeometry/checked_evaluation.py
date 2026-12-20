@@ -67,6 +67,7 @@ points that are in fact fine: tall or wide Bezier walls against a pipe at ``tole
 from __future__ import annotations
 
 import math
+import threading
 from fractions import Fraction as F
 
 import numpy as np
@@ -86,9 +87,11 @@ class CheckedEvaluationRefusal(GeometryError):
     """A point returned by ``evaluate()`` could not be shown to satisfy contract C.
 
     ``reason`` is one of ``'first_support'`` / ``'second_support'`` (proved more than
-    ``tolerance`` from that support), ``'undecided_support'`` (neither proved within nor
-    beyond), ``'branch_piece'`` (no point of this branch piece found within ``reach``) or
-    ``'nonfinite'``.  ``parameter`` is the curve parameter, ``point`` the refused float point,
+    ``tolerance`` from that support; only on curves without a transform),
+    ``'undecided_first_support'`` / ``'undecided_second_support'`` (not shown within
+    ``tolerance``, not proved beyond), ``'branch_piece'`` (no point of this branch piece found
+    within ``reach``; not a proof that the point is off), ``'undecidable'`` (an exact step
+    overflowed or ran out of budget) or ``'nonfinite'``.  ``parameter`` is the curve parameter, ``point`` the refused float point,
     ``measured`` an estimate of the distance concerned (float, informative only).
     """
 
@@ -102,6 +105,18 @@ class CheckedEvaluationRefusal(GeometryError):
         detail = "" if measured is None else ", measured %.3g" % self.measured
         super().__init__("checked evaluation refused at t=%r: %s (tolerance %.3g, reach %.3g%s)"
                          % (self.parameter, reason, self.tolerance, self.reach, detail))
+
+
+_SMALL, _LARGE = 2.0 ** -200, 2.0 ** 200
+
+
+def _in_range(values, small=_SMALL, large=_LARGE):
+    """True when each value is zero or of magnitude in [small, large] (float filters' domain)."""
+    for value in values:
+        size = abs(value)
+        if size and not small <= size <= large:
+            return False
+    return True
 
 
 def _dot(u, v):
@@ -139,7 +154,13 @@ def checked_reach(curve, tolerance):
     radius = _small_radius(curve)
     if radius is None:
         return tolerance
-    return max(tolerance, _REACH_FACTOR * math.sqrt(radius * tolerance))
+    # Decision 185 literally: 4*sqrt(r_small*tol) past a fold, even where that is below tol
+    # (tol > 16 r_small).  Two correctly rounded square roots and two products err by at most
+    # 4 ulp; the factor (1 - 8 eps) rounds the reach down, never widening the promise.
+    reach = _REACH_FACTOR * math.sqrt(radius) * math.sqrt(tolerance) * (1 - 8 * _EPS)
+    if not math.isfinite(reach) or reach <= 0:
+        raise GeometryError("checked evaluation: the fold reach is not a finite positive number")
+    return reach
 
 
 class _CurveData:
@@ -187,6 +208,8 @@ class _CurveData:
         self.forms = [None if f is None else
                       ([[float(v) for v in row] for row in f[0]], [float(v) for v in f[1]], float(f[2]))
                       for f in (self.first_form, self.second_form)]
+        self.form_in_range = [f is not None and _in_range([v for row in f[0] for v in row] + f[1] + [f[2]] + self.fo)
+                              for f in self.forms]
         t = curve.transform
         self.identity = tuple(tuple(float(v) for v in row) for row in t) == _IDENTITY
         if self.identity:
@@ -209,6 +232,9 @@ class _CurveData:
                 sigma = F(math.nextafter(float(sigma) * (1 + 1e-15), math.inf))
             self.sigma = sigma
         self.fast = None if (self.bezier or not self.identity or self.second_linear) else self._fast_constants()
+        self.fast_in_range = self.fast is not None and _in_range(
+            [v for group in self.fast[:2] for row in group for v in row] + [v for row in self.fast[2] for v in row]
+            + list(self.fast[3]) + [self.fast[4]] + self.fo, 2.0 ** -300, 2.0 ** 300)
 
     # ------------------------------------------------------------------ reference frame
 
@@ -242,27 +268,32 @@ class _CurveData:
 
     def float_test(self, index, point, tol):
         """Float filter of :meth:`quadric_test`: 'pass' / 'fail' / None (undecided)."""
-        if self.forms[index] is None or not self.identity or not 1e-150 < tol < 1e150:
-            return None                     # (tol^2 must not underflow or overflow)
+        if self.forms[index] is None or not self.identity or not self.form_in_range[index]:
+            return None
         m, l, c = self.forms[index]
         o = self.fo
         y0, y1, y2 = float(point[0]) - o[0], float(point[1]) - o[1], float(point[2]) - o[2]
+        # Every input (form entries, y, tol) is zero or in [2^-200, 2^200], so every product
+        # below (at most four factors) is a normal number or zero and the relative error model
+        # holds; otherwise the exact test decides.
+        if not _in_range((y0, y1, y2, tol)):
+            return None
         # The subtraction p - o is not exact in floats: its rounding (<= eps |p_i - o_i|) is
         # charged through |y| below as an extra relative error of each y_i.
-        q, size, g2, gerr, norm = c, abs(c), 0.0, 0.0, 0.0
+        q, size, gerr, norm = c, abs(c), 0.0, 0.0
+        grad = []
         for i, yi in enumerate((y0, y1, y2)):
             a, b, d = m[i][0] * y0, m[i][1] * y1, m[i][2] * y2
             my = a + b + d
             q += yi * (my + 2 * l[i])
             size += abs(yi) * (abs(a) + abs(b) + abs(d) + 2 * abs(l[i]))
-            g = 2 * (my + l[i])
-            g2 += g * g
+            grad.append(2 * (my + l[i]))
             gerr += 2 * (abs(a) + abs(b) + abs(d) + abs(l[i]))
             norm = max(norm, abs(m[i][0]) + abs(m[i][1]) + abs(m[i][2]))
-        if not (math.isfinite(q) and math.isfinite(g2) and math.isfinite(size)):
+        root = math.hypot(*grad)            # no squaring: no underflow of |grad|^2
+        if not (math.isfinite(q) and math.isfinite(root) and math.isfinite(size)):
             return None
         err = 64 * _EPS * size
-        root = math.sqrt(g2)
         low = root * (1 - 8 * _EPS) - 64 * _EPS * gerr
         high = root * (1 + 8 * _EPS) + 64 * _EPS * gerr
         slack = norm * tol * tol * (1 + 8 * _EPS)
@@ -346,7 +377,13 @@ class _CurveData:
                 engine.add(engine.add(bilinear(p, p), engine.mul(2, linear(p))), c))
 
     def branch_distance(self, u, y):
-        """Proved upper bound of |y - C(u)| on the exact branch at parameter ``u``, or None."""
+        """Proved upper bound of |y - C(u)| on the exact branch at parameter ``u``, or None.
+
+        Every witness parameter passes here: one outside the stored chart is never used.
+        """
+        lo, hi = sorted((self.start, self.start + self.sweep))
+        if not lo <= u <= hi:
+            return None
         engine = Canonical(1)
         try:
             p, d = self.ruling(engine, u)
@@ -463,7 +500,7 @@ class _CurveData:
                 return best
         for end, inward in ((lo, 1), (hi, -1)):
             for nudge in (F(0), F(1, 2 ** 52), F(1, 2 ** 44)):
-                result = self.branch_distance(end + inward * nudge, y)
+                result = self.branch_distance(clamp(end + inward * nudge), y)
                 if result is not None:
                     best = min(best, result)
                     break
@@ -534,68 +571,91 @@ class _CurveData:
         md_abs = [abs(m[i][0]) * d_abs[0] + abs(m[i][1]) * d_abs[1] + abs(m[i][2]) * d_abs[2] for i in range(3)]
         big_a = sum(d[i] * (m[i][0] * d[0] + m[i][1] * d[1] + m[i][2] * d[2]) for i in range(3))
         a_abs = _dot(d_abs, md_abs)
+        # Range guard: every input and every absolute-value aggregate is zero or in
+        # [2^-300, 2^300], so each rounding is relative (eps) or, where a single product inside
+        # a sum is subnormal, absolute (<= 2^-1075), far below the 64 eps allowance of its
+        # aggregate.  (s is used as an exact number, so its own rounding does not matter.)
+        if not (self.fast_in_range and _in_range(y + [cu, su, s, reach] + base_abs + d_abs + x_abs + mx_abs
+                                                 + [q_abs, g_abs, a_abs], 2.0 ** -300, 2.0 ** 300)):
+            return False
         k = 64 * _EPS
         q_hi = abs(q) + k * q_abs
         g_lo = abs(g) - k * g_abs
         a_hi = abs(big_a) + k * a_abs
-        d_hi = math.sqrt(dd) * (1 + k) + k * math.sqrt(_dot(d_abs, d_abs))
-        x_err = k * math.sqrt(_dot(x_abs, x_abs))                     # |x_float - x*|
-        y_err = 2 * _EPS * math.sqrt(_dot(y, y))                      # |y_float - (p - o)|
+        d_hi = math.hypot(*d) * (1 + k) + k * math.hypot(*d_abs)
+        x_err = k * math.hypot(*x_abs)                                # |x_float - x*|
+        y_err = 2 * _EPS * math.hypot(*y)                             # |y_float - (p - o)|
         if not all(math.isfinite(v) for v in (q_hi, g_lo, a_hi, d_hi, x_err, y_err)):
             return False
         if g_lo <= 0 or (g > 0) != (self.branch > 0) or g_lo * g_lo * (1 - k) <= 8 * a_hi * q_hi * (1 + k):
             return False
-        off = math.sqrt(sum((y[i] - x[i]) ** 2 for i in range(3))) * (1 + k) + x_err + y_err
+        off = math.hypot(*(y[i] - x[i] for i in range(3))) * (1 + k) + x_err + y_err
         return (off + 2 * q_hi * d_hi / g_lo) * (1 + k) <= reach * (1 - k)
 
 
 _CACHE: dict = {}
+_CACHE_LOCK = threading.Lock()
 
 
 def _data(curve):
     """Cached exact data (keyed by identity; the entry holds the curve, so the id stays valid)."""
-    entry = _CACHE.get(id(curve))
-    if entry is not None and entry[0] is curve:
-        return entry[1]
-    data = _CurveData(curve)
-    if len(_CACHE) >= _CACHE_SIZE:
-        _CACHE.pop(next(iter(_CACHE)))
-    _CACHE[id(curve)] = (curve, data)
+    key = id(curve)
+    with _CACHE_LOCK:
+        entry = _CACHE.get(key)
+        if entry is not None and entry[0] is curve:
+            return entry[1]
+    data = _CurveData(curve)                    # built outside the lock; a duplicate build is harmless
+    with _CACHE_LOCK:
+        while len(_CACHE) >= _CACHE_SIZE:
+            _CACHE.pop(next(iter(_CACHE)))
+        _CACHE[key] = (curve, data)
     return data
 
 
+def _scaled(dist, data):
+    return None if dist is None or not math.isfinite(dist) else dist * float(data.sigma)
+
+
 def _check_point(data, tau, point, tol, reach):
-    """Raise :class:`CheckedEvaluationRefusal` unless ``point`` satisfies contract C."""
+    """Raise :class:`CheckedEvaluationRefusal` unless ``point`` satisfies contract C.
+
+    Reasons ``first_support`` / ``second_support`` are used only where the point is proved more
+    than ``tol`` from that support in world space (identity transform, quadric support); every
+    other failure to show a support within ``tol`` is ``undecided_first_support`` /
+    ``undecided_second_support``.
+    """
     if not all(math.isfinite(float(v)) for v in point):
         raise CheckedEvaluationRefusal("nonfinite", tau, point, tol, reach)
-    y = None
-    exact_tol = F(tol) / data.sigma
-    for index, reason in ((0, "first_support"), (1, "second_support")):
-        verdict = data.float_test(index, point, tol)
-        dist = None
-        if verdict is None:
-            if y is None:
-                y = data.pull(point)
-            if index == 0 and data.bezier:
-                verdict, dist = data.bezier_witness(y, tau, exact_tol)
-                if verdict != "pass":
-                    raise CheckedEvaluationRefusal(reason, tau, point, tol, reach, dist * float(data.sigma))
-                continue
-            verdict, dist = data.quadric_test(data.first_form if index == 0 else data.second_form, y, exact_tol)
-        if verdict == "fail":
-            raise CheckedEvaluationRefusal(reason, tau, point, tol, reach,
-                                           None if dist is None else dist * float(data.sigma))
-        if verdict != "pass":
-            raise CheckedEvaluationRefusal("undecided_support", tau, point, tol, reach,
-                                           None if dist is None else dist * float(data.sigma))
-    if data.fast is not None and data.fast_membership(point, tau, reach):
-        return
-    if y is None:
-        y = data.pull(point)
-    local_reach = F(reach) / data.sigma
-    bound = data.membership(y, tau, float(local_reach))
-    if not F(bound) <= local_reach:
-        raise CheckedEvaluationRefusal("branch_piece", tau, point, tol, reach, bound * float(data.sigma))
+    try:
+        y = None
+        exact_tol = F(tol) / data.sigma
+        for index, name in ((0, "first_support"), (1, "second_support")):
+            verdict = data.float_test(index, point, tol)
+            dist = None
+            if verdict is None:
+                if y is None:
+                    y = data.pull(point)
+                if index == 0 and data.bezier:
+                    verdict, dist = data.bezier_witness(y, tau, exact_tol)
+                    if verdict != "pass":           # no witness found: not a proof that p is off
+                        verdict = "band"
+                else:
+                    verdict, dist = data.quadric_test(data.first_form if index == 0 else data.second_form,
+                                                      y, exact_tol)
+            if verdict == "fail" and data.identity:
+                raise CheckedEvaluationRefusal(name, tau, point, tol, reach, _scaled(dist, data))
+            if verdict != "pass":
+                raise CheckedEvaluationRefusal("undecided_" + name, tau, point, tol, reach, _scaled(dist, data))
+        if data.fast is not None and data.fast_membership(point, tau, reach):
+            return
+        if y is None:
+            y = data.pull(point)
+        local_reach = F(reach) / data.sigma
+        bound = data.membership(y, tau, float(local_reach))
+        if not (math.isfinite(bound) and F(bound) <= local_reach):
+            raise CheckedEvaluationRefusal("branch_piece", tau, point, tol, reach, _scaled(bound, data))
+    except (ArithmeticError, _BudgetExhausted) as error:          # overflow, division by zero, budget
+        raise CheckedEvaluationRefusal("undecidable", tau, point, tol, reach) from error
 
 
 def evaluate_checked(curve, parameters, tolerance):
@@ -611,7 +671,10 @@ def evaluate_checked(curve, parameters, tolerance):
     if not math.isfinite(tol) or tol <= 0:
         raise GeometryError("checked evaluation needs a finite positive tolerance")
     points = curve.evaluate(parameters)
-    data = _data(curve)
+    try:
+        data = _data(curve)
+    except (ArithmeticError, _BudgetExhausted) as error:
+        raise GeometryError("checked evaluation: the curve's exact data cannot be built") from error
     reach = checked_reach(curve, tol)
     taus = np.atleast_1d(np.asarray(parameters, dtype=float)).reshape(-1)
     rows = np.asarray(points, dtype=float).reshape(-1, 3)
