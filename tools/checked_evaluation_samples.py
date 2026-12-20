@@ -257,6 +257,9 @@ def main(argv=None):
         tol = (args.tol or [1e-10])[0]
         for label, costs in (('array call of 16, per point', timing_batched(args.set, tol)),
                              ('scalar call', timing(args.set, tol))):
+            if not costs:
+                print('%s tol %g, %s: no accepted samples' % (args.set, tol, label))
+                continue
             pick = lambda f: 1e6 * costs[min(len(costs) - 1, int(f * len(costs)))]
             print('%s tol %g, %s: %d samples, check cost median %.1f us, p90 %.1f us, p99 %.1f us, mean %.1f us'
                   % (args.set, tol, label, len(costs), pick(.5), pick(.9), pick(.99), 1e6 * sum(costs) / len(costs)))

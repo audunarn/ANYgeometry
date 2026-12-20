@@ -435,3 +435,31 @@ def test_subclass_of_a_supported_curve_is_checked():
     except CheckedEvaluationRefusal:
         return
     assert checked.tobytes() == value.tobytes()
+
+
+# ---------------------------------------------------------------- Codex review round 4 reproducers
+
+def test_values_handed_out_are_the_values_checked():
+    # r4 HIGH: a subclass whose evaluate() returns int64 had its x rounded to 2^53 for the check
+    # but handed out 2^53 + 1, one unit off the first support.
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    class Sub(CylinderIntersectionCurve):
+        __slots__ = ()
+
+        def evaluate(self, parameters):
+            return np.array([2 ** 53 + 1, 0, 1], dtype=np.int64)
+    first = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 2.)
+    second = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1., 2.)
+    shift = ((1., 0., 0., 2. ** 53 - 1), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    curve = Sub(first, second, 0., .25, 1, transform=shift)
+    with pytest.raises(GeometryError):
+        curve.evaluate_checked(0., 1e-10)
+
+
+def test_unsupported_curve_is_a_geometry_error():
+    # r4 LOW: an EllipticArc reached checked_reach (AttributeError) before the type guard.
+    from anygeometry.exact_curves import EllipticArc
+    arc = EllipticArc((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 0., 1.)
+    with pytest.raises(GeometryError):
+        evaluate_checked(arc, 0., 1e-10)

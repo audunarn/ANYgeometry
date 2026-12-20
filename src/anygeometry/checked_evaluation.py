@@ -148,6 +148,20 @@ def _small_radius(curve):
     return min(radii) if radii else None
 
 
+def _curve_kind(curve):
+    """'cylinder_pair' / 'bezier' / 'quadric' (subclasses included), else a GeometryError."""
+    from .branch_curves import BezierQuadricCurve
+    from .exact_curves import CylinderIntersectionCurve
+    from .quadric_curves import QuadricIntersectionCurve
+    if isinstance(curve, CylinderIntersectionCurve):
+        return "cylinder_pair"
+    if isinstance(curve, BezierQuadricCurve):
+        return "bezier"
+    if isinstance(curve, QuadricIntersectionCurve):
+        return "quadric"
+    raise GeometryError("checked evaluation is defined for cylinder, quadric and Bezier intersection curves")
+
+
 def checked_reach(curve, tolerance):
     """The world-space reach of decision 185 for ``curve`` at ``tolerance``."""
     tolerance = float(tolerance)
@@ -178,13 +192,9 @@ class _CurveData:
     def __init__(self, curve):
         from .quadric_algebra import QuadricSupport
         self.curve = curve
-        from .branch_curves import BezierQuadricCurve
-        from .exact_curves import CylinderIntersectionCurve
-        from .quadric_curves import QuadricIntersectionCurve
-        self.bezier = isinstance(curve, BezierQuadricCurve)
-        self.cylinder_pair = isinstance(curve, CylinderIntersectionCurve)
-        if not (self.bezier or self.cylinder_pair or isinstance(curve, QuadricIntersectionCurve)):
-            raise GeometryError("checked evaluation is defined for cylinder, quadric and Bezier intersection curves")
+        kind = _curve_kind(curve)
+        self.bezier = kind == "bezier"
+        self.cylinder_pair = kind == "cylinder_pair"
         self.branch = curve.branch
         first, second = curve.first, curve.second
         self.origin = exact_vector(first.origin)
@@ -709,10 +719,16 @@ def evaluate_checked(curve, parameters, tolerance):
         raise GeometryError("checked evaluation needs a finite positive tolerance") from error
     if not math.isfinite(tol) or tol <= 0:
         raise GeometryError("checked evaluation needs a finite positive tolerance")
+    _curve_kind(curve)
     points = curve.evaluate(parameters)
+    # The returned object itself is what is checked: a binary64 array whose rows are read without
+    # conversion (a subclass returning another type could otherwise hand out values that differ
+    # from the ones checked).
+    if type(points) is not np.ndarray or points.dtype != np.float64 or not points.shape or points.shape[-1] != 3:
+        raise GeometryError("checked evaluation needs evaluate() to return a binary64 array of 3D points")
     reach = checked_reach(curve, tol)
     taus = np.atleast_1d(np.asarray(parameters, dtype=float)).reshape(-1)
-    rows = np.asarray(points, dtype=float).reshape(-1, 3)
+    rows = points.reshape(-1, 3)
     if len(taus) != len(rows):
         raise GeometryError("checked evaluation: parameters and points do not match")
     try:
