@@ -296,11 +296,19 @@ def test_a_near_miss_mitre_half_skin_pair_takes_the_k6_support_in_the_batch():
     from anygeometry.batch_intersections import _pair_paths_exact
     from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
     first, second = _half_skin("152"), _half_skin("203")
+    found = []
     for x, y in ((first, second), (second, first)):
         with pytest.raises(NonparallelCylinderCertificateRefusal):
             cylinder_cylinder_support(x.support, y.support, tolerance=1e-9)
-        assert _pair_paths_exact(x, y, None, 1e-9, lambda: None, point_contacts=[],
+        contacts = []
+        assert _pair_paths_exact(x, y, None, 1e-9, lambda: None, point_contacts=contacts,
                                  face_tolerances=(1e-9, 1e-9)) == ()
+        found.append(sorted(map(tuple, contacts)))
+    # Codex tripod r2 LOW: the two boundary contacts (as on ff37b48), the same in both orders, on both cylinders.
+    assert len(found[0]) == len(found[1]) == 2
+    for p, q in zip(found[0], found[1], strict=True):
+        assert np.linalg.norm(np.subtract(p, q)) <= 1e-9
+        assert max(_residual(first.support, np.asarray(p)), _residual(second.support, np.asarray(p))) <= 1e-9
 
 
 def test_a_near_miss_mitre_half_skin_pair_keeps_its_refusal_with_an_opt_in_on():
@@ -331,3 +339,48 @@ def test_a_k6_failure_in_the_batch_rescue_keeps_the_certificate_refusal(monkeypa
         batch_intersections._pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, lambda: None,
                                               point_contacts=[], face_tolerances=(1e-9, 1e-9))
     assert caught.value.reason == "curve_on_empty_piece" and len(calls) == 2
+
+
+def test_a_planner_check_failure_in_the_batch_is_never_rescued():
+    # Codex tripod r2 MEDIUM: the planner's own check raising a certificate refusal type is the caller's failure.
+    from anygeometry.batch_intersections import _pair_paths_exact
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    raised = []
+
+    def check():
+        if not raised:
+            raised.append(True)
+            raise NonparallelCylinderCertificateRefusal("caller", "planner check")
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        _pair_paths_exact(_half_skin("152"), _half_skin("203"), None, 1e-9, check, point_contacts=[],
+                          face_tolerances=(1e-9, 1e-9))
+    assert caught.value.reason == "caller"
+
+
+def test_a_raising_truth_value_in_the_forward_order_is_the_callers(monkeypatch):
+    # Codex tripod r2 MEDIUM: a callback result whose truth value raises a node_identity refusal during the forward
+    # certificate is the caller's failure, never taken for the certificate's refusal and retried.
+    import anygeometry.r4_legacy_nonparallel_cylinders as module
+    from anygeometry.r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    inside, real = [], module.certified_support
+
+    def entered(*args):
+        inside.append(True)                     # the forward certificate (and anything after it) is running
+        return real(*args)
+    monkeypatch.setattr(module, "certified_support", entered)
+    monkeypatch.setattr(module, "_MEMO", {})     # a fresh verdict, so the certificate calls the check
+
+    class Poisoned:
+        def __bool__(self):
+            raise NonparallelCylinderCertificateRefusal("node_identity", "from the caller")
+
+    fired = []
+
+    def check():                                # once: a retry would otherwise succeed and hide it
+        if inside and not fired:
+            fired.append(True)
+            return Poisoned()
+        return False
+    with pytest.raises(NonparallelCylinderCertificateRefusal) as caught:
+        cylinder_cylinder_support(_transition(), _crossbeam(), tolerance=1e-9, cancellation_check=check)
+    assert fired and caught.value.detail == "from the caller"

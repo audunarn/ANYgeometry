@@ -3053,10 +3053,20 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                   else _witness.support)
         if result is None:
             from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+            caller_failed = []
+
+            def tracked():
+                # Codex tripod r2: a failure of the planner's own check, whatever its type, is never rescued.
+                try:
+                    return check() or False
+                except BaseException:
+                    caller_failed.append(True)
+                    raise
             try:
-                result = cylinder_cylinder_support(a, b, tolerance=tolerance,
-                                                   cancellation_check=lambda: (check() or False))
+                result = cylinder_cylinder_support(a, b, tolerance=tolerance, cancellation_check=tracked)
             except NonparallelCylinderCertificateRefusal:
+                if caller_failed:
+                    raise
                 result = _refused_mitre_support(first, second, tolerance)
                 if result is None:
                     raise

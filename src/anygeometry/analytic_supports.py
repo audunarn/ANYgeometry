@@ -557,7 +557,8 @@ def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mod
     def check():
         if cancellation_check is not None:
             try:
-                cancelled = cancellation_check()
+                # Codex tripod r2: the result's truth value is the caller's too (a raising ``__bool__``).
+                cancelled = bool(cancellation_check())
             except BaseException:
                 caller_failed.append(True)
                 raise
