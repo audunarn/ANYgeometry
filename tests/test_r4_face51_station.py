@@ -79,7 +79,38 @@ def _match(stations, centres, *, ghosts=(), grazing=True, fold_end=False):
     def nearest(station, box):
         return all(distance(station, box) < distance(station, other) for other in roots if other is not box)
     return _match_branch(stations, roots, T, residual, lambda: None, ghosts=ghost_ids,
-                         fold_end=lambda s: fold_end, grazing=lambda s: grazing, nearest=nearest)
+                         fold_end=lambda s: fold_end, grazing=lambda s: grazing, nearest=nearest,
+                         isolated=_isolated(roots, distance))
+
+
+def _isolated(roots, distance, hidden=()):
+    """Decision 195 in synthetic form: every common point other than the held ones (the scanned roots and the
+    ``hidden`` ones the chart scan never sees) lies beyond 16 tol of the station."""
+    def isolated(station, held):
+        others = [root for root in roots if root not in held]
+        return (all(distance(station, root) > 16*Fraction(T) for root in others)
+                and all(abs(Fraction(station)-Fraction(c)) > 16*Fraction(T) for c in hidden))
+    return isolated
+
+
+@pytest.mark.parametrize("hidden,refused", [(C+12*T, True), (C+30*T, False)])
+def test_retry_needs_every_unscanned_common_point_proved_out_of_reach(hidden, refused):
+    # decision 195: a common point outside the chart scan (main may seed from it through its float windows)
+    # within 16 tol of the dropped station keeps the refusal; one beyond 16 tol does not
+    roots = (Box(Fraction(C), Fraction(C)),)
+
+    def distance(station, box):
+        return abs(Fraction(station)-box.lo)
+
+    def call():
+        return _match_branch((C, C+9*T), roots, T, lambda s, b: (distance(s, b),), lambda: None,
+                             fold_end=lambda s: False, grazing=lambda s: True, nearest=lambda s, b: True,
+                             isolated=_isolated(roots, distance, hidden=(hidden,)))
+    if refused:
+        with pytest.raises(R4MemberSupportRefusal):
+            call()
+    else:
+        assert call() == (C,)
 
 
 @pytest.mark.parametrize("stray_first", [True, False])
@@ -170,6 +201,42 @@ def test_retry_needs_main_seed_window_inside_the_exact_scan():
         curve.roots_on(plane, tolerance=T)
 
 
+def _short_chart_span(T, h, span):
+    """Codex r5: the r4 parabola and plane on a ruled chart of width ``span`` tol and t-length ``h``."""
+    bezier, plane = _short_chart(T, h)
+    first = PlaneRuledSupport(base=(-span*T, 0., 0.), directrix_vector=(1., 0., 0.), ruling=(0., 1., 0.), t0=0.,
+                              length=span*T/h)
+    return BezierQuadricCurve(first, bezier.second, h, h, branch=1, parameterization="linear"), plane
+
+
+def test_retry_needs_a_proof_not_a_window_bezier():
+    # Codex r5 HIGH (decision 195): sweep one binary64 step above 8e-12 passes decision 194's window guard,
+    # but main's float witness 7.0002e-12 admits a seed whose exact root 6.9998e-12 lies outside the exact scan
+    import math
+    T, h = 2.**-10, math.nextafter(8e-12, math.inf)
+    curve, plane = _short_chart_span(T, h, 20.995)
+    assert curve._legacy_roots_on(plane, tolerance=T) == (0.04763038818766454, 0.04763042215983478)
+    with pytest.raises(R4MemberSupportRefusal):
+        curve.roots_on(plane, tolerance=T)
+
+
+def test_retry_needs_a_proof_not_a_window_angular():
+    # Codex r5 HIGH (decision 195): circle_angles lifts an exterior angle below -1e-12 to -9.99e-13 and main
+    # clips it to station 0, a contact the exact scan never sees
+    import math
+    from anygeometry.quadric_algebra import RuledSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    h = math.nextafter(8e-12, math.inf)
+    circle = QuadricIntersectionCurve(RuledSupport((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.),
+                                      QuadricSupport("plane", origin=(0., 0., 0.), axis=(0., 0., 1.)), 0., h)
+    e, i = 1.00000001e-12, 9e-13
+    other = QuadricSupport("general", matrix=(0., 0., 0., 0., 1., 0., 0., 0., 0.), linear=(0., (e-i)/2, 5e-12),
+                           constant=-e*i)
+    assert circle._legacy_roots_on(other, tolerance=1e-13) == (0.0, 0.11246559239452834)
+    with pytest.raises(R4MemberSupportRefusal):
+        circle.roots_on(other, tolerance=1e-13)
+
+
 def _table_match(stations, centres, table, span):
     """``_match_branch`` with distances (in tol) given per (station index, root index); ``span`` for a run box."""
     roots = tuple(Box(Fraction(c), Fraction(c)) for c in centres)
@@ -184,7 +251,8 @@ def _table_match(stations, centres, table, span):
     def nearest(station, box):
         return all(distance(station, box) < distance(station, other) for other in roots if other is not box)
     return _match_branch(stations, roots, T, lambda s, b: (distance(s, b),), lambda: None,
-                         fold_end=lambda s: False, grazing=lambda s: True, nearest=nearest)
+                         fold_end=lambda s: False, grazing=lambda s: True, nearest=nearest,
+                         isolated=_isolated(roots, distance))
 
 
 def test_retry_keeps_the_dropped_station_contact_published():

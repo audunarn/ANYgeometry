@@ -502,7 +502,7 @@ complex point, see ``_certify_branch``) must lie for that end's station to stand
 
 
 def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
-                  fold_end=None, grazing=None, nearest=None, retry=True, bind=None):
+                  fold_end=None, grazing=None, nearest=None, retry=True, bind=None, isolated=None):
     """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
     (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
     only when they differ), a root beyond a chart end may be published by any station within the
@@ -518,8 +518,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
     ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``).
 
     Returns the stations to publish: ``published`` itself (the same object) when it corresponds, else, on
-    the refusal path only and when ``retry`` (decision 194), main's tuple less one station of decision 192
-    (see the retry below)."""
+    the refusal path only and when ``isolated`` is given (decision 195), main's tuple less one station of
+    decision 192 (see the retry below)."""
     original = published
     scale = BRANCH_BOUND_SCALE if scale is None else scale
     published = tuple(published)
@@ -604,7 +604,7 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         return result
     if ok(0, 0, False):
         return original
-    if retry:
+    if retry and isolated is not None:
         # decision 192: main may publish one simple contact twice (a no-contact seed polished towards it and
         # stopped short).  A station of a consecutive pair is dropped only when its whole contact neighbourhood
         # is already published by its neighbour: every non-ghost root within the wide bound of the dropped
@@ -612,8 +612,10 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         # branch bound of the kept one, and the dropped one is a decision-67 station of one of them (fold-end
         # or grazing, within the wide bound, proved nearest).  The rest must then correspond as main's own
         # answer would, with all those roots required (never skipped as beyond a chart end) and covered by
-        # the kept station and no other, so no contact loses its publication.  Exactly one such answer is
-        # published, else the refusal stands.
+        # the kept station and no other, so no contact loses its publication.  Decision 195: the scanned roots
+        # need not hold every root main seeds from (its float windows and witnesses), so ``isolated`` must also
+        # prove every other exact common point anywhere farther than the wide bound from the dropped station.
+        # Exactly one such answer is published, else the refusal stands.
         wide = FOLD_GRAZING_BOUND_SCALE*Fraction(tolerance)
         answers = set()
         for i in range(len(published)-1):
@@ -621,6 +623,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
                 near = [j for j in range(len(roots))
                         if id(roots[j]) not in ghosts and within(published[drop], roots[j], wide)]
                 if not near or not all(fits(keep, j) for j in near) or not any(fits_wide(drop, j) for j in near):
+                    continue
+                if not isolated(published[drop], [roots[j] for j in near]):
                     continue
                 reduced = published[:drop]+published[drop+1:]
                 try:
@@ -1912,13 +1916,16 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         return value*value <= tol*tol*sum(g*g for g in gradient)
     everywhere = []                             # every resultant root, not only those near the chart
 
-    def nearest(station, root):
+    def isolate_everywhere():
         if not everywhere:
             found = isolate_real_roots(_ptrim(polynomial), tolerance=Fraction(1, 2**112),
                                        cancellation_check=lambda: _poll(check))
             everywhere.extend((Fraction(r.lower), Fraction(r.upper)) for r in found)
             if data.angular and len(_ptrim(polynomial))-1 < 4*factors:
                 everywhere.append(None)         # u = pi
+
+    def nearest(station, root):
+        isolate_everywhere()
         position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
         reach = NEAREST_SLACK*residual(station, root).distance()
         return all(_apart(data, position, source, other_form, reach, check, paired=source == root.source)
@@ -1943,13 +1950,18 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         if vanishes(b2, 4):
             return not vanishes(c2, 4)
         return vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8)
-    # decision 194: the decision-192 retry may drop a station only when every resultant root main could seed a
-    # station from (its chart window: 1e-12 in t, ``_angle_tolerance`` in angle) lies inside the exact scan
-    # (an eighth of the chart beyond each end, ``_branch_parameter_roots``); otherwise the refusal stands
-    if data.angular:
-        window = curve._angle_tolerance()
-    else:
-        from .branch_curves import _TOLERANCE as window
-    retry = Fraction(window) <= abs(data.sweep)/8
+    def isolated(station, held):
+        """Decision 195: every exact common point anywhere on the rulings (every real resultant root, not only
+        the chart scan), other than the ``held`` contacts, is proved farther than the wide bound from the
+        station's point.  A held contact's own ruling is checked for a second common point (as ``nearest``
+        does).  No window or float witness of main's enters: whatever root main seeded the station from,
+        its common point is held or proved out of the station's reach."""
+        isolate_everywhere()
+        position = exact_vector(tuple(float(v) for v in curve.evaluate(float(station))))
+        sources = [root.source for root in held]
+        reach = FOLD_GRAZING_BOUND_SCALE*Fraction(tol)
+        return all(_apart(data, position, source, other_form, reach, check, paired=source in sources)
+                   for source in everywhere
+                   if not (one_point(source) if source in sources else infinite(source)))
     return _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
-                         fold_end=fold_end, grazing=grazing, nearest=nearest, retry=retry)
+                         fold_end=fold_end, grazing=grazing, nearest=nearest, isolated=isolated)
