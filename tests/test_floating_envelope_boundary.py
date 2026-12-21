@@ -126,11 +126,25 @@ class _BadIndex:
         raise ValueError('not an id')
 
 
-@pytest.mark.parametrize('bad', [999999, 'a', None, _BadIndex(), 10**4300],
-                         ids=['unknown', 'text', 'none', 'failing_index', 'unformattable_int'])
-def test_unknown_or_non_integer_face_ids_are_typed_refusals(bad):
+class _ClassRaises:
+    @property
+    def __class__(self):
+        raise ValueError('no class')
+
+
+@pytest.mark.parametrize('make', [lambda: 'a', lambda: None, _BadIndex, _ClassRaises],
+                         ids=['text', 'none', 'failing_index', 'class_raises'])
+def test_non_integer_face_ids_are_typed_refusals(make):
     g, F = unit_plate_box()
-    with pytest.raises(GeometryError):
+    with pytest.raises(GeometryError, match='not an integer id'):
+        build_envelope(g, F[:-1] + [make()])
+
+
+@pytest.mark.parametrize('bad', [999999, 10**4300], ids=['unknown', 'unformattable_int'])
+def test_unknown_face_id_is_a_typed_refusal(bad):
+    """999999: PIN of origin/main's GeometryError (new diagnostic text); 10**4300: new, main leaks ValueError formatting."""
+    g, F = unit_plate_box()
+    with pytest.raises(GeometryError, match='does not exist'):
         build_envelope(g, F[:-1] + [bad])
 
 
@@ -138,16 +152,48 @@ def test_unknown_or_non_integer_face_ids_are_typed_refusals(bad):
 def test_boolean_or_fractional_face_id_is_not_coerced(bad):
     g, F = unit_plate_box()
     assert F[0] == 1
-    with pytest.raises(GeometryError, match='not an integer'):
+    with pytest.raises(GeometryError, match='not an integer id'):
         build_envelope(g, [bad] + F[1:])
 
 
 def test_missing_boundary_edge_is_a_typed_refusal():
+    """PIN: origin/main also refuses this (via the corner lookup); the new code names the missing edge."""
     from dataclasses import replace
     g, F = unit_plate_box()
     top = g.faces[F[1]]
     g._put_entity('face', replace(top, loop=(OrientedEdge(999999, True),) + tuple(top.loop[1:])))
-    with pytest.raises(GeometryError, match='does not exist'):
+    with pytest.raises(GeometryError, match='boundary edge 999999 does not exist'):
+        build_envelope(g, F)
+
+
+def _corrupt_first_item(g, face, item):
+    from dataclasses import replace
+    record = g.faces[face]
+    g._put_entity('face', replace(record, loop=(item,) + tuple(record.loop[1:])))
+
+
+def test_non_integer_edge_reference_is_refused_not_coerced():
+    g, F = unit_plate_box()
+    first = g.faces[F[1]].loop[0]
+    _corrupt_first_item(g, F[1], OrientedEdge(float(first.edge), first.forward))   # main: GeometryError too
+    with pytest.raises(GeometryError, match='boundary edge .* is not an integer id'):
+        build_envelope(g, F)
+
+
+def test_non_bool_direction_is_refused():
+    g, F = unit_plate_box()
+    first = g.faces[F[1]].loop[0]
+    _corrupt_first_item(g, F[1], OrientedEdge(first.edge, None))
+    with pytest.raises(GeometryError, match='is not an oriented edge'):
+        build_envelope(g, F)
+
+
+def test_corrupt_edge_endpoint_is_a_typed_refusal():
+    from dataclasses import replace
+    g, F = unit_plate_box()
+    eid = g.faces[F[1]].loop[0].edge
+    g._put_entity('edge', replace(g.edges[eid], start=None))
+    with pytest.raises(GeometryError, match='start vertex None is not an integer id'):
         build_envelope(g, F)
 
 
