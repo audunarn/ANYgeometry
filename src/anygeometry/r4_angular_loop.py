@@ -1920,9 +1920,8 @@ class AngularLoop:
         (which fixes the grid), whether its ``pi`` was still unmade, and the projection's own inputs read now
         (``_projection_inputs``: the support's start angle and radii, the chart's sweep and height), so a changed
         shape parameter is another key; a projection that made ``pi`` is not kept (the next one, on an
-        engine with ``pi`` made, is). A hit adds the operations the projection charged, only when no charge can
-        reach the operation limit or a record (else, and for any other engine, box or support type, the projection is
-        formed again, so a budget refusal falls at the same operation); it returns the same immutable boxes. The memo
+        engine with ``pi`` made, is). A hit replays the charges through the engine if they fit the budget. Otherwise
+        the projection is formed again, so a budget refusal falls at the same operation. The memo
         is part of ``_memo``: dropped with the loop's other enclosures when its storage changes, and bounded."""
         key = None
         if (type(engine) is Canonical and type(uv) is tuple and len(uv) == 2
@@ -2507,11 +2506,11 @@ def _segment_box(engine, start, end, lower, upper):
 def _replay_charges(engine, count):
     """Replay a completed calculation only if it fits. Otherwise let the original calculation run.
 
-    In particular, a trigonometric reduction may handle a budget exception internally. Never predict
-    that path, or skip a series while its operations are being recorded.
+    A trigonometric reduction may handle a budget exception internally. Never predict that path.
+    Only calls leaving pi unchanged are stored. As in the engine's series cache, each replayed
+    charge passes through the engine so it also reaches every enclosing function record.
     """
-    if (type(engine) is not Canonical or _predicates._FUNCTION_RECORDS
-            or engine.operations+count > _predicates._MAX_OPERATIONS):
+    if type(engine) is not Canonical or engine.operations+count > _predicates._MAX_OPERATIONS:
         return False
     for _ in range(count):
         engine._charge()

@@ -424,6 +424,33 @@ def test_an_engine_without_pi_forms_the_projection_that_makes_it_and_the_next_on
     assert loop._patch(fresh, uv) == one and fresh._pi is not None and len(loop._memo["patch"]) == 1
 
 
+def test_projection_replay_preserves_nested_series_accounting(monkeypatch):
+    chart = _Chart(_cylinder(), 1, 3)
+    loop = _loop(chart)
+    uv = (_box(F(1, 4), F(1, 4)), _box(F(1, 4), F(1, 3)))
+
+    def measured():
+        engine = Canonical(1)
+        engine.pi()
+        start = engine.operations
+        outer = exact_predicates._begin_record(engine)
+        try:
+            inner = exact_predicates._begin_record(engine)
+            try:
+                patch = loop._patch(engine, uv)
+            finally:
+                exact_predicates._end_record(inner)
+        finally:
+            exact_predicates._end_record(outer)
+        count = engine.operations-start
+        assert count > 0 and outer[1:] == inner[1:] == [count, None, None]
+        return patch, count
+
+    expected = measured()
+    monkeypatch.setattr(walk, "_local_patch", lambda *args: pytest.fail("expected a projection hit"))
+    assert measured() == expected
+
+
 def test_the_memo_holds_exact_values_of_one_level():
     """Equal values of another type, another level and an unequal box are other keys; nothing but Fraction boxes is kept
     (a float box forms every time, as before)."""
