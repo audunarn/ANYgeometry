@@ -40,6 +40,7 @@ from enum import Enum
 from fractions import Fraction
 import math
 import threading
+from operator import is_
 from threading import RLock
 from typing import Sequence
 
@@ -245,6 +246,162 @@ _NATIVE_BOX = Box
 _NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
 _NATIVE_FRACTION = Fraction
 _NATIVE_FRACTION_NAMESPACE = tuple(vars(Fraction).items())
+# The complete import-time ``Box`` namespace split into immutable name / value tuples (the pair tuple above
+# stays), so ``_pi_cache_key`` can check it with one C-level identity pass instead of a generator per call.
+# ``Fraction`` keeps only its pair tuple: its values (``_abc_impl``) are not a state the planner accepts in a
+# global, so ``_pi_cache_key`` splits the pairs locally on each call.
+_NATIVE_BOX_NAMES = tuple(name for name, _ in _NATIVE_BOX_NAMESPACE)
+_NATIVE_BOX_VALUES = tuple(value for _, value in _NATIVE_BOX_NAMESPACE)
+
+
+# Integer fast path of the rounded primitives mul, div and square (add keeps its original statements).
+#
+# For ordered ``Box`` operands of plain ``Fraction`` endpoints the unrounded interval is never built as
+# ``Fraction`` objects: its endpoints are chosen by sign and left as integer numerator/denominator pairs, and
+# the one outward rounding (floor of the lower, ceiling of the upper endpoint on the engine's unchanged grid)
+# is taken on those integers. Floor and ceiling do not depend on the representation of a rational, so every
+# endpoint equals the one the ``Fraction`` formulas gave, and the result is built by the same
+# ``Box(Fraction(q, g), Fraction(q, g))`` call. Everything the original code could observe or reject keeps the
+# original statements: any engine but an untouched native one (``_plain_grid``), a patched ``Fraction`` or
+# ``Box`` (``_native_values``), endpoints that are not exactly ``Fraction`` of plain ``int`` parts and reversed
+# endpoints (the sign cases assume ``lo <= hi``).
+#
+# The members the original statements reach on ``Fraction`` (operators, the comparison chain, and on newer
+# Pythons ``_richcmp`` and ``_from_coprime_ints``) and on ``Box`` are compared by identity in the class
+# namespace, as raw entries: nothing is looked up through a descriptor, so nothing of a replacement runs. Names
+# the running Python lacks are skipped; a class namespace that gained or lost any name is not native.
+_FRACTION_HOT = tuple(name for name in ("__new__", "numerator", "denominator", "__add__", "__mul__", "__truediv__",
+                                        "__lt__", "__gt__", "__le__", "__ge__", "_richcmp", "_from_coprime_ints")
+                      if name in vars(Fraction))
+_FRACTION_HOT_VALUES = tuple(vars(Fraction)[name] for name in _FRACTION_HOT)
+_BOX_HOT = ("lo", "hi", "__init__")
+_BOX_HOT_VALUES = tuple(vars(Box)[name] for name in _BOX_HOT)
+
+
+def _native_values() -> bool:
+    """``Fraction`` and ``Box`` are the classes of import time and their hot members are the import-time objects."""
+    if Fraction is not _NATIVE_FRACTION or Box is not _NATIVE_BOX:     # before vars(): a replaced name is not a class
+        return False
+    fraction, box = vars(Fraction), vars(Box)
+    # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
+    return (len(fraction) == len(_NATIVE_FRACTION_NAMESPACE) and len(box) == len(_NATIVE_BOX_NAMESPACE)
+            and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))
+            and all(map(is_, map(box.get, _BOX_HOT), _BOX_HOT_VALUES)))
+
+
+def _plain_grid(engine):
+    """The grid of an untouched native engine, if a plain positive ``int``, else None; runs no engine code.
+
+    Native means exactly ``Canonical`` with its import-time ``_round`` and class namespace, a plain instance
+    dict without a ``_round`` entry (every other hook is called by the primitives themselves, as before).
+    """
+    cls = _NATIVE_CANONICAL_CLASS
+    namespace = vars(cls)
+    if (type(engine) is not cls or namespace.get("_round") is not _NATIVE_ROUND
+            or len(namespace) != len(_NATIVE_CANONICAL_NAMESPACE)):
+        return None
+    state = engine.__dict__
+    grid = state.get("grid") if type(state) is dict and "_round" not in state else None
+    return grid if type(grid) is int and grid > 0 else None
+
+
+def _box_parts(box):
+    """``(lo_num, lo_den, hi_num, hi_den)`` of an ordered Box of plain Fractions, else None (never raises)."""
+    if type(box) is not _NATIVE_BOX:
+        return None
+    try:
+        lo, hi = box.lo, box.hi
+    except AttributeError:
+        return None
+    if type(lo) is not _NATIVE_FRACTION or type(hi) is not _NATIVE_FRACTION:
+        return None
+    ln, ld = lo.numerator, lo.denominator
+    if type(ln) is not int or type(ld) is not int or ld <= 0:
+        return None
+    if lo is hi:
+        return ln, ld, ln, ld
+    hn, hd = hi.numerator, hi.denominator
+    if type(hn) is not int or type(hd) is not int or hd <= 0 or ln * hd > hn * ld:
+        return None
+    return ln, ld, hn, hd
+
+
+def _ordered_parts(a, b):
+    if not _native_values():
+        return None
+    first = _box_parts(a)
+    if first is None:
+        return None
+    second = _box_parts(b)
+    return None if second is None else first + second
+
+
+def _outward(g: int, ln: int, ld: int, hn: int, hd: int) -> Box:
+    """The Box ``[floor(ln/ld * g) / g, ceil(hn/hd * g) / g]`` (denominators positive, ``g`` a positive int)."""
+    if ln == hn and ld == hd:
+        low, remainder = divmod(ln * g, ld)
+        high = low + 1 if remainder else low
+    else:
+        low = (ln * g) // ld
+        high = -((-hn * g) // hd)
+    return Box(Fraction(low, g), Fraction(high, g))
+
+
+def _mul_outward(g, aln, ald, ahn, ahd, bln, bld, bhn, bhd):
+    # The extreme products by the signs of the endpoints (all four products are tied to one endpoint pair).
+    if aln >= 0:                                                    # a >= 0
+        if bln >= 0:
+            return _outward(g, aln * bln, ald * bld, ahn * bhn, ahd * bhd)
+        if bhn <= 0:
+            return _outward(g, ahn * bln, ahd * bld, aln * bhn, ald * bhd)
+        return _outward(g, ahn * bln, ahd * bld, ahn * bhn, ahd * bhd)
+    if ahn <= 0:                                                    # a <= 0
+        if bln >= 0:
+            return _outward(g, aln * bhn, ald * bhd, ahn * bln, ahd * bld)
+        if bhn <= 0:
+            return _outward(g, ahn * bhn, ahd * bhd, aln * bln, ald * bld)
+        return _outward(g, aln * bhn, ald * bhd, aln * bln, ald * bld)
+    if bln >= 0:                                                    # a straddles zero
+        return _outward(g, aln * bhn, ald * bhd, ahn * bhn, ahd * bhd)
+    if bhn <= 0:
+        return _outward(g, ahn * bln, ahd * bld, aln * bln, ald * bld)
+    # Both straddle: the lower endpoint is min(al*bh, ah*bl), the upper max(al*bl, ah*bh). Floor and ceiling
+    # are monotone, so the extreme of the two roundings is the rounding of the extreme.
+    low = min((aln * bhn * g) // (ald * bhd), (ahn * bln * g) // (ahd * bld))
+    high = max(-((-(aln * bln) * g) // (ald * bld)), -((-(ahn * bhn) * g) // (ahd * bhd)))
+    return Box(Fraction(low, g), Fraction(high, g))
+
+
+def _div_outward(g, aln, ald, ahn, ahd, bln, bld, bhn, bhd):
+    # b excludes zero (checked by the caller): x / y is monotone in each argument on either side of zero.
+    if bln > 0:
+        if aln >= 0:
+            ln, ld = aln * bhd, ald * bhn
+        else:
+            ln, ld = aln * bld, ald * bln
+        if ahn >= 0:
+            hn, hd = ahn * bld, ahd * bln
+        else:
+            hn, hd = ahn * bhd, ahd * bhn
+    else:
+        if ahn >= 0:
+            ln, ld = -ahn * bhd, ahd * -bhn
+        else:
+            ln, ld = -ahn * bld, ahd * -bln
+        if aln >= 0:
+            hn, hd = -aln * bld, ald * -bln
+        else:
+            hn, hd = -aln * bhd, ald * -bhn
+    return _outward(g, ln, ld, hn, hd)
+
+
+def _square_outward(g, ln, ld, hn, hd):
+    if ln >= 0:
+        return _outward(g, ln * ln, ld * ld, hn * hn, hd * hd)
+    if hn <= 0:
+        return _outward(g, hn * hn, hd * hd, ln * ln, ld * ld)
+    high = max(-((-(ln * ln) * g) // (ld * ld)), -((-(hn * hn) * g) // (hd * hd)))   # straddles: lower bound 0
+    return Box(Fraction(0, g), Fraction(high, g))
 
 
 class _BudgetExhausted(Exception):
@@ -310,12 +467,18 @@ class Canonical:
     def mul(self, a, b) -> Box:
         self._charge()
         a, b = self.box(a), self.box(b)
+        if (grid := _plain_grid(self)) and (parts := _ordered_parts(a, b)):
+            return _mul_outward(grid, *parts)
         products = (a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi)
         return self._round(min(products), max(products))
 
     def div(self, a, b) -> Box:
         self._charge()
         a, b = self.box(a), self.box(b)
+        # (ordered b: the sign of an endpoint is the sign of its numerator; a zero-straddling b is refused below)
+        if ((grid := _plain_grid(self)) and (parts := _ordered_parts(a, b))
+                and not parts[4] <= 0 <= parts[6]):
+            return _div_outward(grid, *parts)
         if b.lo <= 0 <= b.hi:
             raise _BudgetExhausted()          # division by an interval containing zero: undecided at this level
         quotients = (a.lo / b.lo, a.lo / b.hi, a.hi / b.lo, a.hi / b.hi)
@@ -324,6 +487,8 @@ class Canonical:
     def square(self, a) -> Box:
         self._charge()
         a = self.box(a)
+        if (grid := _plain_grid(self)) and _native_values() and (parts := _box_parts(a)):
+            return _square_outward(grid, *parts)
         values = (a.lo * a.lo, a.hi * a.hi)
         low = Fraction(0) if a.lo <= 0 <= a.hi else min(values)
         return self._round(low, max(values))
@@ -375,6 +540,9 @@ class Canonical:
             raise ValueError("atan series argument out of range")
         power, square, result = x, self.square(x), self.box(0)
         target = Fraction(1, self.grid * 16)
+        scaled = _grid_multiples(self, x, square)
+        if scaled is not None:
+            return _atan_series_on_grid(self, magnitude, *scaled)
         for n in range(4 * self.bits):
             term = self.div(power, 2 * n + 1)
             result = self.add(result, term if n % 2 == 0 else self.neg(term))
@@ -432,6 +600,11 @@ class Canonical:
         if x.hi > 1:
             return Box(self.atan(self.box(x.lo)).lo, self.atan(self.box(x.hi)).hi)
         # atan x = 2 atan(x / (1 + sqrt(1 + x^2))), argument <= tan(pi/8) < 1/2
+        # A native engine and grid multiples take the same statements on integers (one gate instead of one per
+        # primitive); anything else, and any failed guard, runs the original statements below.
+        if ((scaled := _grid_multiples(self, x)) is not None
+                and (result := _atan_terminal_on_grid(self, *scaled)) is not None):
+            return result
         reduced = self.div(x, self.add(1, self.sqrt(self.add(1, self.square(x)))))
         return self.mul(2, self._atan_series(reduced))
 
@@ -471,6 +644,9 @@ class Canonical:
             raise _BudgetExhausted()
         power, factorial, sine, cosine = self.box(1), 1, self.box(0), self.box(0)
         target = Fraction(1, self.grid * 16)
+        scaled = _grid_multiples(self, reduced)
+        if scaled is not None:
+            return _sincos_series_on_grid(self, low, magnitude, *scaled)
         for n in range(4 * self.bits):
             term = self.div(power, factorial)
             if n % 2:
@@ -494,10 +670,143 @@ class Canonical:
         return self.sincos(x)[1]
 
 
+# Integer series loops of ``Canonical._atan_series`` and ``Canonical._sincos_uncached``.
+#
+# Once the first rounded operation has run, every interval of both series is a pair of integer multiples of the
+# grid 1/g, and then each primitive of the original loop is plain integer arithmetic on the scaled endpoints
+# (the integer ``v`` stands for ``v / g``): dividing by the odd integer or the factorial floors the lower and
+# ceils the upper endpoint, an addition or subtraction of grid values needs no rounding, and a product takes
+# the min / max of the four endpoint products followed by floor / ceil division by g (g is a power of two).
+# The loops call ``engine._charge()`` for every div, add and mul the original loop would charge, in its order,
+# so counters and exhaustion are identical. The stop test ``tail <= target`` is decided exactly on integer
+# powers; only at termination is the original ``Fraction`` tail built, and the padding, the final additions and
+# the rotation run through the original methods. They run only for a native engine (``_function_key``, the same
+# gate as the series reuse), plain ordered Boxes and grid multiples; everything else, and an off-grid argument
+# such as the Machin fractions of pi, keeps the original loop.
+
+
+def _grid_multiples(engine, *boxes):
+    """The endpoints of ``boxes`` as integers scaled by the engine's grid, or None when the loop must not use them."""
+    if _function_key(engine) is None or not _native_values():
+        return None
+    g, scaled = engine.grid, []
+    for box in boxes:
+        parts = _box_parts(box)
+        if parts is None or g % parts[1] or g % parts[3]:
+            return None
+        scaled += (parts[0] * (g // parts[1]), parts[2] * (g // parts[3]))
+    return scaled
+
+
+def _grid_mul(pl, ph, ql, qh, bits):
+    """``Canonical.mul`` of two scaled intervals: extreme products, floored / ceiled by the grid ``2**bits``."""
+    products = (pl * ql, pl * qh, ph * ql, ph * qh)
+    return min(products) >> bits, -((-max(products)) >> bits)
+
+
+def _atan_series_on_grid(engine, magnitude, xl, xh, sl, sh):
+    """The loop of ``Canonical._atan_series`` for the interval x = [xl, xh] and its square [sl, sh] (scaled)."""
+    g, bits, charge = engine.grid, engine.bits, engine._charge
+    pl, ph, rl, rh = xl, xh, 0, 0                      # power, result
+    m = max(abs(xl), abs(xh))                          # magnitude == Fraction(m, g)
+    m2, mk = m * m, m ** 3                             # mk == m ** (2n + 3)
+    for n in range(4 * bits):
+        d, k = 2 * n + 1, 2 * n + 3
+        charge()                                       # div
+        tl, th = pl // d, -(-ph // d)
+        charge()                                       # add (of the term, or of its negation)
+        rl, rh = (rl + tl, rh + th) if n % 2 == 0 else (rl - th, rh - tl)
+        charge()                                       # mul
+        pl, ph = _grid_mul(pl, ph, sl, sh, bits)
+        # tail = (m / g) ** k / k <= 1 / (16 g)  <=>  m ** k <= k * 2 ** (bits * (k - 1) - 4)
+        if mk <= k << (bits * (k - 1) - 4):
+            tail = magnitude ** k / k
+            return engine.add(Box(Fraction(rl, g), Fraction(rh, g)), engine._remainder_padding(tail))
+        mk *= m2
+    raise _BudgetExhausted()
+
+
+def _atan_terminal_on_grid(engine, xl, xh):
+    """The terminal branch of ``Canonical._atan_uncached`` for x = [xl, xh] (scaled grid multiples), or None.
+
+    The branch is ``mul(2, _atan_series(div(x, add(1, sqrt(add(1, square(x)))))))`` with 0 <= x <= 1. For a native
+    engine (the caller's ``_grid_multiples`` gate) every interval of the chain is a pair of grid multiples, so the
+    statements run on the scaled integers (``v`` stands for ``v / g``). Every rounding of the original, in order:
+
+    1. square(x):   low = floor(xl^2 / g), high = ceil(xh^2 / g)   (x >= 0: the squares of the endpoints)
+    2. add(1, .):   exact (a sum of grid multiples), no rounding
+    3. sqrt(.):     low = isqrt(al g) (floor), high = isqrt(ah g), plus 1 unless that square reaches ah g (ceil)
+    4. add(1, .):   exact
+    5. div(x, .):   low = floor(xl g / bh) (smallest quotient: largest divisor), high = ceil(xh g / bl)
+    6. the series' initial square(reduced), as in 1.; the series itself is ``_atan_series_on_grid``
+    7. mul(2, series): the original primitive.
+
+    The only guard is the argument check before the first charge, so None (it failed) leaves the engine untouched
+    for the original statements. After it nothing falls back: each of steps 1.-6. is charged immediately before its
+    integer computation, in the order of the original primitives, so a budget that runs out at a charge stops
+    before that step's arithmetic (in particular before ``math.isqrt``) exactly as the original primitive did. The
+    series and the final mul charge themselves.
+
+    The series' own magnitude guard (``dh / g <= 1/2``) cannot fail here, so there is no late check between the
+    charges: xl, xh in [0, g] gives al >= g, hence tl >= g and bl >= 2 g; with xh <= g and g even (bits > 0 for a
+    native engine) dh = ceil(xh g / bl) <= ceil(g / 2) = g / 2, also for x = [0, 1].
+    """
+    g, bits = engine.grid, engine.bits
+    if not 0 <= xl <= xh <= g:
+        return None
+    engine._charge()                                                          # square
+    sl, sh = (xl * xl) >> bits, -((-(xh * xh)) >> bits)                       # 1.
+    engine._charge()                                                          # add
+    al, ah = g + sl, g + sh                                                   # 2.
+    engine._charge()                                                          # sqrt
+    tl, th = math.isqrt(al * g), math.isqrt(ah * g)                           # 3.
+    if th * th < ah * g:
+        th += 1
+    engine._charge()                                                          # add
+    bl, bh = g + tl, g + th                                                   # 4.
+    engine._charge()                                                          # div
+    dl, dh = (xl * g) // bh, -((-(xh * g)) // bl)                             # 5.
+    engine._charge()                                                          # square (of the series)
+    ql, qh = (dl * dl) >> bits, -((-(dh * dh)) >> bits)                       # 6.
+    return engine.mul(2, _atan_series_on_grid(engine, Fraction(dh, g), dl, dh, ql, qh))     # 7.
+
+
+def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
+    """The loop of ``Canonical._sincos_uncached`` for the reduced interval [rl, rh] (scaled)."""
+    g, bits, charge = engine.grid, engine.bits, engine._charge
+    pl = ph = g                                        # power = 1
+    series = [0, 0, 0, 0]                              # cosine lo, hi, sine lo, hi
+    fact, m, mk = 1, max(abs(rl), abs(rh)), 1          # mk == m ** (n + 1) after the update below
+    for n in range(4 * bits):
+        charge()                                       # div
+        tl, th = pl // fact, -(-ph // fact)
+        charge()                                       # add (of the term, or of its negation)
+        i = 2 * (n % 2)                                # odd n: sine; the sign is + for n % 4 in (0, 1)
+        if n & 2:
+            series[i], series[i + 1] = series[i] - th, series[i + 1] - tl
+        else:
+            series[i], series[i + 1] = series[i] + tl, series[i + 1] + th
+        charge()                                       # mul
+        pl, ph = _grid_mul(pl, ph, rl, rh, bits)
+        fact *= n + 1
+        mk *= m
+        # tail = (m / g) ** (n + 1) / (n + 1)! <= 1 / (16 g)  <=>  m ** (n + 1) <= (n + 1)! * 2 ** (bits * n - 4)
+        if n > 3 and mk <= fact << (bits * n - 4):
+            pad = engine._remainder_padding(magnitude ** (n + 1) / fact)
+            sine = engine.add(Box(Fraction(series[2], g), Fraction(series[3], g)), pad)
+            cosine = engine.add(Box(Fraction(series[0], g), Fraction(series[1], g)), pad)
+            return ((sine, cosine), (cosine, engine.neg(sine)),
+                    (engine.neg(sine), engine.neg(cosine)), (engine.neg(cosine), sine))[quadrant % 4]
+    raise _BudgetExhausted()
+
+
 # Only immutable precision constants are shared. Preserve custom evaluators,
 # instance hooks and replaced arithmetic methods through the original route.
+_NATIVE_ROUND = Canonical._round
 _NATIVE_CANONICAL_CLASS = Canonical
 _NATIVE_CANONICAL_NAMESPACE = tuple(vars(Canonical).items())
+_NATIVE_CANONICAL_NAMES = tuple(name for name, _ in _NATIVE_CANONICAL_NAMESPACE)
+_NATIVE_CANONICAL_VALUES = tuple(value for _, value in _NATIVE_CANONICAL_NAMESPACE)
 _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
@@ -515,16 +824,16 @@ def _pi_cache_key(engine):
             or Fraction is not _NATIVE_FRACTION or exact is not _NATIVE_EXACT
             or type(_MAX_OPERATIONS) is not int):
         return None
-    for native, original in ((Box, _NATIVE_BOX_NAMESPACE),
-                             (Fraction, _NATIVE_FRACTION_NAMESPACE)):
+    # Each exact original name is looked up by ``get`` (a missing one yields None, which only an original None
+    # value matches) and its value compared by identity, in order, stopping at the first difference.
+    for native, names, values in ((Box, _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
+                                  (Fraction, *zip(*_NATIVE_FRACTION_NAMESPACE))):
         namespace = vars(native)
-        if (len(namespace) != len(original)
-                or any(namespace.get(name) is not value for name, value in original)):
+        if len(namespace) != len(names) or not all(map(is_, map(namespace.get, names), values)):
             return None
     namespace = vars(cls)
-    if (len(namespace) != len(_NATIVE_CANONICAL_NAMESPACE)
-            or any(namespace.get(name) is not value
-                   for name, value in _NATIVE_CANONICAL_NAMESPACE)):
+    if (len(namespace) != len(_NATIVE_CANONICAL_NAMES)
+            or not all(map(is_, map(namespace.get, _NATIVE_CANONICAL_NAMES), _NATIVE_CANONICAL_VALUES))):
         return None
     state = vars(engine)
     if type(state) is not dict or any(type(name) is not str for name in state):
