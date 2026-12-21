@@ -236,9 +236,12 @@ def test_module_function_matches_the_method():
 # ---------------------------------------------------------------- sample sets (contract-c-probe/RESULT.md)
 
 def test_adversarial_sample_counts_match_the_measurement():
+    # Refusals as measured (RESULT.md, on ad8583b).  Accepted counts are 768 higher since PR 86 (main
+    # b76799c): its certified swapped retry builds 48 cylinder-pair curves (8 joints) that ad8583b refused
+    # with NonparallelCylinderCertificateRefusal; all their 768 points are accepted.
     counts, refused, _times = _samples().run('adversarial')
-    assert counts[(1e-10, 'accepted')] == 1765 and counts[(1e-10, 'refused second_support')] == 123
-    assert counts[(1e-12, 'accepted')] == 1743 and counts[(1e-12, 'refused second_support')] == 145
+    assert counts[(1e-10, 'accepted')] == 1765 + 768 and counts[(1e-10, 'refused second_support')] == 123
+    assert counts[(1e-12, 'accepted')] == 1743 + 768 and counts[(1e-12, 'refused second_support')] == 145
     assert refused == {1e-10: 75, 1e-12: 76}
     assert not any('DIFFERS' in str(k) for k in counts)
 

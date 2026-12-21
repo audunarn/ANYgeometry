@@ -95,9 +95,11 @@ in absolute values), argued in the code but not machine-checked; the branch-piec
 | placed | 12896 | 0 | 0 |
 | walls | 3200 | 0 | 32 (16 curves), `branch_piece` |
 | rotated | 25200 | 502 off a support | 584 off a support |
-| adversarial | 1888 | 123 off a support | 145 off a support |
+| adversarial | 2656 | 123 off a support | 145 off a support |
 
-Every accepted value equals `evaluate(t)` bit for bit.
+Every accepted value equals `evaluate(t)` bit for bit. The adversarial set had 1888 points in the
+measurement; since PR 86 the cylinder-pair builder also builds 48 curves (8 joints) it refused
+before, adding 768 points, all accepted.
 
 ## Cost (known limit, owner decision 188)
 
