@@ -130,7 +130,43 @@ def test_retry_needs_a_decision_67_station():
         _match((C, C+9*T), (C,), grazing=False)
 
 
-def test_retry_keeps_refusing_when_two_answers_remain():
+def test_retry_keeps_refusing_when_no_drop_leaves_an_answer():
     # two strays either side of one contact, both 9x: no single drop leaves a corresponding answer
     with pytest.raises(R4MemberSupportRefusal):
         _match((C-9*T, C, C+9*T), (C,))
+
+
+def test_retry_keeps_refusing_when_two_answers_remain():
+    # Codex r1 LOW: dropping either end station leaves a corresponding answer; two answers, so no choice is made
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C-9*T, C+3*T, C+15*T), (C, C+6*T))
+
+
+def _table_match(stations, centres, table, span):
+    """``_match_branch`` with distances (in tol) given per (station index, root index); ``span`` for a run box."""
+    roots = tuple(Box(Fraction(c), Fraction(c)) for c in centres)
+
+    def distance(station, box):
+        s = stations.index(station)
+        for r, root in enumerate(roots):
+            if root is box:
+                return Fraction(table[s, r])*Fraction(T)
+        return Fraction(span)*Fraction(T)
+
+    def nearest(station, box):
+        return all(distance(station, box) < distance(station, other) for other in roots if other is not box)
+    return _match_branch(stations, roots, T, lambda s, b: (distance(s, b),), lambda: None,
+                         fold_end=lambda s: False, grazing=lambda s: True, nearest=nearest)
+
+
+def test_retry_keeps_the_dropped_station_contact_published():
+    # Codex r1 HIGH (its certify_branch_support repro, in table form): contacts at tau = -T (beyond the chart
+    # start) and 0; station 0 lies on the inner contact and 1.25 tol from the outer one, station 1/64 is a 9.06 tol
+    # grazing station nearest the outer one; the span is 5 tol.  Dropping 1/64 for the outer contact must not let
+    # station 0 serve only the inner contact while the outer one is skipped as beyond the chart.
+    stations = (0., 2.**-6)
+    table = {(0, 0): Fraction(5, 4), (0, 1): 0, (1, 0): Fraction(145, 16), (1, 1): 20}
+    with pytest.raises(R4MemberSupportRefusal):
+        _table_match(stations, (-T, 0.), table, span=5)
+    # control: with the run inside the branch bound, station 0 stands for both contacts and 1/64 is dropped
+    assert _table_match(stations, (-T, 0.), table, span=3) == (0.,)

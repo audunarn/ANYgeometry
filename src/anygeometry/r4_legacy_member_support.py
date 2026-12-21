@@ -502,7 +502,7 @@ complex point, see ``_certify_branch``) must lie for that end's station to stand
 
 
 def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
-                  fold_end=None, grazing=None, nearest=None, retry=True):
+                  fold_end=None, grazing=None, nearest=None, retry=True, required=frozenset()):
     """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
     (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
     only when they differ), a root beyond a chart end may be published by any station within the
@@ -529,6 +529,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
     bound = scale*Fraction(tolerance)
 
     def optional(root):
+        if id(root) in required:
+            return False
         return root.hi < 0 or root.lo > 1 or id(root) in ghosts
 
     def at_end(station, root):
@@ -596,21 +598,23 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         # contact of this branch (not a ghost; it may lie a rounding beyond a chart end, as the tripod's face
         # 51 contact at 1 + 1.6e-17 does): the kept one within the branch bound, the dropped one a
         # decision-67 station of that contact (fold-end or grazing, within the wide bound, proved nearest to
-        # it).  The rest must then correspond as main's own answer would; exactly one such answer is
-        # published, else the refusal stands.
+        # it).  The rest must then correspond as main's own answer would, with that contact required (never
+        # skipped as beyond a chart end), so the dropped station's contact stays published; exactly one such
+        # answer is published, else the refusal stands.
         answers = set()
         for i in range(len(published)-1):
             for drop, keep in ((i, i+1), (i+1, i)):
-                if not any(id(roots[j]) not in ghosts and fits(keep, j) and fits_wide(drop, j)
-                           for j in range(len(roots))):
-                    continue
                 reduced = published[:drop]+published[drop+1:]
-                try:
-                    _match_branch(reduced, roots, tolerance, residual, check, scale=scale, ghosts=ghosts,
-                                  fold_end=fold_end, grazing=grazing, nearest=nearest, retry=False)
-                except R4MemberSupportRefusal:
-                    continue
-                answers.add(reduced)
+                for j in range(len(roots)):
+                    if id(roots[j]) in ghosts or not (fits(keep, j) and fits_wide(drop, j)):
+                        continue
+                    try:
+                        _match_branch(reduced, roots, tolerance, residual, check, scale=scale, ghosts=ghosts,
+                                      fold_end=fold_end, grazing=grazing, nearest=nearest, retry=False,
+                                      required=frozenset((id(roots[j]),)))
+                    except R4MemberSupportRefusal:
+                        continue
+                    answers.add(reduced)
         if len(answers) == 1:
             return answers.pop()
     _refuse("published stations do not correspond to the exact roots within the bound")
