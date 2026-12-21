@@ -7,6 +7,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
+- Checked evaluation (contract C, owner decisions 184 and 185). `evaluate_checked(t, tolerance)`
+  on `CylinderIntersectionCurve`, `QuadricIntersectionCurve` and `BezierQuadricCurve` returns
+  `evaluate(t)` bit for bit after checking each returned point: within `tolerance` of both
+  supports and on its branch piece (within `tolerance`, or `4*sqrt(r_small*tolerance)` past a
+  fold); otherwise it raises `CheckedEvaluationRefusal` (a `GeometryError`). Nothing is promised
+  between checked points. `evaluate()` and planning are unchanged; the `roots_on` and
+  member-support certificates are now documented as statements about the exact curve. Known
+  limit: tall or wide Bezier walls against a pipe at tolerance 1e-12 have fold-end points that
+  are refused although within tolerance (32 points on 16 curves of the sample). Cost (known
+  limit): the curve's exact data is built in each call (no cache), so a scalar call costs about
+  0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
+  array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
+
 - R4 certified cylinder and cone decisions (PR 70, final fixes PR 72). The full R4 routes are
   opt-in context managers, off by default, but some default answers changed and some inputs
   are refused with typed errors (`TrimMembershipRefusal`, `AngularPatchRefusal`,

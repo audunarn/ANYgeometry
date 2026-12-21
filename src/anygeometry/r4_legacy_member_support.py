@@ -55,6 +55,13 @@ unchanged.
 
 No float midpoint of a root bracket is published: the published stations are
 main's floats, only checked here.
+
+Scope (contract C, owner decision 184): where the member curve is an
+intersection-curve branch, "curve point" and "this branch" above mean the exact
+curve (the exact branch over the stored chart), not the float points its
+``evaluate()`` returns, which may lie off the supports on some fold charts.  A
+numerical promise about points handed out is made only by
+``evaluate_checked`` (``anygeometry.checked_evaluation``), point by point.
 """
 
 from contextlib import contextmanager
