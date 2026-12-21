@@ -502,7 +502,7 @@ complex point, see ``_certify_branch``) must lie for that end's station to stand
 
 
 def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
-                  fold_end=None, grazing=None, nearest=None, retry=True, required=frozenset()):
+                  fold_end=None, grazing=None, nearest=None, retry=True, bind=None):
     """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
     (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
     only when they differ), a root beyond a chart end may be published by any station within the
@@ -528,10 +528,14 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         _refuse("published stations are not strictly increasing")
     bound = scale*Fraction(tolerance)
 
-    def optional(root):
-        if id(root) in required:
-            return False
-        return root.hi < 0 or root.lo > 1 or id(root) in ghosts
+    if bind is None:
+        def optional(root):
+            return root.hi < 0 or root.lo > 1 or id(root) in ghosts
+    else:
+        bound_station, bound_root = bind     # decision 192 re-match: the kept station alone covers its contact
+
+        def optional(root):
+            return root is not roots[bound_root] and (root.hi < 0 or root.lo > 1 or id(root) in ghosts)
 
     def at_end(station, root):
         end = Fraction(station)
@@ -571,6 +575,10 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         # inside a run is covered by it without being published (it needs no station)
         return k == j or within(published[i], Box(roots[j].lo, roots[k].hi))
 
+    def bound(i, j, k):
+        # station i may cover roots j..k only if it is the bound station exactly when they include its root
+        return (i == bound_station) == (j <= bound_root <= k)
+
     def ok(i, j, covered):
         key = (i, j, covered)
         if key in memo:
@@ -581,11 +589,11 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
             result = False
         else:
             result = (optional(roots[j]) or covered) and ok(i, j+1, False)
-            if not result and not covered and fits_wide(i, j):
+            if not result and not covered and fits_wide(i, j) and (bind is None or bound(i, j, j)):
                 result = ok(i+1, j+1, False)        # decision 67: one station for one contact
             k = j
             while not result and k < len(roots) and (fits(i, k) or (k > j and id(roots[k]) in ghosts)):
-                if run_fits(i, j, k):
+                if run_fits(i, j, k) and (bind is None or bound(i, j, k)):
                     result = ok(i+1, k+1, False) or ok(i+1, k, True)
                 k += 1
         memo[key] = result
@@ -599,8 +607,9 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         # 51 contact at 1 + 1.6e-17 does): the kept one within the branch bound, the dropped one a
         # decision-67 station of that contact (fold-end or grazing, within the wide bound, proved nearest to
         # it).  The rest must then correspond as main's own answer would, with that contact required (never
-        # skipped as beyond a chart end), so the dropped station's contact stays published; exactly one such
-        # answer is published, else the refusal stands.
+        # skipped as beyond a chart end) and covered by the kept station and no other, so the dropped
+        # station's contact stays published by the station that justified the drop; exactly one such answer
+        # is published, else the refusal stands.
         answers = set()
         for i in range(len(published)-1):
             for drop, keep in ((i, i+1), (i+1, i)):
@@ -611,7 +620,7 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
                     try:
                         _match_branch(reduced, roots, tolerance, residual, check, scale=scale, ghosts=ghosts,
                                       fold_end=fold_end, grazing=grazing, nearest=nearest, retry=False,
-                                      required=frozenset((id(roots[j]),)))
+                                      bind=(keep if keep < drop else keep-1, j))
                     except R4MemberSupportRefusal:
                         continue
                     answers.add(reduced)

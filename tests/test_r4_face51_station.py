@@ -142,6 +142,13 @@ def test_retry_keeps_refusing_when_two_answers_remain():
         _match((C-9*T, C+3*T, C+15*T), (C, C+6*T))
 
 
+def test_retry_keeps_the_dropped_station_contact_on_the_kept_station():
+    # Codex r2 MEDIUM: contacts at C and C+6T, stations C-12T, C-8T, C+3T.  Dropping C-8T is justified by C+3T
+    # (3 tol from C); the reduced answer must not publish C through the farther 12 tol station C-12T instead.
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C-12*T, C-8*T, C+3*T), (C, C+6*T))
+
+
 def _table_match(stations, centres, table, span):
     """``_match_branch`` with distances (in tol) given per (station index, root index); ``span`` for a run box."""
     roots = tuple(Box(Fraction(c), Fraction(c)) for c in centres)
