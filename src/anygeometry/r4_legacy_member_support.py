@@ -68,11 +68,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
 from fractions import Fraction
-from math import comb
+from math import comb, isfinite
 
+from . import exact_predicates as _predicates
 from .analytic_roots import isolate_real_roots
 from .errors import GeometryError
-from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact_vector
+from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, _pi_cache_key, exact_vector
 from .r4_support_events import (R4SupportRefusal, _harmonic_coefficients, _power_coefficients, bezier_power,
                                 _radial_data, _radial_point)
 
@@ -148,19 +149,80 @@ def solve_contexts(state=None):
 
 def outside_solve(callback):
     """``callback`` run with no solve snapshot: a caller's cancellation check is not part of the solve, so a
-    query it makes (reentrant) reads the live state, and a context it copies holds no snapshot."""
+    query it makes (reentrant) reads the live state, and a context it copies holds no snapshot.  It runs without
+    the attempt's band walks (``_arrangement_band_scope``) too: a query it makes reuses nothing of the attempt."""
     if callback is None:
         return None
 
     def unsnapshotted(*args, **kwargs):
-        if _SOLVE_CONTEXTS.get() is None:
+        if _SOLVE_CONTEXTS.get() is None and _BAND_WALKS.get() is None:
             return callback(*args, **kwargs)
-        token = _SOLVE_CONTEXTS.set(None)
+        tokens = ((_SOLVE_CONTEXTS, _SOLVE_CONTEXTS.set(None)), (_BAND_WALKS, _BAND_WALKS.set(None)))
         try:
             return callback(*args, **kwargs)
         finally:
-            _SOLVE_CONTEXTS.reset(token)
+            for variable, token in reversed(tokens):
+                variable.reset(token)
     return unsnapshotted
+
+
+#: The completed band walks of one arrangement attempt (``_arrangement_band_scope``): a per-attempt ``_BandWalks``
+#: store, or ``None`` (the default, and every standalone query).  Like the solve snapshot it is a ContextVar holding
+#: an object that is marked finished (and emptied) on exit, so a context copied during the attempt keeps nothing
+#: past its end, and the caller's callbacks (``outside_solve``) run without it.
+_BAND_WALKS = ContextVar("r4_member_band_walks", default=None)
+#: Most whole band walks one attempt keeps (each is at most ``BAND_BOXES`` small integers).
+_BAND_WALKS_LIMIT = 16
+
+
+class _BandWalks:
+    """One attempt's completed band walks: ``{fingerprint: per-box decided level}``; ``finished`` after the attempt."""
+    __slots__ = ("traces", "pins", "finished")
+
+    def __init__(self):
+        # ``pins`` keep alive the objects whose ``id`` is part of a stored key (see ``_band_fingerprint``)
+        self.traces, self.pins, self.finished = {}, [], False
+
+
+def _active_band_walks():
+    store = _BAND_WALKS.get()
+    return None if store is None or store.finished else store
+
+
+@contextmanager
+def _arrangement_band_scope(reuse=True):
+    """Isolate the completed proofs of one arrangement attempt, including from any enclosing attempt.
+
+    An explicit predicate budget masks the parent store without opening a new one. Clear the store on exit
+    so a copied context cannot retain the proofs when the attempt ends or is cancelled.
+    """
+    store = _BandWalks() if reuse else None
+    token = _BAND_WALKS.set(store)
+    try:
+        yield store
+    finally:
+        if store is not None:
+            store.finished = True
+            store.traces.clear()
+            store.pins.clear()
+        _BAND_WALKS.reset(token)
+
+
+def _outside_band_walks(callback):
+    """``callback`` run without the band-walk store only: the solve snapshot stays as the caller has it (unlike
+    ``outside_solve``, which serves the member proofs' callbacks).  Reentrant; exceptions pass through unchanged."""
+    if callback is None:
+        return None
+
+    def without_walks(*args, **kwargs):
+        if _BAND_WALKS.get() is None:
+            return callback(*args, **kwargs)
+        token = _BAND_WALKS.set(None)
+        try:
+            return callback(*args, **kwargs)
+        finally:
+            _BAND_WALKS.reset(token)
+    return without_walks
 
 
 def _r4_contexts_off():
@@ -1335,18 +1397,61 @@ def _contact(data, engine, root, other_form):
     return tuple(engine.add(p[i], engine.mul(s, d[i])) for i in range(3)), side
 
 
-def _branch_points(data, engine, box):
+def _branch_points(data, engine, box, share=None):
     """Reference points of the branch itself over a parameter box (for a cluster's whole span)."""
-    _u, p, d, s = _branch_ruling(data, engine, box)
+    _u, p, d, s = _branch_ruling(data, engine, box, *(() if share is None else (share,)))
     return tuple(engine.add(p[i], engine.mul(s, d[i])) for i in range(3))
 
 
-def _branch_ruling(data, engine, box):
-    """The ruling parameter box, ruling boxes ``p``, ``d`` and the branch's ``s`` over a chart box."""
+class _BandRuling:
+    """The ruling and ``Q2`` enclosures of one chart box on one fresh engine of a non-angular branch, formed once
+    for the several readers of one ``_prove_branch_band`` iteration (see ``_ruling_enclosures``)."""
+    __slots__ = ("data", "engine", "box", "found", "charges")
+
+    def __init__(self, data, engine, box):
+        self.data, self.engine, self.box, self.found, self.charges = data, engine, box, None, 0
+
+    def admits(self, data, engine, box):
+        """Whether ``data`` (this branch or its sibling copy), ``engine`` and ``box`` are the very ones shared."""
+        own = self.data
+        return (engine is self.engine and box is self.box and type(data) is type(own) and not data.angular
+                and data.start is own.start and data.sweep is own.sweep and data.power is own.power
+                and data.direction is own.direction and data.second_form is own.second_form)
+
+
+def _band_ruling(data, engine, box):
+    """A ``_BandRuling`` for this iteration, or ``None`` (the readers then form everything themselves) unless the
+    branch is non-angular and ``engine`` is a plain ``Canonical`` (no subclass, hook or replaced primitive)."""
+    if (data.angular or type(data) is not _Branch or _pi_cache_key(engine) is None
+            or type(engine.operations) is not int):
+        return None
+    return _BandRuling(data, engine, box)
+
+
+def _ruling_enclosures(data, engine, box, share=None):
+    """``(u, p, d, (a2, b2, c2))``: the ruling parameter box, the ruling boxes and the ``Q2`` coefficient boxes
+    over a chart box.  With the iteration's ``share`` the first reader forms them and records the charges it made;
+    a later reader of the same box on the same engine gets them back after the same charges, replayed through
+    ``engine._charge`` (so the operation count, and the operation at which the budget is exhausted, are those of
+    forming them again).  Only a completed formation is kept: a ``_BudgetExhausted`` leaves nothing behind."""
+    if share is not None and share.admits(data, engine, box):
+        if share.found is not None:
+            for _ in range(share.charges):
+                engine._charge()
+            return share.found
+        before = engine.operations
+        found = _ruling_enclosures(data, engine, box)
+        share.found, share.charges = found, engine.operations-before
+        return found
     lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
     u = engine.box(lo, hi)
     p, d = data.ruling_boxes(engine, u)
-    a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+    return u, p, d, data.abc_boxes(engine, data.second_form, p, d)
+
+
+def _branch_ruling(data, engine, box, share=None):
+    """The ruling parameter box, ruling boxes ``p``, ``d`` and the branch's ``s`` over a chart box."""
+    u, p, d, (a2, b2, c2) = _ruling_enclosures(data, engine, box, share)
     if data.linear2:
         s = engine.neg(engine.div(c2, b2))
     else:
@@ -1433,12 +1538,16 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
     # sqrt(Delta - Delta(anchor)), which the root boxed here is not.  And only where every ruling of the
     # chart is proved real: elsewhere the evaluator clamps the radical and the loop below skips the box.
     plane = None
-    if (other.kind == "plane" and not data.angular and data.curve.parameterization == "linear"
-            and len(data.power) == 2):
+    affine = (other.kind == "plane" and not data.angular and data.curve.parameterization == "linear"
+              and len(data.power) == 2)
+    if affine:
         a, b, c = data.abc_polynomials(other_form)
         if _pzero(a) and len(b) == 1 and _real_over_chart(data, check):
             plane = b[0], c
     quotient = _BandQuotient(data, other_form)
+    # Within one arrangement attempt a whole walk completed earlier on identical exact inputs is replayed (its
+    # polls at their own positions, its per-box outcomes taken from the record) instead of recomputed.
+    walk = _band_walk(data, other_form, limit, plane, pieces) if affine else None
     pending = [(0, Box(Fraction(k, pieces), Fraction(k+1, pieces))) for k in reversed(range(pieces))]
     budget = BAND_BOXES
     while pending:
@@ -1447,14 +1556,26 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
         if budget < 0:
             _refuse("the branch is not proved within the tolerance band of the support (box budget)")
         decided = False
-        for level in (range(L_MAX+1) if depth == 0 else (0, L_MAX)):
+        for index, level in enumerate(range(L_MAX+1) if depth == 0 else (0, L_MAX)):
             check()
             engine = Canonical(level)
+            share = _band_ruling(data, engine, box)
+            if share is None:
+                # Recheck the actual engine after each poll. Neither replay nor record a mixed walk.
+                walk = None
+            if walk is not None:
+                known = walk.step(index)            # None: not replayed here, compute below
+                if known is not None:
+                    if known:
+                        decided = True
+                        break
+                    continue
+            extra = () if share is None else (share,)
             try:
-                if depth and quotient.complex(engine, box):
+                if depth and quotient.complex(engine, box, *extra):
                     decided = True      # no real branch point on this box (a sliver past a fold end)
                     break
-                u, p, d, root = _branch_ruling(data, engine, box)
+                u, p, d, root = _branch_ruling(data, engine, box, *extra)
                 value = _form_value(engine, difference,
                                     tuple(engine.add(p[i], engine.mul(root, d[i])) for i in range(3)))
                 if max(value.lo*value.lo, value.hi*value.hi) <= limit:
@@ -1474,7 +1595,7 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
             if depth == 0 and level < L_MAX:
                 continue        # the original 16-piece proof first, at every level (its outcomes unchanged)
             try:
-                lower, upper, real = quotient.bounds(engine, box)
+                lower, upper, real = quotient.bounds(engine, box, *extra)
             except _BudgetExhausted:
                 continue
             if upper <= limit:
@@ -1483,6 +1604,8 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
             if real and lower > limit:
                 # every ruling of the box has a real branch point (B^2 - 4AC > 0 proved), all outside
                 _refuse("the branch is proved outside the residual tolerance band |Q|/scale <= tol of the support")
+        if walk is not None:
+            walk.box_done(index if decided else -1)
         if decided:
             continue
         if depth == BAND_DEPTH:
@@ -1490,6 +1613,117 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
         middle = (box.lo+box.hi)/2
         pending.append((depth+1, Box(middle, box.hi)))
         pending.append((depth+1, Box(box.lo, middle)))
+    if walk is not None:
+        walk.finish()
+
+
+def _frozen_exact(value):
+    """The exact content of ``value`` (numbers, ``None``, tuples and lists of them) as an immutable, lossless,
+    type-tagged tuple; anything else is not admitted."""
+    kind = type(value)
+    if kind is Fraction:
+        return "q", value.numerator, value.denominator
+    if kind is int or kind is bool:
+        return kind.__name__, value
+    if kind is float:
+        return ("f",)+value.as_integer_ratio() if isfinite(value) else _unfrozen()
+    if value is None:
+        return ("n",)
+    if kind is tuple or kind is list:
+        return kind.__name__, tuple(_frozen_exact(item) for item in value)
+    return _unfrozen()
+
+
+def _unfrozen():
+    raise TypeError("not plain exact content")
+
+
+def _band_fingerprint(data, other_form, limit, plane, pieces):
+    """``(key, anchors)`` of everything one band walk of a non-angular affine branch against a plane reads, or ``None``
+    when any of it cannot be read as plain content (the walk is then never reused).  Read live, so a change made at a
+    poll shows.  The key holds only ints, strings and tuples of them: the integer settings the walk runs under (each
+    must be a plain ``int``), the ``id`` of every object its arithmetic is made of (``anchors``: the canonical engine
+    class, the grid function, the proof's own functions), and the exact content of its inputs.  No member of the key
+    is a caller's object, so no equality or hash of a caller's runs; the walk holds the anchors alive (and the store
+    pins those of a stored key), so an ``id`` in a key cannot be another object's."""
+    try:
+        values = (BAND_DEPTH, BAND_BOXES, L_MAX, _predicates.L_MAX, _predicates._MAX_OPERATIONS,
+                  _predicates._BASE_BITS, _predicates._LEVEL_BITS)
+        if any(type(value) is not int for value in values):
+            return None
+        anchors = (_predicates.grid_bits, Canonical, _Branch.ruling_boxes, _Branch.abc_boxes, _branch_ruling,
+                   _branch_points, _form_value, _ruling_enclosures, _BandQuotient.complex, _BandQuotient.bounds)
+        return ((values, tuple(id(anchor) for anchor in anchors),
+                 _frozen_exact((data.start, data.sweep, data.branch, data.linear2, data.power, data.direction,
+                                data.second_form, other_form, limit, plane, pieces))),
+                anchors)
+    except Exception:
+        return None
+
+
+class _BandWalk:
+    """The reuse of whole band walks inside one arrangement attempt (``_arrangement_band_scope``).
+
+    A walk is a deterministic function of its fingerprint (``_band_fingerprint``): the exact inputs and settings.
+    The first complete, successful walk of a fingerprint records, per popped box in order, the index of the level
+    that decided it (``-1``: split).  A later walk of the same fingerprint replays that record: the loop, its
+    polls and its budget and depth refusals are the original ones; only the per-level arithmetic is skipped.  The
+    fingerprint is read again after every poll (the only place caller code runs): at any difference the walk
+    computes from there on, as the original does, and nothing of it is recorded.  Refusals, cancellations and every
+    other exception end a walk without a record.  A walk whose store has been closed (a context copied during the
+    attempt outliving it) neither replays nor records from then on."""
+    __slots__ = ("store", "key", "anchors", "current", "trace", "recorded", "position")
+
+    def __init__(self, store, key, anchors, current):
+        self.store, self.key, self.anchors, self.current = store, key, anchors, current
+        self.trace = store.traces.get(key)
+        self.recorded = [] if self.trace is None else None
+        self.position = 0
+
+    def step(self, index):
+        """After the poll at level ``index`` of a box: whether the record decides (``True``) or defers (``False``)
+        that level, or ``None`` where the level is to be computed."""
+        if self.trace is None and self.recorded is None:
+            return None
+        if (self.store.finished or self.current() != self.key
+                or (self.trace is not None and self.position >= len(self.trace))):
+            self.trace = self.recorded = None
+            return None
+        return None if self.trace is None else index == self.trace[self.position]
+
+    def box_done(self, index):
+        if self.recorded is not None:
+            self.recorded.append(index)
+        elif self.trace is not None:
+            self.position += 1
+
+    def finish(self):
+        """The walk completed: keep its record (bounded, and only if nothing changed under it)."""
+        store = self.store
+        if (self.recorded is not None and not store.finished and len(store.traces) < _BAND_WALKS_LIMIT
+                and self.key not in store.traces
+                and self.current() == self.key):
+            store.traces[self.key] = tuple(self.recorded)
+            store.pins.append(self.anchors)
+
+
+def _band_walk(data, other_form, limit, plane, pieces):
+    """Start a candidate walk only for ordinary inputs inside an attempt with both R4 contexts off.
+
+    The live engine still has to pass the same admission test as a shared ruling after each check.
+    """
+    store = _active_band_walks()
+    if (store is None or type(data) is not _Branch or not _r4_contexts_off()
+            or Canonical is not _predicates.Canonical):
+        return None
+
+    def current():
+        found = _band_fingerprint(data, other_form, limit, plane, pieces)
+        return None if found is None else found[0]
+    found = _band_fingerprint(data, other_form, limit, plane, pieces)
+    if found is None:
+        return None
+    return _BandWalk(store, found[0], found[1], current)
 
 
 class _BandQuotient:
@@ -1529,17 +1763,15 @@ class _BandQuotient:
             raise _BudgetExhausted()            # x = tan(u/2) is monotonic only away from u = pi
         return ends[0].lo, ends[1].hi
 
-    def complex(self, engine, box):
+    def complex(self, engine, box, share=None):
         """Whether ``B2^2 - 4 A2 C2 < 0`` is proved on the whole box: the branch has no real point there."""
         data = self.data
         if data.linear2:
             return False
-        lo, hi = sorted((data.start+data.sweep*box.lo, data.start+data.sweep*box.hi))
-        p, d = data.ruling_boxes(engine, engine.box(lo, hi))
-        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+        _u, _p, _d, (a2, b2, c2) = _ruling_enclosures(data, engine, box, share)
         return engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).hi < 0
 
-    def bounds(self, engine, box):
+    def bounds(self, engine, box, share=None):
         """Bounds ``(lower, upper)`` of ``Q3^2`` at the real branch points over the chart box, and whether
         every ruling of the box is proved to have a real branch point (only then is ``lower`` a witness)."""
         data = self.data
@@ -1551,15 +1783,15 @@ class _BandQuotient:
         values = _bernstein(shifted)
         top = max(abs(v) for v in values)
         bottom = min(abs(v) for v in values) if min(values) > 0 or max(values) < 0 else Fraction(0)
-        u = engine.box(lo, hi)
-        p, d = data.ruling_boxes(engine, u)
-        a2, b2, c2 = data.abc_boxes(engine, data.second_form, p, d)
+        _u, _p, _d, (a2, b2, c2) = _ruling_enclosures(data, engine, box, share)
         if data.linear2:
             factor = b2 if self.zero3 else engine.square(b2)
             real = True                         # s = -C2/B2 with B2 != 0 (the factor excludes zero)
         else:
             real = engine.sub(engine.square(b2), engine.mul(4, engine.mul(a2, c2))).lo > 0
-            sibling = _form_value(engine, self.other_form, _branch_points(self.sibling, engine, box))
+            # the sibling's own root and sign are formed afresh; only its ruling and Q2 enclosures are shared
+            sibling = _form_value(engine, self.other_form,
+                                  _branch_points(self.sibling, engine, box, *(() if share is None else (share,))))
             factor = engine.mul(a2 if self.zero3 else engine.square(a2), sibling)
         if data.angular:
             x = engine.box(first, last)

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import tau
 
+from . import exact_predicates as _predicates
 from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
 from .branch_curves import BezierQuadricCurve
@@ -36,6 +37,7 @@ _STATION_ERROR = ContextVar("r4_angular_station_error", default=None)
 # is decided at the requested tolerance on every pass. ``None``: the band is the requested tolerance.
 _CLOSURE = ContextVar("r4_angular_closure", default=None)
 _SPAN_MEMO = 1 << 14     # entries per span before its memo is cleared
+_PATCH_MEMO = 1 << 11    # projections per loop (``AngularLoop._patch``) before its memo is cleared
 
 # Bound loops kept per chart (``AngularLoop.bind``).
 _CHART_BINDS = 512
@@ -843,6 +845,28 @@ def _local_patch(engine, chart, uv):
     # apex: the same exact formula, on the opposite nappe.
     radius = interval._add(engine.box(r0), interval._scale(v, r1-r0))
     return interval._product(radius, cosine), interval._product(radius, sine), interval._scale(v, chart.height)
+
+
+def _projection_inputs(chart):
+    """The stored scalars ``_local_patch`` reads, as a key of the memo of ``AngularLoop._patch``; ``None`` where the
+    projection may not be shared: a support that is not exactly a ``Cylinder`` or ``Cone`` (no user equality is
+    consulted), a scalar that is not a float, int or Fraction, or an attribute that is missing (the projection then
+    raises as before). A start angle or radius is read through ``exact``, so equal values are interchangeable; the
+    sweep and height scale boxes directly (a float is float arithmetic), so their types are part of the key."""
+    try:
+        support = chart.support
+        if type(support) is Cylinder:
+            values = support.start_angle, support.radius
+        elif type(support) is Cone:
+            values = support.start_angle, support.radius_start, support.radius_end
+        else:
+            return None
+        sweep, height = chart.sweep, chart.height
+    except AttributeError:
+        return None
+    if all(type(value) in (float, int, Fraction) for value in (*values, sweep, height)):
+        return values, type(sweep), sweep, type(height), height
+    return None
 
 
 # --------------------------------------------------------------------- shortcut envelope (owner decision 38)
@@ -1794,6 +1818,25 @@ class AngularLoop:
         if not any(a.hi < b.lo or b.hi < a.lo for a, b in zip(uv, enclosure, strict=True)):
             return False
         chart = self.chart
+        pi = None
+        # Axial shortcut (cylinders). The heights are strictly disjoint, so the full-turn copy test below does not
+        # apply, and a cylinder of radius r >= 0 (and ``radii.lo >= 0``, else the cone guard answers False) always
+        # reaches the final formula, which calls ``engine.pi()`` once (made here, at the same point, so its charge,
+        # refusal and state are the old ones; the formula then takes it from here). Its radial and angular terms
+        # (both radii non-negative, the sine factor non-negative) are not negative, so
+        # (1 - e) axial^2 > tolerance^2 decides True exactly as the whole formula does (it needs 1 - e > 0 as
+        # tolerance^2 >= 0); axial^2 is that of ``interval._square(axial).lo`` (the nearer end of the gap). Anything
+        # else, or any doubt (non-rational types, another support), runs the formula below unchanged.
+        below, above = uv[1], enclosure[1]
+        gap = (above.lo-below.hi if below.hi < above.lo
+               else below.lo-above.hi if above.hi < below.lo else None)
+        height = None if gap is None else chart.height
+        if (gap is not None and type(chart.support) is Cylinder and type(gap) in (Fraction, int)
+                and type(height) is Fraction and type(self.metric_error) is Fraction
+                and (radii is None or radii.lo >= 0) and exact(chart.support.radius) >= 0):
+            pi = engine.pi()
+            if (1-self.metric_error)*(gap*height)**2 > tolerance_squared:
+                return True
         if abs(chart.sweep) >= exact(tau) and not (uv[1].hi < enclosure[1].lo or enclosure[1].hi < uv[1].lo):
             # Full turn: the walk replaces an accepted box by a chord and every chart copy of the
             # query takes its side from that polygon, so no copy may lie in the box (Codex r9
@@ -1839,7 +1882,7 @@ class AngularLoop:
             first_radius = Box(-first_radius.hi, -first_radius.lo)
             angle = interval._add(angle, engine.pi())
         radial = interval._sub(first_radius, second_radius)
-        pi = engine.pi()
+        pi = engine.pi() if pi is None else pi
         turns = round(_midpoint(angle)/(2*_midpoint(pi)))
         if turns:
             # The query and the box lie in different chart copies: compare
@@ -1867,8 +1910,46 @@ class AngularLoop:
             return False
         if query == uv and all(value.lo == value.hi for value in query):
             return True
-        distance = _squared(engine, target, _local_patch(engine, self.chart, uv))
+        distance = _squared(engine, target, self._patch(engine, uv))
         return (1+self.metric_error)*distance.hi <= margin*margin
+
+    def _patch(self, engine, uv):
+        """``_local_patch(engine, chart, uv)``, replayed from the loop's memo when the same box was projected before.
+
+        Only a projection that succeeded is kept, under the exact bounds of ``uv`` (type and value), the engine level
+        (which fixes the grid), whether its ``pi`` was still unmade, and the projection's own inputs read now
+        (``_projection_inputs``: the support's start angle and radii, the chart's sweep and height), so a changed
+        shape parameter is another key; a projection that made ``pi`` is not kept (the next one, on an
+        engine with ``pi`` made, is). A hit replays the charges through the engine if they fit the budget. Otherwise
+        the projection is formed again, so a budget refusal falls at the same operation. The memo
+        is part of ``_memo``: dropped with the loop's other enclosures when its storage changes, and bounded."""
+        key = None
+        if (type(engine) is Canonical and type(uv) is tuple and len(uv) == 2
+                and all(type(box) is Box and type(box.lo) is Fraction and type(box.hi) is Fraction for box in uv)):
+            inputs = _projection_inputs(self.chart)
+            if inputs is not None:
+                key = (engine.level, engine._pi is None, engine.bits, engine.grid,
+                       uv[0].lo, uv[0].hi, uv[1].lo, uv[1].hi, inputs)
+        if key is None:
+            return _local_patch(engine, self.chart, uv)
+        patches = self._memo.get("patch")
+        found = None if patches is None else patches.get(key)
+        if found is not None:
+            patch, charged = found
+            if _replay_charges(engine, charged):
+                return patch
+            return _local_patch(engine, self.chart, uv)
+        unset, before = key[1], engine.operations
+        patch = _local_patch(engine, self.chart, uv)
+        # Kept only if the projection also ended within the operation limit (a fallback inside it may have
+        # recovered an overshoot, which a replay would not reproduce).
+        if (engine._pi is None) == unset and engine.operations <= _predicates._MAX_OPERATIONS:
+            if patches is None:
+                patches = self._memo["patch"] = {}
+            elif len(patches) >= _PATCH_MEMO:
+                patches.clear()
+            patches[key] = patch, engine.operations-before
+        return patch
 
 
 @dataclass(frozen=True, slots=True)
@@ -2323,6 +2404,12 @@ class ProbePieces(tuple):
     ``check`` given to ``probe_boundaries`` per piece)."""
 
     @property
+    def _lift_store(self):
+        """The lifts of span enclosures that the clearance walks of every probe on these pieces share
+        (``_span_uv``): private, bounded, and as long-lived as the pieces (and so their spans) it holds."""
+        return self.__dict__.setdefault("_lifts", {})
+
+    @property
     def axial_index(self):
         index = self.__dict__.get("_axial_index")
         if index is None:
@@ -2416,10 +2503,91 @@ def _segment_box(engine, start, end, lower, upper):
     return _hull(at(lower), at(upper))
 
 
+def _replay_charges(engine, count):
+    """Replay a completed calculation only if it fits. Otherwise let the original calculation run.
+
+    A trigonometric reduction may handle a budget exception internally. Never predict that path.
+    Only calls leaving pi unchanged are stored. As in the engine's series cache, each replayed
+    charge passes through the engine so it also reaches every enclosing function record.
+    """
+    if type(engine) is not Canonical or engine.operations+count > _predicates._MAX_OPERATIONS:
+        return False
+    for _ in range(count):
+        engine._charge()
+    return True
+
+
+#: Keys of the clearance loop's ``_memo`` that ``certified_left_probe`` sets for its walks (and removes after them).
+_STEP_SEGMENTS = "probe step segments"
+_SHARED_LIFTS = "probe lifts"
+#: Bounds: segment boxes of one probe step, and lifts shared by the probes on one ``ProbePieces``.
+_STEP_SEGMENT_BOXES = 1 << 13
+_PROBE_LIFTS = 1 << 12
+
+
+class _StepSegments:
+    """The segment enclosures of ONE probe step, shared by the walks of all its pieces. ``_segment_box`` reads only
+    the segment's ends and the parameter range (no engine, no charge, no refusal), so a box formed for one piece is
+    the box every other piece would form. Bound to the very boxes ``start`` and ``end`` of the step: a walk of any
+    other segment never reads it. Only the first ``_STEP_SEGMENT_BOXES`` ranges are kept."""
+
+    __slots__ = ("start", "end", "boxes")
+
+    def __init__(self, start, end, root):
+        self.start, self.end = start, end
+        self.boxes = {(Fraction(0), Fraction(1)): root}
+
+
+def _span_uv(engine, span, t, lifts, shared=None):
+    """``span.uv(engine, t)`` where a lift already formed for the same enclosure is reused.
+
+    The enclosure of the span over ``t`` is always formed by ``span._point`` (its memo hits charge nothing, as
+    before). Only the lift of that point is reused: a lift that succeeded is kept in ``lifts`` under the identity of
+    the point (held, so the identity is not reused), the engine level and whether its ``pi`` was still unmade; a
+    repeat charges exactly the operations the lift charged. A lift that makes ``pi`` is not kept (the next one,
+    on an engine with ``pi`` made, is); a refused lift is never kept, nor one that ended past the operation limit (a
+    fallback inside it may have recovered the overshoot, which a replay does not reproduce). A cylinder branch has
+    no point to key on.
+
+    Both the walk and the optional ``ProbePieces`` store check the live chart scalars, even on a local hit:
+    a poll may have run between visits. Holding the frozen span and its point pins their identities. A different
+    span (including its lift reference and chart copy) or a fresh point after a memo drop cannot hit."""
+    if type(span) is not _Span or span.kind == "cylinder_branch" or type(engine) is not Canonical:
+        return span.uv(engine, t)
+    inputs = _projection_inputs(span.chart)
+    if inputs is None:
+        return span.uv(engine, t)
+    point = span._point(engine, t)
+    unset = engine._pi is None
+    key = (id(span), span.copy, inputs, id(point), engine.level, engine.bits, engine.grid, unset)
+    found = lifts.get(key)
+    if found is None and shared is not None:
+        found = shared.get(key)
+    if found is not None and found[0] is span and found[1] is point and _replay_charges(engine, found[2]):
+        return found[3]
+    before = engine.operations
+    u, v = span._lifted(engine, point)
+    if span.copy:
+        u = interval._add(u, interval._scale(_period(engine, span.chart), span.copy))
+    if (engine._pi is None) == unset and engine.operations <= _predicates._MAX_OPERATIONS:
+        lifts[key] = (span, point, engine.operations-before, (u, v))
+        if shared is not None:
+            if len(shared) >= _PROBE_LIFTS:
+                shared.clear()
+            shared[key] = lifts[key]
+    return u, v
+
+
 def _piece_clear(clearance, start, end, piece, check):
     """Whether every patch point of the chart segment start-end is certified at a positive
     metric distance from every patch point of ``piece`` (a span, or a fixed connector box);
-    False when not proved within the walk bounds of this piece."""
+    False when not proved within the walk bounds of this piece.
+
+    Within one call the lift of a span enclosure formed before (``_span_uv``) and the segment enclosure of a
+    parameter range are reused; the operations charged, the renewal and every refusal are those of forming them
+    again. The loop memo of ``certified_left_probe`` may also hold the segment enclosures of this very segment
+    (``_StepSegments``) and the lifts of the pieces (``_SHARED_LIFTS``); a direct call on any other ``clearance``
+    forms its own."""
     if check is not None:
         check()
     if isinstance(piece, _Connector):
@@ -2428,6 +2596,13 @@ def _piece_clear(clearance, start, end, piece, check):
         return False
     engine = Canonical(1)
     fixed = not isinstance(piece, _Span)
+    memo = getattr(clearance, "_memo", None)
+    step, shared = (memo.get(_STEP_SEGMENTS), memo.get(_SHARED_LIFTS)) if type(memo) is dict else (None, None)
+    if type(step) is not _StepSegments or step.start is not start or step.end is not end:
+        step = None
+    if type(shared) is not dict:
+        shared = None
+    lifts, segments = {}, ({} if step is None else step.boxes)
     todo = [(Fraction(0), Fraction(1), Fraction(0), Fraction(1), 0)]
     visited = 0
     while todo:
@@ -2440,9 +2615,15 @@ def _piece_clear(clearance, start, end, piece, check):
             engine = Canonical(engine.level)
         s0, s1, t0, t1, depth = todo.pop()
         try:
-            box = piece if fixed else _hull(piece.uv(engine, engine.box(t0, t1)), piece.uv(engine, engine.box(t0)),
-                                            piece.uv(engine, engine.box(t1)))
-            if clearance._clear(engine, _segment_box(engine, start, end, s0, s1), box, 0):
+            box = piece if fixed else _hull(_span_uv(engine, piece, engine.box(t0, t1), lifts, shared),
+                                            _span_uv(engine, piece, engine.box(t0), lifts, shared),
+                                            _span_uv(engine, piece, engine.box(t1), lifts, shared))
+            segment = segments.get((s0, s1))
+            if segment is None:
+                segment = _segment_box(engine, start, end, s0, s1)
+                if len(segments) < _STEP_SEGMENT_BOXES:
+                    segments[s0, s1] = segment
+            if clearance._clear(engine, segment, box, 0):
                 continue
         except _BudgetExhausted:
             pass
@@ -2486,28 +2667,45 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
         index = _AxialIndex([piece for _, piece in boundaries], check)
     clearance = AngularLoop(chart, (), _metric_error(chart.support))
     construction, constructed, cleared, undecided = None, False, False, None
-    for steps in _PROBE_STEPS:
-        if check is not None:
-            check()
-        try:
-            station, probe = _left_probe_segment(chart, curve, tolerance, steps)
-        except TrimMembershipRefusal as refusal:
-            construction = construction or refusal
-            continue
-        constructed = True
-        # The v range of the walk's own segment enclosure (it contains each segment piece the walk forms).
-        span = _segment_box(None, station, probe, Fraction(0), Fraction(1))[1]
-        candidates = (boundaries[position] for position in index.query(span.lo, span.hi))
-        if not all(_piece_clear(clearance, station, probe, piece, check)
-                   for edge, piece in candidates if edge is None or edge != source):
-            continue
-        cleared = True
-        try:
-            decision = decide(probe)
-        except TrimMembershipRefusal as refusal:
-            decision, undecided = None, undecided or refusal
-        if decision is not None:
-            return decision
+    # The walks of this call's pieces share the segment enclosures of their step and, on ``ProbePieces``, the lifts
+    # of the pieces' spans (``_piece_clear``, ``_span_uv``). Both live in the short-lived clearance loop's memo
+    # only for the walks of the step / call.
+    shared = getattr(clearance, "_memo", None)
+    if type(shared) is not dict:
+        shared = {}                 # a clearance stand-in without a memo: its walks form everything themselves
+    if isinstance(boundaries, ProbePieces):
+        shared[_SHARED_LIFTS] = boundaries._lift_store
+    try:
+        for steps in _PROBE_STEPS:
+            shared.pop(_STEP_SEGMENTS, None)
+            if check is not None:
+                check()
+            try:
+                station, probe = _left_probe_segment(chart, curve, tolerance, steps)
+            except TrimMembershipRefusal as refusal:
+                construction = construction or refusal
+                continue
+            constructed = True
+            # The v range of the walk's own segment enclosure (it contains each segment piece the walk forms); the
+            # box is also the walks' segment enclosure of the whole parameter range.
+            root = _segment_box(None, station, probe, Fraction(0), Fraction(1))
+            span = root[1]
+            shared[_STEP_SEGMENTS] = _StepSegments(station, probe, root)
+            candidates = (boundaries[position] for position in index.query(span.lo, span.hi))
+            if not all(_piece_clear(clearance, station, probe, piece, check)
+                       for edge, piece in candidates if edge is None or edge != source):
+                continue
+            shared.pop(_STEP_SEGMENTS, None)
+            cleared = True
+            try:
+                decision = decide(probe)
+            except TrimMembershipRefusal as refusal:
+                decision, undecided = None, undecided or refusal
+            if decision is not None:
+                return decision
+    finally:
+        shared.pop(_STEP_SEGMENTS, None)
+        shared.pop(_SHARED_LIFTS, None)
     if not constructed:
         raise construction
     if undecided is not None:
