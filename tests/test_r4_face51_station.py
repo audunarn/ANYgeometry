@@ -180,13 +180,13 @@ def test_retry_keeps_the_dropped_station_contact_on_the_kept_station():
         _match((C-12*T, C-8*T, C+3*T), (C, C+6*T))
 
 
-def _short_chart(T, h, A=4207500.):
+def _short_chart(T, h, A=4207500., k=5.):
     """Codex r3/r4: a parabolic branch against a plane on a plane-ruled chart of t-length ``h`` (units of T)."""
     first = PlaneRuledSupport(base=(-16*T, 0., 0.), directrix_vector=(1., 0., 0.), ruling=(0., 1., 0.), t0=0.,
                               length=16*T/h)
     second = QuadricSupport("general", matrix=(-A/T, 0., 0., 0., 0., 0., 0., 0., 0.),
-                            linear=(-(A*13/8-5)/2, .5, 0.), constant=(A*21/8-5)*T)
-    plane = QuadricSupport("plane", origin=(T, 0., 0.), axis=(5., 1., 100.))
+                            linear=(-(A*13/8-k)/2, .5, 0.), constant=(A*21/8-k)*T)
+    plane = QuadricSupport("plane", origin=(T, 0., 0.), axis=(k, 1., 100.))
     return BezierQuadricCurve(first, second, h, h, branch=1, parameterization="linear"), plane
 
 
@@ -235,6 +235,31 @@ def test_retry_needs_a_proof_not_a_window_angular():
     assert circle._legacy_roots_on(other, tolerance=1e-13) == (0.0, 0.11246559239452834)
     with pytest.raises(R4MemberSupportRefusal):
         circle.roots_on(other, tolerance=1e-13)
+
+
+def test_documented_limit_decision_196_a_station_main_seeded_from_an_optional_contact_may_be_dropped():
+    """DOCUMENTED LIMIT (owner decision 196, Codex r6), pinned as the intended behaviour, not a defect.
+
+    Main's clip (angular) or Newton polish (Bezier) carries a station seeded by a contact beyond the chart end
+    more than 16 tol away from it, to within 16 tol of an inner contact that another station publishes within
+    4 tol.  The retry drops it: the answer satisfies the unchanged correspondence rule (a contact beyond the
+    chart end is optional for every answer), and the dropped station is proved a duplicate of the held contact
+    and farther than 16 tol from every other exact common point.  "No contact loses its publication" is the
+    geometric contract; the contact main's float seed came from (provenance) is not tracked.  Main refuses
+    both inputs."""
+    from anygeometry.quadric_algebra import RuledSupport
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    T = 2.**-10
+    curve, plane = _short_chart(T, 2.**-38, k=8.)
+    assert curve._legacy_roots_on(plane, tolerance=T) == (0.0625, 0.06250004457785736)
+    assert curve.roots_on(plane, tolerance=T) == (0.0625,)
+    circle = QuadricIntersectionCurve(RuledSupport((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.),
+                                      QuadricSupport("plane", origin=(0., 0., 0.), axis=(0., 0., 1.)), 0., 8e-12)
+    e, i = 1.00000001e-12, 3e-13
+    other = QuadricSupport("general", matrix=(0., 0., 0., 0., 1., 0., 0., 0., 0.), linear=(0., (e-i)/2, 5e-12),
+                           constant=-e*i)
+    assert circle._legacy_roots_on(other, tolerance=5e-14) == (0.0, 0.037414515929867775)
+    assert circle.roots_on(other, tolerance=5e-14) == (0.037414515929867775,)
 
 
 def _table_match(stations, centres, table, span):

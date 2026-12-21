@@ -616,6 +616,10 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
         # need not hold every root main seeds from (its float windows and witnesses), so ``isolated`` must also
         # prove every other exact common point anywhere farther than the wide bound from the dropped station.
         # Exactly one such answer is published, else the refusal stands.
+        # Documented limit (decision 196): "no contact loses its publication" is geometric.  A station main
+        # seeded from a contact beyond the chart end (optional for every answer) and clipped or polished more
+        # than the wide bound away from it may be dropped as a duplicate of a held contact; the contact a float
+        # seed came from is not tracked (test_documented_limit_decision_196_...).
         wide = FOLD_GRAZING_BOUND_SCALE*Fraction(tolerance)
         answers = set()
         for i in range(len(published)-1):
