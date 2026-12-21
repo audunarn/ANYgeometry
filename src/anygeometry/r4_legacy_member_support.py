@@ -502,7 +502,7 @@ complex point, see ``_certify_branch``) must lie for that end's station to stand
 
 
 def _match_branch(published, roots, tolerance, residual, check, scale=None, ghosts=frozenset(),
-                  fold_end=None, grazing=None, nearest=None):
+                  fold_end=None, grazing=None, nearest=None, retry=True):
     """``_match`` for branch stations (decision 49): one root may be published by consecutive stations
     (main keeps polished candidates of both branches that land within its 64 eps dedupe of each other
     only when they differ), a root beyond a chart end may be published by any station within the
@@ -515,7 +515,11 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
 
     ``fold_end(station)`` and ``grazing(station)`` name the stations of decision 67, which may stand for
     one contact (a ghost: fold-end only) within ``FOLD_GRAZING_BOUND_SCALE * tolerance``, when
-    ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``)."""
+    ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``).
+
+    Returns the stations to publish: ``published`` itself (the same object) when it corresponds, else, on
+    the refusal path only, main's tuple less one station of decision 192 (see ``_drop_duplicate``)."""
+    original = published
     scale = BRANCH_BOUND_SCALE if scale is None else scale
     published = tuple(published)
     if any(not 0 <= station <= 1 for station in published):
@@ -584,8 +588,32 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
                 k += 1
         memo[key] = result
         return result
-    if not ok(0, 0, False):
-        _refuse("published stations do not correspond to the exact roots within the bound")
+    if ok(0, 0, False):
+        return original
+    if retry:
+        # decision 192: main may publish one simple contact twice (a no-contact seed polished towards it and
+        # stopped short).  One station of a consecutive pair is dropped when both stand for the same single
+        # contact of this branch (not a ghost; it may lie a rounding beyond a chart end, as the tripod's face
+        # 51 contact at 1 + 1.6e-17 does): the kept one within the branch bound, the dropped one a
+        # decision-67 station of that contact (fold-end or grazing, within the wide bound, proved nearest to
+        # it).  The rest must then correspond as main's own answer would; exactly one such answer is
+        # published, else the refusal stands.
+        answers = set()
+        for i in range(len(published)-1):
+            for drop, keep in ((i, i+1), (i+1, i)):
+                if not any(id(roots[j]) not in ghosts and fits(keep, j) and fits_wide(drop, j)
+                           for j in range(len(roots))):
+                    continue
+                reduced = published[:drop]+published[drop+1:]
+                try:
+                    _match_branch(reduced, roots, tolerance, residual, check, scale=scale, ghosts=ghosts,
+                                  fold_end=fold_end, grazing=grazing, nearest=nearest, retry=False)
+                except R4MemberSupportRefusal:
+                    continue
+                answers.add(reduced)
+        if len(answers) == 1:
+            return answers.pop()
+    _refuse("published stations do not correspond to the exact roots within the bound")
 
 
 # -- general harmonics (for the quadric band of an arc) ------------------------------
@@ -1896,6 +1924,5 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         if vanishes(b2, 4):
             return not vanishes(c2, 4)
         return vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8)
-    _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
-                  fold_end=fold_end, grazing=grazing, nearest=nearest)
-    return published
+    return _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
+                         fold_end=fold_end, grazing=grazing, nearest=nearest)

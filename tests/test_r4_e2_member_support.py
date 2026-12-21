@@ -606,9 +606,11 @@ def test_slice2_decision_67_a_second_station_of_one_root_keeps_decision_49():
     other = .5+2*math.asin(.05)
     close = (.5-3*tol, .5+3*tol, other)
     assert certify_branch_support(curve, plane, tol, close, lambda: None) == close
-    for pair in ((.5-10*tol, .5+10*tol), (.5, .5+10*tol), (.5-10*tol, .5)):
-        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-            certify_branch_support(curve, plane, tol, (*pair, other), lambda: None)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, tol, (.5-10*tol, .5+10*tol, other), lambda: None)
+    # decision 192 (amends this pin): a 10 tol grazing station beside main's station at the contact is dropped
+    for pair in ((.5, .5+10*tol), (.5-10*tol, .5)):
+        assert certify_branch_support(curve, plane, tol, (*pair, other), lambda: None) == (.5, other)
 
 
 @pytest.mark.parametrize("before,gap", [(.1, 12), (2, 14), (5, 15), (4.98, 10)])

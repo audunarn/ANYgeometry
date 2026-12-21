@@ -1,0 +1,136 @@
+"""Tripod face 51: one exact contact published twice by main's legacy branch roots (face51-station).
+
+The plane-ruled branch on the arm-1 transition skin (cylinder of radius 6, inclined axis) meets the
+crossbeam skin (cylinder of radius 6 about -x) at its chart end u = 1: a simple root (Newton slope about
+-15.75). The resultant has two roots in the chart window: t = 0.69165..., a no-contact root (its point on
+this branch is 14 from the other cylinder; certify_branch_support counts it as a ghost), and the end root.
+Main's ``_polish_root`` carries the ghost seed tau = 0.93548... four Newton steps towards the end root and
+stops one step short, at 0.9999999995431175 (implicit distance 6.0e-10 <= tolerance 1e-9, 9.2e-9 from the
+contact). It is 4.6e-10 from the end root's own station 0.9999999999999998, beyond main's 64 eps dedupe,
+so main publishes two stations for one contact and decision 67 refuses that (the wide bound serves one
+station per contact; a contact published twice keeps 4 * tolerance).
+"""
+from fractions import Fraction
+
+import pytest
+
+from anygeometry.branch_curves import BezierQuadricCurve, QuadricSupport
+from anygeometry.exact_predicates import Box
+from anygeometry.plane_ruled import PlaneRuledSupport
+from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal, _match_branch
+
+H = float.fromhex
+TOLERANCE = 1e-9
+
+
+def _face51_branch():
+    first = PlaneRuledSupport(
+        base=(H("0x1.69bc181a36e2fp+5"), H("0x1.7cb6fee314e74p+2"), H("0x1.9497f27a3b778p+1")),
+        directrix_vector=(H("-0x1.41ca63ca4cae0p+3"), 0.0, H("0x1.41ca63ca4cadep+3")),
+        ruling=(H("0x1.40c7fac1d2c00p-5"), H("-0x1.30926582771f0p-2"), H("0x1.09be6b23fe600p-6")),
+        t0=H("-0x1.1b8c243c42b69p-1"), length=H("0x1.139cfadeb80eap+1"))
+    skin = QuadricSupport(kind="cylinder", origin=(H("0x1.979915335ea8ap+5"), 0.0, H("-0x1.76e73ffc1ea7cp+0")),
+                          axis=(H("-0x1.6a09e667f3bcep-1"), 0.0, H("0x1.6a09e667f3bccp-1")), radius=6.0)
+    curve = BezierQuadricCurve(first=first, second=skin, start=H("0x1.075e9eb49ca21p-2"),
+                               sweep=H("0x1.db90a588f72e9p-2"), branch=-1, parameterization="linear")
+    crossbeam = QuadricSupport(kind="cylinder", origin=(H("0x1.53e1db337db36p+5"), 0.0, 14.0),
+                               axis=(-1.0, 0.0, 0.0), radius=6.0)
+    return curve, crossbeam
+
+
+def test_legacy_publishes_the_end_contact_twice_from_a_ghost_seed():
+    """The mechanism, pinned on main's float answer (not a contract)."""
+    curve, crossbeam = _face51_branch()
+    assert curve._legacy_roots_on(crossbeam, tolerance=TOLERANCE) == (0.9999999995431175, 0.9999999999999998)
+
+
+def test_face51_end_contact_is_published_once():
+    """Regression: on main (ad8583b) this is the typed refusal 'published stations do not correspond'."""
+    curve, crossbeam = _face51_branch()
+    stations = curve.roots_on(crossbeam, tolerance=TOLERANCE)
+    assert len(stations) == 1
+    assert stations[0] >= 0.9999999999999998
+
+
+def test_face51_publishes_main_station_at_the_contact():
+    """Decision 192: the ghost-polished station is dropped, main's own station at the contact is kept."""
+    curve, crossbeam = _face51_branch()
+    assert curve.roots_on(crossbeam, tolerance=TOLERANCE) == (0.9999999999999998,)
+
+
+# -- decision 192 at the match rule: what the retry must keep refusing --------------------------------------------
+# Synthetic stations on a chart of unit speed: the residual of a station against a root is its distance to the
+# root's centre; nearest() compares against every root (a ghost included, as the real ``nearest`` does).
+
+T = 2.**-30                                     # tolerance (exact binary)
+C = 0.5
+
+
+def _match(stations, centres, *, ghosts=(), grazing=True, fold_end=False):
+    roots = tuple(Box(Fraction(c), Fraction(c)) for c in centres)
+    ghost_ids = frozenset(id(roots[i]) for i in ghosts)
+
+    def distance(station, box):
+        return abs(Fraction(station)-box.lo)
+
+    def residual(station, box):
+        return (distance(station, box),)
+
+    def nearest(station, box):
+        return all(distance(station, box) < distance(station, other) for other in roots if other is not box)
+    return _match_branch(stations, roots, T, residual, lambda: None, ghosts=ghost_ids,
+                         fold_end=lambda s: fold_end, grazing=lambda s: grazing, nearest=nearest)
+
+
+@pytest.mark.parametrize("stray_first", [True, False])
+def test_retry_drops_a_grazing_duplicate_of_one_contact(stray_first):
+    stations = (C-9*T, C) if stray_first else (C, C+9*T)
+    assert _match(stations, (C,)) == (C,)
+
+
+def test_retry_serves_a_contact_a_rounding_beyond_the_chart_end():
+    # face 51: the exact contact is at tau = 1 + 1.6e-17, the stations at 1 - 9 tol and 1 - 2 ulp
+    beyond = Fraction(1)+Fraction(1, 2**56)
+    assert _match((1-9*T, 1-2**-52), (beyond,)) == (1-2**-52,)
+
+
+def test_corresponding_stations_are_returned_unchanged():
+    stations = (C, C+3*T)                       # two genuine close contacts, each with its own station
+    assert _match(stations, (C, C+3*T)) is stations
+    stations = (C, C+T)                         # decision 49: one contact published twice within 4x keeps both
+    assert _match(stations, (C,)) is stations
+
+
+def test_retry_keeps_refusing_two_genuine_contacts_with_one_station_each_needed():
+    # the second station is a 9x grazing station of the first contact (nearest to it), but the second genuine
+    # contact 20x away then has no station: a naive merge would lose it
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C, C+9*T), (C, C+20*T))
+
+
+def test_retry_keeps_refusing_a_stray_beyond_the_wide_bound():
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C-20*T, C), (C,))
+
+
+def test_retry_keeps_refusing_a_stray_nearer_another_common_point():
+    # the stray is 9x from the contact but 7x from a ghost common point: it is not proved to stand for the contact
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C, C+9*T), (C, C+16*T), ghosts=(1,))
+
+
+def test_retry_keeps_refusing_a_station_far_from_every_contact():
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C, C+.25), (C,))
+
+
+def test_retry_needs_a_decision_67_station():
+    # neither grazing nor fold-end: the 9x stray keeps the refusal
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C, C+9*T), (C,), grazing=False)
+
+
+def test_retry_keeps_refusing_when_two_answers_remain():
+    # two strays either side of one contact, both 9x: no single drop leaves a corresponding answer
+    with pytest.raises(R4MemberSupportRefusal):
+        _match((C-9*T, C, C+9*T), (C,))
