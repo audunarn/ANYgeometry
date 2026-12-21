@@ -177,3 +177,16 @@ def test_retry_keeps_the_dropped_station_contact_published():
         _table_match(stations, (-T, 0.), table, span=5)
     # control: with the run inside the branch bound, station 0 stands for both contacts and 1/64 is dropped
     assert _table_match(stations, (-T, 0.), table, span=3) == (0.,)
+
+
+def test_retry_keeps_every_contact_of_the_dropped_station_published():
+    # Codex r3 HIGH (its roots_on repro, in table form): the dropped station is 10.8 tol from an inner contact and
+    # 10.9 tol from a contact just beyond the chart start; the kept station is on the inner contact but 21.75 tol
+    # from the outer one.  Dropping must not lose the outer contact: the kept station does not hold it.
+    stations = (2.**-5, 2.**-5+2.**-40)
+    table = {(0, 0): Fraction(87, 4), (0, 1): 0, (1, 0): Fraction(109, 10), (1, 1): Fraction(108, 10)}
+    with pytest.raises(R4MemberSupportRefusal):
+        _table_match(stations, (-T, 2.**-5), table, span=30)
+    # control: an outer contact beyond the wide bound of the dropped station is not its contact
+    table[1, 0] = 17
+    assert _table_match(stations, (-T, 2.**-5), table, span=30) == (2.**-5,)
