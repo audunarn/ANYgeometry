@@ -1513,7 +1513,9 @@ def _certify(first, second, result, tolerance, check, nodes):
                 below.add((b, lo, hi))
             return True
         return False
-    if nodes is not None and nodes != verdict.double_folds:
+    # Owner decision 187 (tripod arm-2 x arm-3 transitions): node treatment concerns the published curves and points
+    # only. An empty record has none; the checks below still prove that no material piece is left uncovered.
+    if nodes is not None and nodes != verdict.double_folds and (record.curves or record.points):
         raise NonparallelCylinderCertificateRefusal("node_identity", f"legacy {nodes}, exact {verdict.double_folds}")
     events, material = verdict.events, verdict.material
     n, pieces = len(events), len(material)

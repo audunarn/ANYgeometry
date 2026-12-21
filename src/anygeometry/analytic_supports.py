@@ -533,7 +533,19 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
 
 
 def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_check=None):
-    """All analytic nonparallel branches, or parallel generators/coincidence."""
+    """All analytic nonparallel branches, or parallel generators/coincidence.
+
+    Owner decision 187 (tripod mitres): where the nonparallel certificate refuses ``node_identity`` (and no opt-in is
+    on), the record built and proved in the swapped order is published before the refusal stands
+    (:func:`_certified_rescue`): its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
+    on the angle of ``second`` (the curve's ``first`` is this call's ``second``)."""
+    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue")
+
+
+def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mode):
+    """``mode``: ``"rescue"`` (the public route) or ``"certified"`` (the swapped retry of
+    :func:`_certified_rescue`: on the nonparallel route only the certificate's own proof is published, never
+    ``proved_or_main``'s unproved record, and no rescue is tried)."""
     if not isinstance(first, Cylinder) or not isinstance(second, Cylinder):
         raise GeometryError("analytic cylinder intersection needs two Cylinders")
     from .r4_support_events import admit_r4_inputs
@@ -545,7 +557,8 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     def check():
         if cancellation_check is not None:
             try:
-                cancelled = cancellation_check()
+                # Codex tripod r2: the result's truth value is the caller's too (a raising ``__bool__``).
+                cancelled = bool(cancellation_check())
             except BaseException:
                 caller_failed.append(True)
                 raise
@@ -671,10 +684,55 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     # event list misses; owner decision 76: the proved record is what is published.
     # Owner decision 111 (C5) and the owner on 2026-12-17: with both R4 contexts off the record is published as built in
     # the few cases ``r4_unproved_answer`` states; every other refusal stands.
-    return proved_or_main(
-        lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check,
-                                        nodes),
-        lambda: records(events, transition), check, first, second, tolerance)
+    from .r4_legacy_nonparallel_cylinders import NonparallelCylinderCertificateRefusal
+    if mode == "certified":
+        return certified_support(first, second, records, events, transition, tolerance, angle_tolerance, check, nodes)
+    try:
+        return proved_or_main(
+            lambda check: certified_support(first, second, records, events, transition, tolerance, angle_tolerance,
+                                            check, nodes),
+            lambda: records(events, transition), check, first, second, tolerance)
+    except NonparallelCylinderCertificateRefusal as refusal:
+        from .r4_unproved_answer import opt_in_on
+        # With an opt-in on, every certificate refusal stands (``opt_in_on``; Codex r1 MEDIUM).
+        if caller_failed or opt_in_on():
+            raise
+        result = _certified_rescue(first, second, tolerance, cancellation_check, refusal)
+        if result is None:
+            raise
+        return result
+
+
+def _certified_rescue(first, second, tolerance, cancellation_check, refusal):
+    """A certified answer for a pair whose nonparallel certificate refused, or None (the refusal stands). Owner
+    decision 187 (A1); nothing here publishes an unproved record. ``node_identity``: the legacy node model reads the
+    first cylinder's stored frame, so a frame that is not exactly orthonormal can hide a double fold the exact round
+    model has (tripod arm-1 mitres). The record of the swapped order, built by the same producer and proved by the
+    same certificate against the same round verdict (``mode="certified"``: never ``proved_or_main``'s unproved
+    record), is published; its curves are parameterised on this call's ``second``. When the swapped order fails, None.
+    The near-miss mitres (B2) are rescued in the batch (``batch_intersections._refused_mitre_support``), where the K6
+    support is clipped to both faces."""
+    if refusal.reason == "node_identity":
+        # Fail closed: any failure of the swapped order other than the caller's own (its check raised or cancelled),
+        # a refusal or an event-merge refusal alike, leaves the original refusal standing.
+        failed = []
+
+        def tracked():
+            try:
+                cancelled = bool(cancellation_check()) if cancellation_check is not None else False
+            except BaseException:
+                failed.append(True)
+                raise
+            if cancelled:
+                failed.append(True)
+            return cancelled
+        try:
+            return _cylinder_cylinder_support(second, first, tolerance, tracked, "certified")
+        except Exception:
+            if failed:
+                raise
+            return None
+    return None
 
 
 def _parallel(first, second, tolerance, candidates=None):
