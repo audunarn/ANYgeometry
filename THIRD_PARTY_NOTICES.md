@@ -34,7 +34,8 @@ The installed-metadata checker recognizes only the reviewed SciPy records
 (1.17.1 and 1.18.1) in `dependency-licenses.json`, matched by the SHA256 of the
 composite legacy `License` field after normalizing CRLF to LF. Each record binds its component list, rather than
 permitting GPL by classifier or substring. Unknown versions/text and
-conflicting explicit SPDX metadata still require review. This recognition does not approve arbitrary
+conflicting explicit SPDX metadata still require review, and so does an
+environment with more than one installed SciPy distribution. This recognition does not approve arbitrary
 wheels, redistribution, relinking, or release. The reviewed records, with their versions, platforms and component lists, are in
 `dependency-licenses.json`. See also the
 [SciPy upstream BSD license](https://github.com/scipy/scipy/blob/main/LICENSE.txt).

@@ -74,12 +74,11 @@ Also with every opt-in off, as before R4:
   coordinate such as `-2.25e-33` is rounding residue of a zero). Lengths and the tolerance
   keep both bounds, and coordinates keep the upper bound.
 
-Nonparallel cylinder pairs (owner decision 187): with every opt-in off, a `node_identity` refusal
-is retried with the cylinders swapped; if that order certifies, its record is published (its curves
-are parameterised on the second cylinder), otherwise the refusal stands. Batch planning also answers
-a near-miss mitre that passes the scale, axis-angle and residual gates with a two-ellipse support,
-within `tolerance*|a1 x a2|` of both cylinders, clipped to both faces. With an opt-in on, both
-refusals stand.
+Nonparallel cylinder pairs (owner decision 187): with every opt-in off, some refused pairs are
+answered again, only where further conditions hold. Some `node_identity` refusals are retried with
+the cylinders swapped (a published record is certified; its curves are parameterised on the second
+cylinder), and batch planning answers some near-miss mitres with a two-ellipse support. The gates
+are in `analytic_supports.py` and `batch_intersections.py`. With an opt-in on neither applies.
 
 Every other refusal stands.
 
