@@ -142,10 +142,52 @@ def test_unknown_face_id_is_a_typed_refusal(bad):
 
 @pytest.mark.parametrize('bad', [0, -1, np.int64(-3)])
 def test_non_positive_face_id_is_a_typed_refusal(bad):
-    """PIN: origin/main also refuses these (no such face); the selector rule now names them."""
+    """PIN: origin/main also raises GeometryError (rejected by the model's id validation); the selector rule now names them."""
     g, F = unit_plate_box()
     with pytest.raises(GeometryError, match='not a positive id'):
         build_envelope(g, F[:-1] + [bad])
+
+
+class _BoolIndex:
+    def __index__(self):
+        return True
+
+
+class _LongName(tuple):
+    pass
+
+
+_LongName.__name__ = 'L' * 250
+
+
+class _RaisingRepr:
+    def __repr__(self):
+        raise ValueError('no repr')
+
+
+@pytest.mark.parametrize('make', [_BoolIndex, lambda: _LongName((10**4300,)), _RaisingRepr],
+                         ids=['bool_index', 'long_type_name', 'raising_repr'])
+def test_selector_diagnostics_are_typed_and_bounded(make):
+    import warnings
+    g, F = unit_plate_box()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', DeprecationWarning)                # __index__ returning bool is deprecated
+        with pytest.raises(GeometryError, match='not an integer id') as info:
+            build_envelope(g, [make()] + F[1:])
+    assert len(str(info.value)) <= 120
+
+
+def test_huge_valid_face_ids_keep_refusal_diagnostics_bounded():
+    from anygeometry.operations import punch_hole
+    g = GeometryModel()
+    g.reserve_id_state({'vertex': 1, 'edge': 1, 'face': 10**4300})
+    P = g.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
+    F = [g.add_plate([P[i] for i in r]) for r in [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]]
+    assert F[1] > 10**4299
+    punch_hole(g, F[1], (0.5, 0.5, 1.0), 0.25)
+    with pytest.raises(GeometryError, match='without holes') as info:
+        build_envelope(g, F)
+    assert len(str(info.value)) <= 160
 
 
 def test_numpy_integer_selectors_give_the_same_document():

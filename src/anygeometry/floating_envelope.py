@@ -15,7 +15,7 @@ diagnostics), together with this module's own geometric preconditions: no holes,
 
 Documented limitations (pre-existing, unchanged by the boundary fix; owner decisions 199 and 201):
 - Faces are not tested against each other for intersection: a closed, orientable but self-intersecting shell can be
-  accepted, with the magnitude of its signed fan volume reported (refused only when that sum happens to be zero).
+  accepted, with the magnitude of its signed fan volume reported.
   origin/main has the same gap for four-corner faces; the pinning test
   tests/test_floating_envelope_boundary.py::test_documented_limitation_self_intersecting_shell_is_not_detected uses
   triangles, which this boundary fix newly admits.
@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import operator
 from collections import deque
 
 import numpy as np
@@ -40,21 +39,26 @@ PLANARITY_RELATIVE_TOLERANCE = 1e-9
 
 
 def _show(value) -> str:
-    try:
-        text = repr(value)
-    except Exception:              # e.g. an int too long to format
-        return f'<{type(value).__name__}>'
-    return text if len(text) <= 60 else text[:57] + '...'
+    """Bounded diagnostic text: exact ints and strs are shown (shortened), any other object only by its type name."""
+    kind = type(value)
+    if kind is int:
+        digits = abs(value).bit_length() * 30103 // 100000 + 1          # ~ decimal digits, without converting
+        if digits <= 40:
+            return str(value)
+        return f'<int of about {digits} digits>'
+    if kind is str:
+        return repr(value[:40]) + ('...' if len(value) > 40 else '')
+    if kind is list and all(type(item) is int for item in value):
+        return '[' + ', '.join(_show(item) for item in value[:4]) + (', ...]' if len(value) > 4 else ']')
+    return f'<{kind.__name__[:40]} object>'
 
 
 def _face_id(value) -> int:
-    """A caller's face selector: a non-bool integer (operator.index), positive; else GeometryError."""
-    try:
-        if type(value) is bool or type(value) is np.bool_:
-            raise TypeError('bool')
-        fid = int(operator.index(value))
-    except Exception:
-        raise GeometryError(f'envelope face id {_show(value)} is not an integer id') from None
+    """A caller's face selector: exactly a Python int or a NumPy integer (never bool), positive; else GeometryError."""
+    kind = type(value)
+    if not (kind is int or issubclass(kind, np.integer)):
+        raise GeometryError(f'envelope face id {_show(value)} is not an integer id')
+    fid = int(value)
     if fid <= 0:
         raise GeometryError(f'envelope face id {_show(fid)} is not a positive id')
     return fid
@@ -72,20 +76,20 @@ def planar_boundary_vertex_ids(geometry, face_id):
     if face is None:
         raise GeometryError(f'envelope face {_show(fid)} does not exist')
     if face.holes:
-        raise GeometryError(f'envelope face {fid}: floating faceted envelope requires straight simple outer boundaries '
+        raise GeometryError(f'envelope face {_show(fid)}: floating faceted envelope requires straight simple outer boundaries '
                             'without holes')
     starts, ends = [], []
     for item in face.loop:
         edge = geometry.edges.get(item.edge)
         if edge is None:
-            raise GeometryError(f'envelope face {fid}: boundary edge {_show(item.edge)} does not exist')
+            raise GeometryError(f'envelope face {_show(fid)}: boundary edge {_show(item.edge)} does not exist')
         if not isinstance(edge.curve, Straight):
-            raise GeometryError(f'envelope face {fid}: floating faceted envelope requires straight simple outer boundaries '
+            raise GeometryError(f'envelope face {_show(fid)}: floating faceted envelope requires straight simple outer boundaries '
                                 'without holes')
         starts.append(int(edge.start if item.forward else edge.end))
         ends.append(int(edge.end if item.forward else edge.start))
     if not starts or any(end != start for end, start in zip(ends, starts[1:] + starts[:1])):
-        raise GeometryError(f'envelope face {fid}: boundary loop is not continuous')
+        raise GeometryError(f'envelope face {_show(fid)}: boundary loop is not continuous')
     return tuple(starts)
 
 
@@ -106,7 +110,7 @@ def build_envelope(geometry, face_ids) -> dict:
             edge_faces.setdefault(frozenset((a, b)), []).append(f)
     bad = [sorted(e) for e, users in edge_faces.items() if len(users) != 2]
     if bad:
-        raise GeometryError(f'envelope is not closed: {len(bad)} edges are not used by exactly two faces (first {bad[:3]}); '
+        raise GeometryError(f'envelope is not closed: {len(bad)} edges are not used by exactly two faces (first {', '.join(_show(e) for e in bad[:3])}); '
                             'select the closing faces explicitly')
 
     def directed(loop):
@@ -154,7 +158,7 @@ def build_envelope(geometry, face_ids) -> dict:
         av = 0.5 * np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0)
         n = np.linalg.norm(av)
         if n == 0.0 or np.abs((p - p[0]) @ (av / n)).max() > PLANARITY_RELATIVE_TOLERANCE * scale:
-            raise GeometryError(f'envelope face {f} is not planar within the declared tolerance '
+            raise GeometryError(f'envelope face {_show(f)} is not planar within the declared tolerance '
                                 f'{PLANARITY_RELATIVE_TOLERANCE} (relative)')
     vertex_ids = sorted(positions)
     index = {v: i for i, v in enumerate(vertex_ids)}
