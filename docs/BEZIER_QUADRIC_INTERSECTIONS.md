@@ -76,7 +76,8 @@ of radius 0.7):
 All branch polynomials, their derivatives, the directrix and the fold-relative radical are kept as
 `BernsteinForm` objects with coefficients rounded once from the exact rationals and evaluated by the
 Bernstein-Horner scheme. A joint edge of a whole model lies on both of its supports to about `1e-15`, where
-the power basis gave `2e-14` for a cubic wall and a seam-snapping failure for a quartic one.
+the power basis gave `2e-14` for a cubic wall and a seam-snapping failure for a quartic one. These are measured
+cases, not a guarantee for `evaluate()`; see [checked evaluation](CHECKED_EVALUATION.md).
 
 ## Enclosures
 

@@ -17,7 +17,7 @@ points, which it marks as kernel-owned construction vertices
 (`mark_construction_vertices`). `vertex_role` counted that mark as a second
 "use" next to the single arc-control use and returned `MIXED`. The strict audit
 treats only `curve_control`/`construction` as control-only
-(`StrictAudit._is_control_only_vertex`), so the new via points were audited as
+(`_StrictAuditState._is_control_only_vertex`), so the new via points were audited as
 topological vertices and produced `vertex_face_interior` issues. The same seam
 authored directly as two arcs has plain (unmarked) via points: role
 `curve_control`, strict audit passes.

@@ -1,6 +1,7 @@
 # ANYgeometry documentation index
 
-Index written 2026-12-17 against main `f239304`. No document was moved or deleted; this page only
+Index written 2026-12-17 against main `f239304`; checked evaluation added and the known limits
+updated on 2026-12-22 against `75317b3`. No document was moved or deleted; this page only
 sorts them. Start with the repository [README](../README.md), the [changelog](../CHANGELOG.md) and
 [MIGRATION.md](../MIGRATION.md).
 
@@ -16,6 +17,7 @@ sections that name a release or a date keep that scope.
 | [ATTACHMENT_STATION_REFUSAL.md](ATTACHMENT_STATION_REFUSAL.md) | Route-written face stations outside the chart |
 | [AUTOMATION_PROTOCOL.md](AUTOMATION_PROTOCOL.md) | Automation protocol 1 |
 | [BEZIER_QUADRIC_INTERSECTIONS.md](BEZIER_QUADRIC_INTERSECTIONS.md) | Bezier walls against quadrics |
+| [CHECKED_EVALUATION.md](CHECKED_EVALUATION.md) | `evaluate_checked`: points checked against both supports; limits of `evaluate()` |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | Current release, main status, platform coverage |
 | [COORDINATES.md](COORDINATES.md) | Model-local and world coordinates |
 | [DISPLAY_CAPS.md](DISPLAY_CAPS.md) | Box-volume display caps |

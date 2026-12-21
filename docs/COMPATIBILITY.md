@@ -108,6 +108,14 @@ tests with an ambient SDK 1.x fallback do not verify the declared SDK 2.x instal
 - Coordinate helpers use document-unit affine coordinates. `local_origin` and
   CRS metadata are not additional transformations; no CRS reprojection occurs.
 - Coordinate helper availability does not activate a CAD export adapter.
+- `evaluate()` on some fold charts of intersection curves (`CylinderIntersectionCurve`,
+  `QuadricIntersectionCurve`, `BezierQuadricCurve`) can return points far off the supports.
+  `evaluate_checked(t, tolerance)` is the opt-in check and refuses such points; it does not
+  repair them. See [checked evaluation](CHECKED_EVALUATION.md).
+- `anygeometry.floating_envelope.build_envelope` does not detect a self-intersecting shell,
+  does not certify the volume it reports, and checks flatness at boundary vertices only.
+- The ANYfem tripod GUI mesh is admitted but exceeds the consumer's 1,000 s time limit
+  (3,714 s measured on 2026-12-21).
 
 See [owner handoffs](OWNER_HANDOFFS.md) for pending cross-repository decisions.
 

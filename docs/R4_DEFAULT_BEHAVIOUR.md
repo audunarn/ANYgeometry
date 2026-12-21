@@ -74,6 +74,12 @@ Also with every opt-in off, as before R4:
   coordinate such as `-2.25e-33` is rounding residue of a zero). Lengths and the tolerance
   keep both bounds, and coordinates keep the upper bound.
 
+Nonparallel cylinder pairs (owner decision 187): with every opt-in off, a `node_identity` refusal
+is retried with the cylinders swapped, and a certified record of that order is published (its curves
+are parameterised on the second cylinder); batch planning also answers a near-miss mitre with its
+two-ellipse support, within `tolerance*|a1 x a2|` of both cylinders. With an opt-in on, both
+refusals stand.
+
 Every other refusal stands.
 
 Typical joints that answer again: a plate tangent to a pipe, a plate centred on a pipe's
