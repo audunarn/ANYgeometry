@@ -37,7 +37,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
   supports are not checked for flatness between the trims.
 - Tripod face 51 (PR 89, owner decisions 192-196): `roots_on` now answers one case where a
   simple contact was published twice and it refused with `R4MemberSupportRefusal`, by dropping
-  one fold-end or grazing station under strict proof conditions; other cases still refuse.
+  one fold-end or grazing station under strict proof conditions (not specific to the tripod).
   Known limit: a station seeded from a contact beyond the chart end and moved more than 16
   tolerances can be dropped.
 - Nonparallel cylinder mitres refused since R4 are partly answered again (PR 86, owner decision
@@ -51,8 +51,8 @@ published; the latest release is 0.4.5. The entries below are on main only.
 - Fix (PR 85): the curve-face query could certify `DISJOINT` for an edge whose end lies on the
   face; on the sampled contact path it now keeps such an end as a contact, including on the upper
   and right sides of topology Coons faces (holes still excluded). Some built-in straight-sided
-  Coons inversions are faster with the same results (3.4-4.5x on the measured cases, one run
-  each).
+  Coons inversions are faster with the same results (measured workloads using them were
+  3.4-4.5x faster, one run each).
 - Planar polynomial `Spline` boundaries (PR 82, owner decisions 164-170), on by default: the
   material boundary sampling, chord, curvilinear cell and source-transfer queries can now qualify
   a `Spline` edge of a `Plane` face whose control points lie exactly in the face plane (degrees
