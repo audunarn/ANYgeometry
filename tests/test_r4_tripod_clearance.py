@@ -704,3 +704,44 @@ def test_a_step_context_is_read_only_for_its_own_segment():
     assert walked(walk._StepSegments(start, (end[0], end[1]), wrong)) == alone
     used = walked(walk._StepSegments(start, end, root))
     assert used[0] == alone[0] and used[1] == [call for call in alone[1] if call != (0, 1)]
+
+
+@pytest.mark.parametrize("shortfall", [0, 1])
+def test_shared_lift_at_the_budget_limit_with_nested_records(monkeypatch, shortfall):
+    chart, _ = _probe_setup()
+    span = _chord_span(chart)
+    t = exact_predicates.Box(walk.Fraction(1, 4), walk.Fraction(3, 4))
+    shared = {}
+    _uv(span, None, t)  # warm only the point enclosure
+    uv, cost = _uv(span, shared, t)
+    assert cost > 0 and shared
+
+    def measured(reuse):
+        engine = Canonical(1)
+        engine.pi()
+        start = engine.operations
+        calls = []
+
+        def counted(*args):
+            calls.append(1)
+            return _ORIGINAL_LIFT(*args)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(walk, "_lift", counted)
+            patch.setattr(exact_predicates, "_MAX_OPERATIONS", start+cost-shortfall)
+            outer = exact_predicates._begin_record(engine)
+            inner = exact_predicates._begin_record(engine)
+            try:
+                value = walk._span_uv(engine, span, t, {}, shared) if reuse else span.uv(engine, t)
+            except _BudgetExhausted:
+                value = None
+            finally:
+                exact_predicates._end_record(inner)
+                exact_predicates._end_record(outer)
+        assert inner[1:] == outer[1:] and inner[1] > 0
+        assert len(calls) == (1 if shortfall or not reuse else 0)
+        return value, engine.operations-start, inner[1:]
+
+    original = measured(False)
+    assert original[0] == (None if shortfall else uv)
+    assert measured(True) == original
