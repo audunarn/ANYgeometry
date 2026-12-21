@@ -6,9 +6,22 @@ from anygeometry.errors import GeometryError
 
 
 class FakeGeometry:
-    """Minimal public-surface stand-in (vertex positions + face corner ids) for pure topology tests."""
+    """Minimal owner boundary/position stand-in for pure topology tests; coordinates never substitute for vertex identity."""
     def __init__(self, verts, faces):
+        from types import SimpleNamespace
+        from anygeometry import OrientedEdge,Straight
         self.v, self.f = verts, faces
+        self.faces,self.edges={},{}
+        for fid,ring in faces.items():
+            loop=[]
+            for a,b in zip(ring,ring[1:]+ring[:1]):
+                eid=len(self.edges)+1
+                self.edges[eid]=SimpleNamespace(start=a,end=b,curve=Straight())
+                loop.append(OrientedEdge(eid,True))
+            self.faces[fid]=SimpleNamespace(loop=tuple(loop),holes=())
+    def oriented_start_vertex(self,item):
+        e=self.edges[item.edge]
+        return e.start if item.forward else e.end
     def vertex_position(self, v):
         return np.array(self.v[v], float)
     def face_corner_vertices(self, f):
