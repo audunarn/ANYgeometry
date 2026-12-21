@@ -518,7 +518,8 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
     ``nearest(station, root)`` proves no other contact is materially nearer (``NEAREST_SLACK``).
 
     Returns the stations to publish: ``published`` itself (the same object) when it corresponds, else, on
-    the refusal path only, main's tuple less one station of decision 192 (see ``_drop_duplicate``)."""
+    the refusal path only and when ``retry`` (decision 194), main's tuple less one station of decision 192
+    (see the retry below)."""
     original = published
     scale = BRANCH_BOUND_SCALE if scale is None else scale
     published = tuple(published)
@@ -1942,5 +1943,13 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         if vanishes(b2, 4):
             return not vanishes(c2, 4)
         return vanishes(a3, 4) and not vanishes(_padd(_pmul(b2, c3), _pscale(_pmul(b3, c2), -1)), 8)
+    # decision 194: the decision-192 retry may drop a station only when every resultant root main could seed a
+    # station from (its chart window: 1e-12 in t, ``_angle_tolerance`` in angle) lies inside the exact scan
+    # (an eighth of the chart beyond each end, ``_branch_parameter_roots``); otherwise the refusal stands
+    if data.angular:
+        window = curve._angle_tolerance()
+    else:
+        from .branch_curves import _TOLERANCE as window
+    retry = Fraction(window) <= abs(data.sweep)/8
     return _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
-                         fold_end=fold_end, grazing=grazing, nearest=nearest)
+                         fold_end=fold_end, grazing=grazing, nearest=nearest, retry=retry)

@@ -149,6 +149,27 @@ def test_retry_keeps_the_dropped_station_contact_on_the_kept_station():
         _match((C-12*T, C-8*T, C+3*T), (C, C+6*T))
 
 
+def _short_chart(T, h, A=4207500.):
+    """Codex r3/r4: a parabolic branch against a plane on a plane-ruled chart of t-length ``h`` (units of T)."""
+    first = PlaneRuledSupport(base=(-16*T, 0., 0.), directrix_vector=(1., 0., 0.), ruling=(0., 1., 0.), t0=0.,
+                              length=16*T/h)
+    second = QuadricSupport("general", matrix=(-A/T, 0., 0., 0., 0., 0., 0., 0., 0.),
+                            linear=(-(A*13/8-5)/2, .5, 0.), constant=(A*21/8-5)*T)
+    plane = QuadricSupport("plane", origin=(T, 0., 0.), axis=(5., 1., 100.))
+    return BezierQuadricCurve(first, second, h, h, branch=1, parameterization="linear"), plane
+
+
+def test_retry_needs_main_seed_window_inside_the_exact_scan():
+    # Codex r4 HIGH (decision 194): on a chart of t-length 2**-38 main seeds stations from resultant roots within
+    # 1e-12 in t, far beyond the exact scan (an eighth of the chart): a station seeded by a contact the
+    # certifier never sees must not be dropped
+    T = 2.**-10
+    curve, plane = _short_chart(T, 2.**-38)
+    assert curve._legacy_roots_on(plane, tolerance=T) == (0.0625, 0.0625000445778575)
+    with pytest.raises(R4MemberSupportRefusal):
+        curve.roots_on(plane, tolerance=T)
+
+
 def _table_match(stations, centres, table, span):
     """``_match_branch`` with distances (in tol) given per (station index, root index); ``span`` for a run box."""
     roots = tuple(Box(Fraction(c), Fraction(c)) for c in centres)
