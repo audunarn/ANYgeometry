@@ -18,11 +18,24 @@ from .errors import GeometryError
 PLANARITY_RELATIVE_TOLERANCE = 1e-9
 
 
+def planar_boundary_vertex_ids(geometry, face_id):
+    """Actual straight outer boundary, including unmapped triangles and intermediate edge vertices.
+
+    Four mapped corners are a meshing chart, not the face's topological boundary. Curves and holes are outside this faceted
+    envelope contract; they must be explicitly panelled by their owner rather than silently replaced with corner chords.
+    """
+    from .curves import Straight
+    face = geometry.faces[int(face_id)]
+    if face.holes or any(not isinstance(geometry.edges[item.edge].curve, Straight) for item in face.loop):
+        raise GeometryError('floating faceted envelope requires straight simple outer boundaries without holes')
+    return tuple(int(geometry.oriented_start_vertex(item)) for item in face.loop)
+
+
 def build_envelope(geometry, face_ids) -> dict:
     ids = [int(f) for f in face_ids]
     if len(ids) < 4 or len(set(ids)) != len(ids):
         raise GeometryError('a closed envelope needs at least four distinct faces')
-    loops = {f: [int(v) for v in geometry.face_corner_vertices(f)] for f in ids}
+    loops = {f: list(planar_boundary_vertex_ids(geometry, f)) for f in ids}
     positions = {}
     for loop in loops.values():
         if len(loop) < 3 or len(set(loop)) != len(loop):
