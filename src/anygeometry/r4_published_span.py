@@ -32,6 +32,9 @@ import math
 from dataclasses import replace
 from fractions import Fraction
 
+# The Qt import hook also runs on a repeated import in every scalar coordinate check.
+import numpy as np
+
 from .exact_predicates import Box, _BudgetExhausted, exact
 
 LIBM_ULPS = 2
@@ -376,8 +379,6 @@ _MAGNITUDE = 2.0**1020
 
 def _binary64(value):
     """A stored coordinate the evaluator uses as the float it is, or an int it converts exactly."""
-    import numpy as np
-
     if type(value) in (float, np.float64):
         value = float(value)
     elif type(value) in (int, np.int64) and abs(int(value)) <= 2**52:
@@ -401,8 +402,6 @@ def stored_geometry(curve):
     ``0.0`` and ``-0.0`` stay apart.
     """
     import struct
-
-    import numpy as np
 
     from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import CylinderIntersectionCurve, EllipticArc
@@ -482,8 +481,6 @@ def _singleton(curve, t):
 
 
 def _singleton_points(curve, t):
-    import numpy as np
-
     values = []
     for a in ((0.0, -0.0) if t == 0 else (t,)):
         try:
@@ -938,8 +935,6 @@ def _cylinder_point(engine, curve, pair, t, left):
 
 def _cylinder_storage(curve):
     """The supported range (decision 46) on every stored field, before any path (Codex cyl r1 MEDIUM 4)."""
-    import numpy as np
-
     if type(curve.branch) is not int or curve.branch not in (-1, 1):
         raise _BudgetExhausted()
     # An exact str: a subclass could compare differently here than in the evaluator (Codex cyl r2).

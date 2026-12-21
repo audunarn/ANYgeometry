@@ -1156,6 +1156,113 @@ def _sincos_box(engine, angle):
     return tuple(result)
 
 
+# Integer-grid kernel of ``_Branch.abc_boxes``.
+#
+# Proof of identity with the original formula. Let g = 2**bits be the grid of a native engine and let every end
+# of ``p`` and ``d`` be a multiple of 1/g (``_grid_multiples``; the integer s stands for s/g). Then
+# * ``mul(u_i, v_j)`` is ``(floor(min P / g), ceil(max P / g))`` of the four end products P of the scaled ends
+#   (``_grid_mul``), whether or not the ends are ordered: the same ``min``/``max`` rounding the generic
+#   ``Canonical.mul`` takes (the sign-directed fast path of ``mul`` equals it);
+# * its result has grid multiples as ends, so ``mul(m_ij, X)`` with m_ij = n/e (n != 0, e > 0) and an ordered X
+#   is (floor(n lo / e), ceil(n hi / e)) for n > 0 and (floor(n hi / e), ceil(n lo / e)) for n < 0: floor and
+#   ceiling of the extreme of the products on the grid, which is the one rounding the original takes;
+# * ``add`` of two grid-multiple boxes rounds nothing (its sum is a multiple of 1/g, ``_round`` is the identity),
+#   so it is the integer sum of the scaled ends and is ordered whenever its operands are;
+# * ``mul(2, X)`` of an ordered grid box is the doubled ends (exact);
+# * the last ``add`` of the integer-ended box with ``c = n/e`` rounds once: lo + floor(n g / e) and
+#   hi + ceil(n g / e), because floor(lo + c g) = lo + floor(c g) for an integer lo.
+# The kernel charges ``engine._charge`` for every ``mul`` and ``add`` of the original, in the original order
+# (``mul``, ``mul``, ``add`` per bilinear term; ``mul``, ``add`` per linear term, then the combining operations),
+# before any value is formed, so counters, the operation at which a budget is exhausted and nested series
+# records equal the original. Skipped coefficients (zero numerator) charge nothing, as ``if m[i][j]`` skipped
+# them; a sum without any term is the original's initial ``engine.box(Fraction(0))`` itself. Anything that is not
+# plain (``_grid_form``) runs the original statements, which stay in ``abc_boxes`` unchanged.
+def _plain_triple(value):
+    kind = type(value)
+    return (kind is list or kind is tuple) and len(value) == 3
+
+
+def _plain_coefficient(value):
+    """``(numerator, denominator)`` of an ``int`` or plain ``Fraction`` with ``int`` parts, else None."""
+    kind = type(value)
+    if kind is int:
+        return value, 1
+    if kind is _predicates._NATIVE_FRACTION:
+        numerator, denominator = value.numerator, value.denominator
+        if type(numerator) is int and type(denominator) is int and denominator > 0:
+            return numerator, denominator
+    return None
+
+
+def _grid_form(engine, form, p, d):
+    """``(scaled ends of p and d, m parts, l parts, c part)`` when the grid kernel applies, else None.
+
+    Decided by type identity and the exact-predicates gates only: no caller code runs and nothing is charged.
+    """
+    if not (_plain_triple(form) and _plain_triple(p) and _plain_triple(d)):
+        return None
+    m, l, c = form
+    if not (_plain_triple(m) and _plain_triple(l) and all(_plain_triple(row) for row in m)):
+        return None
+    scaled = _predicates._grid_multiples(engine, *p, *d)         # native engine and values, ordered grid boxes
+    if scaled is None:
+        return None
+    parts = [_plain_coefficient(value) for row in m for value in row]
+    parts += [_plain_coefficient(value) for value in l] + [_plain_coefficient(c)]
+    if any(part is None for part in parts):
+        return None
+    return scaled, parts[:9], parts[9:12], parts[12]
+
+
+def _abc_on_grid(engine, scaled, m, l, c):
+    charge, bits, g, grid_mul = engine._charge, engine.bits, engine.grid, _predicates._grid_mul
+    p, d = scaled[:6], scaled[6:]                                 # (lo0, hi0, lo1, hi1, lo2, hi2) in units of 1/g
+
+    def scale(n, e, lo, hi):
+        return ((n*lo)//e, -((-n*hi)//e)) if n > 0 else ((n*hi)//e, -((-n*lo)//e))
+
+    def bilinear(u, v):
+        lo = hi = 0
+        added = False
+        for i in range(3):
+            for j in range(3):
+                n, e = m[3*i+j]
+                if n:
+                    charge()                                      # mul(u_i, v_j)
+                    x = grid_mul(u[2*i], u[2*i+1], v[2*j], v[2*j+1], bits)
+                    charge()                                      # mul(m_ij, .)
+                    x = scale(n, e, *x)
+                    charge()                                      # add
+                    lo, hi, added = lo+x[0], hi+x[1], True
+        return lo, hi, added
+
+    def linear(u):
+        lo = hi = 0
+        for i in range(3):
+            n, e = l[i]
+            if n:
+                charge()                                          # mul(l_i, u_i)
+                x = scale(n, e, u[2*i], u[2*i+1])
+                charge()                                          # add
+                lo, hi = lo+x[0], hi+x[1]
+        return lo, hi
+
+    def box(lo, hi):
+        return Box(Fraction(lo, g), Fraction(hi, g))
+    lo, hi, added = bilinear(d, d)
+    a = box(lo, hi) if added else engine.box(Fraction(0))
+    (lo, hi, _), (s_lo, s_hi) = bilinear(p, d), linear(d)
+    charge()                                                      # add
+    charge()                                                      # mul(2, .)
+    b = box(2*(lo+s_lo), 2*(hi+s_hi))
+    (lo, hi, _), (s_lo, s_hi) = bilinear(p, p), linear(p)
+    charge()                                                      # mul(2, linear(p))
+    charge()                                                      # add
+    charge()                                                      # add of c
+    n, e = c
+    return a, b, box(lo+2*s_lo+(n*g)//e, hi+2*s_hi-((-n*g)//e))
+
+
 class _Branch:
     """Exact data of a branch curve in its reference frame."""
 
@@ -1229,6 +1336,9 @@ class _Branch:
         return p, [engine.box(value) for value in self.direction]
 
     def abc_boxes(self, engine, form, p, d):
+        grid = _grid_form(engine, form, p, d)       # plain ordered grid boxes on a native engine: integer kernel
+        if grid is not None:
+            return _abc_on_grid(engine, *grid)
         m, l, c = form
 
         def bilinear(u, v):

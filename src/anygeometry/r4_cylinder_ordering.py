@@ -12,7 +12,7 @@ from .arrangement_geometry import BezierPath, LinePath
 from .cylinder_angular_lifts import exact_ray
 from .errors import GeometryError
 from .exact_curves import EllipticArc
-from .exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted, exact, exact_dot, exact_vector
+from .exact_predicates import Box, Canonical, L_MAX, _box_parts, _BudgetExhausted, exact, exact_dot, exact_vector
 from .line_ranges import LineRange
 from .r4_periodic_chart import anchor_chart, anchor_direction, full_turn_sector, require_extent
 from .r4_trim_membership import (CylinderTrim, OrthogonalCylinderTrim, TrimMembershipRefusal, _bezier_value,
@@ -621,9 +621,37 @@ def _scale(box, scale):
     return Box(*sorted((box.lo*scale, box.hi*scale)))
 
 
+def _ordered(box):
+    """``(lo, hi, sign)`` of an ordered ``Box`` of plain ``Fraction`` endpoints with plain ``int`` parts, else None.
+
+    ``sign`` is 1 if ``lo >= 0``, -1 if ``hi <= 0`` and 0 for a straddle; nothing else is admitted (subclasses,
+    other numeric types, numpy parts, reversed endpoints), and no operand code runs while deciding.
+    """
+    parts = _box_parts(box)
+    if parts is None:
+        return None
+    ln, _, hn, _ = parts
+    return box.lo, box.hi, 1 if ln >= 0 else -1 if hn <= 0 else 0
+
+
 def _product(a, b):
-    corners = a.lo*b.lo, a.lo*b.hi, a.hi*b.lo, a.hi*b.hi
-    return Box(min(corners), max(corners))
+    x = _ordered(a)
+    y = x and _ordered(b)
+    if not y:
+        corners = a.lo*b.lo, a.lo*b.hi, a.hi*b.lo, a.hi*b.hi
+        return Box(min(corners), max(corners))
+    # Ordered boxes: the extreme corners follow from the signs, so only those two products are formed.
+    (alo, ahi, s), (blo, bhi, t) = x, y
+    if s > 0:
+        lo, hi = (alo*blo, ahi*bhi) if t > 0 else (ahi*blo, alo*bhi) if t < 0 else (ahi*blo, ahi*bhi)
+    elif s < 0:
+        lo, hi = (alo*bhi, ahi*blo) if t > 0 else (ahi*bhi, alo*blo) if t < 0 else (alo*bhi, alo*blo)
+    elif t:
+        lo, hi = (alo*bhi, ahi*bhi) if t > 0 else (ahi*blo, alo*blo)
+    else:
+        lo, hi = min(alo*bhi, ahi*blo), max(alo*blo, ahi*bhi)
+    # All four corners are equal only when a factor is [0, 0] (or both are points): min and max then pick one object.
+    return Box(lo, lo if lo == hi else hi)
 
 
 def _divide(a, b):

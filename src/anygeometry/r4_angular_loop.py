@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import tau
+from types import MemberDescriptorType
 
 from . import exact_predicates as _predicates
 from . import r4_cylinder_ordering as interval
@@ -21,6 +22,7 @@ from .r4_native_partial_trim import _squared
 from .r4_oblique_cone_section import section_sincos
 from .r4_trim_membership import (TrimMembershipRefusal, _coordinates, _curve_station, _local_point,
                                  require_supported_range)
+from . import r4_trim_membership as _trim
 from .surfaces import Cone, Cylinder
 
 
@@ -74,6 +76,15 @@ def _hull(*points):
 
 def _midpoint(box):
     return (box.lo+box.hi)/2
+
+
+def _plain_fractions(*values):
+    """Whether every value is exactly a ``Fraction`` whose numerator and denominator are exactly ``int`` (a
+    ``Fraction`` may hold numpy or other integers, whose arithmetic can overflow or be overloaded)."""
+    for value in values:
+        if type(value) is not Fraction or type(value.numerator) is not int or type(value.denominator) is not int:
+            return False
+    return True
 
 
 def _trig(engine, angle):
@@ -496,13 +507,17 @@ class _Span:
     def _segment_rho(self, engine, t, first, last):
         """Radii of a two-point span over ``t``: the exact range of the quadratic |a + t d|^2 in the
         chart's x and y, widened by the published deviation."""
-        a, d = first[:2], (last[0]-first[0], last[1]-first[1])
-        ad, dd = a[0]*d[0]+a[1]*d[1], d[0]*d[0]+d[1]*d[1]
-        candidates = [t.lo, t.hi]
-        if dd and t.lo < -ad/dd < t.hi:
-            candidates.append(-ad/dd)
-        values = [a[0]*a[0]+a[1]*a[1]+2*s*ad+s*s*dd for s in candidates]
-        rho = engine.sqrt(Box(min(values), max(values)))
+        exact_range = _segment_range(first, last, t)
+        if exact_range is not None:
+            rho = engine.sqrt(exact_range)
+        else:
+            a, d = first[:2], (last[0]-first[0], last[1]-first[1])
+            ad, dd = a[0]*d[0]+a[1]*d[1], d[0]*d[0]+d[1]*d[1]
+            candidates = [t.lo, t.hi]
+            if dd and t.lo < -ad/dd < t.hi:
+                candidates.append(-ad/dd)
+            values = [a[0]*a[0]+a[1]*a[1]+2*s*ad+s*s*dd for s in candidates]
+            rho = engine.sqrt(Box(min(values), max(values)))
         if self.source is None:
             return rho
         from .r4_published_span import float_parameters
@@ -558,7 +573,7 @@ class _Span:
         world = bound(curve, t)
         if world is None:
             return point
-        return _hull(point, _local_point(self.chart, world))
+        return _hull(point, _published_point(self.chart, world))
 
     def cylinder_uv(self, engine, t, *, measure_projection=False, split_fold=False, turn_lift=False):
         from .r4_cylinder_branch import axial_range, world_range
@@ -606,6 +621,179 @@ class _Span:
                 theta = _gap_lift(engine, chart, native_start, theta)
         return ((interval._scale(interval._sub(theta, engine.box(native_start)), 1/chart.sweep),
                  interval._scale(fold[1] if fold else axial_range(engine, bound, branch, theta), 1/chart.height)), 0)
+
+
+# ``_Span._published`` projects an interval of world coordinates to the chart as ``_local_point`` does. With
+# d_i = w_i - origin_i (an interval per axis) and a frame row b, the row's image is
+#     [sum_i min(d_i.lo*b_i, d_i.hi*b_i), sum_i max(d_i.lo*b_i, d_i.hi*b_i)],
+# and the extreme of each term is fixed by the sign of b_i (b_i >= 0: lo*b_i is the least, else hi*b_i). Over one
+# positive integer D for the six bounds and the origin (d_i = dl_i/D .. dh_i/D) and one F for the nine frame members
+# (b_ij = B_ij/F, not necessarily a power of two), each end is an integer sum over D*F, normalized once by ``Fraction``.
+# Equal rationals are the same ``Fraction``, so the ends equal the ones ``_local_point`` sums. Only the plain case is
+# taken (below); everything else, and any replaced name it relies on, is left to the original ``_local_point``.
+_NATIVE_LOCAL_POINT = _local_point
+_NATIVE_LINEAR = _trim._linear
+# ``_predicates._native_values()`` compares the hot members of ``Fraction`` but not ``__sub__``, which the original
+# ``_local_point`` calls for every displaced bound (world coordinate less origin). The import-time raw entry of the
+# class namespace, taken from the snapshot ``exact_predicates`` made before any caller code could replace it (None
+# where the running Python has no such entry: then no replacement can be told from the original and the fast route
+# is never taken).
+_NATIVE_FRACTION_SUB = next((value for name, value in _predicates._NATIVE_FRACTION_NAMESPACE if name == "__sub__"),
+                            None)
+# The raw import-time entries of the three further operators ``_Span._segment_rho`` applies (see
+# ``_native_segment_operators``), taken at load from the same snapshot (None where it lacks the name).
+_NATIVE_FRACTION_NEG = next((value for name, value in _predicates._NATIVE_FRACTION_NAMESPACE if name == "__neg__"),
+                            None)
+_NATIVE_FRACTION_BOOL = next((value for name, value in _predicates._NATIVE_FRACTION_NAMESPACE if name == "__bool__"),
+                             None)
+_NATIVE_FRACTION_RMUL = next((value for name, value in _predicates._NATIVE_FRACTION_NAMESPACE if name == "__rmul__"),
+                             None)
+
+
+def _native_subtraction():
+    """Whether the raw ``__sub__`` entry of the ``Fraction`` namespace is the import-time object. The entry is read
+    from the class dictionary and compared by identity: no descriptor is bound and no replacement runs. Called after
+    ``_predicates._native_values()``, which has shown that ``Fraction`` is the native class."""
+    return _NATIVE_FRACTION_SUB is not None and vars(Fraction).get("__sub__") is _NATIVE_FRACTION_SUB
+
+
+def _published_point(chart, world):
+    """``_local_point(chart, world)``, on integers when ``world`` is a tuple of three ordered native ``Box`` of native
+    ``Fraction`` bounds and ``chart`` an exact ``StoredChart`` of native ``Fraction`` origin and frame; else the
+    original ``_local_point`` itself (so a replaced or refusing ``Fraction.__sub__``, which the original calls, is
+    observed). Nothing here runs a caller's code before that choice is made."""
+    if (_local_point is _NATIVE_LOCAL_POINT and _trim._linear is _NATIVE_LINEAR
+            and _trim.Box is Box and _trim.Fraction is Fraction
+            and _predicates.Box is Box and _predicates.Fraction is Fraction and _predicates._native_values()
+            and _native_subtraction()):
+        rows = _stored_rows(chart)
+        if rows is not None:
+            found = _integer_image(*rows, world)
+            if found is not None:
+                return found
+    return _local_point(chart, world)
+
+
+def _stored_rows(chart):
+    """``(origin, frame)`` of an exact ``StoredChart``, read from its two slots, else None (no caller code runs: the
+    class has no attribute hook and both names are its own slot descriptors)."""
+    try:
+        from .r4_default_ordering import StoredChart   # at call time: no import cycle at load
+    except ImportError:
+        return None
+    if type(chart) is not StoredChart or type(StoredChart) is not type:
+        return None
+    members = vars(StoredChart)
+    if ("__getattribute__" in members or "__getattr__" in members
+            or type(members.get("origin")) is not MemberDescriptorType
+            or type(members.get("frame")) is not MemberDescriptorType):
+        return None
+    try:
+        return chart.origin, chart.frame
+    except AttributeError:
+        return None
+
+
+def _plain_parts(values):
+    """``(numerators, denominators)`` of ``values`` when each is exactly a ``Fraction`` of exactly ``int`` parts and a
+    positive denominator (``_plain_fractions`` and the sign), else None."""
+    numerators, denominators = [], []
+    for value in values:
+        if type(value) is not Fraction:
+            return None
+        numerator, denominator = value.numerator, value.denominator
+        if type(numerator) is not int or type(denominator) is not int or denominator <= 0:
+            return None
+        numerators.append(numerator)
+        denominators.append(denominator)
+    return numerators, denominators
+
+
+def _native_segment_operators():
+    """Whether the raw ``Fraction`` entries of the operators ``_Span._segment_rho`` applies beyond the ones
+    ``_predicates._native_values()`` and ``_native_subtraction()`` compare (negation, truth value, reflected
+    product) are the import-time objects of the ``exact_predicates`` snapshot. Raw class-dictionary reads: no
+    replacement runs. A name the snapshot lacks (None here) is not taken as native, so the route is not taken. The
+    originals are read once at module load (``_NATIVE_FRACTION_NEG`` and the two after it), not from the snapshot."""
+    members = vars(Fraction)
+    return (_NATIVE_FRACTION_NEG is not None and members.get("__neg__") is _NATIVE_FRACTION_NEG
+            and _NATIVE_FRACTION_BOOL is not None and members.get("__bool__") is _NATIVE_FRACTION_BOOL
+            and _NATIVE_FRACTION_RMUL is not None and members.get("__rmul__") is _NATIVE_FRACTION_RMUL)
+
+
+def _segment_range(first, last, t):
+    """The ``Box`` of the exact range over ``t`` of ``|a + s d|^2`` in x and y (``a`` the first control, ``d`` the
+    direction to ``last``) that ``_Span._segment_rho`` takes the square root of, on integers; else None (the
+    original statements then run). With ``a = (ax, ay)/D`` and ``d = (dx, dy)/D`` over one positive integer ``D`` and
+    ``t = lo/T .. hi/T``, the value at ``s = n/T`` is ``(AA*T^2 + 2*n*T*AD + n^2*DD)/(D*T)^2``; the vertex
+    ``s = -AD/DD`` is the minimum when strictly inside ``t`` and is then ``cross^2/(D^2*DD)`` (Lagrange identity).
+    The ends are compared as integers over one denominator, and the original ``min`` / ``max`` keep the first value
+    on a tie (equal ends: one object for both bounds; an interior vertex is strictly below both ends). Taken only
+    for exact tuples of native ``Fraction`` of ``int`` parts and an ordered native ``Box``; the gates read no caller
+    code (class dictionaries and ``type`` only) and run before any value is read."""
+    if (type(first) is not tuple or type(last) is not tuple or len(first) < 2 or len(last) < 2
+            or _predicates.Box is not Box or _predicates.Fraction is not Fraction
+            or not _predicates._native_values() or not _native_subtraction() or not _native_segment_operators()):
+        return None
+    coordinates = _plain_parts((first[0], first[1], last[0], last[1]))
+    parts = _predicates._box_parts(t)
+    if coordinates is None or parts is None:
+        return None
+    numerators, denominators = coordinates
+    common = math.lcm(*denominators)
+    ax, ay, bx, by = (n * (common // d) for n, d in zip(numerators, denominators))
+    dx, dy = bx - ax, by - ay
+    aa, ad, dd, cross = ax*ax + ay*ay, ax*dx + ay*dy, dx*dx + dy*dy, ax*dy - ay*dx
+    lo_n, lo_d, hi_n, hi_d = parts
+    step = math.lcm(lo_d, hi_d)
+    low, high = lo_n * (step // lo_d), hi_n * (step // hi_d)
+    at_low = aa*step*step + 2*low*step*ad + low*low*dd
+    at_high = aa*step*step + 2*high*step*ad + high*high*dd
+    scale = common * common * step * step
+    lower = Fraction(at_low, scale)
+    upper = lower if at_low == at_high else Fraction(at_high, scale)
+    top = lower if at_low >= at_high else upper
+    bottom = lower if at_low <= at_high else upper
+    if dd and low*dd < -ad*step < high*dd:
+        bottom = Fraction(cross*cross, common*common*dd)
+    return Box(bottom, top)
+
+
+def _integer_image(origin, frame, world):
+    """The three chart-local ``Box`` of ``_local_point`` for plain ``origin``, ``frame`` and ``world`` (see the
+    comment above), else None."""
+    if (type(world) is not tuple or len(world) != 3 or type(origin) is not tuple or len(origin) != 3
+            or type(frame) is not tuple or len(frame) != 3
+            or any(type(basis) is not tuple or len(basis) != 3 for basis in frame)):
+        return None
+    boxes = tuple(map(_predicates._box_parts, world))
+    shifts = _plain_parts(origin)
+    members = _plain_parts((*frame[0], *frame[1], *frame[2]))
+    if shifts is None or members is None or any(parts is None for parts in boxes):
+        return None
+    origin_numerators, origin_denominators = shifts
+    member_numerators, member_denominators = members
+    common = math.lcm(*origin_denominators, *(d for _, lo_d, _, hi_d in boxes for d in (lo_d, hi_d)))
+    low, high = [], []
+    for (lo_n, lo_d, hi_n, hi_d), numerator, denominator in zip(boxes, origin_numerators, origin_denominators):
+        shift = numerator * (common // denominator)
+        low.append(lo_n * (common // lo_d) - shift)
+        high.append(hi_n * (common // hi_d) - shift)
+    frame_common = math.lcm(*member_denominators)
+    scale = common * frame_common
+    image = []
+    for row in (0, 3, 6):
+        lower = upper = 0
+        for i in range(3):
+            b = member_numerators[row+i] * (frame_common // member_denominators[row+i])
+            if b >= 0:
+                lower += low[i] * b
+                upper += high[i] * b
+            else:
+                lower += high[i] * b
+                upper += low[i] * b
+        image.append(Box(Fraction(lower, scale), Fraction(upper, scale)))
+    return tuple(image)
 
 
 def _cylinder_fold(engine, curve, t):
@@ -1848,6 +2036,38 @@ class AngularLoop:
                 shifted = interval._add(uv[0], interval._scale(period, copy))
                 if copy and not (shifted.hi < enclosure[0].lo or enclosure[0].hi < shifted.lo):
                     return False
+        # Angular shortcut (cylinders, zero band). With tolerance^2 == 0, metric_error < 1 and an exact positive
+        # radius r, a call whose angle, formed as below (the sorted ``_scale`` of ``_sub``), lies strictly inside
+        # (0, pi.lo) or (-pi.lo, 0) has turns == 0 (|midpoint| < pi.lo <= midpoint(pi), so the quotient is within
+        # (-1/2, 1/2)), a nearest wrapped angle > 0 (near > 0, 2 pi.lo - far > pi.lo), sine >= wrapped/pi.hi > 0 and so
+        # angular = 4 r^2 sine^2 > 0, while the axial term is a square (>= 0) and the radial term is [r, r] - [r, r]
+        # squared (0): the distance is positive and (1 - e) distance > 0 is True, as the formula returns. ``pi`` is made
+        # here, at the one place the formula makes it (nothing between returns or refuses for such a call; the
+        # formula reuses it), so its charge, refusal and state are the old ones. Every other call (types, another
+        # support or engine, radii given, a band, any angle outside the open range, a seam) runs the formula unchanged.
+        # The formula forms ``engine.box`` before ``engine.pi``, so an engine that carries an instance-level ``box`` or
+        # ``pi`` (a hook the formula would reach, and may refuse at, before the shortcut's ``pi``) is not shortcut, and
+        # no ``pi`` is made early for it. Every rational the shortcut computes with must be a ``Fraction`` of plain
+        # ``int`` parts (numpy parts can overflow), and the band's type is read before it is compared.
+        band_type = type(tolerance_squared)
+        if ((band_type is int or band_type is Fraction) and tolerance_squared == 0 and radii is None
+                and type(engine) is Canonical and type(chart.support) is Cylinder
+                and type(uv) is tuple and type(enclosure) is tuple and len(uv) == len(enclosure) == 2
+                and type(uv[0]) is Box and type(uv[1]) is Box
+                and type(enclosure[0]) is Box and type(enclosure[1]) is Box
+                and _plain_fractions(self.metric_error, chart.height, chart.sweep,
+                                     uv[0].lo, uv[0].hi, uv[1].lo, uv[1].hi,
+                                     enclosure[0].lo, enclosure[0].hi, enclosure[1].lo, enclosure[1].hi)
+                and (band_type is int or _plain_fractions(tolerance_squared))
+                and self.metric_error < 1
+                and type(engine.__dict__) is dict and "box" not in engine.__dict__ and "pi" not in engine.__dict__
+                and _plain_fractions(native_radius := exact(chart.support.radius)) and native_radius > 0):
+            angle = interval._scale(interval._sub(uv[0], enclosure[0]), chart.sweep)
+            if angle.lo > 0 or angle.hi < 0:
+                pi = engine.pi() if pi is None else pi
+                if (type(pi) is Box and _plain_fractions(pi.lo, pi.hi) and pi.lo <= pi.hi
+                        and (angle.lo > -pi.lo if angle.hi < 0 else angle.hi < pi.lo)):
+                    return True
         r0, r1 = _radii(chart.support)
         first_radius = interval._add(engine.box(r0), interval._scale(uv[1], r1-r0))
         second_radius = interval._add(engine.box(r0), interval._scale(enclosure[1], r1-r0))
