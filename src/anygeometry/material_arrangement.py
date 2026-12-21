@@ -5171,7 +5171,7 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
             return arrangement
     record = {}
     try:
-        return _arrange_material_once(domain, traces, record=record, **options)
+        return _scoped_arrangement(domain, traces, record=record, **options)
     except GeometryError as error:
         if (not _SEAM_RETRY_ENABLED or str(error) not in _SEAM_RETRY_REFUSALS or not record.get("seams")
                 or max_predicates is not None):
@@ -5184,7 +5184,7 @@ def _arrange_material(domain, traces, *, tolerance, cancellation_check=None,
     outcome = None                                  # None: accepted; else the error to raise
     with _timed_phase("arrangement_seam_rotation"):
         try:
-            arrangement = _arrange_material_once(domain, traces, seam_rotation=_SEAM_RETRY_ROTATION, **options)
+            arrangement = _scoped_arrangement(domain, traces, seam_rotation=_SEAM_RETRY_ROTATION, **options)
         except Exception as error:
             if isinstance(error, _r4_trim.TrimMembershipRefusal):
                 raise
@@ -5214,7 +5214,7 @@ def _ring_split_attempt(domain, traces, options):
     cancellation_check = options["cancellation_check"]
     record = {}
     try:
-        arrangement = _arrange_material_once(domain, traces, seam_policy="ring_split", record=record, **options)
+        arrangement = _scoped_arrangement(domain, traces, seam_policy="ring_split", record=record, **options)
     except GeometryError as error:
         if isinstance(error, _r4_trim.TrimMembershipRefusal):
             raise
@@ -5240,6 +5240,20 @@ def _ring_split_attempt(domain, traces, options):
     _record("ring_split", stats)
     _increment("ring_split_accepted")
     return arrangement
+
+
+def _scoped_arrangement(domain, traces, **options):
+    """One :func:`_arrange_material_once` call in a band-walk scope of its own (every option, seam, record and
+    exception exactly as given).  The scope lets the member support proofs of THIS attempt replay a branch band walk
+    they completed earlier in it; a ring_split attempt, its baseline repeat and a seam-rotation retry each have their
+    own.  An explicit ``max_predicates`` keeps its own accounting: such a call has no store and masks an enclosing
+    one.  The caller's ``cancellation_check`` runs outside the store only (its solve snapshot is untouched)."""
+    from .r4_legacy_member_support import _arrangement_band_scope, _outside_band_walks
+    budgeted = options.get("max_predicates") is not None
+    if not budgeted and options.get("cancellation_check") is not None:
+        options["cancellation_check"] = _outside_band_walks(options["cancellation_check"])
+    with _arrangement_band_scope(not budgeted):
+        return _arrange_material_once(domain, traces, **options)
 
 
 def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None,
