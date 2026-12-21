@@ -287,8 +287,9 @@ def test_undecidable_branch_is_a_typed_refusal_not_overflow():
         curve.evaluate_checked(.5, 1e-10)
 
 
-def test_concurrent_calls_do_not_break_the_cache():
-    # r1 MEDIUM 2: cache eviction raced ("dictionary changed size during iteration").
+def test_concurrent_calls_agree():
+    # r1 MEDIUM 2: cache eviction raced ("dictionary changed size during iteration"). The cache is gone
+    # (decision 188); concurrent calls must still agree.
     import sys
     import threading
     from anygeometry.quadric_algebra import QuadricSupport
