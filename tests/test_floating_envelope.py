@@ -18,7 +18,7 @@ class FakeGeometry:
                 eid=len(self.edges)+1
                 self.edges[eid]=SimpleNamespace(start=a,end=b,curve=Straight())
                 loop.append(OrientedEdge(eid,True))
-            self.faces[fid]=SimpleNamespace(loop=tuple(loop),holes=(),surface=None,parameterization=None)
+            self.faces[fid]=SimpleNamespace(loop=tuple(loop),holes=())
     def oriented_start_vertex(self,item):
         e=self.edges[item.edge]
         return e.start if item.forward else e.end
