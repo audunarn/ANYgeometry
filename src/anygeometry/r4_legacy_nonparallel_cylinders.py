@@ -226,8 +226,65 @@ def _pdivmod(F, p, d):
     return _trim(F, quotient), p
 
 
+# Small primes equal to 3 mod 4, so a square root of a residue is obtained by one power.
+_SPLIT_PRIMES = (10007, 10039, 10067, 10079, 10091, 10099, 10103, 10111,
+                 10139, 10151, 10159, 10163, 10211, 10223, 10243, 10247)
+
+
+def _specialise(field, prime):
+    """Map the tower to residues, restricted to elements with invertible component denominators."""
+    def rational(x):
+        return x.numerator * pow(x.denominator, -1, prime) % prime
+
+    if isinstance(field, _Q):
+        return rational
+    g = rational(field.g)
+    root = pow(g, (prime+1)//4, prime)
+    if root*root % prime != g:
+        return None
+    base = _specialise(field.base, prime)
+    if base is None:
+        return None
+    return lambda x: (base(x[0]) + root*base(x[1])) % prime
+
+
+def _proved_coprime(field, p, q):
+    """One nonzero resultant image proves coprimality. False means unknown.
+
+    The tower relations hold in the image, so the Sylvester determinant (a polynomial
+    in the coefficients) maps to the determinant of the same matrix modulo the prime.
+    Preserve both degrees and test its nonsingularity by Euclid. No assertion about
+    the exact gcd follows from a common factor in the image.
+    """
+    for prime in _SPLIT_PRIMES:
+        try:
+            reduce_coefficient = _specialise(field, prime)
+            if reduce_coefficient is None:
+                continue
+            a = list(map(reduce_coefficient, p))
+            b = list(map(reduce_coefficient, q))
+        except ValueError:  # denominator divisible by the prime
+            continue
+        if not a[-1] or not b[-1]:
+            continue
+        while len(b) > 1:
+            inverse = pow(b[-1], -1, prime)
+            while len(a) >= len(b):
+                factor = a[-1]*inverse % prime
+                offset = len(a)-len(b)
+                for i, value in enumerate(b):
+                    a[offset+i] = (a[offset+i]-factor*value) % prime
+                while a and not a[-1]:
+                    a.pop()
+            a, b = b, a
+        return bool(b)
+    return False
+
+
 def _pgcd(F, p, q):
     p, q = _trim(F, p), _trim(F, q)
+    if p and q and _proved_coprime(F, p, q):
+        return [F.lift(1)]
     while q:
         p, q = q, _pdivmod(F, p, q)[1]
     if not p:
