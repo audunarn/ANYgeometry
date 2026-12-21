@@ -1,8 +1,12 @@
 """Floating envelope uses each face's real straight boundary, never its four-corner meshing chart.
 
-Regression for corner-chord substitution: on the old code a face with a curved edge was replaced by the chord polygon
-of its four mapped corners and a wrong volume was returned without any error; faces whose boundary has more or fewer
-than four mapped corners (triangles, L shapes, intermediate edge vertices) were refused although they are exact.
+Regression for corner-chord substitution: on origin/main a face with a curved edge was replaced by the chord polygon of
+its four mapped corners, and a face with a hole was read as its outer corners, so a wrong volume (or an open shell
+reported closed) was returned without any error.  Faces without four mapped corners (triangles, unmapped L shapes or
+faces with intermediate edge vertices) were refused although exact; a mapped face with an intermediate edge vertex
+returned a document with that vertex omitted (now included: identity changes, owner decision 198).
+Input contract (decision 203): records are trusted as GeometryModel validated them; tests build them through the model
+(a straight-edged hole is the one private write, because the model has no public straight-hole API).
 """
 import numpy as np
 import pytest
@@ -108,19 +112,6 @@ def test_intermediate_edge_vertex_on_mapped_and_unmapped_faces(detect):
     assert doc['volume'] == pytest.approx(1.0, rel=1e-15)
 
 
-def test_disconnected_boundary_loop_is_refused():
-    from dataclasses import replace
-    g, F = unit_plate_box()
-    top = g.faces[F[1]]
-    first = g.edges[top.loop[0].edge]
-    start = first.start if top.loop[0].forward else first.end
-    far = [v for v in g.vertices if v != start and v not in {g.oriented_start_vertex(i) for i in top.loop}][0]
-    diagonal = g.add_line(start, far)
-    g._put_entity('face', replace(top, loop=(OrientedEdge(diagonal, True),) + tuple(top.loop[1:])))
-    with pytest.raises(GeometryError, match='not continuous'):
-        build_envelope(g, F)
-
-
 class _BadIndex:
     def __index__(self):
         raise ValueError('not an id')
@@ -142,10 +133,48 @@ def test_non_integer_face_ids_are_typed_refusals(make):
 
 @pytest.mark.parametrize('bad', [999999, 10**4300], ids=['unknown', 'unformattable_int'])
 def test_unknown_face_id_is_a_typed_refusal(bad):
-    """999999: PIN of origin/main's GeometryError (new diagnostic text); 10**4300: new, main leaks ValueError formatting."""
+    """999999 is a PIN: origin/main also raises GeometryError (other text).  10**4300 is new: main leaks ValueError while
+    formatting its diagnostic."""
     g, F = unit_plate_box()
     with pytest.raises(GeometryError, match='does not exist'):
         build_envelope(g, F[:-1] + [bad])
+
+
+@pytest.mark.parametrize('bad', [0, -1, np.int64(-3)])
+def test_non_positive_face_id_is_a_typed_refusal(bad):
+    """PIN: origin/main also refuses these (no such face); the selector rule now names them."""
+    g, F = unit_plate_box()
+    with pytest.raises(GeometryError, match='not a positive id'):
+        build_envelope(g, F[:-1] + [bad])
+
+
+def test_numpy_integer_selectors_give_the_same_document():
+    g, F = unit_plate_box()
+    assert build_envelope(g, [np.int64(f) for f in F]) == build_envelope(g, F)
+
+
+def test_oriented_edge_subclass_stored_by_the_model_is_accepted():
+    class TaggedEdge(OrientedEdge):
+        pass
+
+    def box(edge_type):
+        g = GeometryModel()
+        P = g.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)])
+        edges, F = {}, []
+        for ring in [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]:
+            loop = []
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                key = tuple(sorted((a, b)))
+                if key not in edges:
+                    edges[key] = g.add_line(P[a], P[b])
+                e = g.edges[edges[key]]
+                loop.append(edge_type(e.id, e.start == P[a]))
+            F.append(g.add_face_from_loop(loop, (0, 1, 2, 3)))
+        return g, F
+
+    g, F = box(TaggedEdge)
+    assert type(g.faces[F[0]].loop[0]) is TaggedEdge
+    assert build_envelope(g, F) == build_envelope(*box(OrientedEdge))
 
 
 @pytest.mark.parametrize('bad', [True, 1.5])
@@ -154,47 +183,6 @@ def test_boolean_or_fractional_face_id_is_not_coerced(bad):
     assert F[0] == 1
     with pytest.raises(GeometryError, match='not an integer id'):
         build_envelope(g, [bad] + F[1:])
-
-
-def test_missing_boundary_edge_is_a_typed_refusal():
-    """PIN: origin/main also refuses this (via the corner lookup); the new code names the missing edge."""
-    from dataclasses import replace
-    g, F = unit_plate_box()
-    top = g.faces[F[1]]
-    g._put_entity('face', replace(top, loop=(OrientedEdge(999999, True),) + tuple(top.loop[1:])))
-    with pytest.raises(GeometryError, match='boundary edge 999999 does not exist'):
-        build_envelope(g, F)
-
-
-def _corrupt_first_item(g, face, item):
-    from dataclasses import replace
-    record = g.faces[face]
-    g._put_entity('face', replace(record, loop=(item,) + tuple(record.loop[1:])))
-
-
-def test_non_integer_edge_reference_is_refused_not_coerced():
-    g, F = unit_plate_box()
-    first = g.faces[F[1]].loop[0]
-    _corrupt_first_item(g, F[1], OrientedEdge(float(first.edge), first.forward))   # main: GeometryError too
-    with pytest.raises(GeometryError, match='boundary edge .* is not an integer id'):
-        build_envelope(g, F)
-
-
-def test_non_bool_direction_is_refused():
-    g, F = unit_plate_box()
-    first = g.faces[F[1]].loop[0]
-    _corrupt_first_item(g, F[1], OrientedEdge(first.edge, None))
-    with pytest.raises(GeometryError, match='is not an oriented edge'):
-        build_envelope(g, F)
-
-
-def test_corrupt_edge_endpoint_is_a_typed_refusal():
-    from dataclasses import replace
-    g, F = unit_plate_box()
-    eid = g.faces[F[1]].loop[0].edge
-    g._put_entity('edge', replace(g.edges[eid], start=None))
-    with pytest.raises(GeometryError, match='start vertex None is not an integer id'):
-        build_envelope(g, F)
 
 
 # --- ordinary-result pins, mapped-midpoint identity, documented limitation --------------------------------------------
