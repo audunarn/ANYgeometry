@@ -3070,7 +3070,8 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                     raise
                 result = _refused_mitre_support(first, second, tolerance)
                 if result is None:
-                    if refusal.reason != "isolated_correspondence":
+                    from .r4_unproved_answer import opt_in_on
+                    if refusal.reason != "isolated_correspondence" or opt_in_on():
                         raise
                     # Owner decision 207 (1): last, so every pair the mitre support answers keeps that answer.
                     result = cylinder_cylinder_support(a, b, tolerance=tolerance, cancellation_check=tracked)

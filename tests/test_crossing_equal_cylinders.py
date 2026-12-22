@@ -114,3 +114,20 @@ def test_a_contact_near_the_inside_of_a_curve_is_not_added():
     assert full.curves and full.points
     record = SupportIntersection(curves=full.curves)
     assert certified_missing_contacts(*pair, lambda: record, tolerance, lambda: None, None) is None
+
+
+def test_with_an_opt_in_on_the_batch_does_not_retry(monkeypatch):
+    # Codex r3: the refusal stands in the batch as on main: the pair is not computed a second time.
+    import anygeometry.batch_intersections as batch
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    calls, original = [], batch.cylinder_cylinder_support
+
+    def spy(*pair, **kwargs):
+        calls.append(kwargs.get("_missing_contacts", True))
+        return original(*pair, **kwargs)
+    monkeypatch.setattr(batch, "cylinder_cylinder_support", spy)
+    monkeypatch.setenv("ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING", "0")
+    model = _crossing(1., 8, 8, 90)
+    with experimental_sector_endpoint_incidence(), pytest.raises(GeometryError, match="isolated_correspondence"):
+        plan_intersections(model, (1, 10), policy="connect")
+    assert calls == [False]
