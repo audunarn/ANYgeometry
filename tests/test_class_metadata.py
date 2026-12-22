@@ -55,7 +55,7 @@ def test_exact_arithmetic_stays_native(use):
 @pytest.mark.parametrize("change", [
     "e.Canonical.mul = lambda *a: None", "e.Canonical.extra = 1", "e.Canonical.__annotations__ = {'a': int}",
     "del e.Canonical.__annotations__", "Fraction.extra = 1",
-    "Fraction.__annotations__ = {}", "e.Box.extra = 1", "e.Box.width = None"])
+    "del Fraction.__annotations__", "e.Box.extra = 1", "e.Box.width = None"])
 def test_a_real_class_change_is_still_seen(change):
     before, after = _child(STATE + "read_all()\n" + change + "\nrows.append(state()); print(json.dumps(rows))")
     assert before == [True]*3 and after[2] is False
@@ -76,6 +76,22 @@ memory = True
 if sys.platform == "win32":
     m._memory_layout(); m._memory_binding()
 print(json.dumps([same, changed, memory]))''') == [True, True, True]
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_the_json_anchor_accepts_an_annotation_read_and_no_other_annotation_state(when):
+    read = "import json.encoder, _json; _json.make_encoder.__annotations__\n"
+    load = "import anygeometry._planning_runtime_anchor as r\n"
+    assert _child((read+load if when == "before" else load+read) + """
+import json, _json, anygeometry.model as owner
+def accepted():
+    try:
+        return r.verify_owner(owner) is r.ANCHOR
+    except Exception as error:
+        return str(error)
+first = accepted()
+_json.make_encoder.__annotations__ = {"a": int}
+print(json.dumps([r.JSON_ANCHOR[3], first, accepted()]))""") == [True, True, "JSON native descriptor binding changed"]
 
 
 def test_settling_is_stable_and_runs_no_producer():

@@ -92,6 +92,13 @@ def _capture():
 ANCHOR=_capture()
 
 
+def _own_entries(cls):
+    # Without the empty annotation entries Python adds on a first read; any other annotation state is an entry.
+    return {name:item for name,item in type.__getattribute__(cls,'__dict__').items()
+            if not (name=='__annotate_func__' and item is None or
+                    name=='__annotations_cache__' and type(item) is dict and not item)}
+
+
 def _capture_json():
     native=sys.modules.get('_json');encoder=sys.modules.get('json.encoder')
     if type(native) is not types.ModuleType or type(encoder) is not types.ModuleType:
@@ -106,7 +113,7 @@ def _capture_json():
                    type.__getattribute__(value,'__name__')=='Encoder' and
                    type.__getattribute__(value,'__bases__')==(object,))
             if valid:
-                namespace=type.__getattribute__(value,'__dict__')
+                namespace=_own_entries(value)
                 fields=('markers','default','encoder','indent','key_separator','item_separator','sort_keys','skipkeys')
                 valid=(set(namespace)=={'__new__','__call__','__doc__','__module__',*fields} and
                        type(namespace['__new__']) is types.BuiltinFunctionType and
@@ -117,7 +124,7 @@ def _capture_json():
         else:
             valid=(type(value) is types.BuiltinFunctionType and value.__module__=='_json' and value.__name__==source)
         if not valid or vars(encoder).get(target) is not value:return native,encoder,(),False
-        rows.append((source,target,value,tuple(vars(value).items()) if type(value) is type else None,metadata))
+        rows.append((source,target,value,tuple(_own_entries(value).items()) if type(value) is type else None,metadata))
     return native,encoder,tuple(rows),True
 
 
@@ -142,7 +149,7 @@ def verify_owner(owner,_expected=ANCHOR,_namespace=globals(),_module=sys.modules
     for source,target,value,namespace,metadata in json_rows:
         if vars(native).get(source) is not value or vars(encoder).get(target) is not value:
             raise QualificationDecline('JSON native owner binding changed')
-        if namespace is not None and (len(vars(value))!=len(namespace) or any(vars(value).get(key) is not item for key,item in namespace)):
+        if namespace is not None and (len(_own_entries(value))!=len(namespace) or any(vars(value).get(key) is not item for key,item in namespace)):
             raise QualificationDecline('JSON native descriptor binding changed')
         if metadata is not None and (value.__name__!=metadata[0] or value.__qualname__!=metadata[1] or
                                       value.__bases__ is not metadata[2] or value.__mro__ is not metadata[3]):

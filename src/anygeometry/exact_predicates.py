@@ -247,7 +247,10 @@ settle_annotations(Box, Fraction)       # a later annotation read must not look 
 _NATIVE_BOX = Box
 _NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
 _NATIVE_FRACTION = Fraction
-_NATIVE_FRACTION_NAMESPACE = tuple(vars(Fraction).items())
+# Without Python's own empty annotation dictionary, a mutable value the planner does not accept in a global; the
+# count is of the whole namespace, so an entry added or removed, that one included, is still a change.
+_NATIVE_FRACTION_NAMESPACE = tuple(item for item in vars(Fraction).items() if item[0] != "__annotations_cache__")
+_NATIVE_FRACTION_COUNT = len(vars(Fraction))
 # The complete import-time ``Box`` namespace split into immutable name / value tuples (the pair tuple above
 # stays), so ``_pi_cache_key`` can check it with one C-level identity pass instead of a generator per call.
 # ``Fraction`` keeps only its pair tuple: its values (``_abc_impl``) are not a state the planner accepts in a
@@ -286,7 +289,7 @@ def _native_values() -> bool:
         return False
     fraction, box = vars(Fraction), vars(Box)
     # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
-    return (len(fraction) == len(_NATIVE_FRACTION_NAMESPACE) and len(box) == len(_NATIVE_BOX_NAMESPACE)
+    return (len(fraction) == _NATIVE_FRACTION_COUNT and len(box) == len(_NATIVE_BOX_NAMESPACE)
             and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))
             and all(map(is_, map(box.get, _BOX_HOT), _BOX_HOT_VALUES)))
 
@@ -847,10 +850,10 @@ def _pi_cache_key(engine):
         return None
     # Each exact original name is looked up by ``get`` (a missing one yields None, which only an original None
     # value matches) and its value compared by identity, in order, stopping at the first difference.
-    for native, names, values in ((Box, _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
-                                  (Fraction, *zip(*_NATIVE_FRACTION_NAMESPACE))):
+    for native, count, names, values in ((Box, len(_NATIVE_BOX_NAMES), _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
+                                         (Fraction, _NATIVE_FRACTION_COUNT, *zip(*_NATIVE_FRACTION_NAMESPACE))):
         namespace = vars(native)
-        if len(namespace) != len(names) or not all(map(is_, map(namespace.get, names), values)):
+        if len(namespace) != count or not all(map(is_, map(namespace.get, names), values)):
             return None
     namespace = vars(cls)
     if (len(namespace) != len(_NATIVE_CANONICAL_NAMES)

@@ -149,7 +149,7 @@ _FILE_SOURCE_PINS = {
     'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
     'anygeometry._planning_executor': 'd7f31b54cccf4fedc2d2adc46f3006f291d16a8d539bb39ac437ced63a53535b',
     'anygeometry._planning_stages': '51fd9f3668bfeb0bd9b9bb6995a1f58967ff5fe4699874dbed410bf2203ea5dc',
-    'anygeometry._planning_qualification': 'dd1c030cd4773390e88aead48ed6ed3bff496d718bec4b7947bd5f12eca0abc9',
+    'anygeometry._planning_qualification': '6b117edc1e552412ed603c832add2fc5c99add08132f8adbcce46bbe427adca2',
     'anygeometry.interior_edges': '0490e17a8821a6e97b1157938d841928735547d415443598d34e36458c664b43',
     'anygeometry.r3_source_stations': 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337',
 }
@@ -1344,7 +1344,7 @@ class CallableManifest:
                                 checks.binding(key,value.__globals__ if name in value.__globals__ else value.__builtins__,name)
                             if global_owner=='anygeometry.exact_predicates' and name=='_NATIVE_FRACTION_NAMESPACE':
                                 from fractions import Fraction
-                                if type(bound) is not tuple or len(bound)!=len(vars(Fraction)) or any(
+                                if type(bound) is not tuple or len(bound)!=len(set(vars(Fraction))-{'__annotations_cache__'}) or any(
                                         type(row) is not tuple or len(row)!=2 or type(row[0]) is not str or
                                         vars(Fraction).get(row[0]) is not row[1] for row in bound):
                                     raise QualificationDecline('external Fraction namespace snapshot changed')
