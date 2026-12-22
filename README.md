@@ -134,6 +134,21 @@ or compatibility undo. Splitting or fragmenting an entity records descendants,
 updates groups, tags, and structural uses, and lets clients resolve a stale
 selection explicitly.
 
+## Use from an LLM (MCP)
+
+The `anymcp` host (distributed from the ANYgeometry-mcp repository) serves this
+package as the domain `geometry`; `anygeometry.mcp_provider` imports neither MCP
+nor an LLM SDK. It offers `new`, `open`, `summary`, `reference`, `select`,
+`query` (measure, intersection), `plan`, `apply` and `write` on one document.
+Edits are planned first and applied by digest; a changed model refuses the old
+plan. Files stay inside the server root, and writing needs `--allow-write`.
+
+Limits: the command set of the automation protocol (straight edges, planar
+plates, transforms, copies, patterns, groups, tags, delete, imprint); no curved
+surface creation and no undo; 256 commands per plan, 16 kept plans, 1000
+entities per selection. A short handle `{"kind", "id"}` belongs to the document
+that is open when it is used.
+
 ## Geometry model
 
 - `Vertex`, `Edge`, and `Face` provide topology with persistent IDs.
