@@ -22,6 +22,7 @@ import numpy as np
 
 from .curves import Arc, Spline, Straight, _wrapped_angle
 from .errors import GeometryError
+from .model import _NoLocalInverse
 from .exact_curves import EXACT_CURVES, EllipticArc, CylinderIntersectionCurve
 from .line_ranges import LineRange
 from .nurbs import CurveOnSurface, NurbsCurve
@@ -1413,6 +1414,8 @@ def _support_projection(
     try:
         local = model.face_support_local_uv(face_id, point)
         candidates.append(bound(np.asarray(local, dtype=float)))
+    except _NoLocalInverse:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError):
         pass
     candidates.extend(bound(np.asarray(item, dtype=float)) for item in seeds)
@@ -3125,6 +3128,17 @@ def qualified_face_face(
 ) -> IntersectionResult:
     """Qualified fallback for every built-in curved support pair."""
 
+    try:
+        return _qualified_face_face(model, first, second, qualification)
+    except _NoLocalInverse:
+        # Raised where the route first needs the missing inverse; every answer
+        # reached before that point is unchanged.
+        return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=model.tolerance.length,
+                       algorithm="surface_surface_subdivision", diagnostics=(NURBS_FACE_PAIR_REFUSAL,))
+
+
+def _qualified_face_face(model, first, second, qualification):
+
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import certificate_for, trim_membership_enabled
 
@@ -3193,18 +3207,7 @@ def qualified_face_face(
         for oriented in loop
     }
     shared_edges = tuple(sorted(first_edges & second_edges))
-    # Everything below inverts both supports; a NurbsSurface has no such inverse.
-    from .nurbs import NurbsSurface
-    nurbs_support = any(isinstance(model.faces[handle.id].surface, NurbsSurface) for handle in (first, second))
-
-    def nurbs_refusal():
-        return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
-                       algorithm="surface_surface_subdivision",
-                       diagnostics=(NURBS_FACE_PAIR_REFUSAL,))
-
     if shared_edges:
-        if nurbs_support:
-            return nurbs_refusal()
         components = []
         for edge_id in shared_edges:
             curve = model.edges[edge_id].curve
@@ -3270,8 +3273,6 @@ def qualified_face_face(
                               else "r4_face_pair_midpoint_has_no_certified_branch_and_lift")
             return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
                            algorithm="r4_sampled_face_pair", diagnostics=(diagnostic,))
-    if nurbs_support:
-        return nurbs_refusal()
 
     try:
         if _supports_coincident(model, first.id, second.id, tolerance):
@@ -3302,6 +3303,8 @@ def qualified_face_face(
                 diagnostics=("certified_coincident_region",),
                 dimension=IntersectionDimension.REGION,
             )
+    except _NoLocalInverse:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,
@@ -3314,6 +3317,8 @@ def qualified_face_face(
     try:
         first_chart = _plane_chart(model, first.id)
         second_chart = _plane_chart(model, second.id)
+    except _NoLocalInverse:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,
@@ -3348,6 +3353,8 @@ def qualified_face_face(
                 signed[row, column] = float((point - projected) @ normal)
                 residuals[row, column] = residual
                 projected_uv[row, column] = uv
+    except _NoLocalInverse:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,

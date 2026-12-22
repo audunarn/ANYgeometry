@@ -8,9 +8,9 @@ import pytest
 from anygeometry import GeometryError, GeometryModel
 from anygeometry.bow_example import bow_two_patch
 from anygeometry.intersections import query_intersection
-from anygeometry.nurbs import CurveOnSurface, NurbsCurve
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.predicates import IntersectionKind
-from anygeometry.surfaces import Cylinder, RuledSurface
+from anygeometry.surfaces import Cone, Cylinder, RuledSurface
 
 FACE_REFUSAL = "nurbs_support_face_pair_not_certified"
 NO_INVERSE = "has no local (u, v) inverse"
@@ -115,6 +115,46 @@ def test_face_sharing_the_bow_keel_edge_refuses_typed(bow_first):
     assert result.kind is IntersectionKind.UNCLASSIFIED
     assert result.diagnostics == (FACE_REFUSAL,)
     assert result.components == ()
+
+
+def _inverting(surface):
+    """A NurbsSurface subclass that does supply an inverse: only the flat unit square is inverted."""
+
+    class Inverting(NurbsSurface):
+        def local_uv(self, point):
+            return (float(point[0]), float(point[1]))
+
+    return Inverting(surface.degree_u, surface.degree_v, surface.knots_u, surface.knots_v, surface.controls)
+
+
+def test_a_nurbs_subclass_with_an_inverse_is_still_answered():
+    model = GeometryModel()
+    k = (0.0, 0.0, 1.0, 1.0)
+    square = NurbsSurface(1, 1, k, k, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0))))
+    face = _bow_face(model, _inverting(square))
+    assert model.face_local_uv(face, (0.5, 0.25, 0.0)) == (0.5, 0.25)
+    wall = _quad(model, ((0.5, 0.0, -1.0), (0.5, 1.0, -1.0), (0.5, 1.0, 1.0), (0.5, 0.0, 1.0)))
+    for first, second in ((face, wall), (wall, face)):
+        assert query_intersection(model, first, second).kind is IntersectionKind.CROSS
+
+
+@pytest.mark.parametrize("nurbs_first, reason", ((True, "a Cone meets a Plane, Cylinder or Cone"),
+                                                  (False, FACE_REFUSAL)))
+def test_a_refusal_reached_before_the_inversion_is_unchanged(nurbs_first, reason):
+    """NURBS first, the cone apex fails before any NURBS inversion (answered so before this fix, and the exact
+    pair engine names the reason). Cone first, the inversion comes first and used to end in AttributeError."""
+    model = GeometryModel()
+    k = (0.0, 0.0, 1.0, 1.0)
+    square = NurbsSurface(1, 1, k, k, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0))))
+    face = _bow_face(model, square)
+    surface = Cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), 0.0, 1.0, 1.0, 0.0, 1.5707963267948966)
+    point = lambda u, v: model.add_point(*map(float, surface.evaluate(u, v)))
+    apex, b, c = point(0.0, 0.0), point(0.0, 1.0), point(1.0, 1.0)
+    cone = model.add_face([model.add_line(apex, b), model.add_arc(b, point(0.5, 1.0), c),
+                           model.add_line(c, apex)], surface=surface)
+    result = query_intersection(model, *((face, cone) if nurbs_first else (cone, face)))
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert result.diagnostics == (reason,)
 
 
 @pytest.mark.parametrize("method", ("face_local_uv", "face_support_local_uv", "face_local_uv_many",
