@@ -1,11 +1,14 @@
 """Regression tests for the 7 Codex review findings on the serial candidate (cd29a2d).
 
 Contract: every certainly-no-result shortcut gives the same result, the same refusal (type and message) and the
-same cancellation poll count as the unfiltered original route. References: ``_junction_bounds_policy(False)``
+same cancellation poll count as the unfiltered original route. Changed since for the junction shortcuts: poll counts
+are free (round 2 below), and a pair proved apart is answered ``()`` also where the original route refuses (owner
+decision 213). References: ``_junction_bounds_policy(False)``
 (junction prefilters), ``ma._point_clear_of_curve -> None`` (point prefilter) and ``frame(t)[order]`` (the
 old frame evaluation, restored by patching ``frame_order``; a frozen copy of the pre-739305b expression).
 Tests that fail on the candidate document defects; nothing here is xfail or skipped.
 """
+from fractions import Fraction
 import math
 
 import numpy as np
@@ -261,8 +264,10 @@ def test_f7_frame_order_overflow_refusal_same_as_original(monkeypatch, what):
 
 # ---------------------------------------------------------------- round 2: results and refusals (contract of the owner)
 # Contract: with the shortcuts on, the call returns the same values and raises the same typed refusals as the
-# original route for all inputs; otherwise the shortcut declines. Cancellation poll counts and exceptions under
-# np.errstate(...='raise') are not part of the contract (production never sets errstate raise).
+# original route for all inputs, except that a pair the shortcut proves apart is answered "no junction" also where the
+# original route refuses (owner decision 213); otherwise the shortcut declines. Cancellation poll counts and exceptions under
+# np.errstate(...='raise') are not part of the contract (production does so only while it
+# validates a reversed curve).
 def both_policy_on(first, second, tol):
     """Shortcuts on including the default-off ``_separated_line_pair`` route, against the unfiltered original."""
     with _junction_bounds_policy(False):
@@ -934,6 +939,20 @@ def _huge_kind_objects(rng):
     return objects
 
 
+# Owner decision 213 (5): where the curves are proved apart the shortcut's "no junction" stands, also where the original
+# route refuses.  The pairs of these samples where that happens, each checked below.
+R7_SHORTCUT_ANSWERS = {41: ("branch_bad22", "line_ok31"), 42: ("branch_bad25", "line_ok33")}
+
+
+def _exactly_apart(first, second):
+    """The exact control hulls of a line and an identity branch of the plane z = 0 are apart along x or y."""
+    line, branch = (first, second) if isinstance(first, LinePath) else (second, first)
+    assert branch._identity and branch.second.kind == "plane" and branch.first.direction == (0., 0., 1.)
+    hulls = [[(min(map(Fraction, v)), max(map(Fraction, v))) for v in list(zip(*points))[:2]]
+             for points in ((line.start, line.end), branch.first.controls)]
+    return any(b[0]-a[1] > 1 or a[0]-b[1] > 1 for a, b in zip(*hulls))
+
+
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("seed", [41, 42, 43, 44])
 def test_r7_randomized_huge_and_nonfinite_differential_all_kinds(seed):
@@ -948,17 +967,23 @@ def test_r7_randomized_huge_and_nonfinite_differential_all_kinds(seed):
              if not (kinds[a].startswith("line") and kinds[b].startswith("line"))]
     rng.shuffle(pairs)
     pairs = pairs[:160]
-    mismatches = []
+    mismatches, shortcut_answers = [], []
     raised = 0
     for a, b in pairs:
         for x, y in ((objects[a], objects[b]), (objects[b], objects[a])):
             for policy in ("default", "bounds"):
                 got, ref = (both(x, y, 1e-9) if policy == "default" else both_policy_on(x, y, 1e-9))
                 raised += ref[0] == "raise"
-                if got != ref:
+                if (a, b) == R7_SHORTCUT_ANSWERS.get(seed):
+                    assert _exactly_apart(x, y)
+                    assert got == ("ok", "()")
+                    assert ref[:2] == ("raise", "R4MemberSupportRefusal")
+                    shortcut_answers.append(policy)
+                elif got != ref:
                     mismatches.append((a, b, policy, got, ref))
     assert raised >= 5, raised                                            # the net really reaches original exceptions
     assert not mismatches, f"{len(mismatches)} mismatches; first: {mismatches[0]}"
+    assert sorted(shortcut_answers) == (["bounds"]*2+["default"]*2 if seed in R7_SHORTCUT_ANSWERS else [])
 
 
 @pytest.mark.filterwarnings("ignore")

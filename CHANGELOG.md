@@ -7,6 +7,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
+- Exact branch stations (owner decisions 207 and 213). Where the stations that the float finder proposes on an
+  intersection-curve branch do not correspond to the exact contacts, `roots_on` and planning now publish the
+  exact contacts, each point proved within the tolerance of the curve's supports and of the other support,
+  instead of raising "published stations do not correspond to the exact roots within the bound". Spline-wall
+  joints with pipes and cones that have refused since PR 70, some only on computers without AVX-512, are
+  answered again. A contact outside the curve's range never makes a station; a curve end is published for one
+  only when the float finder proposed that end. Unproved cases still refuse, and inputs that were answered
+  before are unchanged. Known limit: a pipe lying in the wall's base plane still refuses, now with
+  `angular_loop_membership`.
+
 - Checked evaluation (contract C, owner decisions 184 and 185). `evaluate_checked(t, tolerance)`
   on `CylinderIntersectionCurve`, `QuadricIntersectionCurve` and `BezierQuadricCurve` returns
   `evaluate(t)` bit for bit after checking each returned point: within `tolerance` of both

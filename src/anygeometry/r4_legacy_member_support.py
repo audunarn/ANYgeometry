@@ -91,6 +91,10 @@ class R4MemberSupportRefusal(R4SupportRefusal):
     """Main's member/cylinder support answer could not be proved."""
 
 
+class _NoCorrespondence(R4MemberSupportRefusal):
+    """Main's branch stations do not correspond to the exact roots: the one refusal exact stations may replace."""
+
+
 def _refuse(reason):
     raise R4MemberSupportRefusal(f"member support: {reason}")
 
@@ -702,7 +706,277 @@ def _match_branch(published, roots, tolerance, residual, check, scale=None, ghos
                 answers.add(reduced)
         if len(answers) == 1:
             return answers.pop()
-    _refuse("published stations do not correspond to the exact roots within the bound")
+    raise _NoCorrespondence("member support: published stations do not correspond to the exact roots within the bound")
+
+
+# -- exact stations where main's do not correspond (decision 207 item 3) -------------
+
+STATION_MERGE = 64*2.0**-52
+"""Main's own dedupe of branch stations (64 eps in the chart parameter)."""
+
+
+def _inverse_affine(transform):
+    """The exact inverse of a stored affine matrix, as rational rows."""
+    m = [[_scalar(v) for v in row] for row in transform]
+    if m[3] != [0, 0, 0, 1]:
+        _refuse("a branch transform must be affine")
+    def cofactor(i, j):
+        a, b = [k for k in range(3) if k != i], [k for k in range(3) if k != j]
+        return (-1)**(i+j)*(m[a[0]][b[0]]*m[a[1]][b[1]]-m[a[0]][b[1]]*m[a[1]][b[0]])
+    determinant = sum(m[0][j]*cofactor(0, j) for j in range(3))
+    if not determinant:
+        _refuse("a branch transform must be regular")
+    inverse = [[cofactor(j, i)/determinant for j in range(3)] for i in range(3)]
+    return [row+[-sum(row[j]*m[j][3] for j in range(3))] for row in inverse]+[[Fraction(0)]*3+[Fraction(1)]]
+
+
+def _ruled_form(first, transform):
+    """Exact world ``(M, l, c)`` of the quadric that holds the stored rulings of a ``RuledSupport``.
+
+    A point is ``base + x e1 + y e2 + s axis`` with ``x^2 + y^2 = radius^2`` (cylinder) or ``(slope s)^2`` (cone
+    about its apex), in the stored directions as they are: rounded ones are not unit, so the nominal radius
+    belongs to a slightly different surface."""
+    e1, e2 = exact_vector(first.radial_direction), exact_vector(first.circumferential_direction)
+    (base, _p1, _p2), (axis, _d1, _d2), _reach = first.exact_rows()
+    base = [a+b for a, b in zip(exact_vector(first.origin), base)]
+    rows = [[_scalar(v) for v in row] for row in transform]
+    columns = (e1, e2, axis, base)
+    frame = [[sum(rows[i][k]*column[k] for k in range(3))+(rows[i][3] if j == 3 else 0)
+              for j, column in enumerate(columns)] for i in range(3)]+[rows[3]]
+    slope, radius, zero = _scalar(first.slope), _scalar(first.radius), Fraction(0)
+    local = (((Fraction(1), zero, zero), (zero, Fraction(1), zero), (zero, zero, -slope*slope)), (zero,)*3,
+             zero if first.is_cone else -radius*radius)
+    return _reference_form(None, _inverse_affine(frame), (zero,)*3, world=local)
+
+
+def _sqrt_below(value):
+    """A rational lower bound of ``sqrt(value)``, relative error below 2**-60."""
+    from math import isqrt
+    if value <= 0:
+        return Fraction(0)
+    scale = max(0, 128-value.numerator.bit_length()+value.denominator.bit_length())
+    scale += scale % 2
+    return Fraction(isqrt((value.numerator << scale)//value.denominator), 1 << (scale//2))
+
+
+def _on_directrix_wall(data, chart, point, inverse, tolerance):
+    """Prove ``point`` within ``tolerance`` of the exact ruling at chart position ``chart`` of a ruled wall."""
+    u = data.start+data.sweep*chart
+    y = [sum(inverse[i][j]*point[j] for j in range(3))+inverse[i][3]-data.origin[i] for i in range(3)]
+    base = [sum(vector[i]*u**k for k, vector in enumerate(data.power)) for i in range(3)]
+    gap, d = [a-b for a, b in zip(y, base)], data.direction
+    gap, d = ([sum(_scalar(data.transform[i][j])*v[j] for j in range(3)) for i in range(3)] for v in (gap, d))
+    along = sum(a*b for a, b in zip(gap, d))/sum(b*b for b in d)        # the foot on the ruling's world image
+    return sum((a-along*b)**2 for a, b in zip(gap, d)) <= tolerance*tolerance
+
+
+def _chart_position(curve, station):
+    """The rational chart position (normalized ``t`` or angle) main's evaluator uses at a float ``station``."""
+    from math import cos, pi, sin
+    mode, x = curve.parameterization, float(station)
+    if mode == "linear":
+        return Fraction(x)
+    if mode == "left_square":
+        return Fraction(x)**2
+    if mode == "right_square":
+        return 1-Fraction(1.0-x)**2
+    return Fraction(sin(.5*pi*x))**2 if x <= .5 else 1-Fraction(cos(.5*pi*x))**2
+
+
+def _chart_station(curve, position):
+    """The float station of a rational chart position in ``[0, 1]`` (``_chart_position`` inverted once)."""
+    from math import asin, pi, sqrt
+    mode = curve.parameterization
+    if mode == "linear":
+        return float(position)
+    if mode == "left_square":
+        return sqrt(float(position))
+    if mode == "right_square":
+        return 1.0-sqrt(float(1-position))
+    if position <= Fraction(1, 2):
+        return 2/pi*asin(sqrt(float(position)))
+    return 1.0-2/pi*asin(sqrt(float(1-position)))
+
+
+def _segment_near_quadric(form, first, last, tolerance):
+    """Prove a zero of the quadric ``form`` within ``tolerance`` (Euclidean) of every point of ``first``-``last``.
+
+    On the unit normal line through a point, towards the surface, ``Q`` runs as ``|q| - s |g| + s^2 k``; it changes
+    sign on ``[0, s]`` when ``|q| + s^2 max(k, 0) <= s |g|``, for any ``s <= tolerance``.  Over each piece ``Q`` is
+    quadratic (bounded by its ends' values and ``|v'Mv|/4``), its gradient linear (the least norm is exact) and
+    the curvature at most the largest row sum of ``M``; ``s`` is the best one for these bounds."""
+    m, l, c = form
+    rows = max(sum(abs(m[i][j]) for j in range(3)) for i in range(3))
+
+    def value(x):
+        return sum(x[i]*(sum(m[i][j]*x[j] for j in range(3))+2*l[i]) for i in range(3))+c
+
+    def gradient(x):
+        return [2*(sum(m[i][j]*x[j] for j in range(3))+l[i]) for i in range(3)]
+    for pieces in (1, 16):
+        points = [[a+(b-a)*Fraction(k, pieces) for a, b in zip(first, last)] for k in range(pieces+1)]
+        for x, y in zip(points, points[1:]):
+            v = [b-a for a, b in zip(x, y)]
+            bend = abs(sum(v[i]*m[i][j]*v[j] for i in range(3) for j in range(3)))/4
+            g, h = gradient(x), gradient(y)
+            step = [b-a for a, b in zip(g, h)]
+            square = sum(d*d for d in step)
+            at = min(max(-sum(a*d for a, d in zip(g, step))/square, Fraction(0)), Fraction(1)) if square else 0
+            least = sum((a+at*d)**2 for a, d in zip(g, step))
+            size, slope = max(abs(value(x)), abs(value(y)))+bend, _sqrt_below(least)
+            reach = min(tolerance, slope/(2*rows)) if rows else tolerance
+            if size and size+reach*reach*rows > reach*slope:
+                break
+        else:
+            return True
+    return False
+
+
+def _exact_branch_stations(data, other, other_form, world_form, published, roots, ghosts, contact, tol, check,
+                           chart_side):
+    """The exact contacts as stations, where main's list does not correspond to them (decision 207 item 3).
+
+    A published point stands for a contact when it is proved within ``tol`` of the curve's second support, of its
+    first support (the exact ruled wall, or the quadric of the stored rulings) and of ``other``, and so is the whole segment from
+    it to the exact contact: one connected tolerance contact.  No distance limit applies along it (decision 207
+    lifts those of decisions 63, 65 and 67 here): near a fold it can be long against ``tol``.
+
+    * A contact lies on the exact intersection of the stored supports, also near a fold, where the evaluated curve
+      can follow a slightly different anchor (decision 213).
+    * Every contact of this branch in the closed chart has a station, at the float parameter of its exact root.
+      Stations within main's dedupe (``STATION_MERGE``) are one only when the one kept stands for both contacts.
+    * A contact outside the chart never makes a station, however near (decision 213).  Its side is exact: a box that
+      straddles an end is decided by ``chart_side``, and an undecided one refuses.  An end main itself published is
+      kept, as ``_match_branch`` allows, when it stands for a scanned contact beyond it or for a root of the
+      sibling branch (or a complex one, then only on its own proof) at that fold.
+    * No station of main is lost silently: each one is published again, or its own point is joined to a published
+      one by a segment proved the same way: the same tolerance contact.
+
+    Anything unproved is the refusal of ``_match_branch``."""
+    from math import nextafter
+    from .quadric_algebra import QuadricSupport
+    curve = data.curve
+    inverse = _inverse_affine(curve.transform)
+    zero = (Fraction(0),)*3
+    forms = [_symmetric_form(world_form or other.exact_relative((0., 0., 0.))),
+             _reference_form(QuadricSupport.from_surface(curve.second), inverse, zero)]
+    if data.angular:
+        forms.append(_ruled_form(curve.first, curve.transform))
+    points, exact_contacts = {}, {}
+
+    def point(station):
+        if station not in points:
+            check()
+            points[station] = exact_vector(tuple(float(v) for v in curve.evaluate(station)))
+        return points[station]
+
+    def exact_contact(root):
+        """``(point, width)``: a rational point within ``width`` (at most ``tol/8``) of the exact contact, or ``None``."""
+        if id(root) not in exact_contacts:
+            boxes = contact(root, tol/2**20, tol/8)
+            exact_contacts[id(root)] = None if boxes is None else (
+                [(box.lo+box.hi)/2 for box in boxes], sum(box.hi-box.lo for box in boxes))
+        return exact_contacts[id(root)]
+
+    def bow(first, last):
+        """Bound of the distance between the wall's curve and its chord between two chart positions."""
+        low, high = sorted((data.start+data.sweep*first, data.start+data.sweep*last))
+        reach = max(abs(low), abs(high), Fraction(1))
+        second = sum(k*(k-1)*sum(abs(v) for v in vector)*reach**(k-2)
+                     for k, vector in enumerate(data.power) if k >= 2)
+        size = sum(abs(_scalar(data.transform[i][j])) for i in range(3) for j in range(3))
+        return size*second*(high-low)**2/8
+
+    def together(first, first_chart, last, last_chart, band=tol):
+        if not all(_segment_near_quadric(form, first, last, band) for form in forms):
+            return False
+        if data.angular:
+            return True
+        room = band-bow(first_chart, last_chart)
+        return (room >= 0 and _on_directrix_wall(data, first_chart, first, inverse, room)
+                and _on_directrix_wall(data, last_chart, last, inverse, room))
+
+    def stands_for(station, root):
+        found = exact_contact(root)
+        if found is None:
+            return False
+        target, width = found           # the segment to the contact itself is within ``width`` of the one proved
+        return together(point(station), _chart_position(curve, station), target, (root.lo+root.hi)/2, tol-width)
+
+    def fold_end(end, root):
+        """``_match_branch``'s ghost rule: an end main published may stand for a root of the sibling branch, or a
+        complex one, at that fold (a regular end never).  The sibling's contact is joined as any other; a complex one has no point."""
+        if (end not in published or not curve._is_fold_end(int(end))
+                or not (end-FOLD_REACH <= root.lo and root.hi <= end+FOLD_REACH)):
+            return False
+        if ghosts[id(root)] == "sibling":
+            return stands_for(end, root)
+        chart = _chart_position(curve, end)
+        return together(point(end), chart, point(end), chart)
+
+    def station_of(root, end=None):
+        """The float station of a contact: the inverted chart position (``end`` for a box that reaches past it), else,
+        where its point is not proved to stand for the contact, 1/2 beside it (a both_sine chart changes its fold
+        anchor there), a float next to it, or a station main proposed or a chart end, nearest first."""
+        station = _chart_station(curve, (root.lo+root.hi)/2) if end is None else end
+        beside = [station]
+        for direction in (0., 1.):
+            step = nextafter(station, direction)
+            beside += [step, nextafter(step, direction)]
+        if curve.parameterization == "both_sine" and abs(station-.5) <= STATION_MERGE:
+            beside.insert(1, .5)
+        beside += sorted({*published, 0., 1.}, key=lambda item: (abs(item-station), item))
+        return next((item for item in beside if stands_for(item, root)), station)
+
+    window = Fraction(curve._angle_tolerance() if data.angular else 1e-12)/abs(data.sweep)
+    if 16*window > 1:
+        # the exact scan reaches an eighth of the chart past its ends: on a chart this short an end main proposed
+        # may stand for a contact the scan never saw
+        return None
+    owed = []                                   # (station, its contacts)
+    kept_ends = {end for end in (0., 1.) for root in roots if id(root) in ghosts and fold_end(end, root)}
+    for root in roots:
+        if id(root) in ghosts:
+            continue
+        inside = root.lo >= 0 and root.hi <= 1
+        where = 0 if inside else -1 if root.hi < 0 else 1 if root.lo > 1 else chart_side(root)
+        if where is None:
+            return None                         # inside or outside the chart is not decided: refuse
+        if where:                               # proved beyond an end: never a new station
+            end = 0. if where < 0 else 1.
+            if end in published and stands_for(end, root):
+                owed.append((end, root))
+        elif inside:
+            owed.append((station_of(root), root))
+        else:
+            owed.append((station_of(root, 0. if root.lo <= 0 else 1.), root))       # at, or within its box of, the end
+    held_ends = {station for station, _root in owed}
+    owed.extend((end, None) for end in kept_ends-held_ends)
+    result = []
+    for station, root in sorted(owed, key=lambda item: item[0]):
+        if root is None:
+            result.append((station, []))
+            continue
+        if result and station-result[-1][0] <= STATION_MERGE:
+            kept, held = result[-1]
+            if station == kept or stands_for(kept, root) and station != 1.:
+                held.append(root)
+                continue
+            if station == 1. and all(stands_for(station, item) for item in held):     # the chart end is the one kept
+                result[-1] = station, held+[root]
+                continue
+        result.append((station, [root]))
+    if not all(stands_for(station, root) for station, held in result for root in held):
+        return None
+
+    def joined(first, last):
+        return together(point(first), _chart_position(curve, first), point(last), _chart_position(curve, last))
+    stations = tuple(station for station, _held in result)
+    for station in published:
+        near = sorted(stations, key=lambda kept: abs(kept-station))[:2]
+        if station not in stations and not any(joined(station, kept) for kept in near):
+            return None
+    return stations
 
 
 # -- general harmonics (for the quadric band of an arc) ------------------------------
@@ -2309,5 +2583,72 @@ def _certify_branch(curve, other, tolerance, published, check, authored=None):
         return all(_apart(data, position, source, other_form, reach, check, paired=source in sources)
                    for source in everywhere
                    if not (one_point(source) if source in sources else infinite(source)))
-    return _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
-                         fold_end=fold_end, grazing=grazing, nearest=nearest, isolated=isolated)
+
+    def contact_boxes(root, width, limit):
+        """World boxes holding the exact contact at ``root`` (a sibling ghost's: the sibling's), the summed widths at
+        most ``width`` where a level reaches it, else the narrowest at most ``limit``; or ``None``."""
+        best = None
+        for level in range(L_MAX+1):
+            check()
+            engine = Canonical(level)
+            try:
+                reference = contacts.get(id(root))
+                if reference is not None:
+                    try:
+                        reference = _contact(data, engine, root, other_form)[0]
+                    except _BudgetExhausted:
+                        if id(root) in ghosts:
+                            raise
+                        reference = None
+                if reference is None:
+                    if id(root) in ghosts:
+                        return None
+                    reference = _branch_points(data, engine, root)
+                world = data.world(engine, reference)
+            except _BudgetExhausted:
+                continue
+            size = sum(box.hi-box.lo for box in world)
+            if best is None or size < best[0]:
+                best = size, world
+            if size <= width:
+                break
+        return None if best is None or best[0] > limit else best[1]
+
+    def chart_side(root):
+        """Exact side of a root whose box straddles a chart end: the sign of (root - end) in the resultant's
+        variable, 0 for a root in the closed chart, ``None`` where it is not decided.  Bezier: the variable is t and
+        the end a rational, so it always is.  Angular: a rational end angle is the angle of an algebraic
+        u = tan(angle/2) only for angle 0 at u = 0 (Lindemann); any other straddling box stays undecided."""
+        for end in (0, 1):
+            if not root.lo <= end <= root.hi:
+                continue
+            if data.angular:
+                if (data.start+end*data.sweep == 0 and root.source is not None
+                        and _vanishes_at(polynomial, [Fraction(0), Fraction(1)], root, None, check)):
+                    return 0
+                return None
+            t = data.start+end*data.sweep
+            lower, upper = root.source
+            if _vanishes_at(polynomial, [-t, Fraction(1)], root, None, check):
+                return 0
+            if t <= lower:
+                above = True
+            elif t >= upper:
+                above = False
+            else:                               # one root in (lower, upper), not t: which side of t
+                below = isolate_real_roots(_ptrim(polynomial), tolerance=Fraction(1, 2**112), interval=(lower, t),
+                                           cancellation_check=lambda: _poll(check))
+                above = not below
+            outward = above if (data.sweep > 0) == (end == 1) else not above
+            return (1 if end else -1) if outward else 0
+        return None
+
+    try:
+        return _match_branch(published, tuple(roots), tol, residual, check, ghosts=frozenset(ghosts),
+                             fold_end=fold_end, grazing=grazing, nearest=nearest, isolated=isolated)
+    except _NoCorrespondence as refusal:
+        stations = _exact_branch_stations(data, other, other_form, world_form, tuple(published), roots,
+                                          ghosts, contact_boxes, tol, check, chart_side)
+        if stations is None:
+            raise R4MemberSupportRefusal(*refusal.args) from None
+        return stations

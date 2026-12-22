@@ -282,9 +282,10 @@ def _shortcut_curve_ok_inner(curve, tolerance):
 
     The single guard of every shortcut path (``_separated_line_pair``, ``_line_clear_of_branch``,
     ``_curve_pair_clear``). Contract: with the shortcuts on, ``curve_junctions`` returns the same values and
-    raises the same typed refusals as the original route. Cancellation poll counts beyond the replay in
+    raises the same typed refusals as the original route, except that a pair the shortcut proves apart is
+    answered ``()`` also where the original route refuses (owner decision 213). Cancellation poll counts beyond the replay in
     ``_poll_like_original`` and exceptions under ``np.errstate(...='raise')`` are not part of the contract
-    (production never sets errstate to raise).
+    (production sets errstate to raise only while it validates a reversed curve, not here).
 
     A branch curve with a non-identity transform measures its endpoint inversion tolerance in reference
     space (a scale or shear widens the world-space window beyond the padding); an elliptic arc with a
