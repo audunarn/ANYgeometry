@@ -31,16 +31,19 @@ _REPLAY_CALLER = vars(al.AngularLoop)["_setup_replay"].__code__
 
 @pytest.fixture(autouse=True)
 def native_classes(monkeypatch):
-    """An earlier test (a pickle or copy of a ``Box``, ``Fraction`` or ``Canonical``) may have added the incidental
-    ``__slotnames__`` cache to a native class namespace, which makes the production gates decline every reuse for the
-    rest of the session. Hide exactly that entry, and only where the import-time snapshot of the namespace lacks it
-    (Python rebuilds it on demand): the removal is scoped by ``monkeypatch`` and undone at teardown, and no production
-    gate is touched (see ``tests/test_r4_tripod_local.py``)."""
+    """An earlier test (a pickle or copy of a ``Box``, ``Fraction`` or ``Canonical``, or on CPython 3.14 any read of
+    ``cls.__annotations__``) may have added an incidental entry (``__slotnames__``, ``__annotations_cache__``,
+    ``__annotate_func__``) to a native class namespace. Exercise the cold state for this test regardless of earlier
+    reads. Hide only those entries absent from the import-time snapshot. Python rebuilds them on demand and
+    ``monkeypatch`` restores the same objects at teardown. The production gates are unchanged."""
     for cls, snapshot in ((ep.Box, "_NATIVE_BOX_NAMESPACE"), (ep.Fraction, "_NATIVE_FRACTION_NAMESPACE"),
                           (ep.Canonical, "_NATIVE_CANONICAL_NAMESPACE")):
         original = getattr(ep, snapshot, None)
-        if original is not None and "__slotnames__" in vars(cls) and "__slotnames__" not in set(dict(original)):
-            monkeypatch.delattr(cls, "__slotnames__")
+        if original is None:
+            continue
+        for name in ("__slotnames__", "__annotations_cache__", "__annotate_func__"):
+            if name in vars(cls) and name not in set(dict(original)):
+                monkeypatch.delattr(cls, name)
     assert ep._native_values() and al._setup_native()
 
 
