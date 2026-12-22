@@ -13,9 +13,10 @@ def test_short_checkout_keeps_its_own_base_directory():
 
 def test_deep_windows_checkout_uses_the_system_temporary_directory(tmp_path):
     root = Path("C:/" + "deep/" * 14 + "ANYgeometry")
-    chosen = default_basetemp(root, True, tmp_path)
-    assert chosen.parent == tmp_path.resolve()
-    assert default_basetemp(root, True, tmp_path) != chosen
+    system = Path(tmp_path.anchor) / "t"
+    chosen = default_basetemp(root, True, system)
+    assert chosen.parent == system.resolve()
+    assert default_basetemp(root, True, system) != chosen
     assert len(str(root / (".pytest_tmp_" + "0" * 32))) > WINDOWS_BASETEMP_LIMIT
 
 
