@@ -583,12 +583,14 @@ class _FlagTrigger(bi._TopologyRoute):
 
 @pytest.mark.parametrize("radius_b", [1., math.nextafter(1., 2.)])
 def test_a9a_production_coincidence_triggers_the_overlap_shadow(monkeypatch, radius_b):
-    """A9 4(a): production says coincident (the one-ulp radius variant is not coincident for the
-    exact test), the certificate certifies with its flag off, and the lobe overlap is refused as in
-    exact mode; the call to production's overlap check is spied."""
+    """A9 4(a): production says coincident, the certificate certifies with its flag off, and the lobe overlap is
+    refused as in exact mode; the call to production's overlap check is spied. The one-ulp radius variant is not
+    coincident for the exact test: since PR 70 production's support stage refuses it as coincident only within
+    tolerance (decisions 150 and 207 item 4), before the overlap check, and the route refuses the same."""
     model, faces = _lobe_strips(radius_b)
     exact = _refusal(lambda: plan_intersections(model, faces, policy="connect"))
-    assert exact and "positive-area overlap" in exact
+    reason = "positive-area overlap" if radius_b == 1. else "parallel cylinder support coincidence is tolerance-only"
+    assert exact and reason in exact
     calls = []
     original = bi._coplanar_traces
 
@@ -598,7 +600,8 @@ def test_a9a_production_coincidence_triggers_the_overlap_shadow(monkeypatch, rad
     monkeypatch.setattr(bi, "_coplanar_traces", spy)
     _with_certifier(monkeypatch, _StubCertifier(coincident=False))
     refused = _refusal(lambda: plan_intersections(model, faces, policy=T))
-    assert refused == exact and calls                    # production's overlap check ran in shadow
+    assert refused == exact
+    assert bool(calls) is (radius_b == 1.)               # production's overlap check ran in shadow
     calls.clear()
     monkeypatch.setattr(bi, "_TopologyRoute", type("FlagTriggerStub", (_FlagTrigger,), {}))
     _with_certifier(monkeypatch, _StubCertifier(coincident=False))

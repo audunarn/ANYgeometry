@@ -193,30 +193,44 @@ def test_plane_support_term_catches_a_self_confirming_coons_map():
         _clipped_support_residual(skin, 2, point))
 
 
-def test_codex_original_p1_repro_still_refuses():
-    """Codex's S0c review P1 case as reported (REVIEW-S0c-REPORT.md): two four-segment
-    cylinders with their generator supports and topology Coons parameterizations; the
-    first cylinder's boundary origin is (1.2e-9, 0, 0) while its support origin is
-    (0, 0, 0); the second cylinder's origin is (2 + 0.8e-9, 0, 1). Planning gives four
-    contacts; the canonical station (1.0000000012, 0, 1) lies 1.2e-9 from the first
-    support and must be refused, leaving the model unchanged."""
-    model = cylinder(1., 1., origin=(1.2e-9, 0., 0.), circumferential_segments=4)
+def _codex_p1_model(shift, gap):
+    """Two four-segment cylinders touching at (1, 0, 1), generator supports, topology Coons parameterizations; the
+    first one's boundary is ``shift`` off its support, the second one starts ``gap`` too far away."""
+    model = cylinder(1., 1., origin=(shift, 0., 0.), circumferential_segments=4)
     first = set(model.faces)
-    model.insert_model(cylinder(1., 1., origin=(2. + 0.8e-9, 0., 1.), circumferential_segments=4))
+    model.insert_model(cylinder(1., 1., origin=(2. + gap, 0., 1.), circumferential_segments=4))
     for face_id, face in list(model.faces.items()):
         assert type(face.surface) is Cylinder
         if face_id in first:
             model.set_face_surface(face_id, replace(
-                face.surface, origin=np.asarray(face.surface.origin) - np.array([1.2e-9, 0., 0.])))
+                face.surface, origin=np.asarray(face.surface.origin) - np.array([shift, 0., 0.])))
         model.set_face_parameterization(face_id, CoonsSurface())
     assert model.validate_topology() == ()
+    return model, first
+
+
+def test_codex_p1_model_with_aligned_supports_applies():
+    """Control for the refusal below: the same construction without the offsets plans and applies four contacts."""
+    model, _first = _codex_p1_model(0., 0.)
     plan = plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
     assert len(plan.face_contacts) == 4
-    assert all(contact.world_tolerance == 1e-9 for contact in plan.face_contacts)
+    apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
+    assert _face_contact_attachments(model) and model.validate_topology() == ()
+
+
+def test_codex_original_p1_repro_still_refuses():
+    """Codex's S0c review P1 case as reported (REVIEW-S0c-REPORT.md): two four-segment
+    cylinders with their generator supports and topology Coons parameterizations; the
+    first cylinder's boundary origin is (1.2e-9, 0, 0) while its support origin is
+    (0, 0, 0); the second cylinder's origin is (2 + 0.8e-9, 0, 1). The canonical
+    station (1.0000000012, 0, 1) lies 1.2e-9 from the first support and must be
+    refused, leaving the model unchanged. It was refused at apply; since PR 70 the
+    first cylinder's trim off its support is refused at planning (decision 207 item 4)."""
+    model, first = _codex_p1_model(1.2e-9, .8e-9)
     station = np.array([1. + 1.2e-9, 0., 1.])
     assert any(_clipped_support_residual(model, face_id, station) > 1e-9 for face_id in first)
     before = to_dict(model)
-    with pytest.raises(GeometryError, match='canonical face contact exceeds its qualified tolerance'):
-        apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
+    with pytest.raises(GeometryError, match='R4 trim membership refused on face 1: partial_trim_source'):
+        plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
     assert not _face_contact_attachments(model)
     assert to_dict(model) == before
