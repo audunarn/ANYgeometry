@@ -27,13 +27,17 @@ def derived_slot_names(cls):
         slots = _NAMESPACE(base).get("__slots__", ())
         if type(slots) is str:
             slots = (slots,)
-        if (type(slots) is not tuple and type(slots) is not list) or any(type(name) is not str for name in slots):
+        kind = type(slots)                                      # a dictionary: names with their documentation
+        if (kind is not tuple and kind is not list and kind is not dict) or any(type(name) is not str for name in slots):
             return None
         for name in slots:
             if name in ("__dict__", "__weakref__"):
                 continue
             if name.startswith("__") and not name.endswith("__"):
-                stripped = _NAME(base).lstrip("_")
+                owner = _NAME(base)
+                if type(owner) is not str:
+                    return None
+                stripped = owner.lstrip("_")
                 if stripped:
                     name = f"_{stripped}{name}"
             names.append(name)
@@ -52,12 +56,12 @@ def python_annotation(namespace, name, value):
     producer = namespace.get("__annotate_func__")
     if type(producer) is not types.FunctionType or producer.__globals__ is not vars(typing):
         return False
-    for cell in producer.__closure__ or ():
-        try:
-            if cell.cell_contents is value:
-                return True
-        except ValueError:                                      # an empty cell
-            continue
+    for name, cell in zip(producer.__code__.co_freevars, producer.__closure__ or ()):
+        if name == "checked_types":                             # what it returns; ``types`` are the raw annotations
+            try:
+                return cell.cell_contents is value
+            except ValueError:                                  # an empty cell
+                return False
     return False
 
 
@@ -91,13 +95,27 @@ def entry_count(namespace, slot_names, known=()):
 
 def class_entries(cls, known=()):
     """The entries of ``cls`` as name / value pairs, without those Python added since the snapshot with names ``known``."""
-    namespace = _NAMESPACE(cls)
-    return tuple((name, value) for name, value in namespace.items() if name in known or not (
-        python_annotation(namespace, name, value)
-        or name == "__slotnames__" and _python_slot_names(value, derived_slot_names(cls))))
+    return tuple((name, value) for name, value in _NAMESPACE(cls).items()
+                 if name in known or not python_entry(cls, name, value))
+
+
+def python_entry(cls, name, value):
+    """Whether this entry of ``cls`` holds exactly what Python itself writes under that name."""
+    return (python_annotation(_NAMESPACE(cls), name, value)
+            or name == "__slotnames__" and _python_slot_names(value, derived_slot_names(cls)))
+
+
+def _contents(name, value, atom):
+    """The contents of a list or dictionary Python keeps on a class, so an edit in place is seen too."""
+    if name == "__slotnames__" and type(value) is list:
+        return tuple(atom(item) for item in value)
+    if name == "__annotations_cache__" and type(value) is dict:
+        return tuple((atom(key), atom(item)) for key, item in value.items())
+    return ()
 
 
 def namespace_reader(cls, atom):
     """A function returning the state of ``cls`` now, equal to its first result until the class is changed."""
     known = frozenset(_NAMESPACE(cls))
-    return lambda: tuple(sorted((name, atom(value)) for name, value in class_entries(cls, known)))
+    return lambda: tuple(sorted((name, atom(value), _contents(name, value, atom))
+                                for name, value in class_entries(cls, known)))

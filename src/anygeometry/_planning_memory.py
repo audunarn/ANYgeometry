@@ -39,7 +39,7 @@ _DirectoryPrototype=ctypes.WINFUNCTYPE(ctypes.c_uint32,ctypes.c_wchar_p,ctypes.c
 
 def _prototype(prototype,result,arguments):
     allowed={'_argtypes_','_restype_','_flags_','__module__','__doc__','__dict__','__weakref__',
-        '__firstlineno__','__static_attributes__','__annotate__','__annotate_func__','__annotations__'}
+        '__firstlineno__','__static_attributes__','__annotate__','__annotations__'}
     if (type(prototype) is not type(ctypes._CFuncPtr) or
             prototype.__mro__!=(prototype,*ctypes._CFuncPtr.__mro__) or
             {name for name,_ in class_entries(prototype)}-allowed or prototype._argtypes_!=arguments or
@@ -73,7 +73,7 @@ def _memory_layout():
             _MemoryStatus._fields_!=fields or ctypes.sizeof(_MemoryStatus)!=64):
         raise QualificationDecline('available memory ABI/schema changed')
     allowed={name for name,_ in fields}|{'_fields_','__module__','__doc__','__dict__','__weakref__',
-        '__firstlineno__','__static_attributes__','__annotations__','__annotate__','__annotate_func__'}
+        '__firstlineno__','__static_attributes__','__annotations__','__annotate__'}
     if {name for name,_ in class_entries(_MemoryStatus)}-allowed:
         raise QualificationDecline('available memory structure has unknown hooks')
     offsets=[getattr(_MemoryStatus,name).offset for name,_ in fields]

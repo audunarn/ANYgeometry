@@ -228,3 +228,100 @@ def test_no_caller_comparison_runs_on_a_foreign_slot_name():
     assert metadata.entry_count(namespace, ("lo", "hi")) == 2
     assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, ("lo", "hi")) == 1
     assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, None) == 2
+
+
+def test_a_fraction_copied_before_the_import_still_shows_a_removed_member():
+    assert _child("""
+import copyreg, json
+from fractions import Fraction
+copyreg._slotnames(Fraction), Fraction.__annotations__
+import anygeometry.exact_predicates as e
+rows = [e._native_values()]
+del Fraction.__floor__
+rows.append(e._native_values())
+del Fraction.__ceil__, Fraction.__trunc__                 # as many removed as Python added
+rows.append(e._native_values())
+print(json.dumps(rows))""") == [True, False, False]
+
+
+def test_only_the_checked_types_of_a_named_tuple_are_its_cache():
+    from typing import NamedTuple
+    Row = NamedTuple("Row", [("a", "int")])
+    producer = vars(Row)["__annotate_func__"]
+    cells = dict(zip(producer.__code__.co_freevars, (cell.cell_contents for cell in producer.__closure__)))
+    assert cells["types"] is not cells["checked_types"]
+    read = metadata.namespace_reader(Row, id)
+    first = read()
+    type.__setattr__(Row, "__annotations_cache__", cells["checked_types"])
+    assert read() == first
+    type.__setattr__(Row, "__annotations_cache__", cells["types"])
+    assert read() != first
+
+
+@pytest.mark.parametrize("edit", ["names.append('wrong')", "names[:] = ['wrong']", "notes['a'] = int"])
+def test_an_entry_of_the_snapshot_edited_in_place_is_a_change(edit):
+    assert _child(f"""
+import copyreg, json
+from anygeometry._planning_code import InfrastructurePin
+from anygeometry._planning_qualification import QualificationDecline
+names, notes = copyreg._slotnames(QualificationDecline), QualificationDecline.__annotations__
+pin = InfrastructurePin("host")
+pin.verify()
+{edit}
+try:
+    pin.verify()
+    print("true")
+except Exception:
+    print("false")""") is False
+
+
+@pytest.mark.parametrize("change, accepted", [
+    ("e.Canonical.__annotations__", True), ("copyreg._slotnames(e.Box)", True),
+    ("e.exact_curves._BranchConstants.__annotations__", True),
+    ("e.Canonical.__annotations__['a'] = int", False), ("e.Box.__slotnames__ = ['wrong']", False),
+    ("copyreg._slotnames(e.Box).append('wrong')", False)])
+def test_the_interpreter_ledger_accepts_only_the_entries_python_adds(change, accepted):
+    assert _child(f"""
+import copyreg, json
+import anygeometry.exact_predicates as e, anygeometry.exact_curves
+from anygeometry import _planning_ledger
+e.exact_curves = anygeometry.exact_curves
+ledger = _planning_ledger.loaded_geometry_ledger(trusted_image=True)
+ledger.validate()
+{change}
+try:
+    ledger.validate()
+    print("true")
+except Exception:
+    print("false")""") is accepted
+
+
+def test_slot_names_of_a_dictionary_and_of_an_odd_class_name():
+    import copyreg
+
+    class Documented:
+        __slots__ = {"x": "documentation", "__y": "private"}
+    assert metadata.derived_slot_names(Documented) == tuple(copyreg._slotnames(Documented)) == ("x", "_Documented__y")
+
+    class Name(str):
+        def lstrip(self, *args):
+            raise AssertionError("ran")
+
+    class Private:
+        __slots__ = ("__y",)
+    Private.__name__ = Name("Private")
+    assert metadata.derived_slot_names(Private) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows memory admission")
+@pytest.mark.parametrize("name", ["_MemoryStatus", "_AvailablePrototype"])
+def test_memory_admission_refuses_an_annotation_producer(name):
+    assert _child(f"""
+import anygeometry._planning_memory as memory
+memory._memory_binding()
+memory.{name}.__annotate__ = lambda form: {{}}
+try:
+    memory._memory_binding()
+    print("true")
+except Exception:
+    print("false")""") is False
