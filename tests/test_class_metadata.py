@@ -121,6 +121,14 @@ def test_no_class_is_changed_and_no_code_of_a_class_runs():
     plain = Meta("Plain", (), {"__annotate_func__": lambda form: ran.append(form) or {}})
     odd = Meta("Odd", (), {"__slots__": ("a",)})
     type.__setattr__(odd, "__slots__", Slots(("a",)))
+
+    class Compared(type):
+        def __eq__(cls, other):
+            ran.append("eq")
+            return False
+        __hash__ = type.__hash__
+    strange = type("Strange", (), {})
+    strange.__slots__ = Compared("Names", (list,), {})(["a"])
     del ran[:]
     before = [type.__dict__["__dict__"].__get__(cls).copy() for cls in (plain, odd, Fraction)]
     for cls in (plain, odd, Fraction):
@@ -130,6 +138,7 @@ def test_no_class_is_changed_and_no_code_of_a_class_runs():
         assert read() == read()
     assert not ran
     assert before == [type.__dict__["__dict__"].__get__(cls) for cls in (plain, odd, Fraction)]
+    assert metadata.derived_slot_names(strange) is None and not ran
     assert metadata.derived_slot_names(odd) is None and "a" in dict(metadata.class_entries(odd))
 
 

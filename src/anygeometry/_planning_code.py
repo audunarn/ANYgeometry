@@ -2,7 +2,7 @@
 import hashlib
 import struct
 import types
-from ._class_metadata import namespace_reader,python_annotation
+from ._class_metadata import class_entries,namespace_reader
 from ._planning_qualification import QualificationDecline
 
 
@@ -409,8 +409,8 @@ class InfrastructurePin:
                     for base in type.__getattribute__(value,'__mro__'):_prepare_slot_metadata(base,self.source,initial=True)
                 self.checks.add(path,lambda value=value,read=namespace_reader(value,self.checks.atom):(
                     tuple(map(id,type.__getattribute__(value,'__mro__'))),read()),list(vars(value).values()),early=True)
-                for name,item in vars(value).items():
-                    if name not in ('__dict__','__weakref__') and not python_annotation(vars(value),name,item):put(path+'.'+name,item,value)
+                for name,item in class_entries(value):
+                    if name not in ('__dict__','__weakref__'):put(path+'.'+name,item,value)
             elif typ in (dict,types.MappingProxyType):
                 self.checks.mapping(path,value)
                 for name,item in value.items():put(path+'.key',name,cls);put(path+'.value',item,cls)

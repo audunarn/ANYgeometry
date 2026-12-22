@@ -3,13 +3,15 @@
 Python 3.14 stores an empty ``__annotations_cache__`` and a ``None`` ``__annotate_func__`` on a class the first time its
 annotations are read (``inspect``, ``typing``, documentation tools and debuggers do), and ``copyreg`` stores
 ``__slotnames__`` the first time an instance is copied or pickled; the parallel planner does so too. None of them
-changes what the class does. A check that compares a class with an earlier snapshot ignores such an entry when it
-appeared after the snapshot and holds exactly what Python writes there; any other value is a change of the class.
+changes what the class does. A check that compares a class with an earlier snapshot ignores such an entry while it
+holds exactly what Python writes there, whether Python wrote it or a caller put an equal value; any other value is a
+change of the class. Where a snapshot can keep the entry itself (``known``), it also stays the same object.
 
 Nothing here changes a class or runs its code: namespaces, base classes and names are read by the native type
 descriptors, and values are looked at only after their exact type is known.
 """
 
+from operator import is_
 import types
 import typing
 
@@ -25,7 +27,7 @@ def derived_slot_names(cls):
         slots = _NAMESPACE(base).get("__slots__", ())
         if type(slots) is str:
             slots = (slots,)
-        if type(slots) not in (tuple, list) or any(type(name) is not str for name in slots):
+        if (type(slots) is not tuple and type(slots) is not list) or any(type(name) is not str for name in slots):
             return None
         for name in slots:
             if name in ("__dict__", "__weakref__"):
@@ -70,12 +72,19 @@ def _python_slot_names(value, slot_names):
 
 def entry_count(namespace, slot_names, known=()):
     """The number of entries of a class namespace without those Python added since the snapshot with names ``known``."""
+    # On the path of every rounded operation once such an entry exists: the usual values are recognised by type and
+    # identity first (``copyreg`` stores the very strings of ``__slots__``), the general rule decides the rest.
     count = len(namespace)
-    for name in ("__annotations_cache__", "__annotate_func__"):
-        if name in namespace and name not in known and python_annotation(namespace, name, namespace[name]):
-            count -= 1
-    if ("__slotnames__" in namespace and "__slotnames__" not in known
-            and _python_slot_names(namespace["__slotnames__"], slot_names)):
+    names = namespace.get("__slotnames__")
+    if (type(names) is list and "__slotnames__" not in known
+            and (slot_names is not None and len(names) == len(slot_names) and all(map(is_, names, slot_names))
+                 or _python_slot_names(names, slot_names))):
+        count -= 1
+    cache = namespace.get("__annotations_cache__")
+    if (type(cache) is dict and "__annotations_cache__" not in known
+            and (not cache or python_annotation(namespace, "__annotations_cache__", cache))):
+        count -= 1
+    if namespace.get("__annotate_func__", count) is None and "__annotate_func__" not in known:
         count -= 1
     return count
 
