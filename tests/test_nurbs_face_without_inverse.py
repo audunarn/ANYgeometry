@@ -10,7 +10,8 @@ from anygeometry.bow_example import bow_two_patch
 from anygeometry.intersections import query_intersection
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.predicates import IntersectionKind
-from anygeometry.surfaces import Cone, Cylinder, RuledSurface
+from anygeometry.structural import SheetTopologyPolicy
+from anygeometry.surfaces import Cone, Cylinder, Plane, RuledSurface
 
 FACE_REFUSAL = "nurbs_support_face_pair_not_certified"
 NO_INVERSE = "has no local (u, v) inverse"
@@ -155,6 +156,33 @@ def test_a_refusal_reached_before_the_inversion_is_unchanged(nurbs_first, reason
     result = query_intersection(model, *((face, cone) if nurbs_first else (cone, face)))
     assert result.kind is IntersectionKind.UNCLASSIFIED
     assert result.diagnostics == (reason,)
+
+
+def _arc_member(model):
+    """An arc that meets z = 0 once at (0.5, 0.75, 0), continued straight up through z = 1."""
+    a, via, b, c = (model.add_point(*p) for p in
+                    ((0.5, 0.25, -0.5), (0.5, 0.75, 0.0), (0.5, 0.25, 0.5), (0.5, 0.25, 1.5)))
+    return model.add_member([model.add_arc(a, via, b), model.add_line(b, c)])
+
+
+@pytest.mark.parametrize("target_first", (False, True))
+@pytest.mark.parametrize("with_plate", (False, True))
+def test_curved_member_never_answers_without_the_nurbs_face(with_plate, target_first):
+    """A sheet of a NURBS face and a plate above it: the plate crossing alone is not the answer."""
+    model = GeometryModel()
+    k = (0.0, 0.0, 1.0, 1.0)
+    square = NurbsSurface(1, 1, k, k, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0))))
+    faces = [_bow_face(model, square)]
+    if with_plate:
+        faces.append(_quad(model, ((0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 1.0)),
+                           Plane((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))))
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    member = _arc_member(model)
+    target = ("sheet", sheet)
+    result = query_intersection(model, *((target, ("member", member)) if target_first else (("member", member), target)))
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert result.components == ()
+    assert any(NO_INVERSE in diagnostic for diagnostic in result.diagnostics)
 
 
 @pytest.mark.parametrize("method", ("face_local_uv", "face_support_local_uv", "face_local_uv_many",

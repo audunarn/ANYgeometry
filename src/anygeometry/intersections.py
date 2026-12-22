@@ -3952,6 +3952,7 @@ def _query_member_material(
     covered_endpoints = set()
     point_kinds: list[IntersectionKind] = []
     unsupported: list[str] = []
+    face_without_inverse = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
@@ -3981,6 +3982,12 @@ def _query_member_material(
                     IntersectionKind.UNCLASSIFIED,
                 ):
                     unsupported.extend(local.diagnostics)
+                    # A face without a (u, v) inverse was never answered at all: the
+                    # contacts with the other faces must not stand as the result.
+                    surface = geometry.faces[face_id].surface
+                    if (surface is not None and not hasattr(surface, "local_uv")
+                            and any(item.startswith("curve_surface_projection_failed") for item in local.diagnostics)):
+                        face_without_inverse = True
                     continue
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
@@ -4086,6 +4093,9 @@ def _query_member_material(
                     )
                 )
                 point_kinds.append(clipped.kind)
+    if face_without_inverse:
+        return _qualified_result(geometry,member,target,IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=tuple(sorted(set(unsupported))),tolerance_used=tolerance)
     if unsupported and (angular_faces or not components):
         if "planar_backend_unavailable" in unsupported:
             kind = IntersectionKind.CAPABILITY_MISSING
