@@ -2014,7 +2014,8 @@ def qualified_curve_face(
             edge, face, IntersectionKind.UNCLASSIFIED,
             tolerance=tolerance,
             algorithm="curve_surface_subdivision",
-            diagnostics=(f"curve_surface_projection_failed:{error}",),
+            diagnostics=(f"curve_surface_projection_failed:{error}",
+                         *((CURVE_FACE_WITHOUT_INVERSE,) if isinstance(error, NoLocalInverseError) else ())),
         )
     parameter_tolerance = model.tolerance.effective_parameter(model.edge_length(edge.id), extent)
 
@@ -3118,6 +3119,8 @@ def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
 
 
 NURBS_FACE_PAIR_REFUSAL = "nurbs_support_face_pair_not_certified"
+# A whole diagnostic of its own, so that no error message can be mistaken for it.
+CURVE_FACE_WITHOUT_INVERSE = "curve_face_support_without_local_inverse"
 
 
 def qualified_face_face(

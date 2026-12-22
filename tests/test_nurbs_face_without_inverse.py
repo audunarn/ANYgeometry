@@ -185,13 +185,14 @@ def test_curved_member_never_answers_without_the_nurbs_face(with_plate, target_f
     assert any(NO_INVERSE in diagnostic for diagnostic in result.diagnostics)
 
 
-def test_another_projection_failure_on_a_nurbs_face_keeps_its_answer():
+@pytest.mark.parametrize("message", ("no batch evaluation", "reference patch has no local (u, v) inverse"))
+def test_another_projection_failure_on_a_nurbs_face_keeps_its_answer(message):
     """Only the missing inverse refuses the whole member: any other refused face is aggregated as before."""
 
     class FailsInBatches(NurbsSurface):
         def evaluate_many(self, uv):
             if len(uv) > 16:
-                raise GeometryError("no batch evaluation")
+                raise GeometryError(message)
             return super().evaluate_many(uv)
 
     model = GeometryModel()
