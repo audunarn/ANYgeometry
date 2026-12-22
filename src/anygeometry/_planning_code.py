@@ -2,6 +2,7 @@
 import hashlib
 import struct
 import types
+from ._class_metadata import class_entries,namespace_reader
 from ._planning_qualification import QualificationDecline
 
 
@@ -406,9 +407,9 @@ class InfrastructurePin:
                     raise QualificationDecline('infrastructure class owner')
                 if type(value) is not type(ctypes.Structure):
                     for base in type.__getattribute__(value,'__mro__'):_prepare_slot_metadata(base,self.source,initial=True)
-                self.checks.add(path,lambda value=value:(tuple(map(id,type.__getattribute__(value,'__mro__'))),
-                    tuple(sorted((name,self.checks.atom(item)) for name,item in vars(value).items()))),list(vars(value).values()),early=True)
-                for name,item in vars(value).items():
+                self.checks.add(path,lambda value=value,read=namespace_reader(value,self.checks.atom):(
+                    tuple(map(id,type.__getattribute__(value,'__mro__'))),read()),list(vars(value).values()),early=True)
+                for name,item in class_entries(value):
                     if name not in ('__dict__','__weakref__'):put(path+'.'+name,item,value)
             elif typ in (dict,types.MappingProxyType):
                 self.checks.mapping(path,value)
@@ -448,7 +449,7 @@ class InfrastructurePin:
             for name in ('_AvailablePrototype','_ResolvePrototype','_ContainingPrototype','_FilenamePrototype','_DirectoryPrototype'):
                 prototype=getattr(memory,name)
                 self.checks.add('available-memory.signature.'+name,
-                    lambda prototype=prototype:tuple(sorted((key,self.checks.atom(value)) for key,value in vars(prototype).items())),
+                    namespace_reader(prototype,self.checks.atom),
                     list(vars(prototype).values()),early=True)
         self.wire=dict(role=role,nodes=self.nodes,files={name:row[1] for name,row in sorted(self.modules.items())},
             definitions=self.rows,native=self.native,available_memory=self.available_memory)

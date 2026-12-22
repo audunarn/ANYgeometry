@@ -12,6 +12,8 @@ import sys
 import types
 import numpy as np
 
+from ._class_metadata import class_entries
+
 NUMPY_NAMES=tuple('abs all allclose angle any append arange arccos arcsin arctan2 argmax argmin argsort array array_equal asarray ascontiguousarray atleast_1d atleast_2d bincount broadcast_to ceil clip column_stack concatenate copysign cos count_nonzero cross cumsum diag diff divide dot einsum empty exp eye finfo flatnonzero floor frexp frombuffer fromiter full full_like geterr geterrcall hstack hypot iscomplexobj isfinite ldexp linspace max maximum mean meshgrid min minimum mod ndim nextafter nonzero ones ones_like outer ptp ravel repeat require roll roots round searchsorted shape shares_memory sign sin sinc size split sqrt stack subtract sum tan tile triu_indices unique unravel_index unwrap vstack where zeros zeros_like'.split())
 LINALG_NAMES=tuple('det eigh inv lstsq matrix_rank norm pinv solve svd'.split())
 NUMPY_NAMES+=('getbufsize',)
@@ -108,7 +110,7 @@ def _capture_json():
             if valid:
                 namespace=type.__getattribute__(value,'__dict__')
                 fields=('markers','default','encoder','indent','key_separator','item_separator','sort_keys','skipkeys')
-                valid=(set(namespace)=={'__new__','__call__','__doc__','__module__',*fields} and
+                valid=({name for name,_ in class_entries(value)}=={'__new__','__call__','__doc__','__module__',*fields} and
                        type(namespace['__new__']) is types.BuiltinFunctionType and
                        type(namespace['__call__']) is types.WrapperDescriptorType and
                        namespace['__call__'].__objclass__ is value and
@@ -117,7 +119,7 @@ def _capture_json():
         else:
             valid=(type(value) is types.BuiltinFunctionType and value.__module__=='_json' and value.__name__==source)
         if not valid or vars(encoder).get(target) is not value:return native,encoder,(),False
-        rows.append((source,target,value,tuple(vars(value).items()) if type(value) is type else None,metadata))
+        rows.append((source,target,value,class_entries(value) if type(value) is type else None,metadata))
     return native,encoder,tuple(rows),True
 
 
@@ -142,7 +144,7 @@ def verify_owner(owner,_expected=ANCHOR,_namespace=globals(),_module=sys.modules
     for source,target,value,namespace,metadata in json_rows:
         if vars(native).get(source) is not value or vars(encoder).get(target) is not value:
             raise QualificationDecline('JSON native owner binding changed')
-        if namespace is not None and (len(vars(value))!=len(namespace) or any(vars(value).get(key) is not item for key,item in namespace)):
+        if namespace is not None and (len(class_entries(value))!=len(namespace) or any(vars(value).get(key) is not item for key,item in namespace)):
             raise QualificationDecline('JSON native descriptor binding changed')
         if metadata is not None and (value.__name__!=metadata[0] or value.__qualname__!=metadata[1] or
                                       value.__bases__ is not metadata[2] or value.__mro__ is not metadata[3]):

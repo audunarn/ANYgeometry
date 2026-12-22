@@ -25,6 +25,7 @@ import types
 import typing
 import weakref
 
+from ._class_metadata import python_entry
 from .errors import GeometryError
 
 
@@ -285,7 +286,8 @@ def inventory(modules, *, max_nodes=INVENTORY_MAX_NODES, max_depth=24, store_obj
                                         for key, part in body.items()))):
                         definition(body, path + '.__annotate_func__.__classdict__')
             for name, item in class_ns.items():
-                if name not in ('__dict__', '__weakref__', '__doc__', '__module__'):
+                if (name not in ('__dict__', '__weakref__', '__doc__', '__module__')
+                        and not python_entry(value, name, item)):      # Python's own metadata is no store
                     if name in ('__annotations__', '__annotations_cache__', '__dataclass_fields__',
                                 '__conditional_annotations__', '_field_defaults'):
                         definition(item, path + '.' + name)

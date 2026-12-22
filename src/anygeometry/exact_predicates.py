@@ -46,6 +46,7 @@ from typing import Sequence
 
 import numpy as np
 
+from ._class_metadata import class_entries, derived_slot_names, entry_count
 from .errors import GeometryError
 from .runtime_diagnostics import _increment
 
@@ -245,13 +246,17 @@ class Box:
 _NATIVE_BOX = Box
 _NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
 _NATIVE_FRACTION = Fraction
-_NATIVE_FRACTION_NAMESPACE = tuple(vars(Fraction).items())
+_NATIVE_FRACTION_NAMESPACE = class_entries(Fraction)
 # The complete import-time ``Box`` namespace split into immutable name / value tuples (the pair tuple above
 # stays), so ``_pi_cache_key`` can check it with one C-level identity pass instead of a generator per call.
 # ``Fraction`` keeps only its pair tuple: its values (``_abc_impl``) are not a state the planner accepts in a
 # global, so ``_pi_cache_key`` splits the pairs locally on each call.
 _NATIVE_BOX_NAMES = tuple(name for name, _ in _NATIVE_BOX_NAMESPACE)
 _NATIVE_BOX_VALUES = tuple(value for _, value in _NATIVE_BOX_NAMESPACE)
+# For ``entry_count``: Python itself may add annotation and ``copyreg`` entries to these classes later. It is asked
+# only when a namespace has another length than its snapshot, so an untouched class costs nothing more.
+_BOX_ENTRIES = (derived_slot_names(Box), frozenset(_NATIVE_BOX_NAMES))
+_FRACTION_ENTRIES = (derived_slot_names(Fraction), frozenset(name for name, _ in _NATIVE_FRACTION_NAMESPACE))
 
 
 # Integer fast path of the rounded primitives mul, div and square (add keeps its original statements).
@@ -284,7 +289,10 @@ def _native_values() -> bool:
         return False
     fraction, box = vars(Fraction), vars(Box)
     # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
-    return (len(fraction) == len(_NATIVE_FRACTION_NAMESPACE) and len(box) == len(_NATIVE_BOX_NAMESPACE)
+    return ((len(fraction) == len(_NATIVE_FRACTION_NAMESPACE) and "__slotnames__" not in fraction
+             and "__annotations_cache__" not in fraction and "__annotate_func__" not in fraction
+             or entry_count(fraction, *_FRACTION_ENTRIES) == len(_NATIVE_FRACTION_NAMESPACE))
+            and (len(box) == len(_NATIVE_BOX_NAMESPACE) or entry_count(box, *_BOX_ENTRIES) == len(_NATIVE_BOX_NAMESPACE))
             and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))
             and all(map(is_, map(box.get, _BOX_HOT), _BOX_HOT_VALUES)))
 
@@ -298,7 +306,8 @@ def _plain_grid(engine):
     cls = _NATIVE_CANONICAL_CLASS
     namespace = vars(cls)
     if (type(engine) is not cls or namespace.get("_round") is not _NATIVE_ROUND
-            or len(namespace) != len(_NATIVE_CANONICAL_NAMESPACE)):
+            or len(namespace) != len(_NATIVE_CANONICAL_NAMESPACE)
+            and entry_count(namespace, *_CANONICAL_ENTRIES) != len(_NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = engine.__dict__
     grid = state.get("grid") if type(state) is dict and "_round" not in state else None
@@ -825,6 +834,7 @@ _NATIVE_CANONICAL_CLASS = Canonical
 _NATIVE_CANONICAL_NAMESPACE = tuple(vars(Canonical).items())
 _NATIVE_CANONICAL_NAMES = tuple(name for name, _ in _NATIVE_CANONICAL_NAMESPACE)
 _NATIVE_CANONICAL_VALUES = tuple(value for _, value in _NATIVE_CANONICAL_NAMESPACE)
+_CANONICAL_ENTRIES = (derived_slot_names(Canonical), frozenset(_NATIVE_CANONICAL_NAMES))
 _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
@@ -844,13 +854,15 @@ def _pi_cache_key(engine):
         return None
     # Each exact original name is looked up by ``get`` (a missing one yields None, which only an original None
     # value matches) and its value compared by identity, in order, stopping at the first difference.
-    for native, names, values in ((Box, _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
-                                  (Fraction, *zip(*_NATIVE_FRACTION_NAMESPACE))):
+    for native, entries, names, values in ((Box, _BOX_ENTRIES, _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
+                                           (Fraction, _FRACTION_ENTRIES, *zip(*_NATIVE_FRACTION_NAMESPACE))):
         namespace = vars(native)
-        if len(namespace) != len(names) or not all(map(is_, map(namespace.get, names), values)):
+        if (len(namespace) != len(names) and entry_count(namespace, *entries) != len(names)
+                or not all(map(is_, map(namespace.get, names), values))):
             return None
     namespace = vars(cls)
     if (len(namespace) != len(_NATIVE_CANONICAL_NAMES)
+            and entry_count(namespace, *_CANONICAL_ENTRIES) != len(_NATIVE_CANONICAL_NAMES)
             or not all(map(is_, map(namespace.get, _NATIVE_CANONICAL_NAMES), _NATIVE_CANONICAL_VALUES))):
         return None
     state = vars(engine)
@@ -890,9 +902,15 @@ def _copied(box: Box) -> Box:
     return Box(Fraction(box.lo.numerator, box.lo.denominator), Fraction(box.hi.numerator, box.hi.denominator))
 
 
+# On in the planner and worker processes of parallel planning, set there before the package ledger is built: that
+# ledger walks ``_FUNCTION_CACHE`` against a bound a large cache exceeds, and then declines (owner, 2026-12-02 and
+# decision 216). Only the sin/cos and atan reuse is off; pi and the integer arithmetic are not affected.
+_FUNCTION_CACHE_OFF: ContextVar[bool] = ContextVar("anygeometry_function_cache_off", default=False)
+
+
 def _function_key(engine):
     """The reuse key of a series, decided without running any code of the caller (else None)."""
-    if type(engine) is not Canonical:
+    if type(engine) is not Canonical or _FUNCTION_CACHE_OFF.get():
         return None
     state = vars(engine)
     if type(state) is not dict or any(type(name) is not str for name in state):

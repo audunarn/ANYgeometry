@@ -18,6 +18,7 @@ from ._planning_executor import (OwnedPlanner, PlannerCancelled, PlannerDeadline
     assignment_size, _private_packet_io, _atomic_private_text)
 from ._planning_qualification import QualificationDecline
 from . import _planning_qualification as q
+from . import exact_predicates
 from . import _planning_ledger as ledger_api
 from ._planning_batch import BatchWorkerGate
 from ._planning_stages import WorkerModel, stage_task, dispatch
@@ -602,6 +603,7 @@ def session_planner(folder,deadline,canaries,goldens,binding,limits,generated):
             raise QualificationDecline('planner admission marker mismatch')
         stamp=time.perf_counter();model=thaw_model(setup['model'],**limits)
         _record_initialization(folder,'model_context',stamp);stamp=time.perf_counter()
+        exact_predicates._FUNCTION_CACHE_OFF.set(True)
         ledger=ledger_api.package_worker_ledger(model,resource_pin=q.resource_file_pin(infrastructure.native),role='planner')
         _record_initialization(folder,'package_ledger',stamp)
         if ledger.live_code_pins()!={name:setup['numerical_manifest'].get(name) for name in ('common','constructor')}:
@@ -811,6 +813,7 @@ def session_worker(folder,deadline,canaries,goldens,binding,limits,generated,*,e
             raise QualificationDecline('worker admission marker mismatch')
         resource=q.resource_file_pin(root['numerical_manifest']['resource'])
         if setup['expected'].get('resource_pin')!=resource:raise QualificationDecline('worker resource reference mismatch')
+        exact_predicates._FUNCTION_CACHE_OFF.set(True)
         stamp=time.perf_counter();ledger=ledger_api.package_worker_ledger(context.model,resource_pin=resource,role='worker')
         _record_initialization(folder,'package_ledger',stamp)
         if ledger.live_code_pins()!={name:root['numerical_manifest'].get(name) for name in ('common','constructor')}:

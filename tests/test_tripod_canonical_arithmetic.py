@@ -520,18 +520,32 @@ def _scenario(m):
     return seen
 
 
+@pytest.mark.parametrize("wrong", [False, True])
 @pytest.mark.parametrize("names", [("Box",), ("Canonical",), ("Box", "Canonical")])
-def test_derived_slotnames_metadata_declines_the_fast_paths_with_the_same_results_and_charges(names, fresh,
-                                                                                              monkeypatch):
+def test_only_the_slot_names_python_writes_keep_the_fast_paths_with_the_same_results_and_charges(names, wrong, fresh,
+                                                                                                 monkeypatch):
     m, calls = fresh, []
     original = m._outward
     monkeypatch.setattr(m, "_outward", lambda *args: calls.append(args) or original(*args))
     assert m._native_values() and m._plain_grid(m.Canonical(0)) and m._pi_cache_key(m.Canonical(0)) is not None
     expected = _scenario(m)
     assert calls                                                      # the pristine fast paths ran
+    del calls[:]
+    assert _scenario(m) == expected                                   # again, with the constants already shared
+    fast = len(calls)
+    assert fast
     for name in names:                                                # what a planner capture adds to the host classes
         assert copyreg._slotnames(getattr(m, name)) == (["lo", "hi"] if name == "Box" else [])
         assert "__slotnames__" in vars(getattr(m, name))
+    if not wrong:
+        assert m._native_values() and m._plain_grid(m.Canonical(0)) and m._pi_cache_key(m.Canonical(0)) is not None
+        del calls[:]
+        assert _scenario(m) == expected and len(calls) == fast        # the fast paths still run, same charges
+        cold, warm = m.Canonical(0), m.Canonical(0)
+        assert cold.pi() is warm.pi() and cold.operations == warm.operations == expected[-1][1]
+        return
+    for name in names:                                                # any value but the one Python writes
+        getattr(m, name).__slotnames__ = ["other"]
     assert (m._native_values(), m._plain_grid(m.Canonical(0)) is not None) == ("Box" not in names,
                                                                               "Canonical" not in names)
     assert m._pi_cache_key(m.Canonical(0)) is None

@@ -14,6 +14,7 @@ import struct
 import sys
 import types
 import numpy as np
+from ._class_metadata import class_entries
 from ._planning_code import code_digest
 from ._planning_qualification import QualificationDecline
 
@@ -163,7 +164,7 @@ class BranchProfiles:
                     raise QualificationDecline('branch loaded function/default/binding drift')
             for module,name,cls,namespace,mro in self.namespaces:
                 current=vars(cls)
-                if vars(module).get(name) is not cls or cls.__mro__ is not mro or len(current)!=len(namespace) or any(current.get(key) is not value for key,value in namespace):
+                if vars(module).get(name) is not cls or cls.__mro__ is not mro or len(class_entries(cls,dict(namespace)))!=len(namespace) or any(current.get(key) is not value for key,value in namespace):
                     raise QualificationDecline('branch type/descriptor drift')
             observed=(builtins.type,builtins.isinstance,builtins.len,json.encoder.c_make_encoder,
                       json.encoder.encode_basestring,json.encoder.encode_basestring_ascii)

@@ -54,6 +54,22 @@ def test_real_observer_keeps_portable_pin_and_legacy_refusal(record_property):
     with pytest.raises(QualificationDecline):pin_module(np)
 
 
+def test_observer_accepts_an_annotation_read_of_its_class_and_stays_strict(monkeypatch,record_property):
+    if _standalone_contract(record_property):
+        return
+    import copyreg
+    cls=type(np);captured=ModuleObserver(np);before=dict(type.__getattribute__(cls,'__dict__'))
+    assert dict(type.__getattribute__(cls,'__dict__'))==before             # admission changes nothing
+    cls.__annotations__,cls.__annotate__,copyreg._slotnames(cls)
+    try:
+        captured.verify();assert is_package_module(np);ModuleObserver(np).verify()
+        cls.__annotations__={'a':int}
+        with pytest.raises(QualificationDecline):captured.verify()
+        with pytest.raises(QualificationDecline):is_package_module(np)
+    finally:
+        cls.__annotations__={}
+
+
 def test_observer_foreign_registry_collision_refuses_without_equality(monkeypatch,record_property):
     if _standalone_contract(record_property):
         return
