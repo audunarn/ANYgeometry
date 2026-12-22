@@ -217,8 +217,11 @@ def test_exact_boxes_share_the_same_bounded_bank_with_world_bounds(request):
 
 @pytest.mark.parametrize('kind',['plane','cylinder'])
 @numpy_profile_test
-def test_sampling_changes_preserve_cold_warm_loaded_host_admission(kind):
+def test_sampling_changes_preserve_cold_warm_loaded_host_admission(kind,monkeypatch):
     from anygeometry import _planning_manifest as manifest
+    from anygeometry import separating_plane_certificate
+    # Start cold: a trig cache filled by an earlier test is a declined store by design (_planning_ledger.py).
+    monkeypatch.setattr(separating_plane_certificate,'_TRIG_CACHE',{})
     if kind=='plane':model,_,_,_=_plane_square()
     else:
         model=owner.GeometryModel()

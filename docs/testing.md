@@ -33,6 +33,26 @@ in 1.21 seconds (2.78 seconds including startup); the full kernel passed 1,099
 in 184.87 seconds. These scopes establish different coverage. Smoke deliberately
 excludes release-authority mutation fixtures, which remain in full kernel CI.
 
+## Full suite on a Windows machine
+
+The parallel planning tests need the native planning core, which CI builds and an
+ordinary checkout lacks. Build it in the worktree under test (Visual Studio Build
+Tools with C++), then run the suite with a base interpreter, not a virtual
+environment: there `python.exe` is a launcher and the planner's worker PID check
+declines. In PowerShell:
+
+```powershell
+$env:ANYGEOMETRY_REQUIRE_PLANNING_NATIVE = "1"
+python setup.py build_ext --inplace
+$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = $env:MKL_NUM_THREADS = "1"
+python -m pytest -q --junitxml=../full.xml
+```
+
+The pytest header states whether the core is built. Without it about 170 planning tests
+fail; those failures say nothing about a change under test, and they hide what the same
+tests would find. In a deep checkout the tests use the system temporary directory,
+because Git for Windows cannot write paths near 260 characters.
+
 ## Automatic development CI
 
 The **Development feedback** workflow (`.github/workflows/development.yml`) runs on

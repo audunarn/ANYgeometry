@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
+import sys
+import tempfile
 from uuid import uuid4
 
 import numpy as np
@@ -11,10 +15,38 @@ import pytest
 from anygeometry import GeometryModel
 
 
+# Git for Windows refuses paths near 260 characters unless core.longpaths is set. The release-authority
+# fixtures failed from a base directory of 118 characters (pytest-xdist's "popen-gwN" included) and use 124
+# more for their longest object path; 80 leaves a margin.
+_WINDOWS_BASETEMP_LIMIT = 80
+
+
+def default_basetemp(root, windows, temporary=None):
+    """A fresh base directory in the checkout or, for a deep checkout on Windows, in the system's
+    temporary directory."""
+    inside = Path(root) / f".pytest_tmp_{uuid4().hex}"
+    if not windows or len(str(inside)) <= _WINDOWS_BASETEMP_LIMIT:
+        return inside
+    return Path(temporary or tempfile.gettempdir()).resolve() / f"anygeometry-pytest-{uuid4().hex[:8]}"
+
+
 def pytest_configure(config):
     if getattr(config.option, "basetemp", None) is None:
-        root = Path(__file__).resolve().parents[1]
-        config.option.basetemp = str(root / f".pytest_tmp_{uuid4().hex}")
+        config.option.basetemp = str(default_basetemp(Path(__file__).resolve().parents[1], os.name == "nt"))
+
+
+def pytest_report_header(config):
+    """State what makes the parallel planning tests fail on a Windows machine that is not set up for them."""
+    if os.name != "nt":
+        return None
+    core = importlib.util.find_spec("anygeometry._planning_native_core") is not None
+    venv = sys.prefix != sys.base_prefix
+    lines = [f"planning native core: {'built' if core else 'NOT BUILT, planning tests will fail'}"]
+    if venv:
+        lines.append("interpreter: virtual environment, parallel planning tests will fail (worker PID check)")
+    if not core or venv:
+        lines.append("setup: docs/testing.md, 'Full suite on a Windows machine'")
+    return lines
 
 
 def _ci_shards():
