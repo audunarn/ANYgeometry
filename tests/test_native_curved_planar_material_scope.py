@@ -21,6 +21,8 @@ def test_runtime():
     origin=Path(anygeometry.__file__).resolve()
     assert origin==Path(__file__).resolve().parents[1]/'src/anygeometry/__init__.py'
     assert all(os.environ[k]=='1' for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS'))
+    # A workflow must ask for the evidence file: CI may not lose it silently.
+    assert os.environ.get('CURVED_RUNTIME_EVIDENCE') or not os.environ.get('GITHUB_ACTIONS')
     if os.environ.get('CURVED_RUNTIME_EVIDENCE'):
         Path(os.environ['CURVED_RUNTIME_EVIDENCE']).write_text(json.dumps(dict(executable=sys.executable,python_version=sys.version,
             source_origin=str(origin),numpy_version=version('numpy'),pytest_version=version('pytest'),threads={k:os.environ[k] for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS')}),indent=2))

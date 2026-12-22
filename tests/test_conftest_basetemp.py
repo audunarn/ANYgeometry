@@ -1,7 +1,7 @@
 """The default pytest base directory stays short enough for Git for Windows."""
 from pathlib import Path
 
-from conftest import _WINDOWS_BASETEMP_LIMIT, default_basetemp
+from _pytest_basetemp import WINDOWS_BASETEMP_LIMIT, default_basetemp
 
 
 def test_short_checkout_keeps_its_own_base_directory():
@@ -16,7 +16,12 @@ def test_deep_windows_checkout_uses_the_system_temporary_directory(tmp_path):
     chosen = default_basetemp(root, True, tmp_path)
     assert chosen.parent == tmp_path.resolve()
     assert default_basetemp(root, True, tmp_path) != chosen
-    assert len(str(root / (".pytest_tmp_" + "0" * 32))) > _WINDOWS_BASETEMP_LIMIT
+    assert len(str(root / (".pytest_tmp_" + "0" * 32))) > WINDOWS_BASETEMP_LIMIT
+
+
+def test_a_longer_system_directory_is_not_used():
+    root = Path("C:/" + "deep/" * 14 + "ANYgeometry")
+    assert default_basetemp(root, True, Path("C:/" + "deeper/" * 20)).parent == root
 
 
 def test_deep_checkout_elsewhere_is_unchanged():
