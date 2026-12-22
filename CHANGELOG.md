@@ -8,8 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
   Coons and cylinder faces; a face sharing an edge with it) now returns `UNCLASSIFIED` with
-  `nurbs_support_face_pair_not_certified`, and with a straight or arc edge whose bounds meet the face it
-  returns `UNCLASSIFIED` with `curve_surface_projection_failed` and `curve_face_support_without_local_inverse`;
+  `nurbs_support_face_pair_not_certified`, and an edge query that reaches the missing inverse returns
+  `UNCLASSIFIED` with `curve_surface_projection_failed` and `curve_face_support_without_local_inverse`;
   a member with an arc or `Spline` edge that reaches this refusal is `UNCLASSIFIED` as a whole. Straight and
   NURBS-curve edges are refused before it and are aggregated as before. The audits still block such face pairs and attachments and now name
   this refusal instead of the captured `AttributeError`. `face_local_uv`, `face_support_local_uv`, `face_local_uv_many` and
