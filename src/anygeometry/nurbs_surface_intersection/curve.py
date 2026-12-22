@@ -364,12 +364,15 @@ class NurbsIntersectionCurve:
                     # still has a wide box. The point evaluation refines the end roots as well.
                     from ._evaluate import _diameter_squared
                     squared = _diameter_squared(low,high)
-                    if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
+                    target = Fraction(min(tolerances.length,tolerances.surface_residual))
+                    if squared is None or squared > min(target,Fraction(tolerances.curve_fit_residual)/2)**2:
                         try:
                             point = context.evaluate(start)
-                            low,high = point.world_lo,point.world_hi
                         except Refused:
                             pass                       # the wide box stays certified
+                        else:
+                            if squared is None or _diameter_squared(point.world_lo,point.world_hi) < squared:
+                                low,high = point.world_lo,point.world_hi
                 tick()
                 return low,high
             def _chart_bounds(context,start,end):
@@ -557,11 +560,9 @@ class PreparedCurveShape:
         # The existing bounded batch consumes this iterator. Do not first
         # materialize an unbounded caller iterable outside its work limit.
         points = self._context.evaluate_many(self._parameter(value) for value in parameters)
-        from ._evaluate import chart_point
         output = []
         for point in points:
-            box = (point.first_chart,point.second_chart)[support]
-            output.append(chart_point(box))
+            output.append((point.first_parameters,point.second_parameters)[support])
         self._validate()
         if not expected.matches(surface) or self._support(surface) != support:
             raise Integrity("pcurve support changed during point evaluation")

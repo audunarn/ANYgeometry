@@ -66,8 +66,7 @@ def evaluate_generic_batch(result, requests, *, first, second,
 
 def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started):
     """Internal invocation-local continuation; canonical must be freshly rederived."""
-    from ._evaluate import (ArcEvaluation, RefinementLevels, UNREPRESENTABLE, chart_point,
-                            published_gap_squared)
+    from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels
     result = canonical
     validation_seconds = time.perf_counter()-started
     stats = WorkCounters()
@@ -75,8 +74,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
     g = Graphs(a,b,result.atlas.witnesses,limits,stats,tick)
     levels=RefinementLevels(result.roots.__getitem__,g.refine)
     endpoint_cache={}
-    target=min(tolerances.length,tolerances.surface_residual)
-    target2=Fraction(target)**2
+    publication=PointPublication(((a.surface,a.net),(b.surface,b.net)),tolerances)
     def evaluate_one(component_index,arc_index,station):
         station=Fraction(station)
         if not 0<=station<=1:
@@ -89,19 +87,20 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             raise GeometryError("no such component or arc") from error
         endpoint_ids=(arc.first_root,arc.second_root)
         endpoint_id=endpoint_ids[0 if station==0 else 1] if station in (0,1) else None
-        def issue(payload,steps):
-            native,ca,cb,low,high,witness,diameter=payload
+        def issue(payload):
+            native,(ca,cb),low,high,witness,(ua,ub),squared,steps=payload
             tick()
             live()
             return ArcEvaluation(component_index,arc_index,station,native,ca,cb,low,high,witness,
-                                 False,diameter,target,steps,validation_seconds,time.perf_counter()-started)
+                                 False,diameter_upper(squared),publication.target,steps,validation_seconds,
+                                 time.perf_counter()-started,ua,ub)
         if endpoint_id is not None and endpoint_id in endpoint_cache:
-            return issue(*endpoint_cache[endpoint_id])
+            return issue(endpoint_cache[endpoint_id])
         w = result.atlas.witnesses[arc.witness]
         free = w.free_coordinate
         region = w.region
         cap = 4*limits.max_newton_iterations
-        enclosed = False
+        publication.begin()
         for step in range(cap+1):
             tick()
             if endpoint_id is not None:
@@ -121,23 +120,15 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             high = tuple(float_up(min(x,y)) for x,y in zip(ha[1],hb[1]))
             if any(x>y for x,y in zip(low,high)):
                 raise Integrity("original surface point hulls have empty intersection")
-            squared = sum((Fraction(y)-Fraction(x))**2 for x,y in zip(low,high))
-            if squared<=target2:
-                ca = chart_box(native[:2],a.surface.u_range,a.surface.v_range)
-                cb = chart_box(native[2:],b.surface.u_range,b.surface.v_range)
-                chart,other = chart_point(ca),chart_point(cb)
-                witness = tuple(float(v) for v in a.surface.evaluate(*chart))
-                witness = tuple(min(max(v,l),h) for v,l,h in zip(witness,low,high))
-                gap = published_gap_squared(witness,((a.surface,a.net,chart),(b.surface,b.net,other)))
-                enclosed = True
-                if gap is not None and gap<=target2:
-                    payload=(native,ca,cb,low,high,witness,diameter_upper(squared))
-                    if endpoint_id is not None:
-                        endpoint_cache[endpoint_id]=(payload,step)
-                    return issue(payload,step)
-        if enclosed:
-            raise Refused(UNREPRESENTABLE)
-        raise Refused("generic point enclosure cannot meet the absolute length/residual target within its work bound")
+            charts = (chart_box(native[:2],a.surface.u_range,a.surface.v_range),
+                      chart_box(native[2:],b.surface.u_range,b.surface.v_range))
+            if publication.offer(native,charts,low,high,step):
+                break
+        payload = publication.settle(
+            "generic point enclosure cannot meet the absolute length/residual target within its work bound")
+        if endpoint_id is not None:
+            endpoint_cache[endpoint_id]=payload
+        return issue(payload)
     output=[]
     for request in requests:
         tick()

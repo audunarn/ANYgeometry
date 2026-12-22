@@ -64,9 +64,11 @@ def query_pair(model,first,second,qualification):
                     gap = published_gap_squared(p,tuple((s,net,uv) for (s,net),uv in zip(supports,(ua,ub))))
                     residual_squared = max(residual_squared,corner,gap)
                     width_squared = max(width_squared,sum(((Q(h)-Q(l))**2 for l,h in zip(low,high)),Q(0)))
-                residual,width = diameter_upper(residual_squared),diameter_upper(width_squared)
-                if max(residual,width) > model.tolerance.length:
+                limit = model.tolerance.length
+                if max(residual_squared,width_squared) > Q(limit)**2:
                     raise GeometryError('two-support witness enclosure exceeds the model length tolerance')
+                # The outward float bounds may step past the limit that was just proved exactly.
+                residual,width = (min(limit,diameter_upper(x)) for x in (residual_squared,width_squared))
                 cert = IntersectionCertificate('nurbs_two_support_owner_v1',model.tolerance.length,
                     max_residual=residual,max_enclosure_width=width,complete=True)
                 trace = CertifiedCurveTrace(points,uv_a,uv_b,cert,closed=curve.owner.closed)
@@ -76,8 +78,13 @@ def query_pair(model,first,second,qualification):
                     first_subparent=first,second_subparent=second))
     except GeometryError as error:
         return _qualified_result(model,first,second,IntersectionKind.UNCLASSIFIED,diagnostics=(str(error),))
-    return _qualified_result(model,first,second,IntersectionKind.CROSS if components else IntersectionKind.DISJOINT,
+    result = _qualified_result(model,first,second,IntersectionKind.CROSS if components else IntersectionKind.DISJOINT,
         components,dimension=IntersectionDimension.CURVE if components else IntersectionDimension.NONE)
+    if not components:
+        return result
+    # The automatic summary carries the residual but leaves the enclosure width at zero.
+    return replace(result,certificate=replace(result.certificate,
+        max_enclosure_width=max(c.certificate.max_enclosure_width for c in components)))
 
 
 def _fragment(model,parent,ring):

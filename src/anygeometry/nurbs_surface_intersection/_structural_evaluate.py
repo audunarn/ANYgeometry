@@ -1,13 +1,11 @@
 """Canonical-once evaluation of exact structural scalar intersections."""
 from fractions import Fraction
 import dataclasses
-import math
 import time
 
 from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
-from ._evaluate import (ArcEvaluation, RefinementLevels, UNREPRESENTABLE, _RootCopy, _grid,
-                        _enclose_dependent, _diameter_squared, chart_point, published_gap_squared)
+from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels, _RootCopy, _grid, _enclose_dependent
 from ._bernstein import derivative_grid
 from ._intervals import Interval, diameter_upper
 from ._topology import Enclosures, world_box
@@ -66,10 +64,8 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
     surface_a,surface_b = source_a.rebuild(),source_b.rebuild()
     enclosures = Enclosures(surface_a,surface_b)
     cap = 4*limits.max_newton_iterations
-    target = min(tolerances.length,tolerances.surface_residual)
-    target_squared = Fraction(target)**2
     levels = RefinementLevels(lambda index:_RootCopy(roots[index]),_RootCopy.refined)
-    nets = (surface_a.exact_net(),surface_b.exact_net())
+    publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances)
     def evaluate_one(component_index,arc_index,station):
         try:
             station = Fraction(station)
@@ -85,34 +81,16 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
             raise GeometryError("no such component or arc") from error
         box = boxes[arc.box_index]
         steps = 0
-        enclosed = False
-
-        def reached(low, high) -> bool:
-            nonlocal witness, enclosed
-            squared = _diameter_squared(low, high)
-            if squared is None or squared > target_squared:
-                return False
-            enclosed = True
-            chart_a, chart_b = map(chart_point, charts)
-            witness = tuple(float(v) for v in surface_a.evaluate(*chart_a))
-            witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
-            gap = published_gap_squared(witness, ((surface_a, nets[0], chart_a), (surface_b, nets[1], chart_b)))
-            return gap is not None and gap <= target_squared
-
-        def refuse(message):
-            raise NurbsSurfaceIntersectionRefused(UNREPRESENTABLE if enclosed else message)
-
-        witness = None
+        publication.begin()
         if station in (0, 1):
             ident = arc.first_root if station == 0 else arc.second_root
             while True:
                 root = levels.at(ident, steps)
                 native = root.native()
                 charts, low, high = world_box(enclosures, native)
-                if reached(low, high):
+                if publication.offer(native, charts, low, high, steps) or steps >= cap or root.exact:
+                    message = "endpoint enclosure cannot reach the length/residual target (work or representability)"
                     break
-                if steps >= cap or root.exact:
-                    refuse("endpoint enclosure cannot reach the length/residual target (work or representability)")
                 tick()
                 steps += 1
         else:
@@ -121,6 +99,8 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
             d_grid = derivative_grid(grid, 1)
             s_range, x_range = (box.u_range, box.v_range) if box.kind == "v" else (box.v_range, box.u_range)
             previous = None
+            message = ("the point enclosure cannot reach the length/residual target within the work bound "
+                       "(or the station is too close to an endpoint to separate)")
             while True:
                 copies = (levels.at(arc.first_root, steps), levels.at(arc.second_root, steps))
                 ia, ib = (c.projection(slicing) for c in copies)
@@ -136,22 +116,21 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
                         x_hi = x_range[0] + x.hi * (x_range[1] - x_range[0])
                         native = ((lo, hi), (x_lo, x_hi)) if box.kind == "v" else ((x_lo, x_hi), (lo, hi))
                         charts, low, high = world_box(enclosures, native)
-                        if reached(low, high):
+                        if publication.offer(native, charts, low, high, steps):
                             break
                 state = (native, copies[0].lo, copies[0].hi, copies[1].lo, copies[1].hi)
                 if steps >= cap or state == previous:
-                    refuse("the point enclosure cannot reach the length/residual target within the work bound "
-                           "(or the station is too close to an endpoint to separate)")
+                    break
                 previous = state
                 tick()
                 steps += 1
-        squared = _diameter_squared(low, high)
-        diameter = diameter_upper(squared) if squared is not None else math.inf
+        native, charts, low, high, witness, parameters, squared, steps = publication.settle(message)
         live()
         tick()                                  # the tail ends with a callback boundary (cancel, then live check)
         live()                                  # also without a callback; nothing below calls user code
         return ArcEvaluation(component_index, arc_index, station, native, charts[0], charts[1], low, high, witness,
-                             False, diameter, target, steps, validation_seconds, time.perf_counter() - started)
+                             False, diameter_upper(squared), publication.target, steps, validation_seconds,
+                             time.perf_counter() - started, *parameters)
     output=[]
     for request in requests:
         tick()

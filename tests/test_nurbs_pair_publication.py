@@ -3,6 +3,7 @@
 Every check here evaluates the ORIGINAL surfaces exactly at the published float64 numbers.  It never reads a
 proof box to decide whether a published number is right.
 """
+from dataclasses import replace
 from fractions import Fraction as Q
 import math
 
@@ -16,7 +17,8 @@ from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
-from anygeometry.nurbs_surface_intersection._source import NurbsSurfaceIntersectionRefused
+from anygeometry.nurbs_surface_intersection._source import Limits, NurbsSurfaceIntersectionRefused
+from anygeometry.nurbs_surface_intersection._structural_evaluate import _evaluate_validated_structural
 from anygeometry.predicates import IntersectionKind
 from anygeometry.tolerance import TolerancePolicy
 
@@ -74,18 +76,23 @@ def sheet_quarter_pipe():
     return sheet(lambda s, t: .5*(math.sin(3*s)+math.cos(2.5*t)-1), spans=3), pipe
 
 
-def paraboloids():
+def paraboloids(drop=.25):
     """The special scalar route: both surfaces share one affine projection."""
     square, k, out = (1., -1., 1.), knots(2), []
-    for scale, offset in ((1., 0.), (2., -.25)):
+    for scale, offset in ((1., 0.), (2., -drop)):
         out.append(NurbsSurface(2, 2, k, k, tuple(tuple(
             (float(i-1), float(j-1), scale*(square[i]+square[j])+offset) for j in range(3)) for i in range(3))))
     return tuple(out)
 
 
-def long_strip():
+def irrational_circle():
+    """A scalar-route circle of radius sqrt(.3): its section roots need refinement."""
+    return paraboloids(.3)
+
+
+def long_strip(start=-1e8, end=2e8):
     """Neighbouring float64 parameters of the 3e8 m strip are more than the tolerance apart."""
-    return (ruled((-1e8, 0., 0.), (-1e8, 1., 0.), (2e8, 0., 0.), (2e8, 1., 0.)),
+    return (ruled((start, 0., 0.), (start, 1., 0.), (end, 0., 0.), (end, 1., 0.)),
             ruled((0., .25, -1.), (0., .25, 1.), (0., .75, -1.), (0., .75, 1.)))
 
 
@@ -134,16 +141,18 @@ def assert_published(result, first, second, count=1):
         width = max(sum((Q(h)-Q(l))**2 for l, h in zip(low.tolist(), high.tolist())) for low, high in boxes)
         assert width <= Q(certificate.max_enclosure_width)**2, 'the width must cover the whole point box'
         assert certificate.max_enclosure_width <= LENGTH
+    assert result.certificate.max_enclosure_width == max(c.certificate.max_enclosure_width for c in result.components)
+    assert result.certificate.max_residual == max(c.max_residual for c in result.components)
 
 
 @pytest.mark.parametrize('pair', [bow_through_deck, bow_bulkhead, bow_deck_ending_inside, dome,
-                                  sheet_quarter_pipe, paraboloids])
+                                  sheet_quarter_pipe, paraboloids, irrational_circle])
 def test_public_query_publishes_points_and_parameters_within_tolerance(pair):
     first, second = pair()
     assert_published(public(first, second), first, second)
 
 
-@pytest.mark.parametrize('pair', [bow_bulkhead, sheet_quarter_pipe, paraboloids])
+@pytest.mark.parametrize('pair', [bow_bulkhead, sheet_quarter_pipe, irrational_circle])
 def test_swapped_operands_publish_correct_numbers(pair):
     second, first = pair()
     assert_published(public(first, second), first, second)
@@ -159,7 +168,52 @@ def test_parameters_that_float64_cannot_place_are_refused(swap):
         context(first, second).evaluate(Q(1, 2))
 
 
-@pytest.mark.parametrize('pair', [bow_through_deck, paraboloids])
+@pytest.mark.parametrize('start, end', [
+    (-9007199.2547, 18014398.5094),      # the exact gap is just below the tolerance, its rounded bound just above
+    (-1e7, 2e7)])                        # the middle of the box misses, the float64 number next to it does not
+def test_parameters_that_float64_can_place_are_not_refused(start, end):
+    first, second = long_strip(start, end)
+    assert_published(public(first, second), first, second)
+
+
+def test_an_exact_station_is_not_rounded_before_use():
+    first = ruled((-1., -137500000., 0.), (-1., 462500000., 0.), (1., -137500000., 0.), (1., 462500000., 0.))
+    second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 2e8, -1.), (0., 2e8, 1.))
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    t = Q(1, 3)
+    whole, piece = curve, curve.subcurve(t, 1)
+    for method in ('evaluate', 'chart'):
+        outcome = []
+        for shape, station in ((whole, t), (piece, 0)):
+            try:
+                outcome.append(getattr(shape, method)(station).tolist())
+            except NurbsSurfaceIntersectionRefused:
+                outcome.append('refused')
+        assert outcome[0] == outcome[1]
+    first, second = bow_bulkhead()
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    piece = curve.subcurve(t, 1)
+    with intersection_curve_operation():
+        for shape in (curve, curve.for_support(second)):
+            part = shape.subcurve(t, 1)
+            for method in ('evaluate', 'chart', 'derivative', 'chart_derivative'):
+                scale = Q(3, 2) if 'derivative' in method else 1      # the piece spans 2/3 of the curve
+                assert np.allclose(getattr(shape, method)(t), float(scale)*getattr(part, method)(0), rtol=1e-13, atol=0)
+        assert curve.evaluate([[t, .5]]).shape == (1, 2, 3) and curve.evaluate(np.float64(.5)).shape == (3,)
+        assert (curve.evaluate(t) == piece.evaluate(0)).all()
+
+
+@pytest.mark.parametrize('together', [True, False])
+def test_ends_meet_a_stricter_curve_fit_tolerance_alone_and_together(together):
+    first, second = bow_through_deck()
+    model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=1e-13, relative_length=1e-16))
+    result = query_intersection(model, face(model, first), face(model, second))
+    curve = result.components[0].analytic_curve.subcurve(Q(13, 14), Q(6, 7))
+    ends = curve.evaluate((0., 1.)) if together else (curve.evaluate(0.), curve.evaluate(1.))
+    model.add_curve(*(model.add_point(*p) for p in ends), curve)
+
+
+@pytest.mark.parametrize('pair', [bow_through_deck, irrational_circle])
 def test_a_point_does_not_depend_on_the_other_points_in_the_call(pair):
     first, second = pair()
     source = owner(first, second)
@@ -169,7 +223,8 @@ def test_a_point_does_not_depend_on_the_other_points_in_the_call(pair):
 
     def record(point):
         return (point.native_box, point.first_chart, point.second_chart, point.world_lo, point.world_hi,
-                point.witness, point.world_diameter, point.bisections)
+                point.witness, point.world_diameter, point.bisections, point.first_parameters,
+                point.second_parameters)
 
     n = int(fresh().domain[1])
     stations = tuple(Q(n)*t for t in (Q(0), Q(1, 7), Q(1, 2), Q(5, 6), Q(1)))
@@ -184,11 +239,45 @@ def test_a_point_does_not_depend_on_the_other_points_in_the_call(pair):
         assert [record(p) for p in fresh().evaluate_many(dense[::-1])] == alone[::-1]
 
 
-def test_single_point_boxes_reach_the_tolerance_and_pieces_still_contain_them():
-    first, second = bow_bulkhead()
+def test_scalar_points_with_wide_root_intervals_do_not_depend_on_each_other():
+    """The engine isolates scalar roots so tightly that refinement is rare; widen them to exercise it."""
+    first, second = irrational_circle()
+    result = query_nurbs_surface_intersection(first, second, tolerances=TolerancePolicy())
+    wide = Q(1, 10**5)
+    roots = tuple(r if r.lo == r.hi else replace(r, lo=max(r.edge[0], r.lo-wide), hi=min(r.edge[1], r.hi+wide))
+                  for r in result.roots)
+    result = replace(result, roots=roots)
+
+    def evaluate(stations):
+        return [(p.first_chart, p.second_chart, p.witness, p.world_lo, p.world_hi, p.bisections)
+                for p in _evaluate_validated_structural(
+                    result, [(0, 0, t) for t in stations], tolerances=TolerancePolicy(), limits=Limits.read(None),
+                    tick=lambda: None, live=lambda: None, started=0.,
+                    source_a=result.first_source, source_b=result.second_source)]
+
+    stations = tuple(Q(k, 4) for k in range(5))
+    alone = [evaluate((t,))[0] for t in stations]
+    assert all(row[-1] for row in alone[1:-1]), 'the fixture must need refinement'
+    assert evaluate(stations) == alone
+    assert evaluate(stations[::-1]) == alone[::-1]
+
+
+@pytest.mark.parametrize('pair, domain', [(bow_bulkhead, None), (bow_bulkhead, (Q(6, 7), Q(1, 7))),
+                                          (irrational_circle, None)])
+def test_single_point_boxes_reach_the_tolerance_at_joints_seams_and_reversed_pieces(pair, domain):
+    first, second = pair()
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    for t in (0., .5, 1.):
-        low, high = curve.bounds(t, t)
-        assert float(np.linalg.norm(high-low)) <= LENGTH
-        a, b = curve.bounds(max(0., t-.125), min(1., t+.125))
-        assert (a <= high).all() and (low <= b).all()
+    if domain is not None:
+        curve = curve.subcurve(*domain)
+    with intersection_curve_operation():
+        joints = curve.breakpoints()
+        stations = (0., .5, 1., *joints[:2], *joints[-1:])
+        for t, point in zip(stations, curve.evaluate(stations)):
+            low, high = curve.bounds(t, t)
+            assert float(np.linalg.norm(high-low)) <= LENGTH
+            # both contain the one true point, so the published point is within one tolerance of each box
+            assert (low-LENGTH <= point).all() and (point <= high+LENGTH).all()
+            a, b = curve.bounds(max(0., t-.0625), min(1., t+.0625))
+            assert (a-LENGTH <= low).all() and (high <= b+LENGTH).all()
+        if curve.owner.closed:
+            assert np.linalg.norm(curve.evaluate(0.)-curve.evaluate(1.)) <= LENGTH
