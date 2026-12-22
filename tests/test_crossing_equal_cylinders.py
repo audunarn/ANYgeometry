@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from anygeometry import (IntersectionBatchPolicy, apply_intersections, plan_intersections,
+from anygeometry import (GeometryError, IntersectionBatchPolicy, apply_intersections, plan_intersections,
                          query_trimmed_surface_charts)
 from anygeometry.analytic_supports import SupportIntersection, cylinder_cylinder_support
 from anygeometry.generators import cylinder
@@ -80,3 +80,22 @@ def test_a_cancellation_at_any_poll_is_the_callers():
                 raise Stop
         with pytest.raises(Stop):
             cylinder_cylinder_support(*_walls(), tolerance=1e-9, cancellation_check=check)
+
+
+@pytest.mark.parametrize("start", [0., .25])
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_full_turn_seam_is_not_an_edge(start, swap):
+    # Codex r1: the contact (1, 0, .5) is inside the full-turn patch; its seam (start angle 0) is no edge of it.
+    pair = (Cylinder((0., 0., -1.), (0., 0., 1.), (1., 0., 0.), 1., 2., start, math.tau),
+            Cylinder((1., 0., 0.), (1., 0., 0.), (0., 0., 1.), .5, 1., -.5, 1.))
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="isolated_correspondence"):
+        cylinder_cylinder_support(*(pair[::-1] if swap else pair), tolerance=1e-9)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_two_contacts_within_the_tolerance_keep_refusing(swap):
+    # Codex r1: contacts (0, 1, +-3.37e-7) at tolerance 8e-7; the batch merges points that close and would drop one.
+    pair = (Cylinder((0., 0., -1.), (0., 0., 1.), (0., 1., 0.), 1., 2., 0., .5),
+            Cylinder((0., 2.**-44, 0.), (1., 0., 0.), (0., 0., 1.), 1., 1., 3.5, 2.5))
+    with pytest.raises(GeometryError):
+        cylinder_cylinder_support(*(pair[::-1] if swap else pair), tolerance=8e-7)
