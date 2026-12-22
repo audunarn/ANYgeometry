@@ -1,7 +1,9 @@
 """Regression tests for the 7 Codex review findings on the serial candidate (cd29a2d).
 
 Contract: every certainly-no-result shortcut gives the same result, the same refusal (type and message) and the
-same cancellation poll count as the unfiltered original route. References: ``_junction_bounds_policy(False)``
+same cancellation poll count as the unfiltered original route. Changed since for the junction shortcuts: poll counts
+are free (round 2 below), and a pair proved apart is answered ``()`` also where the original route refuses (owner
+decision 213). References: ``_junction_bounds_policy(False)``
 (junction prefilters), ``ma._point_clear_of_curve -> None`` (point prefilter) and ``frame(t)[order]`` (the
 old frame evaluation, restored by patching ``frame_order``; a frozen copy of the pre-739305b expression).
 Tests that fail on the candidate document defects; nothing here is xfail or skipped.
@@ -264,7 +266,8 @@ def test_f7_frame_order_overflow_refusal_same_as_original(monkeypatch, what):
 # Contract: with the shortcuts on, the call returns the same values and raises the same typed refusals as the
 # original route for all inputs, except that a pair the shortcut proves apart is answered "no junction" also where the
 # original route refuses (owner decision 213); otherwise the shortcut declines. Cancellation poll counts and exceptions under
-# np.errstate(...='raise') are not part of the contract (production never sets errstate raise).
+# np.errstate(...='raise') are not part of the contract (production does so only while it
+# validates a reversed curve).
 def both_policy_on(first, second, tol):
     """Shortcuts on including the default-off ``_separated_line_pair`` route, against the unfiltered original."""
     with _junction_bounds_policy(False):
