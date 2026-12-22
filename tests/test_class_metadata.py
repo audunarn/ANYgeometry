@@ -225,9 +225,9 @@ def test_no_caller_comparison_runs_on_a_foreign_slot_name():
             raise AssertionError("compared")
         __hash__ = str.__hash__
     namespace = {"a": 1, "__slotnames__": [Name("lo"), Name("hi")]}
-    assert metadata.entry_count(namespace, ("lo", "hi")) == 2
+    assert metadata.entry_count(namespace, ("lo", "hi")) == -1
     assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, ("lo", "hi")) == 1
-    assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, None) == 2
+    assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, None) == -1
 
 
 def test_a_fraction_copied_before_the_import_still_shows_a_removed_member():
@@ -355,3 +355,75 @@ try:
 except QualificationDecline:
     rows.append(True)
 print(json.dumps(rows))""") == [True]*8
+
+
+def test_a_wrong_entry_cannot_stand_in_for_a_removed_member():
+    rows = _child("""
+import copyreg, json
+from fractions import Fraction
+names = copyreg._slotnames(Fraction)
+import anygeometry.exact_predicates as e
+rows = [e._native_values()]
+names[:] = ["wrong"]
+del Fraction.__floor__
+rows.append(e._native_values())
+print(json.dumps(rows))""")
+    assert rows == [True, False]
+
+
+def test_the_common_manifest_does_not_depend_on_when_fraction_was_read():
+    code = """
+import copyreg, json
+from fractions import Fraction
+{before}
+from anygeometry._planning_canaries import _fixture
+from anygeometry._planning_executor import freeze_model, thaw_model
+from anygeometry._planning_ledger import package_worker_ledger
+model = thaw_model(freeze_model(_fixture()[0]))
+{after}
+print(json.dumps(package_worker_ledger(model).live_code_pins()))"""
+    use = "Fraction.__annotations__, copyreg._slotnames(Fraction)"
+    pins = [_child(code.format(before=before, after=after)) for before, after in (("", ""), (use, ""), ("", use))]
+    assert pins[0] == pins[1] == pins[2]
+
+
+def test_a_function_that_only_looks_like_a_named_tuple_producer_has_no_cache():
+    import types
+    import typing
+
+    def make(checked_types):
+        def annotate(form):
+            return {} if checked_types else {}
+        return annotate
+    wrong = {"wrong": int}
+    source = make(wrong)
+
+    class Plain:
+        pass
+    Plain.__annotate__ = types.FunctionType(source.__code__, vars(typing), "annotate", None, source.__closure__)
+    before = metadata.class_entries(Plain)
+    type.__setattr__(Plain, "__annotations_cache__", wrong)
+    assert metadata.class_entries(Plain) != before
+
+
+@pytest.mark.parametrize("slots", [frozenset({"x"}), {"x"}])
+def test_slot_names_of_a_set(slots):
+    import copyreg
+    cls = type("Set", (), {"__slots__": slots})
+    assert metadata.derived_slot_names(cls) == ("x",) == tuple(copyreg._slotnames(cls))
+
+
+def test_slot_names_on_the_class_a_slots_dataclass_replaced_keep_the_manifest():
+    assert _child("""
+import copyreg, json
+import anygeometry.exact_predicates as e
+from anygeometry._planning_canaries import _fixture
+from anygeometry._planning_executor import freeze_model, thaw_model
+from anygeometry._planning_ledger import package_worker_ledger
+model = thaw_model(freeze_model(_fixture()[0]))
+first = package_worker_ledger(model).live_code_pins()
+older = [cell.cell_contents for member in vars(e.Box).values() for cell in getattr(member, "__closure__", None) or ()
+         if isinstance(cell.cell_contents, type) and cell.cell_contents is not e.Box]
+for cls in older:
+    copyreg._slotnames(cls)
+print(json.dumps([bool(older), package_worker_ledger(model).live_code_pins() == first]))""") == [True, True]

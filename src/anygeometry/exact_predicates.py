@@ -247,9 +247,6 @@ _NATIVE_BOX = Box
 _NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
 _NATIVE_FRACTION = Fraction
 _NATIVE_FRACTION_NAMESPACE = class_entries(Fraction)
-# The length of an untouched ``Fraction``. When a caller has read its annotations or copied one before this import, no
-# length is (-1) and every check counts the entries, or an entry Python added could stand in for a removed one.
-_NATIVE_FRACTION_LENGTH = len(vars(Fraction)) if len(vars(Fraction)) == len(_NATIVE_FRACTION_NAMESPACE) else -1
 # The complete import-time ``Box`` namespace split into immutable name / value tuples (the pair tuple above
 # stays), so ``_pi_cache_key`` can check it with one C-level identity pass instead of a generator per call.
 # ``Fraction`` keeps only its pair tuple: its values (``_abc_impl``) are not a state the planner accepts in a
@@ -292,7 +289,8 @@ def _native_values() -> bool:
         return False
     fraction, box = vars(Fraction), vars(Box)
     # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
-    return ((len(fraction) == _NATIVE_FRACTION_LENGTH
+    return ((len(fraction) == len(_NATIVE_FRACTION_NAMESPACE) and "__slotnames__" not in fraction
+             and "__annotations_cache__" not in fraction and "__annotate_func__" not in fraction
              or entry_count(fraction, *_FRACTION_ENTRIES) == len(_NATIVE_FRACTION_NAMESPACE))
             and (len(box) == len(_NATIVE_BOX_NAMESPACE) or entry_count(box, *_BOX_ENTRIES) == len(_NATIVE_BOX_NAMESPACE))
             and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))

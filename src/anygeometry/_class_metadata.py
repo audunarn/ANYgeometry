@@ -18,6 +18,11 @@ import typing
 _NAMESPACE = type.__dict__["__dict__"].__get__
 _BASES = type.__dict__["__mro__"].__get__
 _NAME = type.__dict__["__name__"].__get__
+# Plain containers, iterated without a caller's code: a dictionary holds names with their documentation.
+_SLOTS = (tuple, list, dict, set, frozenset)
+# The body of the producer ``typing`` gives a NamedTuple; without it (another Python) no producer is recognised.
+_EAGER = getattr(getattr(typing, "_make_eager_annotate", None), "__code__", None)
+_PRODUCER_CODES = tuple(code for code in _EAGER.co_consts if type(code) is types.CodeType) if _EAGER else ()
 
 
 def derived_slot_names(cls):
@@ -27,8 +32,7 @@ def derived_slot_names(cls):
         slots = _NAMESPACE(base).get("__slots__", ())
         if type(slots) is str:
             slots = (slots,)
-        kind = type(slots)                                      # a dictionary: names with their documentation
-        if (kind is not tuple and kind is not list and kind is not dict) or any(type(name) is not str for name in slots):
+        if not any(type(slots) is kind for kind in _SLOTS) or any(type(name) is not str for name in slots):
             return None
         for name in slots:
             if name in ("__dict__", "__weakref__"):
@@ -54,7 +58,8 @@ def python_annotation(namespace, name, value):
     if not value:
         return True
     producer = namespace.get("__annotate_func__")
-    if type(producer) is not types.FunctionType or producer.__globals__ is not vars(typing):
+    if (type(producer) is not types.FunctionType or producer.__globals__ is not vars(typing)
+            or not any(producer.__code__ is code for code in _PRODUCER_CODES)):
         return False
     for name, cell in zip(producer.__code__.co_freevars, producer.__closure__ or ()):
         if name == "checked_types":                             # what it returns; ``types`` are the raw annotations
@@ -75,20 +80,28 @@ def _python_slot_names(value, slot_names):
 
 
 def entry_count(namespace, slot_names, known=()):
-    """The number of entries of a class namespace without those Python added since the snapshot with names ``known``."""
+    """The number of entries of a class namespace without those Python added since the snapshot with names ``known``.
+
+    -1, which equals no snapshot, if one of the three names was added with another value: counted as an ordinary entry
+    it could stand in for one that was removed.
+    """
     # On the path of every rounded operation once such an entry exists: the usual values are recognised by type and
     # identity first (``copyreg`` stores the very strings of ``__slots__``), the general rule decides the rest.
     count = len(namespace)
-    names = namespace.get("__slotnames__")
-    if (type(names) is list and "__slotnames__" not in known
-            and (slot_names is not None and len(names) == len(slot_names) and all(map(is_, names, slot_names))
-                 or _python_slot_names(names, slot_names))):
+    if "__slotnames__" in namespace and "__slotnames__" not in known:
+        names = namespace["__slotnames__"]
+        if not (type(names) is list and slot_names is not None and len(names) == len(slot_names)
+                and all(map(is_, names, slot_names)) or _python_slot_names(names, slot_names)):
+            return -1
         count -= 1
-    cache = namespace.get("__annotations_cache__")
-    if (type(cache) is dict and "__annotations_cache__" not in known
-            and (not cache or python_annotation(namespace, "__annotations_cache__", cache))):
+    if "__annotations_cache__" in namespace and "__annotations_cache__" not in known:
+        cache = namespace["__annotations_cache__"]
+        if not (type(cache) is dict and (not cache or python_annotation(namespace, "__annotations_cache__", cache))):
+            return -1
         count -= 1
-    if namespace.get("__annotate_func__", count) is None and "__annotate_func__" not in known:
+    if "__annotate_func__" in namespace and "__annotate_func__" not in known:
+        if namespace["__annotate_func__"] is not None:
+            return -1
         count -= 1
     return count
 

@@ -22,7 +22,7 @@ import sys
 import types
 import weakref
 
-from ._class_metadata import class_entries,namespace_reader,python_annotation
+from ._class_metadata import class_entries,namespace_reader,python_entry
 from ._planning_qualification import QualificationDecline, NUMERICAL_SETTINGS, is_package_module, ModuleObserver
 from ._planning_code import code_digest,passive_data
 
@@ -1560,7 +1560,7 @@ class CallableManifest:
                         # attribute names observed in unrelated functions.
                         for key,member in sorted(type.__getattribute__(base,'__dict__').items()):
                             if key in ('__dict__','__weakref__','__doc__','__module__'):continue
-                            if python_annotation(type.__getattribute__(base,'__dict__'),key,member):continue
+                            if python_entry(base,key,member):continue
                             if key=='_abc_impl':abc_owners[id(member)]=base
                             if type(member) is types.FunctionType:
                                 owned_members[id(member)]=(base,key)
