@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from anygeometry import EntityRef, read_geometry
+from anygeometry import EntityRef, GeometryModel, read_geometry, write_geometry
 from anygeometry.automation import describe_capabilities
 from anygeometry.automation.planning import _OPERATIONS, _OPTIONAL, _PORTS, _REQUIRED
 from anygeometry.editing import measure
 from anygeometry.mcp_provider import provider
+from anygeometry.operations import punch_hole
 
 TARGET = "anygeometry.mcp_provider:provider"
 
@@ -222,3 +224,96 @@ def test_conforms_to_the_host_contract():
     from anymcp.check import check_target
 
     assert check_target("geometry", TARGET) == []
+
+
+def size(reply) -> int:
+    return len(json.dumps(reply, separators=(",", ":")).encode("utf-8"))
+
+
+def opened(session, tmp_path, model, name="model.json"):
+    write_geometry(tmp_path / name, model)
+    return session.call("open", {"path": name, "discard_changes": True})
+
+
+def test_distance_to_a_face_is_refused_because_samples_ignore_the_trim(session, tmp_path):
+    model = GeometryModel()
+    model.add_plate(model.add_points(((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0))))
+    punch_hole(model, 1, (1, 1, 0), 0.5)
+    model.add_point(1, 1, 0)
+    opened(session, tmp_path, model)
+    centre = {"kind": "vertex", "id": max(model.vertices)}
+    arguments = {"operation": "measure", "quantity": "distance",
+                 "handles": [{"kind": "face", "id": 1}, centre]}
+    assert refusal(session, "query", arguments) == "UNSUPPORTED"
+    assert refusal(session, "query", {**arguments, "handles": arguments["handles"][::-1]}) == "UNSUPPORTED"
+    assert "face" in session.call("reference", {"names": ["measure"]})["queries"]["measure"].split("distance")[1]
+
+
+def test_a_truncated_selection_is_refused_and_paging_says_more(session, tmp_path):
+    model = GeometryModel()
+    model.add_points([(i, 0, 0) for i in range(1001)])
+    opened(session, tmp_path, model)
+    for cardinality, code in (([1000, 1000], "AMBIGUOUS_SELECTION"), ([1, 1000], "AMBIGUOUS_SELECTION")):
+        grouped = command("g", "group", group="all", targets={
+            "where": {"kind": "vertex"}, "expected_cardinality": cardinality})
+        assert refusal(session, "plan", {"commands": [grouped]}) == code
+    page = session.call("select", {"where": {"kind": "vertex"}, "limit": 2})
+    assert (page["total"], page["more"], page["only_first_listable"]) == (1001, True, 1000)
+    last = session.call("select", {"where": {"kind": "vertex"}, "limit": 500, "offset": 500})
+    assert len(last["entities"]) == 500 and last["more"]
+    few = session.call("select", {"handles": [{"kind": "vertex", "id": 1}]})
+    assert few["total"] == 1 and not few["more"] and "only_first_listable" not in few
+
+
+def test_replies_name_the_document_first(session):
+    session.call("new", {})
+    face = run(session, *plate_commands())["outputs"]["deck.face"]["handles"][0]
+    summary = session.call("summary", {})
+    for reply in (
+        summary,
+        session.call("select", {"where": {"kind": "face"}}),
+        session.call("query", {"operation": "measure", "handles": [face], "quantity": "area"}),
+        session.call("query", {"operation": "intersection",
+                               "handles": [{"kind": "edge", "id": 1}, {"kind": "edge", "id": 2}]}),
+    ):
+        keys = list(reply)
+        assert keys.index("model_id") < 2 and keys.index("revision") < 3
+        assert (reply["model_id"], reply["revision"]) == (summary["model_id"], summary["revision"])
+    assert "short handle" in provider().guide.lower() and len(provider().guide) <= 1500
+    foreign = {**face, "model_id": "00000000-0000-0000-0000-000000000001"}
+    assert refusal(session, "select", {"handles": [foreign]}) == "WRONG_MODEL"
+
+
+def test_large_batches_and_documents_have_bounded_replies(session, tmp_path):
+    session.call("new", {})
+    batch = [command(f"p{i}", "create_point", position=q([i, 0, 0])) for i in range(50)]
+    points = [f"p{i}.vertex" for i in range(50)]
+    batch += [command(f"g{i}" + "x" * 50, "group", targets=points, group=f"g{i}") for i in range(64)]
+    plan = session.call("plan", {"commands": batch})
+    assert size(plan) <= 60_000 and plan["applicable"]
+    applied = session.call("apply", {"digest": plan["digest"]})
+    assert size(applied) <= 60_000
+    assert len(applied["outputs"]) + applied.get("outputs_omitted", 0) == 50 + 64
+    # Existing inputs of a second batch over the new vertices.
+    again = session.call("plan", {"commands": [
+        command(f"t{i}", "tag", targets=[{"kind": "vertex", "id": j} for j in range(1, 51)], tags=[f"t{i}"])
+        for i in range(256)
+    ]})
+    assert size(again) <= 60_000
+
+    model = GeometryModel()
+    point = model.add_points(((0, 0, 0),))[0]
+    for name in ("n" * 60_100, "deck"):
+        model.add_to_group(name, [EntityRef("vertex", point)])
+    reply = opened(session, tmp_path, model)
+    assert size(reply) <= 60_000 and reply["groups_total"] == 2 and reply["groups"] == ["deck"]
+
+
+def test_an_evicted_plan_is_named(session):
+    session.call("new", {})
+    plans = [
+        session.call("plan", {"commands": [command("p", "create_point", position=q([i, 0, 0]))]})
+        for i in range(17)
+    ]
+    assert plans[-1]["evicted_plans"] == [plans[0]["digest"]]
+    assert "evicted_plans" not in plans[0]

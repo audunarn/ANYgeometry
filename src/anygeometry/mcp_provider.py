@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from itertools import count
+from json import dumps
 
 from . import __version__
 
@@ -25,6 +26,9 @@ _MAX_PLANS = 16
 _MAX_LISTED = 50
 _MAX_NAMES = 100
 _SELECT_CAP = 1000
+# The host refuses a reply over 60000 bytes, even for an edit that was done.
+_MAX_BLOCK = 20_000
+_MAX_NAME_BLOCK = 8_000
 
 _OPERATIONS = (
     "create_point", "create_edge", "create_face", "create_plate", "translate", "rotate",
@@ -39,6 +43,20 @@ class ProviderError(Exception):
         super().__init__(message)
         self.code, self.message, self.path = code, message, path
         self.details = {} if details is None else dict(details)
+
+
+def _size(value) -> int:
+    return len(dumps(value, separators=(",", ":")))
+
+
+def _names(names):
+    """The first whole names that fit; a cut name could not be used again."""
+
+    shown = []
+    for name in names:
+        if len(shown) < _MAX_NAMES and _size([*shown, name]) <= _MAX_NAME_BLOCK:
+            shown.append(name)
+    return shown
 
 
 def _schema(properties=None, required=()):
@@ -198,7 +216,8 @@ _SELECTORS = {
 
 _QUERIES = {
     "measure": "1 handle: position (vertex), length, radius (edge), area, perimeter, normal (face), centroid. "
-               "2 handles: distance (sampled, approximate), angle (two edges, acute, at mid-points)",
+               "2 handles: distance (vertices and edges only, edges sampled: an upper bound; faces are refused), "
+               "angle (two edges, acute, at mid-points)",
     "intersection": "2 handles; returns kind, dimension, quality and residual without changing the model",
 }
 
@@ -213,10 +232,11 @@ class Provider:
         "3) reference gives command and selector fields. 4) plan a batch (nothing changes), check "
         "diagnostics and counts, then apply its digest. 5) write to save.\n"
         "Every input length has a unit and frame; results are in the model units named in 'units', "
-        "frame model_local. Handles are {kind,id}; ids are never reused in a document, but a handle "
-        "means nothing in another document. Within a batch refer to earlier results as 'name.port'.\n"
-        "Limits: 256 commands per plan, 16 kept plans, 1000 entities per selection, no undo, "
-        "no curved-surface creation."
+        "frame model_local. Handles are {kind,id}; ids are never reused in a document. A short handle "
+        "means the document open now: compare model_id and revision in replies, or add model_id to "
+        "the handle to have it checked. Within a batch refer to earlier results as 'name.port'.\n"
+        "Limits: 256 commands per plan, 16 kept plans, 1000 entities per selection (a larger one is "
+        "refused by plan), long reply lists are cut with totals, no undo, no curved-surface creation."
     )
     operations = tuple(
         {"name": name, "summary": _SUMMARIES[name][1], "effect": _SUMMARIES[name][0], "input_schema": _SCHEMAS[name]}
@@ -311,13 +331,19 @@ class Session:
         units = self._model.units
         return {"length": units, "area": f"{units}^2", "frame": "model_local"}
 
-    def _listed(self, groups):
-        """Cap each handle list, keeping the total."""
+    def _listed(self, key, groups):
+        """``{key: {name: {total, handles}}}``, cut to fit the reply limit."""
 
-        return {
-            name: {"total": len(items), "handles": self._short(items[:_MAX_LISTED])}
-            for name, items in groups.items() if items
-        }
+        groups = [(name, items) for name, items in groups.items() if items]
+        for entries, handles in ((len(groups), _MAX_LISTED), (len(groups), 8), (64, 3), (32, 0), (0, 0)):
+            made = {
+                name: {"total": len(items), "handles": self._short(items[:handles])}
+                for name, items in groups[:entries]
+            }
+            if _size(made) <= _MAX_BLOCK:
+                break
+        omitted = len(groups) - len(made)
+        return {key: made, **({f"{key}_omitted": omitted} if omitted else {})}
 
     # -- operations ------------------------------------------------------
     def _new(self, discard_changes=False):
@@ -339,16 +365,16 @@ class Session:
         made = describe_model(model, self._header())
         groups, tags = made["groups"], made["tags"]
         return {
-            "path": self._path,
-            "unsaved_changes": self._dirty(),
             "model_id": made["model_id"],
             "revision": made["revision"],
+            "path": self._path,
+            "unsaved_changes": self._dirty(),
             "units": self._units(),
             "bounds_min_max": made["bounds"],
             "entity_counts": {key: value for key, value in made["entity_counts"].items() if value},
-            "groups": groups[:_MAX_NAMES],
+            "groups": _names(groups),
             "groups_total": len(groups),
-            "tags": tags[:_MAX_NAMES],
+            "tags": _names(tags),
             "tags_total": len(tags),
         }
 
@@ -385,14 +411,17 @@ class Session:
                 **header, "where": self._full(where), "order_by": order_by,
                 "descending": descending, "page_size": size, "detail": detail,
             })
-        entities = result.to_dict()["entities"]
+        entities = result.to_dict()["entities"][offset:offset + limit]
+        total = result.evidence.get("matched_count", result.total)
         return {
+            "model_id": str(model.model_id),
             "revision": model.revision,
             "units": self._units(),
-            "total": result.total,
-            "total_is_capped": result.total >= _SELECT_CAP,
+            "total": total,
             "offset": offset,
-            "entities": [self._entity(item, detail) for item in entities[offset:offset + limit]],
+            "more": offset + len(entities) < total,
+            **({"only_first_listable": result.total} if total > result.total else {}),
+            "entities": [self._entity(item, detail) for item in entities],
         }
 
     def _entity(self, item, detail):
@@ -417,6 +446,9 @@ class Session:
 
         model = self._document()
         handles = self._full(handles)
+        if quantity == "distance" and any(item.get("kind") == "face" for item in handles):
+            raise ProviderError("UNSUPPORTED", "no distance to a face: the face samples ignore its trim and "
+                                "holes, so the value would not be a bound; use vertices or edges")
         if operation == "measure":
             if quantity is None:
                 raise ProviderError("BAD_ARGUMENTS", "measure requires quantity")
@@ -426,12 +458,13 @@ class Session:
                 raise ProviderError("BAD_ARGUMENTS", "intersection takes two handles and no quantity")
             query = {"first": handles[0], "second": handles[1]}
         made = dict(execute_query(model, {**self._header(), "operation": operation, "arguments": query}))
-        del made["protocol_version"], made["request_id"], made["model_id"]
+        del made["protocol_version"], made["request_id"]
+        made = {"model_id": made.pop("model_id"), "revision": model.revision, **made}
         made["frame"] = "model_local"
         if operation == "intersection":
             made["length_unit"] = model.units
         elif quantity == "distance":
-            made["method"] = "sampled points; approximate upper bound of the closest distance"
+            made["method"] = "points on the vertices and edges (edges sampled); an upper bound of the closest distance"
         return made
 
     def _plan(self, commands):
@@ -445,18 +478,22 @@ class Session:
         plan = plan_commands(model, batch)
         self._plans.pop(plan.digest, None)
         self._plans[plan.digest] = plan
+        evicted = []
         while len(self._plans) > _MAX_PLANS:
-            del self._plans[next(iter(self._plans))]
+            evicted.append(next(iter(self._plans)))
+            del self._plans[evicted[-1]]
         made = plan.to_dict()
+        diagnostics = made["diagnostics"]
         return {
             "digest": plan.digest,
             "revision": plan.revision,
             "applicable": not plan.diagnostics,
-            "diagnostics": made["diagnostics"],
+            "diagnostics": [item[:500] for item in diagnostics[:20]],
             "entity_count_change": made["expected_entity_counts"],
             "affected_bounds_min_max": made["affected_bounds"],
             "length_unit": model.units,
-            "existing_inputs": self._listed(made["resolved_inputs"]),
+            **self._listed("existing_inputs", made["resolved_inputs"]),
+            **({"evicted_plans": evicted} if evicted else {}),
         }
 
     def _apply(self, digest):
@@ -468,15 +505,18 @@ class Session:
             raise ProviderError("UNKNOWN_PLAN", "no kept plan has this digest; plan again")
         made = apply_plan(model, plan).to_dict()
         audit = made["changed_region_audit"]
+        replacements = list(made["replacements"].items())[:_MAX_LISTED]
+        while _size(dict(replacements)) > _MAX_BLOCK:
+            del replacements[len(replacements) // 2:]
         return {
             "revision_before": made["revision_before"],
             "revision": made["revision_after"],
             "unsaved_changes": self._dirty(),
-            "outputs": self._listed(made["outputs"]),
-            "replacements": self._short(dict(list(made["replacements"].items())[:_MAX_LISTED])),
+            **self._listed("outputs", made["outputs"]),
+            "replacements": self._short(dict(replacements)),
             "replacements_total": len(made["replacements"]),
             "changed_region_audit": {
-                key: audit[key] for key in ("clean", "certifiable", "completed", "verified", "issue_counts", "diagnostic")
+                key: audit[key][:500] if isinstance(audit[key], str) else audit[key] for key in ("clean", "certifiable", "completed", "verified", "issue_counts", "diagnostic")
                 if key in audit
             },
         }

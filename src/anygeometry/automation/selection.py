@@ -711,15 +711,14 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
         )
         missing.sort()
         handles = [*valid, *missing]
+    matched = len(handles)
+    handles = handles[:1_000]
     total = len(handles)
-    if total > 1_000:
-        handles = handles[:1_000]
-        total = 1_000
     if made.expected_cardinality is not None:
         low, high = made.expected_cardinality
-        if not low <= total <= high:
-            code = "AMBIGUOUS_SELECTION" if total > high else "CARDINALITY_MISMATCH"
-            raise _error(code, f"selection returned {total}; expected {low}..{high}", details={"actual": total, "minimum": low, "maximum": high})
+        if not low <= matched <= high:
+            code = "AMBIGUOUS_SELECTION" if matched > high else "CARDINALITY_MISMATCH"
+            raise _error(code, f"selection returned {matched}; expected {low}..{high}", details={"actual": matched, "minimum": low, "maximum": high})
     offset = _cursor_offset(made)
     if offset > total:
         raise _error("STALE_CURSOR", "cursor is beyond the result set")
@@ -730,7 +729,8 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
         PROTOCOL_VERSION, made.request_id, model.model_id, model.revision,
         tuple(summarize_entity(model, item, detail=made.detail) for item in page),
         total, next_cursor,
-        evidence={"ordering": made.order_by, "candidate_count": len(handles), "page_offset": offset},
+        evidence={"ordering": made.order_by, "candidate_count": len(handles), "page_offset": offset,
+                  **({"matched_count": matched} if matched > total else {})},
     )
 
 
