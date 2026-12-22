@@ -541,9 +541,8 @@ def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_ch
     (:func:`_certified_rescue`): its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
     on the angle of ``second`` (the curve's ``first`` is this call's ``second``).
 
-    Owner decision 207 (1): where the certificate refuses only because the record omits exact isolated contacts on the
-    patches' window edges (two walls sharing one corner point), the record with those points added is proved by the
-    same certificate and published. ``_missing_contacts=False`` (the batch, which has an older answer to try first)
+    Owner decision 207 (1): where the certificate refuses only because the record omits the one corner point the two
+    patches share, the record with that point added is proved by the same certificate and published. ``_missing_contacts=False`` (the batch, which has an older answer to try first)
     leaves that refusal standing."""
     return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue", _missing_contacts)
 

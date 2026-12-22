@@ -92,10 +92,25 @@ def test_a_full_turn_seam_is_not_an_edge(start, swap):
         cylinder_cylinder_support(*(pair[::-1] if swap else pair), tolerance=1e-9)
 
 
-@pytest.mark.parametrize("swap", [False, True])
-def test_two_contacts_within_the_tolerance_keep_refusing(swap):
-    # Codex r1: contacts (0, 1, +-3.37e-7) at tolerance 8e-7; the batch merges points that close and would drop one.
+@pytest.mark.parametrize("tolerance", [8e-7, 6.743492546193594e-7, 1e-9])
+def test_two_omitted_contacts_keep_refusing(tolerance):
+    # Codex r1, r2: contacts (0, 1, +-3.37e-7), closer and farther than the tolerance the batch merges points at.
+    # Only one omitted corner is ever added.
     pair = (Cylinder((0., 0., -1.), (0., 0., 1.), (0., 1., 0.), 1., 2., 0., .5),
             Cylinder((0., 2.**-44, 0.), (1., 0., 0.), (0., 0., 1.), 1., 1., 3.5, 2.5))
-    with pytest.raises(GeometryError):
-        cylinder_cylinder_support(*(pair[::-1] if swap else pair), tolerance=8e-7)
+    with pytest.raises(NonparallelCylinderCertificateRefusal, match="published 0, exact 2"):
+        cylinder_cylinder_support(*pair, tolerance=tolerance)
+    if tolerance < 8e-7:            # the producer itself publishes both in the other order, as before this change
+        assert len(cylinder_cylinder_support(*pair[::-1], tolerance=tolerance).points) == 2
+
+
+def test_a_contact_near_the_inside_of_a_curve_is_not_added():
+    # Codex r2: the contact is .0082 from the inside of the record's curve at tolerance .0105, not at one of its ends.
+    from anygeometry.r4_legacy_nonparallel_cylinders import certified_missing_contacts
+    pair = (Cylinder((-.28, 1., -.96), (.28, 0., .96), (.96, 0., -.28), 2.**-8, 2., 0., 4.),
+            Cylinder((0., 0., -1.), (0., 0., 1.), (0., 1., 0.), 1., 2., 0., .5))
+    tolerance = .010463169642857142
+    full = cylinder_cylinder_support(*pair, tolerance=tolerance)
+    assert full.curves and full.points
+    record = SupportIntersection(curves=full.curves)
+    assert certified_missing_contacts(*pair, lambda: record, tolerance, lambda: None, None) is None
