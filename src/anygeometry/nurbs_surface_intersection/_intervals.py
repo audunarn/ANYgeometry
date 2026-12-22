@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import math
 from fractions import Fraction
+from numbers import Rational
+
+from ..errors import GeometryError
 
 __all__ = ["Interval", "float_down", "float_up"]
 
@@ -33,6 +36,23 @@ def float_up(value: Fraction) -> float:
     if math.isinf(made):
         return math.inf if made > 0 else -math.nextafter(math.inf, 0.0)
     return math.nextafter(made, math.inf) if Fraction(made) < value else made
+
+
+def exact_parameter(value) -> Fraction:
+    """The exact rational value of a curve parameter, on native Python integers.
+
+    Every entry point converts here, so that evaluation, charts, bounds and subcurves mean the same point: a
+    ``Decimal`` or a rational is never rounded to float64 first. Anything without an exact finite value is refused.
+    """
+    try:
+        if isinstance(value, Rational):
+            return Fraction(int(value.numerator), int(value.denominator))
+        if isinstance(value, str):
+            return Fraction(value)
+        numerator, denominator = value.as_integer_ratio()
+        return Fraction(int(numerator), int(denominator))
+    except (AttributeError, TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
+        raise GeometryError("a curve parameter must be a finite real number with an exact value") from error
 
 
 def sqrt_up(value: Fraction) -> Fraction:

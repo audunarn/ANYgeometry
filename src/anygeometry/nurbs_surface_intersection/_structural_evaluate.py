@@ -7,7 +7,7 @@ from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
 from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels, _RootCopy, _grid, _enclose_dependent
 from ._bernstein import derivative_grid
-from ._intervals import Interval, diameter_upper
+from ._intervals import Interval, diameter_upper, exact_parameter
 from ._topology import Enclosures, world_box
 from ._source import (IntersectionResult, IntersectionStatus, SourceDefinition, Limits, isolate_callback,
     NurbsSurfaceIntersectionIntegrityError, NurbsSurfaceIntersectionCancelled, NurbsSurfaceIntersectionRefused)
@@ -67,10 +67,7 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
     levels = RefinementLevels(lambda index:_RootCopy(roots[index]),_RootCopy.refined)
     publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances)
     def evaluate_one(component_index,arc_index,station):
-        try:
-            station = Fraction(station)
-        except (TypeError,ValueError,OverflowError) as error:
-            raise GeometryError("station must be a finite real number") from error
+        station = exact_parameter(station)
         if not 0 <= station <= 1:
             raise GeometryError("station must lie in [0,1]")
         try:

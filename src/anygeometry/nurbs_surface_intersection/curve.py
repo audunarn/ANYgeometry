@@ -16,7 +16,7 @@ from ._source import (SourceDefinition, IntersectionStatus, isolate_callback,
     NurbsSurfaceIntersectionIntegrityError as Integrity,
     NurbsSurfaceIntersectionRefused as Refused,
     NurbsSurfaceIntersectionCancelled as Cancelled)
-from ._intervals import Interval
+from ._intervals import Interval, exact_parameter
 
 _INTERVAL_PAYLOAD = object()
 _RATIONAL_PAYLOAD = object()
@@ -266,7 +266,7 @@ class NurbsIntersectionCurve:
                     tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = Fraction(value)
+                    value = exact_parameter(value)
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -303,7 +303,7 @@ class NurbsIntersectionCurve:
                     tick()
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
-                    values.append(Fraction(parameter))
+                    values.append(exact_parameter(parameter))
                 points = context.evaluate_many(values)
                 output = []
                 for value,point in zip(values,points):
@@ -313,7 +313,7 @@ class NurbsIntersectionCurve:
                 tick()
                 return tuple(output)
             def enclose(context, start, end):
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve interval")
                 output = []
@@ -335,7 +335,7 @@ class NurbsIntersectionCurve:
                 return tuple(output)
             def _world_bounds(context,start,end):
                 tick()
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 tick()
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve world interval")
@@ -365,7 +365,7 @@ class NurbsIntersectionCurve:
                     from ._evaluate import _diameter_squared
                     squared = _diameter_squared(low,high)
                     target = Fraction(min(tolerances.length,tolerances.surface_residual))
-                    if squared is None or squared > min(target,Fraction(tolerances.curve_fit_residual)/2)**2:
+                    if squared is None or squared > min(target,Fraction(tolerances.curve_fit_residual))**2:
                         try:
                             point = context.evaluate(start)
                         except Refused:
@@ -378,7 +378,7 @@ class NurbsIntersectionCurve:
             def _chart_bounds(context,start,end):
                 """Same contracted original-support charts, without unused jets."""
                 tick()
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 tick()
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve chart interval")
@@ -427,8 +427,8 @@ class PreparedCurveShape:
         self._sources = (SourceDefinition.capture(first),SourceDefinition.capture(second))
         if tuple(s.values for s in self._sources) != binding[:2]:
             raise Integrity("prepared shape supports differ from its issued owner context")
-        self._start = context.domain[0] if start is None else Fraction(start)
-        self._end = context.domain[1] if end is None else Fraction(end)
+        self._start = context.domain[0] if start is None else exact_parameter(start)
+        self._end = context.domain[1] if end is None else exact_parameter(end)
         if self._start == self._end:
             raise Refused("a constant subcurve has no regular curve parameter")
         self._definition = (context,tuple(s.values for s in self._sources),self._start,self._end)
@@ -453,7 +453,7 @@ class PreparedCurveShape:
 
     def _parameter(self, value):
         self._validate()
-        value = Fraction(value)
+        value = exact_parameter(value)
         self._validate()
         if not 0 <= value <= 1:
             raise GeometryError("normalized curve parameter leaves [0,1]")
@@ -469,7 +469,7 @@ class PreparedCurveShape:
     def enclose(self, start=0, end=1):
         import dataclasses
         self._validate()
-        if Fraction(start) > Fraction(end):
+        if exact_parameter(start) > exact_parameter(end):
             raise GeometryError("normalized interval endpoints are reversed")
         self._validate()
         a,b = self._parameter(start),self._parameter(end)
@@ -487,7 +487,7 @@ class PreparedCurveShape:
 
     def _world_bounds(self,start=0,end=1):
         self._validate()
-        if Fraction(start) > Fraction(end):
+        if exact_parameter(start) > exact_parameter(end):
             raise GeometryError("normalized world interval endpoints are reversed")
         self._validate()
         a,b = self._parameter(start),self._parameter(end)
@@ -497,7 +497,7 @@ class PreparedCurveShape:
 
     def _chart_bounds(self,start=0,end=1):
         self._validate()
-        if Fraction(start) > Fraction(end):
+        if exact_parameter(start) > exact_parameter(end):
             raise GeometryError("normalized chart interval endpoints are reversed")
         self._validate()
         a,b = self._parameter(start),self._parameter(end)

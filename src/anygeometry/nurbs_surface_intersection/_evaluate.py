@@ -174,18 +174,23 @@ class PointPublication:
 
     Numbers are published only when the certified world box and the exact distances from the witness to both
     surfaces at those (u, v) are within ``min(length, surface_residual)``. Where the policy asks for closer curve
-    ends (``curve_fit_residual``) refinement goes on towards that, and the closest qualified numbers are kept if
-    it cannot be reached.
+    ends (a smaller ``curve_fit_residual``) and the first qualified numbers miss that, refinement goes on. It is
+    optional: the closest qualified numbers are kept when it stalls or runs out of work.
     """
 
     def __init__(self, surfaces, tolerances):
         self.surfaces = surfaces                                          # ((surface, exact net), twice)
         self.target = min(tolerances.length, tolerances.surface_residual)
         self._target_squared = Fraction(self.target) ** 2
-        self._goal_squared = min(self._target_squared, Fraction(tolerances.curve_fit_residual) ** 2 / 4)
+        self._goal_squared = min(self._target_squared, Fraction(tolerances.curve_fit_residual) ** 2)
 
     def begin(self):
         self._best = self._last = None
+
+    @property
+    def enclosed(self):
+        """Whether some certified world box already met the target, so that ``settle`` can decide."""
+        return self._last is not None
 
     def offer(self, native, charts, low, high, step) -> bool:
         """Record an enclosure; true when no further refinement is wanted."""
@@ -208,17 +213,20 @@ class PointPublication:
 
     def settle(self, message):
         """The best qualified numbers, or a typed refusal."""
-        if self._best is None and self._last is not None:
+        if self._last is None:
+            raise NurbsSurfaceIntersectionRefused(message)
+        if self._best is None or self._best[0] > self._goal_squared:
+            # The middle of the last box is not good enough; the float64 numbers next to it may be.
             native, charts, low, high, witness, uv, squared, step = self._last
             target = tuple(map(Fraction, witness))
             uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
-            if self._gap(witness, uv) > self._target_squared:
-                raise NurbsSurfaceIntersectionRefused(
-                    "no float64 surface parameters next to the certified point place it within the "
-                    "length/residual target on both surfaces")
-            return native, charts, low, high, witness, uv, squared, step
+            gap = self._gap(witness, uv)
+            if gap <= self._target_squared and (self._best is None or max(gap, squared) < self._best[0]):
+                self._best = (max(gap, squared), (native, charts, low, high, witness, uv, squared, step))
         if self._best is None:
-            raise NurbsSurfaceIntersectionRefused(message)
+            raise NurbsSurfaceIntersectionRefused(
+                "no float64 surface parameters next to the certified point place it within the "
+                "length/residual target on both surfaces")
         return self._best[1]
 
 

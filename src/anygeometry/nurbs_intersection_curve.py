@@ -8,6 +8,7 @@ from functools import wraps
 import numpy as np
 
 from .errors import GeometryError
+from .nurbs_surface_intersection._intervals import exact_parameter
 from .tolerance import TolerancePolicy
 from .nurbs_surface_intersection import NurbsIntersectionCurve, encode_curve, decode_curve
 
@@ -131,9 +132,9 @@ def _operation_check():
 
 
 def _stations(parameters):
-    """Shape and flat stations. An exact rational stays exact: rounding it first would answer for another point."""
+    """Shape and flat exact stations."""
     values = np.asarray(parameters,dtype=object)
-    return values.shape,tuple(t if isinstance(t,Q) else float(t) for t in values.reshape(-1))
+    return values.shape,tuple(exact_parameter(t) for t in values.reshape(-1))
 
 
 @dataclass(frozen=True)
@@ -148,7 +149,7 @@ class NurbsSurfaceIntersectionCurve:
     def __post_init__(self):
         if type(self.owner) is not NurbsIntersectionCurve:
             raise GeometryError('intersection edge needs its literal geometry owner')
-        a,b = map(Q,self.domain)
+        a,b = map(exact_parameter,self.domain)
         if not (0 <= a <= 1 and 0 <= b <= 1 and a != b):
             raise GeometryError('intersection edge needs a nonzero normalized source interval')
         if type(self.chart_support) is not int or self.chart_support not in (0,1):
@@ -238,7 +239,7 @@ class NurbsSurfaceIntersectionCurve:
         return tuple(float((Q(i,n)-a)/(b-a)) for i in range(n+1) if 0 < (Q(i,n)-a)/(b-a) < 1)
 
     def subcurve(self,lower,upper):
-        lower,upper = Q(lower),Q(upper)
+        lower,upper = exact_parameter(lower),exact_parameter(upper)
         if not 0 <= lower <= 1 or not 0 <= upper <= 1 or lower == upper:
             raise GeometryError('invalid intersection subcurve interval')
         a,b = self.domain
@@ -302,7 +303,7 @@ class NurbsSurfaceIntersectionCurve:
             return np.asarray(rows,dtype=float).reshape(size+(2,))
 
     def point_identity(self,parameter):
-        parameter = Q(parameter)
+        parameter = exact_parameter(parameter)
         a,b = self.domain
         station = a+(b-a)*parameter
         if self.owner.closed and station == 1:

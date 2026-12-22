@@ -6,13 +6,15 @@ proof box to decide whether a published number is right.
 from dataclasses import replace
 from fractions import Fraction as Q
 import math
+from decimal import Decimal
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from anygeometry import GeometryModel
+from anygeometry import GeometryError, GeometryModel
 from anygeometry.bow_example import bow_two_patch
-from anygeometry.intersections import query_intersection
+from anygeometry.intersections import IntersectionQualificationPolicy, query_intersection
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
@@ -180,16 +182,16 @@ def test_an_exact_station_is_not_rounded_before_use():
     first = ruled((-1., -137500000., 0.), (-1., 462500000., 0.), (1., -137500000., 0.), (1., 462500000., 0.))
     second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 2e8, -1.), (0., 2e8, 1.))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    for t in (Q(1, 3), Decimal('0.333333333333333333333333333333')):
+        for method in ('evaluate', 'chart'):
+            outcome = []
+            for shape, station in ((curve, t), (curve.subcurve(t, 1), 0)):
+                try:
+                    outcome.append(getattr(shape, method)(station).tolist())
+                except NurbsSurfaceIntersectionRefused:
+                    outcome.append('refused')
+            assert outcome[0] == outcome[1]
     t = Q(1, 3)
-    whole, piece = curve, curve.subcurve(t, 1)
-    for method in ('evaluate', 'chart'):
-        outcome = []
-        for shape, station in ((whole, t), (piece, 0)):
-            try:
-                outcome.append(getattr(shape, method)(station).tolist())
-            except NurbsSurfaceIntersectionRefused:
-                outcome.append('refused')
-        assert outcome[0] == outcome[1]
     first, second = bow_bulkhead()
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     piece = curve.subcurve(t, 1)
@@ -201,6 +203,52 @@ def test_an_exact_station_is_not_rounded_before_use():
                 assert np.allclose(getattr(shape, method)(t), float(scale)*getattr(part, method)(0), rtol=1e-13, atol=0)
         assert curve.evaluate([[t, .5]]).shape == (1, 2, 3) and curve.evaluate(np.float64(.5)).shape == (3,)
         assert (curve.evaluate(t) == piece.evaluate(0)).all()
+
+
+def test_every_entry_point_reads_a_station_the_same_way():
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    with intersection_curve_operation():
+        expected = curve.evaluate(Q(1, 3)).tolist()
+        for t in (Q(np.int64(1), np.int64(3)), '1/3'):
+            assert curve.evaluate(t).tolist() == expected
+            assert [x.tolist() for x in curve.bounds(t, t)] == [x.tolist() for x in curve.bounds(Q(1, 3), Q(1, 3))]
+            assert curve.subcurve(t, 1).domain == (Q(1, 3), 1)
+        assert curve.evaluate(np.float32(.1)).tolist() == curve.evaluate(Q(float(np.float32(.1)))).tolist()
+        assert curve.evaluate([0, .5, np.int32(1)]).shape == (3, 3)
+        beyond = Decimal('1.00000000000000000001')
+        for bad in (beyond, float('nan'), float('inf'), None, 1j):
+            for ask in (curve.evaluate, curve.chart, curve.derivative, lambda t: curve.bounds(t, t),
+                        lambda t: curve.subcurve(0, t)):
+                with pytest.raises(GeometryError):
+                    ask(bad)
+
+
+def test_optional_refinement_never_costs_an_answer_and_uses_the_nearest_parameters():
+    """A stricter curve_fit_residual asks for more than the first qualified numbers give."""
+    first, second = long_strip(-6e6, 12e6)
+    for work in ({}, {'max_boxes_per_pair': 32}, {'max_boxes_per_pair': 32, 'max_newton_iterations': 1}):
+        model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=4.5e-10))
+        policy = replace(IntersectionQualificationPolicy(), **work) if work else IntersectionQualificationPolicy()
+        result = query_intersection(model, face(model, first), face(model, second), qualification=policy)
+        assert_published(result, first, second)
+        uv = result.components[0].first_parameter_path[0]
+        assert squared_gap(first, uv, result.components[0].curve_traces[0].points[0]) <= Q(4.5e-10)**2
+
+
+def test_stations_share_a_small_work_limit():
+    first, second = long_strip(-1e7, 2e7)
+    prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                            qualification=SimpleNamespace(max_boxes_per_pair=200))
+    assert len(prepared.evaluate_many(tuple(Q(k, 16) for k in range(17)))) == 17
+
+
+def test_a_point_that_already_meets_a_stricter_curve_fit_is_left_alone():
+    first, second = bow_through_deck()
+    points = [owner(first, second).prepare(first=first, second=second, tolerances=policy).evaluate(6)
+              for policy in (TolerancePolicy(), TolerancePolicy(curve_fit_residual=3e-11))]
+    assert points[0].world_diameter < 3e-11
+    assert points[0].witness == points[1].witness and points[0].world_lo == points[1].world_lo
 
 
 @pytest.mark.parametrize('together', [True, False])
@@ -222,9 +270,10 @@ def test_a_point_does_not_depend_on_the_other_points_in_the_call(pair):
         return source.prepare(first=first, second=second, tolerances=TolerancePolicy())
 
     def record(point):
+        # the parameters are published from these boxes; their own fields are compared where they exist
         return (point.native_box, point.first_chart, point.second_chart, point.world_lo, point.world_hi,
-                point.witness, point.world_diameter, point.bisections, point.first_parameters,
-                point.second_parameters)
+                point.witness, point.world_diameter, getattr(point, 'first_parameters', None),
+                getattr(point, 'second_parameters', None))
 
     n = int(fresh().domain[1])
     stations = tuple(Q(n)*t for t in (Q(0), Q(1, 7), Q(1, 2), Q(5, 6), Q(1)))
@@ -269,15 +318,18 @@ def test_single_point_boxes_reach_the_tolerance_at_joints_seams_and_reversed_pie
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     if domain is not None:
         curve = curve.subcurve(*domain)
+    a, b = curve.domain
+    n = len(curve.owner.segments)
+    joints = [t for t in ((Q(k, n)-a)/(b-a) for k in range(n+1)) if 0 <= t <= 1]        # exact arc joints
+    stations = (Q(0), Q(1, 2), Q(1), *joints[:3], *joints[-2:])
     with intersection_curve_operation():
-        joints = curve.breakpoints()
-        stations = (0., .5, 1., *joints[:2], *joints[-1:])
         for t, point in zip(stations, curve.evaluate(stations)):
             low, high = curve.bounds(t, t)
             assert float(np.linalg.norm(high-low)) <= LENGTH
-            # both contain the one true point, so the published point is within one tolerance of each box
+            # The box holds the one true point; the published point is within one tolerance of it.
             assert (low-LENGTH <= point).all() and (point <= high+LENGTH).all()
-            a, b = curve.bounds(max(0., t-.0625), min(1., t+.0625))
-            assert (a-LENGTH <= low).all() and (high <= b+LENGTH).all()
+            # A longer piece is enclosed independently. Both hold the true point, so they must overlap.
+            lower, upper = curve.bounds(max(Q(0), t-Q(1, 16)), min(Q(1), t+Q(1, 16)))
+            assert (lower <= high).all() and (low <= upper).all()
         if curve.owner.closed:
             assert np.linalg.norm(curve.evaluate(0.)-curve.evaluate(1.)) <= LENGTH

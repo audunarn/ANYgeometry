@@ -9,7 +9,7 @@ from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
 from ._atlas import _Surface
 from ._continuation import Graphs
-from ._intervals import Interval, float_down, float_up, diameter_upper
+from ._intervals import Interval, float_down, float_up, diameter_upper, exact_parameter
 from ._records import digest_of
 from ._source import (IntersectionStatus, IntersectionResult, SourceDefinition, Limits, WorkCounters, isolate_callback,
                       NurbsSurfaceIntersectionIntegrityError as Integrity,
@@ -76,7 +76,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
     endpoint_cache={}
     publication=PointPublication(((a.surface,a.net),(b.surface,b.net)),tolerances)
     def evaluate_one(component_index,arc_index,station):
-        station=Fraction(station)
+        station=exact_parameter(station)
         if not 0<=station<=1:
             raise GeometryError("station must lie in [0,1]")
         try:
@@ -101,20 +101,31 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
         region = w.region
         cap = 4*limits.max_newton_iterations
         publication.begin()
+        previous = None
         for step in range(cap+1):
             tick()
-            if endpoint_id is not None:
-                native = g.native(levels.at(endpoint_id,step))
-            else:
-                x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
-                value = x.scale(1-station)+y.scale(station)
-                k0,k1 = g.knots[arc.witness][free]
-                phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
-                if not (w.region[free][0]<=phi.lo<=phi.hi<=w.region[free][1]):
-                    raise Refused("algebraic station cannot yet be enclosed in its certified graph interval")
-                region = g.contract(arc.witness,free,phi,region)
-                native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
-                               for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
+            try:
+                if endpoint_id is not None:
+                    native = g.native(levels.at(endpoint_id,step))
+                    state = native
+                else:
+                    x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
+                    value = x.scale(1-station)+y.scale(station)
+                    k0,k1 = g.knots[arc.witness][free]
+                    phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
+                    if not (w.region[free][0]<=phi.lo<=phi.hi<=w.region[free][1]):
+                        raise Refused("algebraic station cannot yet be enclosed in its certified graph interval")
+                    region = g.contract(arc.witness,free,phi,region)
+                    native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
+                                   for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
+                    state = (native,phi.lo,phi.hi)
+            except Refused:
+                if publication.enclosed:
+                    break                      # only further refinement ran out of work
+                raise
+            if publication.enclosed and state==previous:
+                break                          # contraction is at its fixed point: more steps repeat it
+            previous = state
             ha,hb = a.hull(native[:2]),b.hull(native[2:])
             low = tuple(float_down(max(x,y)) for x,y in zip(ha[0],hb[0]))
             high = tuple(float_up(min(x,y)) for x,y in zip(ha[1],hb[1]))
