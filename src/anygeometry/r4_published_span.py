@@ -31,6 +31,7 @@ cannot be bounded (a division by a box containing zero, an overflow) refuses.
 import math
 from dataclasses import replace
 from fractions import Fraction
+from types import MemberDescriptorType
 
 # The Qt import hook also runs on a repeated import in every scalar coordinate check.
 import numpy as np
@@ -498,6 +499,74 @@ def _ends(values):
     return tuple(Box(Fraction(min(v)), Fraction(max(v))) for v in zip(*values, strict=True))
 
 
+def _line_rows(curve):
+    """``(start, end)`` of an exact ``LinePath``, read from its own two slots, else ``None``.
+
+    Nothing of the caller runs before that is decided: ``type(curve)`` is the class itself, the
+    class is a plain ``type`` with only ``object`` behind it and no attribute hook, and both
+    names in its namespace are its own unchanged slot descriptors (``MemberDescriptorType``
+    with the same ``__name__`` and ``__objclass__``). The slots are then read through those
+    descriptors, so a replaced property or ``__getattribute__`` is never probed."""
+    try:
+        from .arrangement_geometry import LinePath          # at call time: no import cycle at load
+    except ImportError:
+        return None
+    if type(curve) is not LinePath or type(LinePath) is not type or LinePath.__mro__[1:] != (object,):
+        return None
+    members = vars(LinePath)
+    if "__getattribute__" in members or "__getattr__" in members:
+        return None
+    slots = []
+    for name in ("start", "end"):
+        slot = members.get(name)
+        if type(slot) is not MemberDescriptorType or slot.__name__ != name or slot.__objclass__ is not LinePath:
+            return None
+        slots.append(slot)
+    try:
+        return slots[0].__get__(curve, LinePath), slots[1].__get__(curve, LinePath)
+    except AttributeError:
+        return None
+
+
+def _native_line_points(curve, ends, _native_binary64=_binary64, _native_stored_geometry=stored_geometry):
+    """The published points of an exact ``LinePath`` of native coordinates at the float ``ends``, else ``None``.
+
+    ``None`` means "use the general route", decided by identity and exact-type tests only (no
+    equality, hash or conversion of a caller's object): another curve class or subclass, an
+    accessor that is not the class's own slot (``_line_rows``), rows that are not tuples of
+    three, any element whose type is not exactly ``float`` or ``np.float64``, a magnitude
+    beyond ``_MAGNITUDE`` or not a number, other ends, or a replaced ``_binary64`` /
+    ``stored_geometry``. Those keep their refusals and observable calls. For what it accepts,
+    the general route's snapshot and ``_binary64`` conversions are ``float(v)`` after the same
+    magnitude test. Both ends are evaluated, equal or not, as the general route does.
+    """
+    if (_binary64 is not _native_binary64 or stored_geometry is not _native_stored_geometry
+            or type(ends) is not tuple or len(ends) != 2 or type(ends[0]) is not float
+            or type(ends[1]) is not float):
+        return None
+    rows = _line_rows(curve)
+    if rows is None or type(rows[0]) is not tuple or type(rows[1]) is not tuple:
+        return None
+    if len(rows[0]) != 3 or len(rows[1]) != 3:
+        return None
+    values = []
+    for v in rows[0]+rows[1]:
+        if type(v) is not float and type(v) is not np.float64:
+            return None
+        value = float(v)
+        if not abs(value) <= _MAGNITUDE:
+            return None
+        values.append(value)
+    start, end = values[:3], values[3:]
+    points = []
+    for t in ends:
+        point = tuple(s+t*(e-s) for s, e in zip(start, end))
+        if not all(math.isfinite(v) for v in point):
+            raise _BudgetExhausted()
+        points.append(point)
+    return points
+
+
 def line_published_range(curve, parameter):
     """Boxes of ``LinePath.evaluate(t)`` over every binary64 ``t`` in ``parameter`` (or ``None``).
 
@@ -508,6 +577,9 @@ def line_published_range(curve, parameter):
     ends = _float_box(parameter)
     if ends is None:
         return None
+    points = _native_line_points(curve, ends)
+    if points is not None:
+        return _ends(points)
     stored_geometry(curve)
     start, end = (tuple(_binary64(v) for v in p) for p in (curve.start, curve.end))
     values = []

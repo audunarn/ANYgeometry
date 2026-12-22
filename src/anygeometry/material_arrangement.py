@@ -2164,6 +2164,12 @@ class MaterialDomain:
     # Instance-lifetime reuse of the junction rule's scale per boundary loop (_float_ray_scale).
     _float_scale_cache: tuple | None = field(default=None, init=False, hash=False,
                                              compare=False, repr=False, metadata={"definition": False})
+    # The model's one-proof slot (``[None]`` or ``[proof]``) of a freshly built full-turn Cylinder domain whose
+    # elliptic boundary the model does not keep a domain for (``GeometryModel._material_domain``): the setup of its
+    # first angular walk is kept there for the next fresh domain (``r4_angular_loop._SetupProof``). Not a stored
+    # domain and never part of the domain's definition: ``replace`` starts empty.
+    _angular_setup_proof: list | None = field(default=None, init=False, hash=False, compare=False, repr=False,
+                                              metadata={"definition": False})
 
     def _junction_rule_applies(self, loop, tolerance) -> bool:
         """Whether the T2-0 junction rule applies to ``loop`` (clauses (a) and (b) of its domain).
@@ -2902,7 +2908,14 @@ class MaterialDomain:
             result = classify_chart(certificate, uv, tolerance)
             return result.state == "Interior" or (result.state == "Boundary" and boundary)
         if type(self.support) in (Cylinder, Cone):
-            result = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop).classify(uv, tolerance)
+            bound = r4_angular_loop.AngularLoop.bind(self._stored_angular_chart(), loop)
+            slot = self._angular_setup_proof
+            if slot is not None:
+                # The model's proof slot: a freshly bound loop may replay the setup of an earlier fresh walk.
+                index = next((i for i, source in enumerate(self.boundaries) if source is loop), None)
+                if index is not None:
+                    r4_angular_loop.attach_setup_slot(bound, slot, index)
+            result = bound.classify(uv, tolerance)
             return result == "Interior" or (result == "Boundary" and boundary)
         if isinstance(self.support, (Cylinder, Cone)):
             # D1: the float ray parity below is not a certified angular decision (a subclassed support).
