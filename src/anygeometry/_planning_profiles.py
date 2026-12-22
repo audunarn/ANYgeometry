@@ -14,7 +14,7 @@ import struct
 import sys
 import types
 import numpy as np
-from ._class_metadata import class_entries,settle_annotations
+from ._class_metadata import class_entries
 from ._planning_code import code_digest
 from ._planning_qualification import QualificationDecline
 
@@ -121,8 +121,7 @@ class BranchProfiles:
                 if type(cls) is not type or cls.__module__!=module.__name__ or cls.__name__!=name:
                     raise QualificationDecline('custom branch type metaclass/owner')
                 if module is surfaces and cls.__bases__!=(object,):raise QualificationDecline('unsupported surface predicate bases')
-                settle_annotations(cls)
-                self.namespaces.append((module,name,cls,class_entries(cls),cls.__mro__))
+                self.namespaces.append((module,name,cls,tuple(vars(cls).items()),cls.__mro__))
         for cls,names in ((self.face_type,('surface','loop','holes')),(self.domain_type,('support',))):
             for name in names:
                 descriptor=vars(cls).get(name)
@@ -165,7 +164,7 @@ class BranchProfiles:
                     raise QualificationDecline('branch loaded function/default/binding drift')
             for module,name,cls,namespace,mro in self.namespaces:
                 current=vars(cls)
-                if vars(module).get(name) is not cls or cls.__mro__ is not mro or len(class_entries(cls))!=len(namespace) or any(current.get(key) is not value for key,value in namespace):
+                if vars(module).get(name) is not cls or cls.__mro__ is not mro or len(class_entries(cls,dict(namespace)))!=len(namespace) or any(current.get(key) is not value for key,value in namespace):
                     raise QualificationDecline('branch type/descriptor drift')
             observed=(builtins.type,builtins.isinstance,builtins.len,json.encoder.c_make_encoder,
                       json.encoder.encode_basestring,json.encoder.encode_basestring_ascii)

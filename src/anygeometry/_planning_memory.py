@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import psutil
 
+from ._class_metadata import class_entries
 from ._planning_executor import PlannerMemoryExceeded
 from ._planning_qualification import QualificationDecline
 
@@ -38,10 +39,10 @@ _DirectoryPrototype=ctypes.WINFUNCTYPE(ctypes.c_uint32,ctypes.c_wchar_p,ctypes.c
 
 def _prototype(prototype,result,arguments):
     allowed={'_argtypes_','_restype_','_flags_','__module__','__doc__','__dict__','__weakref__',
-        '__firstlineno__','__static_attributes__','__annotate__','__annotate_func__','__annotations__','__annotations_cache__'}
+        '__firstlineno__','__static_attributes__','__annotate__','__annotate_func__','__annotations__'}
     if (type(prototype) is not type(ctypes._CFuncPtr) or
             prototype.__mro__!=(prototype,*ctypes._CFuncPtr.__mro__) or
-            set(vars(prototype))-allowed or prototype._argtypes_!=arguments or
+            {name for name,_ in class_entries(prototype)}-allowed or prototype._argtypes_!=arguments or
             prototype._restype_ is not result or prototype._flags_!=ctypes._FUNCFLAG_USE_LASTERROR):
         raise QualificationDecline('available memory fixed signature changed')
     return prototype
@@ -72,8 +73,8 @@ def _memory_layout():
             _MemoryStatus._fields_!=fields or ctypes.sizeof(_MemoryStatus)!=64):
         raise QualificationDecline('available memory ABI/schema changed')
     allowed={name for name,_ in fields}|{'_fields_','__module__','__doc__','__dict__','__weakref__',
-        '__firstlineno__','__static_attributes__','__annotations__','__annotate__','__annotate_func__','__annotations_cache__'}
-    if set(vars(_MemoryStatus))-allowed:
+        '__firstlineno__','__static_attributes__','__annotations__','__annotate__','__annotate_func__'}
+    if {name for name,_ in class_entries(_MemoryStatus)}-allowed:
         raise QualificationDecline('available memory structure has unknown hooks')
     offsets=[getattr(_MemoryStatus,name).offset for name,_ in fields]
     if offsets!=[0,4,8,16,24,32,40,48,56]:

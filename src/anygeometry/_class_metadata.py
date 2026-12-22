@@ -1,71 +1,94 @@
-"""Class entries Python makes on first use, kept from looking like a change of the class.
+"""Class entries Python itself adds on first use, which are not a change of the class.
 
-Python 3.14 stores an empty annotation dictionary and a ``None`` producer on a class the first time its
-``__annotations__`` or ``__annotate__`` is read (``inspect``, ``typing``, documentation tools and debuggers do). That
-does not change what the class does, but a check that compares the class namespace with an earlier snapshot sees a
-changed class. Settling the class first makes the entries part of the snapshot: later reads change nothing, and the
-snapshot stays strict (an entry added, removed or replaced afterwards, these two included, is still a change).
+Python 3.14 stores an empty ``__annotations_cache__`` and a ``None`` ``__annotate_func__`` on a class the first time its
+annotations are read (``inspect``, ``typing``, documentation tools and debuggers do), and ``copyreg`` stores
+``__slotnames__`` the first time an instance is copied or pickled; the parallel planner does so too. None of them
+changes what the class does. A check that compares a class with an earlier snapshot ignores such an entry when it
+appeared after the snapshot and holds exactly what Python writes there; any other value is a change of the class.
 
-``copyreg`` likewise stores ``__slotnames__`` on a class the first time an instance is copied or pickled, and so does
-the planner. That list cannot be made beforehand (the planner's ledger declines it as a mutable store), so a check
-ignores it, but only while it holds exactly the names ``copyreg`` writes for that class.
+Nothing here changes a class or runs its code: namespaces, base classes and names are read by the native type
+descriptors, and values are looked at only after their exact type is known.
 """
 
 import types
 import typing
 
-_READ_ANNOTATIONS = type.__dict__["__annotations__"].__get__
 _NAMESPACE = type.__dict__["__dict__"].__get__
-_READ_ANNOTATE = type.__dict__["__annotate__"].__get__
-
-
-def settle_annotations(*classes):
-    """Make the annotation entries of ``classes`` that a first read would add.
-
-    No producer of a class body is run: a class whose annotations are not evaluated yet is left as it is, except a
-    ``typing.NamedTuple``, whose producer (``typing``'s own) returns the types it already holds. Static builtin types
-    have no annotations and never change.
-    """
-    for cls in classes:
-        producer = type.__getattribute__(cls, "__dict__").get("__annotate_func__")
-        try:
-            if producer is None or (type(producer) is types.FunctionType and producer.__globals__ is vars(typing)):
-                _READ_ANNOTATIONS(cls)
-            _READ_ANNOTATE(cls)
-        except AttributeError:
-            continue
+_BASES = type.__dict__["__mro__"].__get__
+_NAME = type.__dict__["__name__"].__get__
 
 
 def derived_slot_names(cls):
-    """The names ``copyreg`` would store as ``cls.__slotnames__``, as a tuple; nothing is stored."""
+    """The names ``copyreg`` stores as ``cls.__slotnames__``, as a tuple; None if a base has unusual slots."""
     names = []
-    for base in type.__getattribute__(cls, "__mro__"):
+    for base in _BASES(cls):
         slots = _NAMESPACE(base).get("__slots__", ())
-        for name in (slots,) if isinstance(slots, str) else slots:
+        if type(slots) is str:
+            slots = (slots,)
+        if type(slots) not in (tuple, list) or any(type(name) is not str for name in slots):
+            return None
+        for name in slots:
             if name in ("__dict__", "__weakref__"):
                 continue
-            stripped = base.__name__.lstrip("_")
-            if name.startswith("__") and not name.endswith("__") and stripped:
-                name = f"_{stripped}{name}"
+            if name.startswith("__") and not name.endswith("__"):
+                stripped = _NAME(base).lstrip("_")
+                if stripped:
+                    name = f"_{stripped}{name}"
             names.append(name)
     return tuple(names)
 
 
-def entry_count(namespace, slot_names):
-    """The number of entries of a class namespace, without a ``__slotnames__`` that is exactly ``slot_names``."""
+def python_annotation(namespace, name, value):
+    """Whether this entry is what a first annotation read stores: an empty cache, the types a ``typing.NamedTuple``
+    producer already holds, or no producer."""
+    if name == "__annotate_func__":
+        return value is None
+    if name != "__annotations_cache__" or type(value) is not dict:
+        return False
+    if not value:
+        return True
+    producer = namespace.get("__annotate_func__")
+    if type(producer) is not types.FunctionType or producer.__globals__ is not vars(typing):
+        return False
+    for cell in producer.__closure__ or ():
+        try:
+            if cell.cell_contents is value:
+                return True
+        except ValueError:                                      # an empty cell
+            continue
+    return False
+
+
+def _python_slot_names(value, slot_names):
+    if type(value) is not list or slot_names is None or len(value) != len(slot_names):
+        return False
+    for name, expected in zip(value, slot_names):
+        if type(name) is not str or name != expected:           # the type first: no caller's comparison runs
+            return False
+    return True
+
+
+def entry_count(namespace, slot_names, known=()):
+    """The number of entries of a class namespace without those Python added since the snapshot with names ``known``."""
     count = len(namespace)
-    stored = namespace.get("__slotnames__")
-    if stored is not None and type(stored) is list and len(stored) == len(slot_names):
-        for name, expected in zip(stored, slot_names):
-            if type(name) is not str or name != expected:      # the type first: no caller's comparison runs
-                return count
-        return count - 1
+    for name in ("__annotations_cache__", "__annotate_func__"):
+        if name in namespace and name not in known and python_annotation(namespace, name, namespace[name]):
+            count -= 1
+    if ("__slotnames__" in namespace and "__slotnames__" not in known
+            and _python_slot_names(namespace["__slotnames__"], slot_names)):
+        count -= 1
     return count
 
 
-def class_entries(cls):
-    """The entries of ``cls`` as name / value pairs, without a ``__slotnames__`` exactly as ``copyreg`` writes it."""
+def class_entries(cls, known=()):
+    """The entries of ``cls`` as name / value pairs, without those Python added since the snapshot with names ``known``."""
     namespace = _NAMESPACE(cls)
-    if "__slotnames__" in namespace and entry_count(namespace, derived_slot_names(cls)) < len(namespace):
-        return tuple(item for item in namespace.items() if item[0] != "__slotnames__")
-    return tuple(namespace.items())
+    return tuple((name, value) for name, value in namespace.items() if name in known or not (
+        python_annotation(namespace, name, value)
+        or name == "__slotnames__" and _python_slot_names(value, derived_slot_names(cls))))
+
+
+def namespace_reader(cls, atom):
+    """A function returning the state of ``cls`` now, equal to its first result until the class is changed."""
+    known = frozenset(_NAMESPACE(cls))
+    return lambda: tuple(sorted((name, atom(value)) for name, value in class_entries(cls, known)))

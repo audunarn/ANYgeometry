@@ -22,7 +22,7 @@ import sys
 import types
 import weakref
 
-from ._class_metadata import class_entries,settle_annotations
+from ._class_metadata import class_entries,namespace_reader,python_annotation
 from ._planning_qualification import QualificationDecline, NUMERICAL_SETTINGS, is_package_module, ModuleObserver
 from ._planning_code import code_digest,passive_data
 
@@ -149,7 +149,7 @@ _FILE_SOURCE_PINS = {
     'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
     'anygeometry._planning_executor': 'd7f31b54cccf4fedc2d2adc46f3006f291d16a8d539bb39ac437ced63a53535b',
     'anygeometry._planning_stages': '51fd9f3668bfeb0bd9b9bb6995a1f58967ff5fe4699874dbed410bf2203ea5dc',
-    'anygeometry._planning_qualification': '6b117edc1e552412ed603c832add2fc5c99add08132f8adbcce46bbe427adca2',
+    'anygeometry._planning_qualification': 'c38080e52f61d0a52ac718f381b563f45a5915b4a3464df2ac58011cc7b5a07a',
     'anygeometry.interior_edges': '0490e17a8821a6e97b1157938d841928735547d415443598d34e36458c664b43',
     'anygeometry.r3_source_stations': 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337',
 }
@@ -1344,12 +1344,12 @@ class CallableManifest:
                                 checks.binding(key,value.__globals__ if name in value.__globals__ else value.__builtins__,name)
                             if global_owner=='anygeometry.exact_predicates' and name=='_NATIVE_FRACTION_NAMESPACE':
                                 from fractions import Fraction
-                                if type(bound) is not tuple or len(bound)!=len({name for name,_ in class_entries(Fraction)}-{'__annotations_cache__'}) or any(
+                                if type(bound) is not tuple or len(bound)!=len(class_entries(Fraction)) or any(
                                         type(row) is not tuple or len(row)!=2 or type(row[0]) is not str or
                                         vars(Fraction).get(row[0]) is not row[1] for row in bound):
                                     raise QualificationDecline('external Fraction namespace snapshot changed')
                                 references.extend((bound,Fraction))
-                                checks.mapping(key+'.live-namespace',vars(Fraction))
+                                checks.add(key+'.live-namespace',namespace_reader(Fraction,checks.atom),list(vars(Fraction).values()))
                                 identities.append((key,id(bound),id(Fraction),tuple((field,id(item)) for field,item in bound)))
                                 emit((key,'external-class-namespace-interface',tuple(field for field,item in bound),module_pin(sys.modules['fractions'])))
                                 continue
@@ -1535,8 +1535,6 @@ class CallableManifest:
                     if type.__getattribute__(value,'__module__').startswith('anygeometry.'):
                         for base in type.__getattribute__(value,'__mro__'):
                             _prepare_slot_metadata(base,evidence,initial=self._preparing)
-                            if self._preparing and type.__getattribute__(base,'__module__').startswith('anygeometry.'):
-                                settle_annotations(base)
                         classes[value.__module__+'.'+value.__qualname__]=value
                     name=type.__getattribute__(value,'__module__')
                     emit((path,'type',name,type.__getattribute__(value,'__qualname__')))
@@ -1544,7 +1542,7 @@ class CallableManifest:
                     emit((path,'type-module',module_pin(sys.modules[name])))
                     if not name.startswith('anygeometry.'):
                         continue
-                    checks.add(path+'.class-namespace',lambda value=value:(tuple(map(id,type.__getattribute__(value,'__mro__'))),tuple(sorted((key,checks.atom(item)) for key,item in type.__getattribute__(value,'__dict__').items()))),list(vars(value).values()),early=True)
+                    checks.add(path+'.class-namespace',lambda value=value,read=namespace_reader(value,checks.atom):(tuple(map(id,type.__getattribute__(value,'__mro__'))),read()),list(vars(value).values()),early=True)
                     owner=sys.modules.get(name)
                     if not is_package_module(owner) or (vars(owner).get(value.__name__) is not value and id(value) not in generated_classes):
                         raise QualificationDecline('unregistered owned class binding')
@@ -1559,6 +1557,7 @@ class CallableManifest:
                         # attribute names observed in unrelated functions.
                         for key,member in sorted(type.__getattribute__(base,'__dict__').items()):
                             if key in ('__dict__','__weakref__','__doc__','__module__'):continue
+                            if python_annotation(type.__getattribute__(base,'__dict__'),key,member):continue
                             if key=='_abc_impl':abc_owners[id(member)]=base
                             if type(member) is types.FunctionType:
                                 owned_members[id(member)]=(base,key)

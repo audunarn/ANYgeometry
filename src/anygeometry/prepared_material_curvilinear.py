@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from ._class_metadata import class_entries, settle_annotations
+from ._class_metadata import class_entries
 from .errors import GeometryError
 from .identity import EntityHandle
 from .nurbs import NurbsSurface, CurveOnSurface, _IDENTITY, _float_up
@@ -1715,7 +1715,6 @@ def _sampling_anchor_context():
                dict.__getitem__(owner_namespaces[7],'TrimmedSurfaceChart'))
     if any(type(cls) is not type for cls in classes):
         raise GeometryError('boundary sampling anchor calculator context changed')
-    settle_annotations(*classes)            # so a later annotation read is not a changed class
     # Keep the raw bindings alive and compare identity BEFORE the object.
     # A new descriptor is not invoked, and its __eq__ cannot participate.
     namespaces = []

@@ -211,6 +211,29 @@ def test_slot_metadata_native_schema_inheritance_and_mangling():
     assert manifest._slot_names(Child)==['value','_Base__secret']
 
 
+@pytest.mark.parametrize('wrong',[False,True])
+def test_captured_manifest_accepts_only_the_entries_python_adds(wrong,request):
+    """An annotation read or a copy after the capture is not a source change; another value under the name is."""
+    import copyreg
+    from fractions import Fraction
+    from anygeometry import exact_predicates as ep
+    classes=(Fraction,ep.Canonical)
+    held={(cls,name) for cls in classes for name in ('__slotnames__','__annotations_cache__','__annotate_func__') if name in vars(cls)}
+    captured=capture_with_runtime_boundary((ep._pi_cache_key,ep.Canonical),request=request)
+    if captured is None:return # Exact initial refusal is not postcapture coverage.
+    try:
+        for cls in classes:cls.__annotations__,cls.__annotate__,copyreg._slotnames(cls)
+        captured.verify()
+        if wrong:
+            Fraction.__slotnames__=['other']
+            with pytest.raises(PlannerSourceChanged):captured.verify()
+    finally:
+        if wrong:Fraction.__slotnames__=['_numerator','_denominator']
+        for cls in classes:
+            for name in ('__slotnames__','__annotations_cache__','__annotate_func__'):
+                if (cls,name) not in held and name in vars(cls):type.__delattr__(cls,name)
+
+
 @pytest.mark.parametrize('change',['delete','replace','corrupt'])
 def test_slot_metadata_recheck_is_binding_sensitive(monkeypatch,change,request):
     from anygeometry import nurbs

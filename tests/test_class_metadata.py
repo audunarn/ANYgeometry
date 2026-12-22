@@ -55,12 +55,14 @@ def test_exact_arithmetic_stays_native(use):
 
 
 @pytest.mark.parametrize("change", [
-    "e.Canonical.mul = lambda *a: None", "e.Canonical.extra = 1", "e.Canonical.__annotations__ = {'a': int}",
-    "del e.Canonical.__annotations__", "Fraction.extra = 1", "e.Box.__slotnames__ = []",
+    "e.Canonical.mul = lambda *a: None", "e.Canonical.extra = 1", "e.Canonical.__annotations__ = {'a': int}", "e.Canonical.__annotations__['a'] = int",
+    "Fraction.__annotations__ = {'a': int}", "Fraction.__annotations__['a'] = int", "e.Canonical.__annotate__ = lambda f: {}",
+    "del e.Canonical.__annotate_func__; e.Canonical.extra = 1",
+    "Fraction.extra = 1", "e.Box.__slotnames__ = []",
     "e.Box.__slotnames__ = ['hi', 'lo']", "e.Box.__slotnames__ = ('lo', 'hi')", "e.Box.__slotnames__ = None",
     "e.Canonical.__slotnames__ = ['a']", "Fraction.__slotnames__ = []",
     "import copyreg; copyreg._slotnames(e.Box).append('a')",
-    "del Fraction.__annotations__", "e.Box.extra = 1", "e.Box.width = None"])
+    "e.Box.extra = 1", "e.Box.width = None"])
 def test_a_real_class_change_is_still_seen(change):
     before, after = _child(STATE + "read_all()\n" + change + "\nrows.append(state()); print(json.dumps(rows))")
     assert before == [True]*3 and after[2] is False
@@ -102,18 +104,88 @@ _json.make_encoder.__annotations__ = {"a": int}
 print(json.dumps([r.JSON_ANCHOR[3], first, accepted()]))""") == [True, True, "JSON native descriptor binding changed"]
 
 
-def test_settling_is_stable_and_runs_no_producer():
+def test_no_class_is_changed_and_no_code_of_a_class_runs():
+    ran = []
+
+    class Meta(type):
+        def __getattribute__(cls, name):
+            ran.append(name)
+            return super().__getattribute__(name)
+        __dict__ = property(lambda cls: ran.append("dict"))
+
+    class Slots(tuple):
+        def __iter__(self):
+            ran.append("iter")
+            return super().__iter__()
+
+    plain = Meta("Plain", (), {"__annotate_func__": lambda form: ran.append(form) or {}})
+    odd = Meta("Odd", (), {"__slots__": ("a",)})
+    type.__setattr__(odd, "__slots__", Slots(("a",)))
+    del ran[:]
+    before = [type.__dict__["__dict__"].__get__(cls).copy() for cls in (plain, odd, Fraction)]
+    for cls in (plain, odd, Fraction):
+        metadata.class_entries(cls)
+        metadata.derived_slot_names(cls)
+        read = metadata.namespace_reader(cls, id)
+        assert read() == read()
+    assert not ran
+    assert before == [type.__dict__["__dict__"].__get__(cls) for cls in (plain, odd, Fraction)]
+    assert metadata.derived_slot_names(odd) is None and "a" in dict(metadata.class_entries(odd))
+
+
+def test_a_named_tuple_cache_is_known_by_identity_and_an_entry_of_the_snapshot_stays_strict():
+    from typing import NamedTuple
+
+    Row = NamedTuple("Row", [("a", int)])
+    read = metadata.namespace_reader(Row, id)
+    first = read()
+    assert Row.__annotations__ == {"a": int} and read() == first
+    Row.__annotations__ = {"a": int}                                       # equal, but not the producer's own
+    assert read() != first
+
     class Plain:
         pass
-    ran = []
-    namespace = {"__module__": __name__, "__annotate_func__": lambda form: ran.append(form) or {}}
-    producer = type("Producer", (), namespace)
-    metadata.settle_annotations(Plain, producer, Fraction)
-    first = dict(vars(Plain))
-    Plain.__annotations__, Plain.__annotate__
-    assert dict(vars(Plain)) == first and vars(Plain)["__annotations_cache__"] == {}
-    assert not ran
-    metadata.settle_annotations(int, object)            # static types: nothing to settle
+    Plain.__annotations__
+    read = metadata.namespace_reader(Plain, id)
+    first = read()
+    Plain.__annotations__ = {}
+    assert read() != first
+
+
+def test_retained_planner_checks_accept_python_entries_and_no_other_value():
+    rows = _child('''
+import copyreg, json, sys
+from fractions import Fraction
+import anygeometry.exact_predicates as e, anygeometry._planning_memory as memory, anygeometry._planning_runtime_anchor as r
+import anygeometry.model as owner, _json
+from anygeometry._planning_manifest import _RetainedChecks
+from anygeometry._class_metadata import namespace_reader
+classes = [Fraction, e.Box, e.Canonical, memory._MemoryStatus, _json.make_encoder]
+if sys.platform == "win32":
+    classes.append(memory._AvailablePrototype)
+checks = _RetainedChecks()
+for cls in classes:
+    checks.add(cls.__name__, namespace_reader(cls, checks.atom))
+def accepted(check):
+    try:
+        check()
+        return True
+    except Exception:
+        return False
+def memory_ok():
+    if sys.platform == "win32":
+        memory._memory_layout(); memory._memory_binding()
+gates = [checks.verify, lambda: r.verify_owner(owner), memory_ok]
+rows = [[accepted(gate) for gate in gates]]
+for cls in classes:
+    cls.__annotations__, cls.__annotate__, copyreg._slotnames(cls)
+rows.append([accepted(gate) for gate in gates])
+for cls in classes:
+    cls.__annotations__ = {"a": int}
+rows.append([accepted(gate) for gate in gates])
+print(json.dumps(rows))''')
+    assert rows[:2] == [[True]*3]*2
+    assert rows[2] == [False, False, sys.platform != "win32"]
 
 
 def test_the_slot_names_are_those_copyreg_writes():
@@ -132,7 +204,7 @@ def test_the_slot_names_are_those_copyreg_writes():
         expected = metadata.derived_slot_names(cls)
         assert tuple(copyreg._slotnames(cls)) == expected
         if "__slotnames__" in vars(cls):
-            assert len(metadata.class_entries(cls)) == len(vars(cls))-1
+            assert "__slotnames__" not in dict(metadata.class_entries(cls))
             del cls.__slotnames__
             checked += 1
     assert checked or not classes
@@ -146,3 +218,4 @@ def test_no_caller_comparison_runs_on_a_foreign_slot_name():
     namespace = {"a": 1, "__slotnames__": [Name("lo"), Name("hi")]}
     assert metadata.entry_count(namespace, ("lo", "hi")) == 2
     assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, ("lo", "hi")) == 1
+    assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, None) == 2
