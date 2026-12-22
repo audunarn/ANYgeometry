@@ -4,6 +4,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
+  `anymcp.providers` entry point. It wraps the automation protocol; no existing behaviour changed.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 

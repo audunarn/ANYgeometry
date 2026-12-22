@@ -23,6 +23,9 @@ dependencies = ["numpy>=1.26", "psutil>=5.9", "threadpoolctl>=3.1"]
 [project.scripts]
 anygeometry = "anygeometry.__main__:main"
 
+[project.entry-points."anymcp.providers"]
+geometry = "anygeometry.mcp_provider:provider"
+
 [project.optional-dependencies]
 planar = ["shapely>=2.0"]
 sketch = ["scipy>=1.13"]
