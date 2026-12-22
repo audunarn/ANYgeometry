@@ -131,6 +131,7 @@ class AtlasReport:
     reductions: tuple = ()
     coverage_uses: tuple = ()
     covered_cells: int = 0
+    separated_cells: int = 0        # cell pairs proved apart by separating planes (then the whole pair is disjoint)
 
 
 @dataclass(frozen=True, slots=True)
