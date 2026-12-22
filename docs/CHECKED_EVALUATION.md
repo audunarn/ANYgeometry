@@ -52,7 +52,7 @@ against the surfaces themselves.
 - **Nothing between checked points.** A chord, mesh edge or any curve point at a parameter that
   was not passed to `evaluate_checked` is not covered.
 - Nothing about `evaluate()`: on some fold charts it returns points far off the supports
-  (up to 421 units in the rotated sample, 4010 in the adversarial family). `evaluate_checked`
+  (hundreds of units and more in the rotated sample and the adversarial family). `evaluate_checked`
   refuses those points; it does not repair them. The evaluator fix is a separate change.
 - Past a fold, "on the branch piece" means within `4*sqrt(r_small*tolerance)`, not within
   `tolerance` (the float fold anchor is not the exact fold).

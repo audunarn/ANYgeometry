@@ -9,6 +9,9 @@ regression. Base: branch `claude/partial-loops-20261215` merged with `origin/mai
 first; exact authored anchors preserved through orientation reversal; one per-loop contract in every pass and
 fallback.
 
+Function names proposed here that the code does not have (`register_reversal`, `_register_reversals`,
+`_check_fold_continuity`) are historical; the code records a `reversal_of` link.
+
 ## 1. Background (what is wrong now)
 
 A `both_sine` `CylinderIntersectionCurve` (CIC) publishes the anchored branch: for `t <= 1/2` it subtracts the

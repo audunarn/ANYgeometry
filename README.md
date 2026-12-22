@@ -335,6 +335,8 @@ topology through `GeometryModel` operations can bind that exact last-good
 materialization without mutating detached feature records:
 
 ```python
+from anygeometry import EntityRef
+
 geometry.features.adopt_frozen(
     geometry,
     kind="vendor.script.feature",

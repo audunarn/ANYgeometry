@@ -20,6 +20,50 @@ published; the latest release is 0.4.5. The entries below are on main only.
   0.45 ms per point (median, ordinary joints at 1e-10); pass all parameters of an edge in one
   array call. Details: [Checked evaluation](docs/CHECKED_EVALUATION.md).
 
+- Known limit of `evaluate()` (see the checked evaluation entry above): on some fold charts
+  of the intersection curves it returns points far off the supports (hundreds of units and more
+  in the repository samples). `evaluate_checked` is the opt-in check: it returns only points it
+  has shown to be within the given tolerance of both (unbounded) supports, and raises otherwise.
+  `CheckedEvaluationRefusal` is imported from `anygeometry.checked_evaluation`; it is not
+  re-exported from `anygeometry`.
+- Floating envelope (`anygeometry.floating_envelope.build_envelope`, PR 91): each face now
+  contributes its actual straight outer loop instead of its four mapped corners, so unmapped
+  triangles and polygons are admitted and intermediate edge vertices are kept (vertices, faces,
+  volume and `identity` can change). New `planar_boundary_vertex_ids(geometry, face_id)`.
+  Faces with holes (before, closed over) or curved edges, discontinuous loops and face selectors
+  that are not positive integers of exact type `int` or a NumPy integer type (booleans and
+  `int` subclasses such as `IntEnum` included) are refused with `GeometryError`. Unchanged limits: a
+  self-intersecting shell is not detected, the volume is an uncertified binary64 sum, and face
+  supports are not checked for flatness between the trims.
+- Tripod face 51 (PR 89, owner decisions 192-196): `roots_on` now answers one case where a
+  simple contact was published twice and it refused with `R4MemberSupportRefusal`, by dropping
+  one fold-end or grazing station under strict proof conditions (not specific to the tripod).
+  Known limit: a station seeded from a contact beyond the chart end and moved more than 16
+  tolerances can be dropped.
+- Nonparallel cylinder mitres refused since R4 are partly answered again (PR 86, owner decision
+  187), only with every opt-in off and only where further conditions hold: some `node_identity`
+  refusals are retried in the swapped order (returned curves are then parameterised on the second
+  cylinder), and batch planning answers some near-miss mitres with a two-ellipse support. See
+  [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md).
+- Fewer refusals (PR 84): two proofs, for an oblique plane support of an affine ruled branch and
+  for a full-turn cylinder station just past the stored chart end, now succeed in some cases
+  that were refused. Others still refuse.
+- Fix (PR 85): the curve-face query could certify `DISJOINT` for an edge whose end lies on the
+  face; on the sampled contact path it now keeps such an end as a contact, including on the upper
+  and right sides of topology Coons faces (holes still excluded). Some built-in straight-sided
+  Coons inversions are faster with the same results (measured workloads using them were
+  3.4-4.5x faster, one run each).
+- Planar polynomial `Spline` boundaries (PR 82, owner decisions 164-170), on by default: the
+  material boundary sampling, chord, curvilinear cell and source-transfer queries can now qualify
+  a `Spline` edge of a `Plane` face whose control points lie exactly in the face plane (degrees
+  2-7). Further exactness, lineage and budget conditions apply; input outside them is refused
+  with `GeometryError`. See [R4 default behaviour](docs/R4_DEFAULT_BEHAVIOUR.md), "Planar spline
+  boundaries".
+- Speed of cylinder certificates (PR 88) and structural preparation (PRs 90, 92), with matching
+  outputs (after rebinding fresh model IDs): with PR 88 already in, PRs 90 and 92 took the tripod preparation of the ANYfem example
+  from 65 min 13 s to 16 min 16 s (one run per build). Known limit: the full tripod GUI mesh is admitted but still exceeds the
+  consumer's time limit (3,714 s against its default 1,000 s cap, one run). See
+  [the measurement](reports/tripod_preparation_followup_20261221.md).
 - R4 certified cylinder and cone decisions (PR 70, final fixes PR 72). The full R4 routes are
   opt-in context managers, off by default, but some default answers changed and some inputs
   are refused with typed errors (`TrimMembershipRefusal`, `AngularPatchRefusal`,
