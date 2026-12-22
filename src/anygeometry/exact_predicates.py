@@ -291,8 +291,10 @@ def _native_values() -> bool:
         return False
     fraction, box = vars(Fraction), vars(Box)
     # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
-    return (entry_count(fraction, _FRACTION_SLOT_NAMES) == _NATIVE_FRACTION_COUNT
-            and entry_count(box, _BOX_SLOT_NAMES) == len(_NATIVE_BOX_NAMESPACE)
+    return ((len(fraction) if "__slotnames__" not in fraction else entry_count(fraction, _FRACTION_SLOT_NAMES))
+            == _NATIVE_FRACTION_COUNT
+            and (len(box) if "__slotnames__" not in box else entry_count(box, _BOX_SLOT_NAMES))
+            == len(_NATIVE_BOX_NAMESPACE)
             and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))
             and all(map(is_, map(box.get, _BOX_HOT), _BOX_HOT_VALUES)))
 
@@ -306,7 +308,8 @@ def _plain_grid(engine):
     cls = _NATIVE_CANONICAL_CLASS
     namespace = vars(cls)
     if (type(engine) is not cls or namespace.get("_round") is not _NATIVE_ROUND
-            or entry_count(namespace, _CANONICAL_SLOT_NAMES) != len(_NATIVE_CANONICAL_NAMESPACE)):
+            or (len(namespace) if "__slotnames__" not in namespace else entry_count(namespace, _CANONICAL_SLOT_NAMES))
+            != len(_NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = engine.__dict__
     grid = state.get("grid") if type(state) is dict and "_round" not in state else None
