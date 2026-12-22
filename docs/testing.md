@@ -33,6 +33,32 @@ in 1.21 seconds (2.78 seconds including startup); the full kernel passed 1,099
 in 184.87 seconds. These scopes establish different coverage. Smoke deliberately
 excludes release-authority mutation fixtures, which remain in full kernel CI.
 
+## Full suite on a Windows machine
+
+The parallel planning tests need the native planning core, which CI builds and an
+ordinary checkout lacks. Build it in the worktree under test (Visual Studio Build
+Tools with C++), then run the suite with a base interpreter, not a virtual
+environment: there `python.exe` is a launcher and the planner's worker PID check
+declines. The interpreter needs `setuptools>=77.0.3` and the packages of the `dev`,
+`planar`, `sketch` and `test` extras. In PowerShell:
+
+```powershell
+$env:ANYGEOMETRY_REQUIRE_PLANNING_NATIVE = "1"
+python setup.py build_ext --inplace
+$env:OMP_NUM_THREADS = $env:OPENBLAS_NUM_THREADS = $env:MKL_NUM_THREADS = "1"
+python -m pytest --junitxml=../full.xml
+```
+
+The pytest header (not shown with `-q`) states whether the core is present. Without it
+about 170 planning tests fail; those failures say nothing about a change under test, and
+they hide what the same tests would find. In a deep checkout the tests use the system
+temporary directory if that is shorter (`anygeometry-pytest-*`, not removed afterwards),
+because Git for Windows cannot write paths near 260 characters. The header warns when the
+directory in use is still long.
+
+Some results depend on the OpenBLAS kernel, which is chosen from the processor. If a test
+fails in CI and passes locally, try `$env:OPENBLAS_CORETYPE = "Haswell"`.
+
 ## Automatic development CI
 
 The **Development feedback** workflow (`.github/workflows/development.yml`) runs on
@@ -131,28 +157,21 @@ pinned to commit SHAs; all run on Node 24.
 
 ## Known local failures
 
-A full local run on Windows (`python -m pytest tests`, Python 3.14) has 15-16 failures that
-CI does not have. They are environmental, not product failures; any other failure is new.
+Measured on Windows on 2026-12-22 (main 75317b3). These have environmental causes:
 
-- Nine or ten `tests/test_import_boundaries_cli.py` release-authority tests (usually
-  `test_release_authority_neutralizes_external_git_configuration[*]`, six cases, and
-  `test_release_authority_rejects_mutation[...]`, three or four cases; which ones varies):
-  a `git push` into the test's temporary repository fails during the full run
-  (`CalledProcessError`). The file passes when run on its own.
-- Six native runtime tests read the workflows' `env:` block and fail with a `KeyError`
-  without it: the thread settings `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
-  `MKL_NUM_THREADS` set to `1`, and the `*_RUNTIME_EVIDENCE` output files (copy the
-  `env:` block of `.github/workflows/development.yml` to run them locally):
-  `test_native_arc_parameter_maps.py::test_effective_source_runtime`,
-  `test_native_arc_station_incidence.py::test_effective_source_runtime`,
-  `test_native_attachment_reference_scope.py::test_source_runtime`,
-  `test_native_curved_planar_material_scope.py::test_runtime`,
-  `test_native_material_reference_scope.py::test_source_runtime`,
-  `test_preparation_epoch.py::test_runtime`.
+- Planning tests, about 170, when the native planning core is not built, and 19 of them
+  also from a virtual environment; see "Full suite on a Windows machine".
+- Release-authority tests in `tests/test_import_boundaries_cli.py`, when the temporary
+  directory is long: `git push` into the test's repository cannot write its objects.
+  How many fail depends on the length. Pass a short `--basetemp`.
+- Six native runtime tests, when `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
+  `MKL_NUM_THREADS` are not `1`. The `*_RUNTIME_EVIDENCE` files are needed in CI only.
+
+Seventeen geometry tests also fail on main, in CI too. They are not environmental.
 
 On a busy machine (observed 2026-12-08 with two full suites and another test job running)
 these multi-process planning tests have failed
 (`assert 'serial' == 'parallel'`, `DID NOT RAISE PlannerCancelled`):
 `test_planning_cancellation_process.py` (three cases), `test_planning_memory_process.py::test_two_worker_geometry_under_explicit_tree_cap[False]`,
 `test_planning_r8_integration.py::test_public_eight_worker_canary_matches_serial[True]`.
-All five passed when rerun alone. The cause of the serial fallback was not established.
+All five passed when rerun alone. The cause of that serial fallback was not established.

@@ -140,6 +140,8 @@ def _cancelling(limit):
 @pytest.mark.parametrize('limit', (0, 7, 400, 10 ** 9))
 def test_f2_cancellation_callback_declines_the_thread_route(limit, monkeypatch):          # FAILS-ON-OLD
     results = []
+    # Fill the process caches first: a cold run polls more often, so the counts depended on the test order.
+    outcome(0, monkeypatch, IntersectionBatchPolicy(cancellation_check=_cancelling(10 ** 9)[0]))
     for threads in (0, 4):
         cancel, polls, callers = _cancelling(limit)
         if threads:
