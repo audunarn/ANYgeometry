@@ -229,6 +229,14 @@ def test_codex_original_p1_repro_still_refuses():
     model, first = _codex_p1_model(1.2e-9, .8e-9)
     station = np.array([1. + 1.2e-9, 0., 1.])
     assert any(_clipped_support_residual(model, face_id, station) > 1e-9 for face_id in first)
+    # The guard of the apply stage, which planning now forestalls, still measures the 1.2e-9 on the cylinder.
+    from anygeometry.batch_intersections import _face_contact_residual
+    touching = {face_id for edge_id in model.edges for face_id in model.faces_using_edge(edge_id) if face_id in first
+                and np.linalg.norm(model.sample_edge(edge_id, np.linspace(0, 1, 5)) - station, axis=1).min() < 1e-8}
+    assert touching
+    for face_id in touching:
+        residual = _face_contact_residual(model, face_id, station, model.face_local_uv(face_id, station))
+        assert residual == pytest.approx(1.2e-9, rel=1e-6)
     before = to_dict(model)
     with pytest.raises(GeometryError, match='R4 trim membership refused on face 1: partial_trim_source'):
         plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
