@@ -730,6 +730,25 @@ def _inverse_affine(transform):
     return [row+[-sum(row[j]*m[j][3] for j in range(3))] for row in inverse]+[[Fraction(0)]*3+[Fraction(1)]]
 
 
+def _ruled_form(first, transform):
+    """Exact world ``(M, l, c)`` of the quadric that holds the stored rulings of a ``RuledSupport``.
+
+    A point is ``base + x e1 + y e2 + s axis`` with ``x^2 + y^2 = radius^2`` (cylinder) or ``(slope s)^2`` (cone
+    about its apex), in the stored directions as they are: rounded ones are not unit, so the nominal radius
+    belongs to a slightly different surface."""
+    e1, e2 = exact_vector(first.radial_direction), exact_vector(first.circumferential_direction)
+    (base, _p1, _p2), (axis, _d1, _d2), _reach = first.exact_rows()
+    base = [a+b for a, b in zip(exact_vector(first.origin), base)]
+    rows = [[_scalar(v) for v in row] for row in transform]
+    columns = (e1, e2, axis, base)
+    frame = [[sum(rows[i][k]*column[k] for k in range(3))+(rows[i][3] if j == 3 else 0)
+              for j, column in enumerate(columns)] for i in range(3)]+[rows[3]]
+    slope, radius, zero = _scalar(first.slope), _scalar(first.radius), Fraction(0)
+    local = (((Fraction(1), zero, zero), (zero, Fraction(1), zero), (zero, zero, -slope*slope)), (zero,)*3,
+             zero if first.is_cone else -radius*radius)
+    return _reference_form(None, _inverse_affine(frame), (zero,)*3, world=local)
+
+
 def _sqrt_below(value):
     """A rational lower bound of ``sqrt(value)``, relative error below 2**-60."""
     from math import isqrt
@@ -819,7 +838,7 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
     """The exact contacts as stations, where main's list does not correspond to them (decision 207 item 3).
 
     A published point stands for a contact when it is proved within ``tol`` of the curve's second support, of its
-    first support (the exact ruled wall, or the stored quadric) and of ``other``, and so is the whole segment from
+    first support (the exact ruled wall, or the quadric of the stored rulings) and of ``other``, and so is the whole segment from
     it to the exact contact: one connected tolerance contact.  No distance limit applies along it (decision 207
     lifts those of decisions 63, 65 and 67 here): near a fold it can be long against ``tol``.
 
@@ -843,7 +862,7 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
     forms = [_symmetric_form(world_form or other.exact_relative((0., 0., 0.))),
              _reference_form(QuadricSupport.from_surface(curve.second), inverse, zero)]
     if data.angular:
-        forms.append(_reference_form(QuadricSupport.from_surface(curve.first.quadric()), inverse, zero))
+        forms.append(_ruled_form(curve.first, curve.transform))
     points, exact_contacts = {}, {}
 
     def point(station):
@@ -896,16 +915,18 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
         chart = _chart_position(curve, end)
         return together(point(end), chart, point(end), chart)
 
-    def station_of(root):
-        """The float station of a contact: the inverted chart position, else, where its point is not proved to stand
-        for the contact, 1/2 beside it (a both_sine chart changes its fold anchor there) or a float next to it."""
-        station = _chart_station(curve, (root.lo+root.hi)/2)
+    def station_of(root, end=None):
+        """The float station of a contact: the inverted chart position (``end`` for a box that reaches past it), else,
+        where its point is not proved to stand for the contact, 1/2 beside it (a both_sine chart changes its fold
+        anchor there), a float next to it or a station main proposed, nearest first."""
+        station = _chart_station(curve, (root.lo+root.hi)/2) if end is None else end
         beside = [station]
         for direction in (0., 1.):
             step = nextafter(station, direction)
             beside += [step, nextafter(step, direction)]
         if curve.parameterization == "both_sine" and abs(station-.5) <= STATION_MERGE:
             beside.insert(1, .5)
+        beside += sorted(published, key=lambda item: abs(item-station))
         return next((item for item in beside if stands_for(item, root)), station)
 
     window = Fraction(curve._angle_tolerance() if data.angular else 1e-12)/abs(data.sweep)
@@ -929,7 +950,7 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
         elif inside:
             owed.append((station_of(root), root))
         else:
-            owed.append((0. if root.lo <= 0 else 1., root))     # at, or within its box of, the end
+            owed.append((station_of(root, 0. if root.lo <= 0 else 1.), root))       # at, or within its box of, the end
     held_ends = {station for station, _root in owed}
     owed.extend((end, None) for end in kept_ends-held_ends)
     result = []

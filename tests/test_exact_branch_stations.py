@@ -11,7 +11,7 @@ from anygeometry.branch_curves import BezierQuadricCurve
 from anygeometry.branch_supports import BezierRuledSupport
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath
-from anygeometry.quadric_algebra import QuadricSupport
+from anygeometry.quadric_algebra import QuadricSupport, RuledSupport
 from anygeometry.quadric_curves import QuadricIntersectionCurve
 from anygeometry.r4_legacy_member_support import R4MemberSupportRefusal, _segment_near_quadric, certify_branch_support
 from anygeometry.surfaces import Cylinder
@@ -147,8 +147,52 @@ def test_an_authored_cone_is_never_judged_by_the_rounded_support():
     first = BezierRuledSupport(((-2.**-77, 0., 0.), (0., 0., 0.), (2.**-77, 0., 0.)), axis)
     curve = BezierQuadricCurve(first, QuadricSupport("plane", (0., 0., level), axis), 0., 1.)
     cylinder = QuadricSupport("cylinder", (0., 0., 0.), axis, 2.**-60)
+    authored = 2.**-60, 0., height
+    # at this level the authored cone's radius is 2**-80 (two contacts), the stored cylinder's 2**-60 (none)
+    assert certify_branch_support(curve, cylinder, 2.**-90, (), lambda: None, authored=authored) == (.4375, .5625)
+    assert certify_branch_support(curve, cylinder, 2.**-90, (), lambda: None) == ()
     with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, cylinder, 2.**-90, (.5,), lambda: None, authored=(2.**-60, 0., height))
+        certify_branch_support(curve, cylinder, 2.**-90, (.5,), lambda: None, authored=authored)
+
+
+@pytest.mark.parametrize("cone", [False, True])
+def test_the_ruled_support_is_the_stored_rulings_not_the_nominal_radius(cone):
+    # every point of the exact rulings is an exact zero of the form, also where the stored directions are not unit
+    first = RuledSupport((2., 2., 0.), (0., 0., 1.), (.7071067811865475, .7071067811865475, 0.), 1.4, .3 if cone else 0.)
+    transform = ((0., 2., 0., 5.), (1., 0., 0., -3.), (0., 1., 3., 7.), (0., 0., 0., 1.))
+    m, l, c = support._ruled_form(first, transform)
+    p, d, _reach = first.exact_rows()
+    for cosine, sine in ((1, 0), (0, 1), (Fraction(3, 5), Fraction(-4, 5))):
+        for s in (Fraction(0), Fraction(7, 3), Fraction(-2)):
+            y = [Fraction(first.origin[i])+sum(w*(p[k][i]+s*d[k][i]) for k, w in enumerate((1, cosine, sine)))
+                 for i in range(3)]
+            x = [sum(Fraction(row[j])*y[j] for j in range(3))+Fraction(row[3]) for row in transform[:3]]
+            assert sum(x[i]*(sum(m[i][j]*x[j] for j in range(3))+2*l[i]) for i in range(3))+c == 0
+
+
+def test_a_point_farther_than_the_tolerance_from_the_stored_rulings_is_refused():
+    # Codex r1 (decision 213) finding 1: (3, 3, 0) is 2.51e-16 from the stored rulings, 1.25e-16 from the nominal radius
+    cylinder = Cylinder((2., 2., 0.), (0., 0., 1.), (1., 1., 0.), math.nextafter(math.sqrt(2.), 0.), 4.)
+    second = QuadricSupport("general", matrix=(0.,)*8+(1.,), linear=(.5, -.5, 0.), constant=-2.**-54)
+    curve = QuadricIntersectionCurve(cylinder, second, 0., .5, 1, "left_square")
+    target = QuadricSupport("plane", (0., 0., 0.), (-1., 1., 0.))
+    assert curve.evaluate(0.).tolist() == [3., 3., 0.]
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        curve.roots_on(target, tolerance=1.8e-16)
+    assert curve.roots_on(target, tolerance=1e-15) == (0.,)
+
+
+def test_a_station_main_proposed_is_tried_where_the_inverted_position_is_not_proved():
+    # Codex r1 (decision 213) finding 2: near the fold the evaluated curve passes the contact at another parameter
+    h, d = 2.**-10, 2.**-44
+    wall = BezierRuledSupport(((-.25, -2.**18, 0.), (.25, 2.**18, 0.), (.75, 3*2.**18, 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(0.,)*8+(1.,), linear=(-1., 0., 0.), constant=-2*d)
+    curve = BezierQuadricCurve._make(wall, second, .25, .5, 1, "left_square")
+    plane = QuadricSupport("plane", (0., 0., h), (0., 0., 1.))
+    assert curve._legacy_roots_on(plane, tolerance=2.**-42) == (h,)
+    assert curve.roots_on(plane, tolerance=2.**-42) == (h,)
+    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        certify_branch_support(curve, plane, 2.**-42, (), lambda: None)
 
 
 def test_an_end_of_main_is_kept_only_for_a_contact_beyond_it():
