@@ -532,17 +532,23 @@ def undecidable_contact(first, second, *, tolerance=1e-10):
     return UndecidableContact(tuple(points), tuple(reaches), admitted, .25*radius, support)
 
 
-def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_check=None):
+def cylinder_cylinder_support(first, second, *, tolerance=1e-10, cancellation_check=None,
+                              _missing_contacts=True):
     """All analytic nonparallel branches, or parallel generators/coincidence.
 
     Owner decision 187 (tripod mitres): where the nonparallel certificate refuses ``node_identity`` (and no opt-in is
     on), the record built and proved in the swapped order is published before the refusal stands
     (:func:`_certified_rescue`): its curves are then ``CylinderIntersectionCurve(second, first, ...)``, parameterised
-    on the angle of ``second`` (the curve's ``first`` is this call's ``second``)."""
-    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue")
+    on the angle of ``second`` (the curve's ``first`` is this call's ``second``).
+
+    Owner decision 207 (1): where the certificate refuses only because the record omits exact isolated contacts on the
+    patches' window edges (two walls sharing one corner point), the record with those points added is proved by the
+    same certificate and published. ``_missing_contacts=False`` (the batch, which has an older answer to try first)
+    leaves that refusal standing."""
+    return _cylinder_cylinder_support(first, second, tolerance, cancellation_check, "rescue", _missing_contacts)
 
 
-def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mode):
+def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mode, missing_contacts=False):
     """``mode``: ``"rescue"`` (the public route) or ``"certified"`` (the swapped retry of
     :func:`_certified_rescue`: on the nonparallel route only the certificate's own proof is published, never
     ``proved_or_main``'s unproved record, and no rescue is tried)."""
@@ -697,6 +703,13 @@ def _cylinder_cylinder_support(first, second, tolerance, cancellation_check, mod
         # With an opt-in on, every certificate refusal stands (``opt_in_on``; Codex r1 MEDIUM).
         if caller_failed or opt_in_on():
             raise
+        if missing_contacts and refusal.reason == "isolated_correspondence":
+            from .r4_legacy_nonparallel_cylinders import certified_missing_contacts
+            result = certified_missing_contacts(first, second, lambda: records(events, transition), tolerance, check,
+                                                nodes)
+            if result is None:
+                raise
+            return result
         result = _certified_rescue(first, second, tolerance, cancellation_check, refusal)
         if result is None:
             raise

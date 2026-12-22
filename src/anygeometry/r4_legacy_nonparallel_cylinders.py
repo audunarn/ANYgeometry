@@ -1453,6 +1453,45 @@ def certified_support(first, second, records, events, transition, tolerance, ang
     return _with_caller(check, body)
 
 
+#: The event kinds that lie on an edge of the first and of the second patch.
+_EDGES_1 = frozenset({"window1_start", "window1_end", "cap1_lower", "cap1_upper"})
+_EDGES_2 = frozenset({"window2_start", "window2_end", "cap2_lower", "cap2_upper"})
+
+
+def certified_missing_contacts(first, second, record, tolerance, check, nodes):
+    """The legacy record with the exact isolated contacts it omits, proved, or None (owner decision 207, item 1).
+
+    The producer looks for isolated points only at fold transitions, so it omits the single point two patches share
+    where their edges cross. Each omitted contact of the round verdict that lies on an edge (window or cap) of both
+    patches is added as the float point nearest its enclosure's midpoint; nothing published is moved or removed. The
+    unchanged certificate then proves the whole record. None where it refuses, or where an omitted contact is not on
+    an edge of both patches (a touch inside one of them: outside the decision, the refusal stands). A failure of the caller's ``check`` is re-raised as itself."""
+    from .analytic_supports import SupportIntersection
+
+    def body(guard):
+        try:
+            prepared, legacy = _prepared(first, second, guard), record()
+            limit = (exact(tolerance)/2)**2
+            added = []
+            for index, branch in prepared.verdict.isolated:
+                box = prepared.points[index][branch]
+                if box is None:
+                    return None
+                if any(_matches(point, [(0, box, False)], limit) for point in legacy.points):
+                    continue
+                kinds = prepared.verdict.events[index].tags[branch]
+                if not (kinds & _EDGES_1 and kinds & _EDGES_2):
+                    return None
+                added.append(tuple(float((side.lo+side.hi)/2) for side in box))
+            if not added:
+                return None
+            completed = SupportIntersection(curves=legacy.curves, points=(*legacy.points, *added))
+            return certify_nonparallel_pair(first, second, completed, tolerance, guard, nodes=nodes).published()
+        except RoundCylinderRefusal:
+            return None
+    return _with_caller(check, body)
+
+
 def _point(engine, src, boxes, box, zs):
     """Enclosure of ``Y = o2 + num / S + z a1`` over a ``tau`` box (``zs = z S``)."""
     e = engine

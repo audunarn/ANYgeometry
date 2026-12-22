@@ -3063,13 +3063,17 @@ def _pair_paths_exact(first, second, model, tolerance, check, *, point_contacts=
                     caller_failed.append(True)
                     raise
             try:
-                result = cylinder_cylinder_support(a, b, tolerance=tolerance, cancellation_check=tracked)
-            except NonparallelCylinderCertificateRefusal:
+                result = cylinder_cylinder_support(a, b, tolerance=tolerance, cancellation_check=tracked,
+                                                   _missing_contacts=False)
+            except NonparallelCylinderCertificateRefusal as refusal:
                 if caller_failed:
                     raise
                 result = _refused_mitre_support(first, second, tolerance)
                 if result is None:
-                    raise
+                    if refusal.reason != "isolated_correspondence":
+                        raise
+                    # Owner decision 207 (1): last, so every pair the mitre support answers keeps that answer.
+                    result = cylinder_cylinder_support(a, b, tolerance=tolerance, cancellation_check=tracked)
         if result.coincident and _witness is not None:
             raise _WitnessRefusal()                 # S1 exit X2: a witnessed pair never takes the coincident route
         if result.coincident:
