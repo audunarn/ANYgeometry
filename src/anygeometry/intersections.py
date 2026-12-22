@@ -4465,10 +4465,13 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         bounded = handles_bounded(geometry, (first_handle, second_handle))
         result = (query_pair(geometry, first_handle, second_handle, qualified_policy) if bounded else
                   _query_face_face(geometry, first_handle, second_handle, qualified_policy))
+        from .curved_intersections import NURBS_FACE_PAIR_REFUSAL
         r4_refused = ("r4_support_precondition" in result.diagnostics
                       or (result.certificate is not None and result.certificate.algorithm.startswith("r4_")))
+        # The exact pair engine has no NurbsSurface family: it would replace the reason with another one.
         if (not bounded and not result.classified and not r4_refused
-                and BOUNDARY_CURVE_REFUSAL not in result.diagnostics):
+                and BOUNDARY_CURVE_REFUSAL not in result.diagnostics
+                and NURBS_FACE_PAIR_REFUSAL not in result.diagnostics):
             from .material_pair import domains_for_pair, query_exact_pair
             try:
                 domains_for_pair(geometry, first_handle, second_handle)

@@ -7995,6 +7995,9 @@ class GeometryModel:
         if evaluable is not None and (
             not isinstance(evaluable, CoonsSurface) or evaluable.has_boundaries
         ):
+            from .nurbs import NurbsSurface
+            if isinstance(evaluable, NurbsSurface):
+                raise GeometryError(f"face {face_id}: a NurbsSurface support has no local (u, v) inverse")
             local = evaluable.local_uv(point)
             return (
                 float(np.clip(local[0], 0.0, 1.0)),
@@ -8098,6 +8101,9 @@ class GeometryModel:
         if face.surface is None:
             raise GeometryError(f"face {face_id} has no authoritative support surface")
         if not isinstance(face.surface, CoonsSurface) or face.surface.has_boundaries:
+            from .nurbs import NurbsSurface
+            if isinstance(face.surface, NurbsSurface):
+                raise GeometryError(f"face {face_id}: a NurbsSurface support has no local (u, v) inverse")
             local = face.surface.local_uv(point)
             return float(local[0]), float(local[1])
         model = self

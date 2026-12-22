@@ -3114,6 +3114,9 @@ def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
                    algorithm=algorithm, dimension=IntersectionDimension.CURVE, boxes=examined)
 
 
+NURBS_FACE_PAIR_REFUSAL = "nurbs_support_face_pair_not_certified"
+
+
 def qualified_face_face(
     model,
     first: EntityHandle,
@@ -3190,7 +3193,18 @@ def qualified_face_face(
         for oriented in loop
     }
     shared_edges = tuple(sorted(first_edges & second_edges))
+    # Everything below inverts both supports; a NurbsSurface has no such inverse.
+    from .nurbs import NurbsSurface
+    nurbs_support = any(isinstance(model.faces[handle.id].surface, NurbsSurface) for handle in (first, second))
+
+    def nurbs_refusal():
+        return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
+                       algorithm="surface_surface_subdivision",
+                       diagnostics=(NURBS_FACE_PAIR_REFUSAL,))
+
     if shared_edges:
+        if nurbs_support:
+            return nurbs_refusal()
         components = []
         for edge_id in shared_edges:
             curve = model.edges[edge_id].curve
@@ -3256,6 +3270,8 @@ def qualified_face_face(
                               else "r4_face_pair_midpoint_has_no_certified_branch_and_lift")
             return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=tolerance,
                            algorithm="r4_sampled_face_pair", diagnostics=(diagnostic,))
+    if nurbs_support:
+        return nurbs_refusal()
 
     try:
         if _supports_coincident(model, first.id, second.id, tolerance):
