@@ -471,6 +471,22 @@ def test_slice2_decision_62_a_fold_end_station_may_stand_for_a_contact_just_past
         certify_branch_support(curve, plane, 1e-9, (.5,), lambda: None)
 
 
+def _exact_instead(curve, other, tol, stations, expected):
+    """Main's ``stations`` do not correspond to the contacts (the matcher's refusal is unchanged); decision 207
+    publishes the exact contacts instead, each one on the curve's support and on ``other`` within ``tol``."""
+    from unittest.mock import patch
+    from anygeometry import r4_legacy_member_support as support
+    with patch.object(support, "_exact_branch_stations", return_value=None), \
+            pytest.raises(R4MemberSupportRefusal, match="correspond"):
+        support.certify_branch_support(curve, other, tol, stations, lambda: None)
+    answer = support.certify_branch_support(curve, other, tol, stations, lambda: None)
+    assert answer == pytest.approx(expected, abs=1e-15) and len(answer) == len(expected)
+    for station in answer:
+        point = curve.evaluate(station)
+        for quadric in (curve.second, other):
+            assert abs(float(quadric.value(point))) <= tol*float(quadric.gradient_norm(point))
+
+
 def test_slice2_a_nonsymmetric_general_quadric_is_read_by_its_symmetric_part():
     # Codex r1 (c05ee7d): Q = x - 1/2 stored with antisymmetric x/z matrix entries, which cancel in Q but
     # not in the ruling expansion 2 P.M D; the proof saw only a sibling ghost and certified main's (),
@@ -483,9 +499,8 @@ def test_slice2_a_nonsymmetric_general_quadric_is_read_by_its_symmetric_part():
                                      Plane((0., 0., 1.), (1., 0., 0.), (0., 1., 0.)), .6, .9, 1)
     other = QuadricSupport("general", matrix=(0., 0., -1., 0., 0., 0., 1., 0., 0.), linear=(.5, 0., 0.),
                            constant=-.5)
-    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, other, 1e-9, (), lambda: None)
     station = ((math.pi/3-.6)/.9,)
+    _exact_instead(curve, other, 1e-9, (), station)
     assert certify_branch_support(curve, other, 1e-9, station, lambda: None) == station
 
 
@@ -525,8 +540,7 @@ def test_slice2_codex_r2_nonsymmetric_parent_support_and_a_ghost_inside_a_run():
     other = QuadricSupport("general", matrix=(1., 0., 0., 0., 0., 0., 0., 0., 0.), linear=(0., 0., -d*d/4),
                            constant=-d*d/2)
     first, second = math.acos(d)-1., math.acos(-d)-1.
-    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, other, 1e-10, (first,), lambda: None)
+    _exact_instead(curve, other, 1e-10, (first,), (first, second))
     assert certify_branch_support(curve, other, 1e-10, (first, second), lambda: None) == (first, second)
 
 
@@ -542,8 +556,7 @@ def test_slice2_decision_67_a_fold_end_station_is_published_within_16_tol_and_no
     curve, plane = _fold_end_case(*case)
     assert curve._legacy_roots_on(plane, tolerance=1e-9) == (station,)
     assert curve.roots_on(plane, tolerance=1e-9) == (station,)
-    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, plane, 5e-10, (station,), lambda: None)       # 16-20 tol
+    _exact_instead(curve, plane, 5e-10, (station,), (0.,))         # 16-20 tol: the end itself is on both supports
 
 
 def _shallow_circle(sine, start=-.5):
@@ -569,8 +582,7 @@ def test_slice2_decision_67_a_grazing_station_is_published_within_16_tol(multipl
     if published:
         assert certify_branch_support(curve, plane, tol, stations, lambda: None) == stations
     else:
-        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-            certify_branch_support(curve, plane, tol, stations, lambda: None)
+        _exact_instead(curve, plane, tol, stations, (.5, stations[1]))
 
 
 def test_slice2_decision_67_a_station_outside_the_support_band_keeps_4_tol():
@@ -588,14 +600,13 @@ def test_slice2_decision_67_a_station_outside_the_support_band_keeps_4_tol():
 @pytest.mark.parametrize("gap", [10, 14, 30])
 def test_slice2_decision_67_the_wider_reach_never_covers_a_second_contact(gap):
     # two contacts gap*tol apart: every station between them is within 16 tol of both, but one station
-    # stands for one of them only, so the missed contact is refused (decision 63)
+    # stands for one of them only; the missed contact is published exactly (decision 207, was a refusal)
     from anygeometry.r4_legacy_member_support import certify_branch_support
     tol = 1e-8
     curve, plane = _shallow_circle(gap*tol/2)
     first, second = .5, .5+gap*tol
     for station in (first, (first+second)/2, second):
-        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-            certify_branch_support(curve, plane, tol, (station,), lambda: None)
+        _exact_instead(curve, plane, tol, (station,), (first, second))
     assert certify_branch_support(curve, plane, tol, (first, second), lambda: None) == (first, second)
 
 
@@ -606,8 +617,7 @@ def test_slice2_decision_67_a_second_station_of_one_root_keeps_decision_49():
     other = .5+2*math.asin(.05)
     close = (.5-3*tol, .5+3*tol, other)
     assert certify_branch_support(curve, plane, tol, close, lambda: None) == close
-    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, plane, tol, (.5-10*tol, .5+10*tol, other), lambda: None)
+    _exact_instead(curve, plane, tol, (.5-10*tol, .5+10*tol, other), (.5, other))
     # decision 192 (amends this pin): a 10 tol grazing station beside main's station at the contact is dropped
     for pair in ((.5, .5+10*tol), (.5-10*tol, .5)):
         assert certify_branch_support(curve, plane, tol, (*pair, other), lambda: None) == (.5, other)
@@ -617,20 +627,16 @@ def test_slice2_decision_67_a_second_station_of_one_root_keeps_decision_49():
 def test_slice2_decision_67_a_station_of_a_nearer_contact_outside_the_chart_covers_no_other(before, gap):
     # Codex: the contact `before`*tol before the chart start needs no station, so the start station was
     # counted for the missed contact (gap - before)*tol inside the chart
-    from anygeometry.r4_legacy_member_support import certify_branch_support
     tol = 1e-8
     curve, plane = _shallow_circle(gap*tol/2, start=before*tol)
-    with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-        certify_branch_support(curve, plane, tol, (0.,), lambda: None)
+    _exact_instead(curve, plane, tol, (0.,), (0., (gap-before)*tol))
 
 
 def test_slice2_decision_67_a_second_station_beside_one_contact_covers_no_other():
-    from anygeometry.r4_legacy_member_support import certify_branch_support
     tol = 1e-8
     curve, plane = _shallow_circle(7*tol)                       # contacts 14 tol apart
     for pair in ((.5, .5+5*tol), (.5+9*tol, .5+14*tol)):
-        with pytest.raises(R4MemberSupportRefusal, match="correspond"):
-            certify_branch_support(curve, plane, tol, pair, lambda: None)
+        _exact_instead(curve, plane, tol, pair, (.5, .5+14*tol))
 
 
 def test_slice2_decision_67_contacts_equally_far_either_side_of_a_chart_end():
