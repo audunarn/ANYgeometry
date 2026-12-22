@@ -904,9 +904,15 @@ def _copied(box: Box) -> Box:
     return Box(Fraction(box.lo.numerator, box.lo.denominator), Fraction(box.hi.numerator, box.hi.denominator))
 
 
+# On in the planner and worker processes of parallel planning, set there before the package ledger is built: that
+# ledger walks ``_FUNCTION_CACHE`` against a bound a large cache exceeds, and then declines (owner, 2026-12-02 and
+# decision 216). Only the sin/cos and atan reuse is off; pi and the integer arithmetic are not affected.
+_FUNCTION_CACHE_OFF: ContextVar[bool] = ContextVar("anygeometry_function_cache_off", default=False)
+
+
 def _function_key(engine):
     """The reuse key of a series, decided without running any code of the caller (else None)."""
-    if type(engine) is not Canonical:
+    if type(engine) is not Canonical or _FUNCTION_CACHE_OFF.get():
         return None
     state = vars(engine)
     if type(state) is not dict or any(type(name) is not str for name in state):

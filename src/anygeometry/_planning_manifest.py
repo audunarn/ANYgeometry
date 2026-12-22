@@ -69,7 +69,7 @@ def _is_type(value):
 
 def context_state(variable,path,role='host'):
     """Named effective-value policies; presence is not inferred from get(None)."""
-    from . import _planning_document_scope,analytic_roots,arrangement_geometry,runtime_diagnostics
+    from . import _planning_document_scope,analytic_roots,arrangement_geometry,exact_predicates,runtime_diagnostics
     try:value=variable.get()
     except LookupError:value=None
     present=variable in contextvars.copy_context()
@@ -78,6 +78,9 @@ def context_state(variable,path,role='host'):
     elif variable is _planning_document_scope._NO_INTERIOR:
         if value is not (True if present else False):
             raise QualificationDecline('invalid qualified document context')
+    elif variable is exact_predicates._FUNCTION_CACHE_OFF:
+        if value is not (True if present else False):
+            raise QualificationDecline('invalid function cache context')
     elif variable is analytic_roots._ROOT_MEMO:
         if value is not None and not (role=='host' and type(value) is dict):
             raise QualificationDecline('active root memo outside H operation')

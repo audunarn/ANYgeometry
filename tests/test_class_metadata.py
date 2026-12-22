@@ -325,3 +325,33 @@ try:
     print("true")
 except Exception:
     print("false")""") is False
+
+
+def test_the_function_cache_switch_closes_only_the_sine_and_arctangent_reuse():
+    assert _child("""
+import copyreg, json
+from fractions import Fraction
+import anygeometry.exact_predicates as e
+from anygeometry._planning_manifest import context_state
+from anygeometry._planning_qualification import QualificationDecline
+def run():
+    engine = e.Canonical(1)
+    boxes = [*engine.sincos(Fraction(1, 3)), engine.atan(Fraction(2, 7)), engine.pi()]
+    return [[str(box.lo), str(box.hi)] for box in boxes] + [engine.operations]
+on = run()
+filled = len(e._FUNCTION_CACHE)
+e._FUNCTION_CACHE.clear()
+context_state(e._FUNCTION_CACHE_OFF, "switch")
+e._FUNCTION_CACHE_OFF.set(True)
+context_state(e._FUNCTION_CACHE_OFF, "switch", role="worker")
+off = run()
+engine = e.Canonical(1)
+rows = [filled > 0, len(e._FUNCTION_CACHE) == 0, on == off, e._function_key(engine) is None,
+        e._pi_cache_key(engine) is not None, e._native_values(), e._plain_grid(engine) is not None]
+e._FUNCTION_CACHE_OFF.set(1)
+try:
+    context_state(e._FUNCTION_CACHE_OFF, "switch")
+    rows.append(False)
+except QualificationDecline:
+    rows.append(True)
+print(json.dumps(rows))""") == [True]*8
