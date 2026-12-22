@@ -3941,6 +3941,7 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
+    from .model import NO_LOCAL_INVERSE
     from .r4_trim_membership import trim_membership_enabled
 
     member_record = geometry.members[member.id]
@@ -3984,9 +3985,7 @@ def _query_member_material(
                     unsupported.extend(local.diagnostics)
                     # A face without a (u, v) inverse was never answered at all: the
                     # contacts with the other faces must not stand as the result.
-                    surface = geometry.faces[face_id].surface
-                    if (surface is not None and not hasattr(surface, "local_uv")
-                            and any(item.startswith("curve_surface_projection_failed") for item in local.diagnostics)):
+                    if any(NO_LOCAL_INVERSE in item for item in local.diagnostics):
                         face_without_inverse = True
                     continue
                 for index,component in enumerate(local.components):

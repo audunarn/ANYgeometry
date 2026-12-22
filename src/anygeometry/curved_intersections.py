@@ -22,7 +22,7 @@ import numpy as np
 
 from .curves import Arc, Spline, Straight, _wrapped_angle
 from .errors import GeometryError
-from .model import _NoLocalInverse
+from .model import NoLocalInverseError
 from .exact_curves import EXACT_CURVES, EllipticArc, CylinderIntersectionCurve
 from .line_ranges import LineRange
 from .nurbs import CurveOnSurface, NurbsCurve
@@ -1414,7 +1414,7 @@ def _support_projection(
     try:
         local = model.face_support_local_uv(face_id, point)
         candidates.append(bound(np.asarray(local, dtype=float)))
-    except _NoLocalInverse:
+    except NoLocalInverseError:
         raise
     except (GeometryError, ValueError, np.linalg.LinAlgError):
         pass
@@ -3130,7 +3130,7 @@ def qualified_face_face(
 
     try:
         return _qualified_face_face(model, first, second, qualification)
-    except _NoLocalInverse:
+    except NoLocalInverseError:
         # Raised where the route first needs the missing inverse; every answer
         # reached before that point is unchanged.
         return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=model.tolerance.length,
@@ -3303,7 +3303,7 @@ def _qualified_face_face(model, first, second, qualification):
                 diagnostics=("certified_coincident_region",),
                 dimension=IntersectionDimension.REGION,
             )
-    except _NoLocalInverse:
+    except NoLocalInverseError:
         raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
@@ -3317,7 +3317,7 @@ def _qualified_face_face(model, first, second, qualification):
     try:
         first_chart = _plane_chart(model, first.id)
         second_chart = _plane_chart(model, second.id)
-    except _NoLocalInverse:
+    except NoLocalInverseError:
         raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
@@ -3353,7 +3353,7 @@ def _qualified_face_face(model, first, second, qualification):
                 signed[row, column] = float((point - projected) @ normal)
                 residuals[row, column] = residual
                 projected_uv[row, column] = uv
-    except _NoLocalInverse:
+    except NoLocalInverseError:
         raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(

@@ -185,6 +185,27 @@ def test_curved_member_never_answers_without_the_nurbs_face(with_plate, target_f
     assert any(NO_INVERSE in diagnostic for diagnostic in result.diagnostics)
 
 
+def test_another_projection_failure_on_a_nurbs_face_keeps_its_answer():
+    """Only the missing inverse refuses the whole member: any other refused face is aggregated as before."""
+
+    class FailsInBatches(NurbsSurface):
+        def evaluate_many(self, uv):
+            if len(uv) > 16:
+                raise GeometryError("no batch evaluation")
+            return super().evaluate_many(uv)
+
+    model = GeometryModel()
+    k = (0.0, 0.0, 1.0, 1.0)
+    faces = [_bow_face(model, FailsInBatches(1, 1, k, k, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+                                                        ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0))))),
+             _quad(model, ((0.0, 0.0, 1.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 1.0)),
+                   Plane((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))]
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    result = query_intersection(model, ("member", _arc_member(model)), ("sheet", sheet))
+    assert result.kind is IntersectionKind.CROSS
+    assert len(result.components) == 1
+
+
 @pytest.mark.parametrize("method", ("face_local_uv", "face_support_local_uv", "face_local_uv_many",
                                     "project_to_face"))
 def test_model_inversion_of_a_nurbs_face_raises_geometry_error(method):

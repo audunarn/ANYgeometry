@@ -193,7 +193,10 @@ def _snap_chain_local_rounding(parameter: float, bound: Fraction) -> float | Non
 from ._budget_provenance import denial_mark, note_entry
 
 
-class _NoLocalInverse(GeometryError):
+NO_LOCAL_INVERSE = "has no local (u, v) inverse"
+
+
+class NoLocalInverseError(GeometryError):
     """A face support without ``local_uv`` (a NurbsSurface) was asked for (u, v).
 
     Sampling routes must let it through rather than continue from other seeds.
@@ -8003,7 +8006,7 @@ class GeometryModel:
             not isinstance(evaluable, CoonsSurface) or evaluable.has_boundaries
         ):
             if not hasattr(evaluable, "local_uv"):
-                raise _NoLocalInverse(f"face {face_id}: a {type(evaluable).__name__} support has no local (u, v) inverse")
+                raise NoLocalInverseError(f"face {face_id}: a {type(evaluable).__name__} support {NO_LOCAL_INVERSE}")
             local = evaluable.local_uv(point)
             return (
                 float(np.clip(local[0], 0.0, 1.0)),
@@ -8108,7 +8111,7 @@ class GeometryModel:
             raise GeometryError(f"face {face_id} has no authoritative support surface")
         if not isinstance(face.surface, CoonsSurface) or face.surface.has_boundaries:
             if not hasattr(face.surface, "local_uv"):
-                raise _NoLocalInverse(f"face {face_id}: a {type(face.surface).__name__} support has no local (u, v) inverse")
+                raise NoLocalInverseError(f"face {face_id}: a {type(face.surface).__name__} support {NO_LOCAL_INVERSE}")
             local = face.surface.local_uv(point)
             return float(local[0]), float(local[1])
         model = self
