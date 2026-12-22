@@ -218,6 +218,24 @@ def test_codex_p1_model_with_aligned_supports_applies():
     assert _face_contact_attachments(model) and model.validate_topology() == ()
 
 
+def test_the_apply_stage_refuses_a_parameterized_cylinder_beyond_the_tolerance(monkeypatch):
+    """The comparison the P1 case below met at apply before planning refused it: a cylinder contact whose residual is
+    1.2e-9 at tolerance 1e-9 is refused there, leaving the model unchanged."""
+    from anygeometry import batch_intersections
+
+    model, _first = _codex_p1_model(0., 0.)
+    plan = plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+    before, seen, measured = to_dict(model), [], batch_intersections._face_contact_residual
+
+    def offset(target, face, point, uv):
+        seen.append(face)
+        return measured(target, face, point, uv) + 1.2e-9
+    monkeypatch.setattr(batch_intersections, "_face_contact_residual", offset)
+    with pytest.raises(GeometryError, match='canonical face contact exceeds its qualified tolerance'):
+        apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
+    assert seen and to_dict(model) == before
+
+
 def test_codex_original_p1_repro_still_refuses():
     """Codex's S0c review P1 case as reported (REVIEW-S0c-REPORT.md): two four-segment
     cylinders with their generator supports and topology Coons parameterizations; the
