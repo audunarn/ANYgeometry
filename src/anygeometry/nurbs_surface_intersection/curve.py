@@ -357,9 +357,21 @@ class NurbsIntersectionCurve:
                             world_cache.clear()
                         world_cache[key] = world  # detached immutable float tuples
                     output.append(world_cache[key])
+                low = tuple(min(box[0][k] for box in output) for k in range(3))
+                high = tuple(max(box[1][k] for box in output) for k in range(3))
+                if start == end:
+                    # The interval contraction starts from the whole arc and may stop while a single point
+                    # still has a wide box. The point evaluation refines the end roots as well.
+                    from ._evaluate import _diameter_squared
+                    squared = _diameter_squared(low,high)
+                    if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
+                        try:
+                            point = context.evaluate(start)
+                            low,high = point.world_lo,point.world_hi
+                        except Refused:
+                            pass                       # the wide box stays certified
                 tick()
-                return (tuple(min(box[0][k] for box in output) for k in range(3)),
-                        tuple(max(box[1][k] for box in output) for k in range(3)))
+                return low,high
             def _chart_bounds(context,start,end):
                 """Same contracted original-support charts, without unused jets."""
                 tick()
@@ -545,10 +557,11 @@ class PreparedCurveShape:
         # The existing bounded batch consumes this iterator. Do not first
         # materialize an unbounded caller iterable outside its work limit.
         points = self._context.evaluate_many(self._parameter(value) for value in parameters)
+        from ._evaluate import chart_point
         output = []
         for point in points:
             box = (point.first_chart,point.second_chart)[support]
-            output.append(tuple((a+b)/2 for a,b in box))
+            output.append(chart_point(box))
         self._validate()
         if not expected.matches(surface) or self._support(surface) != support:
             raise Integrity("pcurve support changed during point evaluation")

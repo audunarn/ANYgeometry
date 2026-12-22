@@ -18,6 +18,7 @@ limits of the outward float box) ``NurbsSurfaceIntersectionRefused`` is raised. 
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 import time
@@ -123,6 +124,11 @@ class _RootCopy:
         else:
             self.hi = a + middle * (b - a)
 
+    def refined(self):
+        out = copy.copy(self)
+        out.refine()
+        return out
+
     def projection(self, slicing) -> Interval:
         if self.root.axis == slicing:
             return Interval(self.root.value)
@@ -138,6 +144,48 @@ def _diameter_squared(low, high) -> Fraction | None:
     if not all(math.isfinite(x) for x in (*low, *high)):
         return None
     return sum(((Fraction(h) - Fraction(l)) ** 2 for l, h in zip(low, high)), Fraction(0))
+
+
+def chart_point(box):
+    """The float64 surface parameters published for a chart enclosure."""
+    return tuple((a + b) / 2 for a, b in box)
+
+
+def published_gap_squared(point, evaluations) -> Fraction | None:
+    """Exact square of the largest distance from a published float point to a surface at published parameters.
+
+    ``evaluations`` holds ``(surface, exact_net, (u, v))``. This judges the float64 numbers themselves: a proof
+    box may be small while the parameters inside it cannot be written accurately enough, and the overlap of two
+    surface boxes may be small while the box of one surface is wide.
+    """
+    if not all(math.isfinite(x) for x in point):
+        return None
+    target = tuple(map(Fraction, point))
+    return max(sum(((a - b) ** 2 for a, b in zip(surface.exact_point(*uv, net), target)), Fraction(0))
+               for surface, net, uv in evaluations)
+
+
+class RefinementLevels:
+    """Refinements of each root by step number, computed once and never overwritten.
+
+    A point uses level ``k`` at its own step ``k``. What other points of the same call needed therefore cannot
+    change its enclosure or its published numbers.
+    """
+
+    def __init__(self, initial, refine):
+        self._initial, self._refine, self._levels = initial, refine, {}
+
+    def at(self, ident, level):
+        levels = self._levels.setdefault(ident, [])
+        if not levels:
+            levels.append(self._initial(ident))
+        while len(levels) <= level:
+            levels.append(self._refine(levels[-1]))
+        return levels[level]
+
+
+UNREPRESENTABLE = ("float64 surface parameters cannot place the point within the length/residual target "
+                   "on both surfaces")
 
 
 def _snap(interval: Interval, bits: int = 96) -> Interval:

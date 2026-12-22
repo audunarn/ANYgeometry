@@ -4,6 +4,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- NURBS x NURBS queries: the published numbers are now checked, not only the proof boxes behind them. A point
+  on an intersection curve is accepted only when the point and the (u, v) on BOTH surfaces, as the float64
+  numbers returned, agree within the tolerance in exact arithmetic. Before, one (u, v) could be wrong while the
+  stated residual was near zero (measured: 3.4e-5 m on a bow crossed by a cambered deck). Changed results:
+  such points are corrected; `query_intersection` now answers `cross` for certified crossings that it refused
+  with "two-support witness enclosure exceeds the model length tolerance"; a point whose parameters float64
+  cannot place accurately enough (seen on a 3e8 m strip) is refused with a message naming float64;
+  `max_residual` covers both parameter pairs and `max_enclosure_width` is the width of the certified point box
+  instead of a copy of the residual; `bounds(t, t)` returns a box within the tolerance where one is reachable; a
+  point no longer depends on the other points requested in the same call. Points that were right are unchanged.
 - New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number

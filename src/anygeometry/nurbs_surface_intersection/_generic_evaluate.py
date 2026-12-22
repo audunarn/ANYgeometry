@@ -66,13 +66,14 @@ def evaluate_generic_batch(result, requests, *, first, second,
 
 def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started):
     """Internal invocation-local continuation; canonical must be freshly rederived."""
-    from ._evaluate import ArcEvaluation
+    from ._evaluate import (ArcEvaluation, RefinementLevels, UNREPRESENTABLE, chart_point,
+                            published_gap_squared)
     result = canonical
     validation_seconds = time.perf_counter()-started
     stats = WorkCounters()
     a,b = _Surface(result.first_source,stats),_Surface(result.second_source,stats)
     g = Graphs(a,b,result.atlas.witnesses,limits,stats,tick)
-    root_cache=dict(enumerate(result.roots))
+    levels=RefinementLevels(result.roots.__getitem__,g.refine)
     endpoint_cache={}
     target=min(tolerances.length,tolerances.surface_residual)
     target2=Fraction(target)**2
@@ -95,19 +96,18 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             return ArcEvaluation(component_index,arc_index,station,native,ca,cb,low,high,witness,
                                  False,diameter,target,steps,validation_seconds,time.perf_counter()-started)
         if endpoint_id is not None and endpoint_id in endpoint_cache:
-            return issue(endpoint_cache[endpoint_id],0)
+            return issue(*endpoint_cache[endpoint_id])
         w = result.atlas.witnesses[arc.witness]
         free = w.free_coordinate
         region = w.region
         cap = 4*limits.max_newton_iterations
+        enclosed = False
         for step in range(cap+1):
             tick()
-            endpoints=[root_cache[ident] for ident in endpoint_ids]
-            if station in (0,1):
-                root = endpoints[0 if station==0 else 1]
-                native = g.native(root)
+            if endpoint_id is not None:
+                native = g.native(levels.at(endpoint_id,step))
             else:
-                x,y = (Interval(*g.native(r)[free]) for r in endpoints)
+                x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
                 value = x.scale(1-station)+y.scale(station)
                 k0,k1 = g.knots[arc.witness][free]
                 phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
@@ -125,17 +125,18 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             if squared<=target2:
                 ca = chart_box(native[:2],a.surface.u_range,a.surface.v_range)
                 cb = chart_box(native[2:],b.surface.u_range,b.surface.v_range)
-                chart = tuple((x+y)/2 for x,y in ca)
+                chart,other = chart_point(ca),chart_point(cb)
                 witness = tuple(float(v) for v in a.surface.evaluate(*chart))
                 witness = tuple(min(max(v,l),h) for v,l,h in zip(witness,low,high))
-                payload=(native,ca,cb,low,high,witness,diameter_upper(squared))
-                if endpoint_id is not None:
-                    endpoint_cache[endpoint_id]=payload
-                return issue(payload,step)
-            if step<cap:
-                needed=endpoint_ids if endpoint_id is None else (endpoint_id,)
-                for ident in sorted(set(needed)):
-                    root_cache[ident]=g.refine(root_cache[ident])
+                gap = published_gap_squared(witness,((a.surface,a.net,chart),(b.surface,b.net,other)))
+                enclosed = True
+                if gap is not None and gap<=target2:
+                    payload=(native,ca,cb,low,high,witness,diameter_upper(squared))
+                    if endpoint_id is not None:
+                        endpoint_cache[endpoint_id]=(payload,step)
+                    return issue(payload,step)
+        if enclosed:
+            raise Refused(UNREPRESENTABLE)
         raise Refused("generic point enclosure cannot meet the absolute length/residual target within its work bound")
     output=[]
     for request in requests:

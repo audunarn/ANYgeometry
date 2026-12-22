@@ -42,7 +42,8 @@ def query_pair(model,first,second,qualification):
     from .intersections import _qualified_result
     from .predicates import (IntersectionKind,IntersectionDimension,IntersectionComponent,
         IntersectionQuality,IntersectionCertificate,CertifiedCurveTrace)
-    import numpy as np
+    from .nurbs_surface_intersection._evaluate import published_gap_squared
+    from .nurbs_surface_intersection._intervals import diameter_upper
     try:
         with intersection_curve_operation():
             curves = _curves(model,(first,second),qualification)
@@ -53,14 +54,21 @@ def query_pair(model,first,second,qualification):
                 a,b = (model.faces[h.id].surface for h in (first,second))
                 uv_a = tuple(tuple(float(x) for x in p) for p in curve.for_support(a).chart(stations))
                 uv_b = tuple(tuple(float(x) for x in p) for p in curve.for_support(b).chart(stations))
-                residual = 0.
-                for t,p in zip(stations,points):
-                    low,high = curve.bounds(t,t)
-                    residual = max(residual,float(np.nextafter(np.linalg.norm(np.maximum(abs(low-p),abs(high-p))),np.inf)))
-                if residual > model.tolerance.length:
+                # Decided exactly on the float64 numbers that are published. The residual covers the point
+                # against its certified box and against both surfaces at the published parameters.
+                supports = ((a,a.exact_net()),(b,b.exact_net()))
+                residual_squared = width_squared = Q(0)
+                for t,p,ua,ub in zip(stations,points,uv_a,uv_b):
+                    low,high = (tuple(map(float,x)) for x in curve.bounds(t,t))
+                    corner = sum((max(abs(Q(l)-Q(x)),abs(Q(h)-Q(x)))**2 for l,h,x in zip(low,high,p)),Q(0))
+                    gap = published_gap_squared(p,tuple((s,net,uv) for (s,net),uv in zip(supports,(ua,ub))))
+                    residual_squared = max(residual_squared,corner,gap)
+                    width_squared = max(width_squared,sum(((Q(h)-Q(l))**2 for l,h in zip(low,high)),Q(0)))
+                residual,width = diameter_upper(residual_squared),diameter_upper(width_squared)
+                if max(residual,width) > model.tolerance.length:
                     raise GeometryError('two-support witness enclosure exceeds the model length tolerance')
                 cert = IntersectionCertificate('nurbs_two_support_owner_v1',model.tolerance.length,
-                    max_residual=residual,max_enclosure_width=residual,complete=True)
+                    max_residual=residual,max_enclosure_width=width,complete=True)
                 trace = CertifiedCurveTrace(points,uv_a,uv_b,cert,closed=curve.owner.closed)
                 components.append(IntersectionComponent(points,IntersectionQuality.VERIFIED_APPROXIMATE,
                     first_parameter_path=uv_a,second_parameter_path=uv_b,analytic_curve=curve,
