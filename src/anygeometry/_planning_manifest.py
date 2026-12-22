@@ -22,6 +22,7 @@ import sys
 import types
 import weakref
 
+from ._class_metadata import settle_annotations
 from ._planning_qualification import QualificationDecline, NUMERICAL_SETTINGS, is_package_module, ModuleObserver
 from ._planning_code import code_digest,passive_data
 
@@ -148,7 +149,7 @@ _FILE_SOURCE_PINS = {
     'anygeometry._planning_document_scope': '89219c95b4e99a02b4c4569bb1265cbe904f74b02e996c977c6f26e913b847d2',
     'anygeometry._planning_executor': 'd7f31b54cccf4fedc2d2adc46f3006f291d16a8d539bb39ac437ced63a53535b',
     'anygeometry._planning_stages': '51fd9f3668bfeb0bd9b9bb6995a1f58967ff5fe4699874dbed410bf2203ea5dc',
-    'anygeometry._planning_qualification': 'f3105d1b1e3be23f721d91c1e33874923f92fff6000b9c7e19758e4f7db82bce',
+    'anygeometry._planning_qualification': 'dd1c030cd4773390e88aead48ed6ed3bff496d718bec4b7947bd5f12eca0abc9',
     'anygeometry.interior_edges': '0490e17a8821a6e97b1157938d841928735547d415443598d34e36458c664b43',
     'anygeometry.r3_source_stations': 'a3c0ec2b9deec4a1d362211145b1c5fa5ad76978cfc7f1a45bbadee42333e337',
 }
@@ -1534,6 +1535,8 @@ class CallableManifest:
                     if type.__getattribute__(value,'__module__').startswith('anygeometry.'):
                         for base in type.__getattribute__(value,'__mro__'):
                             _prepare_slot_metadata(base,evidence,initial=self._preparing)
+                            if self._preparing and type.__getattribute__(base,'__module__').startswith('anygeometry.'):
+                                settle_annotations(base)
                         classes[value.__module__+'.'+value.__qualname__]=value
                     name=type.__getattribute__(value,'__module__')
                     emit((path,'type',name,type.__getattribute__(value,'__qualname__')))

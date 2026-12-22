@@ -2,6 +2,7 @@
 import hashlib
 import struct
 import types
+from ._class_metadata import settle_annotations
 from ._planning_qualification import QualificationDecline
 
 
@@ -406,6 +407,7 @@ class InfrastructurePin:
                     raise QualificationDecline('infrastructure class owner')
                 if type(value) is not type(ctypes.Structure):
                     for base in type.__getattribute__(value,'__mro__'):_prepare_slot_metadata(base,self.source,initial=True)
+                settle_annotations(value)
                 self.checks.add(path,lambda value=value:(tuple(map(id,type.__getattribute__(value,'__mro__'))),
                     tuple(sorted((name,self.checks.atom(item)) for name,item in vars(value).items()))),list(vars(value).values()),early=True)
                 for name,item in vars(value).items():

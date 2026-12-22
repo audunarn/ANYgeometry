@@ -23,6 +23,7 @@ import time
 import types
 import weakref
 
+from ._class_metadata import settle_annotations
 from .errors import GeometryError
 
 # The opt-in selector chooses host dispatch, not numerical task semantics. A
@@ -208,6 +209,7 @@ class ModuleObserver:
         self.checks.binding('observer factory',vars(owner),'_make_attribute_registry')
         self.checks.binding('observer registry',vars(owner),'_WATCH_MODULE')
         self.checks.binding('observer class',registry,types.ModuleType)
+        settle_annotations(cls)
         self.checks.mapping('observer class namespace',vars(cls))
         self.checks.add('observer MRO',lambda:tuple(map(id,type.__getattribute__(cls,'__mro__'))),[cls],early=True)
         self.read_descriptor=types.ModuleType.__dict__['__dict__']

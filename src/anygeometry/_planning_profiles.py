@@ -14,6 +14,7 @@ import struct
 import sys
 import types
 import numpy as np
+from ._class_metadata import settle_annotations
 from ._planning_code import code_digest
 from ._planning_qualification import QualificationDecline
 
@@ -120,6 +121,7 @@ class BranchProfiles:
                 if type(cls) is not type or cls.__module__!=module.__name__ or cls.__name__!=name:
                     raise QualificationDecline('custom branch type metaclass/owner')
                 if module is surfaces and cls.__bases__!=(object,):raise QualificationDecline('unsupported surface predicate bases')
+                settle_annotations(cls)
                 self.namespaces.append((module,name,cls,tuple(vars(cls).items()),cls.__mro__))
         for cls,names in ((self.face_type,('surface','loop','holes')),(self.domain_type,('support',))):
             for name in names:

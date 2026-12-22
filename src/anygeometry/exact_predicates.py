@@ -46,6 +46,7 @@ from typing import Sequence
 
 import numpy as np
 
+from ._class_metadata import settle_annotations
 from .errors import GeometryError
 from .runtime_diagnostics import _increment
 
@@ -242,6 +243,7 @@ class Box:
         return self.lo <= exact(value) <= self.hi
 
 
+settle_annotations(Box, Fraction)       # a later annotation read must not look like a changed class
 _NATIVE_BOX = Box
 _NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
 _NATIVE_FRACTION = Fraction
@@ -820,6 +822,7 @@ def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
 
 # Only immutable precision constants are shared. Preserve custom evaluators,
 # instance hooks and replaced arithmetic methods through the original route.
+settle_annotations(Canonical)
 _NATIVE_ROUND = Canonical._round
 _NATIVE_CANONICAL_CLASS = Canonical
 _NATIVE_CANONICAL_NAMESPACE = tuple(vars(Canonical).items())
