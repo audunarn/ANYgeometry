@@ -203,7 +203,7 @@ def test_a_chart_end_is_tried_for_a_contact_in_the_chart_next_to_it():
     curve = BezierQuadricCurve._make(wall, second, 0., 1., 1, "left_square")
     other = QuadricSupport("general", matrix=(0.,)*8+(1.,), linear=(0., 0., -h/2), constant=0.)
     proposed, = curve._legacy_roots_on(other, tolerance=h/32)           # the evaluated curve meets z = h there
-    assert proposed == pytest.approx(h, rel=1e-9)
+    assert proposed == pytest.approx(h, rel=1e-9, abs=0.)
     assert curve.roots_on(other, tolerance=h/32) == (0., proposed)
 
 
