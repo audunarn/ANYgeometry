@@ -40,7 +40,7 @@ from .curves import (
     straight_tangent,
 )
 from .errors import GeometryError
-from .exact_curves import EXACT_CURVES, analytic_curve_length, project_analytic_curve
+from .exact_curves import EXACT_CURVES, EllipticArc, analytic_curve_length, project_analytic_curve
 from .entities import Edge, EntityRef, Face, OrientedEdge, Vertex, VertexRole
 from .features import FeatureHistory, FeatureRegistry, RegenerationReport
 from .surfaces import (
@@ -390,6 +390,37 @@ class _ReadOnlySetMapping(Mapping):
 _EPS_AREA = float(np.finfo(float).eps)
 
 
+def _setup_slot_eligible(model, face, domain) -> bool:
+    """Whether the freshly built ``domain`` of ``face`` may carry the model's angular setup proof slot.
+
+    Deliberately narrow (the loop module checks every input again before it replays anything): exactly a
+    ``GeometryModel`` with no open transaction and no change hook running, an exact ``Face`` of one loop of 4 to 6
+    exact ``OrientedEdge`` uses (two ``Straight`` and two to four ``EllipticArc`` edges, no hole) on an exact
+    ``Cylinder`` whose stored sweep is binary64 ``float`` or ``np.float64`` 2 pi. Only types, sizes and the plain
+    ``_edges`` dictionary are read: no method of the model and no code of a foreign object runs."""
+
+    if (type(model) is not GeometryModel or model._transaction_journal is not None or model._notifying_hooks is not False
+            or type(model._material_domain_cache) is not dict or type(model._edges) is not dict
+            or type(face) is not Face or type(face.surface) is not Cylinder or domain.support is not face.surface
+            or (face.parameterization is not None and face.parameterization is not face.surface)
+            or type(face.loop) is not tuple or type(face.holes) is not tuple
+            or face.holes or not 4 <= len(face.loop) <= 6):
+        return False
+    sweep = domain.support.sweep_angle
+    if (type(sweep) is not float and type(sweep) is not np.float64) or abs(float(sweep)) != math.tau:
+        return False
+    lines = arcs = 0
+    for use in face.loop:
+        if type(use) is not OrientedEdge or type(use.edge) is not int:
+            return False
+        edge = model._edges.get(use.edge)
+        if type(edge) is not Edge:
+            return False
+        lines += type(edge.curve) is Straight
+        arcs += type(edge.curve) is EllipticArc
+    return lines == 2 and 2 <= arcs <= 4 and lines + arcs == len(face.loop)
+
+
 class GeometryModel:
     """A container of vertices, edges and faces with persistent IDs."""
 
@@ -434,8 +465,10 @@ class GeometryModel:
         # face ID -> (revision, Face, sides, corners) of a topology Coons map;
         # same validity rule as ``_trim_loops_cache``.
         self._topology_corner_cache: Dict[int, Tuple[int, Face, Any, Any]] = {}
-        # face ID -> (key, Face, MaterialDomain); see ``_material_domain``.
-        self._material_domain_cache: Dict[int, Tuple[Any, Face, Any]] = {}
+        # face ID -> (key, Face, MaterialDomain); see ``_material_domain``. The one other key, -1 (never a face
+        # id), holds (revision, tolerance, Face, proof slot) of the last angular setup proof, so its entry is a
+        # 4-tuple, not a 3-tuple.
+        self._material_domain_cache: Dict[int, Tuple[Any, ...]] = {}
         # Exact edge-length tuple -> (lengths, total, cumulative) arrays.
         self._chain_arrays: Dict[
             Tuple[float, ...], Tuple[np.ndarray, float, np.ndarray]
@@ -8352,6 +8385,23 @@ class GeometryModel:
             undisturbed = cache.pop(building, None) is token
         if committed and undisturbed and before is not None and before == after:
             cache[int(face_id)] = (before, face, domain)
+        elif (committed and undisturbed and before is None and after is None and type(domain) is ma.MaterialDomain
+                and _setup_slot_eligible(self, face, domain)):
+            # A domain of a shape the model keeps no domain for (an elliptic boundary) is never reused, but the
+            # setup of its first angular walk is query independent: one model-wide slot (key -1, never a face id,
+            # cleared with the cache at edits) carries the last completed one to the next freshly built domain, which
+            # validates every input itself (``r4_angular_loop._SetupProof``). Only after a committed, undisturbed build
+            # of a native full-turn Cylinder face of one loop (``_setup_slot_eligible``): never inside a transaction,
+            # a change hook or a subclass of the model.
+            held = cache.get(-1)
+            if (type(held) is tuple and len(held) == 4 and type(held[0]) is int and held[0] == self._revision
+                    and held[1] is self._tolerance and held[2] is face and type(held[3]) is list
+                    and len(held[3]) == 1):
+                slot = held[3]
+            else:
+                slot = [None]
+                cache[-1] = (self._revision, self._tolerance, face, slot)
+            object.__setattr__(domain, "_angular_setup_proof", slot)
         return domain
 
     def _project_builtin_face_many(

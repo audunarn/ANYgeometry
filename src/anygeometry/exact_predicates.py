@@ -704,8 +704,13 @@ def _grid_mul(pl, ph, ql, qh, bits):
     return min(products) >> bits, -((-max(products)) >> bits)
 
 
-def _atan_series_on_grid(engine, magnitude, xl, xh, sl, sh):
-    """The loop of ``Canonical._atan_series`` for the interval x = [xl, xh] and its square [sl, sh] (scaled)."""
+def _atan_series_on_grid(engine, magnitude, xl, xh, sl, sh, *, finish=False):
+    """The loop of ``Canonical._atan_series`` for the interval x = [xl, xh] and its square [sl, sh] (scaled).
+
+    ``finish`` is private to the angular lift's native route (a native engine, every ``exact_predicates`` name the
+    chain reads unchanged): the stop test proves the remainder is 0 (m == 0) or in (0, 1 / (16 g)], so the closing
+    ``engine.add`` of the padding [-tail, tail] moves each end by exactly ``int(m != 0)`` grid units. It then charges
+    that add and returns the scaled pair ``(lo, hi)`` instead of building the ``Fraction`` tail and the ``Box``."""
     g, bits, charge = engine.grid, engine.bits, engine._charge
     pl, ph, rl, rh = xl, xh, 0, 0                      # power, result
     m = max(abs(xl), abs(xh))                          # magnitude == Fraction(m, g)
@@ -720,14 +725,22 @@ def _atan_series_on_grid(engine, magnitude, xl, xh, sl, sh):
         pl, ph = _grid_mul(pl, ph, sl, sh, bits)
         # tail = (m / g) ** k / k <= 1 / (16 g)  <=>  m ** k <= k * 2 ** (bits * (k - 1) - 4)
         if mk <= k << (bits * (k - 1) - 4):
+            if finish:
+                charge()                                       # add (of the padding)
+                pad = int(m != 0)
+                return rl - pad, rh + pad
             tail = magnitude ** k / k
             return engine.add(Box(Fraction(rl, g), Fraction(rh, g)), engine._remainder_padding(tail))
         mk *= m2
     raise _BudgetExhausted()
 
 
-def _atan_terminal_on_grid(engine, xl, xh):
+def _atan_terminal_on_grid(engine, xl, xh, *, finish=False):
     """The terminal branch of ``Canonical._atan_uncached`` for x = [xl, xh] (scaled grid multiples), or None.
+
+    ``finish`` is private to the angular lift (``r4_angular_loop._terminal_atan``, after its native-engine and chain
+    guards): the series closes through ``_atan_series_on_grid(finish=True)``, and 7. is the exact doubling of grid
+    multiples, charged by ``engine._charge()`` where ``mul`` charges. The box returned is the same.
 
     The branch is ``mul(2, _atan_series(div(x, add(1, sqrt(add(1, square(x)))))))`` with 0 <= x <= 1. For a native
     engine (the caller's ``_grid_multiples`` gate) every interval of the chain is a pair of grid multiples, so the
@@ -768,7 +781,12 @@ def _atan_terminal_on_grid(engine, xl, xh):
     dl, dh = (xl * g) // bh, -((-(xh * g)) // bl)                             # 5.
     engine._charge()                                                          # square (of the series)
     ql, qh = (dl * dl) >> bits, -((-(dh * dh)) >> bits)                       # 6.
-    return engine.mul(2, _atan_series_on_grid(engine, Fraction(dh, g), dl, dh, ql, qh))     # 7.
+    if not finish or type(engine) is not _NATIVE_CANONICAL_CLASS:
+        return engine.mul(2, _atan_series_on_grid(engine, Fraction(dh, g), dl, dh, ql, qh))     # 7.
+    # The integer finish never uses the rational magnitude. The loop takes its scaled value from dh.
+    series = _atan_series_on_grid(engine, None, dl, dh, ql, qh, finish=True)
+    engine._charge()                                                          # 7. mul, exact on the grid
+    return Box(Fraction(2 * series[0], g), Fraction(2 * series[1], g))
 
 
 def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
