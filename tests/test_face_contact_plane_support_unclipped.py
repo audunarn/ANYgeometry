@@ -216,7 +216,10 @@ def test_codex_p1_model_with_aligned_supports_applies():
     assert len(plan.face_contacts) == 4
     assert all(contact.world_tolerance == 1e-9 for contact in plan.face_contacts)
     apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
-    assert _face_contact_attachments(model) and model.validate_topology() == ()
+    attachments = _face_contact_attachments(model)
+    assert sorted(item.target_id for item in attachments) == [1, 4, 6, 7]
+    assert all(item.tolerance_used == 1e-9 for item in attachments)
+    assert model.validate_topology() == ()
 
 
 def test_the_apply_stage_refuses_a_parameterized_cylinder_beyond_the_tolerance(monkeypatch):

@@ -589,8 +589,9 @@ def test_a9a_production_coincidence_triggers_the_overlap_shadow(monkeypatch, rad
     tolerance (decisions 150 and 207 item 4), before the overlap check, and the route refuses the same."""
     model, faces = _lobe_strips(radius_b)
     exact = _refusal(lambda: plan_intersections(model, faces, policy="connect"))
-    reason = "positive-area overlap" if radius_b == 1. else "parallel cylinder support coincidence is tolerance-only"
-    assert exact and reason in exact
+    reason = ("positive-area overlap requires an explicit ownership policy" if radius_b == 1.
+              else "parallel cylinder support coincidence is tolerance-only")
+    assert exact == f"intersection batch face:1/face:2: {reason}"
     calls = []
     original = bi._coplanar_traces
 

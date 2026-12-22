@@ -6,7 +6,6 @@ same cancellation poll count as the unfiltered original route. References: ``_ju
 old frame evaluation, restored by patching ``frame_order``; a frozen copy of the pre-739305b expression).
 Tests that fail on the candidate document defects; nothing here is xfail or skipped.
 """
-from fractions import Fraction
 import math
 
 import numpy as np
@@ -949,35 +948,17 @@ def test_r7_randomized_huge_and_nonfinite_differential_all_kinds(seed):
              if not (kinds[a].startswith("line") and kinds[b].startswith("line"))]
     rng.shuffle(pairs)
     pairs = pairs[:160]
-    mismatches, uncertified = [], []
+    mismatches = []
     raised = 0
-    # Since PR 70 the unfiltered route proves its stations: a contact of a branch near 1e30 with a line's plane has a
-    # binary64 point some 1e14 off that plane, so it refuses, while the bounds answer (proved below) is "none".
-    refusal = ("raise", "R4MemberSupportRefusal",
-               "member support: published stations do not correspond to the exact roots within the bound")
     for a, b in pairs:
         for x, y in ((objects[a], objects[b]), (objects[b], objects[a])):
             for policy in ("default", "bounds"):
                 got, ref = (both(x, y, 1e-9) if policy == "default" else both_policy_on(x, y, 1e-9))
                 raised += ref[0] == "raise"
-                if got == ("ok", "()") and ref == refusal:
-                    branch, line = (x, y) if type(y) is LinePath else (y, x)
-                    assert type(branch) is BezierQuadricCurve and type(line) is LinePath
-                    # exact separation: the directrix controls lie beyond the line in one direction (convex hull)
-                    controls = [[Fraction(v) for v in c] for c in branch.first.controls]
-                    ends = [[Fraction(float(v)) for v in p] for p in (line.start, line.end)]
-                    assert branch.first.direction[:2] == (0., 0.)
-                    normal = [sum(c[i] for c in controls) for i in (0, 1)]
-                    reach = lambda p: sum(n*v for n, v in zip(normal, p))
-                    assert min(map(reach, controls)) > max(map(reach, ends))+10**30
-                    uncertified.append((a, b, policy))
-                elif got != ref:
+                if got != ref:
                     mismatches.append((a, b, policy, got, ref))
     assert raised >= 5, raised                                            # the net really reaches original exceptions
     assert not mismatches, f"{len(mismatches)} mismatches; first: {mismatches[0]}"
-    # exactly one known pair per seed, both operand orders and both policies
-    known = {41: ("branch_bad22", "line_ok31"), 42: ("branch_bad25", "line_ok33")}.get(seed)
-    assert sorted(uncertified) == sorted([(*known, p) for p in ("default", "bounds")]*2 if known else [])
 
 
 @pytest.mark.filterwarnings("ignore")
