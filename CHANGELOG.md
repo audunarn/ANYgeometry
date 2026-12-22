@@ -13,7 +13,7 @@ published; the latest release is 0.4.5. The entries below are on main only.
 
 - **Changed result:** `apply_intersections` (and `apply_imprint` through it) now refuses, with a
   `GeometryError` and an unchanged model, a `connect` or `imprint` application whose new
-  `QuadricIntersectionCurve` edge computes points off its two supports, or not finite (owner
+  `QuadricIntersectionCurve` edge computes a point off one of its two supports, or not finite (owner
   decision 220). Next to a fold the evaluator can lose precision: such imprints were applied with
   edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints are
   now refused. The test is a sample of 16 parameters, clustered at the ends, against

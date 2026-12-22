@@ -5,18 +5,24 @@ Next to a fold the curve evaluator loses precision, and main applied these impri
 units away from the pipe, or not finite.
 """
 import math
+from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from anygeometry import (GeometryError, GeometryModel, apply_imprint, batch_intersections, plan_imprint,
                          query_intersection)
+from anygeometry import _imprint_surface_check
+from anygeometry._imprint_surface_check import quadric_edges, require_new_edges_on_supports
 from anygeometry.batch_intersections import IntersectionBatchPolicy
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.model import OrientedEdge
-from anygeometry.quadric_curves import QuadricIntersectionCurve
+from anygeometry.quadric_algebra import QuadricSupport, RuledSupport
+from anygeometry.quadric_curves import IDENTITY, QuadricIntersectionCurve
 from anygeometry.serialization import to_dict
+from anygeometry.structural import ConnectionIntent
 from anygeometry.surfaces import ExtrudedSurface
 
 
@@ -130,3 +136,122 @@ def test_the_check_honours_cancellation(monkeypatch):
     with pytest.raises(GeometryError, match="application cancelled"):
         apply_with_budget(None, callback=lambda: bool(entered))
     assert entered
+
+
+class Stored:
+    """A curve record that computes the given points: ``array`` on the array path, ``scalar`` one at a time."""
+
+    transform = IDENTITY
+
+    def __init__(self, first, second, array, scalar=None):
+        self.first, self.second = SimpleNamespace(quadric=lambda: first), second
+        self.array, self.scalar = array, array if scalar is None else scalar
+
+    def evaluate(self, parameters):
+        if np.ndim(parameters):
+            return np.array([self.array] * len(parameters), dtype=float)
+        return np.array(self.scalar, dtype=float)
+
+
+def refused(curve, ends=((1., 0., 0.), (0., 1., 0.))):
+    model = GeometryModel()
+    edge = model.add_line(model.add_point(*ends[0]), model.add_point(*ends[1]))
+    try:
+        _imprint_surface_check._require_on_supports(model, edge, curve)
+    except GeometryError as error:
+        assert "do not lie on both support surfaces" in str(error)
+        return True
+    return False
+
+
+def plane(normal, origin=(0., 0., 0.)):
+    return QuadricSupport("plane", origin, normal)
+
+
+def general(matrix, linear=(0., 0., 0.), constant=0.):
+    return QuadricSupport("general", matrix=matrix, linear=linear, constant=constant)
+
+
+PIPE, FLOOR = QuadricSupport("cylinder", (0., 0., 0.), (0., 0., 1.), 1.), plane((0., 0., 1.))
+ON, OFF_PIPE, OFF_FLOOR = (1., 0., 0.), (2., 0., 0.), (1., 0., 1.)
+
+
+def test_each_support_and_each_evaluation_path_is_checked():
+    assert not refused(Stored(PIPE, FLOOR, ON))
+    assert refused(Stored(PIPE, FLOOR, OFF_PIPE))
+    assert refused(Stored(PIPE, FLOOR, OFF_FLOOR))
+    assert refused(Stored(PIPE, FLOOR, OFF_PIPE, ON))
+    assert refused(Stored(PIPE, FLOOR, ON, OFF_PIPE))
+
+
+# x = 0 and x = 2, with every coefficient the smallest subnormal
+TINY = general((5e-324, 0, 0, 0, 0, 0, 0, 0, 0), (-5e-324, 0, 0))
+# x = -1 and x = 1, and the two planes x = 0 and y = 0, with coefficients near the largest double
+LARGE = general((1e200, 0, 0, 0, 0, 0, 0, 0, 0), constant=-1e200)
+HUGE = general((0, 1e308, 0, 1e308, 0, 0, 0, 0, 0))
+
+
+@pytest.mark.parametrize("support, on, off", [
+    (TINY, (0., 0., 0.), (5., 0., 0.)), (TINY, (2., 0., 0.), (-3., 0., 0.)),
+    (LARGE, (1., 0., 0.), (0., 0., 0.)), (HUGE, (0., 2., 0.), (1., 2., 0.))])
+def test_coefficients_at_the_ends_of_the_double_range(support, on, off):
+    assert not refused(Stored(FLOOR, support, on))
+    assert refused(Stored(FLOOR, support, off))
+
+
+def test_coordinates_too_large_to_square():
+    big = 2.0 ** 520
+    along = QuadricSupport("cylinder", (0., 0., 0.), (1., 0., 0.), 1.)
+    ends = ((big, 1., 0.), (big, -1., 0.))
+    assert not refused(Stored(along, plane((0., 0., 1.)), (big, 1., 0.)), ends)
+    assert refused(Stored(along, plane((0., 0., 1.)), (big, 119., 0.)), ends)
+    # computed points so far apart that their distance has no square
+    assert not refused(Stored(FLOOR, FLOOR, (big, big, 0.)))
+
+
+def test_a_transformed_curve_is_checked_as_it_evaluates():
+    height = 2.0 ** 55
+    ruled = RuledSupport((0, 0, height), (0, 0, 1), (1, 0, 0), 1.)
+    curve = QuadricIntersectionCurve(ruled, QuadricSupport("plane", (0, 0, height)), 0, math.pi / 2)
+    moved = curve.transformed(((1, 0, 1, -height), (0, 1, 0, 0), (0, 0, 1, -height), (0, 0, 0, 1)))
+    model = GeometryModel()
+    edge = model.add_curve(model.add_point(*moved.evaluate(0.)), model.add_point(*moved.evaluate(1.)), moved)
+    with pytest.raises(GeometryError, match="do not lie on both support surfaces"):
+        require_new_edges_on_supports(model, {}, lambda: None)
+    assert edge in quadric_edges(model)
+
+
+def test_an_edge_with_other_end_points_is_checked_again(monkeypatch):
+    monkeypatch.setattr(batch_intersections, "require_new_edges_on_supports", lambda model, before, check: None)
+    model, walls, pipes = wall_and_pipe(*BAD_MODELS[1])
+    imprint(model, walls[0], pipes[0], "connect")
+    seen, calls = quadric_edges(model), []
+    require_new_edges_on_supports(model, seen, lambda: calls.append(1))
+    assert calls == []
+    moved = 0
+    for identifier in seen:
+        edge = model._edges[identifier]
+        model._edges[identifier] = replace(edge, start=edge.end, end=edge.start)
+        moved += 1
+    with pytest.raises(GeometryError, match="do not lie on both support surfaces"):
+        require_new_edges_on_supports(model, seen, lambda: calls.append(1))
+    assert moved and calls
+
+
+def test_every_checked_edge_polls_for_cancellation():
+    model, walls, pipes = wall_and_pipe(10, 6, .5, .3, .3)
+    imprint(model, walls[0], pipes[0], "connect")
+    calls = []
+    require_new_edges_on_supports(model, {}, lambda: calls.append(1))
+    assert len(calls) == len(quadric_edges(model)) > 1
+
+
+def test_reuse_existing_keeps_its_own_refusal():
+    model, walls, pipes = wall_and_pipe(*BAD_MODELS[1])
+    operands = (model.handle("face", walls[0]), model.handle("face", pipes[0]))
+    policy = IntersectionBatchPolicy(intent=ConnectionIntent.REUSE_EXISTING)
+    plan = batch_intersections.plan_intersections(model, operands, policy=policy)
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match="REUSE_EXISTING requires compatible existing topology"):
+        batch_intersections.apply_intersections(model, plan, policy=policy)
+    assert to_dict(model) == before
