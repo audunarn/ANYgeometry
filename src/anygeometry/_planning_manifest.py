@@ -22,7 +22,7 @@ import sys
 import types
 import weakref
 
-from ._class_metadata import settle_annotations
+from ._class_metadata import class_entries,settle_annotations
 from ._planning_qualification import QualificationDecline, NUMERICAL_SETTINGS, is_package_module, ModuleObserver
 from ._planning_code import code_digest,passive_data
 
@@ -1344,7 +1344,7 @@ class CallableManifest:
                                 checks.binding(key,value.__globals__ if name in value.__globals__ else value.__builtins__,name)
                             if global_owner=='anygeometry.exact_predicates' and name=='_NATIVE_FRACTION_NAMESPACE':
                                 from fractions import Fraction
-                                if type(bound) is not tuple or len(bound)!=len(set(vars(Fraction))-{'__annotations_cache__'}) or any(
+                                if type(bound) is not tuple or len(bound)!=len({name for name,_ in class_entries(Fraction)}-{'__annotations_cache__'}) or any(
                                         type(row) is not tuple or len(row)!=2 or type(row[0]) is not str or
                                         vars(Fraction).get(row[0]) is not row[1] for row in bound):
                                     raise QualificationDecline('external Fraction namespace snapshot changed')

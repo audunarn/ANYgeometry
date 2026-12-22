@@ -46,7 +46,7 @@ from typing import Sequence
 
 import numpy as np
 
-from ._class_metadata import settle_annotations
+from ._class_metadata import class_entries, derived_slot_names, entry_count, settle_annotations
 from .errors import GeometryError
 from .runtime_diagnostics import _increment
 
@@ -245,12 +245,14 @@ class Box:
 
 settle_annotations(Box, Fraction)       # a later annotation read must not look like a changed class
 _NATIVE_BOX = Box
-_NATIVE_BOX_NAMESPACE = tuple(vars(Box).items())
+_NATIVE_BOX_NAMESPACE = class_entries(Box)
 _NATIVE_FRACTION = Fraction
 # Without Python's own empty annotation dictionary, a mutable value the planner does not accept in a global; the
 # count is of the whole namespace, so an entry added or removed, that one included, is still a change.
-_NATIVE_FRACTION_NAMESPACE = tuple(item for item in vars(Fraction).items() if item[0] != "__annotations_cache__")
-_NATIVE_FRACTION_COUNT = len(vars(Fraction))
+_NATIVE_FRACTION_NAMESPACE = tuple(item for item in class_entries(Fraction) if item[0] != "__annotations_cache__")
+_NATIVE_FRACTION_COUNT = len(class_entries(Fraction))
+# A copy, a pickle or a planner run stores these names on the class as ``__slotnames__``; any other value is a change.
+_BOX_SLOT_NAMES, _FRACTION_SLOT_NAMES = derived_slot_names(Box), derived_slot_names(Fraction)
 # The complete import-time ``Box`` namespace split into immutable name / value tuples (the pair tuple above
 # stays), so ``_pi_cache_key`` can check it with one C-level identity pass instead of a generator per call.
 # ``Fraction`` keeps only its pair tuple: its values (``_abc_impl``) are not a state the planner accepts in a
@@ -289,7 +291,8 @@ def _native_values() -> bool:
         return False
     fraction, box = vars(Fraction), vars(Box)
     # ``get`` of a name that went missing yields None, which is never an import-time member: not native.
-    return (len(fraction) == _NATIVE_FRACTION_COUNT and len(box) == len(_NATIVE_BOX_NAMESPACE)
+    return (entry_count(fraction, _FRACTION_SLOT_NAMES) == _NATIVE_FRACTION_COUNT
+            and entry_count(box, _BOX_SLOT_NAMES) == len(_NATIVE_BOX_NAMESPACE)
             and all(map(is_, map(fraction.get, _FRACTION_HOT), _FRACTION_HOT_VALUES))
             and all(map(is_, map(box.get, _BOX_HOT), _BOX_HOT_VALUES)))
 
@@ -303,7 +306,7 @@ def _plain_grid(engine):
     cls = _NATIVE_CANONICAL_CLASS
     namespace = vars(cls)
     if (type(engine) is not cls or namespace.get("_round") is not _NATIVE_ROUND
-            or len(namespace) != len(_NATIVE_CANONICAL_NAMESPACE)):
+            or entry_count(namespace, _CANONICAL_SLOT_NAMES) != len(_NATIVE_CANONICAL_NAMESPACE)):
         return None
     state = engine.__dict__
     grid = state.get("grid") if type(state) is dict and "_round" not in state else None
@@ -828,7 +831,8 @@ def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
 settle_annotations(Canonical)
 _NATIVE_ROUND = Canonical._round
 _NATIVE_CANONICAL_CLASS = Canonical
-_NATIVE_CANONICAL_NAMESPACE = tuple(vars(Canonical).items())
+_NATIVE_CANONICAL_NAMESPACE = class_entries(Canonical)
+_CANONICAL_SLOT_NAMES = derived_slot_names(Canonical)
 _NATIVE_CANONICAL_NAMES = tuple(name for name, _ in _NATIVE_CANONICAL_NAMESPACE)
 _NATIVE_CANONICAL_VALUES = tuple(value for _, value in _NATIVE_CANONICAL_NAMESPACE)
 _NATIVE_GRID_BITS = grid_bits
@@ -850,13 +854,14 @@ def _pi_cache_key(engine):
         return None
     # Each exact original name is looked up by ``get`` (a missing one yields None, which only an original None
     # value matches) and its value compared by identity, in order, stopping at the first difference.
-    for native, count, names, values in ((Box, len(_NATIVE_BOX_NAMES), _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
-                                         (Fraction, _NATIVE_FRACTION_COUNT, *zip(*_NATIVE_FRACTION_NAMESPACE))):
+    for native, slots, count, names, values in (
+            (Box, _BOX_SLOT_NAMES, len(_NATIVE_BOX_NAMES), _NATIVE_BOX_NAMES, _NATIVE_BOX_VALUES),
+            (Fraction, _FRACTION_SLOT_NAMES, _NATIVE_FRACTION_COUNT, *zip(*_NATIVE_FRACTION_NAMESPACE))):
         namespace = vars(native)
-        if len(namespace) != count or not all(map(is_, map(namespace.get, names), values)):
+        if entry_count(namespace, slots) != count or not all(map(is_, map(namespace.get, names), values)):
             return None
     namespace = vars(cls)
-    if (len(namespace) != len(_NATIVE_CANONICAL_NAMES)
+    if (entry_count(namespace, _CANONICAL_SLOT_NAMES) != len(_NATIVE_CANONICAL_NAMES)
             or not all(map(is_, map(namespace.get, _NATIVE_CANONICAL_NAMES), _NATIVE_CANONICAL_VALUES))):
         return None
     state = vars(engine)

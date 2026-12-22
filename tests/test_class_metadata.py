@@ -1,4 +1,4 @@
-"""Reading a class's annotations is not a change of the class (Python 3.14 adds entries)."""
+"""Reading a class's annotations, or copying an instance, is not a change of the class (Python 3.14 adds entries)."""
 from fractions import Fraction
 import json
 import os
@@ -35,7 +35,7 @@ def _child(code):
 
 
 STATE = '''
-import json
+import copy, json, pickle
 from fractions import Fraction
 import anygeometry.exact_predicates as e
 def state():
@@ -47,6 +47,8 @@ rows = [state()]
 
 @pytest.mark.parametrize("use", [
     "read_all()", "Fraction.__annotations__", "e.Canonical.__annotations__", "e.Box.__annotate__",
+    "copy.copy(e.Canonical(1)); copy.copy(e.Box(Fraction(0), Fraction(1))); pickle.dumps(e.Canonical(1))",
+    "import copyreg; [copyreg._slotnames(c) for c in (e.Box, e.Canonical, Fraction)]",
     "import inspect; [inspect.get_annotations(c) for c in (e.Box, e.Canonical, Fraction)]"])
 def test_exact_arithmetic_stays_native(use):
     assert _child(STATE + use + "\nrows.append(state()); print(json.dumps(rows))") == [[True]*3]*2
@@ -54,7 +56,10 @@ def test_exact_arithmetic_stays_native(use):
 
 @pytest.mark.parametrize("change", [
     "e.Canonical.mul = lambda *a: None", "e.Canonical.extra = 1", "e.Canonical.__annotations__ = {'a': int}",
-    "del e.Canonical.__annotations__", "Fraction.extra = 1",
+    "del e.Canonical.__annotations__", "Fraction.extra = 1", "e.Box.__slotnames__ = []",
+    "e.Box.__slotnames__ = ['hi', 'lo']", "e.Box.__slotnames__ = ('lo', 'hi')", "e.Box.__slotnames__ = None",
+    "e.Canonical.__slotnames__ = ['a']", "Fraction.__slotnames__ = []",
+    "import copyreg; copyreg._slotnames(e.Box).append('a')",
     "del Fraction.__annotations__", "e.Box.extra = 1", "e.Box.width = None"])
 def test_a_real_class_change_is_still_seen(change):
     before, after = _child(STATE + "read_all()\n" + change + "\nrows.append(state()); print(json.dumps(rows))")
@@ -70,6 +75,9 @@ before = p._sampling_anchor_context()
 read_all()
 same = p._sampling_anchor_context() == before
 from anygeometry.surface_capabilities import JacobianBounds
+import copyreg
+copyreg._slotnames(JacobianBounds)
+same = same and p._sampling_anchor_context() == before
 JacobianBounds.extra = 1
 changed = p._sampling_anchor_context() != before
 memory = True
@@ -106,3 +114,35 @@ def test_settling_is_stable_and_runs_no_producer():
     assert dict(vars(Plain)) == first and vars(Plain)["__annotations_cache__"] == {}
     assert not ran
     metadata.settle_annotations(int, object)            # static types: nothing to settle
+
+
+def test_the_slot_names_are_those_copyreg_writes():
+    """For every library class with slots, on a copy of its rule that stores nothing."""
+    import copyreg
+    import anygeometry
+    classes = {value for name, module in list(sys.modules.items()) if name.startswith("anygeometry")
+               for value in vars(module).values() if isinstance(value, type)}
+    checked = 0
+    for cls in classes:
+        stored = vars(cls).get("__slotnames__")
+        had = "__slotnames__" in vars(cls)
+        if had:
+            assert tuple(stored) == metadata.derived_slot_names(cls)
+            continue
+        expected = metadata.derived_slot_names(cls)
+        assert tuple(copyreg._slotnames(cls)) == expected
+        if "__slotnames__" in vars(cls):
+            assert len(metadata.class_entries(cls)) == len(vars(cls))-1
+            del cls.__slotnames__
+            checked += 1
+    assert checked or not classes
+
+
+def test_no_caller_comparison_runs_on_a_foreign_slot_name():
+    class Name(str):
+        def __eq__(self, other):
+            raise AssertionError("compared")
+        __hash__ = str.__hash__
+    namespace = {"a": 1, "__slotnames__": [Name("lo"), Name("hi")]}
+    assert metadata.entry_count(namespace, ("lo", "hi")) == 2
+    assert metadata.entry_count({**namespace, "__slotnames__": ["lo", "hi"]}, ("lo", "hi")) == 1

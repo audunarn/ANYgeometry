@@ -6,6 +6,7 @@ classes and normalized integer parts, and with the type and message of any excep
 tests also show which route ran: plain native charts and boxes take the integer route (no ``_linear`` call), every
 other representation and every replaced name takes the original route (three ``_linear`` calls, as the oracle).
 """
+import copyreg
 import random
 import sys
 from fractions import Fraction as F
@@ -368,13 +369,18 @@ def test_a_refusing_subtraction_refuses_as_the_original(monkeypatch, entry):
     assert outcome(entry, chart, WORLD) == outcome(legacy, chart, WORLD) == expected[0]
 
 
-def test_a_warmed_host_with_slotnames_declines_the_gate_and_the_fixture_restores_the_kernel(monkeypatch):
+def test_a_warmed_host_with_slotnames_keeps_the_kernel_and_a_wrong_value_declines_the_gate(monkeypatch):
     chart, expected = stored(), snap(trim._local_point(stored(), WORLD))
     assert "__slotnames__" not in vars(F)                                              # hidden by ``native_classes``
     with monkeypatch.context() as patch:
-        patch.setattr(F, "__slotnames__", [], raising=False)                           # what a planner capture adds
+        assert copyreg._slotnames(F) == ["_numerator", "_denominator"]                 # what a copy or a planner adds
+        patch.setattr(F, "__slotnames__", vars(F)["__slotnames__"])
+        assert predicates._native_values()
+        assert profiled(loop._published_point, chart, WORLD) == (("ok", expected), 0)  # the kernel
+        patch.setattr(F, "__slotnames__", [])                                          # not the value Python writes
         assert not predicates._native_values()                                         # the production gate declines
         assert profiled(loop._published_point, chart, WORLD) == (("ok", expected), 3)
+    del F.__slotnames__
     assert "__slotnames__" not in vars(F) and predicates._native_values()
     assert profiled(loop._published_point, chart, WORLD) == (("ok", expected), 0)      # the kernel, not the fallback
 

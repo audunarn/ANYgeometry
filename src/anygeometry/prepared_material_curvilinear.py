@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from ._class_metadata import settle_annotations
+from ._class_metadata import class_entries, settle_annotations
 from .errors import GeometryError
 from .identity import EntityHandle
 from .nurbs import NurbsSurface, CurveOnSurface, _IDENTITY, _float_up
@@ -1723,8 +1723,8 @@ def _sampling_anchor_context():
         namespace = type.__getattribute__(cls,'__dict__')
         if any(type(name) is not str for name in namespace):
             raise GeometryError('boundary sampling anchor calculator context changed')
-        namespaces.append((id(cls),cls,tuple((name,id(namespace[name]),namespace[name])
-            for name in sorted(namespace))))
+        namespaces.append((id(cls),cls,tuple((name,id(value),value)
+            for name,value in sorted(class_entries(cls),key=lambda entry: entry[0]))))
     methods = []
     for cls in classes:
         for name,value in type.__getattribute__(cls,'__dict__').items():

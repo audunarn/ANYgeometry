@@ -57,7 +57,7 @@ contract._cold_warm_body(level)
 report=dict(scope='clean-child-exact-PI-reuse-unit',level=level,scenario=scenario,
     executable=sys.executable,version=sys.version,origin=ep.__file__,
     original_positive_body_executed=True,pristine_reuse_guard_admitted=True)
-if scenario=='derived_metadata':
+if scenario in ('derived_metadata','wrong_metadata'):
     original={cls:dict(vars(cls)) for cls in (ep.Box,ep.Fraction,ep.Canonical)}
     slots=copyreg._slotnames(ep.Box)
     assert slots==['lo','hi'] and type(slots) is list
@@ -65,16 +65,18 @@ if scenario=='derived_metadata':
     for cls,namespace in original.items():
         assert all(vars(cls).get(name) is value for name,value in namespace.items())
         if cls is not ep.Box:assert set(vars(cls))==set(namespace)
-    assert ep._pi_cache_key(ep.Canonical(level)) is None
+    if scenario=='wrong_metadata':ep.Box.__slotnames__=['lo']
+    reused=scenario=='derived_metadata'
+    assert (ep._pi_cache_key(ep.Canonical(level)) is not None) is reused
     oracle=ep.Canonical(level);expected=contract.legacy_pi(oracle)
     cold,warm=ep.Canonical(level),ep.Canonical(level)
     assert cold.pi()==warm.pi()==expected
-    assert cold._pi is not warm._pi
+    assert (cold._pi is warm._pi) is reused
     assert cold.operations==warm.operations==oracle.operations
     assert cold.pi() is cold._pi and warm.pi() is warm._pi
     assert cold.operations==warm.operations==oracle.operations
     with contract.pytest.raises(AttributeError):warm._pi.lo=contract.Fraction(0)
-    report.update(guard_after_metadata=ep._pi_cache_key(cold),
+    report.update(guard_admitted_after_metadata=ep._pi_cache_key(cold) is not None,
         identity_reused_after_metadata=cold._pi is warm._pi,
         changed_namespace_keys=['__slotnames__'],operations=oracle.operations,
         exact_interval=[[expected.lo.numerator,expected.lo.denominator],
@@ -120,10 +122,11 @@ def test_cold_warm_intervals_and_charges_are_exact(level,tmp_path,request):
 
 
 @pytest.mark.parametrize('level',[0,2,4])
-def test_real_derived_metadata_declines_reuse_with_exact_legacy_accounting(level,tmp_path,request):
-    report=_run_pi_child(tmp_path,request,level,'derived_metadata')
-    assert report['guard_after_metadata'] is None
-    assert report['identity_reused_after_metadata'] is False
+@pytest.mark.parametrize('scenario,reused',[('derived_metadata',True),('wrong_metadata',False)])
+def test_only_the_slot_names_python_writes_keep_reuse_with_exact_legacy_accounting(level,scenario,reused,tmp_path,request):
+    report=_run_pi_child(tmp_path,request,level,scenario)
+    assert report['guard_admitted_after_metadata'] is reused
+    assert report['identity_reused_after_metadata'] is reused
     assert report['changed_namespace_keys']==['__slotnames__']
 
 
