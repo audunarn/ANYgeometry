@@ -19,7 +19,7 @@ import pathlib
 import numpy as np
 import pytest
 
-from anygeometry._corner_contact_certificate import corner_contact_certificate
+from anygeometry._corner_contact_certificate import corner_contact_certificate, corner_witness
 from anygeometry.analytic_supports import _REACH_MARGIN, undecidable_contact
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.batch_intersections import (UNDECIDABLE_CONTACT, _corner_witness, _pair_paths, _pair_paths_exact,
@@ -28,6 +28,7 @@ import os
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+from anygeometry.r4_trim_membership import TrimMembershipRefusal
 from anygeometry.surfaces import Cylinder
 
 DATA = pathlib.Path(__file__).resolve().parent / "data" / "tripod_strip_corner_pair.json"
@@ -129,6 +130,33 @@ def _refuses_as_main(first, second, tolerance, *, off_support=False):
             assert reasons == set(_PINNED_REASONS[name])
 
 
+_CLOSURE = "angular_loop_closure: declared consecutive endpoints cannot close within the band"
+
+
+def _refuses_on_face_104(first, second, tolerance, reason):
+    """Since PR 70 face 104's trim itself is refused, before the pair certificate is asked (decision 207 item 4):
+    main's path and the S1 entry both raise that typed refusal, in both operand orders, and record no contact.
+    The S1 witness no longer reached there is asked directly at the corner points: it still refuses the pair, for
+    the reasons pinned for this test."""
+    name = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+    corner = np.asarray(first.boundaries[0][1].curve.end)
+    for a, b in ((first, second), (second, first)):
+        contacts = []
+        for call in (lambda: _run(a, b, tolerance), lambda: _witnessed(a, b, tolerance, contacts)):
+            with pytest.raises(TrimMembershipRefusal) as error:
+                call()
+            assert str(error.value) == f"R4 trim membership refused on face 104: {reason}"
+        assert contacts == []
+        contact, reasons = undecidable_contact(a.support, b.support, tolerance=tolerance), []
+        for point, reach in zip(contact.points, contact.reaches):
+            if np.linalg.norm(np.asarray(point)-corner) < 1e-3:
+                witness, why = corner_witness(a, b, tuple(float(x) for x in point), max(_REACH_MARGIN*reach, tolerance),
+                                              tolerance, tolerance)
+                assert witness is None
+                reasons.append(why)
+        assert set(reasons) == set(_PINNED_REASONS[name])
+
+
 def _map_curves(domain, change):
     """``domain`` with every boundary curve replaced by ``change(curve)``."""
     loops = tuple(tuple(replace(path, curve=change(path.curve)) for path in loop) for loop in domain.boundaries)
@@ -204,7 +232,7 @@ def test_a_contact_point_that_is_not_a_corner_still_refuses():
     loop[loop.index(line)] = replace(line, curve=moved)
     broken = MaterialDomain(second.face_id, second.support, (tuple(loop),)+second.boundaries[1:])
     assert not _corner_witness(first, broken, point, 1e-3, tolerance)
-    _refuses_as_main(first, broken, tolerance)
+    _refuses_on_face_104(first, broken, tolerance, _CLOSURE)
 
 
 _DIRECTION = np.array([1., 2., 3.])/math.sqrt(14.)
@@ -222,7 +250,10 @@ def test_a_corner_vertex_moved_off_the_contact_refuses(delta):
     loop[index] = replace(line, curve=LinePath(tuple(line.curve.start),
                                                tuple(np.asarray(line.curve.end)+delta*_DIRECTION)))
     broken = MaterialDomain(second.face_id, second.support, (tuple(loop),))
-    _refuses_as_main(first, broken, tolerance)
+    if delta > tolerance:
+        _refuses_on_face_104(first, broken, tolerance, _CLOSURE)        # the open corner is wider than the band
+    else:
+        _refuses_as_main(first, broken, tolerance)
 
 
 @pytest.mark.parametrize("delta", [1e-9, 1e-8, 1e-7])
@@ -256,7 +287,7 @@ def test_a_stored_branch_ray_shared_by_both_corners_refuses():
     loop[index] = replace(loop[index], curve=replace(arc, sweep_angle=-arc.sweep_angle))
     touching = MaterialDomain(second.face_id, second.support, (tuple(loop),))
     assert not _corner_witness(first, touching, point, 5e-3, tolerance)
-    _refuses_as_main(first, touching, tolerance)
+    _refuses_on_face_104(first, touching, tolerance, _CLOSURE)
 
 
 def test_an_edge_entering_the_reach_ball_refuses():
@@ -512,7 +543,7 @@ def test_a_chart_sweep_beyond_one_turn_refuses():
     first, second, tolerance = _extended_104(math.pi/2+1.4, 7.)
     for point, reach in _required(first, second, tolerance):
         assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is None
-    _refuses_as_main(first, second, tolerance)
+    _refuses_on_face_104(first, second, tolerance, "input_range: B6")   # sweeps beyond one turn (decision 50)
 
 
 def test_a_stored_gap_on_a_ray_level_of_the_ball_refuses():
@@ -521,7 +552,7 @@ def test_a_stored_gap_on_a_ray_level_of_the_ball_refuses():
     first, second, tolerance = _extended_104(gap_at=-.0018477590600099294)
     for point, reach in _required(first, second, tolerance):
         assert corner_contact_certificate(first, second, point, _REACH_MARGIN*reach, tolerance) is None
-    _refuses_as_main(first, second, tolerance)
+    _refuses_on_face_104(first, second, tolerance, _CLOSURE)
 
 
 def test_the_extended_face_without_gap_or_chart_change_keeps_its_certificate():
@@ -532,8 +563,10 @@ def test_the_extended_face_without_gap_or_chart_change_keeps_its_certificate():
 
 
 def test_main_angle_snapping_on_a_huge_radius_refuses():
-    """Radius 1e8, start 0, sweep 1: main snaps azimuths within 64 eps of the start (metres at this radius), so
-    its boundary-inclusive membership puts points 8e-7 from the corner in both faces."""
+    """Radius 1e8, start 0, sweep 1: main snapped azimuths within 64 eps of the start (metres at this radius), so
+    its boundary-inclusive membership put points 8e-7 from the corner in both faces. The probe is outside both
+    (6.1e-7 and 1.4e-7 from their boundaries, tolerance 1e-9): face 1 answers so since PR 70, face 2 refuses, and
+    the corner has no certificate."""
     r = 1e8
     support = replace(_CYLINDER, radius=r, start_angle=0., sweep_angle=1.)
     corner = (r, 0., 0.)
@@ -551,5 +584,22 @@ def test_main_angle_snapping_on_a_huge_radius_refuses():
         return MaterialDomain(i, support, ((ArrangementPath(c), ArrangementPath(LinePath(x, y)), ArrangementPath(d)),))
     a, b = big(1, -70, -50), big(2, -30, -10)
     probe = LinePath((r, 0., 8e-7), (r, 0., 8e-7))
-    assert a.contains(probe, 0., _TOL) and b.contains(probe, 0., _TOL)
+    for domain, gap in ((a, 6.13e-7), (b, 1.39e-7)):
+        # the distance of the probe to the face's triangle in (y, z), and that it is outside; the arcs' height
+        # over their chords is below 1e-11 here
+        arc, line = domain.boundaries[0][0].curve, domain.boundaries[0][1].curve
+        triangle = [np.asarray(p)[1:] for p in (corner, line.start, line.end)]
+        q = np.array((0., 8e-7))
+        sides, distances = [], []
+        for p, e in zip(triangle, triangle[1:]+triangle[:1]):
+            sides.append((e[0]-p[0])*(q[1]-p[1])-(e[1]-p[1])*(q[0]-p[0]))
+            distances.append(np.linalg.norm(q-p-np.clip((q-p) @ (e-p)/((e-p) @ (e-p)), 0., 1.)*(e-p)))
+        assert not (min(sides) >= 0 or max(sides) <= 0)
+        assert min(distances) == pytest.approx(gap, rel=1e-2) and min(distances) > 100*_TOL
+        assert type(arc) is EllipticArc
+    assert a.contains(probe, 0., _TOL) is False
+    with pytest.raises(TrimMembershipRefusal) as error:
+        b.contains(probe, 0., _TOL)
+    assert str(error.value) == ("R4 trim membership refused on face 2: angular_loop_membership: lift, closure or "
+                                "boundary band could not be certified")
     assert corner_contact_certificate(a, b, corner, _R, _TOL) is None

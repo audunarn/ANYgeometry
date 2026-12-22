@@ -16,6 +16,7 @@ from anygeometry.predicates import IntersectionKind
 from anygeometry.joint_edges import query_joint_edge
 from anygeometry.r4_angular_patch import experimental_angular_patch
 from anygeometry.rational_conic_span import RationalConicSpan
+from anygeometry.r4_support_events import R4SupportRefusal
 from anygeometry.r4_trim_membership import TrimMembershipRefusal, experimental_trim_membership
 
 
@@ -475,8 +476,9 @@ def test_projected_trim_alone_cannot_certify_contact():
 def test_nearby_concentric_supports_do_not_enter_exact_coincidence():
     fixture = Sectors()
     a,b = fixture.face(QUARTER),fixture.face(NEXT, radius=5+2**-34)
-    with experimental_trim_membership(), pytest.raises(TrimMembershipRefusal, match="tolerance-only"):
-        fixture.paths(a,b,tol=.01)
+    with experimental_trim_membership(), pytest.raises(R4SupportRefusal) as refusal:
+        fixture.paths(a,b,tol=.01)              # the support stage refuses, before any trim is asked
+    assert str(refusal.value) == "parallel cylinder support coincidence is tolerance-only"
 
 
 def test_default_batch_dispatch_still_calls_legacy_rectangle_admission(monkeypatch):
