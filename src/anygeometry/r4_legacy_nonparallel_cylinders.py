@@ -1453,6 +1453,51 @@ def certified_support(first, second, records, events, transition, tolerance, ang
     return _with_caller(check, body)
 
 
+#: The event kinds that lie on an edge of the first and of the second patch.
+_EDGES_1 = frozenset({"window1_start", "window1_end", "cap1_lower", "cap1_upper"})
+_EDGES_2 = frozenset({"window2_start", "window2_end", "cap2_lower", "cap2_upper"})
+
+
+def certified_missing_contacts(first, second, record, tolerance, check, nodes):
+    """The legacy record with the one exact corner contact it omits, proved, or None (owner decision 207, item 1).
+
+    The producer looks for isolated points only at fold transitions, so it omits the single point two patches share
+    where their edges cross. That point is added (the float nearest its enclosure's midpoint; nothing published is
+    moved or removed) and the unchanged certificate proves the whole record. Admitted, else None (the refusal stands):
+
+    * the round verdict has exactly one isolated contact and the record no point. Two contacts may be closer than the
+      planner's merge distance, and that comparison depends on the order of the pair (Codex r2);
+    * the contact lies on an edge (window or cap) of both patches. The seam of a full turn is no edge;
+    * the record has no curve, or the contact is a published curve's end (within ``tolerance / 2``, the certificate's
+      reach), so the joint carries it. No distance to the inside of a curve is decided here.
+
+    A failure of the caller's ``check`` is re-raised as itself."""
+    from .analytic_supports import SupportIntersection
+    from .errors import GeometryError
+
+    def body(guard):
+        try:
+            prepared, legacy = _prepared(first, second, guard), record()
+            verdict = prepared.verdict
+            if len(verdict.isolated) != 1 or legacy.points:
+                return None
+            ((index, branch),) = verdict.isolated
+            box, kinds = prepared.points[index][branch], verdict.events[index].tags[branch]
+            edges_1 = _EDGES_1-{"window1_start", "window1_end"} if verdict.closed_turn else _EDGES_1
+            if box is None or not (kinds & edges_1 and kinds & _EDGES_2):
+                return None
+            limit = (exact(tolerance)/2)**2
+            if legacy.curves and not any(_matches(tuple(curve.evaluate(t)), [(0, box, False)], limit)
+                                         for curve in legacy.curves for t in (0., 1.)):
+                return None
+            point = tuple(float((side.lo+side.hi)/2) for side in box)
+            completed = SupportIntersection(curves=legacy.curves, points=(point,))
+            return certify_nonparallel_pair(first, second, completed, tolerance, guard, nodes=nodes).published()
+        except GeometryError:
+            return None
+    return _with_caller(check, body)
+
+
 def _point(engine, src, boxes, box, zs):
     """Enclosure of ``Y = o2 + num / S + z a1`` over a ``tau`` box (``zs = z S``)."""
     e = engine
