@@ -765,10 +765,9 @@ def _on_directrix_wall(data, chart, point, inverse, tolerance):
     y = [sum(inverse[i][j]*point[j] for j in range(3))+inverse[i][3]-data.origin[i] for i in range(3)]
     base = [sum(vector[i]*u**k for k, vector in enumerate(data.power)) for i in range(3)]
     gap, d = [a-b for a, b in zip(y, base)], data.direction
-    along = sum(a*b for a, b in zip(gap, d))/sum(b*b for b in d)
-    gap = [a-along*b for a, b in zip(gap, d)]
-    world = [sum(_scalar(data.transform[i][j])*gap[j] for j in range(3)) for i in range(3)]
-    return sum(v*v for v in world) <= tolerance*tolerance
+    gap, d = ([sum(_scalar(data.transform[i][j])*v[j] for j in range(3)) for i in range(3)] for v in (gap, d))
+    along = sum(a*b for a, b in zip(gap, d))/sum(b*b for b in d)        # the foot on the ruling's world image
+    return sum((a-along*b)**2 for a, b in zip(gap, d)) <= tolerance*tolerance
 
 
 def _chart_position(curve, station):
@@ -918,7 +917,7 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
     def station_of(root, end=None):
         """The float station of a contact: the inverted chart position (``end`` for a box that reaches past it), else,
         where its point is not proved to stand for the contact, 1/2 beside it (a both_sine chart changes its fold
-        anchor there), a float next to it or a station main proposed, nearest first."""
+        anchor there), a float next to it, or a station main proposed or a chart end, nearest first."""
         station = _chart_station(curve, (root.lo+root.hi)/2) if end is None else end
         beside = [station]
         for direction in (0., 1.):
@@ -926,7 +925,7 @@ def _exact_branch_stations(data, other, other_form, world_form, published, roots
             beside += [step, nextafter(step, direction)]
         if curve.parameterization == "both_sine" and abs(station-.5) <= STATION_MERGE:
             beside.insert(1, .5)
-        beside += sorted(published, key=lambda item: abs(item-station))
+        beside += sorted({*published, 0., 1.}, key=lambda item: (abs(item-station), item))
         return next((item for item in beside if stands_for(item, root)), station)
 
     window = Fraction(curve._angle_tolerance() if data.angular else 1e-12)/abs(data.sweep)

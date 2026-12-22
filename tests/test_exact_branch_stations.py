@@ -195,6 +195,26 @@ def test_a_station_main_proposed_is_tried_where_the_inverted_position_is_not_pro
         certify_branch_support(curve, plane, 2.**-42, (), lambda: None)
 
 
+def test_a_chart_end_is_tried_for_a_contact_in_the_chart_next_to_it():
+    # Codex r2 (decision 213) finding 1: the fold contact lies in the chart, and only the end's point is proved for it
+    h, d = 2.**-46, 2.**-95
+    wall = BezierRuledSupport(((0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)), (0., 0., 1.))
+    second = QuadricSupport("general", matrix=(0.,)*8+(1.,), linear=(-.5, 0., 0.), constant=d)
+    curve = BezierQuadricCurve._make(wall, second, 0., 1., 1, "left_square")
+    other = QuadricSupport("general", matrix=(0.,)*8+(1.,), linear=(0., 0., -h/2), constant=0.)
+    assert curve.roots_on(other, tolerance=h/32) == (0., math.sqrt(h*h+d))
+
+
+def test_the_distance_to_a_sheared_wall_is_measured_in_the_world():
+    # Codex r2 (decision 213) finding 2: a shear along the ruling, both evaluated points exactly on their contacts
+    a, b = .5, .5+2.**-46
+    wall = BezierRuledSupport(((0., 0., 0.), (1.5, 0., 0.), (3., 0., 0.)), (0., 0., 1.))
+    curve = BezierQuadricCurve(wall, QuadricSupport("plane", (0., 0., 0.), (0., 0., 1.)), 0., 1.).transformed(
+        ((1., 0., 0., 0.), (0., 1., 0., 0.), (32., 0., 1., 0.), (0., 0., 0., 1.)))
+    stations = curve.roots_on(_pair(a, b), tolerance=5e-17)
+    assert [curve.evaluate(station)[0] for station in stations] == [a, b]
+
+
 def test_an_end_of_main_is_kept_only_for_a_contact_beyond_it():
     # Codex r1 finding 4: main's matcher lets an end stand for a contact beyond it, and so does the exact list
     curve = _line()
