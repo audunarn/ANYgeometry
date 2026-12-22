@@ -214,6 +214,7 @@ def test_codex_p1_model_with_aligned_supports_applies():
     model, _first = _codex_p1_model(0., 0.)
     plan = plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
     assert len(plan.face_contacts) == 4
+    assert all(contact.world_tolerance == 1e-9 for contact in plan.face_contacts)
     apply_intersections(model, plan, policy=ConnectionIntent.CONNECT)
     assert _face_contact_attachments(model) and model.validate_topology() == ()
 
@@ -256,7 +257,9 @@ def test_codex_original_p1_repro_still_refuses():
         residual = _face_contact_residual(model, face_id, station, model.face_local_uv(face_id, station))
         assert residual == pytest.approx(1.2e-9, rel=1e-6)
     before = to_dict(model)
-    with pytest.raises(GeometryError, match='R4 trim membership refused on face 1: partial_trim_source'):
+    with pytest.raises(GeometryError) as refusal:
         plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+    assert str(refusal.value) == ("intersection batch face:1/face:2: R4 trim membership refused on face 1: "
+                                  "partial_trim_source: partial material loop lacks an admitted source certificate")
     assert not _face_contact_attachments(model)
     assert to_dict(model) == before

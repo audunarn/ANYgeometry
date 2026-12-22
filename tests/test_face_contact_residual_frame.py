@@ -130,8 +130,10 @@ def test_parameterized_face_contact_off_its_support_is_refused():
         model.set_face_parameterization(face_id, CoonsSurface())
     assert model.validate_topology() == ()
     before = to_dict(model)
-    with pytest.raises(GeometryError, match='R4 trim membership refused on face 1: angular_loop_membership') as refusal:
+    with pytest.raises(GeometryError) as refusal:
         plan_intersections(model, tuple(model.faces), policy=ConnectionIntent.CONNECT)
+    assert str(refusal.value) == ("intersection batch face:1/face:4: R4 trim membership refused on face 1: "
+                                  "angular_loop_membership: lift, closure or boundary band could not be certified")
     assert isinstance(refusal.value.__cause__, TrimMembershipRefusal)
     assert not _face_contact_attachments(model)
     assert to_dict(model) == before

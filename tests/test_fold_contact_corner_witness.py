@@ -19,7 +19,7 @@ import pathlib
 import numpy as np
 import pytest
 
-from anygeometry._corner_contact_certificate import corner_contact_certificate
+from anygeometry._corner_contact_certificate import corner_contact_certificate, corner_witness
 from anygeometry.analytic_supports import _REACH_MARGIN, undecidable_contact
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.batch_intersections import (UNDECIDABLE_CONTACT, _corner_witness, _pair_paths, _pair_paths_exact,
@@ -135,7 +135,11 @@ _CLOSURE = "angular_loop_closure: declared consecutive endpoints cannot close wi
 
 def _refuses_on_face_104(first, second, tolerance, reason):
     """Since PR 70 face 104's trim itself is refused, before the pair certificate is asked (decision 207 item 4):
-    main's path and the S1 entry both raise that typed refusal, in both operand orders, and record no contact."""
+    main's path and the S1 entry both raise that typed refusal, in both operand orders, and record no contact.
+    The S1 witness no longer reached there is asked directly at the corner points: it still refuses the pair, for
+    the reasons pinned for this test."""
+    name = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" ")[0]
+    corner = np.asarray(first.boundaries[0][1].curve.end)
     for a, b in ((first, second), (second, first)):
         contacts = []
         for call in (lambda: _run(a, b, tolerance), lambda: _witnessed(a, b, tolerance, contacts)):
@@ -143,6 +147,14 @@ def _refuses_on_face_104(first, second, tolerance, reason):
                 call()
             assert str(error.value) == f"R4 trim membership refused on face 104: {reason}"
         assert contacts == []
+        contact, reasons = undecidable_contact(a.support, b.support, tolerance=tolerance), []
+        for point, reach in zip(contact.points, contact.reaches):
+            if np.linalg.norm(np.asarray(point)-corner) < 1e-3:
+                witness, why = corner_witness(a, b, tuple(float(x) for x in point), max(_REACH_MARGIN*reach, tolerance),
+                                              tolerance, tolerance)
+                assert witness is None
+                reasons.append(why)
+        assert set(reasons) == set(_PINNED_REASONS[name])
 
 
 def _map_curves(domain, change):
@@ -586,6 +598,8 @@ def test_main_angle_snapping_on_a_huge_radius_refuses():
         assert min(distances) == pytest.approx(gap, rel=1e-2) and min(distances) > 100*_TOL
         assert type(arc) is EllipticArc
     assert a.contains(probe, 0., _TOL) is False
-    with pytest.raises(TrimMembershipRefusal, match="face 2: angular_loop_membership"):
+    with pytest.raises(TrimMembershipRefusal) as error:
         b.contains(probe, 0., _TOL)
+    assert str(error.value) == ("R4 trim membership refused on face 2: angular_loop_membership: lift, closure or "
+                                "boundary band could not be certified")
     assert corner_contact_certificate(a, b, corner, _R, _TOL) is None
