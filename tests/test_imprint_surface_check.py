@@ -9,7 +9,9 @@ import math
 import numpy as np
 import pytest
 
-from anygeometry import GeometryError, GeometryModel, apply_imprint, plan_imprint, query_intersection
+from anygeometry import (GeometryError, GeometryModel, apply_imprint, batch_intersections, plan_imprint,
+                         query_intersection)
+from anygeometry.batch_intersections import IntersectionBatchPolicy
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import EllipseDirectrix
 from anygeometry.model import OrientedEdge
@@ -83,3 +85,48 @@ def test_an_imprint_with_near_points_is_applied(policy):
     edges = [e for e in model.edges.values() if type(e.curve) is QuadricIntersectionCurve]
     assert edges
     assert all(np.isfinite(model.sample_edge(e.id, np.linspace(0, 1, 9))).all() for e in edges)
+
+
+def apply_with_budget(budget, callback=None):
+    """The good model, planned freely and applied with the given predicate budget."""
+    model, walls, pipes = wall_and_pipe(10, 6, .5, .3, .3)
+    operands = (model.handle("face", walls[0]), model.handle("face", pipes[0]))
+    plan = batch_intersections.plan_intersections(model, operands, policy=IntersectionBatchPolicy())
+    batch_intersections.apply_intersections(
+        model, plan, policy=IntersectionBatchPolicy(max_predicates=budget, cancellation_check=callback))
+    return model
+
+
+def fits(budget):
+    try:
+        apply_with_budget(budget)
+    except GeometryError as error:
+        assert "budget exhausted" in str(error)
+        return False
+    return True
+
+
+def test_the_check_spends_none_of_the_predicate_budget(monkeypatch):
+    check = batch_intersections.require_new_edges_on_supports
+    monkeypatch.setattr(batch_intersections, "require_new_edges_on_supports", lambda model, before, check: None)
+    low, high = 0, 1
+    while not fits(high):
+        low, high = high, 2 * high
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if fits(middle) else (middle, high)
+    monkeypatch.setattr(batch_intersections, "require_new_edges_on_supports", check)
+    assert fits(high)
+
+
+def test_the_check_honours_cancellation(monkeypatch):
+    check, entered = batch_intersections.require_new_edges_on_supports, []
+
+    def wrapped(model, before, cancelled):
+        entered.append(True)
+        check(model, before, cancelled)
+
+    monkeypatch.setattr(batch_intersections, "require_new_edges_on_supports", wrapped)
+    with pytest.raises(GeometryError, match="application cancelled"):
+        apply_with_budget(None, callback=lambda: bool(entered))
+    assert entered

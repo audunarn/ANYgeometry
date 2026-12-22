@@ -4061,11 +4061,13 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
     tolerance = model.tolerance.length
     joint_ids = set(plan.existing_cap_edges)
     examined = 0
+    def check_cancelled():
+        if policy.cancellation_check is not None and policy.cancellation_check():
+            raise GeometryError("intersection application cancelled")
     def check():
         nonlocal examined
         examined += 1
-        if policy.cancellation_check is not None and policy.cancellation_check():
-            raise GeometryError("intersection application cancelled")
+        check_cancelled()
         if policy.max_predicates is not None and examined > policy.max_predicates:
             raise GeometryError("intersection application budget exhausted")
     earlier_quadric_edges = quadric_edges(model)
@@ -4825,8 +4827,9 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                                         lambda edge: (model.edges[edge].start, model.edges[edge].end),
                                         model.vertex_position, check, expected=expected)
         # Decision 220: the detached candidate (or the caller's transaction) is refused when a new quadric
-        # edge computes points off its supports. Last, so every split and replaced edge is seen.
-        require_new_edges_on_supports(model, earlier_quadric_edges, check)
+        # edge computes points off its supports. Last, so every split and replaced edge is seen. It honours
+        # cancellation and spends none of the predicate budget.
+        require_new_edges_on_supports(model, earlier_quadric_edges, check_cancelled)
         check()
     change_set=model.last_change_set
     reused=model.revision == plan.revision
