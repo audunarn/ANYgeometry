@@ -639,8 +639,14 @@ class Canonical:
         return _reused(self, "sincos", x)
 
     def _sincos_uncached(self, x) -> tuple[Box, Box]:
-        x = self.box(x)
+        x = self.box(x)             # may run the caller's code (a float subclass's ``__float__``) ...
         pi = self.pi()
+        # ... so the gate is decided only now, on every call (no caller-made "trusted" shortcut). It runs no engine
+        # code: a native engine (``_function_key``) whose omitted helpers are all the import-time objects
+        # (``_sincos_helpers_native``). A failed gate or any decline of the integer route keeps the statements below.
+        if (_function_key(self) is not None and _sincos_helpers_native()
+                and (result := _sincos_on_grid(self, x, pi)) is not None):
+            return result
         half = self.div(pi, 2)
         quotient = self.div(x, half)
         low = math.floor(quotient.lo + Fraction(1, 2))
@@ -799,7 +805,10 @@ def _atan_terminal_on_grid(engine, xl, xh, *, finish=False):
 
 
 def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
-    """The loop of ``Canonical._sincos_uncached`` for the reduced interval [rl, rh] (scaled)."""
+    """The loop of ``Canonical._sincos_uncached`` for the reduced interval [rl, rh] (scaled).
+
+    ``magnitude`` None (the native routes, whose engine the caller's gate accepted) closes with the integer padding;
+    a ``Fraction`` magnitude keeps the original padding through ``engine._remainder_padding`` and ``engine.add``."""
     g, bits, charge = engine.grid, engine.bits, engine._charge
     pl = ph = g                                        # power = 1
     series = [0, 0, 0, 0]                              # cosine lo, hi, sine lo, hi
@@ -819,12 +828,94 @@ def _sincos_series_on_grid(engine, quadrant, magnitude, rl, rh):
         mk *= m
         # tail = (m / g) ** (n + 1) / (n + 1)! <= 1 / (16 g)  <=>  m ** (n + 1) <= (n + 1)! * 2 ** (bits * n - 4)
         if n > 3 and mk <= fact << (bits * n - 4):
-            pad = engine._remainder_padding(magnitude ** (n + 1) / fact)
-            sine = engine.add(Box(Fraction(series[2], g), Fraction(series[3], g)), pad)
-            cosine = engine.add(Box(Fraction(series[0], g), Fraction(series[1], g)), pad)
+            if magnitude is None:
+                # The stop test proves the remainder is 0 (m == 0) or in (0, 1 / (16 g)], so each padding add moves
+                # an end outward by exactly ``int(m != 0)`` grid units: the two adds (sine, then cosine) are charged
+                # and the Fraction tail, its two padded sums and their roundings are not built.
+                charge()
+                charge()
+                pad = int(m != 0)
+                sine = Box(Fraction(series[2] - pad, g), Fraction(series[3] + pad, g))
+                cosine = Box(Fraction(series[0] - pad, g), Fraction(series[1] + pad, g))
+            else:
+                pad = engine._remainder_padding(magnitude ** (n + 1) / fact)
+                sine = engine.add(Box(Fraction(series[2], g), Fraction(series[3], g)), pad)
+                cosine = engine.add(Box(Fraction(series[0], g), Fraction(series[1], g)), pad)
             return ((sine, cosine), (cosine, engine.neg(sine)),
                     (engine.neg(sine), engine.neg(cosine)), (engine.neg(cosine), sine))[quadrant % 4]
     raise _BudgetExhausted()
+
+
+def _sincos_on_grid(engine, x, pi):
+    """The reduction and series of ``Canonical._sincos_uncached`` on integers, or None before any charge.
+
+    Only for an engine the caller's gate accepted (native, as ``_function_key``). Every rounded primitive of the
+    original reduction is the outward rounding of one exact rational, and floor and ceiling do not depend on its
+    representation, so for an ordered plain ``x`` below 2**32 and an ordered grid ``pi`` with a positive half each
+    one is an integer formula (``v`` stands for ``v / g``; ``g`` is a power of two):
+
+    1. half = div(pi, 2):         [PL >> 1, (PH + 1) >> 1]
+    2. quotient = div(x, half):   floor(xl g g / hh or hl by the sign of xl), ceil(xh g g / hl or hh by the sign of xh)
+    3. mul(low, half):            [low hl, low hh] for low >= 0, else [low hh, low hl]
+    4. sub(x, .):                 floor(xl g) - mul.hi, ceil(xh g) - mul.lo (an integer shift commutes with the rounding)
+
+    where low = floor(quotient + 1/2) must be the same at both ends and the reduced magnitude at most 4/5. A decline
+    (None) comes before any charge, so the original statements, which refuse or take the general route, run unchanged;
+    after it the four charges are made in the order of the original primitives and the series charges itself."""
+    found = _sincos_reduction(engine, x, pi)
+    if found is None:
+        return None
+    for _ in range(4):                                 # div, div, mul, add
+        engine._charge()
+    return _sincos_series_on_grid(engine, found[0], None, found[1], found[2])
+
+
+def _sincos_reduction(engine, x, pi):
+    """``(quadrant, rl, rh)``, the scaled reduction of steps 1.-4. of ``_sincos_on_grid``, or None (its decline).
+
+    Pure integer arithmetic: nothing is charged and no engine state is written (``grid`` and ``bits`` are read)."""
+    xp, pp = _box_parts(x), _box_parts(pi)
+    g, bits = engine.grid, engine.bits
+    if xp is None or pp is None or g % pp[1] or g % pp[3]:
+        return None
+    xln, xld, xhn, xhd = xp
+    if abs(xln) >> 32 >= xld or abs(xhn) >> 32 >= xhd:
+        return None
+    hl, hh = (pp[0] * (g // pp[1])) >> 1, (pp[2] * (g // pp[3]) + 1) >> 1
+    if hl <= 0:
+        return None
+    gg, half = g << bits, g >> 1
+    low = (xln * gg // (xld * (hh if xln >= 0 else hl)) + half) >> bits
+    if low != (-(-(xhn * gg) // (xhd * (hl if xhn >= 0 else hh))) + half) >> bits:
+        return None
+    ml, mh = (low * hl, low * hh) if low >= 0 else (low * hh, low * hl)
+    rl, rh = xln * g // xld - mh, -(-(xhn * g) // xhd) - ml
+    if 5 * max(abs(rl), abs(rh)) > 4 * g:
+        return None
+    return low, rl, rh
+
+
+def _sincos_stop(bits, rl, rh):
+    """The pass count ``j`` at which ``_sincos_series_on_grid`` stops for the scaled reduction [rl, rh], else None.
+
+    Its pass ``n`` (``j = n + 1``) stops when ``n > 3`` and ``m ** j <= j! << (bits * n - 4)``, m the largest scaled
+    absolute bound: the first ``5 <= j <= 4 * bits`` with ``m ** j <= j! << (bits * (j - 1) - 4)``. The loop runs
+    out (``_BudgetExhausted``) when there is none."""
+    m, power, fact = max(abs(rl), abs(rh)), 1, 1
+    for j in range(1, 4 * bits + 1):
+        power *= m
+        fact *= j
+        if j > 4 and power <= fact << (bits * (j - 1) - 4):
+            return j
+    return None
+
+
+def _sincos_charges(engine, x, pi):
+    """The operations ``_sincos_on_grid(engine, x, pi)`` charges when it returns a result: 4 (reduction) + 3 per series
+    pass + 2 (padding) = ``6 + 3 * j``; None where it declines or the series runs out. Nothing is charged or stored."""
+    found = _sincos_reduction(engine, x, pi)
+    stop = None if found is None else _sincos_stop(engine.bits, found[1], found[2])
+    return None if stop is None else 6 + 3 * stop
 
 
 # Only immutable precision constants are shared. Preserve custom evaluators,
@@ -837,6 +928,17 @@ _NATIVE_CANONICAL_VALUES = tuple(value for _, value in _NATIVE_CANONICAL_NAMESPA
 _CANONICAL_ENTRIES = (derived_slot_names(Canonical), frozenset(_NATIVE_CANONICAL_NAMES))
 _NATIVE_GRID_BITS = grid_bits
 _NATIVE_EXACT = exact
+# The module-level helpers the original ``_sincos_uncached`` statements reach (through ``div``, ``mul``, ``floor`` and
+# the series) and the integer route skips, as import-time objects. ``_sincos_helpers_native`` compares the current
+# ones by identity (an immutable tuple, no caller code), so a replaced helper is called by the original statements.
+_SINCOS_HELPER_VALUES = (math.floor, _plain_grid, _ordered_parts, _native_values, _box_parts, _outward, _div_outward,
+                         _mul_outward, _grid_multiples, _sincos_series_on_grid, _sincos_reduction)
+
+
+def _sincos_helpers_native() -> bool:
+    """No helper the original sincos statements would call has been replaced (``math.floor`` is read as they read it)."""
+    return all(map(is_, (math.floor, _plain_grid, _ordered_parts, _native_values, _box_parts, _outward, _div_outward,
+                         _mul_outward, _grid_multiples, _sincos_series_on_grid, _sincos_reduction), _SINCOS_HELPER_VALUES))
 _PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}
 _PI_CACHE_LOCK = RLock()
 _MEMO_PI_CACHE: dict[tuple[int, int], tuple[Box, int]] = {}   # pi for planar_arcs memo engines only (RS-1)
@@ -1072,7 +1174,7 @@ def _reused(engine, name: str, x):
         return _thawed(frozen)
     record = _begin_record(engine)
     try:
-        result = uncached(engine, x)
+        result = uncached(engine, x)      # two arguments for a replaced original too: each decides its own gate
     finally:
         _end_record(record)
     # Store only a plain result, under an unchanged gate, when the engine's pi either stayed as it was or

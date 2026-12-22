@@ -23,6 +23,7 @@ from .exact_predicates import (Box, Canonical, Outcome, _BudgetExhausted, exact,
 from .line_ranges import LineRange
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 from .r4_angular_patch import require_single_turn
+from . import r4_native_partial_trim as _partial
 from .r4_native_partial_trim import _squared
 from .r4_default_ordering import StoredChart     # already imported at load by r4_native_partial_trim: no new cycle
 from .r4_oblique_cone_section import section_sincos
@@ -279,12 +280,16 @@ class _Span:
         """
         return self.uv_rho(engine, t)[:2]
 
-    def uv_rho(self, engine, t, *, radial=True):
+    def uv_rho(self, engine, t, *, radial=True, _line=None):
         """``uv_radial``, the box of the enclosed points' radii (``None``: on the support) and
         the part of the error that ``rho`` does not cover (a published point off an axis ray).
 
         ``radial=False`` leaves the radial error out (``None``): the walk measures clearance
-        from ``rho`` itself."""
+        from ``rho`` itself.
+
+        ``_line`` is private: the ``_LineStation`` that the default clearance walk (``AngularLoop._classify``) carries
+        for this span (``_line_uv_rho``). It only reaches the one place that forms a missing ``"points"`` entry
+        (``_points``); every other caller leaves it None and every call below is then made exactly as it always was."""
         if self.kind == "cylinder_branch":
             uv, error, rho, extra = self._cylinder_box(engine, t)
             if self.copy:
@@ -293,7 +298,8 @@ class _Span:
         key = ("uv_rho", engine.level, type(t.lo), t.lo, type(t.hi), t.hi, radial)
         found = self._memo.get(key)
         if found is None:
-            found = self._remember(key, self._uv_rho(engine, t, radial))
+            found = self._remember(key, self._uv_rho(engine, t, radial) if _line is None
+                                   else self._uv_rho(engine, t, radial, _line))
         return found
 
     def _cylinder_box(self, engine, t):
@@ -335,8 +341,9 @@ class _Span:
         self._memo[key] = value
         return value
 
-    def _uv_rho(self, engine, t, radial):
-        points = self._points(engine, t)
+    def _uv_rho(self, engine, t, radial, _line=None):
+        # Only the first read of the enclosure may form it (a miss); ``radial_parts`` below reads the entry just stored.
+        points = self._points(engine, t) if _line is None else self._points(engine, t, _line)
         lifted = points[0]
         # The lifted point is the very point of the span (an oblique line, an ellipse): its transverse part varies and
         # ``_lift_pair`` would not hit, so it is not asked and its slot is left as it is. A lifted ray (another
@@ -464,7 +471,7 @@ class _Span:
         """Chart-local enclosure of the span over ``t`` (a lifted ray stands in on an axis ray)."""
         return self._points(engine, t)[0]
 
-    def _points(self, engine, t):
+    def _points(self, engine, t, _line=None):
         """``(lifted, point, extra, rho)``: the enclosure to lift, the enclosure of the points
         themselves, a world distance bound between each point and a point of ``lifted``'s
         angle with the same radius and height, and a box of the points' radii (``None``: take
@@ -474,11 +481,16 @@ class _Span:
         stands in for the angle: ``extra`` is then twice the published deviation from the exact
         line (a point at distance d from a point on the ray is within 2d of the ray's point at
         its own radius), or ``None`` when the box holds the axis.
+
+        ``_line`` (private, see ``uv_rho``): on a memo miss the line station of the walk forms the enclosure
+        (``_line_enclose``) when it serves ``t``; it answers None, with nothing charged, otherwise, and ``_enclose``
+        runs as ever. The memo key, its entry and its eviction are the same either way.
         """
         key = ("points", engine.level, type(t.lo), t.lo, type(t.hi), t.hi)
         found = self._memo.get(key)
         if found is None:
-            found = self._remember(key, self._enclose(engine, t))
+            formed = None if _line is None else _line_enclose(self, _line, engine, t)
+            found = self._remember(key, self._enclose(engine, t) if formed is None else formed)
         return found
 
     def _enclose(self, engine, t):
@@ -579,17 +591,28 @@ class _Span:
         middle = angle+sweep*(t.lo+t.hi)/2
         width = abs(sweep)*(t.hi-t.lo)/2
         at = section_sincos(engine, middle) if middle else (engine.box(0), engine.box(1))
-        sine, cosine = (Box(max(-1, value.lo-width), min(1, value.hi+width)) for value in at)
-        point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
-                      for c, a, b in zip(center, u, v, strict=True))
+        # The enclosure and the radii polynomial run on integers (``_ellipse_point``, ``_ellipse_radii``) when the
+        # gate holds (nothing it reads runs caller code); a decline of either leaves its original statements.
+        native = _native_ellipse(engine)
+        point = _ellipse_point(center, u, v, at, width) if native else None
+        if point is None:
+            sine, cosine = (Box(max(-1, value.lo-width), min(1, value.hi+width)) for value in at)
+            point = tuple(interval._add(engine.box(c), interval._add(interval._scale(cosine, a),
+                                                                      interval._scale(sine, b)))
+                          for c, a, b in zip(center, u, v, strict=True))
         terms, slope = self._memo.get("rho terms") or self._remember("rho terms", _rho_terms(center, u, v))
-        s_m, c_m = at
-        double = (interval._sub(interval._square(c_m), interval._square(s_m)),
-                  interval._scale(interval._product(s_m, c_m), 2))
-        value = engine.box(terms[0])
-        for k, trig in zip(terms[1:], (c_m, s_m, *double), strict=True):
-            value = interval._add(value, interval._scale(trig, k))
-        rho = engine.sqrt(Box(max(0, value.lo-slope*width), max(0, value.hi+slope*width)))
+        # The point step (or its fallback) and the terms lookup may have run caller code (a replaced ``_remember``, a
+        # coefficient subclass): the gate is asked again, and a decline leaves the original statements below.
+        reach = _ellipse_radii(terms, slope, width, at) if native and _native_ellipse(engine) else None
+        if reach is None:
+            s_m, c_m = at
+            double = (interval._sub(interval._square(c_m), interval._square(s_m)),
+                      interval._scale(interval._product(s_m, c_m), 2))
+            value = engine.box(terms[0])
+            for k, trig in zip(terms[1:], (c_m, s_m, *double), strict=True):
+                value = interval._add(value, interval._scale(trig, k))
+            reach = Box(max(0, value.lo-slope*width), max(0, value.hi+slope*width))
+        rho = engine.sqrt(reach)
         if self.source is not None:
             ends = _published_span.float_parameters(t)
             if ends is not None and ends[0] == ends[1]:
@@ -813,6 +836,110 @@ def _segment_range(first, last, t):
     if dd and low*dd < -ad*step < high*dd:
         bottom = Fraction(cross*cross, common*common*dd)
     return Box(bottom, top)
+
+
+# ``_Span._ellipse`` on integers. Its enclosure and radii are sums of products of ordered boxes with plain ``Fraction``
+# coefficients, so every endpoint is a signed integer over one common denominator (the ``lcm`` of the operands': any
+# rational is taken, a binary one is the cheap case), formed as ``Fraction`` once. The extreme of each product is fixed
+# by the sign of the coefficient (``interval._scale``) or taken over the corners (``interval._product``), the square of a
+# box holding zero starts at zero (``interval._square``), and the clamps keep the original ends (``max(-1, ...)`` and the
+# like give the int itself on a tie, which only the radii box keeps: ``_ellipse_radii`` returns the int 0 where
+# ``max(0, ...)`` does). Nothing is rounded or narrowed. Anything the gate or a part does not take (``_native_ellipse``,
+# ``_ellipse_point`` and ``_ellipse_radii`` answer None) runs the original statements, which no integer step has changed
+# or charged: the engine is not touched here.
+_NATIVE_FRACTION_POW = next((value for name, value in _predicates._NATIVE_FRACTION_NAMESPACE if name == "__pow__"), None)
+_NATIVE_ENGINE_BOX = vars(_predicates._NATIVE_CANONICAL_CLASS).get("box")
+# ``interval.F`` is the ``Fraction`` that ``interval._square`` calls for a box through zero. The import-time helpers the
+# integer steps and their gate call are held here and called directly (never as ``_predicates.<name>`` or ``math.lcm``,
+# which a caller may have replaced: the original statements call none of them, so no replacement may run). The box
+# parts are ``_NATIVE_BOX_PARTS`` (below).
+_INTERVAL_NAMES = ("_add", "_sub", "_scale", "_product", "_square", "_ordered", "_box_parts", "Box", "F")
+_NATIVE_INTERVAL = tuple(vars(interval).get(name) for name in _INTERVAL_NAMES)
+_NATIVE_PLAIN_GRID = _predicates._plain_grid
+_NATIVE_VALUES = _predicates._native_values
+_LCM = math.lcm
+
+
+def _native_ellipse(engine):
+    """Whether the statements of ``_Span._ellipse`` between ``section_sincos`` and ``engine.sqrt`` run no caller code: a
+    native ``Canonical`` (``_plain_grid``) whose ``box`` is the import-time function, native ``Fraction`` and ``Box``
+    with their raw ``__sub__``, ``__pow__`` and (as ``_segment_rho``) ``__neg__``, ``__bool__`` and ``__rmul__``
+    entries (a clamp to -1 or 1 can leave a plain ``int`` for ``Fraction.__rmul__``), and the interval helpers and
+    ``interval.F`` they call. Raw class and module dictionary reads and identity tests only; the helpers of this
+    gate are the import-time objects, so a replaced one is never run."""
+    return (vars(_predicates).get("_native_values") is _NATIVE_VALUES and _NATIVE_PLAIN_GRID(engine) is not None
+            and _NATIVE_ENGINE_BOX is not None
+            and vars(type(engine)).get("box") is _NATIVE_ENGINE_BOX and "box" not in engine.__dict__
+            and _predicates.Box is Box and _predicates.Fraction is Fraction and _predicates.exact is exact
+            and _NATIVE_VALUES() and _native_subtraction() and _native_segment_operators()
+            and _NATIVE_FRACTION_POW is not None and vars(Fraction).get("__pow__") is _NATIVE_FRACTION_POW
+            and all(map(is_, map(vars(interval).get, _INTERVAL_NAMES), _NATIVE_INTERVAL)))
+
+
+def _ellipse_point(center, u, v, at, width):
+    """The point box of ``_Span._ellipse``: ``center + cos*u + sin*v`` per chart coordinate, with the sine and cosine
+    boxes of ``at`` widened by ``width`` and clamped to ``[-1, 1]``; else None. Taken for exact tuples of three native
+    ``Fraction`` (and the ordered boxes of ``_box_parts``), and when the clamped boxes stay ordered."""
+    if (type(center) is not tuple or type(u) is not tuple or type(v) is not tuple or len(center) != 3
+            or len(u) != 3 or len(v) != 3 or (type(at) is not tuple and type(at) is not list) or len(at) != 2):
+        return None
+    shape = _plain_parts((*center, *u, *v, width))
+    sine, cosine = map(_NATIVE_BOX_PARTS, at)
+    if shape is None or sine is None or cosine is None:
+        return None
+    numerators, denominators = shape
+    (sln, sld, shn, shd), (cln, cld, chn, chd) = sine, cosine
+    one = _LCM(sld, shd, cld, chd, denominators[9])                # the trig boxes' denominator
+    pad = numerators[9] * (one // denominators[9])
+    s_lo, s_hi = max(sln*(one//sld) - pad, -one), min(shn*(one//shd) + pad, one)
+    c_lo, c_hi = max(cln*(one//cld) - pad, -one), min(chn*(one//chd) + pad, one)
+    if s_lo > s_hi or c_lo > c_hi:
+        return None
+    common = _LCM(*denominators[:9])
+    scale = common * one
+    point = []
+    for i in range(3):
+        c = numerators[i] * (common // denominators[i])
+        a = numerators[i+3] * (common // denominators[i+3])
+        b = numerators[i+6] * (common // denominators[i+6])
+        base = c*one
+        low = base + (c_lo*a if a >= 0 else c_hi*a) + (s_lo*b if b >= 0 else s_hi*b)
+        high = base + (c_hi*a if a >= 0 else c_lo*a) + (s_hi*b if b >= 0 else s_lo*b)
+        point.append(Box(Fraction(low, scale), Fraction(high, scale)))
+    return tuple(point)
+
+
+def _ellipse_radii(terms, slope, width, at):
+    """The box ``_Span._ellipse`` takes the square root of: the range over ``at = (sine, cosine)`` of
+    ``A + B cos + C sin + D (cos^2 - sin^2) + E (2 sin cos)`` for ``terms = (A, B, C, D, E)``, widened by
+    ``slope * width`` and clamped below at the int 0 (as ``max(0, ...)``); else None."""
+    if (type(terms) is not tuple or len(terms) != 5 or (type(at) is not tuple and type(at) is not list)
+            or len(at) != 2):
+        return None
+    shape = _plain_parts((*terms, slope, width))
+    sine, cosine = map(_NATIVE_BOX_PARTS, at)
+    if shape is None or sine is None or cosine is None:
+        return None
+    numerators, denominators = shape
+    (sln, sld, shn, shd), (cln, cld, chn, chd) = sine, cosine
+    one = _LCM(sld, shd, cld, chd)
+    s_lo, s_hi, c_lo, c_hi = sln*(one//sld), shn*(one//shd), cln*(one//cld), chn*(one//chd)
+    cc, ss = sorted((c_lo*c_lo, c_hi*c_hi)), sorted((s_lo*s_lo, s_hi*s_hi))
+    c_square = (cc[0] if c_lo > 0 or c_hi < 0 else 0, cc[1])           # ``interval._square``
+    s_square = (ss[0] if s_lo > 0 or s_hi < 0 else 0, ss[1])
+    corners = (s_lo*c_lo, s_lo*c_hi, s_hi*c_lo, s_hi*c_hi)
+    d_lo, d_hi = c_square[0] - s_square[1], c_square[1] - s_square[0]       # cos^2 - sin^2
+    e_lo, e_hi = 2*min(corners), 2*max(corners)                              # 2 sin cos
+    common = _LCM(*denominators[:5])
+    a, b, c, d, e = (n * (common // m) for n, m in zip(numerators[:5], denominators[:5]))
+    low = (a*one*one + one*((b*c_lo if b >= 0 else b*c_hi) + (c*s_lo if c >= 0 else c*s_hi))
+           + (d*d_lo if d >= 0 else d*d_hi) + (e*e_lo if e >= 0 else e*e_hi))
+    high = (a*one*one + one*((b*c_hi if b >= 0 else b*c_lo) + (c*s_hi if c >= 0 else c*s_lo))
+            + (d*d_hi if d >= 0 else d*d_lo) + (e*e_hi if e >= 0 else e*e_lo))
+    scale = common * one * one
+    pad_n, pad_d = numerators[5] * numerators[6], denominators[5] * denominators[6]       # slope * width
+    low, high, scale = low*pad_d - pad_n*scale, high*pad_d + pad_n*scale, scale*pad_d
+    return Box(Fraction(low, scale) if low > 0 else 0, Fraction(high, scale) if high > 0 else 0)
 
 
 def _integer_image(origin, frame, world):
@@ -1125,7 +1252,10 @@ def _patch_helpers():
     """The cylinder patch reuses the angle at a different height. Check its skipped reads in both replay routes."""
     return (_local_patch, _radii, exact, _trig, _midpoint, section_sincos, interval._add, interval._scale,
             interval._product, interval.Box, vars(_predicates).get("_sincos_series_on_grid"),
-            vars(_predicates).get("_NATIVE_SINCOS"), vars(math).get("floor"))
+            vars(_predicates).get("_NATIVE_SINCOS"), vars(math).get("floor"),
+            # The grid sine and cosine and the reduction, stop and charge helpers that ``_StationHeight`` reads in place of it.
+            *map(vars(_predicates).get, ("_sincos_on_grid", "_sincos_helpers_native", "_sincos_reduction",
+                                         "_sincos_stop", "_sincos_charges")))
 
 
 _NATIVE_PATCH_HELPERS = _patch_helpers()
@@ -2334,23 +2464,37 @@ class AngularLoop:
             return None
         return _StationLedger(None, []) if gather else _StationLedger(dict(setup.stations), None)
 
-    def _setup_keep(self, token, ledger):
+    def _arc_ledger(self, setup):
+        """The ``_ArcLedger`` of this default walk, or None: as ``_setup_ledger`` for the elliptic stations. A capture
+        token (a tuple) GATHERS the walk's completed elliptic stations (``_setup_keep`` freezes them); the
+        ``_SetupProof`` the walk replayed, when it has any, indexes them in a map of THIS walk."""
+        gather = type(setup) is tuple
+        if not gather and (type(setup) is not _SetupProof or type(setup.arcs) is not tuple or not setup.arcs):
+            return None
+        if type(self) is not AngularLoop or not _setup_native() or not _native_chart(self.chart):
+            return None
+        return _ArcLedger(None, [], {}) if gather else _ArcLedger(dict(setup.arcs), None, None)
+
+    def _setup_keep(self, token, ledger, arcs=None):
         """After a successful gathering walk: freeze its station records (at most ``_STATION_RECORDS`` immutable
-        pairs) into the proof its own setup kept, ONCE, and only while the slot still holds that very setup (its key
-        object) with no stations. Nothing is kept for a refusal (this is not reached) or another proof. ``token`` is
-        a capture token of ``_setup_begin`` or None."""
-        if token is None or ledger is None or not ledger.taken:
+        pairs, and the elliptic ones of ``arcs``, at most ``_ARC_RECORDS``) into the proof its own setup kept, ONCE,
+        and only while the slot still holds that very setup (its key object) with no stations and no elliptic
+        records. Nothing is kept for a refusal (this is not reached) or another proof. ``token`` is a capture token
+        of ``_setup_begin`` or None."""
+        lines = ledger.taken if ledger is not None and ledger.taken else None
+        arcs = arcs.taken if arcs is not None and arcs.taken else None
+        if token is None or (lines is None and arcs is None):
             return
         slot = token[3]
         held = slot[0] if type(slot) is list and len(slot) == 1 else None
-        stations = tuple(ledger.taken)
+        stations, curves = tuple(lines or ()), tuple(arcs or ())
         # The walk registered first (its token); a mark made ``None`` since means another reader of this bound loop.
         # The mark is tested LAST, after the validation (``_frozen_value`` runs code a second reader can enter) and
-        # right before the publication.
-        if (type(held) is _SetupProof and held.key is token[0] and not held.stations and _frozen_value(stations)
-                and self._reader.get("reader") is not None):
+        # right before the publication. Both snapshots are validated by ONE ``_frozen_value`` call.
+        if (type(held) is _SetupProof and held.key is token[0] and not held.stations and not held.arcs
+                and _frozen_value((stations, curves)) and self._reader.get("reader") is not None):
             slot[0] = _SetupProof(held.key, held.count, held.seam, held.base, held.alias, held.ends, held.closed,
-                                  stations)
+                                  stations, curves)
 
     def _classify(self, engine, uv, tolerance, check, *, outer=None, far_runs=False, projected=False, closure=None):
         """``tolerance`` decides Boundary; clearance must exceed ``outer`` (default ``tolerance``); connector
@@ -2410,9 +2554,16 @@ class AngularLoop:
         # The line stations of this first default walk are kept in its proof, or replayed from an earlier proof's
         # (``_StationLedger``); every other walk has no ledger and calls ``uv_rho`` as it always did.
         ledger = self._setup_ledger(setup) if setup is not None else None
+        # The elliptic stations are kept apart from the line stations (``_ArcLedger``): same walk, own records.
+        arcs = self._arc_ledger(setup) if setup is not None else None
         # The projected measure (``classify``) drops every radial error, ray extra and off-support radius.
         keep = (lambda value: 0) if projected else (lambda value: value)
         far = [False]*len(spans)
+        # ``guard``: the height decision of a default native full-turn walk (no poll, not projected; ``_height_plan``).
+        # ``[False, None]``: its plan is formed once, at the first witnessed station (a short walk never pays for it);
+        # ``[None, None]``: not taken. The second slot is ``(engine, size of its instance dictionary, its pi)`` of the
+        # engine last shown native (``_StationHeight.far``, which also compares ``_height_watch`` at every decision).
+        guard = [False if full_turn and check is None and not projected else None, None]
         for group in groups:
             if len(group) > 1:
                 for position in group:
@@ -2435,9 +2586,22 @@ class AngularLoop:
         hull = [self._connector(engine, spans, position, check, projected)[0][0] for position in range(len(spans))] if cut else []
         for group in groups:
             span = spans[group[0]]
+            # An elliptic span replays its own records (``_arc_uv_rho``), every other span the line stations.
+            walker, owner = ((_arc_uv_rho, arcs) if arcs is not None and span.kind == "ellipse"
+                             else (_station_uv_rho, ledger))
             ((first, first_error), _), _ = self._span_ends(engine, spans, group[0], check, projected)
             _, ((last, last_error), _) = self._span_ends(engine, spans, group[-1], check, projected)
             connector, _, following, _, following_error = self._connector(engine, spans, group[-1], check, projected)
+            # A default native line walk (no poll, not projected, no ledger, one straight span) carries its line
+            # evaluator on THIS stack: after the first visit that does not clear (a short walk never pays for it),
+            # ``line`` is the group's immutable ``_LineStation`` (``_line_owner``; None: not served) and ``owner`` of
+            # ``_line_uv_rho``, which hands it to ``span.uv_rho`` as the private ``_line`` argument. Nothing is read
+            # from the context or kept anywhere else, so a nested walk (own call, own stack) never sees this one's.
+            # ``shown`` is the engine last shown native (``_line_pick``), checked again only when the walk's engine
+            # is another object (a renewal).
+            pending = (ledger is None and check is None and not projected and len(group) == 1
+                       and walker is _station_uv_rho and span.kind == "polynomial")
+            line = shown = None
             polygon.append(tuple(_midpoint(b) for b in first))
             todo = [(Fraction(0), Fraction(1), first, last, first_error, last_error, 0)]
             if len(group) > 1:
@@ -2461,9 +2625,10 @@ class AngularLoop:
                     # above, not one engine's operation count, bounds the walk.
                     engine = Canonical(engine.level)
                 lower, upper, left, right, left_error, right_error, depth = todo.pop()
+                if line is not None:
+                    walker, owner, shown = _line_pick(line, engine, shown, ledger)
                 try:
-                    box, _error, rho, extra = _station_uv_rho(ledger, span, group[0], engine,
-                                                              engine.box(lower, upper), False)
+                    box, _error, rho, extra = walker(owner, span, group[0], engine, engine.box(lower, upper), False)
                     box = _hull(box, left, right)
                     # The span box's own radii cover every point it stands for (the stations
                     # at its ends included), so clearance is measured off the support exactly.
@@ -2473,19 +2638,30 @@ class AngularLoop:
                         continue
                 except _BudgetExhausted:
                     pass
+                if pending:
+                    # The first visit did not clear: a walk of many visits follows. The owner is formed once here.
+                    pending, line = False, _line_owner(self, engine, span)
+                    if line is not None:
+                        walker, owner, shown = _line_pick(line, engine, shown, ledger)
                 middle = (lower+upper)/2
-                station, station_error, station_rho, station_extra = _station_uv_rho(
-                    ledger, span, group[0], engine, engine.box(middle), not projected)
+                station, station_error, station_rho, station_extra = walker(
+                    owner, span, group[0], engine, engine.box(middle), not projected)
                 # A station off the binary64 grid encloses the exact curve only: no published
                 # point witnesses it, so it may split the span but not certify a boundary
                 # (owner decisions 13 and 26; Codex rounds 7 and 8).
                 # Supported-range limit (owner decision 66): so Boundary is not certified at a station
                 # that only the exact curve reaches.
                 witnessed = span.witnessed(middle)
-                if witnessed and self._on_boundary(engine, uv, target, station, tolerance, keep(station_error)):
-                    self._setup_keep(proof, ledger)
+                if witnessed and guard[0] is False:
+                    guard[0] = _height_plan(self, engine, uv, tolerance, outer)
+                # A station whose height alone puts it beyond both bands: ``_on_boundary`` is False and ``_clear`` True
+                # (``_StationHeight``), whose charges are replayed; every other station runs the two statements below.
+                near = not (witnessed and guard[0] is not None
+                            and guard[0].far(guard, engine, station, station_error, station_rho, station_extra))
+                if witnessed and near and self._on_boundary(engine, uv, target, station, tolerance, keep(station_error)):
+                    self._setup_keep(proof, ledger, arcs)
                     return "Boundary"
-                if witnessed and not self._clear(
+                if witnessed and near and not self._clear(
                         engine, uv, station, outer, keep(station_error if station_rho is None else station_extra),
                         radii=None if projected else station_rho):
                     # A published point neither within the band nor clear of it: every box that
@@ -2500,7 +2676,7 @@ class AngularLoop:
             if not self._clear(engine, uv, connector, outer, keep(last_error+following_error)):
                 if any(self._on_boundary(engine, uv, target, end, tolerance, keep(error))
                        for end, error in ((last, last_error), (following, following_error))):
-                    self._setup_keep(proof, ledger)
+                    self._setup_keep(proof, ledger, arcs)
                     return "Boundary"
                 uncertain = True
         if uncertain:
@@ -2531,7 +2707,7 @@ class AngularLoop:
                     if inside:
                         raise _BudgetExhausted()
                     inside = True
-        self._setup_keep(proof, ledger)
+        self._setup_keep(proof, ledger, arcs)
         return "Interior" if inside else "Exterior"
 
     def _far_runs(self, spans, query, tolerance, outer, check=None):
@@ -3432,10 +3608,28 @@ class _SetupProof:
     # ``((position, lo, hi, radial), record)`` pairs, at most ``_STATION_RECORDS``, of the line stations the proof's
     # first walk completed (``_station_uv_rho``): frozen once by ``AngularLoop._setup_keep``, else empty.
     stations: tuple = ()
+    # ``((position, lo, hi, radial), record)`` pairs, at most ``_ARC_RECORDS``, of the elliptic stations the proof's first
+    # walk completed (``_arc_uv_rho``): its own field, independent of ``stations``; frozen once with them, else empty.
+    arcs: tuple = ()
 
 
 #: Most station records one proof keeps.
 _STATION_RECORDS = 64
+#: Most elliptic records one proof keeps, and most of them for one span position (so the first spans visited do not
+#: use the room of the others).
+_ARC_RECORDS = 256
+_ARC_PER_SPAN = 64
+
+
+class _ArcLedger:
+    """The elliptic stations of ONE default walk, local to it (never stored): ``taken`` the list (and ``counts`` the
+    per-position count) a gathering walk appends to (``replay`` None), or None for a walk that replays ``replay``, a
+    dict of the proof's records."""
+
+    __slots__ = ("replay", "taken", "counts")
+
+    def __init__(self, replay, taken, counts):
+        self.replay, self.taken, self.counts = replay, taken, counts
 
 
 class _StationLedger:
@@ -3517,6 +3711,114 @@ def _station_uv_rho(ledger, span, position, engine, t, radial):
         if lift is not None and _frozen_value(record := (state, engine.operations-before, points, found, *lift)):
             taken.append((key, record))
     return found
+
+
+def _arc_uv_rho(ledger, span, position, engine, t, radial):
+    """``span.uv_rho(engine, t, radial=radial)`` for an elliptic seam span of the clearance walk of a default full-turn
+    walk.
+
+    Without an ``_ArcLedger``, for any span but an exact ``_Span`` of an ``EllipticArc`` with a seam reference (no
+    fold side, no ``alias``; a reversed arc's bound copy is an exact ``_Span`` of an ``EllipticArc`` with no copy of its
+    own), for a ``t`` that is not a box of plain ``Fraction``, a ``radial`` that is not a ``bool``, a memo without room
+    for the entries (``_SPAN_MEMO``: no clearing can happen inside the call), or a ``t`` whose ``"points"`` or
+    ``"uv_rho"`` entry is already in a memo, it is exactly that call. A GATHERING walk calls it and, only when the call
+    formed its memo entries afresh (``"points"`` and ``"uv_rho"`` of the span, ``"points"`` of its reversed copy, each
+    with the ``"rho terms"`` that was absent) and left ``pi`` and the limit alone, keeps ``(engine state, operations
+    charged, copy, reference, entries of the span, entries of its copy, whether each held ``"rho terms"`` before,
+    result, lift)``, the lift being the one the call left in ``_lift_pair``'s slot (a new tuple, not a hit), or None for
+    a call that lifted the span's own point (``points[0] is points[1]``: the slot untouched). A REPLAYING walk, on a
+    record of the same span position, ``t``, ``radial``, engine state, copy and reference, and the same ``"rho terms"``
+    pre-state, charges the operations through ``_replay_charges`` (only if they fit), enters the entries in the order
+    the call does, rebinds the lift slot to this walk's reference and chart and returns the result; any other record
+    runs the call itself, so it falls at its own operation."""
+    if (type(ledger) is not _ArcLedger or type(span) is not _Span or span.kind != "ellipse"
+            or type(span.source) is not EllipticArc or span.reference is None or span.fold_side is not None
+            or span.alias is not None or type(span.copy) is not int or type(position) is not int
+            or type(t) is not Box or not _plain_fractions(t.lo, t.hi) or type(radial) is not bool):
+        return span.uv_rho(engine, t, radial=radial)
+    memo, slot, other, taken = span._memo, span._lift_memo, span.alias_span, ledger.taken
+    held_memo = None if other is None else other._memo
+    if (type(memo) is not dict or type(slot) is not list or len(slot) != 1 or len(memo)+3 > _SPAN_MEMO
+            or type(engine.operations) is not int
+            or (other is not None and (type(other) is not _Span or other.kind != "ellipse"
+                                       or type(other.source) is not EllipticArc or other.alias_span is not None
+                                       or other.fold_side is not None or type(held_memo) is not dict
+                                       or len(held_memo)+3 > _SPAN_MEMO))
+            or (taken is not None and (len(taken) >= _ARC_RECORDS or type(ledger.counts) is not dict
+                                       or ledger.counts.get(position, 0) >= _ARC_PER_SPAN))):
+        return span.uv_rho(engine, t, radial=radial)
+    lo, hi, level = t.lo, t.hi, engine.level
+    points_key = ("points", level, Fraction, lo, Fraction, hi)
+    found_key = ("uv_rho", level, Fraction, lo, Fraction, hi, radial)
+    if points_key in memo or found_key in memo or (other is not None and points_key in held_memo):
+        return span.uv_rho(engine, t, radial=radial)             # a memo hit: the call itself, nothing else is read
+    key, record = (position, lo, hi, radial), None
+    if taken is None:
+        # A walk with no record at a key runs the call before the engine state is read; the lookup runs only where the
+        # key's own ``Fraction`` hash and equality are native (as ``_station_uv_rho``).
+        if type(ledger.replay) is not dict or not _native_key_hashing():
+            return span.uv_rho(engine, t, radial=radial)
+        record = ledger.replay.get(key)
+        if record is None:
+            return span.uv_rho(engine, t, radial=radial)
+    state = _engine_state(engine)
+    if state is None or state[2] is None:
+        return span.uv_rho(engine, t, radial=radial)
+    terms = "rho terms" in memo, other is not None and "rho terms" in held_memo
+    if taken is None:
+        if type(record) is tuple and len(record) == 9:
+            held, charges, copy, reference, items, copies, before, found, lift = record
+            if (type(charges) is int and type(copy) is int and span.copy == copy and before == terms
+                    and type(items) is tuple and type(copies) is tuple and bool(copies) == (other is not None)
+                    and _bits_equal(held, state) and _bits_equal(reference, span.reference)
+                    and _plain_reference(span.reference) and _replay_charges(engine, charges)):
+                for name, value in items:
+                    memo[name] = value
+                for name, value in copies:
+                    held_memo[name] = value
+                if lift is not None:
+                    slot[0] = lift[0], span.reference, span.chart, lift[1], lift[2]
+                return found
+        return span.uv_rho(engine, t, radial=radial)
+    before, pi, size, copied, kept = engine.operations, engine._pi, len(memo), 0, slot[0]
+    if other is not None:
+        copied = len(held_memo)
+    found = span.uv_rho(engine, t, radial=radial)
+    after = slot[0]
+    if (engine._pi is pi and before <= engine.operations <= _predicates._MAX_OPERATIONS
+            and memo.get(found_key) is found and len(memo) > size and type(found) is tuple):
+        # One ``dict.copy`` each (atomic): another reader of a shared loop may fill the live memos meanwhile, and a
+        # record made of what it added is no call's own (``_arc_entries``), and the reader mark forbids its keeping.
+        items = tuple(memo.copy().items())[size:]
+        copies = () if other is None else tuple(held_memo.copy().items())[copied:]
+        # Exactly the entries the call makes: ``points`` and ``uv_rho`` of the span and, for a reversed arc, ``points``
+        # of its copy, each after the ``rho terms`` that was absent (a reversed arc's own are formed on a throwaway).
+        points = items[-2][1] if len(items) >= 2 else None
+        shape = (_arc_entries(items, (points_key, found_key), terms[0]) and items[-1][1] is found
+                 and len(found) == 4 and type(points) is tuple and len(points) == 4
+                 and (_arc_entries(copies, (points_key,), terms[1]) if other is not None else not copies))
+        lift = False                                        # no record: the slot is not the call's own
+        if shape and points[0] is points[1]:
+            lift = None if after is kept else False         # the span's own point: the slot stays as it was
+        elif (shape and after is not kept and type(after) is tuple and len(after) == 5
+              and after[1] is span.reference and after[2] is span.chart and type(after[3]) is int
+              and type(after[0]) is tuple and _bits_equal(after[0][:3], state)):
+            lift = after[0], after[3], after[4]
+        if (lift is not False and _frozen_value(
+                record := (state, engine.operations-before, span.copy, span.reference, items, copies, terms, found,
+                           lift))):
+            taken.append((key, record))
+            ledger.counts[position] = ledger.counts.get(position, 0)+1
+    return found
+
+
+def _arc_entries(items, tail, held):
+    """Whether the memo entries ``items`` a call added are ``tail`` (keys, in order, compared with ``_bits_equal``),
+    after at most the ``"rho terms"`` entry (only when the memo did not hold it before: ``held``)."""
+    head = len(items)-len(tail)
+    if head < 0 or head > 1 or not all(map(_bits_equal, (name for name, _ in items[head:]), tail)):
+        return False
+    return not head or (not held and type(items[0][0]) is str and items[0][0] == "rho terms")
 
 
 def _held_lift(span, engine, points, found, lift):
@@ -3658,10 +3960,13 @@ def _setup_dependencies():
         # The near-zero arctangent of ``_Span._lifted`` and the station replay of the clearance walk.
         _lifted_atan2, _near_zero_atan, _terminal_atan, _atan_unit, _native_atan_chain, _plain_reference,
         _station_uv_rho, _held_lift, _StationLedger, _SetupProof, _Span, LinePath,
+        _arc_uv_rho, _arc_entries, _ArcLedger, EllipticArc,
         _lift_chain_native, _NATIVE_BOX_PARTS, _native_lift_route,
         _native_key_hashing, interval._ordered, interval._box_parts, vars(math).get("lcm"),
         vars(_section).get("section_sincos"), vars(math).get("frexp"), vars(math).get("nextafter"),
-        vars(math).get("isfinite"),
+        vars(math).get("isfinite"), vars(math).get("inf"),
+        # The fused line stations of a default walk (``_line_enclose``) and what they read.
+        _line_owner, _line_stamp, _line_enclose, _line_plan, _line_pick, _line_uv_rho, _LineStation,
         # The line and arc publication the setup runs (raw module reads of static names; a name the module lacks reads
         # as ``None`` at both times) and its constants.
         *map(vars(_published_span).get, _PUBLISHED_DEPENDENCIES),
@@ -3680,6 +3985,409 @@ def _setup_native():
                     and all(vars(cls).get(name) is value for name, value in members)
                     for cls, members in _NATIVE_SETUP_MEMBERS)
             and _native_arithmetic())
+
+
+# ---------------------------------------------------------------- fused line stations of a default native walk
+#
+# ``_Span._enclose`` of a two-control ``LinePath`` span forms, per fresh station, the exact point over ``t``
+# (``_add`` / ``_scale``), the published range of ``LinePath.evaluate`` (``line_published_range``: the binary64
+# parameters in ``t``, ``fl(s + fl(t*fl(e - s)))`` at both ends), its image under the chart (``_published_point``:
+# the axis-aligned world box, each frame member taking the end its sign selects), the hull of both
+# (``_hull``) and the radii (``_segment_rho``), all on ``Fraction``. ``_LineStation`` forms the same numbers on integers:
+# every constant of the span (controls, source floats, chart origin and frame, widths, scale) is scaled once into a
+# plan; per call the parameter box gives two binary64 ends (``_up`` / ``_down`` decided on cross products), the six
+# published floats are scaled by one power of two, the image and the exact point are compared on integers and only the
+# six hull bounds, the radii argument and the result are normalised into ``Fraction``. The values equal the original
+# statements' (equal rationals are equal ``Fraction``).
+#
+# Charges and order. Of the engine calls of the original ``_enclose`` only two can be observed on a native engine:
+# ``engine.sqrt`` of the radii argument (the one charged operation; it is the call at which an exhausted budget
+# refuses) and, for a ray, ``engine.box`` of its two coordinates after it. The station makes exactly these two kinds of
+# calls, in that order, on the same arguments. The three ``engine.box`` of the exact point that the original makes
+# before the radii are NOT made: a native ``Canonical.box`` of a ``Fraction`` charges nothing, cannot refuse and keeps
+# no state, which is why the route requires the engine to be native (``_engine_state``: exactly ``Canonical``, its
+# import-time namespace, no instance attribute such as a ``box`` or ``sqrt`` hook). Before ``engine.sqrt`` nothing is
+# charged, so a station that refuses (the budget is exhausted there) leaves the engine's operations at the value the
+# original leaves them at; every case it does not serve returns None before anything is charged.
+#
+# Where the route lives. Not in any ambient state: ``AngularLoop._classify`` carries it on its own stack. Once the first
+# visit of a one-span group has not cleared (a short walk pays nothing), ``_line_owner`` shows the loop, the chart, the
+# engine, the span and every helper and class member of ``_setup_dependencies`` native once, and returns the group's
+# immutable ``_LineStation`` (None: not served). It is then the ``owner`` of ``_line_uv_rho``, which only passes it to
+# ``span.uv_rho`` as the private ``_line`` argument, down to the one miss of ``_Span._points`` that forms the enclosure
+# (``_line_enclose``). A walk with a ``check``, a projected walk, a walk with a ledger, a nested or ordinary caller of
+# ``uv_rho`` never has an owner, so every call is the original call with the original arguments. The walk's engine is
+# shown native again only when it is another object (``_line_pick``).
+#
+# Plain-input boundary. Taken only for an exact ``_Span`` of an exact ``LinePath`` whose ``start`` and ``end`` are the
+# class's own slots holding immutable tuples of three ``float`` or ``np.float64``, plain ``Fraction`` controls, chart
+# rows, widths and scale (``int`` or ``Fraction`` of ``int`` parts), and a parameter box inside [0, 1] that holds a
+# binary64 number. Anything else (a malformed or missing stored member included, whose own failure then comes from the
+# original statements, not from here) returns None, as does a span whose ends lie on the axis (the original raises its
+# ray refusals). The station is checked against the live objects it stands on at every call (identity of each stored
+# row, chart row and field, read only after the source and chart are shown to be the stamped ones), so a replaced
+# row is not served; it is immutable and lives on the stack of its group only.
+
+
+def _line_owner(loop, engine, span):
+    """The immutable ``_LineStation`` of ``span`` for the default clearance walk of ``loop`` on ``engine``, or None (the
+    span is not served). Everything the fused route relies on is shown native here, once: the helpers and class
+    members and operators of the setup (``_setup_native``), the loop, the chart and its rows, the engine."""
+    if type(loop) is not AngularLoop or type(span) is not _Span or not _setup_native():
+        return None
+    chart = loop.chart
+    if (span.chart is not chart or not _native_chart(chart) or _stored_rows(chart) is None
+            or _engine_state(engine) is None):
+        return None
+    stamp = _line_stamp(span)
+    plan = None if stamp is None else _line_plan(span, stamp)
+    return None if plan is None else _LineStation(span, chart, stamp, plan)
+
+
+def _line_stamp(span):
+    """The stored objects a line station is formed from, as ``_line_enclose`` compares them, or None. The source is
+    exactly a ``LinePath`` whose two row names are its own slot descriptors before any of its members is read; a member
+    that is not set (a malformed input) gives None here, so the original statements raise their own failure."""
+    source, chart = span.source, span.chart
+    members = vars(LinePath)
+    if (type(source) is not LinePath or type(members.get("start")) is not MemberDescriptorType
+            or type(members.get("end")) is not MemberDescriptorType):
+        return None
+    try:
+        return (span.coefficients, source, source.start, source.end, chart.origin, chart.frame, span.widths, span.scale)
+    except AttributeError:
+        return None
+
+
+def _line_pick(line, engine, shown, ledger):
+    """``(walker, owner, shown)`` for the next visit of a walk that holds the line station ``line``: ``_line_uv_rho``
+    while ``engine`` is native (shown once per engine object, ``shown`` the one last shown), else the walk's own
+    ``_station_uv_rho`` with its ``ledger``."""
+    if engine is shown or _engine_state(engine) is not None:
+        return _line_uv_rho, line, engine
+    return _station_uv_rho, ledger, None
+
+
+def _line_uv_rho(owner, span, position, engine, t, radial):
+    """``span.uv_rho(engine, t, radial=radial)`` of the default clearance walk, carrying the group's line station into
+    the one place that forms a missing enclosure; the same call (a memo hit, any other span) without it."""
+    if type(owner) is not _LineStation or owner.span is not span:
+        return span.uv_rho(engine, t, radial=radial)
+    return span.uv_rho(engine, t, radial=radial, _line=owner)
+
+
+def _line_enclose(span, owner, engine, t):
+    """``span._enclose(engine, t)`` of a two-control span from its walk's ``owner``, or None (the original statements
+    run; nothing was charged): the owner is another span's, the span, the chart or any stored object it stands on is not
+    the stamped one, the engine is not exactly ``Canonical``, or the station does not serve ``t``."""
+    if (type(owner) is not _LineStation or owner.span is not span or type(span) is not _Span
+            or type(engine) is not Canonical or span.chart is not owner.chart or span.reverse
+            or span.alias_span is not None or span.kind != "polynomial"):
+        return None
+    held = owner.stamp
+    source = span.source
+    if source is not held[1]:
+        return None                  # the stamped source was shown to be an exact LinePath; no member of another is read
+    chart = span.chart
+    try:
+        stamp = (span.coefficients, source, source.start, source.end, chart.origin, chart.frame, span.widths, span.scale)
+    except AttributeError:
+        return None
+    if not all(map(is_, stamp, held)):
+        return None
+    return owner.enclose(engine, t)
+
+
+def _line_plan(span, stamp):
+    """The scaled constants of a span's stamp for ``_LineStation.enclose``, or None where the span stays on the original
+    statements (anything not plain, an end on the axis of a ray, widths or scale not set)."""
+    coefficients, source, start, end, origin, frame, widths, scale = stamp
+    if (span.kind != "polynomial" or span.reverse or span.alias_span is not None or type(coefficients) is not tuple
+            or len(coefficients) != 2 or type(widths) is not tuple or len(widths) != 3
+            or not all(type(w) is int or _plain_fractions(w) for w in widths) or not _plain_fractions(scale)):
+        return None
+    first, last = coefficients
+    if type(first) is not tuple or type(last) is not tuple or len(first) != 3 or len(last) != 3:
+        return None
+    controls = _plain_parts((*first, *last))
+    if controls is None:
+        return None
+    common = math.lcm(*controls[1])
+    scaled = [n*(common//d) for n, d in zip(*controls)]
+    a, b = scaled[:3], scaled[3:]
+    steps = [y-x for x, y in zip(a, b)]
+    # ``_enclose``'s test of an exact ray through the axis (the same on the common denominator).
+    ray = None
+    if a[0]*b[1] == a[1]*b[0] and a[0]*b[0]+a[1]*b[1] >= 0:
+        if not ((a[0] or a[1]) and (b[0] or b[1])):
+            return None                    # an end on the axis: the apex refusals are the original's
+        ray = first[0], first[1]
+    # The evaluator's own floats (``_native_line_points``: exact tuples of three float / np.float64, magnitude bound).
+    if type(start) is not tuple or type(end) is not tuple or len(start) != 3 or len(end) != 3:
+        return None
+    floats = []
+    for value in (*start, *end):
+        if type(value) is not float and type(value) is not np.float64:
+            return None
+        value = float(value)
+        if not abs(value) <= _published_span._MAGNITUDE:
+            return None
+        floats.append(value)
+    # The chart rows (``_integer_image``).
+    if (type(origin) is not tuple or len(origin) != 3 or type(frame) is not tuple or len(frame) != 3
+            or any(type(row) is not tuple or len(row) != 3 for row in frame)):
+        return None
+    shifts, members = _plain_parts(origin), _plain_parts((*frame[0], *frame[1], *frame[2]))
+    if shifts is None or members is None:
+        return None
+    shift_common, member_common = math.lcm(*shifts[1]), math.lcm(*members[1])
+    offsets = [n*(shift_common//d) for n, d in zip(*shifts)]
+    weights = [n*(member_common//d) for n, d in zip(*members)]
+    rows = tuple((tuple((i, w) for i, w in enumerate(row) if w > 0), tuple((i, w) for i, w in enumerate(row) if w < 0),
+                  sum(w*o for w, o in zip(row, offsets))) for row in (weights[0:3], weights[3:6], weights[6:9]))
+    # ``_segment_range`` on the common denominator: |a + s d|^2 = (aa + 2 s ad + s^2 dd) / common^2.
+    segment = (a[0]*a[0]+a[1]*a[1], a[0]*steps[0]+a[1]*steps[1], steps[0]*steps[0]+steps[1]*steps[1],
+               a[0]*steps[1]-a[1]*steps[0])
+    planar = sum(widths[:2])
+    return (common, tuple(a), tuple(steps), segment, tuple(floats[:3]), tuple(e-s for s, e in zip(floats[:3], floats[3:])),
+            rows, shift_common, shift_common*member_common, ray, planar, 2*planar*scale)
+
+
+class _LineStation:
+    """An immutable evaluator of one span of ONE default walk (``span`` and its ``chart``; ``stamp``: the objects it was
+    formed from, compared by identity) and its ``plan`` (``_line_plan``). It lives on the stack of its group."""
+
+    __slots__ = ("span", "chart", "stamp", "plan")
+
+    def __init__(self, span, chart, stamp, plan):
+        object.__setattr__(self, "span", span)
+        object.__setattr__(self, "chart", chart)
+        object.__setattr__(self, "stamp", stamp)
+        object.__setattr__(self, "plan", plan)
+
+    def __setattr__(self, name, value):
+        raise AttributeError("a line station is immutable")
+
+    def enclose(self, engine, t):
+        """The ``(lifted, point, extra, rho)`` of ``_Span._enclose`` over ``t``, or None with nothing charged."""
+        parts = _NATIVE_BOX_PARTS(t)
+        if parts is None:
+            return None
+        ln, ld, hn, hd = parts
+        if ln < 0 or hn > hd:
+            return None                       # outside [0, 1]: ``_float_box`` refuses, the original runs
+        # The binary64 parameters in ``t`` (``_float_box``): ``_up`` of the lower and ``_down`` of the upper bound.
+        lo, hi = ln/ld, hn/hd
+        n, d = lo.as_integer_ratio()
+        if n*ld < ln*d:
+            lo = math.nextafter(lo, math.inf)
+        n, d = hi.as_integer_ratio()
+        if n*hd > hn*d:
+            hi = math.nextafter(hi, -math.inf)
+        if lo > hi:
+            return None                       # no binary64 parameter: the exact enclosure alone, the original runs
+        common, a, steps, (aa, ad, dd, cross), starts, deltas, rows, od, odf, ray, planar, extra = self.plan
+        # The published floats of both ends (finite: every stored magnitude is at most 2**1020), per coordinate the
+        # least and the greatest (``fl(s + fl(t*d))`` is monotone in ``t``), each as an integer over one 2**K.
+        ratios = []
+        for s, d in zip(starts, deltas):
+            x, y = s+lo*d, s+hi*d
+            ratios += (min(x, y).as_integer_ratio(), max(x, y).as_integer_ratio())
+        k = max(d.bit_length() for _, d in ratios)-1
+        world = [n << (k+1-d.bit_length()) for n, d in ratios]
+        # The exact point over ``t`` on one denominator ``common * step`` (``step`` the common one of both bounds).
+        step = math.lcm(ld, hd)
+        low, high = ln*(step//ld), hn*(step//hd)
+        point = []
+        for (positive, negative, constant), origin, slope in zip(rows, a, steps):
+            image_lo = od*(sum(w*world[2*i] for i, w in positive)+sum(w*world[2*i+1] for i, w in negative))-(constant << k)
+            image_hi = od*(sum(w*world[2*i+1] for i, w in positive)+sum(w*world[2*i] for i, w in negative))-(constant << k)
+            base = origin*step
+            exact_lo, exact_hi = (base+low*slope, base+high*slope) if slope >= 0 else (base+high*slope, base+low*slope)
+            scale, whole = odf << k, common*step
+            lower = (image_lo, scale) if image_lo*whole < exact_lo*scale else (exact_lo, whole)
+            upper = (image_hi, scale) if image_hi*whole > exact_hi*scale else (exact_hi, whole)
+            point.append(Box(Fraction(*lower), Fraction(*upper)))
+        point = tuple(point)
+        # ``_segment_range`` / ``_segment_rho``: the exact range of the radii squared, its root, the published widening.
+        at_low = aa*step*step+2*low*step*ad+low*low*dd
+        at_high = aa*step*step+2*high*step*ad+high*high*dd
+        scale = common*common*step*step
+        lower = Fraction(at_low, scale)
+        upper = lower if at_low == at_high else Fraction(at_high, scale)
+        top = lower if at_low >= at_high else upper
+        bottom = lower if at_low <= at_high else upper
+        if dd and low*dd < -ad*step < high*dd:
+            bottom = Fraction(cross*cross, common*common*dd)
+        rho = engine.sqrt(Box(bottom, top))
+        rho = Box(max(0, rho.lo-planar), rho.hi+planar)
+        if ray is None:
+            return point, point, 0, rho
+        x, y, _ = point
+        lifted = engine.box(ray[0]), engine.box(ray[1]), point[2]
+        if x.lo <= 0 <= x.hi and y.lo <= 0 <= y.hi:
+            return lifted, point, None, rho
+        return lifted, point, extra, rho
+
+
+# ----------------------------------------------------- height decision of a witnessed midpoint of a default walk
+#
+# At a witnessed midpoint the walk asks ``_on_boundary`` (a patch projection: ``_trig`` of the station's angle, the only
+# engine work it charges; ``_squared`` and the interval helpers are exact and charge nothing) and then ``_clear`` (whose
+# axial shortcut charges nothing once ``pi`` is made). On a native exact full-turn ``Cylinder`` of positive radius and
+# height both answers follow from the heights alone. Let g > 0 be the gap between the ordered v intervals of the query and
+# the station, h = chart.height > 0, e = metric error in [0, 1), and ``used`` the radial error that ``_clear`` is given
+# (``error`` without radii, else the ray extra; >= 0). The z part of the query target less the station's patch point is
+# the difference of two exact scalings by h, so every value in it has magnitude >= g h and its squared box has ``hi``
+# >= (g h)^2; the x and y parts add squares (hi >= 0), the sum is exact. So distance.hi >= (g h)^2, and
+#     (1 - e) (g h)^2 > (outer + used)^2        (the one test of ``far``)
+# gives, with 0 <= error <= tolerance <= outer (error <= tolerance: the margin tolerance - error is not negative, else
+# ``_on_boundary`` returns False before any projection and the replay below would charge what it does not):
+#   _on_boundary: (1 + e) distance.hi >= (1 - e) (g h)^2 > (outer + used)^2 >= outer^2 >= margin^2, so it is False (the
+#     query and the station differ in v, so the equality shortcut is not taken either);
+#   _clear: the v intervals are disjoint, ``radii.lo >= 0`` (checked), the support is a ``Cylinder`` of radius >= 0 and
+#     ``pi`` is made, so its axial shortcut returns True on the very inequality above (``outer + used`` is its band).
+# What is skipped is ``_trig(engine, angle)``, ``angle = [start, start] + u * sweep``, whose midpoint is theta = start +
+# sweep * mid(u). For theta == 0 it charges nothing. Otherwise ``section_sincos`` calls ``engine.sincos(theta)``: with
+# ``pi`` made and a native engine it is ``_sincos_on_grid``, which charges 4 (reduction) + 3 j (series passes) + 2
+# (padding) = 6 + 3 j (``exact_predicates._sincos_charges``; j is the terminal pass of ``_sincos_series_on_grid``). A
+# reduction that declines (an ambiguous quadrant, a magnitude past 4/5, |theta| >= 2**32: the original halves or
+# refuses) or a series that runs out is not decided here: nothing is charged and the two statements run. The charges
+# are replayed through ``_replay_charges`` (every one an ``engine._charge()``, so enclosing function records see them)
+# only when all of them fit the operation limit; else nothing is charged and the original refuses at its own operation.
+# Nothing is kept (no incomplete value); the loop's patch and trigonometric memos simply stay colder.
+# The plan lives on the stack of its walk (``guard``), nothing is ambient or global. It is shown native once per walk
+# (``_height_plan``); at every decision ``far`` compares the cheap part again (``_height_watch``: identities only, the
+# raw class and module entries, including the span's ``witnessed`` that the walk calls before each decision, which a
+# caller may replace to change arithmetic after the plan) and the engine's instance dictionary size and ``pi``, so a
+# replacement met mid-walk declines the decision (nothing charged) without running the full gate at every bisection.
+
+
+def _plain_number(value):
+    return type(value) is int or _plain_fractions(value)
+
+
+def _height_helpers():
+    """The objects the skipped statements of a height decision would have run, besides ``_patch_helpers``."""
+    return (_squared, vars(_partial).get("_squared"), vars(_partial).get("_sum_box"), interval._sub, interval._square,
+            _engine_state, _plain_number)
+
+
+def _height_watch_objects():
+    """What ``_StationHeight.far`` runs or stands on at every decision, besides ``_height_helpers`` and
+    ``_patch_helpers``, by raw reads (module and class dictionaries; nothing of a caller runs): the charge replay, the
+    plain checks, the arithmetic gates with the ``Fraction`` and ``Box`` names they read, ``Box`` equality (the skipped
+    ``_on_boundary`` compares the query with the station), the span's ``witnessed`` (the walk calls it before every
+    decision and a replacement may change arithmetic) and the chart's three class entries."""
+    found = vars(_predicates).get
+    return (_replay_charges, _plain_fractions, _native_arithmetic, _native_subtraction, _native_segment_operators,
+            found("_native_values"), found("Box"), found("Fraction"), Box, Fraction, vars(Box).get("__eq__"),
+            vars(_Span).get("witnessed"), *(vars(StoredChart).get(name) for name in ("support", "sweep", "height")))
+
+
+def _height_watch():
+    """The cheap part of the native gate, run at every decision (``_StationHeight.far``) and first at admission: every
+    object above, the helpers of the skipped statements and the loop's own members are still the import-time ones. The
+    identities are all compared (raw reads) before the one call it makes, ``_native_arithmetic``, so a replaced helper
+    is never run by the gate. What is shown once per walk (the loop, the chart's values, the engine, the whole setup) is
+    not read again here."""
+    members = vars(AngularLoop)
+    return (all(map(is_, _height_watch_objects(), _NATIVE_HEIGHT_WATCH))
+            and all(map(is_, _height_helpers(), _NATIVE_HEIGHT_HELPERS))
+            and all(map(is_, _patch_helpers(), _NATIVE_PATCH_HELPERS))
+            and all(members.get(name) is value for name, value in _NATIVE_HEIGHT_MEMBERS)
+            and _native_arithmetic())
+
+
+def _height_native():
+    """Whether every object the skipped ``_on_boundary`` and ``_clear`` would have run is the import-time one: the
+    helpers above, the loop's own members (class dictionary, no hook), the setup and grid sine and cosine. Every
+    identity is shown (``_height_watch``, ``_setup_native``, which includes the identity of ``_sincos_helpers_native``)
+    before ``_predicates._sincos_helpers_native`` is called, so a replacement of it is not newly run."""
+    return _height_watch() and _setup_native() and _predicates._sincos_helpers_native()
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _StationHeight:
+    """The constants of one default native walk's height decision (``_height_plan``): the chart's height, ``1 - e``,
+    start angle and sweep, the query's v bounds, the band ``tolerance`` and ``outer``."""
+    height: Fraction
+    factor: Fraction
+    start: Fraction
+    sweep: Fraction
+    low: Fraction
+    high: Fraction
+    tolerance: object
+    outer: object
+
+    def far(self, guard, engine, station, error, rho, extra):
+        """Whether the station is certainly beyond both bands by height alone (see above): then the charges of the
+        skipped ``_trig`` are replayed and True is returned. Otherwise False with nothing charged or changed."""
+        if type(station) is not tuple or len(station) != 2:
+            return False
+        u, v = station
+        if type(u) is not Box or type(v) is not Box:
+            return False
+        # The plan was shown native once; what a caller can change since (a replaced helper, ``witnessed``, a class
+        # entry) is compared here, by identity and before any helper is run, at every decision.
+        if not _height_watch():
+            return False
+        if not _plain_fractions(u.lo, u.hi, v.lo, v.hi) or u.lo > u.hi or v.lo > v.hi:
+            return False                # malformed, unordered or not plain: the two statements run on it
+        if v.lo > self.high:
+            gap = v.lo-self.high
+        elif v.hi < self.low:
+            gap = self.low-v.hi
+        else:
+            return False
+        used = error if rho is None else extra
+        if (not _plain_number(error) or not 0 <= error <= self.tolerance or not _plain_number(used) or used < 0
+                or not (rho is None or (type(rho) is Box and _plain_number(rho.lo) and rho.lo >= 0))):
+            return False
+        reach = gap*self.height
+        if self.factor*reach*reach <= (self.outer+used)**2:
+            return False
+        shown = guard[1]
+        if type(shown) is not tuple or shown[0] is not engine:
+            state = _engine_state(engine)
+            if state is None or state[2] is None:
+                return False            # not native, or ``pi`` unmade: the original statements make it where they do
+            # The engine shown native: its instance dictionary (a hook added since changes its size) and its ``pi``.
+            guard[1] = shown = engine, len(engine.__dict__), engine._pi
+        elif (type(engine) is not Canonical or type(engine.__dict__) is not dict or len(engine.__dict__) != shown[1]
+              or engine._pi is not shown[2] or type(engine.operations) is not int):
+            guard[1] = None             # changed since it was shown: shown again (or declined) at the next decision
+            return False
+        middle = self.start+self.sweep*((u.lo+u.hi)/2)
+        charges = 0
+        if middle:
+            charges = _predicates._sincos_charges(engine, Box(middle, middle), engine._pi)
+            if charges is None:
+                return False
+        return _replay_charges(engine, charges)
+
+
+def _height_plan(loop, engine, uv, tolerance, outer):
+    """The ``_StationHeight`` of the default walk of ``loop`` on ``engine`` for the query ``uv`` at ``tolerance`` and
+    ``outer``, or None (not taken). Shown native once per walk: the loop and its members, the chart (a native
+    ``StoredChart`` of a native ``Cylinder`` of one full turn, positive plain height and radius, ``e`` in [0, 1)), the
+    engine and every helper and class member the skipped statements run. The caller has shown: no poll, not projected."""
+    if type(loop) is not AngularLoop or not _height_native():
+        return None
+    chart = loop.chart
+    if not _native_chart(chart) or _engine_state(engine) is None:
+        return None
+    sweep, height, error = chart.sweep, chart.height, loop.metric_error
+    start, radius = exact(chart.support.start_angle), exact(chart.support.radius)
+    # The query's boxes: exactly ``Box`` (u too: the skipped ``_on_boundary`` compares the whole query with the station)
+    # of plain bounds in order, so no comparison of the plan or of the skipped statements can reach a caller's code.
+    if (type(uv) is not tuple or len(uv) != 2 or type(uv[0]) is not Box or type(uv[1]) is not Box
+            or not all(map(_plain_number, (uv[0].lo, uv[0].hi))) or uv[0].lo > uv[0].hi
+            or not _plain_fractions(sweep, height, error, start, radius, uv[1].lo, uv[1].hi) or uv[1].lo > uv[1].hi
+            or abs(sweep) < exact(tau) or not 0 < height or not 0 < radius or not 0 <= error < 1
+            or not _plain_number(tolerance) or not _plain_number(outer) or not 0 <= tolerance <= outer):
+        return None
+    return _StationHeight(height, 1-error, start, sweep, uv[1].lo, uv[1].hi, tolerance, outer)
 
 
 #: Keys of the clearance loop's ``_memo`` that ``certified_left_probe`` sets for its walks (and removes after them).
@@ -3894,6 +4602,13 @@ _NATIVE_SETUP_MEMBERS = tuple((owner, tuple((name, vars(owner).get(name)) for na
              "published_widths", "with_widths", "end_point", "_remember", "bind")),
     (AngularLoop, ("_seam_spans", "_chain", "_span_ends", "_connector", "_check_closure", "_setup_fresh",
                    "_setup_key", "_setup_begin", "_setup_replay", "_setup_end", "_classify", "_expire",
-                   "_setup_ledger", "_setup_keep", "_sole_reader", "_reader")),
+                   "_setup_ledger", "_arc_ledger", "_setup_keep", "_sole_reader", "_reader")),
     # The straight spans' source: its own two slots and evaluator (``_published_span._line_rows`` reads the slots).
     (LinePath, ("start", "end", "evaluate"))))
+# What the height decision (``_StationHeight``) skips beyond the setup's dependencies: the helpers of ``_height_helpers``
+# and the loop's own two decisions and the projection they call, as import-time objects (compared by identity).
+_NATIVE_HEIGHT_HELPERS = _height_helpers()
+_NATIVE_HEIGHT_MEMBERS = tuple((name, vars(AngularLoop).get(name))
+                               for name in ("_on_boundary", "_clear", "_patch", "_cylinder_patch"))
+# What ``_height_watch`` compares at every decision beyond those (``_height_watch_objects``, import-time).
+_NATIVE_HEIGHT_WATCH = _height_watch_objects()
