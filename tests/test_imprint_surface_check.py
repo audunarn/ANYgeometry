@@ -5,7 +5,9 @@ Next to a fold the curve evaluator loses precision, and main applied these impri
 units away from the pipe, or not finite.
 """
 import math
+import sys
 from dataclasses import replace
+from fractions import Fraction
 from types import SimpleNamespace
 
 import numpy as np
@@ -153,9 +155,14 @@ class Stored:
         return np.array(self.scalar, dtype=float)
 
 
-def refused(curve, ends=((1., 0., 0.), (0., 1., 0.))):
-    model = GeometryModel()
-    edge = model.add_line(model.add_point(*ends[0]), model.add_point(*ends[1]))
+def refused(curve, ends=((1., 0., 0.), (0., 1., 0.)), tolerance=None):
+    if tolerance is None:
+        model = GeometryModel()
+        edge = model.add_line(model.add_point(*ends[0]), model.add_point(*ends[1]))
+    else:                                                       # a stored tolerance alone
+        edge = 1
+        model = SimpleNamespace(edges={edge: SimpleNamespace(start=0, end=1)}, vertex_position=ends.__getitem__,
+                                tolerance=SimpleNamespace(effective_surface_residual=lambda size: tolerance))
     try:
         _imprint_surface_check._require_on_supports(model, edge, curve)
     except GeometryError as error:
@@ -207,6 +214,29 @@ def test_coordinates_too_large_to_square():
     assert refused(Stored(along, plane((0., 0., 1.)), (big, 119., 0.)), ends)
     # computed points so far apart that their distance has no square
     assert not refused(Stored(FLOOR, FLOOR, (big, big, 0.)))
+
+
+def test_the_largest_tolerance_is_no_overflow():
+    assert not refused(Stored(FLOOR, FLOOR, (0., 0., 2.0 ** 1023)), tolerance=sys.float_info.max)
+
+
+def test_the_floats_about_a_point_are_not_lost_in_the_tolerance():
+    # the plane x = 1 + 2**-1073 is two of the smallest floats beyond the tolerance of the point x = 0
+    zero = (Fraction(0),) * 3
+    form = ((zero, zero, zero), (Fraction(1, 2), Fraction(0), Fraction(0)), -1 - Fraction(1, 2 ** 1073))
+    beyond = SimpleNamespace(exact_relative=lambda origin: form)
+    assert not refused(Stored(FLOOR, beyond, (0., 0., 0.)), tolerance=1.)
+
+
+def test_a_cone_near_its_apex_is_checked_on_the_frame_its_curve_is_built_on():
+    # the stored axis has not exactly unit length; the apex is the origin and the ring is far from it
+    radius = 2.0 ** 20
+    ruled = RuledSupport((0.6 * radius, 0.8 * radius, 0.), (0.6, 0.8, 0.), (0., 0., 1.), radius, 1.)
+    curve = QuadricIntersectionCurve(ruled, QuadricSupport("plane", (0.009375, 0., 0.), (1., 0., 0.)), -.5, 1.)
+    model = GeometryModel()
+    edge = model.add_curve(model.add_point(*curve.evaluate(0.)), model.add_point(*curve.evaluate(1.)), curve)
+    require_new_edges_on_supports(model, {}, lambda: None)
+    assert edge in quadric_edges(model)
 
 
 def test_a_transformed_curve_is_checked_as_it_evaluates():

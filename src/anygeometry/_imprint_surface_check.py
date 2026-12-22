@@ -15,7 +15,7 @@ from fractions import Fraction
 import numpy as np
 
 from .errors import GeometryError
-from .quadric_algebra import _inverse3
+from .quadric_algebra import RuledSupport, _inverse3
 from .quadric_curves import IDENTITY, QuadricIntersectionCurve
 
 # Both ends of the chart as close as floats allow, where rounding next to a fold grows, and the interior.
@@ -55,21 +55,39 @@ def _require_on_supports(model, identifier, curve):
     corners += [points[index] for index in _INTERIOR]
     size = math.hypot(*(max(axis) - min(axis) for axis in zip(*corners)))
     tolerance = model.tolerance.effective_surface_residual(min(size, sys.float_info.max))
-    forms = [_integer_form(support, curve.transform) for support in (curve.first.quadric(), curve.second)]
+    forms = [_integer_form(form, curve.transform)
+             for form in (_first_form(curve.first), curve.second.exact_relative((0., 0., 0.)))]
     checked = set()
     for parameter, point in zip(parameters, points):
         if point in checked:
             continue
         checked.add(point)
-        reach = [tolerance + _ROUNDING_ULPS * math.ulp(value) for value in point]
-        if any(_provably_off(form, point, reach) for form in forms):
+        if any(_provably_off(form, point, min(tolerance, sys.float_info.max)) for form in forms):
             _refuse(identifier, f"at parameter {parameter!r} the point is more than {tolerance:.3g} from one of them")
 
 
-def _integer_form(support, transform):
-    """Integers ``(M, l, c)``: a positive multiple of the exact world quadric ``x.M.x + 2 l.x + c = 0``."""
+def _first_form(support):
+    """Exact ``(M, l, c)`` of the ruled surface the curve is built on.
+
+    A cylinder or cone is read in its stored frame, ``origin + s axis + (radius + slope s)(cos t e1 + sin t e2)``:
+    the stored axis and directions need not be exactly orthonormal, and ``quadric()`` assumes a unit axis.
+    """
     from .r4_legacy_member_support import _symmetric_form
-    matrix, linear, constant = _symmetric_form(support.exact_relative((0., 0., 0.)))
+    if type(support) is not RuledSupport:
+        return support.quadric().exact_relative((0., 0., 0.))       # an ellipse's quadric is exact in its frame
+    columns = (support.radial_direction, support.circumferential_direction, support.axis)
+    first, second, axial = _inverse3(tuple(tuple(Fraction(column[i]) for column in columns) for i in range(3)))
+    radius, slope = Fraction(support.radius), Fraction(support.slope)
+    matrix = tuple(tuple(first[i] * first[j] + second[i] * second[j] - slope * slope * axial[i] * axial[j]
+                         for j in range(3)) for i in range(3))
+    linear = tuple(-radius * slope * axial[i] for i in range(3))
+    return _symmetric_form((matrix, linear, -radius * radius), tuple(-Fraction(value) for value in support.origin))
+
+
+def _integer_form(form, transform):
+    """Integers ``(M, l, c)``: a positive multiple of the world quadric ``x.M.x + 2 l.x + c = 0`` of ``form``."""
+    from .r4_legacy_member_support import _symmetric_form
+    matrix, linear, constant = _symmetric_form(form)
     if transform != IDENTITY:
         # World points are ``A r + t``, so the quadric of ``r`` is read at ``r = B x + s``.
         inverse = _inverse3(tuple(tuple(Fraction(value) for value in row[:3]) for row in transform[:3]))
@@ -92,15 +110,17 @@ def _integers(floats):
     return [numerator * (scale // denominator) for numerator, denominator in ratios], scale
 
 
-def _provably_off(form, point, reach):
-    """True only when the quadric has no point in the box ``point +- reach``.
+def _provably_off(form, point, tolerance):
+    """True only when the quadric has no point in the box of ``tolerance`` and a few floats about ``point``.
 
     Taylor's expansion of a quadric ends at the second order, ``Q(p + h) = Q(p) + g.h + h.M.h``, so ``Q`` cannot
-    vanish while ``|Q(p)| > sum |g_i| reach_i + sum |M_ij| reach_i reach_j``.
+    vanish while ``|Q(p)| > sum |g_i| reach_i + sum |M_ij| reach_i reach_j``. The reach is added exactly: in
+    floats the small part is lost, or the sum overflows.
     """
     matrix, linear, constant = form
     x, w = _integers(point)
-    h, v = _integers(reach)
+    (least, *floats), v = _integers((tolerance, *map(math.ulp, point)))
+    h = [least + _ROUNDING_ULPS * value for value in floats]
     half = [sum(matrix[i][j] * x[j] for j in range(3)) + linear[i] * w for i in range(3)]       # M p + l
     value = sum(x[i] * (half[i] + linear[i] * w) for i in range(3)) + constant * w * w
     first = sum(2 * abs(half[i]) * h[i] for i in range(3))
