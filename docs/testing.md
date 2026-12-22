@@ -39,8 +39,8 @@ The parallel planning tests need the native planning core, which CI builds and a
 ordinary checkout lacks. Build it in the worktree under test (Visual Studio Build
 Tools with C++), then run the suite with a base interpreter, not a virtual
 environment: there `python.exe` is a launcher and the planner's worker PID check
-declines. The interpreter needs the packages of the `dev`, `planar`, `sketch` and
-`test` extras. In PowerShell:
+declines. The interpreter needs `setuptools>=77.0.3` and the packages of the `dev`,
+`planar`, `sketch` and `test` extras. In PowerShell:
 
 ```powershell
 $env:ANYGEOMETRY_REQUIRE_PLANNING_NATIVE = "1"
@@ -52,8 +52,9 @@ python -m pytest --junitxml=../full.xml
 The pytest header (not shown with `-q`) states whether the core is present. Without it
 about 170 planning tests fail; those failures say nothing about a change under test, and
 they hide what the same tests would find. In a deep checkout the tests use the system
-temporary directory (`anygeometry-pytest-*`, not removed afterwards), because Git for
-Windows cannot write paths near 260 characters.
+temporary directory if that is shorter (`anygeometry-pytest-*`, not removed afterwards),
+because Git for Windows cannot write paths near 260 characters. The header warns when the
+directory in use is still long.
 
 Some results depend on the OpenBLAS kernel, which is chosen from the processor. If a test
 fails in CI and passes locally, try `$env:OPENBLAS_CORETYPE = "Haswell"`.

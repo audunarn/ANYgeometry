@@ -1,7 +1,12 @@
 """The default pytest base directory stays short enough for Git for Windows."""
+import importlib.util
 from pathlib import Path
 
-from _pytest_basetemp import WINDOWS_BASETEMP_LIMIT, default_basetemp
+# By path: the tests have several conftest modules.
+_SPEC = importlib.util.spec_from_file_location("anygeometry_tests_conftest", Path(__file__).with_name("conftest.py"))
+_CONFTEST = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_CONFTEST)
+WINDOWS_BASETEMP_LIMIT, default_basetemp = _CONFTEST.WINDOWS_BASETEMP_LIMIT, _CONFTEST.default_basetemp
 
 
 def test_short_checkout_keeps_its_own_base_directory():
