@@ -30,6 +30,8 @@ straight chart segments on NURBS faces. Anything else refuses (``GeometryError``
 """
 from __future__ import annotations
 
+from fractions import Fraction
+import math
 import threading
 
 import numpy as np
@@ -720,9 +722,8 @@ _WINDINGS_LOCK = threading.Lock()
 def winding_with_outer(model, face) -> tuple:
     """Per hole of a face with moments: whether it is stored in the same direction as the outer loop.
 
-    By the signs of the loops' chart areas. Straight loops exactly in rationals; a loop with section edges
-    by the bounds validation uses (``section_faces.loop_area``, ``nurbs_section_faces.chart_loop_area``),
-    refused (``GeometryError``) when the sign is not certified. A straight hole of exactly zero area counts as
+    By the signs of the loops' chart areas, each loop closed by straight pieces where its curves end beside each other.
+    Straight loops exactly in rationals; a loop with section edges by the bounds validation uses, refused (``GeometryError``) when the sign is not certified. A straight hole of exactly zero area counts as
     against the outer loop. Certificates with section edges are cached (they take about a second, and a
     stability sweep evaluates many waterplanes of one shell) under the geometry itself: a model's revision
     does not change inside a transaction or on its rollback."""
@@ -767,7 +768,8 @@ def _straight_area(model, face, loop):
     if not isinstance(face.surface, Plane):
         ends = [[curve.pcurve.exact_point(k) for k in ((0, 1) if item.forward else (1, 0))]
                 for item, curve in zip(loop, curves)]
-        return sum(a[0] * b[1] - a[1] * b[0] for a, b in ends)
+        joints = [(p[1], q[0]) for p, q in zip(ends, ends[1:] + ends[:1])]        # segments may end beside each other
+        return sum(a[0] * b[1] - a[1] * b[0] for a, b in ends + joints)
     u, v = exact(face.surface.u_vector), exact(face.surface.v_vector)
     normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
     points = [exact(model.vertices[model.oriented_start_vertex(item)].position) for item in loop]
@@ -781,46 +783,87 @@ def _winding_with_outer(model, face) -> tuple:
     areas = [_straight_area(model, face, loop) for loop in loops]
     if None not in areas:
         return tuple(area * areas[0] > 0 for area in areas[1:])
+    signs = []
     if isinstance(face.surface, Plane):
-        from .section_faces import _sections_simple, loop_area
+        from .section_faces import _sections_simple
         boxes = [np.array([model.vertices[model.oriented_start_vertex(item)].position for loop in loops
                            for item in loop], dtype=float)]
         boxes += [np.asarray(model.edges[item.edge].curve.bounds()) for loop in loops for item in loop
                   if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)]
         tolerance = model.tolerance.effective_length(float(np.linalg.norm(np.ptp(np.vstack(boxes), axis=0))))
         loose, certified = _sections_simple(model, loops, tolerance)
-
-        # the two certificates of validation (this one, and below that of complete section loops): a valid face has one
-        def bounded(loop, split):
-            pieces = {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split)
-                             for a, b in spans for k in range(split)] for edge, spans in certified.items()}
-            return loop_area(model, loop, face.surface, pieces)
-        levels = () if loose else (1, 4, 16, 64)
-    else:
-        from .nurbs_section_faces import chart_loop_area
-
-        def bounded(loop, level):
-            return chart_loop_area(model, loop, face.surface, level)
-        levels = (3, 5, 7)
-    signs = []
     for index, (loop, exact) in enumerate(zip(loops, areas)):
         if exact is not None:
             signs.append((exact > 0) - (exact < 0))
             continue
-        for value, bound in (bounded(loop, level) for level in levels):
-            if abs(value) > bound:
-                signs.append(1 if value > 0 else -1)
-                break
-        else:
-            if isinstance(face.surface, Plane):                 # and the area of validation's complete section loops
-                from .plane_section_plate import loop_area as enclosed_area
-                from .planar_exact import ExactPlane
-                low, high = enclosed_area(model, loop, ExactPlane.from_plane(face.surface), lambda: None)
-                if low > 0 or high < 0:
-                    signs.append(1 if low > 0 else -1)
-                    continue
+        enclosures = (_chart_enclosures(model, face, loop) if not isinstance(face.surface, Plane) else
+                      _plane_enclosures(model, face, loop, None if loose else certified))
+        sign = next((1 if low > 0 else -1 for low, high in enclosures if low > 0 or high < 0), None)
+        if sign is None:
             raise GeometryError(f"face {face.id}: the direction of loop {index} is not certified")
+        signs.append(sign)
     return tuple(sign * signs[0] > 0 for sign in signs[1:])
+
+
+def _closing_area(ends) -> tuple:
+    """Bounds of the area between a loop's curves and the straight pieces that close it. Curves end beside their vertices within
+    the tolerance, and the area integral of the open path depends on the point it is taken about. ``ends``: per edge its
+    start and end in loop direction, each two intervals of coordinates about that same point."""
+    low = high = Fraction(0)
+    for (_start, p), (q, _end) in zip(ends, ends[1:] + ends[:1]):
+        for sign, a, b in ((1, p[0], q[1]), (-1, q[0], p[1])):
+            products = [sign * Fraction(x) * Fraction(y) / 2 for x in a for y in b]
+            low += min(products)
+            high += max(products)
+    return low, high
+
+
+def _chart_enclosures(model, face, loop):
+    """Ever narrower bounds of a loop's area in the chart of a NURBS face: validation's, with the loop closed."""
+    from .nurbs_section_faces import _center, _Chart, _ends, chart_loop_area
+    chart = _Chart(face.surface)
+    ends = [_ends(model, item, chart) for item in loop]
+    about = _center(ends[0][0])
+    low, high = _closing_area([[tuple((a - c, b - c) for (a, b), c in zip(rect, about)) for rect in pair] for pair in ends])
+    for level in (3, 5, 7):
+        value, bound = chart_loop_area(model, loop, face.surface, level)
+        yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+
+
+def _plane_enclosures(model, face, loop, certified):
+    """The same for a plane face, by the two certificates of validation: ``section_faces.loop_area`` on the monotone pieces
+    (``certified``, None where it has none) and that of complete section loops. A valid face has one of them."""
+    from .planar_exact import ExactPlane
+    from .plane_section_plate import _project_interval, loop_area as enclosed_area
+    from .section_faces import _Frame, loop_area
+    from .surfaces import Plane
+    world = []                                                  # per edge: its ends in loop direction, and their error
+    for item in loop:
+        edge = model.edges[item.edge]
+        if isinstance(edge.curve, PlaneNurbsCurve):
+            ends, error = edge.curve.evaluate(np.array([0., 1.])), math.sqrt(float(edge.curve._world_bound()[3]))
+        else:
+            ends, error = np.array([model.vertices[v].position for v in (edge.start, edge.end)]), 0.
+        world.append((ends if item.forward else ends[::-1], error))
+    about = model.vertices[model.oriented_start_vertex(loop[0])].position
+    if certified is not None:
+        frame = _Frame(face.surface, about)
+        ends = []
+        for points, error in world:
+            points = frame.xy(points)
+            error = 2 * error + 16 * np.finfo(float).eps * float(np.max(np.abs(points)))
+            ends.append([tuple((float(x) - error, float(x) + error) for x in point) for point in points])
+        low, high = _closing_area(ends)
+        for split in (1, 4, 16, 64):
+            pieces = {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split) for a, b in spans for k in range(split)]
+                      for edge, spans in certified.items()}
+            value, bound = loop_area(model, loop, face.surface, pieces)
+            yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+    exact = ExactPlane.from_plane(Plane(about, face.surface.u_vector, face.surface.v_vector))
+    low, high = _closing_area([[_project_interval(exact, tuple((Fraction(float(x)) - Fraction(error), Fraction(float(x)) + Fraction(error))
+                                                               for x in point)) for point in points] for points, error in world])
+    bounds = enclosed_area(model, loop, exact, lambda: None)
+    yield bounds[0] + low, bounds[1] + high
 
 
 # ------------------------------------------------------------------ moments

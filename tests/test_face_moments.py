@@ -376,7 +376,8 @@ def test_a_hole_that_is_a_complete_section(k, moved):
 
 
 def test_a_full_direction_cache_serves_threads_at_once(monkeypatch):
-    """Two misses on a full cache must not evict the same entry twice: each thread is held where it picks the oldest."""
+    """Two misses on a full cache must not evict the same entry twice. Threads are switched as often as possible; the overlap is
+    not forced, but without the lock this failed in every run tried."""
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from anygeometry import face_moments as module
@@ -434,3 +435,79 @@ def test_retained_lines_of_a_narrow_slot_whose_vertices_are_exchanged(walls_reve
             model._put_entity("face", replace(model.faces[shell[-1]], holes=tuple(loops[1:])))
     assert not model.validate_topology()
     assert len(closed_shell(model, shell)) == (8 if walls_reversed else 0)
+
+
+@pytest.mark.parametrize("gap, width, tolerance", [(4e-4, 1e-4, 1e-3), (6e-9, 1.5e-9, None)])
+def test_a_section_edge_that_ends_beside_its_vertex_keeps_the_direction(gap, width, tolerance):
+    """Review of the hole slice, round 3: the stored loop is then open by ``gap``, and an area taken about its first point
+    depended on which edge is first. The hole and an insert that fills it: a box again."""
+    from dataclasses import replace
+    from anygeometry.face_moments import winding_with_outer
+    from anygeometry.hydrostatics import hydrostatics
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.shell_volume import closed_shell, enclosed_volume
+    from anygeometry.support_curves import PlaneNurbsCurve
+    from anygeometry.tolerance import TolerancePolicy
+    from test_certified_hydrostatics_admission import unit_box
+    model, faces = unit_box()
+    if tolerance:
+        model.set_document_settings(tolerance=TolerancePolicy(curve_fit_residual=tolerance))
+    plane, k = Plane((.75, 0., 1.), (1., 0., 0.), (0., 1., 0.)), (0., 0., 1., 1.)
+    wall = NurbsSurface(1, 1, k, k, (((.25, .25, 0.), (.25, .25, 2.)), ((.75, .25, 0.), (.75, .25, 2.))))
+    curve = PlaneNurbsCurve.from_plane(plane, wall)
+    if curve.evaluate(0.)[0] > .5:
+        curve = curve.subcurve(1., 0.)
+    a, b, d, e = [model.add_point(x, y, 1.) for x, y in
+                  ((.25, .25), (.75, .25 + gap), (.75 - width / 10, .25 + width), (.25, .25 + width))]
+    edges = (model.add_curve(a, b, curve), model.add_line(b, d), model.add_line(d, e), model.add_line(e, a))
+    along, against = tuple(OrientedEdge(i, True) for i in edges), tuple(OrientedEdge(i, False) for i in edges[::-1])
+    top = faces[1]
+    for insert, problems in ((along, 0), (against, 4)):
+        shell = [*faces, model.add_face_from_loop(insert, surface=plane)]
+        for loop, with_outer in ((against, False), (along, True)):
+            for start in range(4):
+                hole = loop[start:] + loop[:start]
+                with model.transaction():
+                    model._put_entity("face", replace(model.faces[top], surface=plane, holes=(hole,)))
+                assert not model.validate_topology()
+                assert winding_with_outer(model, model.faces[top]) == (with_outer,)
+                assert len(closed_shell(model, shell)) == problems
+                if not problems:
+                    assert enclosed_volume(model, shell)["volume"] == pytest.approx(1., abs=gap)
+                    assert hydrostatics(model, shell, (0., 0., .5))["volume"] == pytest.approx(.5, abs=gap)
+
+
+@pytest.mark.parametrize("sections", [0, 1])
+@pytest.mark.parametrize("gap, width", [(4e-4, 1e-4), (0., 1e-4)])
+def test_chart_curves_that_end_beside_each_other_keep_the_direction(sections, gap, width):
+    """The same on a NURBS face: chart segments, or a section edge and chart segments, that miss each other by ``gap``."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from anygeometry.face_moments import winding_with_outer
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    from anygeometry.tolerance import TolerancePolicy
+    model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=1e-3))
+    k = (0., 0., 1., 1.)
+    sheet = NurbsSurface(1, 1, k, k, (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., 0.))))
+
+    def segment(p, q):
+        return CurveOnSurface(sheet, NurbsCurve(1, k, (p, q)))
+    square = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    corners = [model.add_point(*p, 0.) for p in square]
+    outer = [model.add_curve(corners[i], corners[(i + 1) % 4], segment(square[i], square[(i + 1) % 4])) for i in range(4)]
+    points = [(.25, .25), (.75, .25 + gap), (.75 - width / 10, .25 + width), (.25, .25 + width)]
+    first = segment(points[0], (.75, .25))
+    if sections:
+        first = PlaneNurbsCurve.from_plane(Plane((0., .25, 0.), (1., 0., 0.), (0., 0., 1.)), sheet)
+        first = first.subcurve(*((.25, .75) if first.evaluate(0.)[0] < .5 else (.75, .25)))
+        assert first.evaluate(0.)[:2] == pytest.approx((.25, .25))
+    ids = [model.add_point(*p, 0.) for p in points]
+    edges = [model.add_curve(ids[i], ids[(i + 1) % 4], first if i == 0 else segment(points[i], points[(i + 1) % 4]))
+             for i in range(4)]
+    face = SimpleNamespace(id=1, surface=sheet, loop=tuple(OrientedEdge(e, True) for e in outer))
+    along, against = tuple(OrientedEdge(i, True) for i in edges), tuple(OrientedEdge(i, False) for i in edges[::-1])
+    for loop, with_outer in ((against, False), (along, True)):
+        for start in range(4):
+            face.holes = (loop[start:] + loop[:start],)
+            assert winding_with_outer(model, face) == (with_outer,)
