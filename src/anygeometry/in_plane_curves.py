@@ -28,7 +28,7 @@ boundary is decided in exact rational arithmetic on the stored binary64 data (no
 
 ``face_moments`` integrates the same closed boundary, and only when every piece is exactly in the plane and no
 vertex or curve end is moved by more than rounding (``_closed_to_rounding``). Anything undecided refuses.
-Faces that also have arcs, splines or world NURBS curves are outside this module (``has_certified_boundary``): they are sampled
+Faces that also have arcs, splines or world NURBS curves are outside this module (``curves.has_certified_boundary``): they are sampled
 as before and have no moments.
 """
 from __future__ import annotations
@@ -59,23 +59,6 @@ MAX_CROSSINGS = 1024            # knot lines within the box of one part of a cur
 # widths are tried in turn (the first serves unless the curve runs 2**30 times its size per unit parameter), else it refuses.
 JOIN = Q(1, 2 ** 50)
 CROSSINGS = tuple(Q(1, 2 ** k) for k in (80, 160, 320, 640))
-
-
-def has_in_plane_curves(model, face) -> bool:
-    """A plane face with at least one ``CurveOnSurface`` edge."""
-    from .nurbs import CurveOnSurface
-    from .surfaces import Plane
-    return isinstance(face.surface, Plane) and any(
-        isinstance(model.edges[item.edge].curve, CurveOnSurface)
-        for loop in (face.loop,) + tuple(face.holes) for item in loop)
-
-
-def has_certified_boundary(model, face) -> bool:
-    """A plane face with ``CurveOnSurface`` edges and otherwise only straight ones: what this module decides."""
-    from .nurbs import CurveOnSurface
-    return has_in_plane_curves(model, face) and all(
-        isinstance(model.edges[item.edge].curve, (Straight, CurveOnSurface))
-        for loop in (face.loop,) + tuple(face.holes) for item in loop)
 
 
 # ------------------------------------------------------------------ exact pieces of a curve on a surface

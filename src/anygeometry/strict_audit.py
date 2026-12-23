@@ -3477,8 +3477,9 @@ class _StrictAuditState:
             # A zero-width overlap of projected AABBs proves that two planar
             # trims can share only boundary, avoiding polygon work for the
             # common structured-grid adjacency case.
-            from .in_plane_curves import chart_box, has_in_plane_curves, local_plane
+            from .curves import has_in_plane_curves
             if any(has_in_plane_curves(self.model, face) for face in (first_face, second_face)):
+                from .in_plane_curves import chart_box, local_plane
                 # samples do not bound the curves, control points do: exact boxes about a vertex of the first face
                 try:
                     plane = local_plane(self.model, first_face)

@@ -701,8 +701,9 @@ def _section_level_roots(curve, coordinate: int, level: float) -> list:
 def _boundary_pieces(model, face, chart, frame):
     """``(function, cuts, events, hull)`` per edge; ``hull``: chart points containing the piece in their box, where known
     (else empty)."""
-    from .in_plane_curves import has_certified_boundary, moment_boundary, moment_pieces
+    from .curves import has_certified_boundary
     if has_certified_boundary(model, face):
+        from .in_plane_curves import moment_boundary, moment_pieces
         return [piece for loop in moment_pieces(moment_boundary(model, face), chart, frame) for piece in loop]
     pieces = []
     for loop in (face.loop,) + tuple(face.holes):
@@ -719,9 +720,10 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                  clip: bool = False) -> np.ndarray:
     """``int phi (n . N) dA`` over the face (``clip``: its part with ``zeta < 0``), ``phi = fields``."""
     face = model.faces[face_id]
-    from .in_plane_curves import clip_side, has_certified_boundary, moment_boundary, moment_chart
+    from .curves import has_certified_boundary
     in_plane = has_certified_boundary(model, face)
     if in_plane:
+        from .in_plane_curves import clip_side, moment_boundary, moment_chart
         side = clip_side(moment_boundary(model, face), frame) if clip else "below"
         if side == "above":
             return np.zeros(fields(np.zeros((1, 3))).shape[1])

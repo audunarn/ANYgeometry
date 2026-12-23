@@ -629,7 +629,7 @@ def bow_flux(model, face, frame, fields, order=48, clip=True):
 
 
 def test_the_bow_plane_faces_validate(bows):
-    from anygeometry.in_plane_curves import has_in_plane_curves
+    from anygeometry.curves import has_in_plane_curves
     (full, full_faces, _edges), (half, faces) = bows
     assert not full.validate_topology() and not half.validate_topology()
     for model, ids in ((full, full_faces[3:]), (half, faces[2:])):
@@ -1478,3 +1478,40 @@ def test_a_cusp_survives_ends_moved_by_rounding(angle, shift):
     left = (np.polynomial.Polynomial([-1., 3.]) ** 2 * (np.polynomial.Polynomial([-1., 3.]) ** 2
             + np.polynomial.Polynomial([-1., 3.]) ** 3 / 2).deriv()).integ()
     assert abs(area(model, face)[0]) == pytest.approx(6 * 7.5 - (left(1.) - left(0.)), rel=1e-12)
+
+
+ORDINARY_PROBE = r"""
+import sys
+from uuid import UUID
+import numpy as np
+from anygeometry import GeometryModel, plan_intersections
+from anygeometry.batch_intersections import IntersectionBatchPolicy
+from anygeometry.face_moments import Frame, face_moments, waterplane_fields
+from anygeometry.generators import cylinder
+model = GeometryModel(model_id=UUID(int=20261223))
+model.insert_model(cylinder(1., 6., origin=(-3., 0., 0.), axis=(1., 0., 0.), radial_direction=(0., 1., 0.),
+                            circumferential_segments=4))
+plate = lambda x: model.add_plate(model.add_points(((x, -2., .2), (x + 2., -2., .2), (x + 2., 2., .2), (x, 2., .2))))
+plate(-2.5)
+plan_intersections(model, sorted(model.faces), policy=IntersectionBatchPolicy())
+plate(-1.5)                                                     # overlaps the first: the audit compares their trims
+model.strict_audit()
+face_moments(model, max(model.faces), Frame(np.zeros(3), np.eye(3)[0], np.eye(3)[1], np.eye(3)[2]), waterplane_fields)
+print(' '.join(sorted(n for n in sys.modules if n.startswith('anygeometry'))))
+"""
+
+
+def test_ordinary_models_do_not_load_the_in_plane_route():
+    """Decision 168(b): a planning process, a moment or an audit without such curves loads no module more than before."""
+    import os
+    import pathlib
+    import subprocess
+    import sys
+
+    import anygeometry
+    env = dict(os.environ, PYTHONPATH=str(pathlib.Path(anygeometry.__file__).resolve().parents[1]))
+    result = subprocess.run([sys.executable, "-c", ORDINARY_PROBE], capture_output=True, text=True, timeout=600, env=env)
+    assert result.returncode == 0, result.stderr[-2000:]
+    loaded = set(result.stdout.split())
+    assert {"anygeometry.face_moments", "anygeometry.strict_audit"} <= loaded
+    assert not loaded & {"anygeometry.in_plane_curves", "anygeometry._planar_spline_embedding"}
