@@ -44,7 +44,8 @@ from .predicates import (
 from .surfaces import CoonsSurface, Cone, Cylinder, Plane, RuledSurface, _surface_derivatives_many
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
-from ._curve_plane_contacts import CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle
+from ._curve_plane_contacts import (
+    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2227,7 +2228,7 @@ def qualified_curve_face(
             edge, face, IntersectionKind.UNCLASSIFIED,
             tolerance=tolerance,
             algorithm="curve_surface_subdivision",
-            diagnostics=(f"curve_plane_contact_refused:{error}",),
+            diagnostics=(CURVE_PLANE_CONTACT_REFUSED, str(error)),
             boxes=count,
         )
     touches = frozenset() if settled is None else settled.touches

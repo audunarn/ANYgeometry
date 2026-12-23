@@ -70,7 +70,8 @@ def _query(model, edge, face):
     return query_intersection(model, ("edge", edge), ("face", face))
 
 
-POSITIONS = [205 / 512, 0.5, *(random.Random(7).uniform(0.15, 0.85) for _ in range(3))]
+_RANDOM = random.Random(7)
+POSITIONS = [205 / 512, 0.5, *(_RANDOM.uniform(0.15, 0.85) for _ in range(3))]
 
 
 @pytest.mark.parametrize("turn", (0.0, 0.7))
@@ -213,3 +214,142 @@ def test_dipping_member_is_connected_at_both_crossings():
         member = model.add_member([_spline(model, place, turning, 1e-6)])
         plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
         assert len(plan.batch_plan.contacts) == len(plan.result.components) == 2
+
+
+def _bezier(model, place, *coordinates):
+    """A spline from the power coefficients of its three coordinates."""
+
+    degree = max(len(item) for item in coordinates) - 1
+    controls = [[sum(math.comb(i, k) / math.comb(degree, k) * item[k] for k in range(min(i, len(item) - 1) + 1))
+                 for item in coordinates] for i in range(degree + 1)]
+    points = [place(*control) for control in controls]
+    return model.add_spline(points[0], points[1:-1], points[-1])
+
+
+def test_touch_that_wanders_over_the_plate_edge_is_found():
+    """The curve is off the plate at the turning point and at both ends of the stretch near the plane."""
+
+    model, face, place = _plate()
+    u = np.polynomial.Polynomial((-0.5, 1))
+    result = _query(model, _bezier(model, place, (-0.001 + 10 * u * (0.01 - u * u)).coef, [0.5], (1e-6 * u * u).coef),
+                    face)
+    assert result.kind is IntersectionKind.TANGENT
+    assert -1e-8 <= result.components[0].witnesses[0][0] <= 1
+
+
+def test_crossing_beside_a_sample_in_a_hole_is_found():
+    model, face, place = _plate(hole=((0.2, 0.4, 0), (0.9995, 0.4, 0), (0.9995, 0.6, 0), (0.2, 0.6, 0)))
+    edge = _spline(model, place, 102 / 256 + 0.0008, 0.000798 ** 2, x=0.9995 + 0.0004 - 5e-7)
+    result = _query(model, edge, face)
+    assert result.kind is IntersectionKind.CROSS
+    assert result.components[0].witnesses[0][0] == pytest.approx(0.9995005, abs=2e-8)
+
+
+def test_elliptic_arc_read_backwards_and_far_round_its_angle():
+    curve = EllipticArc((0.5, 0.5, 0.1), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
+    turn = _turned(0.7)
+    far = EllipticArc(tuple(turn @ (0.5, 0.5, 0.1)), tuple(turn @ (0.1, 0, 0)), tuple(turn @ (0, 0, 0.1)), 1e13, 2.0)
+    for drawn, tilt, kind in ((curve.subcurve(1.0, 0.0), 0.0, "tangent"),
+                              (replace(curve, start_angle=curve.start_angle + 8 * math.pi), 0.0, "tangent"),
+                              (far, 0.7, "unclassified")):      # its evaluated angle moves in steps of 0.002
+        model, face, _place = _plate(turn=tilt)
+        ends = [model.add_point(*point) for point in drawn.evaluate((0.0, 1.0))]
+        assert _query(model, model.add_curve(*ends, drawn), face).kind.value == kind
+
+
+def test_touch_at_the_very_edge_of_the_tolerance_ends():
+    model, face, _place = _plate()
+    curve = EllipticArc((0.5, 0.5, math.nextafter(0.1 + TOLERANCE, 1)), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
+    ends = [model.add_point(*point) for point in curve.evaluate((0.0, 1.0))]
+    assert _query(model, model.add_curve(*ends, curve), face).kind.value in ("tangent", "disjoint", "unclassified")
+
+
+def test_flat_patch_with_large_uneven_sides_is_flat():
+    first = np.array((214748365, 187904819, 402653184)) / 2 ** 18
+    second = np.array((26844, 80531, 107375)) / 2 ** 18
+    model = GeometryModel()
+    points = [model.add_point(*point) for point in (0 * first, first / 2, first, first + second, second)]
+    lines = [model.add_line(points[a], points[b]) for a, b in ((0, 1), (2, 1), (2, 3), (4, 3), (4, 0))]
+    face = model.add_face(lines, corners=[0, 2, 3, 4])
+
+    def place(x, y, z):
+        return model.add_point(*(x * first + y * second + (0, 0, z)))
+
+    assert _query(model, _spline(model, place, 205 / 512, 0.0), face).kind is IntersectionKind.TANGENT
+
+
+def test_patch_that_is_not_flat_keeps_the_sampled_search():
+    from anygeometry._curve_plane_contacts import flat_support
+
+    for lift, flat in ((0.0, True), (1e-6, False), (0.1, False)):
+        model = GeometryModel()
+        points = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, lift), (0, 1, 0)))
+        face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
+        assert (flat_support(model, face, TOLERANCE) is not None) is flat
+
+
+def test_crossing_that_cannot_be_projected_is_refused():
+    model, _face, place = _plate()
+    points = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                          surface=Plane((0, 0, 0), (1, 0, 0), (1, 1e-10, 0)))
+    result = _query(model, _spline(model, place, 205 / 512, 2 ** -20, x=0.50000005), face)
+    assert result.kind in (IntersectionKind.CROSS, IntersectionKind.UNCLASSIFIED)
+
+
+def test_touch_is_measured_in_space():
+    """9e-9 above and 9e-9 beside the plate is 1.27e-8 away, farther than the tolerance."""
+
+    for beside, kind in ((9e-9, "disjoint"), (4e-9, "tangent")):
+        for support in ("plane", "patch"):
+            model, face, place = _plate(support)
+            edge = model.add_spline(place(-beside, 0.2, 0.25 + 9e-9), [place(-beside, 0.5, -0.25 + 9e-9)],
+                                    place(-beside, 0.8, 0.25 + 9e-9))
+            assert _query(model, edge, face).kind.value == kind
+
+
+def _plan(model, member, face):
+    return plan_imprint(model, ("member", member), ("face", face), policy="connect")
+
+
+def test_another_joint_does_not_stand_in_for_a_touch():
+    model, face, place = _plate()
+    a, b, c = (place(x, 0.5, 0.0625) for x in (0.1, 0.5, 0.9))
+    member = model.add_member([model.add_spline(a, [place(0.3, 0.5, -0.0625 + 2e-9)], b), model.add_line(b, c)])
+    assert not _plan(model, member, face).result.classified
+    model, face, place = _plate()
+    t = np.polynomial.Polynomial((0, 1))
+    wave = (t - 0.25) ** 2 * (t - 0.75) ** 2 + 2e-9 - 4e-9 * t
+    member = model.add_member([_bezier(model, place, [0.1, 0.8], [0.5], wave.coef)])
+    assert not _plan(model, member, face).result.classified
+
+
+def test_touch_of_a_patch_is_not_attached_as_a_crossing():
+    model, face, place = _plate("patch")
+    member = model.add_member([_spline(model, place, 205 / 512, -2e-9)])
+    assert not _plan(model, member, face).result.classified
+
+
+def test_touch_beside_an_interval_is_still_reported():
+    model, face, place = _plate()
+    a, b, c, d = (place(*item) for item in ((0.1, 0.5, 0.0625), (0.5, 0.5, 0.0625), (0.7, 0.5, 0), (0.9, 0.5, 0)))
+    member = model.add_member([model.add_spline(a, [place(0.3, 0.5, -0.0625 + 2e-9)], b),
+                               model.add_line(b, c), model.add_line(c, d)])
+    result = query_intersection(model, ("member", member), ("face", face))
+    assert result.kind is IntersectionKind.OVERLAP_CURVE and "curve_touches_flat_face" in result.diagnostics
+    assert not _plan(model, member, face).result.classified
+
+
+def test_undecided_contact_is_not_hidden_by_another_edge(monkeypatch):
+    import anygeometry.curved_intersections as engine
+    from anygeometry._curve_plane_contacts import CurveTouchRefusal
+
+    def refuse(*_args):
+        raise CurveTouchRefusal("not settled")
+
+    monkeypatch.setattr(engine, "settle", refuse)
+    model, face, place = _plate()
+    a, b, c = (place(*item) for item in ((0.1, 0.5, 0.0625), (0.5, 0.5, 0.0625), (0.8, 0.5, -0.1)))
+    member = model.add_member([model.add_spline(a, [place(0.3, 0.5, -0.0625)], b), model.add_line(b, c)])
+    result = query_intersection(model, ("member", member), ("face", face))
+    assert result.kind is IntersectionKind.UNCLASSIFIED and "curve_plane_contact_refused" in result.diagnostics
