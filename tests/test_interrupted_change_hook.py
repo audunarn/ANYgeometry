@@ -338,6 +338,12 @@ def test_what_an_epoch_hook_did_to_the_replacement_log_stays(mode, error):
     assert has_current_intersection_preparation(epoch)
 
 
+def whole_state(model):
+    """The contents of every plain container of the model, records by their repr."""
+    return {name: repr(value) for name, value in vars(model).items()
+            if type(value) in (dict, list, set) and name != "_change_hooks"}
+
+
 @MODES
 @pytest.mark.parametrize("error", [RuntimeError, Stop])
 def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, error):
@@ -361,10 +367,17 @@ def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, er
     epoch.add_change_hook(listener.hear)
     epoch.add_change_hook(order.append)
     hooks = epoch._change_hooks
+    stores = (epoch.vertices, epoch.edges, epoch.faces, epoch.attachments)
+    records, contents = [dict(store) for store in stores], whole_state(epoch)
     with monkeypatch.context() as patch:
         patch.setattr(edge_owner, "_publish_edge_subcurve_preimages", fail)
         with pytest.raises(error, match="late step"):
             apply_intersections(epoch, plan, policy=policy)
+    assert whole_state(epoch) == contents
+    for store, before in zip(stores, records):
+        assert store.keys() == before.keys() and all(store[key] is before[key] for key in before)
+    with pytest.raises(ValueError, match="read-only"):
+        next(iter(epoch.vertices.values())).position[0] = 9.
     assert epoch._change_hooks is hooks and hooks == [listener.hear, order.append]
     assert listener.seen == order == []
     epoch.add_point(50, 50, 50)
