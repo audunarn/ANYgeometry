@@ -56,6 +56,7 @@ def _exact_normal(normal) -> tuple:
 
 def waterplane_frame(point, normal=(0., 0., 1.), longitudinal=(1., 0., 0.)) -> Frame:
     """The waterplane frame: ``xi`` along ``longitudinal`` projected into the plane, ``zeta`` along ``normal``."""
+    normal, point = tuple(normal), point if isinstance(point, np.ndarray) else tuple(point)
     n = np.asarray(_scaled_normal(normal))
     n = n / np.linalg.norm(n)
     given = np.asarray(longitudinal, dtype=float)
@@ -69,7 +70,10 @@ def waterplane_frame(point, normal=(0., 0., 1.), longitudinal=(1., 0., 0.)) -> F
     e1 = e1 - (e1 @ n) * n
     e1 = e1 / np.linalg.norm(e1)
     e2 = np.cross(n, e1)
-    return Frame(point, e1, e2 / np.linalg.norm(e2), normal=n)
+    frame = Frame(point, e1, e2 / np.linalg.norm(e2), normal=n)
+    exact = _exact_normal(normal)[0]
+    frame.give_plane(exact, sum(a * Fraction(float(p)) for a, p in zip(exact, np.asarray(point, dtype=float).ravel())))
+    return frame
 
 
 _SHELLS: dict = {}            # id(model) -> (weak reference, revision, faces, order, value)
@@ -78,10 +82,12 @@ _SHELLS: dict = {}            # id(model) -> (weak reference, revision, faces, o
 def _shell(model, faces, order):
     """``(sign, volume, vertex mean, extent)`` of the whole shell (unclipped, in a world frame at its
     vertex mean): the loops' orientation and the refusal scales. Cached per model revision and faces
-    (a stability sweep evaluates many waterplanes of one shell)."""
+    (a stability sweep evaluates many waterplanes of one shell); not while a transaction is open, when
+    the revision does not tell provisional from committed geometry (decision 234 (coordinator))."""
     # keyed on the model object itself (a weak reference checked on use) and its revision: clones that
     # share an identity and a revision can differ (review H1 round 1)
-    entry = _SHELLS.get(id(model))
+    committed = getattr(model, "_transaction_journal", None) is None
+    entry = _SHELLS.get(id(model)) if committed else None
     if entry is not None and entry[0]() is model and entry[1:4] == (model.revision, tuple(faces), order):
         return entry[4]
     positions = np.asarray([model.vertices[v].position for v in
@@ -95,10 +101,11 @@ def _shell(model, faces, order):
     if not total > 0:
         raise GeometryError("the shell encloses no volume")
     extent = max(float(np.max(np.linalg.norm(positions - centre, axis=1))), 1e-300)
-    if len(_SHELLS) >= 32:
-        _SHELLS.clear()
     value = (sign, total, centre, extent)
-    _SHELLS[id(model)] = (weakref.ref(model), model.revision, tuple(faces), order, value)
+    if committed:
+        if len(_SHELLS) >= 32:
+            _SHELLS.clear()
+        _SHELLS[id(model)] = (weakref.ref(model), model.revision, tuple(faces), order, value)
     return value
 
 
@@ -123,7 +130,9 @@ def hydrostatics(model, faces, point, normal=(0., 0., 1.), longitudinal=(1., 0.,
                  for a, c, p in zip(raw_normal, centre, point)) / normal_length
     offset -= Fraction(float(shift))
     foot = centre - float(offset) * frame.normal
+    plane = raw_normal, frame.exact_plane()[1] + Fraction(float(shift)) * normal_length
     frame = Frame(foot, frame.axes[0], frame.axes[1], normal=frame.normal)
+    frame.give_plane(*plane)
     # clipped moments at two orders
     results = []
     def both(local):

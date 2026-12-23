@@ -1060,8 +1060,8 @@ class _StrictAuditState:
 
     def audit_existing_spatial_index(self) -> None:
         index = getattr(self.model, "_spatial_index", None)
-        if index is None:
-            return
+        if index is None or self.model._transaction_journal is not None:  # noqa: SLF001
+            return                              # the index follows an edit at its commit only
         try:
             index.validate()
             expected = tuple(
@@ -3477,6 +3477,22 @@ class _StrictAuditState:
             # A zero-width overlap of projected AABBs proves that two planar
             # trims can share only boundary, avoiding polygon work for the
             # common structured-grid adjacency case.
+            from .curves import has_in_plane_curves
+            if any(has_in_plane_curves(self.model, face) for face in (first_face, second_face)):
+                from .in_plane_curves import chart_box, local_plane
+                # samples do not bound the curves, control points do: exact boxes about a vertex of the first face
+                try:
+                    plane = local_plane(self.model, first_face)
+                    boxes = [chart_box(self.model, face, plane) for face in (first_face, second_face)]
+                except GeometryError:                            # beyond the exact limits
+                    boxes = [None]
+                if None not in boxes:
+                    width, length = sorted(min(a[1], b[1]) - max(a[0], b[0]) for a, b in zip(*boxes))
+                    # nothing more is decided here, so a narrow box must also have a small area
+                    if width <= 0 or (width <= self.tolerance.effective_length(pair_extent)
+                                      and width * length <= pair_area_tolerance):
+                        return _PairClassification(True)
+                return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")
             first_uv = np.asarray(
                 [self._plane_local_uv(first_plane, point) for point in self.face_points(first_face.id)]
             )
@@ -4232,6 +4248,10 @@ class _StrictAuditState:
 
     def run(self) -> None:
         from .solid_regions import validate_regions
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
+            self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
+                       "the model has an open transaction; its revision does not identify this geometry",
+                       classification="open_transaction", blocks_strict_handoff=True)
         for error in validate_regions(self.model):
             self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER, error,
                        classification="invalid_closed_solid_region", blocks_strict_handoff=True)
@@ -4242,6 +4262,12 @@ class _StrictAuditState:
         self.audit_junction_geometry()
 
     def run_changed(self, change_set: ChangeSet) -> None:
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
+            self.collector.mark_incomplete()
+            self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
+                       "a changed-region audit needs a committed model; close the transaction first",
+                       classification="open_transaction", blocks_strict_handoff=True)
+            return
         if change_set.revision_after != self.model.revision:
             raise GeometryError(
                 "changed-region audit requires the ChangeSet for the current model revision"

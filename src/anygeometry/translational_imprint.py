@@ -285,8 +285,8 @@ def _publish_qualified(model, staged, receipt, checksum, *, register=None):
     # Commit frontier: no observer can veto publication or cause a rollback
     # after another subscriber has observed the committed change.
     model._change_hooks = hooks
-    model._notifying_hooks = True
     try:
+        model._notifying_hooks = True       # inside the try: an interrupt may not leave it set
         from .r4_trim_membership import observing_change
         with observing_change():           # hooks run outside the publication scope
             for hook in notifications if model.revision != state['_revision'] else ():

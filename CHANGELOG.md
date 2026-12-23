@@ -4,6 +4,123 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
+  topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
+  through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m. The
+  height above the plane is now examined at its turning points: a dip that stays within tolerance gives one
+  `TANGENT` contact, with the diagnostic `curve_touches_flat_face`, and a deeper one both crossings. One touch
+  is no longer reported as two or three crossings a few nanometres apart. A contact that cannot be settled, such
+  as a touch within rounding of the plate's edge, is `UNCLASSIFIED` with `curve_plane_contact_refused`, and so
+  is a member with such an edge. The certificate's `separation_bound` can be smaller than before. A curve that
+  ends on the plate, such as a bilge arc running out on it, keeps its answer around that end: with rounded
+  coordinates such an arc can dip a few micrometres through the plate and come back some millimetres from its
+  end, and that second crossing is still missed where it was missed before. The exception is an arc that ends
+  exactly on a plate's edge and is evaluated a rounding error outside it: 7 of 1,400 random rounded bilge arcs,
+  all about 100 m from the origin, go from `DISJOINT` to one contact at the arc's end, the answer the same arc
+  already had when stored in the opposite direction, and `connect` then accepts the member instead of raising.
+  Of 482 ordinary curve and flat face queries, one changed its contacts (a crossing reported twice is now
+  reported once) and 57 changed only in a smaller `separation_bound`. Faces that are not flat also keep
+  their answers, and there a miss between samples is still possible. An elliptic arc against a four-sided patch
+  no longer raises `AttributeError`. `plan_imprint` refuses to connect a member at a touch unless the connection
+  planner places it exactly once, which it seldom does; before, it connected nothing, or at two points.
+- With the sector endpoint incidence opt-in active (`experimental_sector_endpoint_incidence`, off by default),
+  a cylinder or cone face queried before with the opt-in off could still answer where a fresh model refuses
+  (`input_range`: a nonzero coordinate below 2^-64). The kept trim of a face is no longer reused under the
+  opt-in, so both refuse. Nothing changes with the opt-in off.
+- `project_to_face` is faster for many points on one face of a full-turn `Cylinder` trimmed by straight edges
+  and plane cuts (no holes; not when an edge is extremely steep or there are dozens of edges): after the first
+  point found inside, points clearly inside are answered from kept boxes around the trim instead of an exact
+  walk of it (8-20 ms a point before). Points, parameters and distances are unchanged bit for bit.
+  **Changed result:** where the exact walk gives up at its limit of 4096 steps (`angular_loop_membership`), such
+  a point may now be answered, with the proved answer, after an earlier point of the face was found inside; on an
+  unchanged model a first question still refuses. Found only on extreme shapes, for example a cylinder more than
+  1000 radii long that is tilted against the world axes.
+- A change hook that is a method of an object keeps working after an `apply_intersections` on a preparation
+  epoch has failed (owner decision 242). The epoch was restored with a copy of the object, so the object
+  itself heard of no later edit, and `remove_change_hook` did not find the hook. The epoch also gets its
+  own vertices, edges and faces back, not copies whose coordinates could be written. An interrupt at the very
+  end of such an application also gives back the right to a first preparation; the same plan applied
+  again left the epoch without its preimages.
+- After an interrupt (Ctrl-C) an edit is either undone, or it stays and the change hooks receive it (owner
+  decision 242). This holds for `transaction()`, `set_document_settings`, edits of the feature history,
+  `restore_topology`, `restore_design` and the hooks of `apply_intersections`. Undoing it also puts
+  `last_change_set` and `last_structural_validation_diagnostics` back and drops a spatial index that the
+  commit had begun to change; it is built again when needed. An interrupt between the commit and the hooks,
+  or between two hooks, no longer skips hooks, and one just before the first hook no longer leaves the model
+  refusing every later edit. An interrupt as the hooks end no longer makes later saves in the thread refuse
+  models outside the supported input range. The interrupt still reaches the caller. As before, an interrupt
+  inside a hook skips the hooks after it, as can a second interrupt. `restore_topology` and `restore_design`
+  also finish what they had begun to install when an interrupt comes. An ordinary `apply_intersections` that
+  is interrupted in its hooks still has no receipts afterwards. Not covered: plane splits, translational
+  ring imprints, bounded NURBS joints, prepared sheets and existing material call the hooks as before; and a
+  hook that is a built-in function, such as `list.append`, can keep the hooks after it from being called.
+  Known limit, as before: when the interrupt comes as `apply_intersections` or a feature replay ends its
+  publication, a save made while the interrupt is still being handled can refuse such a model; it works
+  again afterwards.
+- `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
+  (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
+  section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
+  a shell whose bore walls, or the plate that closes a hole, face into the material is reported as inconsistently oriented (a bored
+  box of 48 had the volume 80; with a closing plate two errors cancelled and the volume was right, and is now refused), and a
+  shell whose cap holes are merely stored the other way is accepted. A shell in which a face with holes has an arc, a spline, a
+  retained line or another edge or surface without moments is read as stored, as before. Holes stored against their
+  outer loops give bit-identical results. The first moments of a face with section edges and a hole take up to about a second longer
+  (the direction is then kept).
+- **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
+  when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
+  all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
+  transaction that mirrored it, or after its rollback. The cache is now neither read nor written while a
+  transaction is open; calls outside a transaction still use the cache and, unless a wrong entry
+  was left there, give the same numbers; calls inside one compute the shell every time.
+- **Changed result:** plans are made and applied on committed geometry only. `propose_repair`,
+  `validate_repair_plan` and `apply_repair` of the cleaner refuse with a `GeometryError` while a
+  transaction is open, and a review made inside one gives no right to a plan afterwards. `plan_commands`
+  refuses with `STALE_REVISION` and `apply_plan` with `STALE_PLAN`. Before, a plan made from rolled-back
+  geometry was accepted: a snap limited to 0.01 moved a point by 0.6, and a "delete edges up to 1.5 m"
+  batch deleted a 3 m edge. `apply_plan` inside a transaction used to end in `INTERNAL_ERROR` after
+  it had changed the model.
+- **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
+  geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
+  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit; change
+  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction still list
+  their findings, but always with a blocker (`CHECK_FAILED`, `open_transaction`): a clean report on geometry
+  that is rolled back later has the revision of the committed model and looked valid for it. They no longer
+  report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
+  `strict_audit_parallel` runs in one process there; its process pool refused the model and lost the findings.
+- **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
+  but no longer undoes the committed edit of a `transaction()` (decision 235 (coordinator)). Before, the model
+  went back to the old revision after hooks had seen the new one, and the next edit got the same revision
+  number for other geometry; a spatial index built earlier kept the undone edit. Ordinary exceptions in
+  hooks, exceptions inside the transaction and refused commits behave as before.
+- **Changed result:** `apply_intersections` on a preparation epoch that is new, or whose provenance is still current,
+  calls the change hooks last, after its receipts (owner decision 242). A step that fails still restores the
+  epoch, but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
+  application, nor anything the hook itself did, such as adding or removing a hook or clearing the
+  replacement log; this is as for a hook that returns or raises an ordinary exception. The face and edge
+  preimage queries and `set_prepared_face_corners` refuse inside a hook as before, the last with another
+  message. If the application covered every face with `face_connections` on, the same plan applied again and
+  `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
+  copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
+  receipts stale; before, the application failed. Other applications keep their order.
+- NURBS x NURBS queries: the published numbers are now checked, not only the proof boxes behind them. A point on
+  an intersection curve is accepted only when the point and the (u, v) on BOTH surfaces, as the float64 numbers
+  returned, agree within the tolerance in exact arithmetic. Before, one (u, v) could be wrong while the stated
+  residual was near zero (measured: 3.4e-5 m on a bow crossed by a cambered deck). Changed results: such points
+  are corrected; `query_intersection` now answers `cross` for certified crossings that it refused with
+  "two-support witness enclosure exceeds the model length tolerance"; a point whose parameters float64 cannot
+  place accurately enough (seen on a 3e8 m strip, and at coordinates of 5e6 m, where neighbouring float64
+  numbers are almost the tolerance apart) is refused; `max_residual` covers the point and both surface points at
+  the published parameters, against each other and against the certified box, and `max_enclosure_width` is the
+  width of the certified point box instead of a copy of the residual, also in the certificate of the whole
+  result; `bounds(t, t)` returns a box within the tolerance where one is reachable; a point no longer depends on
+  the other points requested in the same call. A point at a float station that was right when asked alone is
+  unchanged or, at coordinates of several 1e6 m, can be refused, because the numbers must agree with the whole
+  certified box and not only with the true point. One asked together with others now equals the one asked alone,
+  which can be less refined than before but always within the tolerance. So a policy with `curve_fit_residual`
+  far below 1e-9 may now find a curve end asked in a batch too coarse where it passed by chance before.
+  Known limit, unchanged: `evaluate` and `chart` of a saved curve read every station as float64. A `Fraction` or
+  `Decimal` that float64 cannot hold is rounded first, which can miss the requested station by more than the
+  tolerance on a very long curve (5.6e-9 m on 3e8 m). The prepared shape of a curve reads such stations exactly.
 - A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
   the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
   contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
@@ -41,6 +158,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
   left after the cut at 1000.
+- Plane faces trimmed by lines and curves of NURBS surfaces that lie in the plane (`CurveOnSurface` edges, e.g. a bulkhead along
+  an iso-curve of the hull patch) are now certified in exact arithmetic, besides the check at 17 points per edge they had, and have
+  face moments; so the starboard half of the curved bow example has an enclosed volume and hydrostatics. **Changed
+  results:** such a face is now refused when its boundary crosses or comes within the length tolerance of itself, leaves the
+  plane by more than the surface residual, has an end farther than the length tolerance from its vertex, or cannot be decided (work
+  limits). Models holding such faces no longer load. Moments also need every such curve exactly in the plane (a model rotated by a
+  general angle validates but has no moments). Faces that also have arcs, splines or world
+  NURBS curves are sampled as before and have no moments. `strict_audit` reports a coplanar face pair with an in-plane curve as
+  unclassified unless the boxes about their vertices and control points overlap by no more than the length and area tolerances.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
