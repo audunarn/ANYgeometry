@@ -187,7 +187,7 @@ def test_curved_member_never_answers_without_the_nurbs_face(with_plate, target_f
 
 @pytest.mark.parametrize("message", ("no batch evaluation", "reference patch has no local (u, v) inverse"))
 def test_another_projection_failure_on_a_nurbs_face_keeps_its_answer(message):
-    """Only the missing inverse refuses the whole member: any other refused face is aggregated as before."""
+    """Only the missing inverse refuses the whole member: another refused face keeps the rest, marked incomplete."""
 
     class FailsInBatches(NurbsSurface):
         def evaluate_many(self, uv):
@@ -205,6 +205,7 @@ def test_another_projection_failure_on_a_nurbs_face_keeps_its_answer(message):
     result = query_intersection(model, ("member", _arc_member(model)), ("sheet", sheet))
     assert result.kind is IntersectionKind.CROSS
     assert len(result.components) == 1
+    assert not result.classified and "member_material_incomplete" in result.diagnostics
 
 
 @pytest.mark.parametrize("method", ("face_local_uv", "face_support_local_uv", "face_local_uv_many",
