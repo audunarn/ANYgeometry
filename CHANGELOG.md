@@ -4,12 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Changed result:** an exception that ends a change hook's round (`KeyboardInterrupt`, `SystemExit`) no
-  longer undoes the edit of a `transaction()` that is already committed (decision 235 (coordinator)). It
-  still reaches the caller, and the hooks after it are still not called. Before, the model went back to the
-  old revision after hooks had seen the new one, and the next edit got the same revision number for other
-  geometry; the spatial index stayed at the undone edit. Ordinary exceptions in hooks are ignored as before,
-  and an exception inside the transaction or a refused commit still rolls back.
+- **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
+  but no longer undoes the committed edit (decision 235 (coordinator)). This holds for `transaction()` and for
+  `apply_intersections` on a preparation epoch. Before, the model went back to the old revision after hooks
+  had seen the new one, and the next edit got the same revision number for other geometry; a spatial index
+  built earlier kept the undone edit. An interrupted epoch application leaves the epoch without preparation
+  receipts, so its queries refuse. A new plan prepares it with the published geometry as the source; a new
+  epoch from the source model keeps the full tracing. Ordinary exceptions in hooks, exceptions inside the
+  transaction and refused commits behave as before.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,

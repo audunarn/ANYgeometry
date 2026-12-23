@@ -449,6 +449,13 @@ def _publish_topology(model, snapshot, plan):
         model._notifying_hooks = False
 
 
+def _hooks_were_called(model, previous, plan):
+    """Whether ``_publish_topology`` had reached the hooks: it stores the final change set just before."""
+    current = model._last_change_set
+    return current is not previous and (
+        not isinstance(plan, TopologyCertifiedPlan) or isinstance(current, TopologyCertifiedChangeSet))
+
+
 def _context_forces_exact():
     """Whether a planning context variable is at a non-default value (exact mode is kept then)."""
     from .arrangement_geometry import _JUNCTION_BOUNDS
@@ -5031,10 +5038,12 @@ def _apply_intersections(model, plan, *, policy):
                           if type(value) in (dict,list,set)]
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
+    hooks_done=False
     try:
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a plan, not a load
             _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
+        hooks_done=True
         result = IntersectionApplication(plan,
             model.last_change_set if model.revision != before else ChangeSet(before, before),
             tuple(model.handle("edge", edge.id) for edge in outcome.joint_edges), model.revision == before)
@@ -5062,7 +5071,10 @@ def _apply_intersections(model, plan, *, policy):
             _consume_epoch(model)
         return result
     except BaseException:
-        if staged_epoch:
+        # A hook that was interrupted has seen the new revision: the edit stays published, without a
+        # preparation receipt (decision 235 (coordinator)). Any other failure restores the owner.
+        if staged_epoch and (hooks_done or not _hooks_were_called(
+                model,saved_state['_last_change_set'],plan if recorded else None)):
             for container,contents in saved_containers:
                 if type(container) is list:container[:]=contents
                 else:container.clear();container.update(contents)
