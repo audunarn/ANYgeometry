@@ -105,6 +105,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
   left after the cut at 1000.
+- Plane faces trimmed by lines and curves of NURBS surfaces that lie in the plane (`CurveOnSurface` edges, e.g. a bulkhead along
+  an iso-curve of the hull patch) are now certified in exact arithmetic, besides the check at 17 points per edge they had, and have
+  face moments; so the starboard half of the curved bow example has an enclosed volume and hydrostatics. **Changed
+  results:** such a face is now refused when its boundary crosses or comes within the length tolerance of itself, leaves the
+  plane by more than the surface residual, has an end farther than the length tolerance from its vertex, or cannot be decided (work
+  limits). Models holding such faces no longer load. Moments also need every such curve exactly in the plane (a model rotated by a
+  general angle validates but has no moments). Faces that also have arcs, splines or world
+  NURBS curves are sampled as before and have no moments. `strict_audit` reports a coplanar face pair with an in-plane curve as
+  unclassified unless the boxes about their vertices and control points overlap by no more than the length and area tolerances.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 

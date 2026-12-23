@@ -304,3 +304,21 @@ def spline_tangent(control_points: np.ndarray, t: float) -> np.ndarray:
     if length <= 0.0:
         raise ValueError("cannot take the tangent of a degenerate spline")
     return tangent / length
+
+
+# Asked of every face: kept here so that ``in_plane_curves`` is loaded only for faces that need it (decision 168(b)).
+def has_in_plane_curves(model, face) -> bool:
+    """A plane face with at least one ``CurveOnSurface`` edge."""
+    from .nurbs import CurveOnSurface
+    from .surfaces import Plane
+    return isinstance(face.surface, Plane) and any(
+        isinstance(model.edges[item.edge].curve, CurveOnSurface)
+        for loop in (face.loop,) + tuple(face.holes) for item in loop)
+
+
+def has_certified_boundary(model, face) -> bool:
+    """A plane face with ``CurveOnSurface`` edges and otherwise only straight ones: what ``in_plane_curves`` decides."""
+    from .nurbs import CurveOnSurface
+    return has_in_plane_curves(model, face) and all(
+        isinstance(model.edges[item.edge].curve, (Straight, CurveOnSurface))
+        for loop in (face.loop,) + tuple(face.holes) for item in loop)

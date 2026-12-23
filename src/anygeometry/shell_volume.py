@@ -23,10 +23,9 @@ def _holes_with_outer(model, faces) -> dict:
     """``{face: per hole, stored in the outer loop's direction}`` for the faces with holes. All or none: if one of them
     has a surface or edge kind without moments, its hole directions are not decided and every hole is read as
     stored. Turning only some would make faces that disagree look consistent."""
-    from .face_moments import has_moment_edge, winding_with_outer
+    from .face_moments import has_hole_directions, winding_with_outer
     holed = [model.faces[face_id] for face_id in faces if model.faces[face_id].holes]
-    if not all(has_moment_edge(face.surface, model.edges[item.edge].curve)
-               for face in holed for loop in (face.loop,) + tuple(face.holes) for item in loop):
+    if not all(has_hole_directions(model, face) for face in holed):
         return {}
     return {face.id: winding_with_outer(model, face) for face in holed}
 

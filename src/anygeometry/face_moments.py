@@ -25,7 +25,8 @@ Values are quadratures (the caller compares two orders), not rigorous bounds.
 Orientation: ``N`` follows the outer loop. A hole counts against its outer loop whichever way it is
 stored: validation prescribes its traversal only for complete section loops (``winding_with_outer``).
 
-Boundaries: straight lines and plane x NURBS section edges on plane faces; section edges and
+Boundaries: straight lines and plane x NURBS section edges on plane faces, or straight lines and curves of NURBS
+surfaces lying exactly in the plane (``in_plane_curves``: the certified closed boundary, piece by piece); section edges and
 straight chart segments on NURBS faces. Anything else refuses (``GeometryError``).
 """
 from __future__ import annotations
@@ -61,6 +62,20 @@ class Frame:
         # moved a plane given by a far point)
         n = np.cross(e1, e2) if normal is None else np.asarray(normal, dtype=float)
         self.axes = np.stack((e1, e2, n))
+        self._given = None
+
+    def give_plane(self, normal, offset) -> None:
+        """The plane ``zeta = 0`` as the caller gave it, exactly; it holds as long as the frame is not changed."""
+        self._given = (normal, offset), (self.origin.tolist(), self.normal.tolist())
+
+    def exact_plane(self) -> tuple:
+        """``(normal, offset)`` in fractions: the plane ``normal . X = offset`` is ``zeta = 0``, before any unit normal or foot
+        point was rounded where the caller's own data are known (``give_plane``)."""
+        from fractions import Fraction
+        if self._given is not None and self._given[1] == (self.origin.tolist(), self.normal.tolist()):
+            return self._given[0]
+        normal, origin = (tuple(Fraction(float(x)) for x in np.ravel(vector)) for vector in (self.normal, self.origin))
+        return normal, sum(a * b for a, b in zip(normal, origin))
 
     @classmethod
     def world(cls, origin=(0., 0., 0.)) -> "Frame":
@@ -691,8 +706,14 @@ def _section_level_roots(curve, coordinate: int, level: float) -> list:
 
 
 def _boundary_pieces(model, face, chart, frame):
-    """``(function, cuts, events, against)`` per edge; ``against``: the edge belongs to a hole stored in
-    the outer loop's direction, so its contribution is subtracted."""
+    """``(function, cuts, events, hull, against)`` per edge; ``hull``: chart points containing the piece in their box, where
+    known (else empty); ``against``: the edge belongs to a hole stored in the outer loop's direction, so its contribution is
+    subtracted."""
+    from .curves import has_certified_boundary
+    if has_certified_boundary(model, face):
+        from .in_plane_curves import moment_boundary, moment_pieces
+        loops = moment_pieces(moment_boundary(model, face), chart, frame)
+        return [(*piece, against) for loop, against in zip(loops, (False,) + winding_with_outer(model, face)) for piece in loop]
     pieces = []
     loops = (face.loop,) + tuple(face.holes)
     for index, loop in enumerate(loops):
@@ -700,7 +721,7 @@ def _boundary_pieces(model, face, chart, frame):
             function, breaks, events = _edge_map(model, item, chart, frame)
             pieces.append((index, function, sorted({0.0, 1.0, *breaks}), events))
     against = (False,) + winding_with_outer(model, face)
-    return [(function, cuts, events, against[index]) for index, function, cuts, events in pieces]
+    return [(function, cuts, events, np.empty((0, 2)), against[index]) for index, function, cuts, events in pieces]
 
 
 def has_moment_edge(surface, curve) -> bool:
@@ -715,6 +736,14 @@ def has_moment_edge(surface, curve) -> bool:
             and curve.pcurve.degree == 1 and len(curve.pcurve.controls) == 2)
 
 
+def has_hole_directions(model, face) -> bool:
+    """Whether ``winding_with_outer`` decides the face's holes: it has only edges with moments, or a boundary that
+    ``in_plane_curves`` certifies."""
+    from .curves import has_certified_boundary
+    return has_certified_boundary(model, face) or all(
+        has_moment_edge(face.surface, model.edges[item.edge].curve) for loop in (face.loop,) + tuple(face.holes) for item in loop)
+
+
 _WINDINGS: dict = {}          # everything the answer depends on -> (the keyed objects, answer)
 _WINDINGS_LOCK = threading.Lock()
 
@@ -723,17 +752,22 @@ def winding_with_outer(model, face) -> tuple:
     """Per hole of a face with moments: whether it is stored in the same direction as the outer loop.
 
     By the signs of the loops' chart areas, each loop closed by straight pieces where its curves end beside each other.
-    Straight loops exactly in rationals; a loop with section edges by the bounds validation uses, refused (``GeometryError``) when the sign is not certified. A straight hole of exactly zero area counts as
+    Straight loops exactly in rationals; a loop with section edges by the bounds validation uses, refused (``GeometryError``)
+    when the sign is not certified; faces with in-plane curves by their certified boundary. A straight hole of exactly zero area counts as
     against the outer loop. Certificates with section edges are cached (they take about a second, and a
     stability sweep evaluates many waterplanes of one shell) under the geometry itself: a model's revision
     does not change inside a transaction or on its rollback."""
+    from .curves import has_certified_boundary
     from .surfaces import Plane
     if not face.holes:
         return ()
     loops = (face.loop,) + tuple(face.holes)
     edges = [model.edges[item.edge] for loop in loops for item in loop]
-    if not all(has_moment_edge(face.surface, edge.curve) for edge in edges):
+    if not has_hole_directions(model, face):
         raise GeometryError(f"face {face.id}: only faces with moments have certified hole directions")
+    if has_certified_boundary(model, face):
+        from .in_plane_curves import loops_with_outer
+        return loops_with_outer(model, face)
     if not any(isinstance(edge.curve, PlaneNurbsCurve) for edge in edges):
         return _winding_with_outer(model, face)
     held = [face.surface] + [edge.curve for edge in edges]
@@ -872,14 +906,24 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                  clip: bool = False) -> np.ndarray:
     """``int phi (n . N) dA`` over the face (``clip``: its part with ``zeta < 0``), ``phi = fields``."""
     face = model.faces[face_id]
-    chart = _chart(face, frame)
+    from .curves import has_certified_boundary
+    in_plane = has_certified_boundary(model, face)
+    if in_plane:
+        from .in_plane_curves import clip_side, moment_boundary, moment_chart
+        side = clip_side(moment_boundary(model, face), frame) if clip else "below"
+        if side == "above":
+            return np.zeros(fields(np.zeros((1, 3))).shape[1])
+        chart = moment_chart(model, face, frame)
+        clip = side == "across"                                 # below: nothing is clipped off
+    else:
+        chart = _chart(face, frame)
     n = frame.normal
     nodes, weights = np.polynomial.legendre.leggauss(order)
     pieces = _boundary_pieces(model, face, chart, frame)
     # the inner coordinate s (axis) and the outer w: zeta varies most along s
     axis = 0
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _a in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h, _a in pieces] + [piece[3] for piece in pieces])
         extent = np.ptp(sample, axis=0)
         scores = [chart.gradient_scale(k) * float(extent[k]) for k in (0, 1)]
         axis = 0 if scores[0] >= scores[1] else 1
@@ -888,14 +932,14 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     nodes_out, rates_out, ws_out = [], [], []
     levels, turns = [], []
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _a in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h, _a in pieces] + [piece[3] for piece in pieces])
         w_lo, w_hi = float(np.min(sample[:, other])), float(np.max(sample[:, other]))
         margin = 1e-9 * max(1.0, w_hi - w_lo)
         levels = chart.roots(other, 0.0, w_lo - margin, w_hi + margin)
         if isinstance(chart, _NurbsChart):
             turns = [level for level in _waterline_turns(chart.surface, frame, axis, _chart_box(model, face))
                      if w_lo - margin < level < w_hi + margin]
-    for function, cuts, events, against in pieces:
+    for function, cuts, events, _hull, against in pieces:
         singular = set()
         if clip:
             extra = list(events(None))
@@ -952,9 +996,12 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
             if clip:
                 middle = np.empty((1, 2))
                 middle[0, axis], middle[0, other] = .5 * (lo + hi), w
-                if frame.zeta(chart.evaluate(middle))[0] >= 0:
+                depth = (chart.depth[0] + float(middle[0] @ chart.depth[1:]) if in_plane     # as exact as the cuts
+                         else frame.zeta(chart.evaluate(middle))[0])
+                if depth >= 0:
                     continue
-            g = fields(frame.local(chart.evaluate(uv))) * chart.jacobian(uv, n)[:, None]
+            local = chart.local(uv) if in_plane else frame.local(chart.evaluate(uv))
+            g = fields(local) * chart.jacobian(uv, n)[:, None]
             value += weighted_columns(.5 * (hi - lo) * weights, g)
         inner[k] = value if s >= 0 else -value
     total = weighted_columns(ws, inner * rates[:, other][:, None])

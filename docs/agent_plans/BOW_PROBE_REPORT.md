@@ -70,6 +70,14 @@ aft edge could not be probed: those plane faces are bounded by in-plane iso-curv
 No unexpected refusal was found; probe-script errors (a duplicated vertex, face orientation)
 were corrected and are not findings.
 
+## Status after response 3 (2026-12-23)
+
+Response 3 is implemented (`src/anygeometry/in_plane_curves.py`, tests in `tests/test_in_plane_curves.py`): the bulkhead and
+centreline faces validate, the full bow's bulkhead too, and the starboard half has an enclosed volume (37.5627) and hydrostatics,
+upright, trimmed and heeled. The refusals of those faces described above are history. Unchanged: the full bow does not close (response 1),
+the audit across the stem (response 2), and sectioning a plane that contains a patch boundary (response 4); the half model
+validates but does not audit clean.
+
 ## Proposed design responses (input to step 4)
 
 1. **Exact shared boundary (`also_on`) for identical boundary rows** (class A, size S-M). Two
