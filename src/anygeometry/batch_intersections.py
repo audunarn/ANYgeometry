@@ -436,9 +436,14 @@ def _publish_topology(model, snapshot, plan):
         return
     change_set = _certified_change_set(events[0], plan)
     model._last_change_set = change_set
-    model._notifying_hooks = True
+    _notify_hooks(model, hooks, change_set)
+
+
+def _notify_hooks(model, hooks, change_set):
+    """Call the hooks with a committed change set; an ordinary exception of one hook is ignored."""
+    from .r4_trim_membership import observing_change
     try:
-        from .r4_trim_membership import observing_change
+        model._notifying_hooks = True
         with observing_change():           # hooks run outside the publication scope
             for hook in tuple(hooks):
                 try:
@@ -5031,7 +5036,12 @@ def _apply_intersections(model, plan, *, policy):
                           if type(value) in (dict,list,set)]
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
+        hooks=model._change_hooks
     try:
+        if staged_epoch:
+            # The hooks are called last: a step that fails restores the owner, revision included, so
+            # no hook may have seen the new revision by then (decision 237 (coordinator)).
+            model._change_hooks=[]
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a plan, not a load
             _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
@@ -5058,9 +5068,10 @@ def _apply_intersections(model, plan, *, policy):
             _publish_application_preimages(model, authored_preimages,
                                           model._intersection_preparation_receipt[3], checksum)
             _publish_edge_subcurve_preimages(model, edge_preimages, checksum)
+        if staged_epoch:
+            model._change_hooks=hooks
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
-        return result
     except BaseException:
         if staged_epoch:
             for container,contents in saved_containers:
@@ -5070,6 +5081,9 @@ def _apply_intersections(model, plan, *, policy):
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
         raise
+    if staged_epoch and model.revision!=before:
+        _notify_hooks(model,hooks,model._last_change_set)
+    return result
 
 
 
@@ -5164,8 +5178,8 @@ def set_prepared_face_corners(model, updates):
     or any other document change is rejected. This does not refresh application
     receipts or make old plans applicable after an edit.
 
-    As with batch application, change hooks precede publication of the new
-    receipt. The proof query is fail-closed during hooks and current on return.
+    Change hooks precede publication of the new receipt. The proof query is
+    fail-closed during hooks and current on return.
     """
     if model._transaction_journal is not None:
         raise GeometryError("prepared corner editing requires no active transaction")

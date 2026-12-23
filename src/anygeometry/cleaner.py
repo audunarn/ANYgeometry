@@ -97,6 +97,13 @@ def _require_coordinate_contract(model):
         raise GeometryError('Geometry cleaner currently requires an absent or identity coordinate transform; transformed coordinates are unsupported.')
 
 
+def _require_committed(model):
+    # The revision is the same before, inside and after a rolled-back transaction, so it cannot bind
+    # a review or a plan to provisional geometry (decision 234 (coordinator)).
+    if model._transaction_journal is not None:  # noqa: SLF001
+        raise GeometryError('Cleaner plans need committed geometry; the model has an open transaction.')
+
+
 def _position(model, vertex):
     return tuple(float(x) for x in model.vertex_position(vertex))
 
@@ -285,12 +292,14 @@ def review_geometry(model: GeometryModel, options: CleanerOptions | None = None)
 
     report = CleanerReport(str(model.model_id), model.revision, options,
                            tuple(sorted(findings, key=lambda item: item.id)), tuple(coverage), complete)
-    _reviews[report] = (ref(model), report.model_id, report.revision, report.options, report.findings)
+    if model._transaction_journal is None:  # noqa: SLF001  (a review of provisional geometry only informs)
+        _reviews[report] = (ref(model), report.model_id, report.revision, report.options, report.findings)
     return report
 
 
 def _validate_report(model, report):
     _require_coordinate_contract(model)
+    _require_committed(model)
     binding = _reviews.get(report)
     if (binding is None or binding[0]() is not model or binding[1:] !=
             (str(model.model_id), model.revision, report.options, report.findings)
@@ -300,6 +309,7 @@ def _validate_report(model, report):
 
 def validate_repair_plan(model: GeometryModel, plan: RepairPlan) -> None:
     _require_coordinate_contract(model)
+    _require_committed(model)
     binding = _plans.get(plan)
     if (binding is None or binding[0]() is not model or binding[1:] !=
             (str(model.model_id), model.revision, plan.changes, plan.dependencies)
