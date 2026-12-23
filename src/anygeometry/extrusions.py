@@ -63,7 +63,8 @@ class BezierDirectrix:
             if abs(component) > 1e-12:
                 normal = normal if component > 0 else -normal
                 break
-        array.flags.writeable = False
+        for value in (array, centroid, normal):
+            value.flags.writeable = False
         object.__setattr__(self, "controls", tuple(_tuple3(row) for row in array))
         object.__setattr__(self, "_array", array)
         object.__setattr__(self, "origin", centroid)
@@ -214,6 +215,9 @@ class EllipseDirectrix:
         start, sweep = float(self.start_angle), float(self.sweep_angle)
         if not math.isfinite(start) or not math.isfinite(sweep) or sweep == 0.0 or abs(sweep) > TWO_PI + 1e-12:
             raise GeometryError("ellipse angles must be finite with a nonzero sweep of at most a turn")
+        normal = cross / np.linalg.norm(cross)
+        for value in (center, normal):
+            value.flags.writeable = False
         object.__setattr__(self, "center", _tuple3(center))
         object.__setattr__(self, "u_vector", _tuple3(u))
         object.__setattr__(self, "v_vector", _tuple3(v))
@@ -223,7 +227,7 @@ class EllipseDirectrix:
         object.__setattr__(self, "_u", u)
         object.__setattr__(self, "_v", v)
         object.__setattr__(self, "origin", center)
-        object.__setattr__(self, "normal", cross / np.linalg.norm(cross))
+        object.__setattr__(self, "normal", normal)
 
     kind = "ellipse"
 
