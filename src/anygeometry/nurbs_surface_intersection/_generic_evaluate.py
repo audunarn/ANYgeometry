@@ -117,7 +117,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
                 native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
                                for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
                 state = (native,phi.lo,phi.hi)
-            if publication.enclosed and state==previous:
+            if publication.world is not None and state==previous:
                 break                          # contraction is at its fixed point: more steps repeat it
             previous = state
             ha,hb = a.hull(native[:2]),b.hull(native[2:])

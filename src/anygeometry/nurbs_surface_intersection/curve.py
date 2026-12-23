@@ -303,6 +303,17 @@ class NurbsIntersectionCurve:
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
+            def _evaluate_or_world(context, parameter):
+                """``(point, None)``, or ``(None, certified world box or None)`` when the evaluation refuses.
+
+                A refusal raised by the caller's own check is not the evaluation's and passes through.
+                """
+                try:
+                    return context.evaluate(parameter),None
+                except Refused as error:
+                    if raised and raised[0] is error:
+                        raise
+                    return None,getattr(error,'world',None)
             def chart_derivative_witness_many(context, parameters):
                 """Approximate first-order values ONLY for advisory integration."""
                 values = []
@@ -372,15 +383,11 @@ class NurbsIntersectionCurve:
                     from ._evaluate import _diameter_squared
                     squared = _diameter_squared(low,high)
                     if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
-                        try:
-                            point = context.evaluate(start)
-                        except Refused as error:
-                            if raised and raised[0] is error:
-                                raise                  # the caller's own check refused, not the point evaluation
-                                                       # otherwise the wide box stays: it is certified
-                        else:
-                            if squared is None or _diameter_squared(point.world_lo,point.world_hi) < squared:
-                                low,high = point.world_lo,point.world_hi
+                        point,world = context._evaluate_or_world(start)
+                        if point is not None:
+                            world = point.world_lo,point.world_hi
+                        if world is not None and (squared is None or _diameter_squared(*world) < squared):
+                            low,high = world           # otherwise the wide box stays: it is certified
                 tick()
                 return low,high
             def _chart_bounds(context,start,end):
@@ -468,6 +475,30 @@ class PreparedCurveShape:
         result = self._start+value*(self._end-self._start)
         self._validate()
         return result
+
+    def _published(self, parameters):
+        """Certified point records at exact stations. A station float64 cannot hold keeps the numbers of the
+        rounded station when they are certified for the exact one too, so that ordinary output does not move."""
+        self._validate()
+        stations = []
+        def exact():
+            for value in parameters:
+                stations.append(exact_parameter(value))
+                yield self._parameter(stations[-1])
+        points = list(self._context.evaluate_many(exact()))
+        for k,station in enumerate(stations):
+            rounded = Fraction(float(station))
+            if rounded == station:
+                continue
+            nearby,_ = self._context._evaluate_or_world(self._parameter(rounded))
+            if nearby is not None:
+                exact_point = points[k]
+                reach = sum(max(abs(Fraction(x)-Fraction(lo)),abs(Fraction(x)-Fraction(hi)))**2
+                            for x,lo,hi in zip(nearby.witness,exact_point.world_lo,exact_point.world_hi))
+                if reach <= Fraction(exact_point.target)**2:
+                    points[k] = nearby
+        self._validate()
+        return tuple(points)
 
     def evaluate(self, parameter):
         if isinstance(parameter,(list,tuple)):

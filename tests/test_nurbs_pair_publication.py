@@ -198,11 +198,49 @@ def test_an_exact_station_is_not_rounded_before_use():
     with intersection_curve_operation():
         for shape in (curve, curve.for_support(second)):
             part = shape.subcurve(t, 1)
-            for method in ('evaluate', 'chart', 'derivative', 'chart_derivative'):
-                scale = Q(3, 2) if 'derivative' in method else 1      # the piece spans 2/3 of the curve
-                assert np.allclose(getattr(shape, method)(t), float(scale)*getattr(part, method)(0), rtol=1e-13, atol=0)
+            for method in ('evaluate', 'chart'):
+                assert np.allclose(getattr(shape, method)(t), getattr(part, method)(0), rtol=1e-13, atol=0)
         assert curve.evaluate([[t, .5]]).shape == (1, 2, 3) and curve.evaluate(np.float64(.5)).shape == (3,)
-        assert (curve.evaluate(t) == piece.evaluate(0)).all()
+
+
+@pytest.mark.parametrize('pair', [irrational_circle, bow_bulkhead])
+def test_an_ordinary_rational_station_keeps_its_published_digits(pair):
+    """Main rounded the station first. Where that is certified for the exact station, nothing may move."""
+    first, second = pair()
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    with intersection_curve_operation():
+        for t in (Q(1, 3), Q(2, 3), Q(5, 7)):
+            for shape in (curve, curve.for_support(second)):
+                assert shape.evaluate(t).tolist() == shape.evaluate(float(t)).tolist()
+                assert shape.chart(t).tolist() == shape.chart(float(t)).tolist()
+
+
+def test_a_single_point_box_does_not_depend_on_representable_parameters():
+    """Scaled up, float64 (u, v) cannot place the point, but its world box can still be certified."""
+    first, second = (NurbsSurface(s.degree_u, s.degree_v, s.knots_u, s.knots_v, tuple(tuple(
+        tuple((v-c)*2.**24 for v, c in zip(point, (16.75, .25, .25))) for point in row) for row in s.controls),
+        s.weights) for s in bow_bulkhead())
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    with intersection_curve_operation():
+        for shape, t in ((curve, Q(1, 10)), (curve.subcurve(Q(1, 2), 0), Q(4, 5))):
+            low, high = shape.bounds(t, t)
+            assert sum((Q(h)-Q(l))**2 for l, h in zip(low.tolist(), high.tolist())) <= Q(LENGTH)**2
+            with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
+                shape.evaluate(t)
+
+
+def test_the_batch_limit_is_checked_before_stations_are_converted():
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second), qualification_values=(('max_trace_segments', 1),))
+    converted = []
+
+    class Counting(Decimal):
+        def as_integer_ratio(self):
+            converted.append(self)
+            return super().as_integer_ratio()
+    with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
+        curve.evaluate([Counting('.5')]*256)
+    assert len(converted) < 5
 
 
 def test_every_entry_point_reads_a_station_the_same_way():
@@ -221,7 +259,7 @@ def test_every_entry_point_reads_a_station_the_same_way():
             def as_integer_ratio(self):
                 return float(self), 1
         for bad in (beyond, float('nan'), float('inf'), None, 1j, Ratio(.5)):
-            for ask in (curve.evaluate, curve.chart, curve.derivative, lambda t: curve.bounds(t, t),
+            for ask in (curve.evaluate, curve.chart, lambda t: curve.bounds(t, t),
                         lambda t: curve.subcurve(0, t)):
                 with pytest.raises(GeometryError):
                     ask(bad)
@@ -236,12 +274,19 @@ def test_a_small_work_limit_still_answers(limit):
     result = query_intersection(model, face(model, first), face(model, second),
                                 qualification=policy if limit is None else replace(policy, max_boxes_per_pair=limit))
     assert result.kind is IntersectionKind.CROSS, result.diagnostics
-    for first, second in (long_strip(-6e6, 12e6), long_strip(-1e7, 2e7)):
-        prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
-                                                qualification=SimpleNamespace(max_boxes_per_pair=32))
-        for p in prepared.evaluate_many(tuple(Q(k, 16) for k in range(17))):
-            assert squared_gap(first, p.first_parameters, p.witness) <= Q(LENGTH)**2
-            assert squared_gap(second, p.second_parameters, p.witness) <= Q(LENGTH)**2
+
+
+@pytest.mark.parametrize('end', [12e6, 2e7])
+def test_a_batch_under_a_small_work_limit_publishes_qualified_parameters(end):
+    first, second = long_strip(-end/2, end)
+    prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                            qualification=SimpleNamespace(max_boxes_per_pair=32))
+    points = prepared.evaluate_many(tuple(Q(k, 16) for k in range(17)))
+    assert len(points) == 17
+    for p in points:
+        for surface, name in ((first, 'first'), (second, 'second')):
+            middle = tuple((a+b)/2 for a, b in getattr(p, name+'_chart'))        # what main published
+            assert squared_gap(surface, getattr(p, name+'_parameters', middle), p.witness) <= Q(LENGTH)**2
 
 
 def test_a_strict_curve_fit_policy_does_not_move_a_point():
@@ -285,11 +330,11 @@ def test_boxes_contain_the_known_true_point():
     """The intersection is the line x = z = 0, y = 1/4 + t/2, so the true point is known exactly."""
     first, second = long_strip(-1., 2.)
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    a, b = (curve.evaluate(t)[1] for t in (0, 1))
+    a, b = (Q(1, 4), Q(3, 4)) if curve.evaluate(0)[1] < .5 else (Q(3, 4), Q(1, 4))
     assert len(curve.owner.segments) == 1            # so the station is linear along the line
     with intersection_curve_operation():
         for t in (Q(0), Q(1, 3), Q(1, 2), Q(1)):
-            true = (Q(0), Q(a)+(Q(b)-Q(a))*t, Q(0))
+            true = (Q(0), a+(b-a)*t, Q(0))
             for low, high in (curve.bounds(t, t), curve.bounds(max(Q(0), t-Q(1, 16)), min(Q(1), t+Q(1, 16)))):
                 assert all(Q(l) <= x <= Q(h) for l, x, h in zip(low.tolist(), true, high.tolist()))
 

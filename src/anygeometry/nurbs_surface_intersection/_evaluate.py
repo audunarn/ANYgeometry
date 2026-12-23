@@ -164,9 +164,24 @@ def published_gap_squared(point, evaluations) -> Fraction:
 
 
 def _nearest_parameters(surface, net, uv, target):
-    """The best of ``uv`` and its neighbouring float64 parameters, by exact distance to ``target``."""
-    around = [sorted({x, max(0.0, math.nextafter(x, -math.inf)), min(1.0, math.nextafter(x, math.inf))}) for x in uv]
+    """The best of ``uv`` and the three float64 parameters on each side of it, by exact distance to ``target``."""
+    around = []
+    for x in uv:
+        near, low, high = {x}, x, x
+        for _ in range(3):
+            low, high = max(0.0, math.nextafter(low, -math.inf)), min(1.0, math.nextafter(high, math.inf))
+            near |= {low, high}
+        around.append(sorted(near))
     return min(((_gap_squared(surface, net, (u, v), target), (u, v)) for u in around[0] for v in around[1]))[1]
+
+
+class ParametersNotRepresentable(NurbsSurfaceIntersectionRefused):
+    """The point is certified in a world box within the target, but no float64 (u, v) near it was found to qualify."""
+
+    def __init__(self, world):
+        super().__init__("no float64 surface parameters next to the certified point place it within the "
+                         "length/residual target on both surfaces")
+        self.world = world
 
 
 class PointPublication:
@@ -182,14 +197,14 @@ class PointPublication:
         self._target_squared = Fraction(self.target) ** 2
 
     def begin(self):
-        self.payload, self.enclosed = None, False
+        self.payload = self.world = None
 
     def offer(self, native, charts, low, high, step) -> bool:
         """Accept this enclosure if its numbers qualify; ``payload`` then holds what is published."""
         squared = _diameter_squared(low, high)
         if squared is None or squared > self._target_squared:
             return False
-        self.enclosed = True
+        self.world = low, high
         uv = [tuple((a + b) / 2 for a, b in chart) for chart in charts]
         witness = tuple(float(v) for v in self.surfaces[0][0].evaluate(*uv[0]))
         if not all(map(math.isfinite, witness)):
@@ -210,11 +225,11 @@ class PointPublication:
 
     def result(self, message):
         """What is published, or a typed refusal."""
-        if self.payload is None:
-            raise NurbsSurfaceIntersectionRefused(
-                "no float64 surface parameters next to the certified point place it within the "
-                "length/residual target on both surfaces" if self.enclosed else message)
-        return self.payload
+        if self.payload is not None:
+            return self.payload
+        if self.world is None:
+            raise NurbsSurfaceIntersectionRefused(message)
+        raise ParametersNotRepresentable(self.world)
 
 
 class RefinementLevels:

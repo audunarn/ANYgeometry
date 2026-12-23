@@ -131,12 +131,6 @@ def _operation_check():
     return False
 
 
-def _stations(parameters):
-    """Shape and flat exact stations."""
-    values = np.asarray(parameters,dtype=object)
-    return values.shape,tuple(exact_parameter(t) for t in values.reshape(-1))
-
-
 @dataclass(frozen=True)
 class NurbsSurfaceIntersectionCurve:
     owner: NurbsIntersectionCurve
@@ -218,17 +212,17 @@ class NurbsSurfaceIntersectionCurve:
         return shape
 
     def evaluate(self,parameters):
-        size,flat = _stations(parameters)
+        values = np.asarray(parameters,dtype=object)
         with intersection_curve_operation():
-            output = np.asarray(self._shape().evaluate(flat),dtype=float)
-            return output.reshape(size+(3,))
+            points = self._shape()._published(values.reshape(-1))
+            return np.asarray([p.witness for p in points],dtype=float).reshape(values.shape+(3,))
 
     def derivative(self,parameters):
-        size,flat = _stations(parameters)
+        values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
             shape = self._shape()
-            output = np.asarray([shape.derivative(t) for t in flat],dtype=float)
-            return output.reshape(size+(3,))
+            output = np.asarray([shape.derivative(float(t)) for t in values.reshape(-1)],dtype=float)
+            return output.reshape(values.shape+(3,))
 
     def sample(self,count=33):
         return self.evaluate(np.linspace(0.,1.,count))
@@ -263,10 +257,11 @@ class NurbsSurfaceIntersectionCurve:
         return self.bounds(end,end)
 
     def chart(self,parameters):
-        size,flat = _stations(parameters)
+        values = np.asarray(parameters,dtype=object)
         with intersection_curve_operation():
-            output = np.asarray(self._shape().chart_many(self.surface,flat),dtype=float)
-            return output.reshape(size+(2,))
+            points = self._shape()._published(values.reshape(-1))
+            return np.asarray([(p.first_parameters,p.second_parameters)[self.chart_support] for p in points],
+                              dtype=float).reshape(values.shape+(2,))
 
     def chart_enclosure(self,parameter):
         return self.chart_box(parameter,parameter)
@@ -289,18 +284,19 @@ class NurbsSurfaceIntersectionCurve:
         return tuple((min(box[k].lo for box in boxes),max(box[k].hi for box in boxes)) for k in range(2))
 
     def chart_derivative(self,parameters):
-        size,flat = _stations(parameters)
+        values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
-            output = np.asarray([[(float(a)+float(b))/2 for a,b in self.chart_derivative_bounds(t,t)]
-                for t in flat],dtype=float)
-            return output.reshape(size+(2,))
+            output = np.asarray([[(float(a)+float(b))/2 for a,b in self.chart_derivative_bounds(float(t),float(t))]
+                for t in values.reshape(-1)],dtype=float)
+            return output.reshape(values.shape+(2,))
 
     def chart_derivative_witness(self,parameters):
         """Approximate first-order chart values for advisory Gauss estimates."""
-        size,flat = _stations(parameters)
+        values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
-            rows = self._shape().chart_derivative_witness_many(self.surface,flat)
-            return np.asarray(rows,dtype=float).reshape(size+(2,))
+            shape = self._shape()
+            rows = shape.chart_derivative_witness_many(self.surface,tuple(float(t) for t in values.reshape(-1)))
+            return np.asarray(rows,dtype=float).reshape(values.shape+(2,))
 
     def point_identity(self,parameter):
         parameter = exact_parameter(parameter)
