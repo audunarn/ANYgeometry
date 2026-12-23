@@ -46,7 +46,8 @@ from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
     CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
-from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED, CurveQuadricRefusal, quadric_contacts
+from ._curve_quadric_contacts import (
+    CURVE_QUADRIC_CONTACT_REFUSED, MAX_DEGREE, CurveQuadricRefusal, quadric_contacts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2358,6 +2359,15 @@ def qualified_curve_face(
             continue
         unique.append(candidate)
     if not unique:
+        if isinstance(curve, Spline) and type(model.faces[face.id].surface) in (Cylinder, Cone):
+            # Too high a degree for the exact rule, and samples alone do not show that a curve is clear.
+            return _result(
+                edge, face, IntersectionKind.UNCLASSIFIED,
+                tolerance=tolerance,
+                algorithm="curve_surface_subdivision",
+                diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, f"no contact found, not proved above degree {MAX_DEGREE}"),
+                boxes=count,
+            )
         minimum = min(item[3] for item in samples)
         return _result(
             edge,

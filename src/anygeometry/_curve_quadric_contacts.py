@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import atan, atan2, ceil, cos, hypot, isqrt, pi, sin, sqrt, tan
+from math import atan, atan2, ceil, comb, cos, hypot, isqrt, lcm, pi, sin, sqrt, tan
 
 import numpy as np
 
@@ -32,9 +32,9 @@ from .surfaces import Cone, Cylinder
 # Diagnostic of a contact left undecided.
 CURVE_QUADRIC_CONTACT_REFUSED = "curve_quadric_contact_refused"
 
-MAX_DEGREE = 8          # of a spline; the polynomials have twice the degree and their cost grows quickly
+MAX_DEGREE = 20         # of a spline; the polynomials have twice the degree and their cost grows with it
 NARROW = 16             # a radius of fewer tolerances than this is no surface to speak of
-ROOT_WIDTH = Fraction(1, 2 ** 60)
+ROOT_BITS = 60          # a root is known to this fraction of the interval it is sought in
 _BITS = 100             # irrational circle data are carried as rationals this fine
 
 
@@ -71,12 +71,66 @@ def _at(polynomial, place):
 
 
 def _roots(polynomial, lower, upper):
-    """Middles of the isolated roots in a closed interval; none of a constant."""
+    """Middles of the isolated roots in a closed interval; none of a constant.
 
-    if lower >= upper or not any(polynomial[1:]):
+    The number of sign changes of the Bernstein coefficients is at least the number of roots inside, and equal to it
+    where it is 0 or 1. All of it is integer arithmetic. Roots that will not separate go to ``isolate_real_roots``.
+    """
+
+    degree = max((power for power, value in enumerate(polynomial) if value), default=0)
+    if lower >= upper or not degree:
         return []
-    return [(root.lower + root.upper) / 2
-            for root in isolate_real_roots(polynomial, interval=(lower, upper), tolerance=ROOT_WIDTH)]
+    width, local = upper - lower, [Fraction(0)]
+    for coefficient in reversed(polynomial[:degree + 1]):
+        local = _plus(_times(local, (lower, width)), [coefficient])
+    local = local[:degree + 1]
+    common = lcm(*(value.denominator for value in local))
+    power = [value.numerator * (common // value.denominator) for value in local]
+    choose = [comb(degree, column) for column in range(degree + 1)]
+    common = lcm(*choose)
+    net = [sum(comb(row, column) * (common // choose[column]) * power[column] for column in range(row + 1))
+           for row in range(degree + 1)]
+    found, pending = set(), [(0, 0, net)]
+    while pending:
+        place, depth, net = pending.pop()
+        size = 1 << depth
+        if not net[0]:
+            found.add(Fraction(place, size))
+        if not net[-1]:
+            found.add(Fraction(place + 1, size))
+        signs = [value > 0 for value in net if value]
+        changes = sum(one != other for one, other in zip(signs, signs[1:]))
+        if not changes:
+            continue
+        if changes == 1 and net[0] and net[-1]:
+            found.add(_bisected(power, place, depth, net[0] > 0))
+            continue
+        if depth == 48:
+            return [(root.lower + root.upper) / 2 for root in isolate_real_roots(
+                polynomial, interval=(lower, upper), tolerance=Fraction(1, 2 ** ROOT_BITS))]
+        first, second, level = [net[0] << degree], [net[-1] << degree], net
+        for step in range(1, degree + 1):
+            level = [one + other for one, other in zip(level, level[1:])]
+            first.append(level[0] << (degree - step))
+            second.append(level[-1] << (degree - step))
+        pending += [(2 * place, depth + 1, first), (2 * place + 1, depth + 1, second[::-1])]
+    return sorted(lower + width * place for place in found)
+
+
+def _bisected(power, place: int, depth: int, positive: bool) -> Fraction:
+    """The one root of an integer polynomial between ``place`` and ``place + 1`` over ``2**depth``."""
+
+    while depth < ROOT_BITS:
+        place, depth = 2 * place + 1, depth + 1
+        value, size = 0, 1
+        for coefficient in reversed(power):
+            value = value * place + coefficient * size
+            size <<= depth
+        if not value:
+            return Fraction(place, 1 << depth)
+        if (value > 0) != positive:
+            place -= 1
+    return Fraction(2 * place + 1, 2 << depth)
 
 
 def _fine(value: Fraction, scale: Fraction) -> Fraction:
@@ -103,12 +157,18 @@ class _Chart:
     first: Fraction
     last: Fraction
     turn: tuple | None = None       # (centre angle, sign, start angle, sweep) of a circular piece
+    ends: tuple = (0.0, 1.0)        # the curve parameters at ``first`` and ``last``
 
     def parameter(self, place) -> float:
+        # The ends are the ends exactly: an angle taken back from its tangent is not.
+        if place == self.first:
+            return self.ends[0]
+        if place == self.last:
+            return self.ends[1]
         if self.turn is None:
             return float(place)
         centre, sign, start, sweep = self.turn
-        return min(1.0, max(0.0, (centre + sign * 2.0 * atan(float(place)) - start) / sweep))
+        return min(self.ends[1], max(self.ends[0], (centre + sign * 2.0 * atan(float(place)) - start) / sweep))
 
     def place(self, parameter: float) -> Fraction:
         if self.turn is None:
@@ -147,7 +207,8 @@ def _turning_charts(centre, across, along, start: float, sweep: float) -> list[_
         ends = [Fraction(tan(0.5 * sign * (start + sweep * (index + step) / pieces - middle))) for step in (0, 1)]
         # With s = tan(half the angle): cos = (1 - s^2) / (1 + s^2), sin = 2 s / (1 + s^2).
         rows = tuple([c + a, 2 * b, c - a] for c, a, b in zip(centre, near, side))
-        charts.append(_Chart(rows, [Fraction(1), Fraction(0), Fraction(1)], *ends, (middle, sign, start, sweep)))
+        charts.append(_Chart(rows, [Fraction(1), Fraction(0), Fraction(1)], *ends, (middle, sign, start, sweep),
+                             (index / pieces, (index + 1) / pieces)))
     return charts
 
 
@@ -356,7 +417,10 @@ class _Sides:
         here = point - self.support.base
         height = float(here @ unit)
         outward = here - height * unit
-        outward = outward / np.linalg.norm(outward)
+        length = float(np.linalg.norm(outward))
+        if not length:
+            return False            # the tip of the cone: a face that comes near it is refused earlier
+        outward = outward / length
         across = np.cross(unit, outward)
         first, last = self.rows[:, :3] - self.support.base, self.rows[:, 3:6] - self.support.base
         one, other = first @ across, last @ across
