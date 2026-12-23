@@ -81,6 +81,6 @@ model unchanged. Existing transactions and stale proofs are rejected.
 It preserves only the preparation proof; old plans remain stale. Ordinary edits
 still invalidate proof. As with batch application, change hooks run before the
 new receipt is published and see a fail-closed query; callers query after return.
-A batch application to a preparation epoch whose provenance is current calls its hooks
-after the receipts; the provenance queries refuse inside those hooks too.
+A batch application to a preparation epoch that is new, or whose provenance is still
+current, calls its hooks after the receipts; the provenance queries refuse inside those hooks too.
 This operation does not admit a mesh or relax mapping and element-quality gates.
