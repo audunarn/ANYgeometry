@@ -1635,6 +1635,8 @@ def _curve_exactly_on_support(
         return bool(np.all(np.isfinite(residuals)) and float(np.max(residuals)) <= tolerance)
 
     if isinstance(edge.curve, EllipticArc):
+        if not isinstance(surface, (Plane, Cylinder)):
+            return False
         curve = edge.curve
         offset = np.asarray(curve.center)-surface.origin
         u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)

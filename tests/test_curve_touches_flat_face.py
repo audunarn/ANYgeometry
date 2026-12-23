@@ -665,3 +665,29 @@ def test_crossing_away_from_the_end_is_not_left_out(x, z, expected, back):
     result = _query(model, _bezier(model, place, x.coef, [0.5], z.coef), face)
     at = sorted(1 - item.first_parameter[0] if back else item.first_parameter[0] for item in result.components)
     assert at == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("gap, touching", ((1e-4, True), (2e-5, True), (2e-4, False)))
+def test_arc_that_starts_beside_the_plate_and_grazes_over_its_edge(gap, touching, back, support):
+    """gap^2 / 2R above the plate where it passes the edge: 5e-9, 2e-10 and 2e-8."""
+
+    model, face, place = _plate(support)
+    points = [place(-gap + math.sin(a), 0.5, 1 - math.cos(a))
+              for a in (0, math.pi / 4, math.pi / 2)]
+    result = _query(model, model.add_arc(*(points[::-1] if back else points)), face)
+    if not touching:
+        assert result.classified and result.kind is IntersectionKind.DISJOINT
+        return
+    # A sample can hit the shortest gap; main calls that contact a crossing.
+    assert result.kind in (IntersectionKind.TANGENT, IntersectionKind.CROSS)
+    assert len(result.components) == 1
+    assert result.components[0].witnesses[0] == pytest.approx((0, 0.5, 0), abs=2e-4)
+
+
+def test_elliptic_arc_touches_a_plate_without_a_stored_plane():
+    model, face, _place = _plate("patch")
+    curve = EllipticArc((0.5, 0.5, 0.1), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
+    ends = [model.add_point(*point) for point in curve.evaluate((0.0, 1.0))]
+    assert _query(model, model.add_curve(*ends, curve), face).kind is IntersectionKind.TANGENT

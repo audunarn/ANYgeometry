@@ -571,14 +571,16 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
                                  else [candidate(contact.parameter)]))
             if any(_inside_face(model, face_id, item[2], loops) for item in here):
                 continue
-            # An end off the plate can still be followed by a touch on it, farther along.
+            # An end off the plate can still be followed by a touch on it: at a turn, or where it comes over the edge.
             farther = [dip for dip in contact.dips if np.linalg.norm(
                 _edge_points(model, edge_id, (0.0, 1.0)) - _edge_points(model, edge_id, (dip,)), axis=1
             ).min() > model.tolerance.merge_length]
-            if not farther or any(at_plate(end) for end in (0.0, 1.0) if end in (contact.lower, contact.upper)):
+            if not (farther or bounded) or any(
+                    at_plate(end) for end in (0.0, 1.0) if end in (contact.lower, contact.upper)):
                 continue
             here, single = [], None
-            contact = replace(contact, parameter=min(farther, key=lambda dip: abs(height(dip))))
+            if farther:
+                contact = replace(contact, parameter=min(farther, key=lambda dip: abs(height(dip))))
         held = [item for item in here if _inside_face(model, face_id, item[2], loops)]
         if contact.crossing:
             own = [end for passage, _own, end in passages if passage is contact] if not single else []
