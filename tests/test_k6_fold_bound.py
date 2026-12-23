@@ -47,9 +47,10 @@ def _discriminants(first, second, sign):
     A1, E1 = q(a1), q(e1)
     C, E2 = cross(A1, q(a2)), cross(A1, E1)
     N0 = dot([x-y for x, y in zip(q(first.origin), q(second.origin))], C)
-    from decimal import Decimal, getcontext
-    getcontext().prec = 60
-    norm = Fraction((Decimal(dot(C, C).numerator)/Decimal(dot(C, C).denominator)).sqrt())
+    from decimal import Decimal, localcontext
+    with localcontext() as context:
+        context.prec = 60
+        norm = Fraction((Decimal(dot(C, C).numerator)/Decimal(dot(C, C).denominator)).sqrt())
     R1, R2 = Fraction(float(first.radius)), Fraction(float(second.radius))
     exact = (R1*dot(E1, C))**2+(R1*dot(E2, C))**2-(N0-sign*norm*R2)**2
     return floated, exact
