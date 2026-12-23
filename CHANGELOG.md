@@ -4,6 +4,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
+  a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
+  or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
+  places where the curve is within tolerance of the surface are now found as roots of a polynomial, and cut by the
+  real sides and holes of the face, so `DISJOINT` is proved. It is answered without sampling, with the algorithm
+  `curve_quadric_roots`. A dip that stays within tolerance is one `TANGENT`, a deeper one both crossings. A curve
+  that ends on the face is one `TOUCH_POINT` at its end, in both directions, also where it leaves the face
+  tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. A curve that only
+  grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
+  cannot be settled, such as a contact within rounding of the tolerance from a side, is `UNCLASSIFIED` with
+  `curve_quadric_contact_refused` and a reason. So is a spline of degree above 20 for which the samples find no
+  contact. A crossing that was reported once and rightly named keeps its numbers. A spline against a cylinder has a
+  route of its own and is unchanged.
 - **Changed behaviour:** `origin` and `normal` of a `BezierDirectrix` or `EllipseDirectrix`, and so `profile_origin`
   and `profile_normal` of an `ExtrudedSurface`, are read-only in every model, new ones included (owner decision
   261). A direct write now raises `ValueError: assignment destination is read-only`. It used to pass silently and
