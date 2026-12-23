@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
+  the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
+  contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
+  then attached the member without the missing contact. The found components and kind are kept; the
+  certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
+  with the refusals, and imprint, connect and contact-only refuse the result. A refused face whose
+  conservative bounds are separated from the member does not count. Sheets without a NURBS face are
+  unchanged.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,

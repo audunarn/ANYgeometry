@@ -45,6 +45,7 @@ from .predicates import (
     qualified_plane_plane,
     qualified_segment_segment,
 )
+from .tolerance import feature_extent
 from .transactions import ChangeSet
 from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface, SurfaceProtocol
 from .structural import ParameterRange as StructuralParameterRange
@@ -3934,6 +3935,26 @@ def _member_endpoint_key(use, use_index, edge, face_id, edge_endpoint):
     return face_id,vertex,member_endpoint_visit(use,use_index,edge_endpoint)
 
 
+def _edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int, tolerance: float) -> bool:
+    """Whether the conservative boxes of an edge and a face are separated, so the two cannot meet.
+
+    The bound and tolerance of the DISJOINT answer in ``qualified_curve_face``. No bound means not clear.
+    """
+    from .curved_intersections import _Bounds, _curve_bounds
+
+    try:
+        edge_box = _curve_bounds(geometry, edge_id, 0.0, 1.0)
+        raw = geometry.conservative_face_bounds(face_id)
+        if raw is None:
+            return False
+        face_box = _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:]))
+        extent = feature_extent(np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper)))
+        limit = max(tolerance, geometry.tolerance.effective_surface_residual(extent))
+        return bool(edge_box.distance(face_box) > limit)
+    except (AttributeError, ArithmeticError, GeometryError, ValueError):
+        return False
+
+
 def _query_member_material(
     geometry: GeometryModel,
     member: EntityHandle,
@@ -3953,6 +3974,7 @@ def _query_member_material(
     covered_endpoints = set()
     point_kinds: list[IntersectionKind] = []
     unsupported: list[str] = []
+    refused: list[tuple[int, int | None]] = []   # (edge, face) pairs that gave no answer
     face_without_inverse = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
@@ -3967,6 +3989,7 @@ def _query_member_material(
             length = float(np.linalg.norm(vector))
             if length <= 0.0:
                 unsupported.append(f"member_edge_{edge.id}_degenerate")
+                refused.append((edge.id, None))
                 continue
             direction = vector / length
         for face_id in face_ids:
@@ -3983,6 +4006,7 @@ def _query_member_material(
                     IntersectionKind.UNCLASSIFIED,
                 ):
                     unsupported.extend(local.diagnostics)
+                    refused.append((edge.id, face_id))
                     # A face without a (u, v) inverse was never answered at all: the
                     # contacts with the other faces must not stand as the result.
                     if CURVE_FACE_WITHOUT_INVERSE in local.diagnostics:
@@ -4010,6 +4034,7 @@ def _query_member_material(
                 IntersectionKind.UNCLASSIFIED,
             ):
                 unsupported.extend(clipped.diagnostics)
+                refused.append((edge.id, face_id))
                 continue
             for component in clipped.components:
                 if component.first_parameter_range is not None:
@@ -4032,6 +4057,7 @@ def _query_member_material(
                     face = geometry.faces[face_id]
                     if face.surface is None:
                         unsupported.append(f"face_{face_id}_missing_support")
+                        refused.append((edge.id, face_id))
                         continue
                     uv_path = tuple(
                         tuple(
@@ -4073,6 +4099,7 @@ def _query_member_material(
                 face = geometry.faces[face_id]
                 if face.surface is None:
                     unsupported.append(f"face_{face_id}_missing_support")
+                    refused.append((edge.id, face_id))
                     continue
                 uv = tuple(
                     float(item)
@@ -4104,6 +4131,30 @@ def _query_member_material(
             kind = IntersectionKind.UNSUPPORTED
         return _qualified_result(geometry,member,target,kind,diagnostics=tuple(sorted(set(unsupported))),
                                  tolerance_used=tolerance)
+    from .nurbs import NurbsSurface
+
+    # Only sheets with a NURBS face: the same loss on other sheets is left as it is until the owner decides.
+    incomplete = (bool(refused) and bool(components)
+                  and any(isinstance(geometry.faces[face_id].surface, NurbsSurface) for face_id in face_ids)
+                  and any(face_id is None or not _edge_clear_of_face(geometry, edge_id, face_id, tolerance)
+                          for edge_id, face_id in refused))
+
+    def answered(result: IntersectionResult) -> IntersectionResult:
+        if not incomplete:
+            return result
+        # What was found stays; the certificate says it is not the whole answer.
+        return replace(
+            result,
+            diagnostics=tuple(dict.fromkeys(
+                (*result.diagnostics, "member_material_incomplete", *sorted(set(unsupported))))),
+            certificate=IntersectionCertificate(
+                "member_material_incomplete",
+                max(tolerance, result.certificate.tolerance),
+                max_residual=result.certificate.max_residual,
+                complete=False,
+            ),
+        )
+
     if not components:
         return _qualified_result(
             geometry,
@@ -4150,7 +4201,7 @@ def _query_member_material(
                 break
             cursor = max(cursor, upper)
         complete = complete and cursor >= 1.0 - parameter_tolerance
-        return _qualified_result(
+        return answered(_qualified_result(
             geometry,
             member,
             target,
@@ -4159,7 +4210,7 @@ def _query_member_material(
             diagnostics=("member_material_intervals",),
             dimension=IntersectionDimension.CURVE,
             tolerance_used=tolerance,
-        )
+        ))
     kind = (
         IntersectionKind.TOUCH_POINT
         if point_kinds and all(item is IntersectionKind.TOUCH_POINT for item in point_kinds)
@@ -4167,7 +4218,7 @@ def _query_member_material(
     )
     if angular_faces and IntersectionKind.CROSS not in point_kinds and IntersectionKind.TANGENT in point_kinds:
         kind = IntersectionKind.TANGENT
-    return _qualified_result(
+    return answered(_qualified_result(
         geometry,
         member,
         target,
@@ -4175,7 +4226,7 @@ def _query_member_material(
         components,
         diagnostics=("member_material_points",),
         tolerance_used=tolerance,
-    )
+    ))
 
 
 def _query_edge_edge(
@@ -4561,6 +4612,8 @@ def _query_intersection(geometry, first, second, *, qualification=None):
             dimension=forward.dimension,
             tolerance_used=forward.tolerance_used,
         )
+        if forward.certificate is not None and not forward.certificate.complete:
+            result = replace(result, certificate=forward.certificate)
     else:
         result = _qualified_result(
             geometry,

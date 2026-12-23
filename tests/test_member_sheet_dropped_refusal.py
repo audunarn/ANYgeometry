@@ -1,0 +1,130 @@
+"""A face of a NURBS sheet that refuses a member stays visible: the answer is not certified complete (decision 233).
+
+On main a straight member through a NURBS face and a plate was answered CROSS with a complete certificate
+listing the plate crossing alone, and imprint/connect then attached the member without the NURBS crossing.
+"""
+import pytest
+
+from anygeometry import GeometryError, GeometryModel
+from anygeometry.automation import AutomationError, Command, CommandBatch, apply_plan, execute_query, plan_commands
+from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
+from anygeometry.nurbs import NurbsSurface
+from anygeometry.predicates import IntersectionKind
+from anygeometry.structural import SheetTopologyPolicy
+from anygeometry.surfaces import Plane
+
+from test_nurbs_face_without_inverse import _bow_face, _quad
+
+INCOMPLETE = "member_material_incomplete"
+NOT_PLANAR = "face_line_clipping_requires_a_planar_support"
+CURVED_TRIM = "curved_planar_trim_requires_a_qualified_curve_backend"
+K = (0.0, 0.0, 1.0, 1.0)
+
+
+def _square_surface():
+    return NurbsSurface(1, 1, K, K, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)), ((1.0, 0.0, 0.0), (1.0, 1.0, 0.0))))
+
+
+def _nurbs(model):
+    return _bow_face(model, _square_surface())
+
+
+def _plate(model, z=1.0, x=0.0):
+    return _quad(model, ((x, 0.0, z), (x + 1.0, 0.0, z), (x + 1.0, 1.0, z), (x, 1.0, z)),
+                 Plane((x, 0.0, z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+
+
+def _rounded_plate(model, z=1.0):
+    """A planar face with one arc edge: line clipping refuses it."""
+    a, b, c, d = (model.add_point(x, y, z) for x, y in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+    edges = [model.add_line(a, b), model.add_arc(b, model.add_point(1.2, 0.5, z), c),
+             model.add_line(c, d), model.add_line(d, a)]
+    return model.add_face(edges, surface=Plane((0.0, 0.0, z), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+
+
+def _model(builders, ends):
+    model = GeometryModel()
+    faces = [build(model) for build in builders]
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    start, end = (model.add_point(*point) for point in ends)
+    member = model.add_member([model.add_line(start, end)])
+    return model, ("member", member), ("sheet", sheet)
+
+
+CONTACTS = {
+    "pierce": ((0.4, 0.4, -0.5), (0.4, 0.4, 1.5)),
+    "ends_on_nurbs": ((0.4, 0.4, 0.0), (0.4, 0.4, 1.5)),
+    "leans_through": ((0.2, 0.2, -0.1), (0.8, 0.8, 1.6)),
+}
+
+
+@pytest.mark.parametrize("contact", sorted(CONTACTS))
+@pytest.mark.parametrize("nurbs_first", (False, True))
+@pytest.mark.parametrize("sheet_first", (False, True))
+def test_dropped_nurbs_face_leaves_the_answer_incomplete(contact, nurbs_first, sheet_first):
+    builders = (_nurbs, _plate) if nurbs_first else (_plate, _nurbs)
+    model, member, sheet = _model(builders, CONTACTS[contact])
+    revision = model.revision
+    result = query_intersection(model, *((sheet, member) if sheet_first else (member, sheet)))
+    assert result.certificate is not None and not result.certificate.complete
+    assert not result.classified
+    assert INCOMPLETE in result.diagnostics and NOT_PLANAR in result.diagnostics
+    # What was found is kept: the plate crossing at z = 1 and nothing from the refused face.
+    assert [round(component.witnesses[0][2], 9) for component in result.components] == [1.0]
+    assert model.revision == revision
+
+
+@pytest.mark.parametrize("policy", ("imprint", "connect", "contact_only"))
+def test_incomplete_answer_cannot_be_applied(policy):
+    model, member, sheet = _model((_nurbs, _plate), CONTACTS["pierce"])
+    revision = model.revision
+    plan = plan_imprint(model, model.handle(*member), model.handle(*sheet), policy=policy)
+    with pytest.raises(GeometryError, match="unqualified intersection plan"):
+        apply_imprint(model, plan, policy=policy)
+    assert model.revision == revision
+    assert not model.attachments and not model.junctions
+
+
+def test_automation_blocks_the_plan_and_names_the_refusal_in_the_query():
+    model, member, sheet = _model((_nurbs, _plate), CONTACTS["pierce"])
+    ref = lambda item: {"model_id": str(model.model_id), "kind": item[0], "id": item[1]}
+    operands = {"first": ref(member), "second": ref(sheet)}
+    command = Command("join", "imprint", {**operands, "policy": "imprint"})
+    plan = plan_commands(model, CommandBatch(1, "join", model.model_id, model.revision, (command,)))
+    assert any(INCOMPLETE in item for item in plan.diagnostics)
+    with pytest.raises(AutomationError, match="BLOCKED_PLAN"):
+        apply_plan(model, plan)
+    answer = execute_query(model, {"protocol_version": 1, "request_id": "q", "model_id": str(model.model_id),
+                                   "expected_revision": model.revision, "operation": "intersection",
+                                   "arguments": operands})
+    assert INCOMPLETE in answer["diagnostics"]
+    assert not model.attachments
+
+
+def test_member_along_a_plate_shared_region_is_incomplete_when_it_reaches_the_nurbs_face():
+    """The plate holds the whole member, which also lies on the NURBS face below it (same plane)."""
+    model, member, sheet = _model((_nurbs, lambda m: _plate(m, z=0.0)), ((0.2, 0.5, 0.0), (0.8, 0.5, 0.0)))
+    result = query_intersection(model, member, sheet)
+    assert result.kind is IntersectionKind.CONTAINED
+    assert not result.classified and INCOMPLETE in result.diagnostics
+
+
+def test_nurbs_face_out_of_reach_keeps_the_complete_answer():
+    model, member, sheet = _model((_nurbs, lambda m: _plate(m, x=5.0)), ((5.4, 0.4, 0.5), (5.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.kind is IntersectionKind.CROSS and result.classified
+    assert INCOMPLETE not in result.diagnostics
+
+
+def test_another_refused_face_on_a_nurbs_sheet_is_kept_visible_too():
+    """The member is nowhere near the NURBS face; the curved plate it goes through is the one dropped."""
+    def far_nurbs(model):
+        surface = NurbsSurface(1, 1, K, K, (((9.0, 0.0, 0.0), (9.0, 1.0, 0.0)), ((10.0, 0.0, 0.0), (10.0, 1.0, 0.0))))
+        return _bow_face(model, surface)
+
+    model, member, sheet = _model((far_nurbs, _rounded_plate, lambda m: _plate(m, z=2.0)),
+                                  ((0.4, 0.4, 0.5), (0.4, 0.4, 2.5)))
+    result = query_intersection(model, member, sheet)
+    assert not result.classified
+    assert INCOMPLETE in result.diagnostics and CURVED_TRIM in result.diagnostics
+    assert [round(component.witnesses[0][2], 9) for component in result.components] == [2.0]
