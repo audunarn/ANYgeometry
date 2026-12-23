@@ -3,13 +3,12 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from fractions import Fraction
 
 from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
 from ._atlas import _Surface
 from ._continuation import Graphs
-from ._intervals import Interval, float_down, float_up, diameter_upper
+from ._intervals import Interval, float_down, float_up, diameter_upper, exact_parameter
 from ._records import digest_of
 from ._source import (IntersectionStatus, IntersectionResult, SourceDefinition, Limits, WorkCounters, isolate_callback,
                       NurbsSurfaceIntersectionIntegrityError as Integrity,
@@ -25,7 +24,7 @@ def evaluate_generic(result, component_index, arc_index, station, **kwargs):
 def evaluate_generic_batch(result, requests, *, first, second,
                            tolerances, qualification=None, cancellation_check=None):
     started = time.perf_counter()
-    from ._evaluate import ArcEvaluation
+    from ._evaluate import require_parameters
     from .query import query_nurbs_surface_intersection
     if not isinstance(tolerances,TolerancePolicy):
         raise GeometryError("tolerances must be a TolerancePolicy")
@@ -60,24 +59,27 @@ def evaluate_generic_batch(result, requests, *, first, second,
     # From this boundary onward, only newly derived trusted records are used.
     # The caller may mutate its frozen input using object.__setattr__ in a
     # callback or request iterator; it cannot change these invocation locals.
-    return _evaluate_validated_generic(canonical,requests,tolerances=tolerances,limits=limits,
-        tick=tick,live=live,started=started)
+    return require_parameters(_evaluate_validated_generic(canonical,requests,tolerances=tolerances,limits=limits,
+        tick=tick,live=live,started=started))
 
 
-def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started):
-    """Internal invocation-local continuation; canonical must be freshly rederived."""
-    from ._evaluate import ArcEvaluation
+def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started,
+                                box_only=False, first_boxes=None):
+    """Internal invocation-local continuation; canonical must be freshly rederived.
+
+    The list ``first_boxes`` receives for each point the record that ``box_only`` would give.
+    """
+    from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels
     result = canonical
     validation_seconds = time.perf_counter()-started
     stats = WorkCounters()
     a,b = _Surface(result.first_source,stats),_Surface(result.second_source,stats)
     g = Graphs(a,b,result.atlas.witnesses,limits,stats,tick)
-    root_cache=dict(enumerate(result.roots))
+    levels=RefinementLevels(result.roots.__getitem__,g.refine)
     endpoint_cache={}
-    target=min(tolerances.length,tolerances.surface_residual)
-    target2=Fraction(target)**2
+    publication=PointPublication(((a.surface,a.net),(b.surface,b.net)),tolerances,box_only)
     def evaluate_one(component_index,arc_index,station):
-        station=Fraction(station)
+        station=exact_parameter(station)
         if not 0<=station<=1:
             raise GeometryError("station must lie in [0,1]")
         try:
@@ -88,26 +90,31 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             raise GeometryError("no such component or arc") from error
         endpoint_ids=(arc.first_root,arc.second_root)
         endpoint_id=endpoint_ids[0 if station==0 else 1] if station in (0,1) else None
-        def issue(payload,steps):
-            native,ca,cb,low,high,witness,diameter=payload
+        def issue(payload,box):
             tick()
             live()
+            if first_boxes is not None:
+                first_boxes.append(record(box))
+            return record(payload)
+        def record(payload):
+            native,(ca,cb),low,high,witness,(ua,ub),squared,steps=payload
             return ArcEvaluation(component_index,arc_index,station,native,ca,cb,low,high,witness,
-                                 False,diameter,target,steps,validation_seconds,time.perf_counter()-started)
+                                 False,diameter_upper(squared),publication.target,steps,validation_seconds,
+                                 time.perf_counter()-started,ua,ub)
         if endpoint_id is not None and endpoint_id in endpoint_cache:
-            return issue(endpoint_cache[endpoint_id],0)
+            return issue(*endpoint_cache[endpoint_id])
         w = result.atlas.witnesses[arc.witness]
         free = w.free_coordinate
         region = w.region
         cap = 4*limits.max_newton_iterations
+        publication.begin()
+        previous = None
         for step in range(cap+1):
             tick()
-            endpoints=[root_cache[ident] for ident in endpoint_ids]
-            if station in (0,1):
-                root = endpoints[0 if station==0 else 1]
-                native = g.native(root)
+            if endpoint_id is not None:
+                native = state = g.native(levels.at(endpoint_id,step))
             else:
-                x,y = (Interval(*g.native(r)[free]) for r in endpoints)
+                x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
                 value = x.scale(1-station)+y.scale(station)
                 k0,k1 = g.knots[arc.witness][free]
                 phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
@@ -116,27 +123,24 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
                 region = g.contract(arc.witness,free,phi,region)
                 native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
                                for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
+                state = (native,phi.lo,phi.hi)
+            if publication.payload is not None and state==previous:
+                break                          # contraction is at its fixed point: more steps repeat it
+            previous = state
             ha,hb = a.hull(native[:2]),b.hull(native[2:])
             low = tuple(float_down(max(x,y)) for x,y in zip(ha[0],hb[0]))
             high = tuple(float_up(min(x,y)) for x,y in zip(ha[1],hb[1]))
             if any(x>y for x,y in zip(low,high)):
                 raise Integrity("original surface point hulls have empty intersection")
-            squared = sum((Fraction(y)-Fraction(x))**2 for x,y in zip(low,high))
-            if squared<=target2:
-                ca = chart_box(native[:2],a.surface.u_range,a.surface.v_range)
-                cb = chart_box(native[2:],b.surface.u_range,b.surface.v_range)
-                chart = tuple((x+y)/2 for x,y in ca)
-                witness = tuple(float(v) for v in a.surface.evaluate(*chart))
-                witness = tuple(min(max(v,l),h) for v,l,h in zip(witness,low,high))
-                payload=(native,ca,cb,low,high,witness,diameter_upper(squared))
-                if endpoint_id is not None:
-                    endpoint_cache[endpoint_id]=payload
-                return issue(payload,step)
-            if step<cap:
-                needed=endpoint_ids if endpoint_id is None else (endpoint_id,)
-                for ident in sorted(set(needed)):
-                    root_cache[ident]=g.refine(root_cache[ident])
-        raise Refused("generic point enclosure cannot meet the absolute length/residual target within its work bound")
+            charts = (chart_box(native[:2],a.surface.u_range,a.surface.v_range),
+                      chart_box(native[2:],b.surface.u_range,b.surface.v_range))
+            if publication.offer(native,charts,low,high,step):
+                break
+        payload = publication.result(
+            "generic point enclosure cannot meet the absolute length/residual target within its work bound")
+        if endpoint_id is not None:
+            endpoint_cache[endpoint_id]=payload,publication.box
+        return issue(payload,publication.box)
     output=[]
     for request in requests:
         tick()
