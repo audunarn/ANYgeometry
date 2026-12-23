@@ -60,7 +60,7 @@ from .surfaces import (
     closest_uv,
 )
 from .transactions import (
-    announce_change,
+    _Announcement,
     AABBChange,
     ChangeHook,
     ChangeSet,
@@ -660,14 +660,19 @@ class GeometryModel:
             raise GeometryError("feature history is not owned by this model")
         history.validate()
         revision_before = self._revision
-        self._revision += 1
         change_set = ChangeSet(
             revision_before,
-            self._revision,
+            revision_before + 1,
             feature_history_changed=True,
         )
+        announcement = _Announcement(self._change_hooks, change_set)
+        self._revision = change_set.revision_after
         self._last_change_set = change_set
-        self._announce(self._change_hooks, change_set)
+        try:
+            announcement.send(self)
+        except BaseException:
+            announcement.finish(self)
+            raise
 
     def set_document_settings(
         self,
@@ -739,23 +744,28 @@ class GeometryModel:
             and made_crs == self._crs_metadata
         ):
             return
-        revision_before = self._revision
+        self._arc_cache.clear()
+        self._edge_length_cache.clear()
+        change_set = ChangeSet(
+            self._revision,
+            self._revision + 1,
+            document_settings_changed=True,
+        )
+        announcement = _Announcement(self._change_hooks, change_set)
+        # Assignments only from here to the hooks: no interrupt comes in between.
         self._tolerance = made_tolerance
         self._units = made_units
         self._local_origin = made_origin
         self._coordinate_transform = made_transform
         self._crs_metadata = made_crs
-        self._arc_cache.clear()
-        self._edge_length_cache.clear()
         self._spatial_index = None
-        self._revision += 1
-        change_set = ChangeSet(
-            revision_before,
-            self._revision,
-            document_settings_changed=True,
-        )
+        self._revision = change_set.revision_after
         self._last_change_set = change_set
-        self._announce(self._change_hooks, change_set)
+        try:
+            announcement.send(self)
+        except BaseException:
+            announcement.finish(self)
+            raise
 
     @property
     def groups(self) -> Mapping[str, frozenset[EntityRef]]:
@@ -928,16 +938,6 @@ class GeometryModel:
         except ValueError:
             pass
 
-    def _announce(self, hooks, change_set) -> None:
-        """Tell the hooks of an edit published without a transaction, also if an interrupt comes first."""
-        told = [False]
-        try:
-            announce_change(self, hooks, change_set, told)
-        except BaseException:
-            if not told[0]:
-                announce_change(self, hooks, change_set, told)
-            raise
-
     def _enter_transaction(self) -> None:
         if self._notifying_hooks:
             raise GeometryError("change hooks are read-only observers")
@@ -1010,8 +1010,8 @@ class GeometryModel:
                 # (decision 235 (coordinator)).
                 if self._transaction_journal is journal:
                     self._rollback_transaction(journal)
-                elif not journal.told[0]:           # interrupted between the publication and the hooks
-                    announce_change(self, self._change_hooks, self._last_change_set, journal.told)
+                else:
+                    journal.announcement.finish(self)       # the hooks that have not heard of it yet
                 raise
         finally:
             self._transaction_journal = None
@@ -2058,6 +2058,7 @@ class GeometryModel:
             invalidated_caches=tuple(sorted(journal.invalidated_caches)),
             spatial_updates=tuple(sorted(spatial_updates)),
         )
+        journal.announcement = _Announcement(self._change_hooks, change_set)
         self._revision = revision_after
         self._last_change_set = change_set
         if self._pending_structural_validation_diagnostics is not None:
@@ -2071,7 +2072,7 @@ class GeometryModel:
             # join the just-committed journal recursively corrupts revision
             # and ChangeSet boundaries.
             self._transaction_journal = None
-            announce_change(self, self._change_hooks, change_set, journal.told)
+            journal.announcement.send(self)
 
     # ------------------------------------------------------------------
     # replacement log
@@ -2652,10 +2653,9 @@ class GeometryModel:
             if before != after:
                 aabbs.append(AABBChange(key, before, after))
         revision_before = self.revision
-        self._revision += 1
         change_set = ChangeSet(
             revision_before,
-            self._revision,
+            revision_before + 1,
             added=added,
             removed=removed,
             modified=modified,
@@ -2673,8 +2673,14 @@ class GeometryModel:
             invalidated_caches=tuple(sorted(changed_geometry)),
             spatial_updates=tuple(sorted(changed_geometry)),
         )
+        announcement = _Announcement(self._change_hooks, change_set)
+        self._revision = change_set.revision_after
         self._last_change_set = change_set
-        self._announce(self._change_hooks, change_set)
+        try:
+            announcement.send(self)
+        except BaseException:
+            announcement.finish(self)
+            raise
 
     def _restore_topology_unchecked(self, snapshot: Mapping[str, object]) -> None:
         """Decode into an unpublished staging model."""
@@ -2836,7 +2842,12 @@ class GeometryModel:
             # Feature intent is outside compact topology key space, but it is
             # still one document mutation.  Publish the already-committed
             # ChangeSet exactly once after both halves are installed.
-            self._announce(original_hooks, change_set)
+            announcement = _Announcement(original_hooks, change_set)
+            try:
+                announcement.send(self)
+            except BaseException:
+                announcement.finish(self)
+                raise
 
     def __copy__(self):
         """Refuse a shallow copy: it would share every private store but not the units."""

@@ -111,7 +111,7 @@ class _TransactionJournal:
     allocator_state_before: tuple[dict[str,int],dict[str,int]] | None = None
     exact_allocator_rollback: bool = False
     published_before: tuple = ()
-    told: list[bool] = field(default_factory=lambda: [False])
+    announcement: _Announcement | None = None
 
     def capture_entity(self, key: EntityKey, value: object = _MISSING) -> None:
         self.entity_before.setdefault(key, value)
@@ -123,26 +123,46 @@ class _TransactionJournal:
         self.mapping_before.setdefault((namespace, key), value)
 
 
-def announce_change(model, hooks, change_set, told) -> None:
-    """Call the change hooks of a published edit; an ordinary exception of one hook is ignored.
+class _Announcement:
+    """The calls of the change hooks that one published edit owes.
 
-    ``told[0]`` becomes true right before the first call. If an interrupt (Ctrl-C) arrives earlier, the
-    caller announces once more and then lets the interrupt through: the edit stays, so the hooks must hear
-    of it. A second interrupt during that call can still skip hooks.
+    The edit stays when an interrupt (Ctrl-C) arrives, so the hooks must hear of it: the publisher calls
+    ``send``, and after an exception ``finish``, which calls the hooks that are left. Only an interrupt that a
+    hook itself has raised or received keeps the hooks after it from being called, as it always did. A second
+    interrupt can still skip hooks.
+
+    Python delivers an interrupt at the start of a function, after a call of a built-in function and at the
+    end of a round of a loop. ``inside`` changes where it cannot, so it is true only for the hook itself.
     """
-    from .r4_trim_membership import observing_change
-    try:
-        model._notifying_hooks = True       # inside the try: an interrupt may not leave it set
-        with observing_change():            # hooks run outside the publication scope
-            for hook in tuple(hooks):
-                try:
-                    told[0] = True; hook(change_set)    # Python takes no interrupt between the two
-                except Exception:
-                    # A consumer callback cannot make a valid commit partial or keep other observers
-                    # from running.
-                    continue
-    finally:
-        model._notifying_hooks = False
+
+    __slots__ = ("hooks", "change_set", "position", "inside")
+
+    def __init__(self, hooks, change_set) -> None:
+        self.hooks, self.change_set = tuple(hooks), change_set
+        self.position, self.inside = 0, False
+
+    def send(self, model) -> None:
+        from .r4_trim_membership import observing_change
+        try:
+            model._notifying_hooks = True   # inside the try: an interrupt may not leave it set
+            with observing_change():        # hooks run outside the publication scope
+                while self.position < len(self.hooks):
+                    hook = self.hooks[self.position]
+                    try:
+                        self.position += 1
+                        self.inside = True
+                        hook(self.change_set)
+                        self.inside = False
+                    except Exception:
+                        # A consumer callback cannot make a valid commit partial or keep other observers
+                        # from running.
+                        self.inside = False
+        finally:
+            model._notifying_hooks = False
+
+    def finish(self, model) -> None:
+        if not self.inside:
+            self.send(model)
 
 
 class TopologyTransaction(AbstractContextManager["TopologyTransaction"]):

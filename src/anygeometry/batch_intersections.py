@@ -68,7 +68,7 @@ from .predicates import IntersectionDimension, IntersectionKind, qualified_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
-from .transactions import AABBChange, ChangeSet, announce_change
+from .transactions import AABBChange, ChangeSet, _Announcement
 from .definition_binding import definition_checksum
 
 
@@ -424,7 +424,7 @@ def _publish_topology(model, snapshot, plan):
         return
     # As GeometryModel.restore_design: collect the committed change set, complete the publication,
     # then notify the owner's hooks once with the final change set.
-    events, told = [], [False]
+    events, announcement = [], None
     extensions = getattr(model, "_serialization_extensions", None)
     hooks = model._change_hooks
     model._change_hooks = [events.append]
@@ -438,14 +438,17 @@ def _publish_topology(model, snapshot, plan):
             return
         change_set = _certified_change_set(events[0], plan)
         model._last_change_set = change_set
-        announce_change(model, hooks, change_set, told)
+        announcement = _Announcement(hooks, change_set)
+        announcement.send(model)
     except BaseException as error:
-        if events and not told[0] and not isinstance(error, Exception):
+        if announcement is not None:
+            announcement.finish(model)
+        elif events and not isinstance(error, Exception):
             # Interrupted between the publication and the hooks: the edit stays, so they must hear of it.
             if getattr(model, "_serialization_extensions", None) is extensions:
                 _record_publication(model, plan)
             model._last_change_set = _certified_change_set(events[0], plan)
-            announce_change(model, hooks, model._last_change_set, told)
+            _Announcement(hooks, model._last_change_set).send(model)
         raise
 
 
@@ -5032,6 +5035,7 @@ def _apply_intersections(model, plan, *, policy):
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
         hooks=model._change_hooks
+    announcement=None
     try:
         if staged_epoch:
             # The hooks are called last: a step that fails restores the owner, revision included, so
@@ -5065,6 +5069,8 @@ def _apply_intersections(model, plan, *, policy):
             _publish_edge_subcurve_preimages(model, edge_preimages, checksum)
         if staged_epoch:
             model._change_hooks=hooks
+            if model.revision!=before:
+                announcement=_Announcement(hooks,model._last_change_set)
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
     except BaseException:
@@ -5076,8 +5082,12 @@ def _apply_intersections(model, plan, *, policy):
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
         raise
-    if staged_epoch and model.revision!=before:
-        model._announce(hooks,model._last_change_set)
+    if announcement is not None:
+        try:
+            announcement.send(model)
+        except BaseException:
+            announcement.finish(model)
+            raise
     return result
 
 

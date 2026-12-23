@@ -1,57 +1,77 @@
 """An interrupt (Ctrl-C) around the end of a commit leaves the model in one of two whole states.
 
 Either the edit is undone completely, or it stays and every hook has heard of it (decision 242).
-The tests raise at every source line of the commit and of the call of the hooks in turn.
+The tests raise at every place where Python can deliver an interrupt, one after the other.
 """
 
-import linecache
+import contextlib
+import dis
 import sys
 
 import pytest
 
-from anygeometry import GeometryModel, apply_intersections
+from anygeometry import GeometryModel, apply_intersections, batch_intersections, preparation_epochs
 from anygeometry.batch_intersections import intersection_planning_record
+from anygeometry.r4_trim_membership import observing_change
+from anygeometry.transactions import _Announcement
 from test_interrupted_change_hook import MODES, Stop, new_epoch, plan_and_policy
 
+SEND = (_Announcement.send, _Announcement.finish, observing_change.__wrapped__,
+        contextlib._GeneratorContextManager.__enter__, contextlib._GeneratorContextManager.__exit__)
 
-def raise_at(line_number, names, call):
-    """Run ``call`` and raise Stop at the n-th executed line of the named functions; False if it ends first.
 
-    Two kinds of line are left out: a bare ``try:`` and the assignment that clears the flag in a ``finally``.
-    Python takes interrupts after calls, at the start of functions and at the end of loop rounds, so none can
-    come there.
+def raise_at(number, functions, call):
+    """Run ``call`` and raise Stop at the n-th place where Python can deliver an interrupt; False without one.
+
+    The places are the start of a function, the end of a loop round and the return of a call. The return of a
+    hook is left out: a hook written in Python returns without one. A context manager counts only in ``send``.
+    Python itself ignores an interrupt that comes while it discards a generator.
     """
-    seen = [0]
+    seen, last = [0], {}
+    events, tool = sys.monitoring.events, 4
+    codes = [function.__code__ for function in functions]
 
-    def local(frame, event, _arg):
-        source = linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
-        if event == "line" and source not in ("try:", "model._notifying_hooks = False"):
-            seen[0] += 1
-            if seen[0] == line_number:
-                sys.settrace(None)
-                raise Stop
-        return local
+    def place(code):
+        frame = sys._getframe(2)
+        if code.co_name in ("__enter__", "__exit__") and frame.f_back.f_code is not _Announcement.send.__code__:
+            return
+        seen[0] += 1
+        if seen[0] == number:
+            raise Stop
 
-    def trace(frame, _event, _arg):
-        inside = frame.f_code.co_name in names and "anygeometry" in frame.f_code.co_filename
-        return local if inside else None
+    def start(code, _offset):
+        place(code)
 
-    previous = sys.gettrace()
-    sys.settrace(trace)
+    def instruction(code, offset):
+        frame = sys._getframe(1)
+        now, before = dis.opname[code.co_code[offset]], last.get(frame, "")
+        last[frame] = now
+        after_hook = getattr(frame.f_locals.get("self"), "inside", False)
+        if now == "JUMP_BACKWARD" or before.startswith("CALL") and not after_hook:
+            place(code)
+
+    sys.monitoring.use_tool_id(tool, "interrupts")
     try:
+        sys.monitoring.register_callback(tool, events.PY_START, start)
+        sys.monitoring.register_callback(tool, events.INSTRUCTION, instruction)
+        for code in codes:
+            sys.monitoring.set_local_events(tool, code, events.PY_START | events.INSTRUCTION)
         call()
     except Stop:
-        return True
+        pass
     finally:
-        sys.settrace(previous)
-    return False
+        for code in codes:
+            sys.monitoring.set_local_events(tool, code, 0)
+        sys.monitoring.free_tool_id(tool)
+    return seen[0] >= number
 
 
-def interrupted_at_every_line(names, case):
+def interrupted_everywhere(functions, case):
+    """The outcomes of ``check`` after an interrupt at each place in turn."""
     number, outcomes = 1, []
     while True:
         call, check = case()
-        if not raise_at(number, names, call):
+        if not raise_at(number, functions, call):
             return outcomes
         outcomes.append(check())
         number += 1
@@ -65,10 +85,12 @@ def plate():
     model = GeometryModel()
     corners = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
     model.add_plate(corners)
+    model.add_member([model.add_line(*model.add_points([(20, 20, 20), (21, 20, 20)]))])
+    assert model.last_structural_validation_diagnostics.visited_keys        # those of the next edit differ
     assert not found(model, 5, 9)
     seen = []
-    model.add_change_hook(lambda change: seen.append(change))
-    model.add_change_hook(lambda change: seen.append(change))
+    for name in "ab":
+        model.add_change_hook(lambda change, name=name: seen.append((name, change)))
     return model, corners[2], seen
 
 
@@ -86,7 +108,7 @@ def edits_go_on(model, corner):
     assert found(model, 2.9, 3.1)
 
 
-def test_a_transaction_interrupted_at_any_line_of_its_commit():
+def test_a_transaction_interrupted_anywhere_in_its_commit():
     def case():
         model, corner, seen = plate()
         before = state(model, corner)
@@ -97,17 +119,16 @@ def test_a_transaction_interrupted_at_any_line_of_its_commit():
                 assert after == before and seen == []
             else:
                 assert after[0] == before[0] + 1 and after[1] == 6. and after[4]
-                assert seen and all(change is model.last_change_set for change in seen)
-            told = len(seen)
+                assert after[3] != before[3]
+                assert seen == [(name, model.last_change_set) for name in "ab"]
+            seen.clear()
             edits_go_on(model, corner)
-            assert len(seen) == told + 2
-            return after[0] - before[0], told
+            assert seen == [(name, model.last_change_set) for name in "ab"]
+            return after[0] - before[0]
 
         return (lambda: model.move_point(corner, 6, 1)), check
 
-    outcomes = interrupted_at_every_line(("_commit_transaction", "announce_change", "observing_change"), case)
-    assert {kept for kept, _told in outcomes} == {0, 1}
-    assert all(told in (1, 2) for kept, told in outcomes if kept)
+    assert set(interrupted_everywhere((GeometryModel._commit_transaction, *SEND), case)) == {0, 1}
 
 
 @pytest.mark.parametrize("edit", [
@@ -123,17 +144,18 @@ def test_other_edits_interrupted_while_the_hooks_are_called(edit):
         revision = model.revision
 
         def check():
-            assert model.revision == revision + 1
-            assert seen and all(change is model.last_change_set for change in seen)
+            kept = model.revision != revision
+            assert seen == ([(name, model.last_change_set) for name in "ab"] if kept else [])
             edits_go_on(model, corner)
-            return len(seen)
+            return kept
 
         return (lambda: edit(model, other)), check
 
-    assert interrupted_at_every_line(("announce_change", "observing_change"), case)
+    assert True in interrupted_everywhere(SEND, case)
 
 
 @MODES
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_an_epoch_application_interrupted_around_its_hooks(mode):
     def case():
         epoch, seen = new_epoch(), []
@@ -150,11 +172,12 @@ def test_an_epoch_application_interrupted_around_its_hooks(mode):
 
         return (lambda: apply_intersections(epoch, plan, policy=policy)), check
 
-    names = ("_publish_topology", "announce_change", "observing_change")
-    assert set(interrupted_at_every_line(names, case)) == {False, True}
+    functions = (batch_intersections._publish_topology, preparation_epochs._consume_epoch, *SEND)
+    assert set(interrupted_everywhere(functions, case)) == {False, True}
 
 
 @MODES
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_an_ordinary_application_interrupted_around_its_hooks(mode):
     def case():
         model, seen = GeometryModel(), []
@@ -174,5 +197,5 @@ def test_an_ordinary_application_interrupted_around_its_hooks(mode):
 
         return (lambda: apply_intersections(model, plan, policy=policy)), check
 
-    names = ("_publish_topology", "announce_change", "observing_change")
-    assert True in interrupted_at_every_line(names, case)
+    functions = (batch_intersections._publish_topology, preparation_epochs._consume_epoch, *SEND)
+    assert True in interrupted_everywhere(functions, case)
