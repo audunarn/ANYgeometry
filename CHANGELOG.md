@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- `project_to_face` is faster for many points on one face of a full-turn `Cylinder` trimmed by straight and
+  elliptic edges (no holes, unless an edge is extremely steep or there are dozens of edges): after the first point found inside, points clearly inside are
+  answered from kept boxes around the trim instead of an exact walk of it (8-20 ms a point before). Points,
+  parameters, distances and refusals are unchanged.
 - A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
   the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
   contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect

@@ -218,6 +218,23 @@ def test_random_panels_and_points(monkeypatch, seed):
     assert all(a.tobytes() == b.tobytes() for a, b in zip(many, exact))
 
 
+@pytest.mark.parametrize("bottom, top", [(1, 1), (2, 1), (1, 3), (4, 4), (7, 2)])
+def test_the_shapes_of_the_walk_tests_answer_alike(monkeypatch, bottom, top):
+    # test_r4_elliptic_domain_reuse, test_r4_projection_stations and test_r4_ellipse_stations set the cover aside,
+    # because they count walks: their shapes and points are compared here with the cover on.
+    try:
+        from tests import test_r4_elliptic_domain_reuse as base
+    except ImportError:
+        import test_r4_elliptic_domain_reuse as base
+    model, face = base._model(bottom=bottom, top=top)
+    points = [*base._points(), *(np.asarray((r*math.cos(a), r*math.sin(a), z)) for r in (.9, 1.)
+              for a in (.2, .3, .3000001, 1.4) for z in (.4, .6, 1.2, 1.7))]
+    warm(model, face, points[0])
+    found = [outcome(model, face, point) for point in points]
+    assert type(cover_of(model, face)) is lc.LoopCover
+    assert found == walked(monkeypatch, model, face, points)
+
+
 def test_the_boxes_hold_the_trim_and_its_published_points():
     """Every sampled boundary point, moved by the band in any direction, is refused by the cover."""
     for shape in SHAPES.values():
@@ -363,6 +380,11 @@ def test_contexts_recorders_hooks_and_limits_send_every_query_to_the_walk(monkey
     assert seen and not any(seen)
     model._change_hooks.clear()
     assert lc.CoverUse.of(model, face) is not None
+    token = al._CLOSURE.set(0.)
+    try:
+        assert lc.CoverUse.of(model, face) is None
+    finally:
+        al._CLOSURE.reset(token)
     for module, name in ((ep, "_MAX_OPERATIONS"), (al, "_RENEW_OPERATIONS"), (al, "_CLEARANCE_VISITS")):
         with monkeypatch.context() as patch:
             patch.setattr(module, name, getattr(module, name)-1)
@@ -402,13 +424,79 @@ def test_the_sector_incidence_opt_in_sends_queries_to_the_walk():
         assert lc.CoverUse.of(model, face) is None
 
 
-def test_a_loop_of_many_edges_is_walked_so_its_visit_limit_still_refuses():
-    model, face, world = panel(pieces=(32, 31))             # 65 edges, one more than a cover holds
+def visits(model, face, uv):
+    """The visits of the walk at ``uv`` (its clearance tests, one a visit), seen by a profile hook, and its verdict."""
+    domain, calls, code = model._material_domain(face), [], al.AngularLoop._clear.__code__
+    bound = al.AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
+    previous = sys.getprofile()
+    sys.setprofile(lambda frame, event, arg: calls.append(1) if event == "call" and frame.f_code is code else None)
+    try:
+        verdict = bound.classify(np.array(uv), model.tolerance.length)
+    finally:
+        sys.setprofile(previous)
+    return verdict, len(calls)
+
+
+def flat_top_panel(radius, amplitude, length=None):
+    """Two rulings and two arcs that are steep but level in their middle (.85), where the walk needs the most visits."""
+    from anygeometry.tolerance import TolerancePolicy
+    model = (GeometryModel() if length is None else
+             GeometryModel(tolerance=TolerancePolicy(length=length, merge_length=100*length)))
+    turn = min(1.1, math.sqrt(3.6*radius/amplitude))
+    first, last, ends = .85-turn/2, .85+turn/2, []
+    for level, a in ((.5*radius-amplitude, amplitude), (1.6*radius+amplitude, -amplitude)):
+        arc = EllipticArc((0., 0., level), (radius, 0., a*math.cos(.85)), (0., radius, a*math.sin(.85)), first, last-first)
+        points = [model.add_point(*map(float, arc.evaluate(np.asarray((t,)))[0])) for t in (0., 1.)]
+        ends.append((*points, model.add_curve(*points, arc)))
+    (a, b, low), (d, c, high) = ends
+    seam = .85-math.pi
+    surface = Cylinder((0., 0., 0.), (0., 0., 1.), (math.cos(seam), math.sin(seam), 0.), radius, 2*radius,
+                       sweep_angle=math.tau)
+    face = model.add_face([low, model.add_line(b, c), high, model.add_line(d, a)], surface=surface)
+    return model, face, lambda angle, level: (radius*math.cos(angle), radius*math.sin(angle), level*radius)
+
+
+@pytest.mark.parametrize("radius, amplitude, length", [(1e-3, 1e5, None), (1., 1e8, 1e-6)])
+def test_where_the_walk_refuses_at_its_visit_limit_nothing_is_served(monkeypatch, radius, amplitude, length):
+    # Review finding: a kept cover answered close to the arc's level middle, where the walk refuses.
+    model, face, world = flat_top_panel(radius, amplitude, length)
+    for _ in range(2):
+        outcome(model, face, world(.85, 1.05))
+    assert cover_of(model, face) is False
+    # Without the visit bound a cover would be formed and hold a point where the walk refuses.
+    domain = model._material_domain(face)
+    bound = al.AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
+    assert bound.classify(np.array((.5, .525)), model.tolerance.length) == "Interior"
+    with monkeypatch.context() as patch:
+        patch.setattr(lc, "_arc_visits", lambda *args: 0)
+        unbounded = lc.loop_cover(lc.loop_parts(bound, model.tolerance.length))
+    level = min(row[2] for row in unbounded.copies[0] if row[4] > .6 and row[0] < .5 < row[1])
+    assert unbounded.inside(.5, math.nextafter(level, 0.))
+    with pytest.raises(GeometryError, match="could not be certified"):
+        visits(model, face, (.5, math.nextafter(level, 0.)))
+
+
+@pytest.mark.parametrize("radius, amplitude", [(1., .3), (1., 30.), (1., 1e3), (1e-3, 3e-2), (1e-4, 3e-4)])
+def test_the_walk_stays_within_the_visits_proved_when_the_cover_is_formed(monkeypatch, radius, amplitude):
+    model, face, world = flat_top_panel(radius, amplitude)
+    proved, original = [], lc._arc_visits
+    monkeypatch.setattr(lc, "_arc_visits", lambda *args: proved.append(original(*args)) or proved[-1])
+    cover = warm(model, face, world(.85, 1.05))
+    close = [(u, v) for rows in cover.copies for left, right, low, high, _, _ in rows
+             for u in (math.nextafter(left, -1.), (left+right)/2, math.nextafter(right, 2.))
+             for v in (math.nextafter(low, -1.), (low+high)/2, math.nextafter(high, 2.))
+             if cover.inside(u, v)]
+    assert len(close) > 8 and len(proved) == 2 and sum(proved)+2 <= lc._VISITS
+    for uv in close[::max(1, len(close)//12)]:
+        verdict, count = visits(model, face, uv)
+        assert verdict == "Interior" and count <= sum(proved)+2
+
+
+def test_a_loop_of_very_many_edges_is_walked():
+    model, face, world = panel(pieces=(60, 60))
     for angle in (.8, .9, 1.):
         outcome(model, face, world(angle, 1.))
-    assert type(cover_of(model, face)) is not lc.LoopCover
-    model, face, world = panel(pieces=(31, 31))
-    assert type(warm(model, face, world(.9, 1.))) is lc.LoopCover
+    assert cover_of(model, face) is False
 
 
 def test_the_parts_of_another_support_object_are_not_used():
@@ -420,13 +508,21 @@ def test_the_parts_of_another_support_object_are_not_used():
     assert type(cover_of(model, face)) is lc.LoopParts
     old = model._faces[face]
     model._faces[face] = replace(old, surface=replace(old.surface), parameterization=None)
-    assert lc.CoverUse.of(model, face).state is None
+    object.__setattr__(old.surface, "height", 3.)
+    use = lc.CoverUse.of(model, face)
+    assert use.state is None and not use.inside(.5, .5)
+    want = panel(slopes=(.45, -.45))
+    warm(model, face, point)
+    assert outcome(model, face, point) == outcome(want[0], want[1], point)
 
 
 def test_the_content_key_keeps_its_parts_apart():
+    # A separator inside the numbers must not make two contents alike: the key keeps the parts themselves.
     model, face, _ = panel()
     content = lc.face_content(model, model._faces[face])
     assert type(content) is tuple and all(type(part) is bytes for part in content)
+    merged = (content[0]+b"|"+content[1], *content[2:])
+    assert b"|".join(merged) == b"|".join(content) and merged != content
 
 
 def test_a_subclassed_model_is_walked():

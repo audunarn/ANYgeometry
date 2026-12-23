@@ -30,9 +30,19 @@ through one chain of convex boxes that do not hold the query, so they wind equal
 query, or apart in height, does not meet the rightward ray; the chord of a box right of it does exactly when its two heights
 lie on different sides. Exactly one chart copy must hold the query; anything else is left to the walk.
 
-What is not proved: that the walk would reach its Interior within its limit of 4096 visits (beyond it the walk refuses). The
-pads keep every served query at least ``2**-20`` of the chart away from the boundary, where the most visits measured are 18
-more than one per span. Only loops of at most ``_SPANS`` spans are served, which leaves 64 visits for every span.
+Proof that the walk reaches its Interior within its limit of ``_VISITS`` visits (beyond it the walk refuses, so a cover is
+formed only when the bound below allows it; ``_arc_visits``). A visit halves an arc's node when the node's box is not clear of
+the query. Over a node of half-width ``h`` (in the arc's angle) the walk's box of ``z`` reaches at most ``h (|u_z|+|v_z|)`` from
+the node's middle, and that of ``x, y`` at most ``h A``, which is an angle of at most ``1.05 h A/rho`` while ``h A <= rho/2``.
+
+- The query is apart from every arc point by the pads, in height or in angle, and the pads exceed the band by ``2**-20`` of the
+  chart. So a node is clear once both reaches are below half of that: no node with ``h <= h*`` is halved.
+- A node that is not clear holds the query's angle to within ``D = 1.05 h A/rho`` plus the band's angle and the widenings. The
+  angle runs with at least ``least`` per unit of the arc's angle (``theta' = p x p'/rho^2``) and the middles of a level are
+  ``2 h`` apart, so at most ``D/(h least)+1`` nodes of a level are not clear, for each chart copy of the query within reach.
+
+An arc is visited at most ``1+2 n`` times, ``n`` the sum of these counts over the levels above ``h*``. A straight edge is served
+only as a ruling (it turns by less than half the least pad): its box is the hull itself, so one visit clears it.
 """
 from __future__ import annotations
 
@@ -59,8 +69,8 @@ _PAD = Fraction(1, 1 << 20)
 #: extent in one chart direction.
 _THIN = Fraction(1, 32)
 _PIECES = 8
-#: Most spans of a served loop (see the docstring: the walk's visit limit).
-_SPANS = 64
+#: The walk's visit limit (the literal of ``AngularLoop._classify``).
+_VISITS = 4096
 #: The work limits at import: under other limits a walk may refuse, so nothing is served. (The walk's own visit limit is a
 #: literal; ``_CLEARANCE_VISITS`` is the clearance walk's, watched with it.)
 _LIMITS = _predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS
@@ -166,12 +176,12 @@ class CoverUse:
     @classmethod
     def of(cls, model, face_id):
         """The use of the committed face ``face_id``, or None when its queries go to the walk: an open transaction, a
-        running change hook, an active recorder, an R4 opt-in (the walk's input range is then stricter), a replaced helper
-        of the walk (``_setup_native``: a kept answer would hide it), changed work limits or a subclassed model."""
+        running change hook, an active recorder, an R4 opt-in (the walk's input range is then stricter), another closure
+        distance, a replaced helper of the walk (``_setup_native``: a kept answer would hide it), changed work limits or a subclassed model."""
         from .model import GeometryModel
         from .r4_unproved_answer import opt_in_on
         if (type(model) is not GeometryModel or model._transaction_journal is not None or model._notifying_hooks
-                or opt_in_on() or not _setup_idle() or not _setup_native()
+                or opt_in_on() or _loop._CLOSURE.get() is not None or not _setup_idle() or not _setup_native()
                 or (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) != _LIMITS):
             return None
         face = model._faces.get(face_id)
@@ -227,8 +237,6 @@ def _loop_parts(bound, tolerance):
     bound._check_closure(engine, tolerance)
     spans = bound._chain(engine)
     count = len(spans)
-    if count > _SPANS:
-        return None
     connectors = [bound._connector(engine, spans, position) for position in range(count)]
     stations = [item[k] for item in connectors for k in (1, 2)]
     extent = [max(box[k].hi for box in stations)-min(box[k].lo for box in stations) for k in (0, 1)]
@@ -241,13 +249,17 @@ def _loop_parts(bound, tolerance):
             _above(band/(height*(1-error))*Fraction(17, 16)+_PAD))
     # The spans' chart without the loops bound on it: the parts hold nothing of the walked domain alive.
     bare = replace(chart)
-    pieces = []
+    pieces, visits = [], 0
+    turned = band*engine.pi().hi/(radius*(1-error))         # the band as an angle
     for position, span in enumerate(spans):
         start, stop = (tuple(map(_coarse, box)) for box in (connectors[position-1][2], connectors[position][1]))
         bounds = _arc_bounds(span, engine, radius) if span.kind == "ellipse" else _line_bounds(span, engine, radius)
         if bounds is None:
             return None
         turn, bend, rise, more_u, more_v = bounds
+        visits += 1 if not bend else _arc_visits(span, radius, height, turned+more_u, _VISITS)
+        if visits > _VISITS:
+            return None
         cuts = 1
         while cuts < _PIECES and (min(turn*radius, rise)/cuts > thin or turn/cuts >= 3):
             cuts *= 2
@@ -261,6 +273,36 @@ def _loop_parts(bound, tolerance):
                        None if cuts == 1 else replace(span, chart=bare, source=None, widths=None, alias_span=None)))
         pieces.append((stop, tuple(map(_coarse, connectors[position][2])), 1, Fraction(0), Fraction(0), None))
     return LoopParts(tuple(pieces), pads, tuple(map(_coarse, (_period(engine, chart),)))[0], chart.support)
+
+
+def _arc_visits(span, radius, height, near, limit):
+    """At most this many visits of the walk halve or clear the elliptic ``span`` for a served query (module docstring);
+    more than ``limit`` when no such bound is found. ``near``: the band and the widenings, as an angle."""
+    center, u, v, _start, sweep = span.coefficients
+    terms, _ = _rho_terms(center, u, v)
+    spread = sum(map(abs, terms[1:]))
+    low, high = terms[0]-spread, terms[0]+spread
+    reach, axial = abs(u[0])+abs(u[1])+abs(v[0])+abs(v[1]), abs(u[2])+abs(v[2])
+    cross, off = abs(u[0]*v[1]-u[1]*v[0]), (abs(center[0])+abs(center[1]))*reach
+    if low <= 0 or cross <= off:
+        return limit+1
+    least, most = (cross-off)/high, (cross+off)/low         # of the angle's rate in the arc's angle
+    pull = reach*(low+radius*radius)/(2*low*radius)         # A/rho, as rho >= 2 low R/(low+R^2)
+    half = abs(sweep)/2
+    # The least node that may stay unclear: half of 2**-20 of the height, and of a full turn (more than 6).
+    enough = min(height*_PAD/2/axial if axial else half, 3*_PAD/(pull*Fraction(21, 20)))
+    count, nodes, node = 1, 1, half
+    while node > enough:
+        unclear = nodes
+        if node*pull <= Fraction(1, 2):
+            hold = node*pull*Fraction(21, 20)+near
+            copies = (2*half*most+2*hold)//6+1
+            unclear = min(nodes, copies*(hold/(node*least)+1))
+        count += 2*math.ceil(unclear)
+        if count > limit:
+            return limit+1
+        nodes, node = 2*nodes, node/2
+    return count
 
 
 def _above(value):
@@ -315,8 +357,8 @@ def _line_bounds(span, engine, radius):
     # The least of |a + t d|^2 on [0, 1].
     t = 0 if not dd else min(1, max(0, -ad/dd))
     least = a[0]*a[0]+a[1]*a[1]+2*t*ad+t*t*dd
-    if least < radius*radius/4:
-        return None
+    if least < radius*radius/4 or abs(d[0])+abs(d[1]) > radius*_PAD/2:
+        return None                                 # through the axis, or not a ruling
     widths = span.published_widths(engine)
     if widths[0]+widths[1] > radius/8:
         return None
