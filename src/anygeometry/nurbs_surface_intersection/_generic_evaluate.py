@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from fractions import Fraction
 
 from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
@@ -64,7 +63,7 @@ def evaluate_generic_batch(result, requests, *, first, second,
         tick=tick,live=live,started=started))
 
 
-def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started):
+def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started, box_only=False):
     """Internal invocation-local continuation; canonical must be freshly rederived."""
     from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels
     result = canonical
@@ -74,7 +73,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
     g = Graphs(a,b,result.atlas.witnesses,limits,stats,tick)
     levels=RefinementLevels(result.roots.__getitem__,g.refine)
     endpoint_cache={}
-    publication=PointPublication(((a.surface,a.net),(b.surface,b.net)),tolerances)
+    publication=PointPublication(((a.surface,a.net),(b.surface,b.net)),tolerances,box_only)
     def evaluate_one(component_index,arc_index,station):
         station=exact_parameter(station)
         if not 0<=station<=1:

@@ -20,9 +20,8 @@ from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
-from anygeometry.nurbs_surface_intersection import _evaluate as evaluation, _generic_evaluate as engine
-from anygeometry.nurbs_surface_intersection._source import (Limits, NurbsSurfaceIntersectionCancelled,
-                                                            NurbsSurfaceIntersectionRefused)
+from anygeometry.nurbs_surface_intersection import _generic_evaluate as engine
+from anygeometry.nurbs_surface_intersection._source import Limits, NurbsSurfaceIntersectionRefused
 from anygeometry.nurbs_surface_intersection._structural_evaluate import _evaluate_validated_structural
 from anygeometry.predicates import IntersectionKind
 from anygeometry.tolerance import TolerancePolicy
@@ -204,6 +203,14 @@ def test_a_saved_curve_reads_float64_stations_and_its_prepared_shape_exact_ones(
             except NurbsSurfaceIntersectionRefused:
                 outcome.append('refused')
         assert outcome[0] == outcome[1]
+    # Here the exact station answers and the rounded one refuses, so a path that rounds is noticed.
+    first = ruled(*((0., y, z) for y in (10000000., 10000004.) for z in (-1., 1.)))
+    second = ruled(*((x, y, 0.) for x in (-1., 1.) for y in (9999998., 10000006.)))
+    shape = prepared_shape(first, second).subcurve(0, Q(5, 8))
+    for t in (Decimal('.1'), Q(1, 10)):
+        assert shape.evaluate([t]) == ((0., 10000000.25, 0.),) and shape.chart(first, t) == (.0625, .5)
+    with pytest.raises(NurbsSurfaceIntersectionRefused):
+        shape.evaluate([.1])
     first, second = bow_bulkhead()
     shape = prepared_shape(first, second)
     part = shape.subcurve(Q(1, 3), 1)
@@ -350,6 +357,24 @@ def test_advisory_derivatives_do_not_need_representable_parameters():
     with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
         curve.evaluate(.1)
     assert np.allclose(curve.chart_derivative_witness(.1), curve.chart_derivative(.1), rtol=1e-9)
+    # They do not pay for the search either: this limit is enough for the boxes of the whole batch.
+    stations = np.linspace(.1, .9, 16)
+    limited = NurbsSurfaceIntersectionCurve(curve.owner, qualification_values=(('max_boxes_per_pair', 32),))
+    assert (limited.chart_derivative_witness(stations) == [[1/32, .5]]*16).all()     # the strip leans by 1/8
+    with pytest.raises(NurbsSurfaceIntersectionRefused, match='limit'):
+        limited.evaluate(stations)
+
+
+def test_boxes_and_derivatives_do_not_depend_on_an_earlier_point_request():
+    def answers(ask_first):
+        first, second = bow_bulkhead()
+        curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+        with intersection_curve_operation():
+            if ask_first:
+                curve.evaluate([.1, .37])
+            return (curve.chart_derivative_witness([.1, .37]).tolist(),
+                    [np.asarray(curve.bounds(t, t)).tolist() for t in (.1, .37)])
+    assert answers(True) == answers(False)
 
 
 def test_planning_an_ordinary_imprint_needs_no_more_checks_than_main():
@@ -407,7 +432,7 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
                 assert l <= (Q(b)-Q(c))*scale and (Q(a)-Q(c))*scale <= h
             assert sum((h-l)**2 for l, h in zip(low, high)) <= Q(LENGTH)**2
             with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
-                shape.evaluate(t)
+                shape._shape().evaluate([t])                 # the exact station whose box was judged
 
 
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
@@ -590,7 +615,10 @@ def test_single_point_boxes_reach_the_tolerance_at_joints_seams_and_reversed_pie
     joints = [t for t in ((Q(k, n)-a)/(b-a) for k in range(n+1)) if 0 <= t <= 1]        # exact arc joints
     stations = (Q(0), Q(1, 2), Q(1), *joints[:3], *joints[-2:])
     with intersection_curve_operation():
-        for t, point in zip(stations, curve.evaluate(stations)):
+        # The prepared shape reads the exact station, the saved curve its float64 value; so does each box here.
+        rounded = tuple(map(float, stations))
+        for t, point in (*zip(stations, np.asarray(curve._shape().evaluate(stations))),
+                         *zip(map(Q, rounded), curve.evaluate(rounded))):
             low, high = curve.bounds(t, t)
             assert float(np.linalg.norm(high-low)) <= LENGTH
             # The box holds the one true point; the published point is within one tolerance of it.

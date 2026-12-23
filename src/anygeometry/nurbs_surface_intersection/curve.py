@@ -251,7 +251,7 @@ class NurbsIntersectionCurve:
                 raise
         n = len(indices)
         support_values = (tuple(result.first_source.values),tuple(result.second_source.values))
-        point_cache,bounds_cache,world_cache,chart_cache = {},{},{},{}
+        point_cache,box_cache,bounds_cache,world_cache,chart_cache = {},{},{},{},{}
         bound_evaluator = prepare_bound_evaluator(result,ci)
         first_order_witness = FirstOrderChartWitness(result,ci,tick)
         membership = []
@@ -269,8 +269,13 @@ class NurbsIntersectionCurve:
             def evaluate_many(context, parameters):
                 from ._evaluate import require_parameters
                 return require_parameters(context._certified_many(parameters))
-            def _certified_many(context, parameters):
-                """Points whose box qualifies; without float64 parameters where none were found."""
+            def _certified_many(context, parameters, box_only=False):
+                """Points whose box qualifies; without float64 parameters where none were found.
+
+                With ``box_only`` no parameters are looked for. Those records have a cache of their own, so a
+                box or a derivative does not depend on earlier point requests.
+                """
+                cache = box_cache if box_only else point_cache
                 requests = []
                 values = []
                 for value in parameters:
@@ -286,9 +291,9 @@ class NurbsIntersectionCurve:
                 missing = []
                 pending = set()
                 for value,request in zip(values,requests):
-                    if value not in point_cache and value not in pending:
+                    if value not in cache and value not in pending:
                         missing.append((value,request)); pending.add(value)
-                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started)
+                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started,box_only=box_only)
                 if not missing:
                     output = ()
                 elif result.algorithm == "generic-atlas":
@@ -298,12 +303,12 @@ class NurbsIntersectionCurve:
                         source_a=result.first_source,source_b=result.second_source,**args)
                 from ._evaluate import ArcEvaluation
                 for (value,request),point in zip(missing,output):
-                    point_cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
+                    cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
                 # No caller-visible mutable record is ever the cached authority.
-                issued = tuple(ArcEvaluation(*point_cache[value]) for value in values)
+                issued = tuple(ArcEvaluation(*cache[value]) for value in values)
                 tick()
-                if len(point_cache) > 16384:
-                    point_cache.clear()
+                if len(cache) > 16384:
+                    cache.clear()
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
@@ -315,7 +320,7 @@ class NurbsIntersectionCurve:
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
                     values.append(exact_parameter(parameter))
-                points = context._certified_many(values)       # derivatives need the box, not (u, v)
+                points = context._certified_many(values,box_only=True)
                 output = []
                 for value,point in zip(values,points):
                     tick()
@@ -377,7 +382,7 @@ class NurbsIntersectionCurve:
                     squared = _diameter_squared(low,high)
                     if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
                         try:
-                            point, = context._certified_many((start,))
+                            point, = context._certified_many((start,),box_only=True)
                         except Refused as error:
                             if raised and raised[0] is error:
                                 raise                  # the caller's own check refused, not the evaluation

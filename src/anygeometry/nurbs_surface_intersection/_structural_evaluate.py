@@ -1,5 +1,4 @@
 """Canonical-once evaluation of exact structural scalar intersections."""
-from fractions import Fraction
 import dataclasses
 import time
 
@@ -58,7 +57,8 @@ def evaluate_structural_batch(result, requests, *, first, second, tolerances,
         tick=tick,live=live,started=started,source_a=source_a,source_b=source_b))
 
 
-def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b):
+def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b,
+                                   box_only=False):
     """Internal invocation-local continuation; canonical must be freshly rederived."""
     roots,boxes,components = canonical.roots,canonical.boxes,canonical.components
     validation_seconds = time.perf_counter()-started
@@ -66,7 +66,7 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
     enclosures = Enclosures(surface_a,surface_b)
     cap = 4*limits.max_newton_iterations
     levels = RefinementLevels(lambda index:_RootCopy(roots[index]),_RootCopy.refined)
-    publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances)
+    publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances,box_only)
     def evaluate_one(component_index,arc_index,station):
         try:
             station = exact_parameter(station)
