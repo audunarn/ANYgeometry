@@ -34,6 +34,7 @@ except ImportError:                      # ``tests`` is not a package: its direc
     import test_r4_elliptic_domain_reuse as base
 
 native_classes = base.native_classes     # the autouse fixture of the shared fixtures
+walk_only = base.walk_only               # and the one that sends every query to the walk
 _UV_RHO = vars(al._Span)["_uv_rho"].__code__
 _ARC = al._arc_uv_rho.__code__
 _KEEP = vars(al.AngularLoop)["_setup_keep"].__code__
