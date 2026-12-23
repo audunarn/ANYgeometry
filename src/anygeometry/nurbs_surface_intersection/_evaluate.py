@@ -18,6 +18,7 @@ limits of the outward float box) ``NurbsSurfaceIntersectionRefused`` is raised. 
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 import time
@@ -76,6 +77,8 @@ class ArcEvaluation:
     bisections: int
     validation_seconds: float
     seconds: float
+    first_parameters: tuple | None = None    # published float (u, v) on the first surface, checked with the witness;
+    second_parameters: tuple | None = None   # both None in a record whose box alone qualifies
 
 
 def result_digest(structural, roots, boxes, components) -> str:
@@ -123,6 +126,11 @@ class _RootCopy:
         else:
             self.hi = a + middle * (b - a)
 
+    def refined(self):
+        out = copy.copy(self)
+        out.refine()
+        return out
+
     def projection(self, slicing) -> Interval:
         if self.root.axis == slicing:
             return Interval(self.root.value)
@@ -138,6 +146,118 @@ def _diameter_squared(low, high) -> Fraction | None:
     if not all(math.isfinite(x) for x in (*low, *high)):
         return None
     return sum(((Fraction(h) - Fraction(l)) ** 2 for l, h in zip(low, high)), Fraction(0))
+
+
+def _gap_squared(surface, net, uv, target) -> Fraction:
+    return sum(((a - b) ** 2 for a, b in zip(surface.exact_point(*uv, net), target)), Fraction(0))
+
+
+def published_gap_squared(point, evaluations, low, high) -> Fraction:
+    """Exact square of the largest disagreement between published float64 numbers and the certified box.
+
+    ``evaluations`` holds ``(surface, exact_net, (u, v))``. The point and both surface evaluations are compared
+    with each other and with every corner of the box ``low, high`` that holds the true point. This judges the
+    float64 numbers themselves: a proof box may be small while the parameters inside it cannot be written
+    accurately enough.
+    """
+    points = [tuple(map(Fraction, point)), *(surface.exact_point(*uv, net) for surface, net, uv in evaluations)]
+    apart = max(sum(((x - y) ** 2 for x, y in zip(p, q)), Fraction(0)) for p in points for q in points)
+    corner = max(sum((max(abs(x - Fraction(lo)), abs(x - Fraction(hi))) ** 2 for x, lo, hi in zip(p, low, high)),
+                     Fraction(0)) for p in points)
+    return max(apart, corner)
+
+
+def _nearest_parameters(surface, net, uv, target):
+    """The best of ``uv`` and the three float64 parameters on each side of it, by exact distance to ``target``."""
+    around = []
+    for x in uv:
+        near, low, high = {x}, x, x
+        for _ in range(3):
+            low, high = max(0.0, math.nextafter(low, -math.inf)), min(1.0, math.nextafter(high, math.inf))
+            near |= {low, high}
+        around.append(sorted(near))
+    return min(((_gap_squared(surface, net, (u, v), target), (u, v)) for u in around[0] for v in around[1]))[1]
+
+
+def require_parameters(points):
+    """The points, or a typed refusal when one of them has no qualified float64 (u, v)."""
+    if any(point.first_parameters is None for point in points):
+        raise NurbsSurfaceIntersectionRefused(
+            "no float64 surface parameters next to the certified point place it within the "
+            "length/residual target on both surfaces")
+    return points
+
+
+class PointPublication:
+    """Chooses the float64 numbers of one point: the witness and the (u, v) on both surfaces.
+
+    Numbers are published only when the witness and both surfaces at those (u, v) agree with each other and with
+    the whole certified world box within ``min(length, surface_residual)``. Where only the box qualifies, the
+    record carries no parameters: it still serves bounds and advisory derivatives. ``box`` is the first
+    qualified enclosure, without parameters; with ``box_only`` it ends the work.
+    """
+
+    def __init__(self, surfaces, tolerances, box_only=False):
+        self.box_only = box_only
+        self.surfaces = surfaces                                          # ((surface, exact net), twice)
+        self.target = min(tolerances.length, tolerances.surface_residual)
+        self._target_squared = Fraction(self.target) ** 2
+
+    def begin(self):
+        self.payload = self.box = None
+
+    def offer(self, native, charts, low, high, step) -> bool:
+        """Whether this enclosure and its numbers qualify, so that no more work is needed."""
+        squared = _diameter_squared(low, high)
+        if squared is None or squared > self._target_squared:
+            return False
+        uv = [tuple((a + b) / 2 for a, b in chart) for chart in charts]
+        witness = tuple(float(v) for v in self.surfaces[0][0].evaluate(*uv[0]))
+        if not all(map(math.isfinite, witness)):
+            return False
+        witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
+        if self.box is None:
+            self.box = (native, charts, low, high, witness, (None, None), squared, step)
+        if self.box_only:
+            self.payload = self.box
+            return True
+        if not self._qualified(witness, uv, low, high):
+            # The float64 numbers next to the middle of the box may qualify where the middle does not.
+            target = tuple((Fraction(l) + Fraction(h)) / 2 for l, h in zip(low, high))
+            uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
+            if not self._qualified(witness, uv, low, high):
+                uv = (None, None)
+        self.payload = (native, charts, low, high, witness, uv, squared, step)
+        return uv[0] is not None
+
+    def _qualified(self, witness, uv, low, high):
+        gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)), low, high)
+        return gap <= self._target_squared
+
+    def result(self, message):
+        """The last qualified enclosure, with parameters where float64 has them, or a typed refusal."""
+        if self.payload is None:
+            raise NurbsSurfaceIntersectionRefused(message)
+        return self.payload
+
+
+class RefinementLevels:
+    """Refinements of each root by step number, computed once and never overwritten.
+
+    A point uses level ``k`` at its own step ``k``. What other points of the same call needed therefore cannot
+    change its enclosure or its published numbers.
+    """
+
+    def __init__(self, initial, refine):
+        self._initial, self._refine, self._levels = initial, refine, {}
+
+    def at(self, ident, level):
+        levels = self._levels.setdefault(ident, [])
+        if not levels:
+            levels.append(self._initial(ident))
+        while len(levels) <= level:
+            levels.append(self._refine(levels[-1]))
+        return levels[level]
 
 
 def _snap(interval: Interval, bits: int = 96) -> Interval:

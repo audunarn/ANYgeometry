@@ -28,7 +28,7 @@ from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
 from .identity import EntityHandle, validate_local_id
 from .sketch import SketchPlane, face_sketch_plane
-from .spatial import AABB, SpatialKey
+from .spatial import AABB, AABBTree, SpatialKey
 from .surfaces import Plane
 
 __all__ = [
@@ -324,7 +324,22 @@ def find_coplanar_overlaps(
     if candidate_pairs is not None:
         pairs = tuple(sorted({normalized_pair(pair) for pair in candidate_pairs}))
     else:
-        tree = geometry._spatial()  # noqa: SLF001 - kernel-maintained query index
+        # The maintained index follows an edit at its commit only: inside a transaction the
+        # faces asked for are indexed as they are now (decision 234 (coordinator)).
+        if face_ids is not None:
+            face_ids = tuple(face_ids)
+        if geometry._transaction_journal is None:  # noqa: SLF001
+            tree = geometry._spatial()  # noqa: SLF001 - kernel-maintained query index
+        else:
+            asked = geometry.faces if face_ids is None else {
+                validate_local_id(item, name="face ID") for item in face_ids}
+            bounds_of = {("face", identifier): geometry._entity_bounds(("face", identifier))  # noqa: SLF001
+                         for identifier in sorted(asked) if identifier in geometry.faces}
+            tree = AABBTree(
+                [(key, AABB(value[:3], value[3:])) for key, value in bounds_of.items() if value is not None],
+                fat_margin=float(geometry.tolerance.aabb_padding),
+                relative_margin=geometry.tolerance.relative_length,
+            )
 
         def face_margin(key: SpatialKey) -> float:
             if tolerance_value is not None:
