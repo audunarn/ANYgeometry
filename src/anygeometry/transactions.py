@@ -110,6 +110,8 @@ class _TransactionJournal:
     failure: BaseException | None = None
     allocator_state_before: tuple[dict[str,int],dict[str,int]] | None = None
     exact_allocator_rollback: bool = False
+    published_before: tuple = ()
+    announcement: _Announcement | None = None
 
     def capture_entity(self, key: EntityKey, value: object = _MISSING) -> None:
         self.entity_before.setdefault(key, value)
@@ -119,6 +121,55 @@ class _TransactionJournal:
         self, namespace: str, key: Hashable, value: object = _MISSING
     ) -> None:
         self.mapping_before.setdefault((namespace, key), value)
+
+
+class _Announcement:
+    """The calls of the change hooks that one published edit owes.
+
+    The edit stays when an interrupt (Ctrl-C) arrives, so the hooks must hear of it: the publisher calls
+    ``send``, and after an exception ``finish``, which calls the hooks that are left. Only an interrupt that a
+    hook itself has raised or received keeps the hooks after it from being called, as it always did. A second
+    interrupt can still skip hooks.
+
+    Python delivers an interrupt at the start of a function, after a call of a built-in function and at the
+    end of a round of a loop. ``inside`` changes where it cannot, so it is true only for the hook itself (a
+    debugger or another trace function can add places).
+    """
+
+    __slots__ = ("hooks", "change_set", "position", "inside")
+
+    def __init__(self, hooks, change_set) -> None:
+        self.hooks, self.change_set = tuple(hooks), change_set
+        self.position, self.inside = 0, False
+
+    def send(self, model) -> None:
+        from .r4_trim_membership import _persisting
+        scope = _persisting.get()
+        try:
+            model._notifying_hooks = True   # inside the try: an interrupt may not leave it set
+            if scope is not None:
+                # Hooks run outside the publication scope, as in ``observing_change``. Not with that generator:
+                # interrupted as it closes, it would put this scope back after the publication has left it.
+                _persisting.set(None)
+            while self.position < len(self.hooks):
+                hook = self.hooks[self.position]
+                try:
+                    self.position += 1
+                    self.inside = True
+                    hook(self.change_set)
+                    self.inside = False
+                except Exception:
+                    # A consumer callback cannot make a valid commit partial or keep other observers
+                    # from running.
+                    self.inside = False
+        finally:
+            model._notifying_hooks = False
+            if scope is not None:
+                _persisting.set(scope)
+
+    def finish(self, model) -> None:
+        if not self.inside:
+            self.send(model)
 
 
 class TopologyTransaction(AbstractContextManager["TopologyTransaction"]):

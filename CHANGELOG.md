@@ -4,6 +4,22 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- After an interrupt (Ctrl-C) an edit is either undone, or it stays and the change hooks receive it (owner
+  decision 242). This holds for `transaction()`, `set_document_settings`, edits of the feature history,
+  `restore_topology`, `restore_design` and the hooks of `apply_intersections`. Undoing it also puts
+  `last_change_set` and `last_structural_validation_diagnostics` back and drops a spatial index that the
+  commit had begun to change; it is built again when needed. An interrupt between the commit and the hooks,
+  or between two hooks, no longer skips hooks, and one just before the first hook no longer leaves the model
+  refusing every later edit. An interrupt as the hooks end no longer makes later saves in the thread refuse
+  models outside the supported input range. The interrupt still reaches the caller. As before, an interrupt
+  inside a hook skips the hooks after it, as can a second interrupt. `restore_topology` and `restore_design`
+  also finish what they had begun to install when an interrupt comes. An ordinary `apply_intersections` that
+  is interrupted in its hooks still has no receipts afterwards. Not covered: plane splits, translational
+  ring imprints, bounded NURBS joints, prepared sheets and existing material call the hooks as before; and a
+  hook that is a built-in function, such as `list.append`, can keep the hooks after it from being called.
+  Known limit, as before: when the interrupt comes as `apply_intersections` or a feature replay ends its
+  publication, a save made while the interrupt is still being handled can refuse such a model; it works
+  again afterwards.
 - `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
   (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
   section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
