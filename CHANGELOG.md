@@ -35,7 +35,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   epoch, but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
   application, nor anything the hook itself did, such as adding or removing a hook or clearing the
   replacement log; this is as for a hook that returns or raises an ordinary exception. The face and edge
-  preimage queries refuse inside a hook as before; the same plan applied again and
+  preimage queries and `set_prepared_face_corners` refuse inside a hook as before, the last with another
+  message. If the application covered every face with `face_connections` on, the same plan applied again and
   `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
   copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
   receipts stale; before, the application failed. Other applications keep their order.
