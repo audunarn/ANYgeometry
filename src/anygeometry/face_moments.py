@@ -713,12 +713,20 @@ def has_moment_edge(surface, curve) -> bool:
             and curve.pcurve.degree == 1 and len(curve.pcurve.controls) == 2)
 
 
+def has_direction_edge(surface, curve) -> bool:
+    """Whether ``winding_with_outer`` decides the direction of a loop with this edge: the edges with moments, and on plane
+    faces retained straight lines, which run between their vertices like ordinary ones."""
+    from .line_ranges import LineRange
+    from .surfaces import Plane
+    return has_moment_edge(surface, curve) or (isinstance(surface, Plane) and isinstance(curve, LineRange))
+
+
 _WINDINGS: dict = {}          # everything the answer depends on -> (the keyed objects, answer)
 _WINDINGS_LOCK = threading.Lock()
 
 
 def winding_with_outer(model, face) -> tuple:
-    """Per hole of a face with moments: whether it is stored in the same direction as the outer loop.
+    """Per hole of a face with only ``has_direction_edge`` edges: whether it is stored in the same direction as the outer loop.
 
     By the signs of the loops' chart areas. Straight loops exactly in rationals; a loop with section edges
     by the bounds validation uses (``section_faces.loop_area``, ``nurbs_section_faces.chart_loop_area``),
@@ -731,8 +739,8 @@ def winding_with_outer(model, face) -> tuple:
         return ()
     loops = (face.loop,) + tuple(face.holes)
     edges = [model.edges[item.edge] for loop in loops for item in loop]
-    if not all(has_moment_edge(face.surface, edge.curve) for edge in edges):
-        raise GeometryError(f"face {face.id}: only faces with moments have certified hole directions")
+    if not all(has_direction_edge(face.surface, edge.curve) for edge in edges):
+        raise GeometryError(f"face {face.id}: a hole direction is not decided for its edge or surface kinds")
     if not any(isinstance(edge.curve, PlaneNurbsCurve) for edge in edges):
         return _winding_with_outer(model, face)
     held = [face.surface] + [edge.curve for edge in edges]

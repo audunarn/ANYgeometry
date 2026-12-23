@@ -19,14 +19,16 @@ import numpy as np
 from .errors import GeometryError
 
 
-def _holes_with_outer(model, face) -> tuple:
-    """Per hole: stored in the outer loop's direction. Faces without face moments (other surfaces or edge
-    kinds) are read as stored; the moments refuse them."""
-    from .face_moments import has_moment_edge, winding_with_outer
-    if not all(has_moment_edge(face.surface, model.edges[item.edge].curve)
-               for loop in (face.loop,) + tuple(face.holes) for item in loop):
-        return (False,) * len(face.holes)
-    return winding_with_outer(model, face)
+def _holes_with_outer(model, faces) -> dict:
+    """``{face: per hole, stored in the outer loop's direction}`` for the faces with holes. All or none: if the direction is
+    not decided for one of them (another surface or edge kind, which has no moments either), every hole is read as
+    stored. Turning only some would make faces that disagree look consistent."""
+    from .face_moments import has_direction_edge, winding_with_outer
+    holed = [model.faces[face_id] for face_id in faces if model.faces[face_id].holes]
+    if not all(has_direction_edge(face.surface, model.edges[item.edge].curve)
+               for face in holed for loop in (face.loop,) + tuple(face.holes) for item in loop):
+        return {}
+    return {face.id: winding_with_outer(model, face) for face in holed}
 
 
 def closed_shell(model, faces) -> list[str]:
@@ -34,12 +36,14 @@ def closed_shell(model, faces) -> list[str]:
 
     Also connected through shared edges (review B1-P5 round 1: two components oriented independently
     would add with opposite signs). A hole bounds its face against the outer loop whichever way it is
-    stored, so a hole stored in the outer loop's direction is read reversed."""
+    stored, so a hole stored in the outer loop's direction is read reversed (``_holes_with_outer``)."""
     faces = list(faces)
+    with_outer = _holes_with_outer(model, faces)
     uses: dict = {}
     for face_id in faces:
         face = model.faces[face_id]
-        for loop, against in zip((face.loop,) + tuple(face.holes), (False,) + _holes_with_outer(model, face)):
+        for loop, against in zip((face.loop,) + tuple(face.holes),
+                                 (False,) + with_outer.get(face_id, (False,) * len(face.holes))):
             for item in loop:
                 uses.setdefault(item.edge, []).append((face_id, item.forward != against))
     problems = []

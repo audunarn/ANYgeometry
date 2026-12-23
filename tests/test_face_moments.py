@@ -221,18 +221,62 @@ def test_a_hole_direction_does_not_outlive_a_rolled_back_edit():
     assert np.array_equal(plane_moments(model, face), before)
 
 
-def test_a_hole_with_a_curved_chart_edge_is_read_as_stored():
-    """Its chords wind the other way than the curve; such an edge has no moments, so nothing is certified."""
+def recurve(model, face, make):
+    """Replace the curve of the outer loop's first edge."""
     from dataclasses import replace
-    from anygeometry.nurbs import CurveOnSurface, NurbsCurve
-    from anygeometry.shell_volume import _holes_with_outer
-    from test_nurbs_section_faces import bow_below_deck
-    surface, build, face = bow_below_deck()
-    curved = CurveOnSurface(surface, NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((.25, .5), (.5, .75), (.75, .5))))
-    edges = [build.model.add_curve(build.vertex((.25, .5)), build.vertex((.75, .5)), curved),
-             build.segment((.75, .5), (.5, .5625)), build.segment((.5, .5625), (.25, .5))]
-    record = replace(build.model.faces[face], holes=(tuple(OrientedEdge(e, True) for e in edges),))
-    assert _holes_with_outer(build.model, record) == (False,)
+    edge = model.edges[model.faces[face].loop[0].edge]
+    ends = [model.vertices[v].position for v in (edge.start, edge.end)]
+    with model.transaction():
+        model._put_entity("edge", replace(edge, curve=make(model, *ends)))
+
+
+def retained_line(_model, a, b):
+    from anygeometry.line_ranges import LineRange
+    return LineRange(tuple(a), tuple(b))
+
+
+def straight_spline(model, a, b):
+    from anygeometry.curves import Spline
+    return Spline((model.add_point(*(.5 * (a + b))),))
+
+
+def flip_holes(model, face_id):
+    from dataclasses import replace
+    face = model.faces[face_id]
+    with model.transaction():
+        model._put_entity("face", replace(face, holes=tuple(
+            tuple(OrientedEdge(item.edge, not item.forward) for item in hole[::-1]) for hole in face.holes)))
+
+
+def test_a_retained_line_does_not_hide_a_hole_direction():
+    """Review of the hole slice, round 1: a retained line on the caps switched the reading of their holes off."""
+    from anygeometry.shell_volume import closed_shell
+    from test_certified_hydrostatics_admission import bored_box
+    for wrong in (False, True):
+        model, faces = bored_box(wrong_winding=wrong)
+        for face in faces[:2]:
+            recurve(model, face, retained_line)
+        assert not model.validate_topology()
+        assert len(closed_shell(model, faces)) == (8 if wrong else 0)
+    model, faces = bored_box()
+    recurve(model, faces[0], retained_line)
+    flip_holes(model, faces[0])
+    assert closed_shell(model, faces) == []
+
+
+@pytest.mark.parametrize("wrong", [False, True])
+@pytest.mark.parametrize("flipped", [(), (0,), (1,), (0, 1)])
+def test_a_shell_with_an_undecided_hole_is_read_as_stored(wrong, flipped):
+    """A spline on one cap: its hole has no certified direction, so no hole of the shell is turned. Turning only the others
+    would make a reversed bore look consistent; as stored, every flipped cap disagrees with its four bore walls."""
+    from anygeometry.shell_volume import closed_shell
+    from test_certified_hydrostatics_admission import bored_box
+    model, faces = bored_box(wrong_winding=wrong)
+    recurve(model, faces[0], straight_spline)
+    assert not model.validate_topology()
+    for k in flipped:
+        flip_holes(model, faces[k])
+    assert len(closed_shell(model, faces)) == 4 * len(flipped)
 
 
 def test_a_sliver_hole_keeps_its_answer():
@@ -372,3 +416,25 @@ def test_a_full_direction_cache_serves_threads_at_once(monkeypatch):
     finally:
         sys.setswitchinterval(interval)
         module._WINDINGS.clear()
+
+
+@pytest.mark.parametrize("along", [False, True])
+def test_a_retained_line_beside_a_section_edge_keeps_the_direction(along):
+    """A hole with one section edge and three retained lines, and a retained line on the outer loop."""
+    from anygeometry.face_moments import winding_with_outer
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    model, face = polygon_face([(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)], plane)
+    recurve(model, face, retained_line)
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((1., 1., -1.), (1., 1., 1.)), ((2., 1., -1.), (2., 1., 1.))))
+    section = PlaneNurbsCurve.from_plane(plane, wall, 0)
+    if section.evaluate(0.)[0] > 1.5:
+        section = section.subcurve(1., 0.)
+    corners = [model.add_point(*p, 0.) for p in [(1., 1.), (2., 1.), (2., 3.), (1., 3.)]]
+
+    def edge(a, b):
+        ends = [model.vertices[v].position for v in (a, b)]
+        return model.add_curve(a, b, section if a == corners[0] else retained_line(model, *ends))
+    store_hole(model, face, corners, along=along, edge=edge)
+    assert winding_with_outer(model, model.faces[face]) == (along,)
