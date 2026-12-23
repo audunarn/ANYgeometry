@@ -370,11 +370,16 @@ def leaning_bow_through_deck():
     return replace(bow, controls=tuple(tuple((x+5e-7*z, y, z) for x, y, z in row) for row in bow.controls)), plate
 
 
-@pytest.mark.parametrize('pair', [bow_through_deck, leaning_bow_through_deck, bow_bulkhead])
-def test_requests_for_one_station_do_not_influence_each_other(pair):
+@pytest.mark.parametrize('pair, domain', [
+    (bow_through_deck, (0, 1)), (leaning_bow_through_deck, (0, 1)), (bow_bulkhead, (0, 1)), (irrational_circle, (0, 1)),
+    (bow_through_deck, (1, Q(1, 3))), (bow_bulkhead, (Q(4, 5), Q(1, 10)))])     # reversed pieces; 1/10 is a joint
+def test_requests_for_one_station_do_not_influence_each_other(pair, domain):
     """At one end of the deck the first certified box has no parameters yet, so a point needs a later box."""
     first, second = pair()
     source, stations = owner(first, second), (0., .37, 1.)
+
+    def fresh():
+        return NurbsSurfaceIntersectionCurve(source).subcurve(*domain)
     asks = {'derivative': lambda c: [c.for_support(s).chart_derivative_witness(stations).tolist()
                                      for s in (first, second)],
             'point': lambda c: [c.evaluate(stations).tolist(), c.chart(stations).tolist()],
@@ -382,11 +387,11 @@ def test_requests_for_one_station_do_not_influence_each_other(pair):
     alone = {}
     for name, ask in asks.items():
         with intersection_curve_operation():
-            alone[name] = ask(NurbsSurfaceIntersectionCurve(source))
+            alone[name] = ask(fresh())
     for order in (('derivative', 'point', 'derivative', 'box'), ('point', 'derivative', 'box', 'point'),
                   ('box', 'point', 'derivative', 'box')):
         with intersection_curve_operation():
-            curve = NurbsSurfaceIntersectionCurve(source)
+            curve = fresh()
             assert [asks[name](curve) for name in order] == [alone[name] for name in order]
 
 
@@ -571,7 +576,7 @@ def test_boxes_contain_the_known_true_point():
 def test_the_refined_box_of_a_single_point_contains_the_known_true_point(monkeypatch):
     """The direct bounds stay wide here, so the box comes from the point evaluation.
 
-    The bulkhead is x = 16.5+2v(1-v), y = 8v-1. Its v is the free coordinate of segment 1, so y is linear in the
+    The bulkhead is x = 16.5+2u(1-u), y = 8u-1. Its u is the free coordinate of segment 1, so y is linear in the
     station there. The two ends are evaluated on their own, a thousand times finer.
     """
     first, second = bow_bulkhead()
