@@ -78,9 +78,9 @@ def ask(a, b, **limits):
                                             qualification=SimpleNamespace(**limits) if limits else None)
 
 
-def prove(a, b, limit=20000, tick=lambda: None):
+def prove(a, b, limit=20000, tick=lambda: None, depth=32):
     return _separation.prove_separated(*(_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (a, b)),
-                                       limit, tick)
+                                       limit, depth, tick)
 
 
 @pytest.mark.parametrize('a, b', [(shell(), plate_edge_on_shell()), (pipe('x', 1., 2), pipe('z', 1., 2)),
@@ -111,7 +111,7 @@ def test_a_mix_of_certified_and_undecided_cells_publishes_no_curve():
 def test_close_sheets_are_proved_apart(gap, spans, weights):
     result = ask(sheet(0., spans, weights), sheet(gap, spans, weights))
     assert result.status is IntersectionStatus.DISJOINT and result.cover_complete and not result.components
-    assert result.atlas.separated_cells > 0 or result.stats.boxes_visited <= 64
+    assert 'separating planes' in result.atlas.reason or result.stats.boxes_visited <= 64
 
 
 def test_touching_and_crossing_surfaces_are_never_proved_apart():
@@ -130,16 +130,48 @@ def test_the_float_proposal_has_no_authority(monkeypatch, gap):
     """Every proposed plane is wrong or ties: the exact check must reject the whole proof."""
     first, second = flat(), flat(gap)
     a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
-    cells = [(x, y, _separation._AXES[2]) for x in _separation._cells(a) for y in _separation._cells(b)]
+    cells = [(x, y, _separation._AXES[2]) for x in _separation._cells(a, lambda: None) for y in _separation._cells(b, lambda: None)]
     monkeypatch.setattr(_separation, '_propose', lambda *args: cells)
-    assert bool(_separation.prove_separated(a, b, 100, lambda: None)) is (gap > 0)        # a tie proves nothing
+    assert bool(_separation.prove_separated(a, b, 100, 32, lambda: None)) is (gap > 0)        # a tie proves nothing
     monkeypatch.setattr(_separation, '_propose', lambda *args: [(x, y, -d) for x, y, d in cells])
-    assert bool(_separation.prove_separated(a, b, 100, lambda: None)) is (gap < 0)        # the reverse is true there
+    assert bool(_separation.prove_separated(a, b, 100, 32, lambda: None)) is (gap < 0)        # the reverse is true there
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_the_final_check_is_exact(monkeypatch, swap):
+    """One plane at z = .1 twice, with weights 1 and .1: projected in float64 they look 1.4e-17 apart."""
+    rows = flat(.1).controls
+    pair = [flat(.1), NurbsSurface(1, 1, knots(1), knots(1), rows, ((.1, .1), (.1, .1)))][::-1 if swap else 1]
+    a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in pair)
+    for sign in (1., -1.):
+        cells = [(x, y, sign*_separation._AXES[2]) for x in _separation._cells(a, lambda: None)
+                 for y in _separation._cells(b, lambda: None)]
+        monkeypatch.setattr(_separation, '_propose', lambda *args: cells)
+        assert _separation.prove_separated(a, b, 100, 32, lambda: None) == 0
+
+
+def test_huge_weights_neither_break_a_certified_crossing_nor_a_saved_curve():
+    """Homogeneous coordinates beyond the float64 range are valid: only their ratios matter."""
+    from anygeometry.nurbs_surface_intersection import NurbsIntersectionCurve
+    from anygeometry.nurbs_surface_intersection.curve import decode_curve, encode_curve
+
+    def strip(weight):
+        return NurbsSurface(1, 1, knots(1, 6), knots(1), tuple(tuple(
+            (4.*i/6, float(y), 4.*i/6) for y in (0, 1)) for i in range(7)), ((weight, weight),)*7)
+    plane = NurbsSurface(1, 1, knots(1), knots(1), tuple(tuple((x, y, z) for y in (-1., 2.))
+                                                         for x, z in ((-1., -.895), (5., 4.955))))
+    result = ask(strip(1e308), plane)
+    assert result.status is IntersectionStatus.CERTIFIED and result.stats.boxes_visited > 64
+    curve = decode_curve(encode_curve(NurbsIntersectionCurve.from_result(result, 0)))
+    context = curve.prepare(first=strip(1e308), second=plane, tolerances=TolerancePolicy())
+    assert context.domain[1] == len(result.components[0].arcs)
+    plain = ask(strip(1.), plane)
+    assert len(plain.components) == len(result.components) == 1
 
 
 def test_proposed_cells_cover_every_pair_exactly_once():
     a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (sheet(0., 3), sheet(.05, 3)))
-    found = _separation._propose(a, b, 20000, lambda: None)
+    found = _separation._propose(a, b, 20000, 32, lambda: None)
 
     def area(box):
         return (box[0][1]-box[0][0])*(box[1][1]-box[1][0])
@@ -159,6 +191,17 @@ def test_separation_respects_the_box_limit_and_cancellation():
     with pytest.raises(NurbsSurfaceIntersectionCancelled):
         prove(sheet(), sheet(.01), tick=stop)
     assert calls == [1]
+    # Far too many span pairs are declined before any net is built; a large product is polled while it is built.
+    many = [NurbsSurface(1, 1, knots(1, 16), knots(1, 16), tuple(tuple(
+        (i/4., j/4., (i+j)/16.+lift) for j in range(17)) for i in range(17))) for lift in (0., .15)]
+    calls.clear()
+    assert prove(*many, limit=65535, tick=lambda: calls.append(1)) == 0 and not calls
+    seen = []
+    assert prove(sheet(0., 3), sheet(.05, 3), tick=lambda: seen.append(1)) > 0 and len(seen) >= 18
+    # what the search may use is what the caller's limits leave
+    assert prove(sheet(), sheet(.01), depth=2) == 0
+    short = ask(sheet(), sheet(.01), max_boxes_per_pair=100)
+    assert short.status is IntersectionStatus.UNCLASSIFIED and 'box budget' in short.reason
     limited = ask(sheet(), sheet(.01), max_boxes_per_pair=40)
     assert limited.status is IntersectionStatus.UNCLASSIFIED and limited.atlas.frontier_remaining > 0
     assert 'box budget' in limited.reason
@@ -168,4 +211,4 @@ def test_trimmed_parameter_ranges_use_only_the_selected_part():
     whole = flat(0., 2.)
     part = NurbsSurface(1, 1, knots(1), knots(1), whole.controls, u_range=(0., .5))
     a = _Surface(SourceDefinition.capture(part), WorkCounters())
-    assert [c.box for c in _separation._cells(a)] == [((Q(0), Q(1, 2)), (Q(0), Q(1)))]
+    assert [c.box for c in _separation._cells(a, lambda: None)] == [((Q(0), Q(1, 2)), (Q(0), Q(1)))]

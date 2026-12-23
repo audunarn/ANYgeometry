@@ -273,7 +273,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             break
         if stats.boxes_visited == _SEPARATION_AT and not covered:
             from ._separation import prove_separated
-            separated = prove_separated(first, second, limits.max_boxes_per_pair, tick)
+            separated = prove_separated(first, second, limits.max_boxes_per_pair-stats.boxes_visited,
+                                        limits.max_subdivision_depth, tick)
             if separated:
                 stack.clear()
                 break
@@ -431,11 +432,12 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             reason = ("every cell is excluded or covered by a local regular-graph witness; "
                       "ordered section-root component accounting is pending")
         else:
-            reason = "every cell excluded" if not separated else "separating planes prove the surfaces apart"
+            reason = "every cell excluded" if not separated else (
+                f"separating planes prove the surfaces apart ({separated} cell pairs)")
     report = AtlasReport(excluded_hull, excluded_f, covered, unresolved, frontier, complete, False,
                          tuple(witnesses), tuple(sample), reason,excluded_by_k=excluded_k,
                          reductions=tuple(reductions),coverage_uses=tuple(coverage_uses),
-                         covered_cells=stats.covered_cells,separated_cells=separated)
+                         covered_cells=stats.covered_cells)
     if complete and covered:
         from ._continuation import stitch
         from ._source import NurbsSurfaceIntersectionRefused

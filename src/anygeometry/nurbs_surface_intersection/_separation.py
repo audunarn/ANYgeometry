@@ -7,6 +7,8 @@ cell lies in the convex hull of its projected control points, so a direction in 
 cell are strictly below ALL those of the other proves the cells apart. A tie or any doubt is not a separation.
 
 The only possible answers are "proved apart" and "nothing learned"; the caller then goes on as if this had not run.
+The search gets what is left of the caller's box limit and its depth limit. An attempt that learns nothing is not
+charged to the box limit, so that every other result stays the same under the same limit.
 """
 from __future__ import annotations
 
@@ -19,7 +21,6 @@ from ._bernstein import subbox
 __all__ = ["prove_separated"]
 
 _MAX_CELLS = 20000
-_MAX_DEPTH = 40
 _AXES = np.eye(3)
 
 
@@ -54,16 +55,26 @@ class _Cell:
             yield _Cell(tuple(box), self.indices, np.moveaxis(np.array(part), 0, axis))
 
 
-def _cells(surface):
-    """The Bezier cells of the selected support, with exact boxes."""
+def _boxes(surface):
+    """Exact box and span indices of every Bezier cell of the selected support."""
     out = []
     for i, (u0, u1) in enumerate(surface.spans[0]):
         for j, (v0, v1) in enumerate(surface.spans[1]):
             box = ((max(u0, surface.ranges[0][0]), min(u1, surface.ranges[0][1])),
                    (max(v0, surface.ranges[1][0]), min(v1, surface.ranges[1][1])))
             if box[0][0] < box[0][1] and box[1][0] < box[1][1]:
-                out.append(_Cell(box, (i, j), np.array(
-                    [[[float(x) for x in point] for point in row] for row in _net(surface, box, (i, j))])))
+                out.append((box, (i, j)))
+    return out
+
+
+def _cells(surface, tick):
+    """The Bezier cells with approximate nets. Dividing by the largest weight keeps the products in float range."""
+    out = []
+    for box, indices in _boxes(surface):
+        tick()
+        net = _net(surface, box, indices)
+        scale = max(point[3] for row in net for point in row)
+        out.append(_Cell(box, indices, np.array([[[float(x / scale) for x in point] for point in row] for row in net])))
     return out
 
 
@@ -89,21 +100,29 @@ def _gap(a, b):
     return best
 
 
-def _propose(first, second, limit, tick):
+def _propose(first, second, limit, depth_limit, tick):
     """Cell pairs covering the whole product with an apparent separating direction each, or ``None``."""
-    a_cells, b_cells = _cells(first), _cells(second)
+    if len(_boxes(first)) * len(_boxes(second)) > limit:
+        return None
+    try:
+        a_cells, b_cells = _cells(first, tick), _cells(second, tick)
+    except (OverflowError, ZeroDivisionError):
+        return None                                    # no float64 picture of this net: nothing is proposed
     scale = max(float(np.abs(c.points).max()) for c in (*a_cells, *b_cells))
     if not np.isfinite(scale):
         return None
     margin = 1e-12 * scale
-    stack = [(*_gap(a, b), a, b, 0) for a in a_cells for b in b_cells]
+    stack = []
+    for a in a_cells:
+        tick()
+        stack.extend((*_gap(a, b), a, b, 0) for b in b_cells)
     found, seen = [], 0
     while stack:
         gap, direction, a, b, depth = stack.pop()
         seen += 1
         if seen % 64 == 0:
             tick()
-        if seen + len(stack) > limit or depth > _MAX_DEPTH:
+        if seen + len(stack) > limit or depth > depth_limit:
             return None
         if gap > margin:
             found.append((a, b, direction))
@@ -117,10 +136,10 @@ def _propose(first, second, limit, tick):
     return found
 
 
-def prove_separated(first, second, limit, tick):
+def prove_separated(first, second, limit, depth_limit, tick):
     """Number of exactly separated cell pairs covering both surfaces, or 0 when nothing is proved."""
     with np.errstate(all="ignore"):
-        found = _propose(first, second, min(limit, _MAX_CELLS), tick)
+        found = _propose(first, second, min(limit, _MAX_CELLS), depth_limit, tick)
     if not found:
         return 0
     nets = ({}, {})
