@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- A change hook that is a method of an object keeps working after an `apply_intersections` on a preparation
+  epoch has failed (owner decision 242). The epoch was restored with a copy of the object, so the object
+  itself heard of no later edit, and `remove_change_hook` did not find the hook.
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
   when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a

@@ -337,6 +337,40 @@ def test_what_an_epoch_hook_did_to_the_replacement_log_stays(mode, error):
     assert has_current_intersection_preparation(epoch)
 
 
+@MODES
+@pytest.mark.parametrize("error", [RuntimeError, Stop])
+def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, error):
+    # the old code put a deep copy of the listener into the hook list
+    class Listener:
+        def __init__(self):
+            self.seen = []
+
+        def hear(self, change):
+            self.seen.append(change)
+
+    actual = edge_owner._publish_edge_subcurve_preimages
+
+    def fail(model, *args):
+        if model is epoch:
+            raise error("late step")
+        return actual(model, *args)
+
+    epoch, listener, order = new_epoch(), Listener(), []
+    plan, policy = plan_and_policy(epoch, mode)
+    epoch.add_change_hook(listener.hear)
+    epoch.add_change_hook(order.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(edge_owner, "_publish_edge_subcurve_preimages", fail)
+        with pytest.raises(error, match="late step"):
+            apply_intersections(epoch, plan, policy=policy)
+    assert listener.seen == order == []
+    epoch.add_point(50, 50, 50)
+    assert listener.seen == order == [epoch.last_change_set]
+    epoch.remove_change_hook(listener.hear)
+    epoch.add_point(60, 60, 60)
+    assert len(listener.seen) == 1 and len(order) == 2
+
+
 def test_an_ordinary_application_keeps_its_hook_order():
     # not an epoch: the hooks run before the receipts, as on the old code
     model = GeometryModel()

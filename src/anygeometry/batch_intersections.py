@@ -5032,11 +5032,12 @@ def _apply_intersections(model, plan, *, policy):
         saved_state=dict(model.__dict__)
         # Keep the original store/view and feature-owner objects. Snapshot only
         # mutable containers changed by adoption, and restore them in place.
-        saved_containers=[(value,deepcopy(value)) for value in saved_state.values()
-                          if type(value) in (dict,list,set)]
+        # The hooks belong to the caller: a deep copy of a bound method calls a copy of its object.
+        hooks=model._change_hooks
+        saved_containers=[(value,list(value) if value is hooks else deepcopy(value))
+                          for value in saved_state.values() if type(value) in (dict,list,set)]
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
-        hooks=model._change_hooks
     try:
         if staged_epoch:
             # The hooks are called last: a step that fails restores the owner, revision included, so
