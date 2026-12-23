@@ -22,9 +22,15 @@ from anygeometry import separating_plane_certificate as sp
 from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
 
-mpmath.mp.prec = 320
 TOL = 1e-9
 R_MAX = Fraction(sp.contract_r_max(TOL))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """The bits of the independent references, for every test here and no other."""
+    with mpmath.workprec(320):
+        yield
 
 
 @dataclass(frozen=True)

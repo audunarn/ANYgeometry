@@ -145,3 +145,23 @@ def _isolate_ch3_verify_arithmetic_scope():
         yield
     finally:
         _active.reset(token)
+
+
+def _mpmath_precision():
+    """``(mp.prec, iv.prec)``; mpmath's default 53 bits while no test module has imported it."""
+    mpmath = sys.modules.get("mpmath")
+    return (53, 53) if mpmath is None else (mpmath.mp.prec, mpmath.iv.prec)
+
+
+@pytest.fixture(autouse=True)
+def _mpmath_precision_is_left_as_found():
+    """Test isolation: mpmath's working precision is global, so a test that sets it and does not restore it
+    changes the references of every later test. Such a test fails here, and the later ones are protected.
+    Use ``with mpmath.workdps(n):`` or a module fixture that holds one."""
+    before = _mpmath_precision()
+    yield
+    after = _mpmath_precision()
+    if after != before:
+        mpmath = sys.modules["mpmath"]
+        mpmath.mp.prec, mpmath.iv.prec = before
+        pytest.fail(f"the test left mpmath's working precision (mp, iv) at {after} bits, found at {before}")

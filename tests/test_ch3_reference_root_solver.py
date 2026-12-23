@@ -13,6 +13,13 @@ CI_COEFFICIENTS = (
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """The digits of ``ch3_reference``, for every test here and no other."""
+    with mp.workdps(reference.DPS):
+        yield
+
+
 def coefficient_hull(a, b, c):
     # Bypass Hull's data-only production import; these are synthetic numerators.
     hull = object.__new__(reference.Hull)
