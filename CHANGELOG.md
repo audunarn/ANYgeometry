@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- A change hook that is a method of an object keeps working after an `apply_intersections` on a preparation
+  epoch has failed (owner decision 242). The epoch was restored with a copy of the object, so the object
+  itself heard of no later edit, and `remove_change_hook` did not find the hook. The epoch also gets its
+  own vertices, edges and faces back, not copies whose coordinates could be written. An interrupt at the very
+  end of such an application also gives back the right to a first preparation; the same plan applied
+  again left the epoch without its preimages.
 - After an interrupt (Ctrl-C) an edit is either undone, or it stays and the change hooks receive it (owner
   decision 242). This holds for `transaction()`, `set_document_settings`, edits of the feature history,
   `restore_topology`, `restore_design` and the hooks of `apply_intersections`. Undoing it also puts

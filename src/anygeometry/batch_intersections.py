@@ -5026,15 +5026,16 @@ def _apply_intersections(model, plan, *, policy):
         candidate._intersection_preparation_receipt=(plan,candidate.revision,sealed_candidate_checksum,
             tuple(sorted(candidate.faces)) if complete_material else ())
     if staged_epoch:
-        from copy import deepcopy
         saved_state=dict(model.__dict__)
         # Keep the original store/view and feature-owner objects. Snapshot only
-        # mutable containers changed by adoption, and restore them in place.
-        saved_containers=[(value,deepcopy(value)) for value in saved_state.values()
-                          if type(value) in (dict,list,set)]
-        from .preparation_epochs import _seals
-        saved_seal=_seals.get(model)
+        # mutable containers changed by adoption, and restore them in place. Adoption replaces their
+        # contents and edits no record, so shallow copies suffice, as in _publish_qualified. Deep copies
+        # gave back copies of the hooks' objects, and records whose arrays could be written.
         hooks=model._change_hooks
+        saved_containers=[(value,value.copy()) for value in saved_state.values()
+                          if type(value) in (dict,list,set)]
+        from .preparation_epochs import _permits,_seals
+        saved_seal,saved_permit=_seals.get(model),_permits.get(model)
     announcement=None
     try:
         if staged_epoch:
@@ -5081,6 +5082,8 @@ def _apply_intersections(model, plan, *, policy):
             model.__dict__.clear();model.__dict__.update(saved_state)
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
+            if saved_permit is None:_permits.pop(model,None)
+            else:_permits[model]=saved_permit
         raise
     if announcement is not None:
         try:
