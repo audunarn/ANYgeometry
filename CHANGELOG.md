@@ -6,7 +6,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **Changed behaviour:** a point or a face's surface can no longer be written in place in a model that has been
   through one of these (owner decision 257): a rolled-back transaction; `restore_topology`, `restore_design`
-  or `clone`; an undone or replayed feature; `apply_intersections` or `apply_plane_split`;
+  or `clone`; an undone or replayed feature; `apply_intersections`, `apply_plane_split` or `apply_volume_cut`;
   `clone_prepared_geometry`, `set_prepared_face_corners` or `declare_prepared_sheet`; a translational ring
   imprint and its prepared copy; `copy_entities`, `insert_model`, `mirror_entities` or a pattern. The arrays
   are read-only there, as in every other model: such a write now raises
