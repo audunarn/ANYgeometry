@@ -81,3 +81,294 @@ def test_a_plane_missing_the_shell_gives_none_or_all_of_it():
     below = shell_moments(model, faces, Frame((0., 0., -1.), (1., 0., 0.), (0., 1., 0.)), clip=True)
     assert above[0] == pytest.approx(24., rel=1e-13)
     assert below[0] == pytest.approx(0., abs=1e-13)
+
+
+# ------------------------------------------------------------------ holes stored in either direction (2026-12-23)
+
+UNIT = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)]
+
+
+def polygon_face(points, surface, hole=None, *, along=False):
+    """A straight plane face; ``hole`` listed anticlockwise about +z like ``points`` and stored in that
+    direction (``along``) or against it."""
+    model = GeometryModel()
+    corners = [model.add_point(*p) for p in points]
+    face = model.add_face([model.add_line(corners[i], corners[(i + 1) % len(corners)]) for i in range(len(corners))],
+                          surface=surface)
+    if hole is not None:
+        store_hole(model, face, [model.add_point(*p) for p in hole], along=along)
+    return model, face
+
+
+def store_hole(model, face, corners, *, along, edge=None):
+    from dataclasses import replace
+    edges = [(edge or model.add_line)(corners[i], corners[(i + 1) % len(corners)]) for i in range(len(corners))]
+    loop = tuple(OrientedEdge(e, along) for e in (edges if along else edges[::-1]))
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=(loop,)))
+    assert not model.validate_topology()
+
+
+def plane_moments(model, face, order=24, clip=False, frame=None):
+    """Area and first and second area moments (``waterplane_fields``) about the world origin."""
+    from anygeometry.face_moments import Frame, face_moments, waterplane_fields
+    return face_moments(model, face, frame or Frame.world(), waterplane_fields, order, clip)
+
+
+HOLE = [(.25, .25, 0.), (.75, .25, 0.), (.75, .75, 0.), (.25, .75, 0.)]
+
+
+@pytest.mark.parametrize("surface", [Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)),
+                                     Plane((0., 0., 0.), (0., 1., 0.), (1., 0., 0.))])
+@pytest.mark.parametrize("clip", [False, True])
+def test_a_hole_is_subtracted_whichever_way_it_is_stored(surface, clip):
+    from anygeometry.face_moments import Frame
+    frame = Frame((.5, 0., 0.), (0., 1., 0.), (-1., 0., 1.)) if clip else None        # below x = 1/2
+    against, along = (plane_moments(*polygon_face(UNIT, surface, HOLE, along=way), clip=clip, frame=frame)
+                      for way in (False, True))
+    assert against[0] == pytest.approx(.375 / math.sqrt(2) if clip else .75, rel=1e-12)
+    assert along == pytest.approx(against, rel=1e-13, abs=1e-15)                       # main: area 1.25
+
+
+def test_a_hole_in_a_section_edged_face_is_subtracted_either_way():
+    from test_section_faces import SCALE, deck, z
+    values = []
+    for along in (False, True):
+        model, face = deck()
+        corners = [model.add_point(x, y, z(x, y)) for x, y in [(-.5, .5), (.5, .5), (.5, 1.), (-.5, 1.)]]
+        store_hole(model, face, corners, along=along)
+        from anygeometry.face_moments import Frame
+        values.append(plane_moments(model, face, frame=Frame((0., 0., 1.5), (1., 0., .3), (0., 1., .2))))
+    assert abs(values[0][0]) == pytest.approx((2 * math.pi - .5) * SCALE, rel=1e-9)
+    assert values[1] == pytest.approx(values[0], rel=1e-12, abs=1e-12)
+
+
+def test_a_hole_in_a_nurbs_face_is_subtracted_either_way():
+    from test_nurbs_section_faces import bow_below_deck, segment
+    corners = [(.4, .3), (.6, .3), (.6, .5), (.4, .5)]
+    values = []
+    for along in (None, False, True):
+        surface, build, face = bow_below_deck()
+        if along is not None:
+            charts = {build.vertex(c): c for c in corners}
+            store_hole(build.model, face, [build.vertex(c) for c in corners], along=along,
+                       edge=lambda a, b: build.model.add_curve(a, b, segment(surface, charts[a], charts[b])))
+        from anygeometry.face_moments import Frame, face_moments
+        values.append(face_moments(build.model, face, Frame.world()))
+    whole, against, along = values
+    assert 0 < against[0] / whole[0] < .99                                  # the hole takes a real part away
+    assert along == pytest.approx(against, rel=1e-13)
+
+
+def test_a_bored_box_whose_holes_are_stored_along_their_outer_loops():
+    """The same material, only the caps' holes stored the other way: main refused it as inconsistent."""
+    from dataclasses import replace
+    from anygeometry.hydrostatics import hydrostatics
+    from anygeometry.shell_volume import enclosed_volume
+    from test_certified_hydrostatics_admission import bored_box
+    model, faces = bored_box()
+    expected = enclosed_volume(model, faces)
+    assert expected["volume"] == pytest.approx(48., rel=1e-13)
+    wet = hydrostatics(model, faces, (0., 0., 1.))
+    for face_id in faces[:2]:
+        face = model.faces[face_id]
+        flipped = tuple(tuple(OrientedEdge(item.edge, not item.forward) for item in hole[::-1]) for hole in face.holes)
+        with model.transaction():
+            model._put_entity("face", replace(face, holes=flipped))
+    result = enclosed_volume(model, faces)
+    assert result["volume"] == pytest.approx(48., rel=1e-13)
+    assert result["centroid"] == pytest.approx(expected["centroid"], abs=1e-12)
+    turned = hydrostatics(model, faces, (0., 0., 1.))
+    assert (turned["volume"], turned["waterplane_area"]) == pytest.approx((wet["volume"], wet["waterplane_area"]))
+    assert wet["volume"] == pytest.approx(12., rel=1e-12)
+
+
+def test_a_bored_box_with_its_bore_walls_reversed_is_refused():
+    """Hole loops along their outer loops and the walls reversed to match: every edge is used both ways,
+    but the walls face into the material (main: a volume of 80 for the 48 enclosed)."""
+    from anygeometry import GeometryError
+    from anygeometry.hydrostatics import hydrostatics
+    from anygeometry.shell_volume import enclosed_volume
+    from test_certified_hydrostatics_admission import bored_box
+    model, faces = bored_box(wrong_winding=True)
+    with pytest.raises(GeometryError, match="inconsistent orientation"):
+        enclosed_volume(model, faces)
+    with pytest.raises(GeometryError, match="inconsistent orientation"):
+        hydrostatics(model, faces, (0., 0., 1.))
+
+
+def test_a_hole_direction_does_not_outlive_a_rolled_back_edit():
+    """Mirroring the hole's vertices inside a transaction turns it round without a new revision."""
+    from test_section_faces import deck, z
+    model, face = deck()
+    corners = [(-.5, .5), (.5, .5), (.5, 1.), (-.5, 1.)]
+    hole = [model.add_point(x, y, z(x, y)) for x, y in corners]
+    store_hole(model, face, hole, along=False)
+    from anygeometry.face_moments import winding_with_outer
+    before = plane_moments(model, face)
+
+    class Undo(Exception):
+        pass
+    stored = winding_with_outer(model, model.faces[face])
+    with pytest.raises(Undo):
+        with model.transaction():
+            for vertex, (x, y) in zip(hole, corners):
+                model.move_point(vertex, -x, y, z(-x, y))
+            assert winding_with_outer(model, model.faces[face]) == (not stored[0],)
+            assert plane_moments(model, face) == pytest.approx(before, rel=1e-12, abs=1e-12)
+            raise Undo
+    assert winding_with_outer(model, model.faces[face]) == stored
+    assert np.array_equal(plane_moments(model, face), before)
+
+
+def test_a_hole_with_a_curved_chart_edge_is_read_as_stored():
+    """Its chords wind the other way than the curve; such an edge has no moments, so nothing is certified."""
+    from dataclasses import replace
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve
+    from anygeometry.shell_volume import _holes_with_outer
+    from test_nurbs_section_faces import bow_below_deck
+    surface, build, face = bow_below_deck()
+    curved = CurveOnSurface(surface, NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((.25, .5), (.5, .75), (.75, .5))))
+    edges = [build.model.add_curve(build.vertex((.25, .5)), build.vertex((.75, .5)), curved),
+             build.segment((.75, .5), (.5, .5625)), build.segment((.5, .5625), (.25, .5))]
+    record = replace(build.model.faces[face], holes=(tuple(OrientedEdge(e, True) for e in edges),))
+    assert _holes_with_outer(build.model, record) == (False,)
+
+
+def test_a_sliver_hole_keeps_its_answer():
+    """A hole of area 2**-46, far below any rounding bound of the box: its direction is exact."""
+    from dataclasses import replace
+    from anygeometry.face_moments import winding_with_outer
+    d = 2. ** -47
+    model, face = polygon_face([(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)],
+                               Plane((0., 0., 0.), (4., 0., 0.), (0., 4., 0.)))
+    corners = [model.add_point(*p, 0.) for p in [(1., 1.), (2., 2.), (3., 3. + d), (2., 2. + d)]]
+    edges = [model.add_line(corners[i], corners[(i + 1) % 4]) for i in range(4)]
+    loop = tuple(OrientedEdge(e, True) for e in edges)
+    turned = tuple(OrientedEdge(e, False) for e in edges[::-1])
+    assert winding_with_outer(model, replace(model.faces[face], holes=(loop, turned))) == (True, False)
+
+
+def test_a_narrow_ring_with_a_small_section_edged_hole():
+    """Review round 6: the ring's frame followed a bevel at 45 degrees, in which the direction of a hole with a
+    section edge was not certified (main answers)."""
+    from dataclasses import replace
+    from fractions import Fraction
+    from anygeometry.nurbs import NurbsSurface
+    outer = ([(k, 0.) for k in range(4)] + [(4., k) for k in range(3)] + [(4., 3.), (3., 4.)]
+             + [(k, 4.) for k in (2., 1.)] + [(0., k) for k in (4., 3., 2., 1.)])
+    shrink, low, high = 1. - 2. ** -16, 2. ** -17, 2. ** -16
+    inner = [(2 + shrink * (x - 2), 2 + shrink * (y - 2)) for x, y in outer]
+    model = GeometryModel()
+    rings = [[model.add_point(x, y, 0.) for x, y in ring] for ring in (outer, inner, [(1., low), (2., low), (2., high), (1., high)])]
+    plane = Plane((80., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                        (((1., low, -1.), (1., low, 1.)), ((2., low, -1.), (2., low, 1.))))
+    from anygeometry.support_curves import PlaneNurbsCurve
+    section = PlaneNurbsCurve.from_plane(plane, wall, 0)
+    if section.evaluate(0.)[0] > 1.5:
+        section = section.subcurve(1., 0.)
+    loops = []
+    for ring in rings:
+        lines = [model.add_curve(ring[0], ring[1], section) if ring is rings[2] and k == 0 else
+                 model.add_line(ring[k], ring[(k + 1) % len(ring)]) for k in range(len(ring))]
+        loops.append(lines)
+    face = model.add_face(loops[0], surface=plane)
+    holes = tuple(tuple(OrientedEdge(e, False) for e in loop[::-1]) for loop in loops[1:])
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=holes))
+    assert not model.validate_topology()
+
+    def shoelace(ring):
+        points = [tuple(map(Fraction, p)) for p in ring]
+        return sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(points, points[1:] + points[:1])) / 2
+    exact = float(shoelace(outer) - shoelace(inner) - (Fraction(high) - Fraction(low)))
+    for order in (24, 48):
+        assert plane_moments(model, face, order)[0] == pytest.approx(exact, rel=1e-9)
+
+
+@pytest.mark.parametrize("origin", [(0., 0., 0.), (1024., 0., 1024.)])
+def test_a_hole_certified_by_validation_has_a_direction_in_a_tilted_face(origin):
+    """Review round 7: in the replaced frame the enclosure of the hole's section edge was too wide."""
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    plane = Plane(origin, (0., 1., 1.), (-1., 0., -1.))
+    model = GeometryModel()
+    points = [model.add_point(x, y, x + y) for x, y in [(0., 0.), (4., 0.), (4., 4.), (0., 4.)]]
+    face = model.add_face([model.add_line(points[k], points[(k + 1) % 4]) for k in range(4)], surface=plane)
+    x1, y1 = 11 / 8, 1 + 7 / 4096
+    corners = [model.add_point(x, y, x + y) for x, y in [(1., 1.), (x1, 1.), (x1, y1), (1., y1)]]
+    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.),
+                        (((1., 1., 1.5), (1., 1., 3.)), ((x1, 1., 1.5), (x1, 1., 3.))))
+    section = PlaneNurbsCurve.from_plane(plane, wall, 0)
+    if section.evaluate(0.)[0] > 1.2:
+        section = section.subcurve(1., 0.)
+
+    def edge(a, b):
+        return model.add_curve(a, b, section) if (a, b) == (corners[0], corners[1]) else model.add_line(a, b)
+    store_hole(model, face, corners, along=False, edge=edge)
+    for order in (24, 48):
+        assert abs(plane_moments(model, face, order)[0]) == pytest.approx(16. - 3 / 8 * 7 / 4096, rel=1e-12)
+
+
+@pytest.mark.parametrize("k, moved", [(8192., 0.), (1., 5e-9)])
+def test_a_hole_that_is_a_complete_section(k, moved):
+    """Validation certifies it by the enclosed area of the closed path; at an angle the other bounds are too wide."""
+    from dataclasses import replace
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.plane_nurbs import plane_nurbs_section
+    from anygeometry.support_curves import PlaneNurbsCurve
+    xs, ys = (-2., 0., 2.), (-2. / k, 0., 2. / k)
+    square = (4., -4., 4.)                                                                  # Bernstein net of (2 (2 t - 1))**2
+    bowl = NurbsSurface(2, 2, (0., 0., 0., 1., 1., 1.), (0., 0., 0., 1., 1., 1.),
+                        tuple(tuple((x, y, square[i] + square[j]) for j, y in enumerate(ys)) for i, x in enumerate(xs)))
+    plane = Plane((0., 0., .5), (1., 1., 0.), (-1., 0., 0.))
+    section = plane_nurbs_section(plane, bowl)
+    path = next(i for i, p in enumerate(section.paths) if p.closed)
+    model = GeometryModel()
+    ids = [model.add_point(x, y, .5) for x, y in ((-2., -2.), (2., -2.), (2., 2.), (-2., 2.))]
+    curve = PlaneNurbsCurve.from_plane(plane, bowl, path)
+    quarters = [curve.subcurve(q / 4, (q + 1) / 4) for q in range(4)]
+    corners = [list(map(float, piece.evaluate(0.))) for piece in quarters]
+    corners[0][0] += moved                                      # within the tolerance of its curves
+    points = [model.add_point(*corner) for corner in corners]
+    ring = [model.add_curve(points[q], points[(q + 1) % 4], quarters[q]) for q in range(4)]
+    face = model.add_face([model.add_line(ids[i], ids[(i + 1) % 4]) for i in range(4)], surface=plane)
+    exact = 16. - math.pi * .5 / k
+    for item in (tuple(OrientedEdge(e, True) for e in ring), tuple(OrientedEdge(e, False) for e in ring[::-1])):
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[face], holes=(item,)))
+        if not model.validate_topology():
+            break
+    else:
+        pytest.fail("neither direction of the hole validates")
+    for order in (24, 48):
+        assert abs(plane_moments(model, face, order)[0]) == pytest.approx(exact, rel=1e-9)
+
+
+def test_a_full_direction_cache_serves_threads_at_once(monkeypatch):
+    """Two misses on a full cache must not evict the same entry twice: each thread is held where it picks the oldest."""
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from anygeometry import face_moments as module
+    from test_section_faces import deck, z
+    models = []
+    for _ in range(4):
+        model, face = deck()
+        store_hole(model, face, [model.add_point(x, y, z(x, y)) for x, y in [(-.5, .5), (.5, .5), (.5, 1.), (-.5, 1.)]],
+                   along=True)
+        models.append((model, model.faces[face]))
+    expected = [module.winding_with_outer(*pair) for pair in models]
+    monkeypatch.setattr(module, "_winding_with_outer", lambda model, face: (True,))
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for _ in range(200):
+                module._WINDINGS.clear()
+                module._WINDINGS.update(dict.fromkeys(range(4096)))
+                assert list(pool.map(lambda pair: module.winding_with_outer(*pair), models)) == expected
+                assert len(module._WINDINGS) == 4096
+    finally:
+        sys.setswitchinterval(interval)
+        module._WINDINGS.clear()

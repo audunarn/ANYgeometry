@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
+  (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
+  section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
+  a shell whose bore walls face into the material is reported as inconsistently oriented (it had the volume 80 for a box of 48), and a
+  shell whose cap holes are merely stored the other way is accepted. Holes stored against their outer loops give bit-identical results.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
