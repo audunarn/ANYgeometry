@@ -121,7 +121,7 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
                 previous = state
                 tick()
                 steps += 1
-        native, charts, low, high, witness, parameters, squared, steps = publication.settle(message)
+        native, charts, low, high, witness, parameters, squared, steps = publication.result(message)
         live()
         tick()                                  # the tail ends with a callback boundary (cancel, then live check)
         live()                                  # also without a callback; nothing below calls user code

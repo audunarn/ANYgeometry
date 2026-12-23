@@ -17,8 +17,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   certificate of the whole result; `bounds(t, t)` returns a box within the tolerance where one is reachable; a
   point no longer depends on the other points requested in the same call. A point that was right when asked
   alone is unchanged; one asked together with others now equals the one asked alone, which can be less refined
-  than before but always within the tolerance. Where a policy sets `curve_fit_residual` below that tolerance, a
-  point that misses it is refined further when the work limit allows.
+  than before but always within the tolerance. So a policy with `curve_fit_residual` far below 1e-9 may now find
+  a curve end asked in a batch too coarse where it passed by chance before.
 - New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number

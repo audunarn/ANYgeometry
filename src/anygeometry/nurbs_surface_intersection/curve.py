@@ -241,7 +241,14 @@ class NurbsIntersectionCurve:
         tolerances = TolerancePolicy(**{f.name:getattr(tolerances,f.name) for f in dataclasses.fields(tolerances)})
         limits = Limits.read(qualification)
         started = time.perf_counter()
-        result,(ci,indices),tick = self._operation(first,second,tolerances,limits,cancellation_check)
+        result,(ci,indices),checked = self._operation(first,second,tolerances,limits,cancellation_check)
+        raised = []
+        def tick():
+            try:
+                checked()
+            except BaseException as error:
+                raised[:] = (error,)
+                raise
         n = len(indices)
         support_values = (tuple(result.first_source.values),tuple(result.second_source.values))
         point_cache,bounds_cache,world_cache,chart_cache = {},{},{},{}
@@ -364,12 +371,13 @@ class NurbsIntersectionCurve:
                     # still has a wide box. The point evaluation refines the end roots as well.
                     from ._evaluate import _diameter_squared
                     squared = _diameter_squared(low,high)
-                    target = Fraction(min(tolerances.length,tolerances.surface_residual))
-                    if squared is None or squared > min(target,Fraction(tolerances.curve_fit_residual))**2:
+                    if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
                         try:
                             point = context.evaluate(start)
-                        except Refused:
-                            pass                       # the wide box stays certified
+                        except Refused as error:
+                            if raised and raised[0] is error:
+                                raise                  # the caller's own check refused, not the point evaluation
+                                                       # otherwise the wide box stays: it is certified
                         else:
                             if squared is None or _diameter_squared(point.world_lo,point.world_hi) < squared:
                                 low,high = point.world_lo,point.world_hi

@@ -217,48 +217,81 @@ def test_every_entry_point_reads_a_station_the_same_way():
         assert curve.evaluate(np.float32(.1)).tolist() == curve.evaluate(Q(float(np.float32(.1)))).tolist()
         assert curve.evaluate([0, .5, np.int32(1)]).shape == (3, 3)
         beyond = Decimal('1.00000000000000000001')
-        for bad in (beyond, float('nan'), float('inf'), None, 1j):
+        class Ratio(float):
+            def as_integer_ratio(self):
+                return float(self), 1
+        for bad in (beyond, float('nan'), float('inf'), None, 1j, Ratio(.5)):
             for ask in (curve.evaluate, curve.chart, curve.derivative, lambda t: curve.bounds(t, t),
                         lambda t: curve.subcurve(0, t)):
                 with pytest.raises(GeometryError):
                     ask(bad)
 
 
-def test_optional_refinement_never_costs_an_answer_and_uses_the_nearest_parameters():
-    """A stricter curve_fit_residual asks for more than the first qualified numbers give."""
+@pytest.mark.parametrize('limit', [4, 32, None])
+def test_a_small_work_limit_still_answers(limit):
+    """The nearest float64 numbers are tried before more work is spent."""
     first, second = long_strip(-6e6, 12e6)
-    for work in ({}, {'max_boxes_per_pair': 32}, {'max_boxes_per_pair': 32, 'max_newton_iterations': 1}):
-        model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=4.5e-10))
-        policy = replace(IntersectionQualificationPolicy(), **work) if work else IntersectionQualificationPolicy()
-        result = query_intersection(model, face(model, first), face(model, second), qualification=policy)
-        assert_published(result, first, second)
-        uv = result.components[0].first_parameter_path[0]
-        assert squared_gap(first, uv, result.components[0].curve_traces[0].points[0]) <= Q(4.5e-10)**2
+    model = GeometryModel()
+    policy = IntersectionQualificationPolicy()
+    result = query_intersection(model, face(model, first), face(model, second),
+                                qualification=policy if limit is None else replace(policy, max_boxes_per_pair=limit))
+    assert result.kind is IntersectionKind.CROSS, result.diagnostics
+    for first, second in (long_strip(-6e6, 12e6), long_strip(-1e7, 2e7)):
+        prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                                qualification=SimpleNamespace(max_boxes_per_pair=32))
+        for p in prepared.evaluate_many(tuple(Q(k, 16) for k in range(17))):
+            assert squared_gap(first, p.first_parameters, p.witness) <= Q(LENGTH)**2
+            assert squared_gap(second, p.second_parameters, p.witness) <= Q(LENGTH)**2
 
 
-def test_stations_share_a_small_work_limit():
-    first, second = long_strip(-1e7, 2e7)
-    prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
-                                            qualification=SimpleNamespace(max_boxes_per_pair=200))
-    assert len(prepared.evaluate_many(tuple(Q(k, 16) for k in range(17)))) == 17
-
-
-def test_a_point_that_already_meets_a_stricter_curve_fit_is_left_alone():
+def test_a_strict_curve_fit_policy_does_not_move_a_point():
     first, second = bow_through_deck()
-    points = [owner(first, second).prepare(first=first, second=second, tolerances=policy).evaluate(6)
-              for policy in (TolerancePolicy(), TolerancePolicy(curve_fit_residual=3e-11))]
-    assert points[0].world_diameter < 3e-11
-    assert points[0].witness == points[1].witness and points[0].world_lo == points[1].world_lo
+    source = owner(first, second)
+    points = [source.prepare(first=first, second=second, tolerances=policy).evaluate(6) for policy in (
+        TolerancePolicy(), TolerancePolicy(curve_fit_residual=1.5e-11, relative_length=1e-16))]
+    assert (points[0].witness, points[0].world_lo) == (points[1].witness, points[1].world_lo)
 
 
-@pytest.mark.parametrize('together', [True, False])
-def test_ends_meet_a_stricter_curve_fit_tolerance_alone_and_together(together):
-    first, second = bow_through_deck()
-    model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=1e-13, relative_length=1e-16))
-    result = query_intersection(model, face(model, first), face(model, second))
-    curve = result.components[0].analytic_curve.subcurve(Q(13, 14), Q(6, 7))
-    ends = curve.evaluate((0., 1.)) if together else (curve.evaluate(0.), curve.evaluate(1.))
-    model.add_curve(*(model.add_point(*p) for p in ends), curve)
+@pytest.mark.parametrize('ask', [lambda c, t: c.evaluate(t), lambda c, t: c._world_bounds(t, t)])
+def test_a_refusal_raised_by_the_caller_is_never_swallowed(ask):
+    """The caller's check may raise the same exception type as the engine."""
+    first, second = bow_bulkhead()
+    armed = []
+
+    def check():
+        if armed:
+            armed[0] -= 1
+            if armed[0] == 0:
+                raise NurbsSurfaceIntersectionRefused('external work budget exhausted')
+        return False
+    seen = 0
+    for countdown in (1, 2, 4, 6, 9, 13, 20):
+        armed.clear()
+        prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                                cancellation_check=check)
+        armed.append(countdown)
+        try:
+            ask(prepared, Q(1))
+        except NurbsSurfaceIntersectionRefused as error:
+            assert str(error) == 'external work budget exhausted'
+            seen += 1
+        else:
+            assert armed[0] > 0, 'the refusal was swallowed'
+            break                                # the operation finished before the check refused
+    assert seen >= 3
+
+
+def test_boxes_contain_the_known_true_point():
+    """The intersection is the line x = z = 0, y = 1/4 + t/2, so the true point is known exactly."""
+    first, second = long_strip(-1., 2.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    a, b = (curve.evaluate(t)[1] for t in (0, 1))
+    assert len(curve.owner.segments) == 1            # so the station is linear along the line
+    with intersection_curve_operation():
+        for t in (Q(0), Q(1, 3), Q(1, 2), Q(1)):
+            true = (Q(0), Q(a)+(Q(b)-Q(a))*t, Q(0))
+            for low, high in (curve.bounds(t, t), curve.bounds(max(Q(0), t-Q(1, 16)), min(Q(1), t+Q(1, 16)))):
+                assert all(Q(l) <= x <= Q(h) for l, x, h in zip(low.tolist(), true, high.tolist()))
 
 
 @pytest.mark.parametrize('pair', [bow_through_deck, irrational_circle])

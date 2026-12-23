@@ -172,62 +172,49 @@ def _nearest_parameters(surface, net, uv, target):
 class PointPublication:
     """Chooses the float64 numbers of one point: the witness and the (u, v) on both surfaces.
 
-    Numbers are published only when the certified world box and the exact distances from the witness to both
-    surfaces at those (u, v) are within ``min(length, surface_residual)``. Where the policy asks for closer curve
-    ends (a smaller ``curve_fit_residual``) and the first qualified numbers miss that, refinement goes on. It is
-    optional: the closest qualified numbers are kept when it stalls or runs out of work.
+    Numbers are published only when the certified world box, and the exact distances from the witness to both
+    surfaces at those (u, v), are within ``min(length, surface_residual)``.
     """
 
     def __init__(self, surfaces, tolerances):
         self.surfaces = surfaces                                          # ((surface, exact net), twice)
         self.target = min(tolerances.length, tolerances.surface_residual)
         self._target_squared = Fraction(self.target) ** 2
-        self._goal_squared = min(self._target_squared, Fraction(tolerances.curve_fit_residual) ** 2)
 
     def begin(self):
-        self._best = self._last = None
-
-    @property
-    def enclosed(self):
-        """Whether some certified world box already met the target, so that ``settle`` can decide."""
-        return self._last is not None
+        self.payload, self.enclosed = None, False
 
     def offer(self, native, charts, low, high, step) -> bool:
-        """Record an enclosure; true when no further refinement is wanted."""
+        """Accept this enclosure if its numbers qualify; ``payload`` then holds what is published."""
         squared = _diameter_squared(low, high)
         if squared is None or squared > self._target_squared:
             return False
+        self.enclosed = True
         uv = [tuple((a + b) / 2 for a, b in chart) for chart in charts]
         witness = tuple(float(v) for v in self.surfaces[0][0].evaluate(*uv[0]))
         if not all(map(math.isfinite, witness)):
             return False
         witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
-        self._last = (native, charts, low, high, witness, uv, squared, step)
-        gap = self._gap(witness, uv)
-        if gap <= self._target_squared and (self._best is None or max(gap, squared) < self._best[0]):
-            self._best = (max(gap, squared), self._last)
-        return max(gap, squared) <= self._goal_squared
-
-    def _gap(self, witness, uv):
-        return published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)))
-
-    def settle(self, message):
-        """The best qualified numbers, or a typed refusal."""
-        if self._last is None:
-            raise NurbsSurfaceIntersectionRefused(message)
-        if self._best is None or self._best[0] > self._goal_squared:
-            # The middle of the last box is not good enough; the float64 numbers next to it may be.
-            native, charts, low, high, witness, uv, squared, step = self._last
+        if not self._qualified(witness, uv):
+            # The float64 numbers next to the middle of the box may qualify where the middle does not.
             target = tuple(map(Fraction, witness))
             uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
-            gap = self._gap(witness, uv)
-            if gap <= self._target_squared and (self._best is None or max(gap, squared) < self._best[0]):
-                self._best = (max(gap, squared), (native, charts, low, high, witness, uv, squared, step))
-        if self._best is None:
+            if not self._qualified(witness, uv):
+                return False
+        self.payload = (native, charts, low, high, witness, uv, squared, step)
+        return True
+
+    def _qualified(self, witness, uv):
+        gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)))
+        return gap <= self._target_squared
+
+    def result(self, message):
+        """What is published, or a typed refusal."""
+        if self.payload is None:
             raise NurbsSurfaceIntersectionRefused(
                 "no float64 surface parameters next to the certified point place it within the "
-                "length/residual target on both surfaces")
-        return self._best[1]
+                "length/residual target on both surfaces" if self.enclosed else message)
+        return self.payload
 
 
 class RefinementLevels:

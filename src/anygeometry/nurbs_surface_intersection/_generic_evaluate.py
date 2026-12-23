@@ -104,25 +104,19 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
         previous = None
         for step in range(cap+1):
             tick()
-            try:
-                if endpoint_id is not None:
-                    native = g.native(levels.at(endpoint_id,step))
-                    state = native
-                else:
-                    x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
-                    value = x.scale(1-station)+y.scale(station)
-                    k0,k1 = g.knots[arc.witness][free]
-                    phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
-                    if not (w.region[free][0]<=phi.lo<=phi.hi<=w.region[free][1]):
-                        raise Refused("algebraic station cannot yet be enclosed in its certified graph interval")
-                    region = g.contract(arc.witness,free,phi,region)
-                    native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
-                                   for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
-                    state = (native,phi.lo,phi.hi)
-            except Refused:
-                if publication.enclosed:
-                    break                      # only further refinement ran out of work
-                raise
+            if endpoint_id is not None:
+                native = state = g.native(levels.at(endpoint_id,step))
+            else:
+                x,y = (Interval(*g.native(levels.at(ident,step))[free]) for ident in endpoint_ids)
+                value = x.scale(1-station)+y.scale(station)
+                k0,k1 = g.knots[arc.witness][free]
+                phi = Interval((value.lo-k0)/(k1-k0),(value.hi-k0)/(k1-k0))
+                if not (w.region[free][0]<=phi.lo<=phi.hi<=w.region[free][1]):
+                    raise Refused("algebraic station cannot yet be enclosed in its certified graph interval")
+                region = g.contract(arc.witness,free,phi,region)
+                native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
+                               for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
+                state = (native,phi.lo,phi.hi)
             if publication.enclosed and state==previous:
                 break                          # contraction is at its fixed point: more steps repeat it
             previous = state
@@ -135,7 +129,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
                       chart_box(native[2:],b.surface.u_range,b.surface.v_range))
             if publication.offer(native,charts,low,high,step):
                 break
-        payload = publication.settle(
+        payload = publication.result(
             "generic point enclosure cannot meet the absolute length/residual target within its work bound")
         if endpoint_id is not None:
             endpoint_cache[endpoint_id]=payload

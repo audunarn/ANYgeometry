@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from fractions import Fraction
 from numbers import Rational
+from operator import index
 
 from ..errors import GeometryError
 
@@ -46,11 +47,11 @@ def exact_parameter(value) -> Fraction:
     """
     try:
         if isinstance(value, Rational):
-            return Fraction(int(value.numerator), int(value.denominator))
+            return Fraction(index(value.numerator), index(value.denominator))
         if isinstance(value, str):
             return Fraction(value)
         numerator, denominator = value.as_integer_ratio()
-        return Fraction(int(numerator), int(denominator))
+        return Fraction(index(numerator), index(denominator))
     except (AttributeError, TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
         raise GeometryError("a curve parameter must be a finite real number with an exact value") from error
 
