@@ -8,8 +8,10 @@ preferred) is exactly one of:
   inclusion on a PADDED neighborhood (clipped to the span and to the selected support, never extrapolated)
   proves every zero of the cell lies on one regular graph. Alternate free coordinates are tried
   on strongly anisotropic candidates or at the depth limit after the first proposal fails;
-* unresolved - counted and sampled (resolution floor, depth, uncertified); the cover CONTINUES, and a budget
-  stop leaves the remaining stack counted as frontier.
+* unresolved - counted and sampled (resolution floor, depth, uncertified). One such cell rules out every answer
+  but a refusal, so the cover STOPS there; like a budget stop it leaves the remaining stack counted as frontier.
+After ``_SEPARATION_AT`` cells without a single graph the whole pair is tried once with separating planes
+(``_separation``). That can only prove the surfaces apart; otherwise the cover goes on exactly as before.
 Pieces, derivative nets, exact nets and hulls are cached once per query per surface.
 
 prune_seconds measures visited/residual node hull retrieval, node hull separation
@@ -38,6 +40,7 @@ from ._topology import chart_box
 __all__ = ["run_atlas"]
 
 _SAMPLE = 16
+_SEPARATION_AT = 64
 
 
 class _Surface:
@@ -257,6 +260,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         for b in range(bucket(w.region[0][0]),bucket(w.region[0][1])+1):
             bins.setdefault(b,[]).append(index)
     pairs = {}
+    separated = 0
     stopped = False
     reason = ""
     while stack:
@@ -267,6 +271,13 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             stack.append(node)
             stopped, reason = True, "box budget exhausted; the remaining frontier is counted"
             break
+        if stats.boxes_visited == _SEPARATION_AT and not covered:
+            from ._separation import prove_separated
+            separated = prove_separated(first, second, limits.max_boxes_per_pair-stats.boxes_visited,
+                                        limits.max_subdivision_depth, tick)
+            if separated:
+                stack.clear()
+                break
         stats.boxes_visited += 1
         box_a, box_b, depth = node
         stats.max_depth = max(stats.max_depth, depth)
@@ -400,7 +411,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             stats.unresolved_cells += 1
             if len(sample) < _SAMPLE:
                 sample.append((box_a, box_b))
-            continue
+            stopped = True
+            break
         native = box_a+box_b
         domains = first.ranges+second.ranges
         widths=[(hi-lo)/(b-a) for (lo,hi),(a,b) in zip(native,domains)]
@@ -414,12 +426,14 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
     complete = not stopped and unresolved == 0
     if not reason:
         if unresolved:
-            reason = f"{unresolved} cells unresolved at the length resolution or depth limit"
+            reason = (f"{unresolved} cells unresolved at the length resolution or depth limit; "
+                      f"stopped there with {frontier} cells not examined")
         elif covered:
             reason = ("every cell is excluded or covered by a local regular-graph witness; "
                       "ordered section-root component accounting is pending")
         else:
-            reason = "every cell excluded"
+            reason = "every cell excluded" if not separated else (
+                f"separating planes prove the surfaces apart ({separated} cell pairs)")
     report = AtlasReport(excluded_hull, excluded_f, covered, unresolved, frontier, complete, False,
                          tuple(witnesses), tuple(sample), reason,excluded_by_k=excluded_k,
                          reductions=tuple(reductions),coverage_uses=tuple(coverage_uses),
