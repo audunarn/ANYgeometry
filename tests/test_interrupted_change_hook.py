@@ -366,8 +366,8 @@ def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, er
     plan, policy = plan_and_policy(epoch, mode)
     epoch.add_change_hook(listener.hear)
     epoch.add_change_hook(order.append)
-    hooks = epoch._change_hooks
-    stores = (epoch.vertices, epoch.edges, epoch.faces, epoch.attachments)
+    hooks, called = epoch._change_hooks, list(epoch._change_hooks)
+    stores = [value for value in vars(epoch).values() if type(value) is dict]
     records, contents = [dict(store) for store in stores], whole_state(epoch)
     with monkeypatch.context() as patch:
         patch.setattr(edge_owner, "_publish_edge_subcurve_preimages", fail)
@@ -378,7 +378,8 @@ def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, er
         assert store.keys() == before.keys() and all(store[key] is before[key] for key in before)
     with pytest.raises(ValueError, match="read-only"):
         next(iter(epoch.vertices.values())).position[0] = 9.
-    assert epoch._change_hooks is hooks and hooks == [listener.hear, order.append]
+    assert epoch._change_hooks is hooks and len(hooks) == 2
+    assert all(now is before for now, before in zip(hooks, called))
     assert listener.seen == order == []
     epoch.add_point(50, 50, 50)
     assert listener.seen == order == [epoch.last_change_set]
