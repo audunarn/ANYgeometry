@@ -5178,8 +5178,8 @@ def set_prepared_face_corners(model, updates):
     or any other document change is rejected. This does not refresh application
     receipts or make old plans applicable after an edit.
 
-    As with batch application, change hooks precede publication of the new
-    receipt. The proof query is fail-closed during hooks and current on return.
+    Change hooks precede publication of the new receipt. The proof query is
+    fail-closed during hooks and current on return.
     """
     if model._transaction_journal is not None:
         raise GeometryError("prepared corner editing requires no active transaction")

@@ -12,10 +12,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result:** `apply_intersections` on a preparation epoch whose provenance is current calls the change
   hooks last, after its receipts (decision 237 (coordinator)). A step that fails still restores the epoch,
   but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
-  application, nor what the hook itself did, such as adding or removing a hook. Preparation queries refuse
-  inside a hook as before; the same plan applied again, `has_current_intersection_preparation` and
-  `clone_prepared_geometry` see the receipts of the finished application there. Other applications keep
-  their order.
+  application, nor what the hook itself did, such as adding or removing a hook. The face and edge
+  preimage queries refuse inside a hook as before; the same plan applied again,
+  `has_current_intersection_preparation` and `clone_prepared_geometry` see the receipts of the finished
+  application there. A hook that changes the document, for example with `reserve_id_state`, makes these
+  receipts stale; before, the application failed. Other applications keep their order.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,

@@ -271,6 +271,28 @@ def test_epoch_hooks_run_once_in_order_and_cannot_edit(mode):
     assert len(calls) == 4
 
 
+@MODES
+def test_a_hook_that_changes_the_document_leaves_the_epoch_unprepared(mode):
+    # on the old code the application failed after the hook had seen the revision, which was then reused
+    epoch, seen = new_epoch(), []
+    plan, policy = plan_and_policy(epoch, mode)
+
+    def reserve(_change):
+        seen.append(epoch.revision)
+        epoch.reserve_id_state(dict.fromkeys(("vertex", "edge", "face"), 1000))
+
+    epoch.add_change_hook(reserve)
+    apply_intersections(epoch, plan, policy=policy)
+    epoch.remove_change_hook(reserve)
+    assert seen == [epoch.revision] and len(epoch.faces) == 7
+    assert not has_current_intersection_preparation(epoch)
+    assert_refused(epoch, "stale|complete current preparation")
+    prepare = clone_prepared_geometry(epoch, new_preparation_epoch=True)
+    plan, policy = plan_and_policy(prepare, mode)
+    apply_intersections(prepare, plan, policy=policy)
+    assert prepared(prepare)
+
+
 @pytest.mark.parametrize("ordinary", [True, False])
 def test_a_subscription_changed_by_an_interrupted_hook_stays(ordinary):
     # the same for a transaction and an epoch application; the old code restored the epoch's hook list
@@ -279,10 +301,10 @@ def test_a_subscription_changed_by_an_interrupted_hook_stays(ordinary):
     def interrupt(_change):
         model.remove_change_hook(interrupt)
         model.add_change_hook(later.append)
-        raise KeyboardInterrupt
+        raise Stop          # a KeyboardInterrupt from a hook that is still there would end the test run
 
     model.add_change_hook(interrupt)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(Stop):
         if ordinary:
             model.add_point(5, 5, 5)
         else:
