@@ -2231,7 +2231,7 @@ def qualified_curve_face(
             diagnostics=(CURVE_PLANE_CONTACT_REFUSED, str(error)),
             boxes=count,
         )
-    touches = frozenset() if settled is None else settled.touches
+    touches, placed = (frozenset(), frozenset()) if settled is None else (settled.touches, settled.placed)
     if settled is not None:
         candidates = settled.candidates
     unique = []
@@ -2239,7 +2239,7 @@ def qualified_curve_face(
         if candidate[3] > tolerance:
             continue
         try:
-            inside = candidate[0] in touches or _inside_material_face(
+            inside = candidate[0] in placed or _inside_material_face(
                 model, face.id, candidate[2], trim_loops, query_trim, candidate[1], tolerance
             )
         except TrimMembershipRefusal as error:

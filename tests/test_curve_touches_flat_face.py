@@ -353,3 +353,78 @@ def test_undecided_contact_is_not_hidden_by_another_edge(monkeypatch):
     member = model.add_member([model.add_spline(a, [place(0.3, 0.5, -0.0625)], b), model.add_line(b, c)])
     result = query_intersection(model, ("member", member), ("face", face))
     assert result.kind is IntersectionKind.UNCLASSIFIED and "curve_plane_contact_refused" in result.diagnostics
+
+
+def _plate_with_bottom(draw_bottom, support="plane"):
+    """The unit plate with its side along y = 0 drawn by ``draw_bottom(model, start, end)``."""
+
+    model = GeometryModel()
+    points = model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    lines = [draw_bottom(model, points[0], points[1]),
+             *(model.add_line(points[i], points[(i + 1) % 4]) for i in (1, 2, 3))]
+    face = model.add_face(lines, surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)) if support == "plane" else None)
+    return model, face, lambda x, y, z: model.add_point(x, y, z)
+
+
+def _bowed(*control):
+    return lambda model, start, end: model.add_spline(start, [model.add_point(*control)], end)
+
+
+def test_patch_that_leaves_the_plane_within_its_slack():
+    for turning in (0.5, 0.413):
+        model, face, place = _plate_with_bottom(_bowed(0.5, 0, 5e-10), "patch")
+        u = np.polynomial.Polynomial((-turning, 1))
+        edge = _bezier(model, place, (0.5 + 0.5 * u).coef, [0.25], (u * u + 1.01e-8).coef)
+        result = _query(model, edge, face)
+        assert result.kind is IntersectionKind.TANGENT
+        assert result.certificate.max_residual == pytest.approx(9.9125e-9, abs=1e-12)
+
+
+@pytest.mark.parametrize("beside, kind", ((1.14e-8, "disjoint"), (0.9e-8, "tangent"), (-1e-7, "tangent")))
+def test_touch_beside_a_curved_side(beside, kind):
+    model, face, place = _plate_with_bottom(_bowed(0.5, 0.0005, 0))
+    u, x = np.polynomial.Polynomial((-0.413, 1)), 128.5 / 256
+    edge = _bezier(model, place, (x + 0.1 * u).coef, [0.001 * x * (1 - x) - beside], (u * u).coef)
+    assert _query(model, edge, face).kind.value == kind
+
+
+def test_curved_side_does_not_blur_the_straight_ones():
+    for y in (0.998, 0.999999):
+        model, face, place = _plate_with_bottom(_bowed(0.5, 0.2, 0))
+        assert _query(model, _spline(model, place, 0.5, 0.0, y=y), face).kind is IntersectionKind.TANGENT
+
+
+def test_side_without_a_bound_leaves_the_trim_rule_to_main():
+    from anygeometry.nurbs import NurbsCurve
+
+    flat = NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((0, 0, 0), (0.5, 0, 0), (1, 0, 0)))
+    model, face, place = _plate_with_bottom(lambda model, start, end: model.add_curve(start, end, flat))
+    assert _query(model, _spline(model, place, 0.413, 0.0, y=0.998), face).kind is IntersectionKind.TANGENT
+
+
+def test_side_on_a_line_carrier_is_read_from_the_carrier():
+    from anygeometry.line_ranges import LineRange
+
+    corners = np.array(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), dtype=float)
+    model = GeometryModel()
+    points = model.add_points(corners)
+    moved = corners + (0, 8e-9, 0)
+    lines = [model.add_curve(points[i], points[(i + 1) % 4], LineRange(tuple(moved[i]), tuple(moved[(i + 1) % 4])))
+             for i in range(4)]
+    face = model.add_face(lines, surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    for y, kind in ((-6e-9, "disjoint"), (0.0, "tangent")):
+        assert _query(model, _spline(model, model.add_point, 0.413, 0.0, y=y), face).kind.value == kind
+
+
+def test_near_miss_that_climbs_away_beside_the_plate():
+    model, face, place = _plate()
+    u = np.polynomial.Polynomial((-0.413, 1))
+    edge = _bezier(model, place, [-8e-9], (u - 9e-5).coef, (u * u).coef)
+    assert _query(model, edge, face).kind is IntersectionKind.DISJOINT
+
+
+def test_touch_found_once_by_the_samples_keeps_its_values():
+    model, face, place = _plate()
+    result = _query(model, _bezier(model, place, [0.125, 0.75], [0.5], [0.25, -1, 1]), face)
+    assert result.kind is IntersectionKind.TANGENT
+    assert result.components[0].first_parameter == (0.5,) and result.certificate.max_residual == 0.0
