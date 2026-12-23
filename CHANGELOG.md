@@ -4,6 +4,27 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
+  when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
+  all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
+  transaction that mirrored it, or after its rollback. The cache is now neither read nor written while a
+  transaction is open; calls outside a transaction still use the cache and, unless a wrong entry
+  was left there, give the same numbers; calls inside one compute the shell every time.
+- **Changed result:** plans are made and applied on committed geometry only. `propose_repair`,
+  `validate_repair_plan` and `apply_repair` of the cleaner refuse with a `GeometryError` while a
+  transaction is open, and a review made inside one gives no right to a plan afterwards. `plan_commands`
+  refuses with `STALE_REVISION` and `apply_plan` with `STALE_PLAN`. Before, a plan made from rolled-back
+  geometry was accepted: a snap limited to 0.01 moved a point by 0.6, and a "delete edges up to 1.5 m"
+  batch deleted a 3 m edge. `apply_plan` inside a transaction used to end in `INTERNAL_ERROR` after
+  it had changed the model.
+- **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
+  geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
+  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit; change
+  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction still list
+  their findings, but always with a blocker (`CHECK_FAILED`, `open_transaction`): a clean report on geometry
+  that is rolled back later has the revision of the committed model and looked valid for it. They no longer
+  report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
+  `strict_audit_parallel` runs in one process there; its process pool refused the model and lost the findings.
 - **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
   but no longer undoes the committed edit of a `transaction()` (decision 235 (coordinator)). Before, the model
   went back to the old revision after hooks had seen the new one, and the next edit got the same revision

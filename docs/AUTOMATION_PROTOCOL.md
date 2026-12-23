@@ -31,6 +31,9 @@ Mutations are always two phase:
    or alter revision/high-water marks.
 2. `apply_plan(model, plan)` verifies UUID, revision, digest, blocking state, and duplicate
    application, then executes the complete batch inside one outer transaction.
+   Neither step runs while the model has an open transaction: provisional geometry has the revision
+   of the committed geometry, so `plan_commands` refuses with `STALE_REVISION` and `apply_plan` with
+   `STALE_PLAN`, before any change.
    Failure rolls back; success returns one `ChangeSet`, actual output handles,
    replacement resolutions, and non-certifying changed-region audit evidence.
 
