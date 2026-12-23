@@ -176,14 +176,11 @@ def test_batch_planning_still_connects_a_member_out_of_a_nurbs_faces_reach():
     assert model.attachments
 
 
-def test_a_far_unrelated_face_does_not_widen_another_faces_reach():
-    def wide_plate(model):
-        return _quad(model, ((0.0, 0.0, 1.0), (1e5, 0.0, 1.0), (1e5, 1.0, 1.0), (0.0, 1.0, 1.0)),
-                     Plane((0.0, 0.0, 1.0), (1e5, 0.0, 0.0), (0.0, 1.0, 0.0)))
-
-    model, member, sheet = _model((_nurbs, wide_plate), ((0.4, 0.4, 5e-8), (0.4, 0.4, 1.5)))
+def test_a_face_only_barely_apart_from_the_member_is_not_ruled_out():
+    """The boxes are floating-point bounds: a gap of a few tolerances is not proof that the two cannot meet."""
+    model, member, sheet = _model((_nurbs, _plate), ((0.4, 0.4, 5e-8), (0.4, 0.4, 1.5)))
     result = query_intersection(model, member, sheet)
-    assert result.classified and INCOMPLETE not in result.diagnostics
+    assert not result.classified and INCOMPLETE in result.diagnostics
 
 
 def test_a_very_shallow_arc_trim_is_not_cleared_by_its_rounded_box():
@@ -301,3 +298,30 @@ def test_an_elliptic_arc_far_round_its_angle_is_never_cleared():
 def _loop(model, points):
     vertices = [model.add_point(*p) for p in points]
     return [(vertices[i], vertices[(i + 1) % len(vertices)]) for i in range(len(vertices))]
+
+
+def test_a_coons_side_of_several_edges_is_not_cleared_by_rounding():
+    """The corner of a chained side is evaluated at a local parameter a little off 1, past the vertex box."""
+    model = GeometryModel()
+    vertices = [model.add_point(*p) for p in ((0.0, 0.0, 1.0), (1000.0, 0.0, 1.0), (1000.1, 0.0, 1.0),
+                                              (1000.1, 1.0, 1.0), (0.0, 1.0, 1.0))]
+    short = NurbsCurve(1, (0.0, 0.0, 0.9999999, 1.0, 1.0),
+                       ((1000.0, 0.0, 1.0), (1000.05, 0.0, 0.99), (1000.1, 0.0, 1.0)))
+    edges = [model.add_line(vertices[0], vertices[1]), model.add_curve(vertices[1], vertices[2], short),
+             model.add_line(vertices[2], vertices[3]), model.add_line(vertices[3], vertices[4]),
+             model.add_line(vertices[4], vertices[0])]
+    face = model.add_face(edges, corners=(0, 2, 3, 4))
+    point = tuple(map(float, model.face_support_point(face, 0.95, 0.1)))
+    probe = model.add_line(model.add_point(point[0], point[1], 1.000000025), model.add_point(point[0], point[1], 2.5))
+    assert not edge_clear_of_face(model, probe, face)
+
+
+def test_an_ill_conditioned_arc_trim_is_not_cleared_by_its_box():
+    """The circle through these three points is built 5e-4 off; its box stops short of the authored one."""
+    model = GeometryModel()
+    a, mid, c, d, e = (model.add_point(*p) for p in ((500.0, 0.0, 1.0), (-500.0, 0.00105, 1.0), (-500.0, 0.0, 1.0),
+                                                     (-500.0, -1.0, 1.0), (500.0, -1.0, 1.0)))
+    face = model.add_face([model.add_arc(a, mid, c), model.add_line(c, d), model.add_line(d, e), model.add_line(e, a)],
+                          surface=Plane((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
+    probe = model.add_line(model.add_point(0.0, 500.00052498, 0.5), model.add_point(0.0, 500.00052498, 2.5))
+    assert not edge_clear_of_face(model, probe, face)

@@ -1944,13 +1944,19 @@ def _r4_coincident_curve_face(model, source, edge, face, trim, tolerance, policy
                    boxes=examined())
 
 
-def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> bool:
-    """Whether conservative boxes of an edge and a face are separated, so the two cannot meet.
+# Two boxes this close, relative to their joint size, are not proof that an edge and a face cannot meet.
+CLEAR_MARGIN = 1e-3
 
-    Used by the member query and by batch pairing. The DISJOINT bound of ``qualified_curve_face`` for this pair alone, with two gaps of it closed: a support
-    subclass is never clear (its bound may be the boundary's only), circle arithmetic gets a rounding
-    allowance, a Coons face's corner term may sit off its vertices by the curve fit, and an elliptic arc
-    far round its angle has no reliable extrema. No bound means not clear.
+
+def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> bool:
+    """Whether an edge and a face are clearly apart, so that they cannot meet.
+
+    Used by the member query and by batch pairing. The boxes are those of ``qualified_curve_face``'s DISJOINT, but
+    they are floating-point bounds that can miss their curve or surface by rounding (found for ill-conditioned
+    arcs, shallow circles and chained Coons sides), so only a gap of ``CLEAR_MARGIN`` of the pair's size counts.
+    A support subclass is never clear (its bound may be the boundary's only), nor is a face with an elliptic arc
+    far round its angle (its extrema are lost altogether); a Coons face's corner term may also sit off its
+    vertices by the curve fit. No bound means not clear.
     """
     from .nurbs import NurbsSurface
 
@@ -1964,29 +1970,20 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
         if raw is None:
             return False
         face_box = _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:]))
-        corners = np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper))
-        extent = feature_extent(corners)
-        # centre + radius * direction cancels: a shallow circle is evaluated outside its computed box.
-        magnitude = float(np.max(np.abs(corners)))
+        extent = feature_extent(np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper)))
         misfit = 0.0
         for item in (edge_id, *(use.edge for loop in (face.loop, *face.holes) for use in loop)):
             edge = geometry.edges[item]
-            if isinstance(edge.curve, Arc):
-                frame = geometry.arc_frame(item)
-                magnitude = max(magnitude, float(frame.radius) + float(np.linalg.norm(frame.center)))
-            elif isinstance(edge.curve, EllipticArc):
+            if isinstance(edge.curve, EllipticArc):
                 if abs(edge.curve.start_angle) + abs(edge.curve.sweep_angle) > 64.0 * np.pi:
                     return False
             if isinstance(support, CoonsSurface):
                 ends = geometry.evaluate_edge_many(item, [0.0, 1.0])
                 for point, vertex in zip(ends, (edge.start, edge.end)):
                     misfit = max(misfit, float(np.linalg.norm(point - geometry.vertex_position(vertex))))
-        if isinstance(support, (Cylinder, Cone)):
-            radius = max(getattr(support, name, 0.0) for name in ("radius", "radius_start", "radius_end"))
-            magnitude = max(magnitude, float(radius) + float(np.linalg.norm(support.origin)))
-        limit = (max(geometry.tolerance.effective_length(extent),
-                     geometry.tolerance.effective_surface_residual(extent))
-                 + 64.0 * float(np.finfo(float).eps) * magnitude + 2.0 * misfit)
+        limit = max(geometry.tolerance.effective_length(extent),
+                    geometry.tolerance.effective_surface_residual(extent),
+                    CLEAR_MARGIN * extent) + 2.0 * misfit
         return bool(edge_box.distance(face_box) > limit)
     except (AttributeError, ArithmeticError, GeometryError, ValueError):
         return False
