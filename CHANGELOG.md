@@ -5,10 +5,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - `project_to_face` is faster for points on the edges of a full-turn `Cylinder` face trimmed by straight edges and
-  plane cuts (about 14 ms to 0.5 ms for the membership of a point): a point within half the tolerance of one edge
-  or of a vertex, and clear of the other edges, is proved not to be inside without a walk of the whole trim. Points,
-  parameters and distances are unchanged bit for bit. As for points inside (below), such a point may now be answered
-  where the exact walk gives up at its limit of 4096 steps.
+  plane cuts (40,880 such points of a tripod model: 175 s to 14 s in four processes): a point within half the
+  tolerance of a vertex, or of one edge and clear of the others, is proved not to be inside without an exact walk
+  of the whole trim. Points, parameters and distances are unchanged bit for bit. **Changed result:** as for points
+  inside (below), such a point may now be answered where the exact walk gives up at its work limit. None was found
+  in 10,480 random points.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
   topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
   through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m. The

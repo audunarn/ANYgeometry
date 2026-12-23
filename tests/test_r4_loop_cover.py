@@ -419,6 +419,21 @@ def test_a_station_of_another_edge_at_the_edge_of_the_band_is_left_to_the_walk(m
     assert [outcome(model, face, point) for point in points] == expected
 
 
+def test_an_arc_of_nearly_a_full_turn_and_a_coarse_tolerance_are_left_to_the_walk(monkeypatch):
+    model, face, world = panel(first=.05, last=6.2, slopes=(.05, -.05))
+    outcome(model, face, world(3., 1.))
+    outcome(model, face, world(3., 1.))
+    assert cover_of(model, face) is False       # no boxes for so long an arc: nothing at all is served
+    points = edge_points(model, face, (.3,), stations=(.4,))[::5]
+    assert [outcome(model, face, point) for point in points] == walked(monkeypatch, model, face, points)
+    # Coarser than 1/128 of the radius: only reached here, as the visit bound refuses such a face before.
+    model, face, _ = panel()
+    domain = model._material_domain(face)
+    monkeypatch.setattr(lc, "_arc_visits", lambda *args: 0)
+    for length, served in ((1/100, False), (1/200, True)):
+        assert {edge is not None for edge in lc.loop_parts(domain, length, True).edges} == {served}
+
+
 @pytest.mark.parametrize("off", [.1, .45])
 def test_edges_off_the_cylinder_by_a_part_of_the_tolerance_are_left_to_the_walk(monkeypatch, off):
     # The walk takes the radial part off its band: near its midpoints it refuses where the distance alone would do.
@@ -578,7 +593,7 @@ def test_undecidable_numbers_are_not_inside():
         assert not cover.inside(u, v)
 
 
-def test_a_cover_holds_only_floats_and_is_shared_by_threads(monkeypatch):
+def test_the_kept_boxes_are_floats_and_a_cover_is_shared_by_threads(monkeypatch):
     model, face, world = panel(first=-.5, last=.6)
     points = [world(a, z) for a in np.linspace(-.4, .5, 6) for z in (.9, 1., 1.1)]
     reference = walked(monkeypatch, model, face, points)

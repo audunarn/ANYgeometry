@@ -2,8 +2,8 @@
 
 ``AngularLoop.classify`` walks the whole trim in exact arithmetic for every query. A ``LoopCover`` keeps boxes in the chart
 that hold the whole trim (exact curves, their published output and the connectors), padded in exact arithmetic beyond the
-band the walk uses and rounded outward to binary64. A query is then answered by comparisons of stored floats, with no
-rounding at query time.
+band the walk uses and rounded outward to binary64. A query inside is then answered by comparisons of stored floats, with
+no rounding at query time; one on an edge by floats that choose a point of the edge and an exact test there (last section).
 
 The boxes. Stations are the walk's certified lifts (``_span_ends`` and ``_Span.uv``). Between two stations
 
@@ -65,14 +65,19 @@ rounding here and there), and is at most ``tolerance/64``.
 - An end of a span with ``D <= tolerance/2``. The walk tests all span ends before anything else and answers Boundary.
 - One span holds the query in its boxes, in one chart copy, and no connector or other span does; and ``D(t) <= tolerance/2`` at
   a binary64 ``t``. All other spans and connectors are cleared by the walk as for a query inside (above). On this span the points
-  with ``D <= tolerance+shell`` form an interval ``I`` around ``t``: a ruling is straight; on an arc such points differ from the
-  query by an angle of at most ``4 tolerance/R``, where ``D^2`` is convex, as ``|c'|^2 > 4 tolerance |c''|`` (``_span_edge``).
+  with ``D <= tolerance+shell`` form an interval ``I`` around ``t``. A ruling is straight. Two such points ``a``, ``b`` of an arc
+  are at most ``4 tolerance/R`` apart in angle (``R >= 128 tolerance``, and the sweep is at most 6, so not the other way
+  round). Per unit of angle ``|c''| <= K = |u|+|v|`` and ``|c'|^2 > 8 tolerance K`` (``_span_edge`` asks for
+  ``(u x v)_z^2 > 16 tolerance K R^2``, and ``(u x v)_z`` is ``R^2`` up to rounding). So the arc between them is within
+  ``K (4 tolerance/R)^2/8 < tolerance/8`` of their chord, which lies in the ball about the query: ``D < 2 tolerance``, hence
+  ``(D^2)''/2 >= |c'|^2 - D |c''| > 0``, and the convex ``D^2`` is between them at most its larger end value.
   The walk bisects the span. A node that holds ``t`` is never clear, so it descends through the midpoints ``m`` of these nodes.
   ``D(m) <= tolerance-shell``: it answers Boundary. ``D(m) >= tolerance+shell``: ``m`` is clear and outside ``I``, so the half
-  without ``t`` is too, and is cleared (before or after the other half, at a depth below its limit, as ``shell`` is at least
-  ``2**-45`` of the shape's size). Anything between: the walk may refuse, so the query is left to it. The midpoints come
-  within ``tolerance/4`` of ``t`` before the depth limit, so the walk ends with Boundary, or gives up at ``_VISITS`` visits
-  (the accepted difference above: the proved answer is then "not Interior").
+  without ``t`` is too: no station of it is in the band or undecided. Anything between: the walk may refuse, so the query is
+  left to it, as it is when 50 midpoints do not reach the band. So the walk answers Boundary, or gives up at its limit of
+  depth or of ``_VISITS`` visits (the accepted difference above: the proved answer is then "not Interior"). The walk's clear
+  test bounds a sine from below, which takes about ``D^5/(1920 R^4)`` off its distance: with ``R >= 128 tolerance`` less than a
+  fifth of the ``size/2**45`` in ``shell``.
 """
 from __future__ import annotations
 
@@ -425,8 +430,11 @@ def _loop_parts(bound, length, proved):
 
 
 def _span_edge(span, engine, chart, radius, height, metric, length):
-    """The ``SpanEdge`` of a served span, or None when its points are left to the walk (module docstring)."""
+    """The ``SpanEdge`` of a served span, or None when its points are left to the walk (module docstring). It holds the
+    exact span and the chart it is read in, whose content the key of the kept cover covers."""
     tolerance, widths = exact(length), span.published_widths(engine)
+    if 128*tolerance > radius or span.kind == "ellipse" and abs(span.coefficients[4]) > 6:
+        return None
     published = sum(widths)
     if span.kind == "ellipse":
         center, u, v, _start, sweep = span.coefficients
