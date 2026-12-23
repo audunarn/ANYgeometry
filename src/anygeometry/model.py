@@ -8971,13 +8971,17 @@ class GeometryModel:
         """Deterministic unit normal, including topology-backed Coons faces."""
 
         step = 1.0e-6
+        # Just before the upper end the forward step shrinks to rounding noise, so the full backward step of the end
+        # itself is taken. The band is narrow on purpose: at a corner where a side runs tangentially into an arc,
+        # the chord error of a full backward step turns the normal over at points where the forward step is right.
+        last = 1.0 - 1.0e-8
         u0, v0 = float(u), float(v)
         point = self.face_point(face_id, u0, v0)
         du = self.face_point(face_id, min(1.0, u0 + step), v0) - point
         dv = self.face_point(face_id, u0, min(1.0, v0 + step)) - point
-        if float(np.linalg.norm(du)) <= 0.0:
+        if last < u0 < 1.0 or float(np.linalg.norm(du)) <= 0.0:
             du = point - self.face_point(face_id, max(0.0, u0 - step), v0)
-        if float(np.linalg.norm(dv)) <= 0.0:
+        if last < v0 < 1.0 or float(np.linalg.norm(dv)) <= 0.0:
             dv = point - self.face_point(face_id, u0, max(0.0, v0 - step))
         normal = np.cross(du, dv)
         length = float(np.linalg.norm(normal))
