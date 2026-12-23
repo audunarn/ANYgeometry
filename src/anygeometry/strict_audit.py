@@ -1060,8 +1060,8 @@ class _StrictAuditState:
 
     def audit_existing_spatial_index(self) -> None:
         index = getattr(self.model, "_spatial_index", None)
-        if index is None:
-            return
+        if index is None or self.model._transaction_journal is not None:  # noqa: SLF001
+            return                              # the index follows an edit at its commit only
         try:
             index.validate()
             expected = tuple(
@@ -4232,6 +4232,10 @@ class _StrictAuditState:
 
     def run(self) -> None:
         from .solid_regions import validate_regions
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
+            self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
+                       "the model has an open transaction; its revision does not identify this geometry",
+                       classification="open_transaction", blocks_strict_handoff=True)
         for error in validate_regions(self.model):
             self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER, error,
                        classification="invalid_closed_solid_region", blocks_strict_handoff=True)
@@ -4242,6 +4246,12 @@ class _StrictAuditState:
         self.audit_junction_geometry()
 
     def run_changed(self, change_set: ChangeSet) -> None:
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
+            self.collector.mark_incomplete()
+            self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
+                       "a changed-region audit needs a committed model; close the transaction first",
+                       classification="open_transaction", blocks_strict_handoff=True)
+            return
         if change_set.revision_after != self.model.revision:
             raise GeometryError(
                 "changed-region audit requires the ChangeSet for the current model revision"

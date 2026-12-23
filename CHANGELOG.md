@@ -13,6 +13,61 @@ All notable user-visible changes to ANYgeometry are documented here.
   retained line or another edge or surface without moments is read as stored, as before. Holes stored against their
   outer loops give bit-identical results. The first moments of a face with section edges and a hole take up to about a second longer
   (the direction is then kept).
+- **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
+  when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
+  all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
+  transaction that mirrored it, or after its rollback. The cache is now neither read nor written while a
+  transaction is open; calls outside a transaction still use the cache and, unless a wrong entry
+  was left there, give the same numbers; calls inside one compute the shell every time.
+- **Changed result:** plans are made and applied on committed geometry only. `propose_repair`,
+  `validate_repair_plan` and `apply_repair` of the cleaner refuse with a `GeometryError` while a
+  transaction is open, and a review made inside one gives no right to a plan afterwards. `plan_commands`
+  refuses with `STALE_REVISION` and `apply_plan` with `STALE_PLAN`. Before, a plan made from rolled-back
+  geometry was accepted: a snap limited to 0.01 moved a point by 0.6, and a "delete edges up to 1.5 m"
+  batch deleted a 3 m edge. `apply_plan` inside a transaction used to end in `INTERNAL_ERROR` after
+  it had changed the model.
+- **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
+  geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
+  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit; change
+  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction still list
+  their findings, but always with a blocker (`CHECK_FAILED`, `open_transaction`): a clean report on geometry
+  that is rolled back later has the revision of the committed model and looked valid for it. They no longer
+  report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
+  `strict_audit_parallel` runs in one process there; its process pool refused the model and lost the findings.
+- **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
+  but no longer undoes the committed edit of a `transaction()` (decision 235 (coordinator)). Before, the model
+  went back to the old revision after hooks had seen the new one, and the next edit got the same revision
+  number for other geometry; a spatial index built earlier kept the undone edit. Ordinary exceptions in
+  hooks, exceptions inside the transaction and refused commits behave as before.
+- **Changed result:** `apply_intersections` on a preparation epoch that is new, or whose provenance is still current,
+  calls the change hooks last, after its receipts (owner decision 242). A step that fails still restores the
+  epoch, but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
+  application, nor anything the hook itself did, such as adding or removing a hook or clearing the
+  replacement log; this is as for a hook that returns or raises an ordinary exception. The face and edge
+  preimage queries and `set_prepared_face_corners` refuse inside a hook as before, the last with another
+  message. If the application covered every face with `face_connections` on, the same plan applied again and
+  `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
+  copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
+  receipts stale; before, the application failed. Other applications keep their order.
+- NURBS x NURBS queries: the published numbers are now checked, not only the proof boxes behind them. A point on
+  an intersection curve is accepted only when the point and the (u, v) on BOTH surfaces, as the float64 numbers
+  returned, agree within the tolerance in exact arithmetic. Before, one (u, v) could be wrong while the stated
+  residual was near zero (measured: 3.4e-5 m on a bow crossed by a cambered deck). Changed results: such points
+  are corrected; `query_intersection` now answers `cross` for certified crossings that it refused with
+  "two-support witness enclosure exceeds the model length tolerance"; a point whose parameters float64 cannot
+  place accurately enough (seen on a 3e8 m strip, and at coordinates of 5e6 m, where neighbouring float64
+  numbers are almost the tolerance apart) is refused; `max_residual` covers the point and both surface points at
+  the published parameters, against each other and against the certified box, and `max_enclosure_width` is the
+  width of the certified point box instead of a copy of the residual, also in the certificate of the whole
+  result; `bounds(t, t)` returns a box within the tolerance where one is reachable; a point no longer depends on
+  the other points requested in the same call. A point at a float station that was right when asked alone is
+  unchanged or, at coordinates of several 1e6 m, can be refused, because the numbers must agree with the whole
+  certified box and not only with the true point. One asked together with others now equals the one asked alone,
+  which can be less refined than before but always within the tolerance. So a policy with `curve_fit_residual`
+  far below 1e-9 may now find a curve end asked in a batch too coarse where it passed by chance before.
+  Known limit, unchanged: `evaluate` and `chart` of a saved curve read every station as float64. A `Fraction` or
+  `Decimal` that float64 cannot hold is rounded first, which can miss the requested station by more than the
+  tolerance on a very long curve (5.6e-9 m on 3e8 m). The prepared shape of a curve reads such stations exactly.
 - A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
   the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
   contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
