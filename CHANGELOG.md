@@ -11,6 +11,19 @@ All notable user-visible changes to ANYgeometry are documented here.
   unchanged bit for bit in 432 tripod faces and 1,571 random ones. **Changed result:** a face whose material side
   could only be decided from the far point is now answered instead of refused, and a refusal that came only from
   the arrangement's copy of an uncut loop (equal to the stored one to rounding) is gone. Neither was found.
+- **Changed file format and changed refusals:** a saved curve between two NURBS surfaces that was found by the general
+  route is now proved from its own data when it is used; it no longer has to match what the current engine would
+  compute (owner decisions 252 and 266). A later change to the engine's subdivision therefore no longer makes saved
+  curves unreadable. Such a curve is written as `anygeometry.nurbs-intersection-curve.v2`: the fields of v1, plus
+  which segment each station was computed from. Points, derivatives and bounds are bit-identical after loading.
+  Files in v1 still load; their stations are the same exact points, and a published point can differ in the last
+  digit (at most 3.6e-15 m measured). An older ANYgeometry refuses v2 with `unsupported curve encoding`. Data that
+  does not prove itself is refused with `this saved intersection curve cannot be proved from its own data (...);
+  compute the intersection again`, where the brackets name the claim that fails; damaged data used to be refused
+  with other words. A file may state the curve in either direction; a reversed one used to be refused. Loading
+  shows that the curve is complete from end to end, or closed. It does not show that the two surfaces have no other
+  common curve: queries, imprints, connections and contact transport ask the engine for that, as before. Curves of
+  the scalar route, which are all that an imprint creates today, keep v1 and their files byte for byte.
 - `project_to_face` is faster for points on the edges of a full-turn `Cylinder` face trimmed by straight edges and
   plane cuts (40,880 such points of a tripod model: 175 s to 14 s in four processes): a point within half the
   tolerance of a vertex, or of one edge and clear of the others, is proved not to be inside without an exact walk
