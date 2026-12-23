@@ -4,6 +4,8 @@ A deep copy of a record has arrays that can be written: the point or surface cou
 revision and no call of a change hook.
 """
 
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import get_args
 
 import numpy as np
@@ -143,8 +145,9 @@ CURVED = {
 def protection(value, path=""):
     """Which arrays of a surface can be written, the derived and the cached ones included."""
     found = {}
-    if isinstance(value, Plane):
-        assert value.normal is value.normal   # cached: it is in ``__dict__`` from now on
+    for name in dir(type(value)):
+        if isinstance(getattr(type(value), name), cached_property):
+            getattr(value, name)   # it is in ``__dict__`` from now on
     for name in {*getattr(value, "__dict__", ()), *getattr(type(value), "__dataclass_fields__", ())}:
         item = getattr(value, name)
         if isinstance(item, np.ndarray):
@@ -178,6 +181,25 @@ def test_a_cached_value_is_not_copied():
     assert np.array_equal(copy.normal, normal) and not copy.normal.flags.writeable
 
 
+@dataclass(frozen=True)
+class OwnSurface:
+    """A surface type of the caller, with an array and a cached value that the caller writes."""
+
+    scratch: np.ndarray = field(default_factory=lambda: np.zeros(3))
+
+    @cached_property
+    def notes(self):
+        return {}
+
+
+def test_a_surface_type_of_the_caller_is_copied_as_it_is():
+    surface = OwnSurface()
+    surface.notes["fitted"] = 42
+    copy = _surface_copy(surface)
+    assert copy.notes == {"fitted": 42} and copy.notes is not surface.notes
+    assert copy.scratch.flags.writeable and copy.scratch is not surface.scratch
+
+
 RESTORE = {"topology": ("topology_snapshot", "restore_topology"), "design": ("design_snapshot", "restore_design")}
 
 
@@ -202,6 +224,7 @@ def test_a_restored_face_cannot_be_written(name, route):
 def test_the_faces_of_a_clone_cannot_be_written():
     model, _points, face = plate()
     model.set_face_surface(face, SURFACES["plane"]())
+    protection(model.faces[face].surface)
     copy = model.clone()
     assert protection(copy.faces[face].surface) == protection(model.faces[face].surface)
     assert not np.shares_memory(copy.faces[face].surface.origin, model.faces[face].surface.origin)

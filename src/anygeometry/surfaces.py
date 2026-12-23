@@ -6,9 +6,9 @@ import contextlib
 import contextvars
 import math
 from copy import deepcopy
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields
 from functools import cached_property
-from typing import Protocol, Union, runtime_checkable
+from typing import Protocol, Union, get_args, runtime_checkable
 
 import numpy as np
 
@@ -474,16 +474,20 @@ class CoonsSurface:
 Surface = Union[Plane, Cylinder, Cone, ExtrudedSurface, RuledSurface, CoonsSurface]
 
 
+_COPIED_TYPES = (*get_args(Surface), BezierDirectrix, EllipseDirectrix)
+
+
 def _surface_copy(surface: "Surface | None") -> "Surface | None":
     """An independent copy whose arrays are read-only where the constructors above make them so.
 
     A plain deep copy loses that protection. The arrays are those in dataclass fields and the two derived ones
     ``_array`` (of a directrix) and ``_vector``; the other derived arrays are writable in every surface. The
     value of a cached property is left out: the copy works it out again, protected as its getter makes it.
+    A surface type of the caller is copied as it is.
     """
     made = deepcopy(surface)
     for record in (made, getattr(made, "directrix", None)):
-        if is_dataclass(record):
+        if isinstance(record, _COPIED_TYPES):
             for name in (*(item.name for item in fields(record)), "_array", "_vector"):
                 value = getattr(record, name, None)
                 if isinstance(value, np.ndarray):
