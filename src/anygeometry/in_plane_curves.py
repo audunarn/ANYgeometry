@@ -16,7 +16,7 @@ boundary is decided in exact rational arithmetic on the stored binary64 data (no
    vertex's projection. Within a loop this moves no point of the curve by more than the end's distance from the
    vertex, which may be at most the length tolerance. What is certified is this boundary (in the plane: distances to the
    stored curves are measured after their projection), in such a way that the stored
-   curves can meet only near a vertex (4).
+   curves can meet only near a vertex (4), or inside an enclosure of (1).
 4. That boundary is certified as in ``_planar_spline_embedding``: pieces monotone in one coordinate, neighbours
    separated by a cone at their joint, all other pairs apart by more than the length tolerance plus twice the largest
    end movement (or only apart, when the boundary between them is shorter than that), holes nested by exact parity. Where
@@ -34,6 +34,7 @@ as before and have no moments.
 from __future__ import annotations
 
 from fractions import Fraction as Q
+import math
 
 import numpy as np
 
@@ -46,7 +47,7 @@ from .plane_nurbs import charge_split, depth_limit
 MAX_COMPOSED_DEGREE = 64        # e.g. a cubic pcurve across a (10, 10) patch
 MAX_NET = 1 << 17               # controls of one support reconstructed exactly
 MAX_FACE_CONTROLS = 1 << 19     # controls read in exact arithmetic for one face, all edges together
-PRIME = 2 ** 521 - 1            # a common root is looked for modulo this, and checked exactly
+PRIMES = (2 ** 521 - 1, 2 ** 1279 - 1)     # a common root is looked for modulo the first (the second: a longer fraction), and checked
 WEIGHT_HALVINGS = 48
 WEIGHT_RATIO = 16               # between the control weights of one piece, so that its control points stay near it
 BOXES = 1 << 16                 # as the planar spline certificate
@@ -406,6 +407,11 @@ def _certified_boundary(model, face) -> Boundary:
     result.moved2 = max(_distance2(joints[key], point) for key, point in vertices.items())
     if result.moved2 > residual2:
         raise GeometryError("a vertex is farther from the plane than the surface residual")
+    # in-plane coordinates by two rational axes: exact, and true to length up to ``slack``
+    first, second, slack = _length_true_axes(n)
+
+    def flat(net):
+        return tuple((_dot(first, h), _dot(second, h), h[3]) for h in net)
     result.exact, gap2, planar2 = True, Q(0), Q(0)               # end movements in space, and in the plane
     for edge_id, nets in stored.items():
         for net in nets:
@@ -425,6 +431,7 @@ def _certified_boundary(model, face) -> Boundary:
             planar2 = max(planar2, _distance2(project(end), joints[vertex]))
         closed = [[tuple(x * h[3] for x in project(tuple(x / h[3] for x in h[:3]))) + (h[3],) for h in net]
                   for net in nets]
+        closed = [list(part) for net in closed for part in _cut_at_pauses(net, flat)]        # before an end is moved
         unmoved[edge_id] = tuple(map(tuple, closed))
         for net, index, vertex in ((closed[0], 0, edge.start), (closed[-1], -1, edge.end)):
             w = net[index][3]
@@ -444,11 +451,6 @@ def _certified_boundary(model, face) -> Boundary:
         return tuple(loops)
     result.loops = in_loops(stored)
 
-    # in-plane coordinates by two rational axes: exact, and true to length up to ``slack``
-    first, second, slack = _length_true_axes(n)
-
-    def flat(loops):
-        return tuple(tuple(tuple((_dot(first, h), _dot(second, h), h[3]) for h in net) for net in loop) for loop in loops)
     moved = 2 * Q(_sqrt_up(planar2))
     clearance = length + moved
     areas = []                                                  # each loop's own scale: a small hole is no speck
@@ -458,7 +460,7 @@ def _certified_boundary(model, face) -> Boundary:
         areas.append((Q(float(model.tolerance.effective_area(size))) * slack ** 2) ** 2)
     corners = [{(_dot(first, joints[vertex]), _dot(second, joints[vertex])) for _item, edge in loop for vertex in (edge.start, edge.end)}
                for loop in uses]
-    closed, own = (tuple(tuple(map(tuple, loop)) for loop in flat(loops)) for loops in (result.loops, in_loops(unmoved)))
+    closed, own = (tuple(tuple(map(flat, loop)) for loop in loops) for loops in (result.loops, in_loops(unmoved)))
     result.signs = _certify(closed, own, (clearance * slack) ** 2, areas, corners, (clearance / slack) ** 2)
     return result
 
@@ -510,50 +512,94 @@ def _product(a, b) -> list:
             for k in range(m + n + 1)]
 
 
-def _mod_gcd(a, b) -> list:
-    """Greatest common divisor modulo ``PRIME`` (ascending coefficients, monic)."""
+def _mod_gcd(a, b, prime) -> list:
+    """Greatest common divisor modulo ``prime`` (ascending coefficients, monic)."""
     def trimmed(p):
         while p and p[-1] == 0:
             p.pop()
         return p
     a, b = trimmed(list(a)), trimmed(list(b))
     while b:
-        a, b = b, trimmed(_mod_divide(a, b)[1])
-    return [x * pow(a[-1], -1, PRIME) % PRIME for x in a] if a else a
+        a, b = b, trimmed(_mod_divide(a, b, prime)[1])
+    return [x * pow(a[-1], -1, prime) % prime for x in a] if a else a
 
 
-def _mod_divide(a, b) -> tuple:
-    remainder, quotient, inverse = list(a), [0] * max(len(a) - len(b) + 1, 0), pow(b[-1], -1, PRIME)
+def _mod_divide(a, b, prime) -> tuple:
+    remainder, quotient, inverse = list(a), [0] * max(len(a) - len(b) + 1, 0), pow(b[-1], -1, prime)
     for k in range(len(quotient) - 1, -1, -1):
-        factor = quotient[k] = remainder[k + len(b) - 1] * inverse % PRIME
+        factor = quotient[k] = remainder[k + len(b) - 1] * inverse % prime
         for i, x in enumerate(b):
-            remainder[k + i] = (remainder[k + i] - factor * x) % PRIME
+            remainder[k + i] = (remainder[k + i] - factor * x) % prime
     return quotient, remainder[:len(b) - 1]
+
+
+def _mod_roots(poly, prime) -> list:
+    """The different roots modulo ``prime`` of a polynomial with only different roots (ascending coefficients)."""
+    def times(a, b):
+        product = [0] * (len(a) + len(b) - 1)
+        for i, x in enumerate(a):
+            for k, y in enumerate(b):
+                product[i + k] += x * y
+        return _mod_divide(product, poly, prime)[1]
+
+    def power(base, exponent):
+        result = [1]
+        for bit in bin(exponent)[2:]:
+            result = times(result, result)
+            if bit == "1":
+                result = times(result, base)
+        return result
+
+    def minus(a, b):
+        return [((a[k] if k < len(a) else 0) - (b[k] if k < len(b) else 0)) % prime for k in range(max(len(a), len(b)))]
+
+    if len(poly) < 2:
+        return []
+    if len(poly) == 2:
+        return [-poly[0] * pow(poly[1], -1, prime) % prime]
+    poly = _mod_gcd(poly, minus(power([0, 1], prime), [0, 1]), prime)               # the part with roots modulo the prime
+    if len(poly) <= 2:
+        return _mod_roots(poly, prime)
+    for shift in range(64):                                                  # each shift separates two roots half the time
+        part = _mod_gcd(poly, minus(power([shift, 1], (prime - 1) // 2), [1]), prime)
+        if 1 < len(part) < len(poly):
+            return _mod_roots(part, prime) + _mod_roots(_mod_divide(poly, part, prime)[0], prime)
+    return []
+
+
+def _small_fraction(residue: int, prime: int):
+    """The fraction with the smallest terms equal to ``residue`` modulo ``prime``."""
+    a, b, x, y = prime, residue, 0, 1
+    while b * b * 2 > prime:
+        a, b, x, y = b, a % b, y, x - a // b * y
+    return Q(b, y)
 
 
 def _common_root(p, q):
     """A rational parameter inside ``(0, 1)`` where both polynomials (Bernstein coefficients) vanish, or None.
 
     Halving never meets a third; this does. Nearly always there is none, which a constant common divisor modulo a large prime
-    shows at once; one common root is read off modulo the prime, several are looked for among fractions with small denominators.
-    What is returned has been checked exactly."""
+    shows at once; otherwise its roots modulo the prime are read as fractions. What is returned has been checked exactly."""
     from .exact_levels import _bernstein_to_power, _value
     p, q = _bernstein_to_power(list(p)), _bernstein_to_power(list(q))
-    common = _mod_gcd(*([x.numerator * pow(x.denominator, -1, PRIME) % PRIME for x in poly] for poly in (p, q)))
-    if len(common) < 2:
-        return None
-    repeated = _mod_gcd(common, [k * x % PRIME for k, x in enumerate(common)][1:])
-    simple = _mod_divide(common, repeated)[0]
-    if len(simple) == 2:
-        a, b, x, y = PRIME, -simple[0] * pow(simple[1], -1, PRIME) % PRIME, 0, 1       # the fraction with small terms
-        while b * b * 2 > PRIME:
-            a, b, x, y = b, a % b, y, x - a // b * y
-        found = [Q(b, y)] if y else []
-    else:
-        longer = max(p, q, key=len)
-        size = max(map(abs, longer))
-        found = [Q(float(root.real)).limit_denominator(1 << 12) for root in np.roots([float(x / size) for x in reversed(longer)])]
-    return next((root for root in found if 0 < root < 1 and _value(p, root) == 0 == _value(q, root)), None)
+    for prime in PRIMES:
+        common = _mod_gcd(_residues(p, prime), _residues(q, prime), prime)
+        if len(common) < 2:
+            return None
+        repeated = _mod_gcd(common, [k * x % prime for k, x in enumerate(common)][1:], prime)
+        found = (_small_fraction(x, prime) for x in _mod_roots(_mod_divide(common, repeated, prime)[0], prime))
+        found = [root for root in found if 0 < root < 1 and _value(p, root) == 0 == _value(q, root)]
+        if found:
+            return min(found)
+    return None
+
+
+def _residues(poly, prime) -> list:
+    """The polynomial, scaled to whole coefficients without a common factor, modulo ``prime``."""
+    shared = math.lcm(*(x.denominator for x in poly))
+    whole = [x.numerator * (shared // x.denominator) for x in poly]
+    factor = math.gcd(*whole) or 1
+    return [x // factor % prime for x in whole]
 
 
 def _derivative(bernstein) -> list:
@@ -572,6 +618,20 @@ def _pause(net):
         if root is not None:
             return root
     return None
+
+
+def _cut_at_pauses(net, flat) -> list:
+    """The net's parts between its pauses: moving an end of a part leaves the rates at its other end, so a cusp, as they were."""
+    parts, pending = [], [tuple(net)]
+    while pending:
+        net = pending.pop()
+        planar = flat(net)
+        at = None if _monotone_in_one_coordinate(_affine(planar)) else _pause(planar)
+        if at is None:
+            parts.append(net)
+        else:
+            pending.extend(reversed(_cut(net, at)))
+    return parts
 
 
 def _within(net, limit2) -> bool:
@@ -791,27 +851,28 @@ def _certify(loops, stored, clearance2, areas2, corners, ball2):
     return tuple(_direction(sequence, area2, limit, budget) for sequence, area2 in zip(sequences, areas2))
 
 
-def control_points(model, face):
-    """Points (floats) whose box contains the face's curved edges: the control points of in-plane curves (to ``JOIN`` of their
-    size, where one crosses a knot line of its support) and the squares about the circles of arcs. None with other curves."""
+def chart_box(model, face, plane):
+    """The exact box ``((low, high), (low, high))``, along the vectors of ``plane`` from its origin, that contains the face:
+    its vertices, the control points of its in-plane curves (to ``JOIN`` of their size, where one crosses a knot line of its
+    support) and the squares about the circles of its arcs. None with other curves."""
     from .curves import Arc, arc_frame
     from .nurbs import CurveOnSurface
     points = []
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
             edge = model.edges[item.edge]
+            points.extend(model.vertices[key].position for key in (edge.start, edge.end))
             if isinstance(edge.curve, CurveOnSurface):
-                try:
-                    points.extend([float(x) for x in point] for net in curve_pieces(edge.curve) for point in _affine(net))
-                except OverflowError:
-                    raise GeometryError(f"edge {item.edge}: a control point is out of the binary64 range") from None
+                points.extend(point for net in curve_pieces(edge.curve) for point in _affine(net))
             elif isinstance(edge.curve, Arc):
                 start, via, end = (model.vertices[key].position for key in (edge.start, edge.curve.via_vertex, edge.end))
                 arc = arc_frame(start, via, end)
                 points.extend(arc.center + arc.radius * (a * arc.e1 + b * arc.e2) for a in (-1., 1.) for b in (-1., 1.))
             elif not isinstance(edge.curve, Straight):
                 return None
-    return points
+    origin, *axes = ([Q(float(x)) for x in vector] for vector in (plane.origin, plane.u_vector, plane.v_vector))
+    offsets = [[Q(x) - o for x, o in zip(point, origin)] for point in points]
+    return tuple((min(values), max(values)) for values in ([_dot(axis, offset) for offset in offsets] for axis in axes))
 
 
 def validate_in_plane_face(model, face_id: int) -> list[str]:
@@ -921,7 +982,10 @@ def moment_chart(model, face, frame):
     ``local(uv)`` the frame's coordinates without a detour through world coordinates."""
     from .face_moments import _PlaneChart
     chart = _PlaneChart(local_plane(model, face), frame)
-    base = np.array([float(Q(float(a)) - Q(float(b))) for a, b in zip(chart.origin, frame.origin)]) @ frame.axes.T
+    try:
+        base = np.array([float(Q(float(a)) - Q(float(b))) for a, b in zip(chart.origin, frame.origin)]) @ frame.axes.T
+    except OverflowError:
+        raise GeometryError(f"face {face.id}: its distance from the frame's origin is out of the binary64 range") from None
     axes = np.stack((chart.u, chart.v)) @ frame.axes.T
     origin, chord, across = _local_axes(model, face)
     normal, offset = frame.exact_plane()

@@ -723,9 +723,9 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     in_plane = has_certified_boundary(model, face)
     if in_plane:
         side = clip_side(moment_boundary(model, face), frame) if clip else "below"
-        chart = moment_chart(model, face, frame)
         if side == "above":
             return np.zeros(fields(np.zeros((1, 3))).shape[1])
+        chart = moment_chart(model, face, frame)
         clip = side == "across"                                 # below: nothing is clipped off
     else:
         chart = _chart(face, frame)

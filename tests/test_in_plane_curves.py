@@ -475,13 +475,14 @@ def test_shifted_knots_and_a_distorted_plane_frame():
     assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(5 / 6, rel=1e-13)
 
 
-@pytest.mark.parametrize("depth", [.5, .5 + 2. ** -53, .25, 1. - 2. ** -40])
+@pytest.mark.parametrize("depth", [.5, .5 + 2. ** -53, .25, .5 - 2. ** -6, .75, 1. - 2. ** -40])
 def test_a_clip_beside_a_knot(depth):
-    """Clipped at x < depth by an oblique plane, with a knot of the bottom edge at x = 0.5."""
-    model, face = bottom([(0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)], degree=1, knots=(0., 0., .5, 1., 1.))
+    """Clipped at x < depth by an oblique plane, beside the peak (0.5, 0.25) of the bottom edge, at a knot."""
+    model, face = bottom([(0., 0., 0.), (.5, .25, 0.), (1., 0., 0.)], degree=1, knots=(0., 0., .5, 1., 1.))
     frame = Frame((depth, 0., 0.), (0., 1., 0.), (-1., 0., 1.))
+    below = depth ** 2 / 4 if depth <= .5 else 1 / 16 + (.25 - (1 - depth) ** 2) / 4
     value = face_moments(model, face, frame, waterplane_fields, 24, clip=True)[0]
-    assert value == pytest.approx(depth / math.sqrt(2), rel=1e-13)
+    assert value == pytest.approx((depth - below) / math.sqrt(2), rel=1e-13)
 
 
 def test_two_cuts_that_round_to_one_double(monkeypatch):
@@ -1089,10 +1090,10 @@ def weighted_edge(weight, holes=()):
 
 @pytest.mark.parametrize("weight", [9. - 2. ** -45, 9., 524289., 1e6])
 def test_uneven_weights_do_not_blow_up_the_control_points(weight):
-    from anygeometry.in_plane_curves import control_points
+    from anygeometry.in_plane_curves import chart_box
     hole = [((x, y, 0.), None) for x, y in ((-.25, .25), (-.25, .75), (-.75, .75), (-.75, .25))]
     model, face = weighted_edge(weight, (hole,))
-    assert np.max(np.abs(control_points(model, model.faces[face]))) < 20.
+    assert max(abs(x) for ends in chart_box(model, model.faces[face], FLAT) for x in ends) < 20
     assert problems(model, face) == []
 
 
@@ -1196,14 +1197,14 @@ def test_the_knot_line_limit_counts_knot_lines():
     assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(4 / 3, rel=1e-12)
 
 
-def test_control_points_out_of_range_refuse_typed():
-    from anygeometry.in_plane_curves import control_points
+def test_control_points_beyond_binary64_are_bounded_exactly():
+    from anygeometry.in_plane_curves import chart_box
     stretch = ((1e308, 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
     model, face = face_model([((0., 1., 0.), iso(patch([(0., 0., 0.), (2.5, .5, 0.), (0., 1., 0.)]), transform=stretch)),
                               ((-1., 1., 0.), None), ((-1., 0., 0.), None), ((0., 0., 0.), None)])
     assert problems(model, face) != []
-    with pytest.raises(GeometryError):
-        control_points(model, model.faces[face])
+    (low, high), _across = chart_box(model, model.faces[face], FLAT)
+    assert low == -1 and high == Fraction(5, 2) * Fraction(1e308)                  # above the largest binary64
 
 
 def test_a_long_overlap_above_a_tight_area_tolerance_is_not_cleared():
@@ -1348,3 +1349,132 @@ def test_clipped_moments_far_from_the_worlds_origin(far):
         value = face_moments(model, face, waterplane_frame((0., far, .3), (1., 1., 1.)), waterplane_fields, order, True)
         assert value[0] == pytest.approx(.045 / math.sqrt(3.), rel=1e-13)
     assert face_moments(model, face, Frame.world(a), waterplane_fields, 48) == pytest.approx([2., 2., 1., 8 / 3, 1., 2 / 3], rel=1e-13)
+
+
+# ------------------------------------------------------------------ review round 15
+
+
+def on_line(row, **options):
+    """A plate below y = 1 whose bottom edge is the curve ``row`` along the x axis."""
+    a, b = (tuple(map(float, row[k])) for k in (0, -1))
+    return face_model([(b, iso(patch(row, **options))), ((b[0], 1., 0.), None), ((a[0], 1., 0.), None), (a, None)])
+
+
+def test_an_edge_that_pauses_at_several_places_between_dyadic_parameters():
+    """x' is proportional to (3 t - 1)**4 (64 t - 21)**2: increasing, with two pauses."""
+    model, face = on_line([(x / 4096, 0., 0.) for x in (0, 6615, -6720, 20161, -34025, 75199, -144961, 298799)])
+    assert problems(model, face) == []
+    assert abs(area(model, face)[0]) == pytest.approx(298799 / 4096, rel=1e-13)
+
+
+def test_an_edge_that_touches_the_residual_at_several_places():
+    limit = 2. ** -20
+    heights = (26460, -53340, 107524, -216744, 436896, -880640, 1775040)       # limit - height * 2**-42: at the limit twice
+    for excess, valid in ((0., True), (2. ** -40, False)):
+        row = [(k, 0., limit - z * 2. ** -42 + excess) for k, z in enumerate(heights)]
+        model, face = on_line(row)
+        model.set_document_settings(tolerance=replace(model.tolerance, length=1e-6, surface_residual=limit))
+        assert (problems(model, face) == []) is valid
+
+
+def test_several_common_roots_are_all_found():
+    from anygeometry.in_plane_curves import _common_root, _derivative, _product
+    roots = {Fraction(1, 3), Fraction(5, 7), Fraction(123456789, 987654321), Fraction(1234567, 7654321)}
+    square = [Fraction(1)]
+    for root in roots:
+        square = _product(square, _product([-root, 1 - root], [-root, 1 - root]))
+    irrational = [Fraction(-1), Fraction(-1), Fraction(1)]                     # 2 t**2 - 1
+    square = _product(square, _product(irrational, irrational))
+    left = square
+    while roots:
+        root = _common_root(left, _derivative(left))
+        assert root in roots
+        roots.remove(root)
+        for _ in range(2):                                                    # divide by t - root, in powers
+            from anygeometry.exact_levels import _bernstein_to_power
+            power, quotient, carry = _bernstein_to_power(list(left)), [], Fraction(0)
+            for x in reversed(power[1:]):
+                carry = x + carry * root
+                quotient.insert(0, carry)
+            n = len(quotient) - 1
+            left = [sum(Fraction(math.comb(k, i), math.comb(n, i)) * quotient[i] for i in range(k + 1)) for k in range(n + 1)]
+    assert _common_root(left, _derivative(left)) is None
+
+
+def test_a_knot_whose_denominator_is_divisible_by_the_prime():
+    row = [(float(x), 0., 0.) for x in (0, 3, -3, 9, 10, 11, 12)]
+    surface = replace(patch(row, degree=3, knots=(-1.,) * 4 + (-2. ** -521,) * 3 + (1.,) * 4), u_range=(-1., -.5))
+    curve = iso(surface)
+    a, b = (tuple(map(float, curve.exact_point(k))) for k in (0, 1))
+    model, face = face_model([(b, curve), ((b[0], 1., 0.), None), ((a[0], 1., 0.), None), (a, None)])
+    assert problems(model, face) == []
+
+
+def test_a_dry_face_far_away_is_zero():
+    from anygeometry.hydrostatics import waterplane_frame
+    x = 1e308
+    corners = [(x, 0., 0.), (x, 1., 0.), (x, 1., 1.), (x, 0., 1.)]
+    move = ((1., 0., 0., x), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    edge = iso(patch([(0., 0., 0.), (0., 1., 0.)], rise=(1., 0., 0.)), transform=move)
+    model, face = face_model([(corners[1], edge), (corners[2], None), (corners[3], None), (corners[0], None)],
+                             Plane(corners[0], (0., 1., 0.), (0., 0., 1.)))
+    frame = waterplane_frame((-x, 0., 0.), (1., 0., 0.), (0., 1., 0.))
+    assert not face_moments(model, face, frame, waterplane_fields, clip=True).any()
+    with pytest.raises(GeometryError, match="out of the binary64 range"):
+        face_moments(model, face, waterplane_frame((-x, 0., 0.), (-1., 0., 0.), (0., 1., 0.)), waterplane_fields, clip=True)
+
+
+def rectangle(model, x0, x1, y0, y1):
+    ids = [model.add_point(x, y, 0.) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    return model.add_face([model.add_line(ids[k - 1], ids[k]) for k in range(4)], surface=FLAT)
+
+
+@pytest.mark.parametrize("north", [0., 2. ** 23, 2. ** 40])
+def test_the_audit_sees_a_small_overlap_far_from_the_origin(north):
+    """The trim protrudes by 7.8e-9 m2, 78 times the area tolerance; flat, the plates only touch."""
+    move = ((1., 0., 0., 0.), (0., 1., 0., north), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    for rise, clear in ((2. ** -32, False), (0., True)):
+        curve = iso(patch([(0., 0., 0.), (50., rise, 0.), (100., 0., 0.)]), transform=move)
+        model, face = face_model([((100., north, 0.), curve), ((100., north - 1, 0.), None), ((0., north - 1, 0.), None),
+                                  ((0., north, 0.), None)])
+        assert pair_result(model, face, rectangle(model, 0., 100., north, north + 1)).classified is clear
+
+
+def test_the_audit_sees_a_vertex_beyond_the_ends_of_its_curves():
+    x, up = 2. ** 22, 2. ** -34
+    corners = [(x, -1., 0.), (x + 100, -1., 0.), (x + 100, 0., 0.), (x, 0., 0.)]
+    model = GeometryModel()
+    ids = [model.add_point(a, b or up, c) for a, b, c in corners]
+    face = model.add_face([model.add_curve(ids[k - 1], ids[k], iso(patch([corners[k - 1], corners[k]]))) for k in range(4)],
+                          surface=FLAT)
+    assert not pair_result(model, face, rectangle(model, x, x + 100, up / 2, 1.)).classified
+    assert pair_result(model, face, rectangle(model, x, x + 100, up, 1.)).classified
+
+
+def test_the_audit_sees_a_vertex_within_a_wide_length_tolerance():
+    from anygeometry.tolerance import TolerancePolicy
+    up, corners = .0005, [(0., -1., 0.), (100., -1., 0.), (100., 0., 0.), (0., 0., 0.)]
+    model = GeometryModel()
+    model.set_document_settings(tolerance=TolerancePolicy(length=.001, curve_fit_residual=.001))
+    ids = [model.add_point(a, b or up, c) for a, b, c in corners]
+    face = model.add_face([model.add_curve(ids[k - 1], ids[k], iso(patch([corners[k - 1], corners[k]]))) for k in range(4)],
+                          surface=FLAT)
+    assert problems(model, face) == []
+    assert not pair_result(model, face, rectangle(model, 0., 100., up / 2, 1.)).classified           # 0.025 m2
+
+
+@pytest.mark.parametrize("angle, shift", [(.3, (0., 0.)), (1.1, (17.3, -4.1)), (2.9, (-40.7, 33.3)), (4.4, (5.5, 48.1))])
+def test_a_cusp_survives_ends_moved_by_rounding(angle, shift):
+    """Turned and shifted, the curve's exact ends round to the vertices; moved with the whole curve, they would undo the cusp."""
+    c, s = math.cos(angle), math.sin(angle)
+    move = ((c, -s, 0., shift[0]), (s, c, 0., shift[1]), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    row = [(1., .5, 0.), (-1., 0., 0.), (0., -2., 0.), (4., 8., 0.)]
+    curve = iso(patch(row), transform=move)
+    at = lambda x, y: tuple((np.array(move) @ [x, y, 0., 1.])[:3].tolist())  # noqa: E731
+    start, end = (tuple(map(float, curve.exact_point(k))) for k in (0, 1))
+    assert any(Fraction(a) != b for a, b in zip(start + end, (*curve.exact_point(0), *curve.exact_point(1))))
+    model, face = face_model([(end, curve), (at(6., 8.), None), (at(6., .5), None), (start, None)])
+    assert problems(model, face) == []
+    left = (np.polynomial.Polynomial([-1., 3.]) ** 2 * (np.polynomial.Polynomial([-1., 3.]) ** 2
+            + np.polynomial.Polynomial([-1., 3.]) ** 3 / 2).deriv()).integ()
+    assert abs(area(model, face)[0]) == pytest.approx(6 * 7.5 - (left(1.) - left(0.)), rel=1e-12)
