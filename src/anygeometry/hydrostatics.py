@@ -78,10 +78,12 @@ _SHELLS: dict = {}            # id(model) -> (weak reference, revision, faces, o
 def _shell(model, faces, order):
     """``(sign, volume, vertex mean, extent)`` of the whole shell (unclipped, in a world frame at its
     vertex mean): the loops' orientation and the refusal scales. Cached per model revision and faces
-    (a stability sweep evaluates many waterplanes of one shell)."""
+    (a stability sweep evaluates many waterplanes of one shell); not while a transaction is open, when
+    the revision does not tell provisional from committed geometry (decision 234)."""
     # keyed on the model object itself (a weak reference checked on use) and its revision: clones that
     # share an identity and a revision can differ (review H1 round 1)
-    entry = _SHELLS.get(id(model))
+    committed = getattr(model, "_transaction_journal", None) is None
+    entry = _SHELLS.get(id(model)) if committed else None
     if entry is not None and entry[0]() is model and entry[1:4] == (model.revision, tuple(faces), order):
         return entry[4]
     positions = np.asarray([model.vertices[v].position for v in
@@ -95,10 +97,11 @@ def _shell(model, faces, order):
     if not total > 0:
         raise GeometryError("the shell encloses no volume")
     extent = max(float(np.max(np.linalg.norm(positions - centre, axis=1))), 1e-300)
-    if len(_SHELLS) >= 32:
-        _SHELLS.clear()
     value = (sign, total, centre, extent)
-    _SHELLS[id(model)] = (weakref.ref(model), model.revision, tuple(faces), order, value)
+    if committed:
+        if len(_SHELLS) >= 32:
+            _SHELLS.clear()
+        _SHELLS[id(model)] = (weakref.ref(model), model.revision, tuple(faces), order, value)
     return value
 
 
