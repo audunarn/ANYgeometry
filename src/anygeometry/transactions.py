@@ -143,23 +143,29 @@ class _Announcement:
         self.position, self.inside = 0, False
 
     def send(self, model) -> None:
-        from .r4_trim_membership import observing_change
+        from .r4_trim_membership import _persisting
+        scope = _persisting.get()
         try:
             model._notifying_hooks = True   # inside the try: an interrupt may not leave it set
-            with observing_change():        # hooks run outside the publication scope
-                while self.position < len(self.hooks):
-                    hook = self.hooks[self.position]
-                    try:
-                        self.position += 1
-                        self.inside = True
-                        hook(self.change_set)
-                        self.inside = False
-                    except Exception:
-                        # A consumer callback cannot make a valid commit partial or keep other observers
-                        # from running.
-                        self.inside = False
+            if scope is not None:
+                # Hooks run outside the publication scope, as in ``observing_change``. Not with that generator:
+                # interrupted as it closes, it would put this scope back after the publication has left it.
+                _persisting.set(None)
+            while self.position < len(self.hooks):
+                hook = self.hooks[self.position]
+                try:
+                    self.position += 1
+                    self.inside = True
+                    hook(self.change_set)
+                    self.inside = False
+                except Exception:
+                    # A consumer callback cannot make a valid commit partial or keep other observers
+                    # from running.
+                    self.inside = False
         finally:
             model._notifying_hooks = False
+            if scope is not None:
+                _persisting.set(scope)
 
     def finish(self, model) -> None:
         if not self.inside:

@@ -10,12 +10,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   `last_change_set` and `last_structural_validation_diagnostics` back and drops a spatial index that the
   commit had begun to change; it is built again when needed. An interrupt between the commit and the hooks,
   or between two hooks, no longer skips hooks, and one just before the first hook no longer leaves the model
-  refusing every later edit. The interrupt still reaches the caller. As before, an interrupt inside a hook
-  skips the hooks after it, as can a second interrupt. `restore_topology` and `restore_design` also finish
-  what they had begun to install when an interrupt comes. An ordinary `apply_intersections` that is
-  interrupted in its hooks still has no receipts afterwards. Not covered: plane splits, translational ring
-  imprints, bounded NURBS joints, prepared sheets and existing material call the hooks as before; and a hook
-  that is a built-in function, such as `list.append`, can keep the hooks after it from being called.
+  refusing every later edit. Nor can one as the hooks end keep later saves in the thread from accepting
+  models outside the supported input range. The interrupt still reaches the caller. As before, an interrupt
+  inside a hook skips the hooks after it, as can a second interrupt. `restore_topology` and `restore_design`
+  also finish what they had begun to install when an interrupt comes. An ordinary `apply_intersections` that
+  is interrupted in its hooks still has no receipts afterwards. Not covered: plane splits, translational
+  ring imprints, bounded NURBS joints, prepared sheets and existing material call the hooks as before; and a
+  hook that is a built-in function, such as `list.append`, can keep the hooks after it from being called.
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
   when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a

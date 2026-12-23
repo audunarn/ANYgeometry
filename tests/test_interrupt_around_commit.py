@@ -13,10 +13,11 @@ import pytest
 from anygeometry import GeometryModel, apply_intersections, batch_intersections
 from anygeometry.batch_intersections import intersection_planning_record
 from anygeometry.features import FeatureHistory
-from anygeometry.r4_trim_membership import observing_change
+from anygeometry.r4_trim_membership import _persisting, observing_change
 from anygeometry.transactions import _Announcement
 from test_interrupted_change_hook import MODES, Stop, new_epoch, plan_and_policy
 
+# ``send`` does not use the context manager any more; its places are here so that a return to it is tested.
 SEND = (_Announcement.send, _Announcement.finish, observing_change.__wrapped__,
         contextlib._GeneratorContextManager.__enter__, contextlib._GeneratorContextManager.__exit__)
 
@@ -86,6 +87,7 @@ def interrupted_everywhere(functions, case):
         if not raise_at(number, functions, call):
             return outcomes
         outcomes.append(check())
+        assert _persisting.get() is None        # the scope of a publication has ended for this thread
         number += 1
 
 
