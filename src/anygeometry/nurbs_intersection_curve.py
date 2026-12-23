@@ -132,26 +132,35 @@ def _operation_check():
     return False
 
 
+def _exact_station(value):
+    """Whether a station is read exactly: a ``Fraction`` or ``Decimal`` whose exact value is of ordinary size."""
+    if isinstance(value,Q):
+        return max(int(value.numerator).bit_length(),int(value.denominator).bit_length()) <= 4096
+    if isinstance(value,Decimal) and value.is_finite():
+        _,digits,exponent = value.as_tuple()
+        return len(digits) <= 400 and abs(exponent) <= 400
+    return False
+
+
 def _stations(parameters,qualification_values):
     """Shape and a flat snapshot of the requested stations, taken before any caller check runs.
 
-    Everything float64 can be made from is accepted, as float64; a ``Fraction`` or ``Decimal`` stays as given, so
-    that the evaluation reads it exactly. A ``Decimal`` outside the float64 range stays float64 (0 or infinity):
-    its exact value would be an integer of unbounded length. No more is copied than the batch limit needs to refuse.
+    The caller's values are read once; the conversions below, which may run the caller's code, see only that copy.
+    Everything float64 can be made from is accepted, as float64, except what ``_exact_station`` admits: that stays
+    as given and the evaluation reads it exactly. No more is converted than the batch limit needs to refuse.
     """
     from types import SimpleNamespace
     from .nurbs_surface_intersection._source import Limits
     enough = Limits.read(SimpleNamespace(**dict(qualification_values))).max_trace_segments+1
-    floats = np.asarray(parameters,dtype=float)
-    flat = floats.reshape(-1)[:enough].tolist()
-    if not isinstance(parameters,np.ndarray) or parameters.dtype == object:
-        given = np.asarray(parameters,dtype=object)
-        if given.shape == floats.shape:
-            for k,value in enumerate(given.reshape(-1)[:enough]):
-                value = value.item() if isinstance(value,np.ndarray) else value
-                if isinstance(value,Q) or isinstance(value,Decimal) and abs(value.adjusted()) <= 400:
-                    flat[k] = value
-    return floats.shape,tuple(flat)
+    given = np.asarray(parameters) if isinstance(parameters,np.ndarray) else np.asarray(parameters,dtype=object)
+    raw = given.flat[:enough]                          # a copy, also for a broadcast or non-contiguous array
+    if raw.dtype != object:
+        return given.shape,tuple(np.asarray(raw,dtype=float).tolist())
+    for k,value in enumerate(raw):
+        if isinstance(value,np.ndarray) and value.ndim == 0:
+            raw[k] = value.item()
+    floats = np.asarray(raw,dtype=float).tolist()
+    return given.shape,tuple(value if _exact_station(value) else x for value,x in zip(raw,floats))
 
 
 @dataclass(frozen=True)

@@ -77,8 +77,8 @@ class ArcEvaluation:
     bisections: int
     validation_seconds: float
     seconds: float
-    first_parameters: tuple          # published float (u, v) on the first surface, checked with the witness;
-    second_parameters: tuple         # both None in an internal record whose box alone qualifies
+    first_parameters: tuple | None = None    # published float (u, v) on the first surface, checked with the witness;
+    second_parameters: tuple | None = None   # both None in a record whose box alone qualifies
 
 
 def result_digest(structural, roots, boxes, components) -> str:

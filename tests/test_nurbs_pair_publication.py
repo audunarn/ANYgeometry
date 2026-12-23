@@ -17,8 +17,7 @@ from anygeometry.batch_intersections import IntersectionBatchPolicy, plan_inters
 from anygeometry.bow_example import bow_two_patch
 from anygeometry.intersections import IntersectionQualificationPolicy, query_intersection
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
-from anygeometry.nurbs_intersection_curve import (NurbsSurfaceIntersectionCurve, _stations,
-                                                   intersection_curve_operation)
+from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
 from anygeometry.nurbs_surface_intersection import _evaluate as evaluation, _generic_evaluate as engine
@@ -472,12 +471,60 @@ def test_an_oversized_batch_or_a_huge_exponent_costs_little():
             with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
                 ask(stations)
             assert len(converted) <= 2
-        assert len(_stations(np.broadcast_to(.25, (100000,)), curve.qualification_values)[1]) == 2
         converted.clear()
-        assert ask(Counting('1e-500000')).tolist() == ask(0.).tolist() and not converted
+        for huge, same in (('1e-500000', 0.), ('0.25'+'0'*5000, .25)):
+            assert ask(Counting(huge)).tolist() == ask(same).tolist() and not converted
+        assert ask(Q(10**5000, 4*10**5000+1)).tolist() == ask(.25).tolist()
         with pytest.raises(OverflowError):
             ask(Counting('1e500000'))
         assert not converted
+
+
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+def test_a_large_broadcast_is_not_expanded_before_the_first_check(method):
+    import tracemalloc
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second), qualification_values=(('max_trace_segments', 1),))
+    peak, armed = [], []
+
+    def check():
+        if armed and not peak:
+            peak.append(tracemalloc.get_traced_memory()[1])
+        return False
+    with intersection_curve_operation(check):
+        getattr(curve, method)(.25)
+        for kind in (float, int, object):
+            stations = np.broadcast_to(np.array([0, 1], dtype=kind), (500000, 2))
+            peak.clear()
+            armed[:] = [1]
+            tracemalloc.start()
+            try:
+                with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
+                    getattr(curve, method)(stations)
+            finally:
+                tracemalloc.stop()
+                armed.clear()
+            assert peak and peak[0] < 200000
+
+
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+def test_a_conversion_cannot_change_the_other_requested_stations(method):
+    """The stations are read once: a value whose conversion rewrites the list has no effect on this request."""
+    first, second = long_strip(-1., 1.)
+    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
+    expected = ask([.25, .75, .5]).tolist()
+
+    class Half:
+        def __float__(self):
+            stations[:2] = stations[1::-1]
+            box[()] = .75
+            return .5
+    for first_station in (.25, np.array(.25)):
+        box = first_station if isinstance(first_station, np.ndarray) else np.array(0.)
+        stations = [first_station, Q(3, 4), Half()]
+        assert ask(stations).tolist() == expected
+    stations = np.array([.25, Q(3, 4), Half()], dtype=object)
+    assert ask(stations).tolist() == expected
 
 
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
