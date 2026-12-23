@@ -365,6 +365,31 @@ def test_advisory_derivatives_do_not_need_representable_parameters():
         limited.evaluate(stations)
 
 
+def leaning_bow_through_deck():
+    bow, plate = bow_through_deck()
+    return replace(bow, controls=tuple(tuple((x+5e-7*z, y, z) for x, y, z in row) for row in bow.controls)), plate
+
+
+@pytest.mark.parametrize('pair', [bow_through_deck, leaning_bow_through_deck, bow_bulkhead])
+def test_requests_for_one_station_do_not_influence_each_other(pair):
+    """At one end of the deck the first certified box has no parameters yet, so a point needs a later box."""
+    first, second = pair()
+    source, stations = owner(first, second), (0., .37, 1.)
+    asks = {'derivative': lambda c: [c.for_support(s).chart_derivative_witness(stations).tolist()
+                                     for s in (first, second)],
+            'point': lambda c: [c.evaluate(stations).tolist(), c.chart(stations).tolist()],
+            'box': lambda c: [np.asarray(c.bounds(t, t)).tolist() for t in stations]}
+    alone = {}
+    for name, ask in asks.items():
+        with intersection_curve_operation():
+            alone[name] = ask(NurbsSurfaceIntersectionCurve(source))
+    for order in (('derivative', 'point', 'derivative', 'box'), ('point', 'derivative', 'box', 'point'),
+                  ('box', 'point', 'derivative', 'box')):
+        with intersection_curve_operation():
+            curve = NurbsSurfaceIntersectionCurve(source)
+            assert [asks[name](curve) for name in order] == [alone[name] for name in order]
+
+
 def test_planning_an_ordinary_imprint_needs_no_more_checks_than_main():
     """Main needs 5041 checks here."""
     first, second = irrational_circle()
@@ -421,6 +446,8 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
             assert sum((h-l)**2 for l, h in zip(low, high)) <= Q(LENGTH)**2
             with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
                 shape._shape().evaluate([t])                 # the exact station whose box was judged
+            with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
+                shape.evaluate(t)                            # and its float64 value
 
 
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
@@ -539,6 +566,39 @@ def test_boxes_contain_the_known_true_point():
                 assert all(Q(l) <= x <= Q(h) for l, x, h in zip(low.tolist(), true, high.tolist()))
             low, high = curve.bounds(t, t)                   # and a box one tolerance along the curve would not
             assert not Q(low[1])+Q(LENGTH) <= true[1] <= Q(high[1])+Q(LENGTH)
+
+
+def test_the_refined_box_of_a_single_point_contains_the_known_true_point(monkeypatch):
+    """The direct bounds stay wide here, so the box comes from the point evaluation.
+
+    The bulkhead is x = 16.5+2v(1-v), y = 8v-1. Its v is the free coordinate of segment 1, so y is linear in the
+    station there. The two ends are evaluated on their own, a thousand times finer.
+    """
+    first, second = bow_bulkhead()
+    result = query_nurbs_surface_intersection(first, second, tolerances=TolerancePolicy())
+    assert result.atlas.witnesses[result.components[0].arcs[1].witness].free_coordinate == 2
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    n, fine = len(curve.owner.segments), TolerancePolicy(length=1e-12)
+    a, b = (Q(p.witness[1]) for p in owner(first, second).prepare(first=first, second=second, tolerances=fine
+                                                                  ).evaluate_many((1, 2)))
+    refined, run = [], engine._evaluate_validated_generic
+
+    def watched(*args, **kwargs):
+        refined.append(kwargs['box_only'])
+        return run(*args, **kwargs)
+    monkeypatch.setattr(engine, '_evaluate_validated_generic', watched)
+    for t in (Q(1, 4), Q(1, 2), Q(5, 7)):
+        y = a+(b-a)*t
+        x = Q(33, 2)+(y+1)/4*(1-(y+1)/8)
+        for shape, station in ((curve, (1+t)/n), (curve.subcurve(1, 0), 1-(1+t)/n)):
+            refined.clear()
+            low, high = (tuple(map(Q, box.tolist())) for box in shape.bounds(station, station))
+            assert refined == [True]
+            assert sum((h-l)**2 for l, h in zip(low, high)) <= Q(LENGTH)**2
+            for true, l, h in ((x, low[0], high[0]), (y, low[1], high[1])):
+                assert l-Q(1, 10**12) <= true <= h+Q(1, 10**12)
+            for step in (Q(LENGTH)/10, -Q(LENGTH)/10):               # a tenth of the tolerance along y is noticed
+                assert not low[1]+step-Q(1, 10**12) <= y <= high[1]+step+Q(1, 10**12)
 
 
 @pytest.mark.parametrize('pair', [bow_through_deck, irrational_circle])

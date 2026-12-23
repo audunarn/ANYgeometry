@@ -63,8 +63,12 @@ def evaluate_generic_batch(result, requests, *, first, second,
         tick=tick,live=live,started=started))
 
 
-def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started, box_only=False):
-    """Internal invocation-local continuation; canonical must be freshly rederived."""
+def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started,
+                                box_only=False, first_boxes=None):
+    """Internal invocation-local continuation; canonical must be freshly rederived.
+
+    The list ``first_boxes`` receives for each point the record that ``box_only`` would give.
+    """
     from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels
     result = canonical
     validation_seconds = time.perf_counter()-started
@@ -86,15 +90,19 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
             raise GeometryError("no such component or arc") from error
         endpoint_ids=(arc.first_root,arc.second_root)
         endpoint_id=endpoint_ids[0 if station==0 else 1] if station in (0,1) else None
-        def issue(payload):
-            native,(ca,cb),low,high,witness,(ua,ub),squared,steps=payload
+        def issue(payload,box):
             tick()
             live()
+            if first_boxes is not None:
+                first_boxes.append(record(box))
+            return record(payload)
+        def record(payload):
+            native,(ca,cb),low,high,witness,(ua,ub),squared,steps=payload
             return ArcEvaluation(component_index,arc_index,station,native,ca,cb,low,high,witness,
                                  False,diameter_upper(squared),publication.target,steps,validation_seconds,
                                  time.perf_counter()-started,ua,ub)
         if endpoint_id is not None and endpoint_id in endpoint_cache:
-            return issue(endpoint_cache[endpoint_id])
+            return issue(*endpoint_cache[endpoint_id])
         w = result.atlas.witnesses[arc.witness]
         free = w.free_coordinate
         region = w.region
@@ -131,8 +139,8 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
         payload = publication.result(
             "generic point enclosure cannot meet the absolute length/residual target within its work bound")
         if endpoint_id is not None:
-            endpoint_cache[endpoint_id]=payload
-        return issue(payload)
+            endpoint_cache[endpoint_id]=payload,publication.box
+        return issue(payload,publication.box)
     output=[]
     for request in requests:
         tick()

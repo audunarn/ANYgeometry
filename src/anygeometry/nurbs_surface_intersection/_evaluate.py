@@ -193,8 +193,8 @@ class PointPublication:
 
     Numbers are published only when the witness and both surfaces at those (u, v) agree with each other and with
     the whole certified world box within ``min(length, surface_residual)``. Where only the box qualifies, the
-    record carries no parameters: it still serves bounds and advisory derivatives. With ``box_only`` the first
-    qualified box ends the work, because the caller needs no parameters.
+    record carries no parameters: it still serves bounds and advisory derivatives. ``box`` is the first
+    qualified enclosure, without parameters; with ``box_only`` it ends the work.
     """
 
     def __init__(self, surfaces, tolerances, box_only=False):
@@ -204,7 +204,7 @@ class PointPublication:
         self._target_squared = Fraction(self.target) ** 2
 
     def begin(self):
-        self.payload = None
+        self.payload = self.box = None
 
     def offer(self, native, charts, low, high, step) -> bool:
         """Whether this enclosure and its numbers qualify, so that no more work is needed."""
@@ -216,8 +216,10 @@ class PointPublication:
         if not all(map(math.isfinite, witness)):
             return False
         witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
+        if self.box is None:
+            self.box = (native, charts, low, high, witness, (None, None), squared, step)
         if self.box_only:
-            self.payload = (native, charts, low, high, witness, (None, None), squared, step)
+            self.payload = self.box
             return True
         if not self._qualified(witness, uv, low, high):
             # The float64 numbers next to the middle of the box may qualify where the middle does not.

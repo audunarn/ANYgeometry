@@ -58,8 +58,11 @@ def evaluate_structural_batch(result, requests, *, first, second, tolerances,
 
 
 def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b,
-                                   box_only=False):
-    """Internal invocation-local continuation; canonical must be freshly rederived."""
+                                   box_only=False, first_boxes=None):
+    """Internal invocation-local continuation; canonical must be freshly rederived.
+
+    The list ``first_boxes`` receives for each point the record that ``box_only`` would give.
+    """
     roots,boxes,components = canonical.roots,canonical.boxes,canonical.components
     validation_seconds = time.perf_counter()-started
     surface_a,surface_b = source_a.rebuild(),source_b.rebuild()
@@ -125,13 +128,18 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
                 previous = state
                 tick()
                 steps += 1
-        native, charts, low, high, witness, parameters, squared, steps = publication.result(message)
+        payload = publication.result(message)
         live()
         tick()                                  # the tail ends with a callback boundary (cancel, then live check)
         live()                                  # also without a callback; nothing below calls user code
-        return ArcEvaluation(component_index, arc_index, station, native, charts[0], charts[1], low, high, witness,
-                             False, diameter_upper(squared), publication.target, steps, validation_seconds,
-                             time.perf_counter() - started, *parameters)
+        def record(payload):
+            native, charts, low, high, witness, parameters, squared, steps = payload
+            return ArcEvaluation(component_index, arc_index, station, native, charts[0], charts[1], low, high, witness,
+                                 False, diameter_upper(squared), publication.target, steps, validation_seconds,
+                                 time.perf_counter() - started, *parameters)
+        if first_boxes is not None:
+            first_boxes.append(record(publication.box))
+        return record(payload)
     output=[]
     for request in requests:
         tick()

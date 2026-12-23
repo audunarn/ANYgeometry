@@ -269,16 +269,14 @@ class NurbsIntersectionCurve:
             def evaluate_many(context, parameters):
                 from ._evaluate import require_parameters
                 return require_parameters(context._certified_many(parameters))
-            def _certified_many(context, parameters, box_only=False, reuse_points=False):
+            def _certified_many(context, parameters, box_only=False):
                 """Points whose box qualifies; without float64 parameters where none were found.
 
-                With ``box_only`` no parameters are looked for. Those records have a cache of their own, so that
-                neither a published point nor a single-point box depends on which of them was asked for first.
-                ``reuse_points`` takes the record of an evaluated point where there is one (derivatives).
+                With ``box_only`` a record holds the first qualified box and no parameters are looked for. A point
+                request stores that record too. So neither kind depends on which of them was asked for first, and
+                derivatives at evaluated points cost no new evaluation.
                 """
                 cache = box_cache if box_only else point_cache
-                def known(value):
-                    return reuse_points and point_cache.get(value) or cache.get(value)
                 requests = []
                 values = []
                 for value in parameters:
@@ -294,9 +292,11 @@ class NurbsIntersectionCurve:
                 missing = []
                 pending = set()
                 for value,request in zip(values,requests):
-                    if known(value) is None and value not in pending:
+                    if value not in cache and value not in pending:
                         missing.append((value,request)); pending.add(value)
-                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started,box_only=box_only)
+                first_boxes = None if box_only else []
+                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started,
+                            box_only=box_only,first_boxes=first_boxes)
                 if not missing:
                     output = ()
                 elif result.algorithm == "generic-atlas":
@@ -305,13 +305,15 @@ class NurbsIntersectionCurve:
                     output = _evaluate_validated_structural(result,[r for value,r in missing],
                         source_a=result.first_source,source_b=result.second_source,**args)
                 from ._evaluate import ArcEvaluation
-                for (value,request),point in zip(missing,output):
-                    cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
+                for records,points in ((cache,output),(box_cache,first_boxes or ())):
+                    for (value,request),point in zip(missing,points):
+                        records[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
                 # No caller-visible mutable record is ever the cached authority.
-                issued = tuple(ArcEvaluation(*known(value)) for value in values)
+                issued = tuple(ArcEvaluation(*cache[value]) for value in values)
                 tick()
-                if len(cache) > 16384:
-                    cache.clear()
+                for records in (point_cache,box_cache):
+                    if len(records) > 16384:
+                        records.clear()
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
@@ -323,7 +325,7 @@ class NurbsIntersectionCurve:
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
                     values.append(exact_parameter(parameter))
-                points = context._certified_many(values,box_only=True,reuse_points=True)
+                points = context._certified_many(values,box_only=True)
                 output = []
                 for value,point in zip(values,points):
                     tick()
