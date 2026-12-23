@@ -76,8 +76,8 @@ rounding here and there), and is at most ``tolerance/64``.
   without ``t`` is too: no station of it is in the band or undecided. Anything between: the walk may refuse, so the query is
   left to it, as it is when 50 midpoints do not reach the band. So the walk answers Boundary, or gives up at its limit of
   depth or of ``_VISITS`` visits (the accepted difference above: the proved answer is then "not Interior"). The walk's clear
-  test bounds a sine from below, which takes about ``D^5/(1920 R^4)`` off its distance: with ``R >= 128 tolerance`` less than a
-  fifth of the ``size/2**45`` in ``shell``.
+  test bounds a sine from below, which takes about ``D^5/(1920 R^4)`` off its distance: at the edge of the band, where
+  ``D <= tolerance+shell``, and with ``R >= 128 tolerance`` that is less than a fifth of the ``size/2**45`` in ``shell``.
 """
 from __future__ import annotations
 
