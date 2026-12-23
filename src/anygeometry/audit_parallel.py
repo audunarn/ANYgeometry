@@ -119,7 +119,9 @@ class _ParallelState(_StrictAuditState):
         workers = min(self.workers, available_cpus, max(1, count))
         self.execution.update(route='serial', effective_workers=1, candidate_count=count,
                               requested_workers=self.workers, status='running')
-        if workers < 2 or count < self.min_candidates:
+        # A model cannot be sent to other processes during a transaction (decision 234 (coordinator)).
+        if (workers < 2 or count < self.min_candidates
+                or self.model._transaction_journal is not None):  # noqa: SLF001
             self.classify_spatial_pairs(pairs)
             self.execution['status'] = 'completed'
             return

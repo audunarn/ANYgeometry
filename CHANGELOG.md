@@ -24,6 +24,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   their findings, but always with a blocker (`CHECK_FAILED`, `open_transaction`): a clean report on geometry
   that is rolled back later has the revision of the committed model and looked valid for it. They no longer
   report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
+  `strict_audit_parallel` runs in one process there; its process pool refused the model and lost the findings.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,

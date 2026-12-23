@@ -309,3 +309,16 @@ def test_automation_applies_no_plan_inside_a_transaction(edit):
     if not edit:
         apply_plan(model, plan)
         assert sorted(model.edges) == made[1:]
+
+
+def test_a_parallel_audit_inside_a_transaction_keeps_its_findings():
+    model = GeometryModel()
+    for i in (-1, 0, 1):
+        model.add_line(*model.add_points([(-2, i, 0), (2, i, 0)]))
+        model.add_line(*model.add_points([(i, -2, 0), (i, 2, 0)]))
+    execution = {}
+    with model.transaction():
+        report = strict_audit_parallel(model, workers=2, min_candidates=0, execution=execution)
+    assert report.completed and not report.certifiable
+    assert report.issue_counts["edge_crossing"] == 9
+    assert (execution["route"], execution["status"]) == ("serial", "completed")
