@@ -20,7 +20,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
   geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
   inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit; change
-  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction no longer
+  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction still list
+  their findings, but always with a blocker (`CHECK_FAILED`, `open_transaction`): a clean report on geometry
+  that is rolled back later has the revision of the committed model and looked valid for it. They no longer
   report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS

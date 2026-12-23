@@ -10,6 +10,7 @@ import pytest
 
 from anygeometry import GeometryError, GeometryModel
 from anygeometry.audit import AuditCode
+from anygeometry.audit_parallel import strict_audit_parallel
 from anygeometry.automation import AutomationError, Command, CommandBatch, apply_plan, plan_commands
 from anygeometry.cleaner import apply_repair, propose_repair, review_geometry, validate_repair_plan
 from anygeometry.hydrostatics import float_at, hydrostatics
@@ -85,9 +86,9 @@ def test_hydrostatics_in_a_change_hook_sees_the_committed_edit():
     seen = []
     model.add_change_hook(lambda change: seen.append((change.revision_after, volume(model, faces))))
     with model.transaction():
-        transform(model, MIRROR)
+        transform(model, STRETCH)
         volume(model, faces)
-    assert seen == [(model.revision, pytest.approx(.5, rel=1e-12))]
+    assert seen == [(model.revision, pytest.approx(1.5, rel=1e-12))]
 
 
 def test_the_shell_cache_still_serves_repeated_calls(monkeypatch):
@@ -173,21 +174,34 @@ def test_change_hooks_audit_the_committed_edit():
     model.move_point(a, 0, -2)
     model.restore_design(before)
     model.set_document_settings(units="m", local_origin=(1., 0., 0.))
-    assert len(reports) >= 3 and all(report.completed for report in reports)
+    assert len(reports) == 4 and all(report.completed for report in reports)
     assert not [item for report in reports for item in report.issues]
 
 
 @pytest.mark.parametrize("indexed_before", [True, False])
-def test_a_full_audit_inside_a_transaction_does_not_blame_the_committed_index(indexed_before):
+def test_a_full_audit_inside_a_transaction_never_certifies(indexed_before):
+    # two crossing lines, apart only inside the transaction: a clean report made there carried the
+    # revision of the crossing lines after the rollback
     model = GeometryModel()
-    a, b = model.add_points([(0, 0, 0), (0, 1, 0)])
+    a, b, c, d = model.add_points([(0, -1, 0), (0, 1, 0), (-1, 0, 0), (1, 0, 0)])
     model.add_line(a, b)
+    model.add_line(c, d)
     if indexed_before:
-        model.spatial_candidates((-1, -1, -1), (1, 2, 1))
-    with model.transaction():
-        model.move_point(a, 10, 0)
-        assert not model.strict_audit().issues and not model.audit().issues
-    assert not model.strict_audit().issues
+        model.spatial_candidates((-2, -2, -1), (2, 2, 1))
+    crossing = {item.code for item in model.strict_audit().issues}
+    assert crossing and AuditCode.CHECK_FAILED not in crossing
+    with pytest.raises(Abort):
+        with model.transaction():
+            assert {item.code for item in model.strict_audit().issues} == {*crossing, AuditCode.CHECK_FAILED}
+            model.move_point(c, -1, 3)
+            model.move_point(d, 1, 3)
+            reports = [model.strict_audit(), model.audit(), strict_audit_parallel(model, workers=1)]
+            raise Abort
+    for report in reports:
+        assert not report.certifiable and not report.clean
+        assert [(item.code, item.classification) for item in report.issues] == [
+            (AuditCode.CHECK_FAILED, "open_transaction")]
+    assert {item.code for item in model.strict_audit().issues} == crossing
 
 
 # ------------------------------------------------------------------ plans: cleaner
