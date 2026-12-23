@@ -278,8 +278,11 @@ def _validate_arguments(model: GeometryModel, batch: CommandBatch, command: Comm
             raise _error("UNSUPPORTED", f"unsupported imprint policy {args['policy']!r}") from error
         result = query_intersection(model, inputs[0], inputs[1])
         preview = plan_imprint(model, result, policy=MutationPolicy(args["policy"]))
-        if preview.result.kind.value in ("unsupported", "capability_missing", "unclassified"):
-            raise _error(preview.result.kind.value.upper(), "; ".join(preview.result.diagnostics))
+        refused = preview.result.kind.value in ("unsupported", "capability_missing", "unclassified")
+        if refused or not preview.result.classified:
+            # An incomplete answer is a refusal here, on the live model: the staged copy may answer it differently.
+            raise _error(preview.result.kind.value.upper() if refused else "UNCLASSIFIED",
+                         "; ".join(preview.result.diagnostics))
     return tuple(sorted(set(inputs)))
 
 
@@ -324,6 +327,13 @@ def _validate_pattern(model: GeometryModel, raw: object) -> None:
     count_values = (raw["count"],) if "count" in raw else tuple(raw.get("counts", ()))
     if any(isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 1_000 for item in count_values):
         raise _error("PAYLOAD_TOO_LARGE", "pattern counts must be 1..1000")
+
+
+def _require_committed(model: GeometryModel, code: str) -> None:
+    # The revision is the same before, inside and after a rolled-back transaction, so it cannot bind
+    # a plan to provisional geometry (decision 234 (coordinator)).
+    if model._transaction_journal is not None:  # noqa: SLF001
+        raise _error(code, "plans need committed geometry; the model has an open transaction")
 
 
 @contextmanager
@@ -455,6 +465,7 @@ def _staged_preview(
 def plan_commands(model: GeometryModel, batch: CommandBatch | Mapping[str, object]) -> EditPlan:
     made = batch if isinstance(batch, CommandBatch) else CommandBatch.from_dict(batch)
     _header(model, made)
+    _require_committed(model, "STALE_REVISION")
     known: dict[str, tuple[str, ...]] = {}
     resolved: dict[str, tuple[EntityHandle, ...]] = {}
     policies: dict[str, object] = {}
@@ -770,6 +781,7 @@ def apply_plan(model: GeometryModel, plan: EditPlan) -> ApplyResult:
         raise _error("TAMPERED_PLAN", "plan digest does not match its canonical payload")
     if model.revision != plan.revision:
         raise _error("STALE_PLAN", "plan revision is stale", details={"planned": plan.revision, "actual": model.revision})
+    _require_committed(model, "STALE_PLAN")
     if plan.diagnostics:
         raise _error("BLOCKED_PLAN", "plan contains blocking diagnostics", details={"diagnostics": plan.diagnostics})
     with _APPLIED_LOCK:
