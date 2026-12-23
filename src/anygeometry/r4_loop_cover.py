@@ -30,15 +30,22 @@ through one chain of convex boxes that do not hold the query, so they wind equal
 query, or apart in height, does not meet the rightward ray; the chord of a box right of it does exactly when its two heights
 lie on different sides. Exactly one chart copy must hold the query; anything else is left to the walk.
 
-Proof that the walk reaches its Interior within its limit of ``_VISITS`` visits (beyond it the walk refuses, so a cover is
-formed only when the bound below allows it; ``_arc_visits``). An arc is served only as a plane cut of the cylinder: seen along
-the axis it is the circle of radius ``R`` about it, up to ``_ROUND`` (stored numbers are rounded). The walk's box of
-``rho^2`` over any piece, ``rho^2`` in its middle within the slope times the half-width, then stays within ``5 _ROUND`` of
-``R^2``, so the walk's distance to a box apart in angle is the one used above, for every piece however large. (For a general
-ellipse that box can reach 0, and pieces far from the query in angle are halved as well.)
+Where the walk gives up. The proof above is about the geometry, not about the walk's work: the walk refuses when it has not
+decided within ``_VISITS`` visits. A served "inside" is then still the true answer. **Accepted difference** (owner decision
+2026-12-23): such a query may be answered here although the walk refuses it, and whether it is depends on earlier queries of the
+face (the first Interior must come from a walk). Every other answer and refusal is the walk's. Two limits keep this rare:
 
-A visit halves an arc's node when the node's box is not clear of the query. Over a node of half-width ``h`` (in the arc's angle) the walk's box of ``z`` reaches at most ``h (|u_z|+|v_z|)`` from
-the node's middle, and that of ``x, y`` at most ``h A``, which is an angle of at most ``1.05 h A/rho`` while ``h A <= rho/2``.
+- An arc is served only as a plane cut of the cylinder: seen along the axis it is the circle of radius ``R`` about it, up to
+  ``_ROUND`` (stored numbers are rounded). The walk's box of ``rho^2`` over any piece then stays within ``5 _ROUND`` of ``R^2``.
+  For a general ellipse it can reach 0, and the walk halves pieces that are far from the query as well.
+- ``_arc_visits`` bounds the walk's visits of each arc, and no cover is formed when they come to more than ``_VISITS``.
+
+Straight edges are not bounded: a ruling takes one visit when it is parallel to a world axis, else about 2 to 4 times its length
+over ``R`` (the walk's box of its published points holds the axis until a piece is about as short as ``R``).
+
+The bound of an arc. A visit halves a node when its box is not clear of the query. Over a node of half-width ``h`` (in the arc's
+angle) the walk's box of ``z`` reaches at most ``h (|u_z|+|v_z|)`` from the node's middle, and that of ``x, y`` at most ``h A``,
+which is an angle of at most ``1.05 h A/rho`` while ``h A <= rho/2``.
 
 - The query is apart from every arc point by the pads, in height or in angle, and the pads exceed the band by ``2**-20`` of the
   chart. So a node is clear once both reaches are below half of that: no node with ``h <= h*`` is halved.
@@ -47,8 +54,7 @@ the node's middle, and that of ``x, y`` at most ``h A``, which is an angle of at
   ``2 h`` apart, so at most ``D/(h least)+1`` nodes of a level are not clear, for each chart copy of the query within reach.
 
 An arc is visited at most ``1+2 n`` times, ``n`` the sum of these counts over the levels above ``h*``; there are fewer than 54
-of them, the depth at which the walk gives up. A straight edge is served
-only as a ruling (it turns by less than half the least pad): its box is the hull itself, so one visit clears it.
+of them, the depth at which the walk gives up.
 """
 from __future__ import annotations
 
@@ -366,7 +372,7 @@ def _line_bounds(span, engine, radius):
     t = 0 if not dd else min(1, max(0, -ad/dd))
     least = a[0]*a[0]+a[1]*a[1]+2*t*ad+t*t*dd
     if least < radius*radius/4 or abs(d[0])+abs(d[1]) > radius*_PAD/2:
-        return None                                 # through the axis, or not a ruling
+        return None                                 # through the axis, or not a ruling: many visits of the walk
     widths = span.published_widths(engine)
     if widths[0]+widths[1] > radius/8:
         return None
