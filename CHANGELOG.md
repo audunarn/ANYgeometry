@@ -8,8 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   split, because from there only a refusal is possible; the reason now says how many cells were not examined
   (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90
   minutes). Many close surfaces without contact are proved apart by separating planes, decided in exact
-  arithmetic on the control points (10 mm apart over 4 m: `disjoint` in 2 s, before no answer in 20 s); much
-  smaller gaps between curved surfaces are still refused. Certified curves and their saved form are unchanged.
+  arithmetic on the control points (10 mm apart over 4 m: `disjoint` in 2 s, before no answer in 20 s); some
+  much smaller gaps between curved surfaces are still refused. Certified curves and their saved form are unchanged.
 - New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number

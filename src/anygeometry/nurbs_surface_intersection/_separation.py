@@ -7,8 +7,9 @@ cell lies in the convex hull of its projected control points, so a direction in 
 cell are strictly below ALL those of the other proves the cells apart. A tie or any doubt is not a separation.
 
 The only possible answers are "proved apart" and "nothing learned"; the caller then goes on as if this had not run.
-The search gets what is left of the caller's box limit and its depth limit. An attempt that learns nothing is not
-charged to the box limit, so that every other result stays the same under the same limit.
+The search evaluates at most as many cell pairs as the caller's box limit leaves (and never above ``_MAX_CELLS``),
+within its depth limit. An attempt that learns nothing is not charged: it is separate, bounded work of at most that
+size, once per query, so that every other result stays the same under the same limit.
 """
 from __future__ import annotations
 
@@ -55,26 +56,28 @@ class _Cell:
             yield _Cell(tuple(box), self.indices, np.moveaxis(np.array(part), 0, axis))
 
 
-def _boxes(surface):
-    """Exact box and span indices of every Bezier cell of the selected support."""
-    out = []
-    for i, (u0, u1) in enumerate(surface.spans[0]):
-        for j, (v0, v1) in enumerate(surface.spans[1]):
-            box = ((max(u0, surface.ranges[0][0]), min(u1, surface.ranges[0][1])),
-                   (max(v0, surface.ranges[1][0]), min(v1, surface.ranges[1][1])))
-            if box[0][0] < box[0][1] and box[1][0] < box[1][1]:
-                out.append((box, (i, j)))
-    return out
+def _selected(surface, axis):
+    """Index and exact interval of every knot span inside the selected support."""
+    low, high = surface.ranges[axis]
+    return [(k, (max(a, low), min(b, high))) for k, (a, b) in enumerate(surface.spans[axis]) if max(a, low) < min(b, high)]
 
 
-def _cells(surface, tick):
-    """The Bezier cells with approximate nets. Dividing by the largest weight keeps the products in float range."""
+def _cells(surface, spans, tick):
+    """The Bezier cells with approximate nets, or ``None`` when float64 has no picture of one of them.
+
+    Dividing by the largest weight keeps the products in float range.
+    """
     out = []
-    for box, indices in _boxes(surface):
-        tick()
-        net = _net(surface, box, indices)
-        scale = max(point[3] for row in net for point in row)
-        out.append(_Cell(box, indices, np.array([[[float(x / scale) for x in point] for point in row] for row in net])))
+    for i, u in spans[0]:
+        for j, v in spans[1]:
+            tick()
+            net = _net(surface, (u, v), (i, j))
+            scale = max(point[3] for row in net for point in row)
+            try:
+                grid = np.array([[[float(x / scale) for x in point] for point in row] for row in net])
+            except (OverflowError, ZeroDivisionError):
+                return None
+            out.append(_Cell((u, v), (i, j), grid))
     return out
 
 
@@ -102,31 +105,36 @@ def _gap(a, b):
 
 def _propose(first, second, limit, depth_limit, tick):
     """Cell pairs covering the whole product with an apparent separating direction each, or ``None``."""
-    if len(_boxes(first)) * len(_boxes(second)) > limit:
+    a_spans, b_spans = (tuple(_selected(surface, axis) for axis in (0, 1)) for surface in (first, second))
+    evaluated = len(a_spans[0]) * len(a_spans[1]) * len(b_spans[0]) * len(b_spans[1])
+    if evaluated > limit:
         return None
-    try:
-        a_cells, b_cells = _cells(first, tick), _cells(second, tick)
-    except (OverflowError, ZeroDivisionError):
-        return None                                    # no float64 picture of this net: nothing is proposed
+    a_cells = _cells(first, a_spans, tick)
+    b_cells = a_cells and _cells(second, b_spans, tick)
+    if not b_cells:
+        return None
     scale = max(float(np.abs(c.points).max()) for c in (*a_cells, *b_cells))
     if not np.isfinite(scale):
         return None
     margin = 1e-12 * scale
     stack = []
     for a in a_cells:
-        tick()
-        stack.extend((*_gap(a, b), a, b, 0) for b in b_cells)
+        for b in b_cells:
+            if len(stack) % 64 == 0:
+                tick()
+            stack.append((*_gap(a, b), a, b, 0))
     found, seen = [], 0
     while stack:
         gap, direction, a, b, depth = stack.pop()
         seen += 1
         if seen % 64 == 0:
             tick()
-        if seen + len(stack) > limit or depth > depth_limit:
-            return None
         if gap > margin:
             found.append((a, b, direction))
             continue
+        evaluated += 2
+        if evaluated > limit or depth >= depth_limit:
+            return None
         if max(a.sizes) >= max(b.sizes):
             children = [(*_gap(x, b), x, b, depth + 1) for x in a.halves()]
         else:

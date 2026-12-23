@@ -83,6 +83,10 @@ def prove(a, b, limit=20000, tick=lambda: None, depth=32):
                                        limit, depth, tick)
 
 
+def cells_of(surface):
+    return _separation._cells(surface, [_separation._selected(surface, axis) for axis in (0, 1)], lambda: None)
+
+
 @pytest.mark.parametrize('a, b', [(shell(), plate_edge_on_shell()), (pipe('x', 1., 2), pipe('z', 1., 2)),
                                   (bowl(), flat())], ids=['edge on shell', 'equal pipes', 'touch'])
 @pytest.mark.parametrize('swap', [False, True])
@@ -130,7 +134,7 @@ def test_the_float_proposal_has_no_authority(monkeypatch, gap):
     """Every proposed plane is wrong or ties: the exact check must reject the whole proof."""
     first, second = flat(), flat(gap)
     a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
-    cells = [(x, y, _separation._AXES[2]) for x in _separation._cells(a, lambda: None) for y in _separation._cells(b, lambda: None)]
+    cells = [(x, y, _separation._AXES[2]) for x in cells_of(a) for y in cells_of(b)]
     monkeypatch.setattr(_separation, '_propose', lambda *args: cells)
     assert bool(_separation.prove_separated(a, b, 100, 32, lambda: None)) is (gap > 0)        # a tie proves nothing
     monkeypatch.setattr(_separation, '_propose', lambda *args: [(x, y, -d) for x, y, d in cells])
@@ -139,15 +143,58 @@ def test_the_float_proposal_has_no_authority(monkeypatch, gap):
 
 @pytest.mark.parametrize('swap', [False, True])
 def test_the_final_check_is_exact(monkeypatch, swap):
-    """One plane at z = .1 twice, with weights 1 and .1: projected in float64 they look 1.4e-17 apart."""
-    rows = flat(.1).controls
-    pair = [flat(.1), NurbsSurface(1, 1, knots(1), knots(1), rows, ((.1, .1), (.1, .1)))][::-1 if swap else 1]
-    a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in pair)
-    for sign in (1., -1.):
-        cells = [(x, y, sign*_separation._AXES[2]) for x in _separation._cells(a, lambda: None)
-                 for y in _separation._cells(b, lambda: None)]
-        monkeypatch.setattr(_separation, '_propose', lambda *args: cells)
-        assert _separation.prove_separated(a, b, 100, 32, lambda: None) == 0
+    """The sheet starts exactly on the plane z = .1, but in float64 its weighted points look 1.4e-17 above it."""
+    sheet_up = NurbsSurface(1, 1, knots(1), knots(1), tuple(tuple((x, y, z) for y in (-2., 2.))
+                                                            for x, z in ((-2., .1), (2., .2))), ((.1, .1), (1., 1.)))
+    a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (flat(.1), sheet_up))
+    (low,), (high,) = cells_of(a), cells_of(b)
+    up = _separation._AXES[2]
+    assert (high.points @ up).min() > (low.points @ up).max()               # what a float check would accept
+    pair = (b, a, [(high, low, -up)]) if swap else (a, b, [(low, high, up)])
+    monkeypatch.setattr(_separation, '_propose', lambda *args: pair[2])
+    assert _separation.prove_separated(*pair[:2], 100, 32, lambda: None) == 0
+
+
+def strip(weight=1.):
+    return NurbsSurface(1, 1, knots(1, 6), knots(1), tuple(tuple(
+        (4.*i/6, float(y), 4.*i/6) for y in (0, 1)) for i in range(7)), ((weight, weight),)*7)
+
+
+def plane_across():
+    return NurbsSurface(1, 1, knots(1), knots(1), tuple(tuple((x, y, z) for y in (-1., 2.))
+                                                        for x, z in ((-1., -.895), (5., 4.955))))
+
+
+@pytest.mark.parametrize('error', [OverflowError, ZeroDivisionError])
+def test_an_exception_of_the_callers_check_is_never_swallowed(monkeypatch, error):
+    inside = []
+    run = _separation.prove_separated
+
+    def watched(*args):
+        inside.append(1)
+        try:
+            return run(*args)
+        finally:
+            inside.append(0)
+    monkeypatch.setattr(_separation, 'prove_separated', watched)
+
+    def ask_until(position):
+        inside.clear()
+        polls = [0]
+
+        def check():
+            if inside and inside[-1]:
+                polls[0] += 1
+                if polls[0] == position:
+                    raise error('from the caller')
+            return False
+        query_nurbs_surface_intersection(strip(), plane_across(), tolerances=TolerancePolicy(), cancellation_check=check)
+        return polls[0]
+    total = ask_until(None)
+    assert total >= 8
+    for position in range(1, total+1):
+        with pytest.raises(error, match='from the caller'):
+            ask_until(position)
 
 
 def test_huge_weights_neither_break_a_certified_crossing_nor_a_saved_curve():
@@ -155,11 +202,7 @@ def test_huge_weights_neither_break_a_certified_crossing_nor_a_saved_curve():
     from anygeometry.nurbs_surface_intersection import NurbsIntersectionCurve
     from anygeometry.nurbs_surface_intersection.curve import decode_curve, encode_curve
 
-    def strip(weight):
-        return NurbsSurface(1, 1, knots(1, 6), knots(1), tuple(tuple(
-            (4.*i/6, float(y), 4.*i/6) for y in (0, 1)) for i in range(7)), ((weight, weight),)*7)
-    plane = NurbsSurface(1, 1, knots(1), knots(1), tuple(tuple((x, y, z) for y in (-1., 2.))
-                                                         for x, z in ((-1., -.895), (5., 4.955))))
+    plane = plane_across()
     result = ask(strip(1e308), plane)
     assert result.status is IntersectionStatus.CERTIFIED and result.stats.boxes_visited > 64
     curve = decode_curve(encode_curve(NurbsIntersectionCurve.from_result(result, 0)))
@@ -181,7 +224,7 @@ def test_proposed_cells_cover_every_pair_exactly_once():
             assert any(max(s[0], t[0]) >= min(s[1], t[1]) for s, t in zip(x.box+y.box, p.box+q.box))
 
 
-def test_separation_respects_the_box_limit_and_cancellation():
+def test_separation_respects_the_box_limit_and_cancellation(monkeypatch):
     assert prove(sheet(), sheet(.01), limit=50) == 0
     calls = []
 
@@ -200,8 +243,23 @@ def test_separation_respects_the_box_limit_and_cancellation():
     assert prove(sheet(0., 3), sheet(.05, 3), tick=lambda: seen.append(1)) > 0 and len(seen) >= 18
     # what the search may use is what the caller's limits leave
     assert prove(sheet(), sheet(.01), depth=2) == 0
-    short = ask(sheet(), sheet(.01), max_boxes_per_pair=100)
-    assert short.status is IntersectionStatus.UNCLASSIFIED and 'box budget' in short.reason
+    evaluated = []
+    run = _separation._gap
+    monkeypatch.setattr(_separation, '_gap', lambda a, b: evaluated.append(1) or run(a, b))
+    needed = prove(sheet(), sheet(.1)) and len(evaluated)
+    assert 1 < needed < 100
+    for limit in (needed-1, needed):
+        evaluated.clear()
+        assert (prove(sheet(), sheet(.1), limit=limit) > 0) is (limit == needed) and len(evaluated) <= limit
+    for boxes in (64+needed-1, 64+needed):                   # 64 boxes come first; the planes get the remainder
+        reason = ask(sheet(), sheet(.1), max_boxes_per_pair=boxes).atlas.reason
+        assert ('separating planes' in reason) is (boxes == 64+needed)
+    # one cell against many: polled on the way, not only between rows
+    row = NurbsSurface(1, 1, knots(1, 256), knots(1), tuple(tuple((i/64., y, 0.) for y in (0., 1.)) for i in range(257)))
+    evaluated.clear()
+    at_poll = []
+    prove(flat(5.), row, tick=lambda: at_poll.append(len(evaluated)))
+    assert max(y-x for x, y in zip(at_poll, at_poll[1:])) <= 64
     limited = ask(sheet(), sheet(.01), max_boxes_per_pair=40)
     assert limited.status is IntersectionStatus.UNCLASSIFIED and limited.atlas.frontier_remaining > 0
     assert 'box budget' in limited.reason
@@ -211,4 +269,4 @@ def test_trimmed_parameter_ranges_use_only_the_selected_part():
     whole = flat(0., 2.)
     part = NurbsSurface(1, 1, knots(1), knots(1), whole.controls, u_range=(0., .5))
     a = _Surface(SourceDefinition.capture(part), WorkCounters())
-    assert [c.box for c in _separation._cells(a, lambda: None)] == [((Q(0), Q(1, 2)), (Q(0), Q(1)))]
+    assert [c.box for c in cells_of(a)] == [((Q(0), Q(1, 2)), (Q(0), Q(1)))]
