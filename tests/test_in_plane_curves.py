@@ -63,6 +63,19 @@ def problems(model, face):
     return [text for text in model.validate_topology() if f"face {face}" in text]
 
 
+def piece_point(net, s):
+    """The exact point of a homogeneous Bezier net at ``s``."""
+    while len(net) > 1:
+        net = [tuple(x + s * (y - x) for x, y in zip(a, b)) for a, b in zip(net, net[1:])]
+    return tuple(x / net[0][3] for x in net[0][:3])
+
+
+def refused_by_sampling_only(model, face):
+    """The exact check accepts the face; the sampled one, which also runs, refuses it as before this module (decision 246)."""
+    return validate_in_plane_face(model, face) == [] and problems(model, face) != []
+
+
+
 def area(model, face, order=24, frame=None):
     return face_moments(model, face, frame or Frame.world(), waterplane_fields, order)
 
@@ -260,7 +273,7 @@ def test_a_short_span_between_two_long_ones(kink):
     row = [(0., 0., 0.), (.5, 0., 0.), (.5 + 2. ** -32, 0., 0.), (1., kink, 0.)]
     curve = iso(patch(row, degree=1, knots=(0., 0., .5, .6, 1., 1.)))
     model, face = square_on(curve, end=(1., kink, 0.))
-    assert problems(model, face) == []
+    assert refused_by_sampling_only(model, face)                           # two samples lie 2**-33 apart
 
 
 def test_a_curved_pcurve_near_and_across_an_inserted_knot():
@@ -340,6 +353,10 @@ def test_a_rational_crossing_with_a_large_denominator():
     curve = CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), LINE, weights=(1., 1. + 2. ** -25)))
     first, second = curve_pieces(curve)                                    # cut on the knot line: x = 0.375, exactly
     assert first[-1][0] == first[-1][3] * Fraction(3, 8) and first[-1] == second[0]
+    cut = Fraction(33554432, 67108865)
+    for s in (Fraction(1, 3), Fraction(3, 4)):                             # the curve itself, not only its chords
+        assert piece_point(first, s) == curve.exact_point(cut * s)
+        assert piece_point(second, s) == curve.exact_point(cut + (1 - cut) * s)
     model, face = square_on(curve)
     assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(1., rel=1e-14)
 
@@ -472,7 +489,8 @@ def test_shifted_knots_and_a_distorted_plane_frame():
     assert area(model, face)[0] == pytest.approx(5 / 6, rel=1e-13)
     far = replace(model.faces[face], surface=Plane((1e9, 0., 0.), (1e12, 0., 0.), (1., 1e-6, 0.)))
     model._faces[face] = far  # noqa: SLF001
-    assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(5 / 6, rel=1e-13)
+    assert refused_by_sampling_only(model, face)                           # in floats the points miss such a plane
+    assert area(model, face)[0] == pytest.approx(5 / 6, rel=1e-13)
 
 
 @pytest.mark.parametrize("depth", [.5, .5 + 2. ** -53, .25, .5 - 2. ** -6, .75, 1. - 2. ** -40])
@@ -828,7 +846,7 @@ def round_nine_skew_pair():
 
 def test_a_contained_plate_is_flagged_with_nearly_parallel_plane_vectors():
     model, face, other = round_nine_skew_pair()
-    assert not model.validate_topology() and audit_flags(model, face, other)
+    assert refused_by_sampling_only(model, face) and audit_flags(model, face, other)
 
 
 @pytest.mark.parametrize("top, clear", [(2. ** -31, False), (0., True), (-.1, True)])
@@ -857,6 +875,10 @@ def test_a_rational_crossing_with_any_denominator(knot, weight):
     first, second = curve_pieces(curve)                                    # cut on the knot line, or 2**-50 from it
     assert abs(first[-1][0] / first[-1][3] - Fraction(3, 8)) <= Fraction(1, 2 ** 50)
     assert first[-1][0] / first[-1][3] == second[0][0] / second[0][3]
+    cut = Fraction(knot) / (Fraction(weight) * (1 - Fraction(knot)) + Fraction(knot))
+    for s in (Fraction(1, 3), Fraction(3, 4)):                             # the curve itself, not only its chords
+        assert abs(piece_point(first, s)[0] - curve.exact_point(cut * s)[0]) <= Fraction(1, 2 ** 49)
+        assert abs(piece_point(second, s)[0] - curve.exact_point(cut + (1 - cut) * s)[0]) <= Fraction(1, 2 ** 49)
     model, face = square_on(curve)
     assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(1., rel=1e-14)
 
@@ -1420,7 +1442,7 @@ def test_a_dry_face_far_away_is_zero():
                              Plane(corners[0], (0., 1., 0.), (0., 0., 1.)))
     frame = waterplane_frame((-x, 0., 0.), (1., 0., 0.), (0., 1., 0.))
     assert not face_moments(model, face, frame, waterplane_fields, clip=True).any()
-    with pytest.raises(GeometryError, match="out of the binary64 range"):
+    with pytest.raises(GeometryError, match="out of the binary64 range"), np.errstate(over="raise"):
         face_moments(model, face, waterplane_frame((-x, 0., 0.), (-1., 0., 0.), (0., 1., 0.)), waterplane_fields, clip=True)
 
 
@@ -1502,7 +1524,7 @@ print(' '.join(sorted(n for n in sys.modules if n.startswith('anygeometry'))))
 
 
 def test_ordinary_models_do_not_load_the_in_plane_route():
-    """Decision 168(b): a planning process, a moment or an audit without such curves loads no module more than before."""
+    """Decision 168(b): a planning process, a moment or an audit without such curves loads neither module of this route."""
     import os
     import pathlib
     import subprocess
@@ -1515,3 +1537,56 @@ def test_ordinary_models_do_not_load_the_in_plane_route():
     loaded = set(result.stdout.split())
     assert {"anygeometry.face_moments", "anygeometry.strict_audit"} <= loaded
     assert not loaded & {"anygeometry.in_plane_curves", "anygeometry._planar_spline_embedding"}
+
+
+def fold(h, tolerance):
+    """A smooth trim that runs down 3 m, turns and comes back beside itself; its arms are about ``2.4 h`` apart."""
+    from anygeometry.tolerance import TolerancePolicy
+    curve = iso(patch([((1 - 7 * h) * (-1) ** (i + 1) + (2 * i - 7) * h, -i * (7 - i) / 4, 0.) for i in range(8)]))
+    model, face = face_model([((1., 0., 0.), curve), ((1., 1., 0.), None), ((-1., 1., 0.), None), ((-1., 0., 0.), None)])
+    if tolerance:
+        model.set_document_settings(tolerance=TolerancePolicy(length=tolerance))
+    return model, face
+
+
+@pytest.mark.parametrize("h", [2. ** -12, 2. ** -14, 2. ** -20, 2. ** -32])
+def test_a_fold_narrower_than_the_length_tolerance_is_refused(h):
+    """Review round 16: neighbouring pieces were only kept from crossing at their joint, not from running side by side."""
+    assert problems(*fold(h, .001)) != []
+
+
+@pytest.mark.parametrize("h, tolerance", [(2. ** -6, .001), (2. ** -10, .001), (2. ** -14, None), (2. ** -20, None)])
+def test_a_fold_wider_than_the_length_tolerance_is_accepted(h, tolerance):
+    assert problems(*fold(h, tolerance)) == []
+
+
+def test_a_full_boundary_cache_serves_threads_at_once(monkeypatch):
+    """Review round 16: two misses on a full cache evicted the same entry twice (``KeyError``). Threads are switched as often
+    as possible; the overlap is not forced."""
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from anygeometry import in_plane_curves as module
+    models = [bottom(BUMP) for _ in range(4)]
+    monkeypatch.setattr(module, "certified_boundary", lambda model, face: face.id)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            for _ in range(300):
+                module._CERTIFIED.clear()
+                module._CERTIFIED.update(dict.fromkeys(range(4096)))
+                assert list(pool.map(lambda pair: module._cached_boundary(pair[0], pair[0].faces[pair[1]]), models)) \
+                    == [face for _model, face in models]
+                assert len(module._CERTIFIED) == 4096
+    finally:
+        sys.setswitchinterval(interval)
+        module._CERTIFIED.clear()
+
+
+def test_a_waterplane_point_may_be_a_one_row_array():
+    """Review round 16: as before this module."""
+    from anygeometry.hydrostatics import waterplane_frame
+    model, face = bottom(BUMP)
+    values = [face_moments(model, face, frame, waterplane_fields, clip=True) for point in ((.5, 0., 0.), [[.5, 0., 0.]])
+              for frame in (waterplane_frame(point, (1., 0., 1.)), Frame(point, (0., 1., 0.), (-1., 0., 1.)))]
+    assert values[0].any() and np.array_equal(values[0], values[2]) and np.array_equal(values[1], values[3])

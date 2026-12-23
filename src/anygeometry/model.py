@@ -6108,8 +6108,11 @@ class GeometryModel:
         from .curves import has_certified_boundary
         if has_certified_boundary(self, face):
             from .in_plane_curves import validate_in_plane_face
-            # plane faces trimmed by lines and curves of NURBS surfaces in the plane: certified, no sampling
-            return validate_in_plane_face(self, face_id)
+            # plane faces trimmed by lines and curves of NURBS surfaces in the plane: certified, and the sampled check below
+            # as for other curves (it keeps the arms of a fold apart by the length tolerance), so it still refuses what it did
+            problems = validate_in_plane_face(self, face_id)
+            if problems:
+                return problems
         if isinstance(face.surface, Plane) and all(
             isinstance(self.edges[item.edge].curve, Straight)
             for loop in loops

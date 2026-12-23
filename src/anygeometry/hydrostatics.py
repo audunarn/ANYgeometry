@@ -72,7 +72,7 @@ def waterplane_frame(point, normal=(0., 0., 1.), longitudinal=(1., 0., 0.)) -> F
     e2 = np.cross(n, e1)
     frame = Frame(point, e1, e2 / np.linalg.norm(e2), normal=n)
     exact = _exact_normal(normal)[0]
-    frame.give_plane(exact, sum(a * Fraction(float(p)) for a, p in zip(exact, point)))
+    frame.give_plane(exact, sum(a * Fraction(float(p)) for a, p in zip(exact, np.asarray(point, dtype=float).ravel())))
     return frame
 
 

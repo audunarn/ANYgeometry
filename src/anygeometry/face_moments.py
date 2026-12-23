@@ -67,7 +67,7 @@ class Frame:
         from fractions import Fraction
         if self._given is not None and self._given[1] == (self.origin.tolist(), self.normal.tolist()):
             return self._given[0]
-        normal, origin = (tuple(Fraction(float(x)) for x in vector) for vector in (self.normal, self.origin))
+        normal, origin = (tuple(Fraction(float(x)) for x in np.ravel(vector)) for vector in (self.normal, self.origin))
         return normal, sum(a * b for a, b in zip(normal, origin))
 
     @classmethod

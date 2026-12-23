@@ -2,7 +2,9 @@
 
 A bulkhead at the aft edge of a bow patch, or the centreline plane through its stem and keel, is a plane face
 bounded by ``CurveOnSurface`` edges. Such a face was accepted from 17 samples per edge; here its
-boundary is decided in exact rational arithmetic on the stored binary64 data (no approximate trims):
+boundary is decided in exact rational arithmetic on the stored binary64 data (no approximate trims). Validation asks for
+both: the sampled check follows this one and still refuses what it did (samples closer than the length tolerance, such as
+the arms of a narrow fold, which the cone test of (4) does not see; decision 246).
 
 1. Every ``CurveOnSurface`` edge becomes exact rational Bezier pieces: the pcurve's spans, cut at the
    support's knot lines, composed with the support by exact interpolation (``curve_pieces``). Exact, not the
@@ -35,6 +37,7 @@ from __future__ import annotations
 
 from fractions import Fraction as Q
 import math
+import threading
 
 import numpy as np
 
@@ -880,6 +883,7 @@ def _closed_to_rounding(boundary) -> bool:
 
 
 _CERTIFIED: dict = {}         # everything the answer depends on -> (the keyed objects, boundary)
+_CERTIFIED_LOCK = threading.Lock()
 
 
 def _cached_boundary(model, face) -> Boundary:
@@ -893,12 +897,16 @@ def _cached_boundary(model, face) -> Boundary:
            tuple(tuple((item.edge, item.forward) for item in loop) for loop in loops),
            tuple((edge.start, edge.end, *model.vertices[edge.start].position.tolist(),
                   *model.vertices[edge.end].position.tolist()) for edge in edges), model.tolerance)
-    entry = _CERTIFIED.pop(key, None)
-    if entry is None:
-        entry = (held, certified_boundary(model, face))          # held: the ids stay theirs while cached
-        while len(_CERTIFIED) >= 4096:
+    with _CERTIFIED_LOCK:
+        entry = _CERTIFIED.pop(key, None)
+        if entry is not None:
+            _CERTIFIED[key] = entry                               # now the most recently used
+            return entry[1]
+    entry = (held, certified_boundary(model, face))              # held: the ids stay theirs while cached
+    with _CERTIFIED_LOCK:
+        while len(_CERTIFIED) >= 4096 and key not in _CERTIFIED:
             del _CERTIFIED[next(iter(_CERTIFIED))]               # the least recently used
-    _CERTIFIED[key] = entry
+        _CERTIFIED[key] = entry
     return entry[1]
 
 
@@ -964,11 +972,12 @@ def moment_chart(model, face, frame):
     """The chart of ``face_moments`` on ``local_plane``, its depths below the clip plane from the exact data of both planes, and
     ``local(uv)`` the frame's coordinates without a detour through world coordinates."""
     from .face_moments import _PlaneChart
-    chart = _PlaneChart(local_plane(model, face), frame)
+    plane = local_plane(model, face)
     try:
-        base = np.array([float(Q(float(a)) - Q(float(b))) for a, b in zip(chart.origin, frame.origin)]) @ frame.axes.T
+        base = np.array([float(Q(float(a)) - Q(float(b))) for a, b in zip(plane.origin, np.ravel(frame.origin))]) @ frame.axes.T
     except OverflowError:
         raise GeometryError(f"face {face.id}: its distance from the frame's origin is out of the binary64 range") from None
+    chart = _PlaneChart(plane, frame)
     axes = np.stack((chart.u, chart.v)) @ frame.axes.T
     origin, chord, across = _local_axes(model, face)
     normal, offset = frame.exact_plane()

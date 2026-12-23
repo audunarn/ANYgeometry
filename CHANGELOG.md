@@ -19,7 +19,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
   left after the cut at 1000.
 - Plane faces trimmed by lines and curves of NURBS surfaces that lie in the plane (`CurveOnSurface` edges, e.g. a bulkhead along
-  an iso-curve of the hull patch) are now certified in exact arithmetic instead of being sampled at 17 points per edge, and have
+  an iso-curve of the hull patch) are now certified in exact arithmetic, besides the check at 17 points per edge they had, and have
   face moments; so the starboard half of the curved bow example has an enclosed volume and hydrostatics. **Changed
   results:** such a face is now refused when its boundary crosses or comes within the length tolerance of itself, leaves the
   plane by more than the surface residual, has an end farther than the length tolerance from its vertex, or cannot be decided (work
