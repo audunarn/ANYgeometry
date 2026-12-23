@@ -22,7 +22,7 @@ from ._bernstein import subbox
 __all__ = ["prove_separated"]
 
 _MAX_CELLS = 20000
-_AXES = np.eye(3)
+_AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))      # a tuple: the planning capture refuses arrays here
 
 
 class _Cell:
@@ -90,7 +90,7 @@ def _gap(a, b):
     """Largest approximate gap over the candidate directions, and that direction (from ``a`` towards ``b``)."""
     along, against = b.low - a.high, a.low - b.high
     k, m = int(np.argmax(along)), int(np.argmax(against))
-    best = max((float(along[k]), 0, _AXES[k]), (float(against[m]), 1, -_AXES[m]), key=lambda x: x[0])
+    best = max((float(along[k]), 0, _AXES[k]), (float(against[m]), 1, tuple(-x for x in _AXES[m])), key=lambda x: x[0])
     best = (best[0], best[2])
     if best[0] > 0:
         return best

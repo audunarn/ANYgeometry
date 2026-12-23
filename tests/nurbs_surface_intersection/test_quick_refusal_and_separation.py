@@ -3,6 +3,7 @@ from fractions import Fraction as Q
 import math
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from anygeometry.nurbs import NurbsSurface
@@ -134,7 +135,7 @@ def test_the_float_proposal_has_no_authority(monkeypatch, gap):
     """Every proposed plane is wrong or ties: the exact check must reject the whole proof."""
     first, second = flat(), flat(gap)
     a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
-    cells = [(x, y, _separation._AXES[2]) for x in cells_of(a) for y in cells_of(b)]
+    cells = [(x, y, np.array(_separation._AXES[2])) for x in cells_of(a) for y in cells_of(b)]
     monkeypatch.setattr(_separation, '_propose', lambda *args: cells)
     assert bool(_separation.prove_separated(a, b, 100, 32, lambda: None)) is (gap > 0)        # a tie proves nothing
     monkeypatch.setattr(_separation, '_propose', lambda *args: [(x, y, -d) for x, y, d in cells])
@@ -148,7 +149,7 @@ def test_the_final_check_is_exact(monkeypatch, swap):
                                                             for x, z in ((-2., .1), (2., .2))), ((.1, .1), (1., 1.)))
     a, b = (_Surface(SourceDefinition.capture(s), WorkCounters()) for s in (flat(.1), sheet_up))
     (low,), (high,) = cells_of(a), cells_of(b)
-    up = _separation._AXES[2]
+    up = np.array(_separation._AXES[2])
     assert (high.points @ up).min() > (low.points @ up).max()               # what a float check would accept
     pair = (b, a, [(high, low, -up)]) if swap else (a, b, [(low, high, up)])
     monkeypatch.setattr(_separation, '_propose', lambda *args: pair[2])
