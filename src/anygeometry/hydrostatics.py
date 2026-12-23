@@ -56,6 +56,7 @@ def _exact_normal(normal) -> tuple:
 
 def waterplane_frame(point, normal=(0., 0., 1.), longitudinal=(1., 0., 0.)) -> Frame:
     """The waterplane frame: ``xi`` along ``longitudinal`` projected into the plane, ``zeta`` along ``normal``."""
+    normal, point = tuple(normal), point if isinstance(point, np.ndarray) else tuple(point)
     n = np.asarray(_scaled_normal(normal))
     n = n / np.linalg.norm(n)
     given = np.asarray(longitudinal, dtype=float)
@@ -71,7 +72,7 @@ def waterplane_frame(point, normal=(0., 0., 1.), longitudinal=(1., 0., 0.)) -> F
     e2 = np.cross(n, e1)
     frame = Frame(point, e1, e2 / np.linalg.norm(e2), normal=n)
     exact = _exact_normal(normal)[0]
-    frame.given = exact, sum(a * Fraction(float(p)) for a, p in zip(exact, point))
+    frame.give_plane(exact, sum(a * Fraction(float(p)) for a, p in zip(exact, point)))
     return frame
 
 
@@ -126,9 +127,9 @@ def hydrostatics(model, faces, point, normal=(0., 0., 1.), longitudinal=(1., 0.,
                  for a, c, p in zip(raw_normal, centre, point)) / normal_length
     offset -= Fraction(float(shift))
     foot = centre - float(offset) * frame.normal
-    given = raw_normal, frame.given[1] + Fraction(float(shift)) * normal_length
+    plane = raw_normal, frame.exact_plane()[1] + Fraction(float(shift)) * normal_length
     frame = Frame(foot, frame.axes[0], frame.axes[1], normal=frame.normal)
-    frame.given = given
+    frame.give_plane(*plane)
     # clipped moments at two orders
     results = []
     def both(local):

@@ -14,7 +14,8 @@ boundary is decided in exact rational arithmetic on the stored binary64 data (no
    positive weights). Anything else refuses. Pieces within the residual are projected onto the plane.
 3. The closed boundary: every vertex is projected onto the plane, and a curve's end control is moved to its
    vertex's projection. Within a loop this moves no point of the curve by more than the end's distance from the
-   vertex, which may be at most the length tolerance. What is certified is this boundary, in such a way that the stored
+   vertex, which may be at most the length tolerance. What is certified is this boundary (in the plane: distances to the
+   stored curves are measured after their projection), in such a way that the stored
    curves can meet only near a vertex (4).
 4. That boundary is certified as in ``_planar_spline_embedding``: pieces monotone in one coordinate, neighbours
    separated by a cone at their joint, all other pairs apart by more than the length tolerance plus twice the largest
@@ -45,6 +46,7 @@ from .plane_nurbs import charge_split, depth_limit
 MAX_COMPOSED_DEGREE = 64        # e.g. a cubic pcurve across a (10, 10) patch
 MAX_NET = 1 << 17               # controls of one support reconstructed exactly
 MAX_FACE_CONTROLS = 1 << 19     # controls read in exact arithmetic for one face, all edges together
+EXACT_DEPTH = 10                # halvings before a sign is decided by isolating roots (a root between dyadic numbers)
 WEIGHT_HALVINGS = 48
 WEIGHT_RATIO = 16               # between the control weights of one piece, so that its control points stay near it
 BOXES = 1 << 16                 # as the planar spline certificate
@@ -134,11 +136,12 @@ def curve_pieces(curve, spend=lambda controls: None) -> tuple:
 
         Cut at every crossing of a knot line (touching one is no crossing). A crossing that is not found exactly is
         enclosed in a parameter interval of that width: the parts end at it on both sides."""
-        crossings = []
+        crossings, lines = [], 0
         for k, (degree, knots, count, _r0, _r1) in enumerate(axes):
             values = [h[k] / h[2] for h in net]
             inside = sorted({knot for knot in knots if min(values) < knot < max(values)})
-            if len(inside) + len(crossings) > MAX_CROSSINGS:
+            lines += len(inside)
+            if lines > MAX_CROSSINGS:
                 raise GeometryError("a curved pcurve passes too many knot lines of its support")
             for knot in inside:
                 power = _bernstein_to_power([h[k] - knot * h[2] for h in net])
@@ -305,6 +308,23 @@ def _affine(net):
 # ------------------------------------------------------------------ the closed boundary
 
 
+def _length_true_axes(n) -> tuple:
+    """``(first, second, slack)``: two rational vectors with ``first x second`` along ``n``; a length in the plane, as its two products
+    with them show it, is right up to the factor ``slack`` either way."""
+    largest = max(map(abs, n))
+    a = [float(x / largest) for x in n]
+    small = min(range(3), key=lambda k: abs(a[k]))
+    if sum(x == 0 for x in a) == 2:                              # a coordinate plane: exact
+        k = max(range(3), key=lambda i: abs(a[i]))
+        axes = [[Q(i == (k + step) % 3) for i in range(3)] for step in ((1, 2) if a[k] > 0 else (2, 1))]
+        return axes[0], axes[1], Q(1)
+    unit = np.array(a) / np.linalg.norm(a)
+    first = np.eye(3)[small] - unit[small] * unit
+    first = first / np.linalg.norm(first)
+    second = np.cross(unit, first)                               # both off by a few 2**-53 in length, angle and tilt
+    return [Q(float(x)) for x in first], [Q(float(x)) for x in second], 1 + Q(1, 2 ** 45)
+
+
 class Boundary:
     """The certified closed boundary of a plane face: per loop its pieces, homogeneous 3D nets in loop
     direction (``loops``), the loops' directions about the plane's normal (``signs``, +1 anticlockwise), whether every
@@ -413,27 +433,22 @@ def _certified_boundary(model, face) -> Boundary:
         return tuple(loops)
     result.loops = in_loops(stored)
 
-    # exact in-plane coordinates: the two axes other than the normal's largest, ordered so that anticlockwise about
-    # the normal stays anticlockwise (distances shrink, so clearances are conservative)
-    k = max(range(3), key=lambda i: abs(n[i]))
-    first, second = (k + 1) % 3, (k + 2) % 3
-    if n[k] < 0:
-        first, second = second, first
+    # in-plane coordinates by two rational axes: exact, and true to length up to ``slack``
+    first, second, slack = _length_true_axes(n)
+
     def flat(loops):
-        return tuple(tuple(tuple((h[first], h[second], h[3]) for h in net) for net in loop) for loop in loops)
+        return tuple(tuple(tuple((_dot(first, h), _dot(second, h), h[3]) for h in net) for net in loop) for loop in loops)
     moved = 2 * Q(_sqrt_up(gap2))
     clearance = length + moved
     areas = []                                                  # each loop's own scale: a small hole is no speck
     for loop in result.loops:
         points = [p for net in loop for p in _affine(net)]
         size = float(sum((max(p[i] for p in points) - min(p[i] for p in points)) ** 2 for i in range(3))) ** .5
-        areas.append(Q(float(model.tolerance.effective_area(size))) ** 2 * n[k] ** 2 / nn)
-    closed = flat(result.loops)
-    # stored curves may meet within the clearance of a vertex; the coordinates show at least |n_k| / |n| of a length
-    corners = [[tuple(joints[edge.start][i] for i in (first, second)) for _item, edge in loop]
-               + [tuple(joints[edge.end][i] for i in (first, second)) for _item, edge in loop] for loop in uses]
-    result.signs = _certify(closed, closed if _closed_to_rounding(result) else flat(in_loops(unmoved)), clearance * clearance, areas,
-                            [set(points) for points in corners], clearance * clearance * n[k] ** 2 / nn)
+        areas.append((Q(float(model.tolerance.effective_area(size))) * slack ** 2) ** 2)
+    corners = [{(_dot(first, joints[vertex]), _dot(second, joints[vertex])) for _item, edge in loop for vertex in (edge.start, edge.end)}
+               for loop in uses]
+    closed, own = (tuple(tuple(map(tuple, loop)) for loop in flat(loops)) for loops in (result.loops, in_loops(unmoved)))
+    result.signs = _certify(closed, own, (clearance * slack) ** 2, areas, corners, (clearance / slack) ** 2)
     return result
 
 
@@ -470,6 +485,39 @@ def _both_halves(piece):
     return tuple(zip(closed, closed if piece[1] is piece[0] else _halves(piece[1])))
 
 
+def _product(a, b) -> list:
+    """Bernstein coefficients of a product."""
+    from math import comb
+    m, n = len(a) - 1, len(b) - 1
+    return [sum(Q(comb(m, i) * comb(n, k - i), comb(m + n, k)) * a[i] * b[k - i] for i in range(max(0, k - n), min(m, k) + 1))
+            for k in range(m + n + 1)]
+
+
+def _signs(bernstein) -> set:
+    """The signs a polynomial takes on ``(0, 1)``, isolated zeros aside, exactly from its isolated roots."""
+    from .exact_levels import _bernstein_to_power, _roots_in_unit, _value
+    power = _bernstein_to_power(list(bernstein))
+    if not any(power):
+        return {0}
+    ends = [(Q(0), Q(0))] + sorted((low, high) for low, high, _factor in _roots_in_unit(power)) + [(Q(1), Q(1))]
+    if any(a > b for (_low, a), (b, _high) in zip(ends, ends[1:])):
+        return {1, -1}                                          # two roots not told apart: undecided
+    values = [_value(power, (a + b) / 2) for (_low, a), (b, _high) in zip(ends, ends[1:])]
+    return {1 if value > 0 else -1 for value in values if value}
+
+
+def _never_turns(net) -> bool:
+    """Whether a coordinate is strictly monotone along the homogeneous 2D net although its derivative vanishes somewhere."""
+    weights = [h[2] for h in net]
+    for k in (0, 1):
+        values = [h[k] for h in net]
+        rates = [[b - a for a, b in zip(row, row[1:])] for row in (values, weights)]
+        signs = _signs([a - b for a, b in zip(_product(rates[0], weights), _product(values, rates[1]))])
+        if len(signs) == 1 and 0 not in signs:
+            return True
+    return False
+
+
 def _within(net, limit2) -> bool:
     """Whether ``|x / w|`` stays within the square root of ``limit2`` along the homogeneous ``(x, w)`` net."""
     pending = [(net, 0)]
@@ -478,8 +526,13 @@ def _within(net, limit2) -> bool:
         outside = [x * x > limit2 * w * w for x, w in net]
         if not any(outside):
             continue
-        if outside[0] or outside[-1] or depth >= 48:             # the ends are on the curve
+        if outside[0] or outside[-1]:                            # the ends are on the curve
             return False
+        if depth >= EXACT_DEPTH:                                 # it may touch the limit: exactly
+            heights, weights = ([h[k] for h in net] for k in (0, 1))
+            if _signs([limit2 * a - b for a, b in zip(_product(weights, weights), _product(heights, heights))]) != {1}:
+                return False
+            continue
         pending.extend((half, depth + 1) for half in _halves(net))
     return True
 
@@ -491,14 +544,17 @@ def _at_a_corner(points, corners, ball2) -> bool:
 
 def _monotone(piece, corners, ball2, limit, budget):
     """Parts monotone in a coordinate, so free of self-meetings, both closed and as stored (or, as stored, at a corner)."""
-    def simple(net):
+    def monotone(net, points, depth):
+        return _monotone_in_one_coordinate(points) or depth >= EXACT_DEPTH and depth % 4 == 2 and _never_turns(net)
+
+    def simple(net, depth):
         points = _affine(net)
-        return _monotone_in_one_coordinate(points) or _at_a_corner(points, corners, ball2)
+        return monotone(net, points, depth) or _at_a_corner(points, corners, ball2)
     pending, pieces = [(piece, 0)], []
     while pending:
         current, depth = pending.pop()
         budget.spend()
-        if _monotone_in_one_coordinate(_affine(current[0])) and (current[1] is current[0] or simple(current[1])):
+        if monotone(current[0], _affine(current[0]), depth) and (current[1] is current[0] or simple(current[1], depth)):
             pieces.append(current)
             continue
         if depth >= limit:
@@ -681,7 +737,10 @@ def control_points(model, face):
         for item in loop:
             edge = model.edges[item.edge]
             if isinstance(edge.curve, CurveOnSurface):
-                points.extend([float(x) for x in point] for net in curve_pieces(edge.curve) for point in _affine(net))
+                try:
+                    points.extend([float(x) for x in point] for net in curve_pieces(edge.curve) for point in _affine(net))
+                except OverflowError:
+                    raise GeometryError(f"edge {item.edge}: a control point is out of the binary64 range") from None
             elif isinstance(edge.curve, Arc):
                 start, via, end = (model.vertices[key].position for key in (edge.start, edge.curve.via_vertex, edge.end))
                 arc = arc_frame(start, via, end)
@@ -802,8 +861,12 @@ def moment_chart(model, face, frame):
     largest = max(map(abs, normal))
     normal, offset = tuple(x / largest for x in normal), offset / largest
     size = _length(normal)
-    chart.depth = tuple(float(x) / y for x, y in ((_dot(normal, origin) - offset, size), (_dot(normal, chord), size * _length(chord)),
-                                                  (_dot(normal, across), size * _length(across))))
+    try:
+        chart.depth = tuple(float(x / Q(y)) for x, y in ((_dot(normal, origin) - offset, size),
+                                                         (_dot(normal, chord), size * _length(chord)),
+                                                         (_dot(normal, across), size * _length(across))))
+    except OverflowError:
+        raise GeometryError(f"face {face.id}: its depth below the frame's plane is out of the binary64 range") from None
     return chart
 
 

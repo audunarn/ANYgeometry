@@ -55,14 +55,18 @@ class Frame:
         # moved a plane given by a far point)
         n = np.cross(e1, e2) if normal is None else np.asarray(normal, dtype=float)
         self.axes = np.stack((e1, e2, n))
-        self.given = None                                       # the plane zeta = 0 as the caller gave it, if exactly known
+        self._given = None
+
+    def give_plane(self, normal, offset) -> None:
+        """The plane ``zeta = 0`` as the caller gave it, exactly; it holds as long as the frame is not changed."""
+        self._given = (normal, offset), (self.origin.tolist(), self.normal.tolist())
 
     def exact_plane(self) -> tuple:
         """``(normal, offset)`` in fractions: the plane ``normal . X = offset`` is ``zeta = 0``, before any unit normal or foot
-        point was rounded where the caller's own data are known (``given``)."""
+        point was rounded where the caller's own data are known (``give_plane``)."""
         from fractions import Fraction
-        if self.given is not None:
-            return self.given
+        if self._given is not None and self._given[1] == (self.origin.tolist(), self.normal.tolist()):
+            return self._given[0]
         normal, origin = (tuple(Fraction(float(x)) for x in vector) for vector in (self.normal, self.origin))
         return normal, sum(a * b for a, b in zip(normal, origin))
 
@@ -808,7 +812,10 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                          else frame.zeta(chart.evaluate(middle))[0])
                 if depth >= 0:
                     continue
-            g = fields(frame.local(chart.evaluate(uv))) * chart.jacobian(uv, n)[:, None]
+            local = frame.local(chart.evaluate(uv))
+            if in_plane:
+                local[:, 2] = chart.depth[0] + uv @ chart.depth[1:]
+            g = fields(local) * chart.jacobian(uv, n)[:, None]
             value += weighted_columns(.5 * (hi - lo) * weights, g)
         inner[k] = value if s >= 0 else -value
     total = weighted_columns(ws, inner * rates[:, other][:, None])

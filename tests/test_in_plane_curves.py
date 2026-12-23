@@ -88,7 +88,7 @@ def test_the_pieces_are_the_exact_curve():
     assert len(pieces) == 3 and all(len(net) == 4 for net in pieces)     # degree 2 + 1
     ends = [Fraction(0)] + [(k - Fraction(.1)) / (Fraction(.9) - Fraction(.1)) for k in map(Fraction, (.3, .7))] + [1]
     for net, a, b in zip(pieces, ends, ends[1:]):
-        for t in (Fraction(0), Fraction(1, 3), Fraction(1)):
+        for t in (Fraction(k, 7) for k in range(8)):                       # more than twice the degree
             rows = list(net)
             while len(rows) > 1:
                 rows = [tuple((1 - t) * x + t * y for x, y in zip(p, q)) for p, q in zip(rows, rows[1:])]
@@ -101,7 +101,7 @@ def test_a_transformed_curve_has_transformed_pieces():
     matrix = ((0., -1., 0., 3.), (1., 0., 0., 4.), (0., 0., 1., 5.), (0., 0., 0., 1.))
     surface = patch(BUMP)
     moved, stored = curve_pieces(iso(surface, transform=matrix)), curve_pieces(iso(surface))
-    assert [tuple(-h[1] + 3 * h[3] for h in net) for net in stored] == [tuple(h[0] for h in net) for net in moved]
+    assert [[(-y + 3 * w, x + 4 * w, z + 5 * w, w) for x, y, z, w in net] for net in stored] == [list(net) for net in moved]
 
 
 @pytest.mark.parametrize("weights", [None, (1., 3., .5)])
@@ -1123,3 +1123,128 @@ def test_a_plane_with_an_extreme_origin_is_a_typed_refusal():
     assert problems(model, face) != []
     with pytest.raises(GeometryError):
         area(model, face)
+
+
+# ------------------------------------------------------------------ review round 13
+
+
+@pytest.mark.parametrize("d, gap", [(6 * 2. ** -8, 2. ** -53), (2. ** -52, 0.)])
+def test_a_retrace_is_not_hidden_by_an_end_moved_by_rounding(d, gap):
+    ys = (3 * d, 1. + d, -d, 1. - 3 * d)                                   # through (0, 1/2) three times
+    curve = iso(patch([(0., y, 0.) for y in ys]))
+    start = -6 * d if gap == 0. else ys[0]
+    model, face = face_model([((0., ys[-1], 0.), curve), ((-1., ys[-1], 0.), None), ((-1., start, 0.), None), ((-gap, start, 0.), None)])
+    assert any("not certified" in problem for problem in problems(model, face))
+
+
+def on_slope(x, y):
+    return x, y, y                                                          # an isometry in x, a stretch by sqrt(2) in y
+
+
+def test_lengths_on_a_tilted_plate_are_lengths_in_space():
+    """Clearance of a hole and distance of a crossing from its joint, both 1.13 to 1.3 times the tolerance or so in space
+    but not in a projection."""
+    from anygeometry.tolerance import TolerancePolicy
+    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 1.))
+    corners = [on_slope(*p) for p in ((1., 0.), (1., 1.), (0., 1.), (0., 0.))]
+    for gap, valid in ((.0008, True), (.0006, False)):                      # 1.13 mm and 0.85 mm for a tolerance of 1 mm
+        hole = [(on_slope(*p), None) for p in ((.2, gap), (.2, .6), (.8, .6), (.8, gap))]
+        model, face = face_model([(corners[0], iso(patch([corners[3], corners[0]]))), *((c, None) for c in corners[1:])], plane,
+                                 holes=(hole,))
+        model._tolerance = TolerancePolicy(length=.001)
+        assert (problems(model, face) == []) is valid
+    g = 2. ** -32
+    curve = iso(patch([on_slope(0., -g), on_slope(1., .18)]))               # crosses y = 0 at x = 1.29e-9
+    model, face = face_model([(on_slope(1., .18), curve), (corners[0], None), (corners[3], None)], plane)
+    assert problems(model, face) == []
+
+
+@pytest.mark.parametrize("slope", [0., .25])
+def test_a_straight_edge_that_pauses_between_dyadic_parameters(slope):
+    """x = ((3 t - 1)**3 + 1) / 8 stops for an instant at t = 1/3 and goes on: strictly monotone, though no halving shows it."""
+    row = [(x / 8, slope * x / 8, 0.) for x in (0., 3., -3., 9.)]
+    end = row[-1]
+    model, face = face_model([(end, iso(patch(row))), ((end[0], 1., 0.), None), ((0., 1., 0.), None),
+                              ((0., 0., 0.), None)])
+    expected = end[0] * (1. - end[1] / 2)
+    assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(expected, rel=1e-13)
+
+
+def test_a_curve_that_turns_back_between_dyadic_parameters_is_refused():
+    row = [(x, 0., 0.) for x in (1., -1., 2., 4.)]                          # x has a minimum inside: a straight edge run over twice
+    model, face = face_model([(row[-1], iso(patch(row))), ((4., 1., 0.), None), ((1., 1., 0.), None), (row[0], None)])
+    assert any("stop or turn back" in problem for problem in problems(model, face))
+
+
+def test_a_curve_that_touches_the_surface_residual_between_dyadic_parameters():
+    residual = 2. ** -26
+    for factor, valid in ((1., True), (1. + 2. ** -40, False)):
+        model, face = bottom([(0., 0., 0.), (.25, 0., 9 * residual / 4 * factor), (.75, 0., 0.), (1., 0., 0.)])     # its height peaks at t = 1/3
+        model.set_document_settings(tolerance=replace(model.tolerance, surface_residual=residual))
+        assert (problems(model, face) == []) is valid
+
+
+def test_the_knot_line_limit_counts_knot_lines():
+    grid = [0., *(k / 2048 for k in range(1, 514)), 1.]                     # 513 lines, each crossed twice
+    curve = CurveOnSurface(flat_patch((0., *grid, 1.)), NurbsCurve(2, (0.,) * 3 + (1.,) * 3, ((0., 0.), (1., .5), (0., 1.))))
+    model, face = face_model([((0., 1., 0.), curve), ((-1., 1., 0.), None), ((-1., 0., 0.), None), ((0., 0., 0.), None)])
+    assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(4 / 3, rel=1e-12)
+
+
+def test_control_points_out_of_range_refuse_typed():
+    from anygeometry.in_plane_curves import control_points
+    stretch = ((1e308, 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    model, face = face_model([((0., 1., 0.), iso(patch([(0., 0., 0.), (2.5, .5, 0.), (0., 1., 0.)]), transform=stretch)),
+                              ((-1., 1., 0.), None), ((-1., 0., 0.), None), ((0., 0., 0.), None)])
+    assert problems(model, face) != []
+    with pytest.raises(GeometryError):
+        control_points(model, model.faces[face])
+
+
+def test_a_long_overlap_above_a_tight_area_tolerance_is_not_cleared():
+    from anygeometry.tolerance import TolerancePolicy
+    long, width = 1000., 2e-12
+    model, face = face_model([((long, 0., 0.), iso(patch([(0., 0., 0.), (long, 0., 0.)]))), ((long, 2., 0.), None), ((0., 2., 0.), None),
+                              ((0., 0., 0.), None)])
+    model._tolerance = TolerancePolicy(relative_area=1e-18)
+    ids = [model.add_point(x, y, 0.) for x, y in ((.1, -1.), (long - .1, -1.), (long - .1, width), (.1, width))]
+    other = model.add_face([model.add_line(ids[k], ids[(k + 1) % 4]) for k in range(4)], surface=FLAT)
+    # the pair alone: the whole audit takes minutes on an edge that runs along a curve
+    from anygeometry.audit import AuditCollector, AuditContext, AuditScope
+    from anygeometry.strict_audit import _StrictAuditState
+    key = model.model_id, model.revision
+    state = _StrictAuditState(model, AuditContext(*key, AuditScope.FULL_MODEL), AuditCollector(*key))
+    assert not model.validate_topology() and not state.classify_face_face(("face", face), ("face", other)).classified
+
+
+def test_a_frame_moved_after_it_was_made_clips_where_it_is():
+    from anygeometry.hydrostatics import waterplane_frame
+    model, faces = box()
+    point = np.array([0., 0., .5])
+    frame = waterplane_frame(point)
+    assert face_moments(model, faces[0], frame, waterplane_fields, 24, True)[0] == 0.
+    point[2] = 1.5                                                         # the frame shares this array, as it always did
+    assert frame.zeta([[0., 0., 1.]])[0] == -.5
+    assert abs(face_moments(model, faces[0], frame, waterplane_fields, 24, True)[0]) == pytest.approx(1., rel=1e-14)
+
+
+def test_a_clipped_flux_does_not_depend_on_where_the_clip_plane_is_given():
+    from anygeometry.face_moments import volume_fields
+    from anygeometry.hydrostatics import waterplane_frame
+    model, face = bottom([(0., 0., 0.), (1., 0., 0.)])
+    near, far = (face_moments(model, face, waterplane_frame((a, -a, .05), (1., 1., 1.)), volume_fields, 24, True)[0]
+                 for a in (0., 2. ** 52))
+    assert near == pytest.approx(-.05 ** 3 / 18, rel=1e-12) and far == pytest.approx(near, rel=1e-12)
+
+
+def test_an_extreme_clip_plane():
+    from anygeometry.hydrostatics import waterplane_frame
+    model, face = bottom([(0., 0., 0.), (1., 0., 0.)])
+    frame = waterplane_frame((1.1e308, 1.1e308, 0.), (1., 1., 1.))
+    value = face_moments(model, face, frame, lambda local: np.ones((len(local), 1)), 24, True)[0]
+    assert value == pytest.approx(1 / math.sqrt(3.), rel=1e-14)
+
+
+def test_a_waterplane_normal_may_be_an_iterator():
+    from anygeometry.hydrostatics import waterplane_frame
+    assert waterplane_frame((0., 0., 0.), iter((0., 0., 1.))).normal.tolist() == [0., 0., 1.]
