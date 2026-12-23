@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- An interrupt (Ctrl-C) around the end of a commit leaves the model whole (owner decision 242). An edit that is
+  undone also gets its old `last_change_set` and spatial index back; the index could keep the undone edit. An
+  interrupt between the commit and the first change hook no longer keeps the hooks from hearing of the edit,
+  and one just before the first hook no longer leaves the model refusing every later edit. The interrupt
+  still reaches the caller. A second Ctrl-C during the call of the hooks can still skip hooks.
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
   when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a

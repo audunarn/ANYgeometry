@@ -110,6 +110,8 @@ class _TransactionJournal:
     failure: BaseException | None = None
     allocator_state_before: tuple[dict[str,int],dict[str,int]] | None = None
     exact_allocator_rollback: bool = False
+    published_before: tuple = ()
+    told: list[bool] = field(default_factory=lambda: [False])
 
     def capture_entity(self, key: EntityKey, value: object = _MISSING) -> None:
         self.entity_before.setdefault(key, value)
@@ -119,6 +121,28 @@ class _TransactionJournal:
         self, namespace: str, key: Hashable, value: object = _MISSING
     ) -> None:
         self.mapping_before.setdefault((namespace, key), value)
+
+
+def announce_change(model, hooks, change_set, told) -> None:
+    """Call the change hooks of a published edit; an ordinary exception of one hook is ignored.
+
+    ``told[0]`` becomes true right before the first call. If an interrupt (Ctrl-C) arrives earlier, the
+    caller announces once more and then lets the interrupt through: the edit stays, so the hooks must hear
+    of it. A second interrupt during that call can still skip hooks.
+    """
+    from .r4_trim_membership import observing_change
+    try:
+        model._notifying_hooks = True       # inside the try: an interrupt may not leave it set
+        with observing_change():            # hooks run outside the publication scope
+            for hook in tuple(hooks):
+                try:
+                    told[0] = True; hook(change_set)    # Python takes no interrupt between the two
+                except Exception:
+                    # A consumer callback cannot make a valid commit partial or keep other observers
+                    # from running.
+                    continue
+    finally:
+        model._notifying_hooks = False
 
 
 class TopologyTransaction(AbstractContextManager["TopologyTransaction"]):

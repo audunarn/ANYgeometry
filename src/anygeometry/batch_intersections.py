@@ -68,7 +68,7 @@ from .predicates import IntersectionDimension, IntersectionKind, qualified_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
-from .transactions import AABBChange, ChangeSet
+from .transactions import AABBChange, ChangeSet, announce_change
 from .definition_binding import definition_checksum
 
 
@@ -424,34 +424,29 @@ def _publish_topology(model, snapshot, plan):
         return
     # As GeometryModel.restore_design: collect the committed change set, complete the publication,
     # then notify the owner's hooks once with the final change set.
-    events = []
+    events, told = [], [False]
+    extensions = getattr(model, "_serialization_extensions", None)
     hooks = model._change_hooks
     model._change_hooks = [events.append]
     try:
-        model.restore_topology(snapshot)
-    finally:
-        model._change_hooks = hooks
-    _record_publication(model, plan)
-    if not events:
-        return
-    change_set = _certified_change_set(events[0], plan)
-    model._last_change_set = change_set
-    _notify_hooks(model, hooks, change_set)
-
-
-def _notify_hooks(model, hooks, change_set):
-    """Call the hooks with a committed change set; an ordinary exception of one hook is ignored."""
-    from .r4_trim_membership import observing_change
-    try:
-        model._notifying_hooks = True
-        with observing_change():           # hooks run outside the publication scope
-            for hook in tuple(hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
-    finally:
-        model._notifying_hooks = False
+        try:
+            model.restore_topology(snapshot)
+        finally:
+            model._change_hooks = hooks
+        _record_publication(model, plan)
+        if not events:
+            return
+        change_set = _certified_change_set(events[0], plan)
+        model._last_change_set = change_set
+        announce_change(model, hooks, change_set, told)
+    except BaseException as error:
+        if events and not told[0] and not isinstance(error, Exception):
+            # Interrupted between the publication and the hooks: the edit stays, so they must hear of it.
+            if getattr(model, "_serialization_extensions", None) is extensions:
+                _record_publication(model, plan)
+            model._last_change_set = _certified_change_set(events[0], plan)
+            announce_change(model, hooks, model._last_change_set, told)
+        raise
 
 
 def _context_forces_exact():
@@ -5082,7 +5077,7 @@ def _apply_intersections(model, plan, *, policy):
             else:_seals[model]=saved_seal
         raise
     if staged_epoch and model.revision!=before:
-        _notify_hooks(model,hooks,model._last_change_set)
+        model._announce(hooks,model._last_change_set)
     return result
 
 

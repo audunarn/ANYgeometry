@@ -60,6 +60,7 @@ from .surfaces import (
     closest_uv,
 )
 from .transactions import (
+    announce_change,
     AABBChange,
     ChangeHook,
     ChangeSet,
@@ -666,17 +667,7 @@ class GeometryModel:
             feature_history_changed=True,
         )
         self._last_change_set = change_set
-        self._notifying_hooks = True
-        try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+        self._announce(self._change_hooks, change_set)
 
     def set_document_settings(
         self,
@@ -764,17 +755,7 @@ class GeometryModel:
             document_settings_changed=True,
         )
         self._last_change_set = change_set
-        self._notifying_hooks = True
-        try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+        self._announce(self._change_hooks, change_set)
 
     @property
     def groups(self) -> Mapping[str, frozenset[EntityRef]]:
@@ -947,6 +928,16 @@ class GeometryModel:
         except ValueError:
             pass
 
+    def _announce(self, hooks, change_set) -> None:
+        """Tell the hooks of an edit published without a transaction, also if an interrupt comes first."""
+        told = [False]
+        try:
+            announce_change(self, hooks, change_set, told)
+        except BaseException:
+            if not told[0]:
+                announce_change(self, hooks, change_set, told)
+            raise
+
     def _enter_transaction(self) -> None:
         if self._notifying_hooks:
             raise GeometryError("change hooks are read-only observers")
@@ -957,6 +948,8 @@ class GeometryModel:
                 replacement_log_start=len(self._replacements),
                 spatial_index_before=self._spatial_index,
                 allocator_state_before=(dict(self._next_id),dict(self._next_structural_id)),
+                published_before=(self._last_change_set,
+                                  self._last_structural_validation_diagnostics),
             )
             self._transaction_journal = journal
             # A material domain still being built may read this edit's
@@ -1017,6 +1010,8 @@ class GeometryModel:
                 # (decision 235 (coordinator)).
                 if self._transaction_journal is journal:
                     self._rollback_transaction(journal)
+                elif not journal.told[0]:           # interrupted between the publication and the hooks
+                    announce_change(self, self._change_hooks, self._last_change_set, journal.told)
                 raise
         finally:
             self._transaction_journal = None
@@ -1879,6 +1874,7 @@ class GeometryModel:
             if journal.spatial_index_before is _MISSING
             else journal.spatial_index_before
         )
+        self._last_change_set, self._last_structural_validation_diagnostics = journal.published_before
         # High-water marks deliberately remain at their highest allocation.
         self._revision = journal.revision_before
         journal.rolling_back = False
@@ -2022,6 +2018,8 @@ class GeometryModel:
                 *journal.changed,
                 *journal.spatial_updates,
             }
+            # The tree is edited in place: after a rollback from here on it is built again.
+            journal.spatial_index_before = None
             for key in sorted(reconcile):
                 after_bounds = self._entity_bounds(key)
                 if after_bounds is None:
@@ -2073,19 +2071,7 @@ class GeometryModel:
             # join the just-committed journal recursively corrupts revision
             # and ChangeSet boundaries.
             self._transaction_journal = None
-            self._notifying_hooks = True
-            try:
-                from .r4_trim_membership import observing_change
-                with observing_change():           # hooks run outside the publication scope
-                    for hook in tuple(self._change_hooks):
-                        try:
-                            hook(change_set)
-                        except Exception:
-                            # A consumer callback cannot make a valid commit
-                            # partial or prevent other observers from running.
-                            continue
-            finally:
-                self._notifying_hooks = False
+            announce_change(self, self._change_hooks, change_set, journal.told)
 
     # ------------------------------------------------------------------
     # replacement log
@@ -2688,17 +2674,7 @@ class GeometryModel:
             spatial_updates=tuple(sorted(changed_geometry)),
         )
         self._last_change_set = change_set
-        self._notifying_hooks = True
-        try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+        self._announce(self._change_hooks, change_set)
 
     def _restore_topology_unchecked(self, snapshot: Mapping[str, object]) -> None:
         """Decode into an unpublished staging model."""
@@ -2860,17 +2836,7 @@ class GeometryModel:
             # Feature intent is outside compact topology key space, but it is
             # still one document mutation.  Publish the already-committed
             # ChangeSet exactly once after both halves are installed.
-            self._notifying_hooks = True
-            try:
-                from .r4_trim_membership import observing_change
-                with observing_change():           # hooks run outside the publication scope
-                    for hook in tuple(original_hooks):
-                        try:
-                            hook(change_set)
-                        except Exception:
-                            continue
-            finally:
-                self._notifying_hooks = False
+            self._announce(original_hooks, change_set)
 
     def __copy__(self):
         """Refuse a shallow copy: it would share every private store but not the units."""
