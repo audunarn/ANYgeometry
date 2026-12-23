@@ -1,4 +1,5 @@
 """Original-domain success cannot grant a current child's reference scope."""
+from contextlib import contextmanager
 from dataclasses import replace
 
 import numpy as np
@@ -184,9 +185,20 @@ def test_transient_callback_changes_cannot_replace_the_authenticated_child(monke
     stage={'original':False,'changed':False}
     reconstruct=owner._original_domain
 
+    @contextmanager
+    def unlocked_origin():
+        # The model's arrays are read-only; a raw change has to unlock this one first.
+        origin=original_face.surface.origin
+        origin.flags.writeable=True
+        try:
+            yield origin
+        finally:
+            origin.flags.writeable=False
+
     def restore():
         model._faces[left]=original_face
-        original_face.surface.origin[:]=saved_origin
+        with unlocked_origin() as origin:
+            origin[:]=saved_origin
 
     def reconstruct_with_callback(definition,check):
         stage['original']=True
@@ -201,7 +213,8 @@ def test_transient_callback_changes_cannot_replace_the_authenticated_child(monke
                 model._faces[left]=replace(original_face,loop=model.faces[right].loop,
                                            holes=model.faces[right].holes)
             else:
-                original_face.surface.origin[2]=1
+                with unlocked_origin() as origin:
+                    origin[2]=1
         elif not stage['original'] and stage['changed']:
             restore()
         return False

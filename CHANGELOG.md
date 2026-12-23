@@ -4,6 +4,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed behaviour:** a point or a face's surface can no longer be written in place in a model that has been
+  through one of these (owner decision 257): a rolled-back transaction; `restore_topology`, `restore_design`
+  or `clone`; an undone or replayed feature; `apply_intersections`, `apply_plane_split` or `apply_volume_cut`;
+  `clone_prepared_geometry`, `set_prepared_face_corners` or `declare_prepared_sheet`; a translational ring
+  imprint and its prepared copy; `copy_entities`, `insert_model`, `mirror_entities` or a pattern. The arrays
+  are read-only there, as in every other model: such a write now raises
+  `ValueError: assignment destination is read-only`. It used to pass silently and moved the geometry with no
+  new revision and no call of a change hook. After `restore_model_transfer` the same holds for two derived
+  arrays of an extruded surface; the others were read-only already. After a rollback the model holds the same
+  records as before the transaction, not copies. Results are the same.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
   topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
   through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m. The
