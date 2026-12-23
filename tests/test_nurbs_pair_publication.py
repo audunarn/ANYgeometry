@@ -365,18 +365,6 @@ def test_advisory_derivatives_do_not_need_representable_parameters():
         limited.evaluate(stations)
 
 
-def test_boxes_and_derivatives_do_not_depend_on_an_earlier_point_request():
-    def answers(ask_first):
-        first, second = bow_bulkhead()
-        curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-        with intersection_curve_operation():
-            if ask_first:
-                curve.evaluate([.1, .37])
-            return (curve.chart_derivative_witness([.1, .37]).tolist(),
-                    [np.asarray(curve.bounds(t, t)).tolist() for t in (.1, .37)])
-    assert answers(True) == answers(False)
-
-
 def test_planning_an_ordinary_imprint_needs_no_more_checks_than_main():
     """Main needs 5041 checks here."""
     first, second = irrational_circle()

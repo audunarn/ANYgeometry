@@ -269,13 +269,16 @@ class NurbsIntersectionCurve:
             def evaluate_many(context, parameters):
                 from ._evaluate import require_parameters
                 return require_parameters(context._certified_many(parameters))
-            def _certified_many(context, parameters, box_only=False):
+            def _certified_many(context, parameters, box_only=False, reuse_points=False):
                 """Points whose box qualifies; without float64 parameters where none were found.
 
-                With ``box_only`` no parameters are looked for. Those records have a cache of their own, so a
-                box or a derivative does not depend on earlier point requests.
+                With ``box_only`` no parameters are looked for. Those records have a cache of their own, so that
+                neither a published point nor a single-point box depends on which of them was asked for first.
+                ``reuse_points`` takes the record of an evaluated point where there is one (derivatives).
                 """
                 cache = box_cache if box_only else point_cache
+                def known(value):
+                    return reuse_points and point_cache.get(value) or cache.get(value)
                 requests = []
                 values = []
                 for value in parameters:
@@ -291,7 +294,7 @@ class NurbsIntersectionCurve:
                 missing = []
                 pending = set()
                 for value,request in zip(values,requests):
-                    if value not in cache and value not in pending:
+                    if known(value) is None and value not in pending:
                         missing.append((value,request)); pending.add(value)
                 args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started,box_only=box_only)
                 if not missing:
@@ -305,7 +308,7 @@ class NurbsIntersectionCurve:
                 for (value,request),point in zip(missing,output):
                     cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
                 # No caller-visible mutable record is ever the cached authority.
-                issued = tuple(ArcEvaluation(*cache[value]) for value in values)
+                issued = tuple(ArcEvaluation(*known(value)) for value in values)
                 tick()
                 if len(cache) > 16384:
                     cache.clear()
@@ -320,7 +323,7 @@ class NurbsIntersectionCurve:
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
                     values.append(exact_parameter(parameter))
-                points = context._certified_many(values,box_only=True)
+                points = context._certified_many(values,box_only=True,reuse_points=True)
                 output = []
                 for value,point in zip(values,points):
                     tick()
