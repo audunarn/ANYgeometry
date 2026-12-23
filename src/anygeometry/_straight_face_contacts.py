@@ -9,6 +9,10 @@ reports crossings next to a curved side as clear and a segment lying in a ruled 
 
 A face's boundary is read in a flat chart (the plane itself, or the unrolled cylinder). Membership is ray
 parity against the true curves, closed: a point within the band of the boundary is in the material.
+
+A contact is a matter of distance. A crossing segment is within tolerance of the support over one short stretch,
+``tolerance / sine`` to each side of the crossing and cut at the segment's own ends; only that stretch is held
+against the material. A width along the segment is never used as a width beside it.
 """
 
 from __future__ import annotations
@@ -282,6 +286,62 @@ class _Chart:
         return stretches, points
 
 
+def _closest_to(a0, a1, b0, b1) -> tuple[float, float]:
+    """The distance between two segments, and the fraction along the first where it is reached."""
+
+    u, v, gap = a1 - a0, b1 - b0, b0 - a0
+    squared_u = float(u @ u)
+
+    def fraction(point):
+        return 0.0 if squared_u == 0.0 else min(1.0, max(0.0, float((point - a0) @ u) / squared_u))
+
+    found = [(_segment_distance(a0, b0, b1), 0.0), (_segment_distance(a1, b0, b1), 1.0),
+             (_segment_distance(b0, a0, a1), fraction(b0)), (_segment_distance(b1, a0, a1), fraction(b1))]
+    normal = np.cross(u, v)
+    squared = float(normal @ normal)
+    if squared > 1.0e-18 * squared_u * float(v @ v):
+        along = float(np.cross(gap, v) @ normal) / squared
+        other = float(np.cross(gap, u) @ normal) / squared
+        if 0.0 <= along <= 1.0 and 0.0 <= other <= 1.0:
+            found.append((abs(float(gap @ normal)) / sqrt(squared), along))
+    return min(found)
+
+
+def _meets_square(first, second) -> bool:
+    """Whether the segment from ``first`` to ``second`` has a point in the unit square."""
+
+    low, high = 0.0, 1.0
+    for a, b in zip(first, second):
+        if a == b:
+            if not 0.0 <= a <= 1.0:
+                return False
+            continue
+        enter, leave = sorted((-a / (b - a), (1.0 - a) / (b - a)))
+        low, high = max(low, enter), min(high, leave)
+    return low <= high
+
+
+def _met(board, chart, segment, low, high, crossing):
+    """The contact of ``[low, high]``, the stretch of a crossing segment within tolerance of the support."""
+
+    tolerance = segment.tolerance
+    at = min(high, max(low, crossing))
+
+    def image(parameter):
+        return chart(segment.start + parameter * segment.vector)
+
+    state = board.state(image(at), tolerance)
+    first, second = image(low), image(high)
+    if float(np.linalg.norm(second - first)) > 2.0 * tolerance:
+        stretches, points = board.intervals(first, second, tolerance)
+        if len(stretches) + len(points) > 1:
+            raise _Unsettled                                    # in and out of the material within tolerance
+        if state == "out" and (stretches or points):            # the material is met beside the crossing
+            local = points[0] if points else min(stretches[0], key=lambda item: abs(low + item * (high - low) - at))
+            return [("point", low + local * (high - low), "on")]
+    return [] if state == "out" else [("point", at, state)]
+
+
 # --- supports -------------------------------------------------------------------------------------------------
 
 def _apart(geometry, face, segment) -> bool:
@@ -387,7 +447,10 @@ def _plane(geometry, face, segment):
                 via = geometry.vertex_position(curve.via_vertex)
                 # A nearly straight arc has a huge radius, and its evaluated circle is then not sharp enough.
                 if (frame.radius * 64.0 * _EPSILON > tolerance
-                        or abs(float(np.linalg.norm(via - frame.center)) - frame.radius) > tolerance):
+                        or abs(float(np.linalg.norm(via - frame.center)) - frame.radius) > tolerance
+                        # The whole circle, not just its three points, lies in the plane.
+                        or off(frame.center) > tolerance
+                        or frame.radius * hypot(float(frame.e1 @ unit), float(frame.e2 @ unit)) > tolerance):
                     return None
                 defining = [*ends, via]
                 piece = _Circular(chart(frame.center), frame.radius * flat(frame.e1), frame.radius * flat(frame.e2),
@@ -410,6 +473,10 @@ def _plane(geometry, face, segment):
                 if float(np.linalg.norm(piece.point(parameter) - chart(point))) > tolerance:
                     return None
             pieces.append(piece)
+            # Close what is left between the curve's end and the vertex it shares with the next edge.
+            for parameter, point in ((0.0, ends[0]), (1.0, ends[1])):
+                if np.any(piece.point(parameter) != chart(point)):
+                    pieces.append(_Line(piece.point(parameter), chart(point)))
         loops.append(pieces)
     board = _Chart(loops)
 
@@ -423,9 +490,13 @@ def _plane(geometry, face, segment):
     sine = abs(float(heights[1] - heights[0])) / size / segment.length
     if sine <= PLANE_SINE:
         raise _Unsettled
-    parameter = float(min(Fraction(1), max(Fraction(0), heights[0] / (heights[0] - heights[1]))))
-    state = board.state(chart(segment.start + parameter * segment.vector), tolerance / sine)
-    return [] if state == "out" else [("point", parameter, state)]
+    step = heights[1] - heights[0]
+    bound = Fraction(tolerance) * Fraction(size)
+    near_low, near_high = sorted(((-bound - heights[0]) / step, (bound - heights[0]) / step))
+    low, high = max(Fraction(0), near_low), min(Fraction(1), near_high)
+    if low > high:
+        return []                                               # ends short of the plane
+    return _met(board, chart, segment, float(low), float(high), float(-heights[0] / step))
 
 
 def _cylinder(geometry, face, segment):
@@ -470,7 +541,10 @@ def _cylinder(geometry, face, segment):
                 frame = geometry.arc_frame(oriented.edge)
                 centre = cylindrical(frame.center)
                 turn = float(np.cross(frame.e1, frame.e2) @ axis)
-                if (centre[2] > tolerance or abs(abs(turn) - 1.0) * radius > tolerance
+                # How far the arc's circle leaves its parallel: its radius times the sine of its tilt.
+                tilt = frame.radius * hypot(float(frame.e1 @ axis), float(frame.e2 @ axis))
+                via = cylindrical(geometry.vertex_position(curve.via_vertex))
+                if (centre[2] > tolerance or tilt > tolerance or abs(via[1] - ends[0][1]) > tolerance
                         or abs(frame.radius - radius) > tolerance or abs(ends[0][1] - ends[1][1]) > tolerance):
                     return None                                 # not a circle about the axis
                 sweep = frame.sweep if turn > 0 else -frame.sweep
@@ -483,11 +557,15 @@ def _cylinder(geometry, face, segment):
             stop = np.asarray((radius * end_angle, ends[1][1]))
             if previous is not None and float(np.linalg.norm(start - previous[1])) > tolerance:
                 return None
+            if previous is not None and np.any(previous[1] != start):
+                pieces.append(_Line(previous[1], start))        # no gap between one edge and the next
             first_point = start if first_point is None else first_point
             pieces.append(_Line(start, stop))
             previous = (end_angle, stop)
         if float(np.linalg.norm(previous[1] - first_point)) > tolerance:
             return None                                         # goes round the cylinder
+        if np.any(previous[1] != first_point):
+            pieces.append(_Line(previous[1], first_point))
         if bounds is None:
             low = min(float(piece.first[0]) for piece in pieces) / radius
             high = max(float(piece.first[0]) for piece in pieces) / radius
@@ -523,20 +601,29 @@ def _cylinder(geometry, face, segment):
         if not any(abs(item - radius) <= GRAZE * tolerance for item in rho) and not 0.0 <= nearest <= 1.0:
             return []
         raise _Unsettled
-    half = sqrt((radius - closest) * (radius + closest) / a)
+    def reach(rho_at):
+        return sqrt(max(0.0, (rho_at - closest) * (rho_at + closest)) / a)
+
+    half, inner, outer = reach(radius), reach(radius - tolerance), reach(radius + tolerance)
+    middle = 0.5 * (bounds[0] + bounds[1])
     found = []
-    for parameter in (nearest - half, nearest + half):
-        slack = GRAZE * tolerance / segment.length
-        if not -slack <= parameter <= 1.0 + slack:
+    for side in (-1.0, 1.0):
+        parameter = nearest + side * half
+        low, high = sorted((nearest + side * inner, nearest + side * outer))
+        low, high = max(0.0, low), min(1.0, high)               # the stretch within tolerance of the wall
+        if low > high:
             continue
         spot = across + parameter * motion
         sine = abs(float(spot @ motion)) / (float(np.linalg.norm(spot)) * segment.length)
-        if sine <= CURVED_SINE:
-            raise _Unsettled
-        parameter = min(1.0, max(0.0, parameter))
-        state = board.state(unrolled(segment.start + parameter * segment.vector), tolerance / sine)
-        if state != "out":
-            found.append(("point", parameter, state))
+        if sine <= CURVED_SINE or ((high - low) * segment.length) ** 2 > 2.0 * radius * tolerance:
+            raise _Unsettled                                    # too long to be straight when unrolled
+        reference = near(cylindrical(segment.start + parameter * segment.vector)[0], middle)
+
+        def chart(point, reference=reference):
+            angle, height, _rho = cylindrical(point)
+            return np.asarray((radius * near(angle, reference), height))
+
+        found += _met(board, chart, segment, low, high, parameter)
     return found
 
 
@@ -681,20 +768,33 @@ def _patch(geometry, face, segment):
             continue
         spot = p00 + u * b + v * c + u * v * d
         parameter = float((spot - segment.start) @ segment.vector) / segment.length ** 2
-        slack = margin / segment.length
-        if not -slack <= parameter <= 1.0 + slack:
-            continue
         across = np.cross(b + v * d, c + u * d)
         sine = abs(float(across @ segment.vector)) / (float(np.linalg.norm(across)) * segment.length)
+        # Within tolerance of the surface this far to each side of the crossing: the flatter, the farther.
+        reach = tolerance / (max(sine, _EPSILON) * segment.length)
+        low, high = max(0.0, parameter - reach), min(1.0, parameter + reach)
+        if low > high:
+            continue                                            # ends short of the surface
         if not sine > CURVED_SINE:
             raise _Unsettled
-        if any(_segment_distance(spot, first, second) <= tolerance / sine for first, second in sides):
+        # Over this stretch the surface is its tangent plane, if the twist is below tolerance there.
+        if (tolerance / sine) ** 2 * float(np.linalg.norm(d)) > tolerance * float(np.linalg.norm(across)):
+            raise _Unsettled
+        ends = [segment.start + item * segment.vector for item in (low, high)]
+        gap, fraction = min(_closest_to(ends[0], ends[1], first, second) for first, second in sides)
+        at = min(high, max(low, parameter))
+        if gap <= tolerance:
             state = "on"
-        elif 0.0 < u < 1.0 and 0.0 < v < 1.0:
-            state = "in"
+            here = segment.start + at * segment.vector
+            if min(_segment_distance(here, first, second) for first, second in sides) > tolerance:
+                at = low + fraction * (high - low)              # met beside the crossing: report it there
         else:
-            continue
-        found.append(("point", min(1.0, max(0.0, parameter)), state))
+            tangents = np.column_stack((b + v * d, c + u * d))
+            images = [np.asarray((u, v)) + np.linalg.lstsq(tangents, end - spot, rcond=None)[0] for end in ends]
+            if not _meets_square(*images):
+                continue
+            state = "in"
+        found.append(("point", at, state))
     return found
 
 
