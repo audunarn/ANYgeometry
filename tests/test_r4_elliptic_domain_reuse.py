@@ -47,6 +47,15 @@ def native_classes(monkeypatch):
     assert ep._native_values() and al._setup_native()
 
 
+@pytest.fixture(autouse=True)
+def walk_only(monkeypatch):
+    """These tests are about the exact walk and what it reuses, so every query goes to it: the kept boxes that answer
+    repeated points inside a face without a walk (``r4_loop_cover``, tests/test_r4_loop_cover.py) are set aside."""
+    from anygeometry.r4_loop_cover import CoverUse
+
+    monkeypatch.setattr(CoverUse, "of", classmethod(lambda cls, model, face_id: None))
+
+
 def _ellipse(z, tilt, start, sweep):
     return EllipticArc((0., 0., z), (1., 0., tilt), (0., 1., 0.), start, sweep)
 
