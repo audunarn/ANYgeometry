@@ -77,8 +77,8 @@ class ArcEvaluation:
     bisections: int
     validation_seconds: float
     seconds: float
-    first_parameters: tuple          # published float (u, v) on the first surface, checked with the witness
-    second_parameters: tuple
+    first_parameters: tuple          # published float (u, v) on the first surface, checked with the witness;
+    second_parameters: tuple         # both None in an internal record whose box alone qualifies
 
 
 def result_digest(structural, roots, boxes, components) -> str:
@@ -175,20 +175,21 @@ def _nearest_parameters(surface, net, uv, target):
     return min(((_gap_squared(surface, net, (u, v), target), (u, v)) for u in around[0] for v in around[1]))[1]
 
 
-class ParametersNotRepresentable(NurbsSurfaceIntersectionRefused):
-    """The point is certified in a world box within the target, but no float64 (u, v) near it was found to qualify."""
-
-    def __init__(self, world):
-        super().__init__("no float64 surface parameters next to the certified point place it within the "
-                         "length/residual target on both surfaces")
-        self.world = world
+def require_parameters(points):
+    """The points, or a typed refusal when one of them has no qualified float64 (u, v)."""
+    if any(point.first_parameters is None for point in points):
+        raise NurbsSurfaceIntersectionRefused(
+            "no float64 surface parameters next to the certified point place it within the "
+            "length/residual target on both surfaces")
+    return points
 
 
 class PointPublication:
     """Chooses the float64 numbers of one point: the witness and the (u, v) on both surfaces.
 
     Numbers are published only when the certified world box, and the exact distances from the witness to both
-    surfaces at those (u, v), are within ``min(length, surface_residual)``.
+    surfaces at those (u, v), are within ``min(length, surface_residual)``. Where only the box qualifies, the
+    record carries no parameters: it still serves bounds and advisory derivatives.
     """
 
     def __init__(self, surfaces, tolerances):
@@ -197,14 +198,13 @@ class PointPublication:
         self._target_squared = Fraction(self.target) ** 2
 
     def begin(self):
-        self.payload = self.world = None
+        self.payload = None
 
     def offer(self, native, charts, low, high, step) -> bool:
-        """Accept this enclosure if its numbers qualify; ``payload`` then holds what is published."""
+        """Whether this enclosure and its numbers qualify, so that no more work is needed."""
         squared = _diameter_squared(low, high)
         if squared is None or squared > self._target_squared:
             return False
-        self.world = low, high
         uv = [tuple((a + b) / 2 for a, b in chart) for chart in charts]
         witness = tuple(float(v) for v in self.surfaces[0][0].evaluate(*uv[0]))
         if not all(map(math.isfinite, witness)):
@@ -215,21 +215,19 @@ class PointPublication:
             target = tuple(map(Fraction, witness))
             uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
             if not self._qualified(witness, uv):
-                return False
+                uv = (None, None)
         self.payload = (native, charts, low, high, witness, uv, squared, step)
-        return True
+        return uv[0] is not None
 
     def _qualified(self, witness, uv):
         gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)))
         return gap <= self._target_squared
 
     def result(self, message):
-        """What is published, or a typed refusal."""
-        if self.payload is not None:
-            return self.payload
-        if self.world is None:
+        """The last qualified enclosure, with parameters where float64 has them, or a typed refusal."""
+        if self.payload is None:
             raise NurbsSurfaceIntersectionRefused(message)
-        raise ParametersNotRepresentable(self.world)
+        return self.payload
 
 
 class RefinementLevels:

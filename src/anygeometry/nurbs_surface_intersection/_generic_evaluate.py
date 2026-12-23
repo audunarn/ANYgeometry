@@ -25,7 +25,7 @@ def evaluate_generic(result, component_index, arc_index, station, **kwargs):
 def evaluate_generic_batch(result, requests, *, first, second,
                            tolerances, qualification=None, cancellation_check=None):
     started = time.perf_counter()
-    from ._evaluate import ArcEvaluation
+    from ._evaluate import require_parameters
     from .query import query_nurbs_surface_intersection
     if not isinstance(tolerances,TolerancePolicy):
         raise GeometryError("tolerances must be a TolerancePolicy")
@@ -60,8 +60,8 @@ def evaluate_generic_batch(result, requests, *, first, second,
     # From this boundary onward, only newly derived trusted records are used.
     # The caller may mutate its frozen input using object.__setattr__ in a
     # callback or request iterator; it cannot change these invocation locals.
-    return _evaluate_validated_generic(canonical,requests,tolerances=tolerances,limits=limits,
-        tick=tick,live=live,started=started)
+    return require_parameters(_evaluate_validated_generic(canonical,requests,tolerances=tolerances,limits=limits,
+        tick=tick,live=live,started=started))
 
 
 def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick, live, started):
@@ -117,7 +117,7 @@ def _evaluate_validated_generic(canonical, requests, *, tolerances, limits, tick
                 native = tuple((lo0+x*(hi0-lo0),lo0+y*(hi0-lo0))
                                for (x,y),(lo0,hi0) in zip(region,g.knots[arc.witness]))
                 state = (native,phi.lo,phi.hi)
-            if publication.world is not None and state==previous:
+            if publication.payload is not None and state==previous:
                 break                          # contraction is at its fixed point: more steps repeat it
             previous = state
             ha,hb = a.hull(native[:2]),b.hull(native[2:])

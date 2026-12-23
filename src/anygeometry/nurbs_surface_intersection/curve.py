@@ -266,14 +266,19 @@ class NurbsIntersectionCurve:
                 if len(matches) != 1:
                     raise Integrity("pcurve needs one uniquely identified literal support")
                 return matches[0]
-            def evaluate_many(context, parameters):
+            def evaluate_many(context, parameters, place=exact_parameter):
+                """Published points. ``place`` maps each input to a source parameter, after the limit check."""
+                from ._evaluate import require_parameters
+                return require_parameters(context._certified_many(parameters,place))
+            def _certified_many(context, parameters, place=exact_parameter):
+                """Points whose box qualifies; without float64 parameters where none were found."""
                 requests = []
                 values = []
                 for value in parameters:
                     tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = exact_parameter(value)
+                    value = place(value)
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -303,17 +308,6 @@ class NurbsIntersectionCurve:
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
-            def _evaluate_or_world(context, parameter):
-                """``(point, None)``, or ``(None, certified world box or None)`` when the evaluation refuses.
-
-                A refusal raised by the caller's own check is not the evaluation's and passes through.
-                """
-                try:
-                    return context.evaluate(parameter),None
-                except Refused as error:
-                    if raised and raised[0] is error:
-                        raise
-                    return None,getattr(error,'world',None)
             def chart_derivative_witness_many(context, parameters):
                 """Approximate first-order values ONLY for advisory integration."""
                 values = []
@@ -322,7 +316,7 @@ class NurbsIntersectionCurve:
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
                     values.append(exact_parameter(parameter))
-                points = context.evaluate_many(values)
+                points = context._certified_many(values)       # derivatives need the box, not (u, v)
                 output = []
                 for value,point in zip(values,points):
                     tick()
@@ -383,11 +377,15 @@ class NurbsIntersectionCurve:
                     from ._evaluate import _diameter_squared
                     squared = _diameter_squared(low,high)
                     if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
-                        point,world = context._evaluate_or_world(start)
-                        if point is not None:
-                            world = point.world_lo,point.world_hi
-                        if world is not None and (squared is None or _diameter_squared(*world) < squared):
-                            low,high = world           # otherwise the wide box stays: it is certified
+                        try:
+                            point, = context._certified_many((start,))
+                        except Refused as error:
+                            if raised and raised[0] is error:
+                                raise                  # the caller's own check refused, not the evaluation
+                                                       # otherwise the wide box stays: it is certified
+                        else:
+                            if squared is None or _diameter_squared(point.world_lo,point.world_hi) < squared:
+                                low,high = point.world_lo,point.world_hi
                 tick()
                 return low,high
             def _chart_bounds(context,start,end):
@@ -477,32 +475,36 @@ class PreparedCurveShape:
         return result
 
     def _published(self, parameters):
-        """Certified point records at exact stations. A station float64 cannot hold keeps the numbers of the
-        rounded station when they are certified for the exact one too, so that ordinary output does not move."""
+        """Point records at stations that may not be float64 numbers.
+
+        The nearest float64 station is evaluated. Its point is published when it is within the target of the
+        whole certified box of the exact station; only otherwise is the exact station evaluated itself.
+        """
         self._validate()
-        stations = []
-        def exact():
-            for value in parameters:
-                stations.append(exact_parameter(value))
-                yield self._parameter(stations[-1])
-        points = list(self._context.evaluate_many(exact()))
-        for k,station in enumerate(stations):
-            rounded = Fraction(float(station))
-            if rounded == station:
-                continue
-            nearby,_ = self._context._evaluate_or_world(self._parameter(rounded))
-            if nearby is not None:
-                exact_point = points[k]
+        exact,rounded = [],[]
+        def place(value):
+            station = exact_parameter(value)
+            exact.append(self._parameter(station))
+            rounded.append(self._parameter(Fraction(float(station))))
+            return rounded[-1]
+        points = list(self._context.evaluate_many(parameters,place))
+        moved = []
+        for k,(station,near) in enumerate(zip(exact,rounded)):
+            if station != near:
+                low,high = self._context._world_bounds(station,station)
                 reach = sum(max(abs(Fraction(x)-Fraction(lo)),abs(Fraction(x)-Fraction(hi)))**2
-                            for x,lo,hi in zip(nearby.witness,exact_point.world_lo,exact_point.world_hi))
-                if reach <= Fraction(exact_point.target)**2:
-                    points[k] = nearby
+                            for x,lo,hi in zip(points[k].witness,low,high))
+                if reach > Fraction(points[k].target)**2:
+                    moved.append(k)
+        if moved:
+            for k,point in zip(moved,self._context.evaluate_many([exact[k] for k in moved])):
+                points[k] = point
         self._validate()
         return tuple(points)
 
     def evaluate(self, parameter):
         if isinstance(parameter,(list,tuple)):
-            return tuple(x.witness for x in self._context.evaluate_many(self._parameter(t) for t in parameter))
+            return tuple(x.witness for x in self._context.evaluate_many(parameter,self._parameter))
         return self._context.evaluate(self._parameter(parameter)).witness
 
     def enclose(self, start=0, end=1):
@@ -598,7 +600,7 @@ class PreparedCurveShape:
             raise Integrity("pcurve support changed during batch selection")
         # The existing bounded batch consumes this iterator. Do not first
         # materialize an unbounded caller iterable outside its work limit.
-        points = self._context.evaluate_many(self._parameter(value) for value in parameters)
+        points = self._context.evaluate_many(parameters,self._parameter)
         output = []
         for point in points:
             output.append((point.first_parameters,point.second_parameters)[support])

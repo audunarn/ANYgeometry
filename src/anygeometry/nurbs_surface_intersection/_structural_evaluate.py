@@ -53,8 +53,9 @@ def evaluate_structural_batch(result, requests, *, first, second, tolerances,
         raise NurbsSurfaceIntersectionIntegrityError("structural descriptors differ from the canonical re-derivation")
     # No caller result/source/descriptor reads beyond this comparison. Iterator
     # and callback mutation cannot replace any invocation-local proof authority.
-    return _evaluate_validated_structural(canonical,requests,tolerances=tolerances,limits=limits,
-        tick=tick,live=live,started=started,source_a=source_a,source_b=source_b)
+    from ._evaluate import require_parameters
+    return require_parameters(_evaluate_validated_structural(canonical,requests,tolerances=tolerances,limits=limits,
+        tick=tick,live=live,started=started,source_a=source_a,source_b=source_b))
 
 
 def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b):
