@@ -4,6 +4,18 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- With the sector endpoint incidence opt-in active (`experimental_sector_endpoint_incidence`, off by default),
+  a cylinder or cone face queried before with the opt-in off could still answer where a fresh model refuses
+  (`input_range`: a nonzero coordinate below 2^-64). The kept trim of a face is no longer reused under the
+  opt-in, so both refuse. Nothing changes with the opt-in off.
+- `project_to_face` is faster for many points on one face of a full-turn `Cylinder` trimmed by straight edges
+  and plane cuts (no holes; not when an edge is extremely steep or there are dozens of edges): after the first
+  point found inside, points clearly inside are answered from kept boxes around the trim instead of an exact
+  walk of it (8-20 ms a point before). Points, parameters and distances are unchanged bit for bit.
+  **Changed result:** where the exact walk gives up at its limit of 4096 steps (`angular_loop_membership`), such
+  a point may now be answered, with the proved answer, after an earlier point of the face was found inside; on an
+  unchanged model a first question still refuses. Found only on extreme shapes, for example a cylinder more than
+  1000 radii long that is tilted against the world axes.
 - A change hook that is a method of an object keeps working after an `apply_intersections` on a preparation
   epoch has failed (owner decision 242). The epoch was restored with a copy of the object, so the object
   itself heard of no later edit, and `remove_change_hook` did not find the hook. The epoch also gets its
