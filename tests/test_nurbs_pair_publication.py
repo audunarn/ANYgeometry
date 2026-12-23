@@ -20,7 +20,7 @@ from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
-from anygeometry.nurbs_surface_intersection import _generic_evaluate as engine
+from anygeometry.nurbs_surface_intersection import _evaluate as evaluation, _generic_evaluate as engine
 from anygeometry.nurbs_surface_intersection._source import (Limits, NurbsSurfaceIntersectionCancelled,
                                                             NurbsSurfaceIntersectionRefused)
 from anygeometry.nurbs_surface_intersection._structural_evaluate import _evaluate_validated_structural
@@ -211,15 +211,15 @@ def test_an_exact_station_is_not_rounded_before_use():
 
 
 @pytest.mark.parametrize('pair', [irrational_circle, bow_bulkhead])
-def test_an_ordinary_rational_station_keeps_its_published_digits(pair):
-    """Main rounded the station first. Where that is certified for the exact station, nothing may move."""
+def test_a_rational_station_agrees_with_its_rounded_value_on_ordinary_geometry(pair):
+    """Rounding 1/3 moves the point by about 1e-16 of the curve's length, so only last digits may differ."""
     first, second = pair()
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     with intersection_curve_operation():
         for t in (Q(1, 3), Q(2, 3), Q(5, 7)):
             for shape in (curve, curve.for_support(second)):
-                assert shape.evaluate(t).tolist() == shape.evaluate(float(t)).tolist()
-                assert shape.chart(t).tolist() == shape.chart(float(t)).tolist()
+                assert np.abs(shape.evaluate(t)-shape.evaluate(float(t))).max() <= 1e-14
+                assert np.abs(shape.chart(t)-shape.chart(float(t))).max() <= 1e-14
 
 
 @pytest.mark.parametrize('size, must_answer', [(1., False), (.5, True)])
@@ -233,7 +233,6 @@ def test_a_rational_station_far_from_the_origin(size, must_answer):
     except NurbsSurfaceIntersectionRefused as error:
         assert not must_answer and 'float64' in str(error)
         return
-    assert point == curve.evaluate(1/3).tolist()
     low, high = curve.bounds(Q(1, 3), Q(1, 3))
     places = [tuple(map(Q, point))]+[surface.exact_point(*map(float, curve.for_support(surface).chart(Q(1, 3))))
                                      for surface in (first, second)]
@@ -276,26 +275,52 @@ def test_an_exact_station_is_tried_when_the_rounded_one_cannot_be_enclosed():
     assert curve.for_support(first).chart(Q(1, 3)).tolist() == [.25, .5]
 
 
-def test_the_caller_can_stop_the_check_of_rational_stations():
-    """From any check onwards a cancelled call must not return points."""
+@pytest.mark.parametrize('station', [Q(1, 3), .25])
+def test_the_last_check_comes_after_every_record_is_made(station, monkeypatch):
     first, second = long_strip(-1., 1.)
-    stations = [Q(k, 7) for k in range(1, 7)]
-    count, stop = [0], [None]
+    made, at_check, stop = [0], [], [None]
+
+    class Counted(evaluation.ArcEvaluation):
+        def __init__(self, *args):
+            made[0] += 1
+            super().__init__(*args)
 
     def check():
-        count[0] += 1
-        return stop[0] is not None and count[0] >= stop[0]
+        at_check.append(made[0])
+        return stop[0] is not None and len(at_check) >= stop[0]
     shape = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
                                          cancellation_check=check).shape()
-    shape._published(stations)
-    count[0] = 0
-    shape._published(stations)                                   # every point is cached now
-    needed = count[0]
-    assert needed >= 2*len(stations)
-    for stop[0] in (1, needed-len(stations), needed-1, needed):
-        count[0] = 0
-        with pytest.raises(NurbsSurfaceIntersectionCancelled):
-            shape._published(stations)
+    shape.evaluate((station,))
+    monkeypatch.setattr(evaluation, 'ArcEvaluation', Counted)
+    for ask in (shape.evaluate, lambda t: shape.chart_many(first, t)):
+        made[0], stop[0] = 0, None
+        at_check.clear()
+        ask((station,)*50)                                      # cached: only records are made
+        assert made[0] == 50 and at_check[-1] == 50
+        for stop[0] in (1, len(at_check)//2, len(at_check)):
+            at_check.clear()
+            with pytest.raises(NurbsSurfaceIntersectionCancelled):
+                ask((station,)*50)
+
+
+def test_a_callback_cannot_switch_the_chart_to_the_other_support():
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    armed = []
+
+    def check():
+        if armed:
+            armed[0] -= 1
+            if armed[0] == 0:
+                object.__setattr__(curve, 'chart_support', 1)
+        return False
+    with intersection_curve_operation(check):
+        expected = curve.chart(.25).tolist()
+        for countdown in (1, 2, 3):
+            object.__setattr__(curve, 'chart_support', 0)
+            armed[:] = [countdown]
+            assert curve.chart(.25).tolist() == expected
+            armed.clear()
 
 
 def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
@@ -310,7 +335,7 @@ def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
     assert prepared._world_bounds(t, t) == fresh._world_bounds(t, t)
 
 
-def test_rational_stations_need_one_further_batch():
+def test_rational_stations_are_evaluated_in_one_batch():
     first, second = bow_bulkhead()
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     calls = []
@@ -320,10 +345,11 @@ def test_rational_stations_need_one_further_batch():
         calls.append(len(args[1]))
         return run(*args, **kwargs)
     with pytest.MonkeyPatch.context() as patch, intersection_curve_operation():
-        curve.bounds(0, 1)
         patch.setattr(engine, '_evaluate_validated_generic', count)
+        curve.bounds(0, 1)                     # prepares the shared context with the counting engine
+        calls.clear()
         curve.evaluate(tuple(Q(i, 11) for i in range(1, 11)))
-    assert len(calls) <= 2
+    assert calls == [10]
 
 
 def test_advisory_derivatives_do_not_need_representable_parameters():
@@ -507,6 +533,8 @@ def test_boxes_contain_the_known_true_point():
             true = (Q(0), a+(b-a)*t, Q(0))
             for low, high in (curve.bounds(t, t), curve.bounds(max(Q(0), t-Q(1, 16)), min(Q(1), t+Q(1, 16)))):
                 assert all(Q(l) <= x <= Q(h) for l, x, h in zip(low.tolist(), true, high.tolist()))
+            low, high = curve.bounds(t, t)                   # and a box one tolerance along the curve would not
+            assert not Q(low[1])+Q(LENGTH) <= true[1] <= Q(high[1])+Q(LENGTH)
 
 
 @pytest.mark.parametrize('pair', [bow_through_deck, irrational_circle])

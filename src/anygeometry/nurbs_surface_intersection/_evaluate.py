@@ -214,16 +214,16 @@ class PointPublication:
         if not all(map(math.isfinite, witness)):
             return False
         witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
-        if not self.qualified(witness, uv, low, high):
+        if not self._qualified(witness, uv, low, high):
             # The float64 numbers next to the middle of the box may qualify where the middle does not.
             target = tuple((Fraction(l) + Fraction(h)) / 2 for l, h in zip(low, high))
             uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
-            if not self.qualified(witness, uv, low, high):
+            if not self._qualified(witness, uv, low, high):
                 uv = (None, None)
         self.payload = (native, charts, low, high, witness, uv, squared, step)
         return uv[0] is not None
 
-    def qualified(self, witness, uv, low, high):
+    def _qualified(self, witness, uv, low, high):
         gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)), low, high)
         return gap <= self._target_squared
 

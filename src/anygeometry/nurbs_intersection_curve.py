@@ -214,8 +214,8 @@ class NurbsSurfaceIntersectionCurve:
     def evaluate(self,parameters):
         values = np.asarray(parameters,dtype=object)
         with intersection_curve_operation():
-            points = self._shape()._published(values.reshape(-1))
-            return np.asarray([p.witness for p in points],dtype=float).reshape(values.shape+(3,))
+            output = np.asarray(self._shape().evaluate(tuple(values.reshape(-1))),dtype=float)
+            return output.reshape(values.shape+(3,))
 
     def derivative(self,parameters):
         values = np.asarray(parameters,dtype=float)
@@ -258,10 +258,10 @@ class NurbsSurfaceIntersectionCurve:
 
     def chart(self,parameters):
         values = np.asarray(parameters,dtype=object)
+        surface = self.surface                 # bound before any caller check runs
         with intersection_curve_operation():
-            points = self._shape()._published(values.reshape(-1))
-            return np.asarray([(p.first_parameters,p.second_parameters)[self.chart_support] for p in points],
-                              dtype=float).reshape(values.shape+(2,))
+            output = np.asarray(self._shape().chart_many(surface,tuple(values.reshape(-1))),dtype=float)
+            return output.reshape(values.shape+(2,))
 
     def chart_enclosure(self,parameter):
         return self.chart_box(parameter,parameter)

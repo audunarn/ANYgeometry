@@ -254,7 +254,7 @@ class NurbsIntersectionCurve:
         point_cache,bounds_cache,world_cache,chart_cache = {},{},{},{}
         bound_evaluator = prepare_bound_evaluator(result,ci)
         first_order_witness = FirstOrderChartWitness(result,ci,tick)
-        membership,publication = [],[]
+        membership = []
         class PreparedCurve:
             __slots__ = ('__weakref__',)
             domain = (Fraction(0),Fraction(n))
@@ -300,29 +300,14 @@ class NurbsIntersectionCurve:
                 from ._evaluate import ArcEvaluation
                 for (value,request),point in zip(missing,output):
                     point_cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
-                tick()
                 # No caller-visible mutable record is ever the cached authority.
                 issued = tuple(ArcEvaluation(*point_cache[value]) for value in values)
+                tick()
                 if len(point_cache) > 16384:
                     point_cache.clear()
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
-            def _live(context):
-                tick()
-            def _raised_by_caller(context, error):
-                return bool(raised) and raised[0] is error
-            def _stands_for(context, point, other):
-                """Whether the published numbers of ``point`` are within the target of ``other``'s certified box."""
-                from ._evaluate import PointPublication
-                tick()
-                if point.first_parameters is None:
-                    return False
-                if not publication:
-                    surfaces = (result.first_source.rebuild(),result.second_source.rebuild())
-                    publication.append(PointPublication(tuple((s,s.exact_net()) for s in surfaces),tolerances))
-                return publication[0].qualified(point.witness,(point.first_parameters,point.second_parameters),
-                                                other.world_lo,other.world_hi)
             def chart_derivative_witness_many(context, parameters):
                 """Approximate first-order values ONLY for advisory integration."""
                 values = []
@@ -395,7 +380,7 @@ class NurbsIntersectionCurve:
                         try:
                             point, = context._certified_many((start,))
                         except Refused as error:
-                            if context._raised_by_caller(error):
+                            if raised and raised[0] is error:
                                 raise                  # the caller's own check refused, not the evaluation
                                                        # otherwise the wide box stays: it is certified
                         else:
@@ -488,40 +473,6 @@ class PreparedCurveShape:
         result = self._start+value*(self._end-self._start)
         self._validate()
         return result
-
-    def _published(self, parameters):
-        """Point records at stations that may not be float64 numbers.
-
-        The nearest float64 stations are evaluated, and in one further batch the exact stations they stand for.
-        A rounded station's numbers are published when they are within the target of the whole certified box of
-        the exact station, otherwise the exact station's own.
-        """
-        from ._evaluate import require_parameters
-        self._validate()
-        exact,rounded = [],[]
-        def place(value):
-            station = exact_parameter(value)
-            exact.append(self._parameter(station))
-            rounded.append(self._parameter(Fraction(float(station))))
-            return rounded[-1]
-        try:
-            points = list(self._context._certified_many(parameters,place))
-        except Refused as error:
-            if self._context._raised_by_caller(error) or exact == rounded:
-                raise
-            points = list(self._context._certified_many(parameters,self._parameter))
-        else:
-            moved = {station:near for station,near in zip(exact,rounded) if station != near}
-            certified = dict(zip(moved,self._context._certified_many(moved))) if moved else {}
-            published = dict(zip(rounded,points))
-            for station,point in certified.items():
-                if self._context._stands_for(published[moved[station]],point):
-                    certified[station] = published[moved[station]]
-            points = [certified.get(station,point) for station,point in zip(exact,points)]
-            if moved:
-                self._context._live()
-        self._validate()
-        return require_parameters(tuple(points))
 
     def evaluate(self, parameter):
         if isinstance(parameter,(list,tuple)):
