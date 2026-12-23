@@ -36,6 +36,7 @@ def test_session_callback_after_worker_admission_retires_tree(tmp_path, monkeypa
         _event(signal).is_set = failed_read
     def cancel_after_admission():
         # Only a backstop: when planning ends, ``stop`` ends the watch, and a missed cancellation fails below.
+        # The planner's own limit (100 s for both stages, `StageControl.timeout`) still applies.
         deadline = time.monotonic()+600
         while not stop.wait(.01) and time.monotonic()<deadline:
             if (folder/'session'/'worker-0'/('admitted-'+('0' if stage=='pair' else '1')+'.json')).exists():
