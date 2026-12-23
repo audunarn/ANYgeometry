@@ -75,6 +75,42 @@ def test_an_active_r4_context_never_uses_the_cache():
     assert inside is not first
 
 
+def test_the_sector_incidence_opt_in_never_uses_the_cache():
+    # The opt-in makes the input range stricter (a nonzero coordinate below 2**-64): a kept domain answered where a
+    # fresh model refuses.
+    import math
+    from anygeometry import Cylinder
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+
+    def outcome(model, face):
+        try:
+            return model.project_to_face(face, at(.9, 1.))[0].tobytes()
+        except GeometryError as error:
+            return str(error)
+
+    def at(angle, level):
+        return 1e-30+math.cos(angle), math.sin(angle), level
+
+    def panel():
+        model, first, last = GeometryModel(), .3, 1.4
+        middle = (first+last)/2
+        low = model.add_points([at(angle, .5) for angle in (first, middle, last)])
+        high = model.add_points([at(angle, 1.5) for angle in (first, middle, last)])
+        loop = [model.add_arc(*low), model.add_line(low[2], high[2]), model.add_arc(*high[::-1]),
+                model.add_line(high[0], low[0])]
+        seam = middle-math.pi
+        return model, model.add_face(loop, surface=Cylinder(
+            (1e-30, 0., 0.), (0., 0., 1.), (math.cos(seam), math.sin(seam), 0.), 1., 2.))
+
+    model, face = panel()
+    answer = outcome(model, face)
+    assert type(answer) is bytes and face in model._material_domain_cache
+    with experimental_sector_endpoint_incidence():
+        assert outcome(model, face) == outcome(*panel())
+        assert "input_range" in outcome(model, face)
+    assert outcome(model, face) == answer
+
+
 def test_the_pruned_boundary_search_returns_the_loop_order_winner():
     for model in (make_cone(.5, 1.5, 3., circumferential_segments=8), make_cylinder(1., 3., circumferential_segments=5)):
         points = np.random.default_rng(11).uniform(-3., 3., (40, 3))
