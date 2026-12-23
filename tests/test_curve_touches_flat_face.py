@@ -691,3 +691,22 @@ def test_elliptic_arc_touches_a_plate_without_a_stored_plane():
     curve = EllipticArc((0.5, 0.5, 0.1), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
     ends = [model.add_point(*point) for point in curve.evaluate((0.0, 1.0))]
     assert _query(model, model.add_curve(*ends, curve), face).kind is IntersectionKind.TANGENT
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("gap, touching", ((2e-7, True), (1e-6, True), (2e-4, False)))
+def test_arc_that_starts_beside_a_bowed_side_and_grazes_over_it(gap, touching, support):
+    """The bottom side bows out to y = -0.1; the arc comes in over it anywhere along one of the side's chords."""
+
+    model, face, _place = _plate_with_bottom(
+        lambda model, a, b: model.add_arc(a, model.add_point(0.5, -0.1, 0), b), support)
+    radius = 1.3
+    centre = np.array((0.5, radius - 0.1, 0.0))
+    for step in range(12):
+        a = 0.1 + step / 12 * 2 * math.asin(0.5 / radius) / 256
+        out, up = np.array((math.sin(a), -math.cos(a), 0.0)), np.array((0.0, 0.0, 1.0))
+        points = [centre + (radius + gap - math.sin(b)) * out + (1 - math.cos(b)) * up
+                  for b in (0, math.pi / 4, math.pi / 2)]
+        result = _query(model, model.add_arc(*(model.add_point(*point) for point in points)), face)
+        assert result.classified and len(result.components) == touching
+        assert (result.kind is IntersectionKind.DISJOINT) != touching

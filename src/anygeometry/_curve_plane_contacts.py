@@ -388,12 +388,12 @@ class _Material:
                                 parameters[:-1], parameters[1:],
                                 np.full(pieces, rounding + max(1.0e-3 * self.near, rounding))))
 
-    def _refine(self, here) -> None:
+    def _refine(self, here, within: float = 0.0) -> None:
         for index in range(len(self.loops)):
             for _ in range(8):
                 rows = self.loops[index]
                 coarse = np.flatnonzero((rows[:, 4] > rows[:, 8]) & (
-                    _to_segments(here, rows[:, :2], rows[:, 2:4]) <= rows[:, 4] + 2.0 * self.near))
+                    _to_segments(here, rows[:, :2], rows[:, 2:4]) <= rows[:, 4] + 2.0 * self.near + within))
                 if not len(coarse):
                     break
                 parts, start = [], 0
@@ -403,14 +403,15 @@ class _Material:
                     start = row + 1
                 self.loops[index] = np.vstack((*parts, rows[start:]))
 
-    def beside(self, point, rounding: float) -> tuple[float, float]:
+    def beside(self, point, rounding: float, within: float = 0.0) -> tuple[float, float]:
         """Lower and upper bound of the distance from a point's foot in the plane to the material.
 
-        ``rounding`` is how far the evaluated point can be from the curve's own.
+        ``rounding`` is how far the evaluated point can be from the curve's own;
+        a distance up to ``within`` is bounded sharply, as one near the tolerance is.
         """
 
         here = self.axes @ (point - self.origin)
-        self._refine(here)
+        self._refine(here, within)
         low, high = 0.0, 0.0
         for index, rows in enumerate(self.loops):
             distance = _to_segments(here, rows[:, :2], rows[:, 2:4])
@@ -544,7 +545,8 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         point = _edge_points(model, edge_id, (end,))[0]
         if bounded:
             material = material or _Material(model, face_id, origin, unit, tolerance)
-            return material.beside(point, rounding)[0] <= model.tolerance.merge_length
+            merge = model.tolerance.merge_length
+            return material.beside(point, rounding, merge)[0] <= merge
         if _inside_face(model, face_id, candidate(end)[2], loops):
             return True
         chains = [np.asarray(_edge_points(model, oriented.edge, np.linspace(0.0, 1.0, _Material.PIECES + 1)))
