@@ -6098,6 +6098,10 @@ class GeometryModel:
             if not isinstance(face.surface, Plane):
                 return [f"face {face_id} has plane x NURBS section edges but no plane or NURBS support"]
             return validate_plane_section_face(self, face_id)
+        from .in_plane_curves import has_in_plane_curves, validate_in_plane_face
+        if has_in_plane_curves(self, face):
+            # plane faces trimmed by curves of NURBS surfaces in the plane: certified, no sampling
+            return validate_in_plane_face(self, face_id)
         if isinstance(face.surface, Plane) and all(
             isinstance(self.edges[item.edge].curve, Straight)
             for loop in loops

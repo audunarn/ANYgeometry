@@ -3477,15 +3477,38 @@ class _StrictAuditState:
             # A zero-width overlap of projected AABBs proves that two planar
             # trims can share only boundary, avoiding polygon work for the
             # common structured-grid adjacency case.
-            first_uv = np.asarray(
-                [self._plane_local_uv(first_plane, point) for point in self.face_points(first_face.id)]
-            )
-            second_uv = np.asarray(
-                [self._plane_local_uv(first_plane, point) for point in self.face_points(second_face.id)]
+            from .in_plane_curves import control_points, has_in_plane_curves
+            sampled = [face for face in (first_face, second_face) if has_in_plane_curves(self.model, face)]
+            if sampled:
+                from .nurbs import CurveOnSurface
+                if any(not isinstance(self.model.edges[item.edge].curve, (Straight, CurveOnSurface))
+                       for face in (first_face, second_face)
+                       for loop in (face.loop,) + tuple(face.holes) for item in loop):
+                    return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")   # samples only
+                # the stored frame may have a tolerance wider than the faces, or round them away
+                from .in_plane_curves import local_plane
+                first_plane = local_plane(self.model, first_face)
+            # in-plane curves of NURBS surfaces: their control points bound them, samples do not
+            first_uv, second_uv = (
+                np.asarray([
+                    self._plane_local_uv(first_plane, point)
+                    for point in (*self.face_points(face.id),
+                                  *(control_points(self.model, face) if face in sampled else ()))
+                ])
+                for face in (first_face, second_face)
             )
             overlap_extents = np.minimum(first_uv.max(axis=0), second_uv.max(axis=0)) - np.maximum(
                 first_uv.min(axis=0), second_uv.min(axis=0)
             )
+            if sampled:
+                # nothing more is decided here, so a narrow box must also be small: its area, or its width in the
+                # last places of the coordinates (faces side by side)
+                width, length = float(np.min(overlap_extents)), float(np.max(overlap_extents))
+                if width <= self.tolerance.effective_length(pair_extent) and (
+                        width * length <= pair_area_tolerance
+                        or width <= 2.0 ** -48 * max(float(np.max(np.abs(uv))) for uv in (first_uv, second_uv))):
+                    return _PairClassification(True)
+                return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")
             if float(np.min(overlap_extents)) <= self._plane_uv_length_tolerance(
                 first_plane, pair_extent
             ):

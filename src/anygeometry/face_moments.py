@@ -22,7 +22,8 @@ over the face (the waterline then crosses the iso-lines transversally; a waterli
 ``w`` inside the face leaves a square-root kink that the order-doubling estimate reports).
 Values are quadratures (the caller compares two orders), not rigorous bounds.
 
-Boundaries: straight lines and plane x NURBS section edges on plane faces; section edges and
+Boundaries: straight lines and plane x NURBS section edges on plane faces, or straight lines and curves of NURBS
+surfaces lying exactly in the plane (``in_plane_curves``: the certified closed boundary, piece by piece); section edges and
 straight chart segments on NURBS faces. Anything else refuses (``GeometryError``).
 """
 from __future__ import annotations
@@ -684,11 +685,16 @@ def _section_level_roots(curve, coordinate: int, level: float) -> list:
 
 
 def _boundary_pieces(model, face, chart, frame):
+    """``(function, cuts, events, hull)`` per edge; ``hull``: chart points containing the piece in their box, where known
+    (else empty)."""
+    from .in_plane_curves import has_in_plane_curves, moment_boundary, moment_pieces
+    if has_in_plane_curves(model, face):
+        return [piece for loop in moment_pieces(moment_boundary(model, face), chart, frame) for piece in loop]
     pieces = []
     for loop in (face.loop,) + tuple(face.holes):
         for item in loop:
             function, breaks, events = _edge_map(model, item, chart, frame)
-            pieces.append((function, sorted({0.0, 1.0, *breaks}), events))
+            pieces.append((function, sorted({0.0, 1.0, *breaks}), events, np.empty((0, 2))))
     return pieces
 
 
@@ -699,14 +705,22 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                  clip: bool = False) -> np.ndarray:
     """``int phi (n . N) dA`` over the face (``clip``: its part with ``zeta < 0``), ``phi = fields``."""
     face = model.faces[face_id]
-    chart = _chart(face, frame)
+    from .in_plane_curves import clip_side, has_in_plane_curves, local_plane, moment_boundary
+    if has_in_plane_curves(model, face):
+        chart = _PlaneChart(local_plane(model, face), frame)
+        side = clip_side(moment_boundary(model, face), frame) if clip else "below"
+        if side == "above":
+            return np.zeros(fields(np.zeros((1, 3))).shape[1])
+        clip = side == "across"                                 # below: nothing is clipped off
+    else:
+        chart = _chart(face, frame)
     n = frame.normal
     nodes, weights = np.polynomial.legendre.leggauss(order)
     pieces = _boundary_pieces(model, face, chart, frame)
     # the inner coordinate s (axis) and the outer w: zeta varies most along s
     axis = 0
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h in pieces] + [piece[3] for piece in pieces])
         extent = np.ptp(sample, axis=0)
         scores = [chart.gradient_scale(k) * float(extent[k]) for k in (0, 1)]
         axis = 0 if scores[0] >= scores[1] else 1
@@ -715,14 +729,14 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     nodes_out, rates_out, ws_out = [], [], []
     levels, turns = [], []
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h in pieces] + [piece[3] for piece in pieces])
         w_lo, w_hi = float(np.min(sample[:, other])), float(np.max(sample[:, other]))
         margin = 1e-9 * max(1.0, w_hi - w_lo)
         levels = chart.roots(other, 0.0, w_lo - margin, w_hi + margin)
         if isinstance(chart, _NurbsChart):
             turns = [level for level in _waterline_turns(chart.surface, frame, axis, _chart_box(model, face))
                      if w_lo - margin < level < w_hi + margin]
-    for function, cuts, events in pieces:
+    for function, cuts, events, _hull in pieces:
         singular = set()
         if clip:
             extra = list(events(None))
