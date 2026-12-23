@@ -1948,8 +1948,9 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
     """Whether conservative boxes of an edge and a face are separated, so the two cannot meet.
 
     Used by the member query and by batch pairing. The DISJOINT bound of ``qualified_curve_face`` for this pair alone, with two gaps of it closed: a support
-    subclass is never clear (its bound may be the boundary's only), and circle arithmetic gets a rounding
-    allowance. No bound means not clear.
+    subclass is never clear (its bound may be the boundary's only), circle arithmetic gets a rounding
+    allowance, a Coons face's corner term may sit off its vertices by the curve fit, and an elliptic arc
+    far round its angle has no reliable extrema. No bound means not clear.
     """
     from .nurbs import NurbsSurface
 
@@ -1967,16 +1968,25 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
         extent = feature_extent(corners)
         # centre + radius * direction cancels: a shallow circle is evaluated outside its computed box.
         magnitude = float(np.max(np.abs(corners)))
+        misfit = 0.0
         for item in (edge_id, *(use.edge for loop in (face.loop, *face.holes) for use in loop)):
-            if isinstance(geometry.edges[item].curve, Arc):
+            edge = geometry.edges[item]
+            if isinstance(edge.curve, Arc):
                 frame = geometry.arc_frame(item)
                 magnitude = max(magnitude, float(frame.radius) + float(np.linalg.norm(frame.center)))
+            elif isinstance(edge.curve, EllipticArc):
+                if abs(edge.curve.start_angle) + abs(edge.curve.sweep_angle) > 64.0 * np.pi:
+                    return False
+            if isinstance(support, CoonsSurface):
+                ends = geometry.evaluate_edge_many(item, [0.0, 1.0])
+                for point, vertex in zip(ends, (edge.start, edge.end)):
+                    misfit = max(misfit, float(np.linalg.norm(point - geometry.vertex_position(vertex))))
         if isinstance(support, (Cylinder, Cone)):
             radius = max(getattr(support, name, 0.0) for name in ("radius", "radius_start", "radius_end"))
             magnitude = max(magnitude, float(radius) + float(np.linalg.norm(support.origin)))
         limit = (max(geometry.tolerance.effective_length(extent),
                      geometry.tolerance.effective_surface_residual(extent))
-                 + 64.0 * float(np.finfo(float).eps) * magnitude)
+                 + 64.0 * float(np.finfo(float).eps) * magnitude + 2.0 * misfit)
         return bool(edge_box.distance(face_box) > limit)
     except (AttributeError, ArithmeticError, GeometryError, ValueError):
         return False

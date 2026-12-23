@@ -10,7 +10,9 @@ from anygeometry.automation import AutomationError, Command, CommandBatch, execu
 from anygeometry.batch_intersections import apply_intersections, plan_intersections
 from anygeometry.curved_intersections import edge_clear_of_face
 from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
-from anygeometry.nurbs import NurbsSurface
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.nurbs import NurbsCurve, NurbsSurface
+from anygeometry.tolerance import TolerancePolicy
 from anygeometry.predicates import IntersectionKind
 from anygeometry.structural import SheetTopologyPolicy
 from anygeometry.surfaces import Plane
@@ -260,3 +262,42 @@ def test_batch_planning_refuses_what_the_query_cannot_answer(case, policy):
     assert not query_intersection(model, member, sheet).classified
     with pytest.raises(GeometryError, match="NURBS support are not certified"):
         plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy=policy)
+
+
+def _coons_bulging_past_its_vertices(model, z=1.0, lift=5e-7):
+    """A topology-backed Coons face whose boundary curves miss the vertices within the curve-fit tolerance."""
+    corners = ((0.0, 0.0, z), (1.0, 0.0, z), (1.0, 1.0, z), (0.0, 1.0, z))
+    vertices = [model.add_point(*p) for p in corners]
+    edges = []
+    for i in range(4):
+        a, b = corners[i], corners[(i + 1) % 4]
+        ends = tuple((x, y, z - lift) for x, y, _z in (a, b))
+        middle = tuple((p + q) / 2 for p, q in zip(a, b))
+        edges.append(model.add_curve(vertices[i], vertices[(i + 1) % 4],
+                                     NurbsCurve(1, (0.0, 0.0, 0.5, 1.0, 1.0), (ends[0], middle, ends[1]))))
+    return model.add_face(edges)
+
+
+def test_coons_corners_off_the_vertices_do_not_clear_the_face():
+    model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=1e-6))
+    faces = [_coons_bulging_past_its_vertices(model), _nurbs(model), _plate(model, z=2.0)]
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    member = model.add_member([model.add_line(model.add_point(0.5, 0.5, 1.00000025), model.add_point(0.5, 0.5, 2.5))])
+    result = query_intersection(model, ("member", member), ("sheet", sheet))
+    assert not result.classified and INCOMPLETE in result.diagnostics
+
+
+def test_an_elliptic_arc_far_round_its_angle_is_never_cleared():
+    """Its computed extrema lose the angle: the box ended 7e-7 inside the arc."""
+    model = GeometryModel()
+    curve = EllipticArc((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 10000000000250.0, 3.0)
+    start, end = (model.add_point(*map(float, curve.evaluate(t))) for t in (0.0, 1.0))
+    arc = model.add_curve(start, end, curve)
+    face = model.add_face([model.add_line(a, b) for a, b in _loop(model, (
+        (0.9999995, -0.5, 0.0), (0.9999995, 0.5, 0.0), (0.9999995, 0.5, 2.0), (0.9999995, -0.5, 2.0)))])
+    assert not edge_clear_of_face(model, arc, face)
+
+
+def _loop(model, points):
+    vertices = [model.add_point(*p) for p in points]
+    return [(vertices[i], vertices[(i + 1) % len(vertices)]) for i in range(len(vertices))]
