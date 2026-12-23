@@ -2,8 +2,8 @@
 
 ``AngularLoop.classify`` walks the whole trim in exact arithmetic for every query. A ``LoopCover`` keeps boxes in the chart
 that hold the whole trim (exact curves, their published output and the connectors), padded in exact arithmetic beyond the
-band the walk uses and rounded outward to binary64. A query is then answered by comparisons of stored floats, with no
-rounding at query time.
+band the walk uses and rounded outward to binary64. A query inside is then answered by comparisons of stored floats, with
+no rounding at query time; one on an edge by floats that choose a point of the edge and an exact test there (last section).
 
 The boxes. Stations are the walk's certified lifts (``_span_ends`` and ``_Span.uv``). Between two stations
 
@@ -55,6 +55,29 @@ which is an angle of at most ``1.05 h A/rho`` while ``h A <= rho/2``.
 
 An arc is visited at most ``1+2 n`` times, ``n`` the sum of these counts over the levels above ``h*``; there are fewer than 54
 of them, the depth at which the walk gives up.
+
+Points on an edge (``on_edge``). ``project_to_face`` asks only whether its foot is Interior; a foot on the trim or outside it
+goes to the edge search. "Not Interior" is proved here for a query within half the tolerance of the trim, in two ways.
+``D(t)`` is the distance between the query's patch point and the exact point of the span at ``t``; ``shell`` bounds what the
+walk's own measure of it can differ by (the radial part and the published output of the span, twice, the metric error, and
+rounding here and there), and is at most ``tolerance/64``.
+
+- An end of a span with ``D <= tolerance/2``. The walk tests all span ends before anything else and answers Boundary.
+- One span holds the query in its boxes, in one chart copy, and no connector or other span does; and ``D(t) <= tolerance/2`` at
+  a binary64 ``t``. All other spans and connectors are cleared by the walk as for a query inside (above). On this span the points
+  with ``D <= tolerance+shell`` form an interval ``I`` around ``t``. A ruling is straight. Two such points ``a``, ``b`` of an arc
+  are at most ``4 tolerance/R`` apart in angle (``R >= 128 tolerance``, and the sweep is at most 6, so not the other way
+  round). Per unit of angle ``|c''| <= K = |u|+|v|`` and ``|c'|^2 > 8 tolerance K`` (``_span_edge`` asks for
+  ``(u x v)_z^2 > 16 tolerance K R^2``, and ``(u x v)_z`` is ``R^2`` up to rounding). So the arc between them is within
+  ``K (4 tolerance/R)^2/8 < tolerance/8`` of their chord, which lies in the ball about the query: ``D < 2 tolerance``, hence
+  ``(D^2)''/2 >= |c'|^2 - D |c''| > 0``, and the convex ``D^2`` is between them at most its larger end value.
+  The walk bisects the span. A node that holds ``t`` is never clear, so it descends through the midpoints ``m`` of these nodes.
+  ``D(m) <= tolerance-shell``: it answers Boundary. ``D(m) >= tolerance+shell``: ``m`` is clear and outside ``I``, so the half
+  without ``t`` is too: no station of it is in the band or undecided. Anything between: the walk may refuse, so the query is
+  left to it, as it is when 50 midpoints do not reach the band. So the walk answers Boundary, or gives up at its limit of
+  depth or of ``_VISITS`` visits (the accepted difference above: the proved answer is then "not Interior"). The walk's clear
+  test bounds a sine from below, which takes about ``D^5/(1920 R^4)`` off its distance: at the edge of the band, where
+  ``D <= tolerance+shell``, and with ``R >= 128 tolerance`` that is less than a fifth of the ``size/2**45`` in ``shell``.
 """
 from __future__ import annotations
 
@@ -71,6 +94,7 @@ from .entities import Edge, Face, OrientedEdge
 from .exact_curves import EllipticArc
 from .exact_predicates import Canonical, _BudgetExhausted, exact
 from . import exact_predicates as _predicates, r4_angular_loop as _loop
+from .r4_angular_loop import interval
 from .r4_angular_loop import AngularLoop, _coarse, _hull, _midpoint, _period, _rho_terms, _setup_idle, _setup_native
 from .r4_trim_membership import TrimMembershipRefusal
 from .surfaces import Cylinder
@@ -94,8 +118,14 @@ _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
 
 @dataclass(frozen=True, slots=True)
 class LoopCover:
-    """Per chart copy, the rows ``(u low, u high, v low, v high, v at start, v at end)`` of the closed chain."""
+    """Per chart copy, the rows ``(u low, u high, v low, v high, v at start, v at end)`` of the closed chain; per row, the
+    span it belongs to (-1: a connector); the ``SpanEdge`` of every span (None: its points are left to the walk).
+    ``proved``: a walk has answered Interior."""
     copies: tuple
+    owners: tuple
+    edges: tuple
+    tolerance: float
+    proved: bool
 
     def inside(self, u, v):
         """Whether the walk's verdict is proved Interior; False: not decided here (ask the walk)."""
@@ -112,6 +142,106 @@ class LoopCover:
             holding += odd
         return holding == 1
 
+    def on_edge(self, u, v):
+        """Whether the walk's verdict is proved not to be Interior, by a point of the trim within half the tolerance;
+        False: not decided here."""
+        held = {(copy, owner) for copy, rows in enumerate(self.copies) for row, owner in zip(rows, self.owners)
+                if row[0] <= u <= row[1] and row[2] <= v <= row[3]}
+        for _copy, owner in held:
+            edge = None if owner < 0 else self.edges[owner]
+            if edge is None:
+                continue
+            point = edge.local(u, v)
+            t = edge.nearest(point)
+            if edge.distance(point, t) > self.tolerance/2:
+                continue
+            for end in (0., 1.):
+                if edge.distance(point, end) <= self.tolerance/2 and edge.within(u, v, end):
+                    return True
+            if len(held) == 1 and edge.descends(point, t) and edge.within(u, v, t):
+                return True
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class SpanEdge:
+    """One span as its exact curve in chart-local coordinates, for ``LoopCover.on_edge``: ``coefficients`` (start and end of a
+    ruling; centre, two vectors, start angle and sweep of an arc), the same as floats in ``near``, the exact chart it is read in,
+    ``turn = (start angle, sweep, radius, height)`` of the chart as floats, the ``tolerance`` and the ``shell``."""
+    coefficients: tuple
+    near: tuple
+    chart: object
+    turn: tuple
+    metric: Fraction
+    tolerance: float
+    shell: float
+
+    def local(self, u, v):
+        start, sweep, radius, height = self.turn
+        angle = start+u*sweep
+        return radius*math.cos(angle), radius*math.sin(angle), v*height
+
+    def nearest(self, point):
+        """A parameter in [0, 1] near the closest point (a guess: only ``distance`` and ``within`` decide)."""
+        if len(self.near) == 2:
+            first, last = self.near
+            step = [b-a for a, b in zip(first, last)]
+            t = sum((p-a)*d for p, a, d in zip(point, first, step))/sum(d*d for d in step)
+        else:
+            center, first, second, start, sweep = self.near
+            # The angle about the axis fixes the arc's angle: the arc is a plane cut of the cylinder.
+            x, y = point[0]-center[0], point[1]-center[1]
+            cross = first[0]*second[1]-first[1]*second[0]
+            angle = math.atan2((first[0]*y-first[1]*x)/cross, (x*second[1]-y*second[0])/cross)
+            t = (angle-start)/sweep
+            whole = math.tau/abs(sweep)
+            t -= whole*round((t-.5)/whole)
+        return min(1., max(0., t))
+
+    def distance(self, point, t):
+        if len(self.near) == 2:
+            made = [a+t*(b-a) for a, b in zip(*self.near)]
+        else:
+            center, first, second, start, sweep = self.near
+            angle = start+t*sweep
+            c, s = math.cos(angle), math.sin(angle)
+            made = [m+c*a+s*b for m, a, b in zip(center, first, second)]
+        return math.dist(point, made)
+
+    def descends(self, point, t):
+        """Whether the walk's bisection towards ``t`` meets a midpoint certainly in the band, and before it only
+        midpoints certainly clear of it."""
+        low, high = 0., 1.
+        for _ in range(50):
+            middle = (low+high)/2
+            distance = self.distance(point, middle)
+            if distance <= self.tolerance-self.shell:
+                return True
+            if not distance >= self.tolerance+self.shell:
+                return False
+            if t < middle:
+                high = middle
+            else:
+                low = middle
+        return False
+
+    def within(self, u, v, t):
+        """Whether the exact point at ``t`` is within half the tolerance of the query's patch point, in exact arithmetic."""
+        engine = Canonical(1)
+        try:
+            target = _loop._local_patch(engine, self.chart, (engine.box(u), engine.box(v)))
+            t = exact(t)
+            if len(self.coefficients) == 2:
+                made = tuple(engine.box(a+t*(b-a)) for a, b in zip(*self.coefficients))
+            else:
+                center, first, second, start, sweep = self.coefficients
+                sine, cosine = _loop._trig(engine, engine.box(start+t*sweep))
+                made = tuple(interval._add(engine.box(m), interval._add(interval._scale(cosine, a), interval._scale(sine, b)))
+                             for m, a, b in zip(center, first, second))
+            return (1+self.metric)*_loop._squared(engine, target, made).hi <= (exact(self.tolerance)/2)**2
+        except _BudgetExhausted:
+            return False
+
 
 @dataclass(frozen=True, slots=True)
 class LoopParts:
@@ -122,6 +252,9 @@ class LoopParts:
     pads: tuple
     period: object
     support: object
+    edges: tuple
+    tolerance: float
+    proved: bool
 
 
 def face_content(model, face):
@@ -173,9 +306,9 @@ def face_content(model, face):
 
 
 class CoverUse:
-    """The kept cover of one face for one projection call. ``state``: None (no walk has answered Interior yet),
-    ``LoopParts`` (one has: the cover is formed from them at the next query), a ``LoopCover``, or False (none can be
-    formed).
+    """The kept cover of one face for one projection call. ``state``: None (no walk has answered yet), ``LoopParts`` (one
+    has: the cover is formed from them at the next query), a ``LoopCover``, or False (none can be formed). A state serves
+    points on an edge after any answer, points inside only when it is ``proved`` (a walk has answered Interior).
 
     A state is kept under the face's content bits, never under its id or a revision alone, and only when the content
     reads the same after the work it describes. It is immutable, so concurrent readers can only repeat work."""
@@ -205,12 +338,18 @@ class CoverUse:
         """Whether the kept boxes prove the point inside; False: not decided."""
         if type(self.state) is LoopParts:
             self._keep(loop_cover(self.state) or False)
-        return type(self.state) is LoopCover and self.state.inside(u, v)
+        return type(self.state) is LoopCover and self.state.proved and self.state.inside(u, v)
+
+    def on_edge(self, u, v):
+        """Whether the point is proved not inside, on an edge; False: not decided. Asked after ``inside``."""
+        return type(self.state) is LoopCover and self.state.on_edge(u, v)
 
     def walked(self, inside, domain, tolerance):
-        """Keep what a completed walk on ``domain`` leaves, after the first Interior."""
-        if inside and self.state is None:
-            self._keep(loop_parts(domain, tolerance) or False)
+        """Keep what a completed walk on ``domain`` leaves, and that one has answered Interior."""
+        if self.state is None:
+            self._keep(loop_parts(domain, tolerance, inside) or False)
+        elif inside and self.state and not self.state.proved:
+            self._keep(replace(self.state, proved=True))
 
     def _keep(self, state):
         self.state = state
@@ -228,18 +367,18 @@ def _outward(value, up):
     return made if Fraction(made) <= value else math.nextafter(made, -math.inf)
 
 
-def loop_parts(domain, tolerance):
+def loop_parts(domain, tolerance, proved):
     """The ``LoopParts`` of the one loop of a full-turn cylinder ``domain`` that a walk has just answered on (its ends,
     chart copies and closure are formed: this only collects them), or None when no cover can be formed."""
     try:
         bound = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
-        return _loop_parts(bound, exact(tolerance))
+        return _loop_parts(bound, tolerance, proved)
     except (_BudgetExhausted, TrimMembershipRefusal):
         return None
 
 
-def _loop_parts(bound, tolerance):
-    chart, error = bound.chart, bound.metric_error
+def _loop_parts(bound, length, proved):
+    chart, error, tolerance = bound.chart, bound.metric_error, exact(length)
     if type(chart.support) is not Cylinder or abs(chart.sweep) != exact(tau) or error >= _PAD or tolerance < 0:
         return None
     radius, height, sweep = exact(chart.support.radius), abs(chart.height), abs(chart.sweep)
@@ -262,7 +401,7 @@ def _loop_parts(bound, tolerance):
             _above(band/(height*(1-error))*Fraction(17, 16)+_PAD))
     # The spans' chart without the loops bound on it: the parts hold nothing of the walked domain alive.
     bare = replace(chart)
-    pieces, visits = [], 0
+    pieces, edges, visits = [], [], 0
     turned = band*engine.pi().hi/(radius*(1-error))         # the band as an angle
     for position, span in enumerate(spans):
         start, stop = (tuple(map(_coarse, box)) for box in (connectors[position-1][2], connectors[position][1]))
@@ -285,7 +424,50 @@ def _loop_parts(bound, tolerance):
         pieces.append((start, stop, cuts, _above(more_u/sweep), _above(more_v/height),
                        None if cuts == 1 else replace(span, chart=bare, source=None, widths=None, alias_span=None)))
         pieces.append((stop, tuple(map(_coarse, connectors[position][2])), 1, Fraction(0), Fraction(0), None))
-    return LoopParts(tuple(pieces), pads, tuple(map(_coarse, (_period(engine, chart),)))[0], chart.support)
+        edges.append(_span_edge(span, engine, bare, radius, height, error, length))
+    return LoopParts(tuple(pieces), pads, tuple(map(_coarse, (_period(engine, chart),)))[0], chart.support, tuple(edges),
+                     length, proved)
+
+
+def _span_edge(span, engine, chart, radius, height, metric, length):
+    """The ``SpanEdge`` of a served span, or None when its points are left to the walk (module docstring). It holds the
+    exact span and the chart it is read in, whose content the key of the kept cover covers."""
+    tolerance, widths = exact(length), span.published_widths(engine)
+    if 128*tolerance > radius or span.kind == "ellipse" and abs(span.coefficients[4]) > 6:
+        return None
+    published = sum(widths)
+    if span.kind == "ellipse":
+        center, u, v, _start, sweep = span.coefficients
+        terms, _ = _rho_terms(center, u, v)
+        spread = sum(map(abs, terms[1:]))
+        off = max(abs(terms[0]+spread-radius*radius), abs(terms[0]-spread-radius*radius))
+        reach = sum(map(abs, (*u, *v)))
+        size = sum(map(abs, center))+reach
+        # |c'| is at least rho times the angle's rate, both per unit of the arc's angle.
+        cross = abs(u[0]*v[1]-u[1]*v[0])-(abs(center[0])+abs(center[1]))*(abs(u[0])+abs(u[1])+abs(v[0])+abs(v[1]))
+        if cross <= 0 or cross*cross <= 16*tolerance*reach*radius*radius:
+            return None
+        copy = span.alias_span
+        if copy is not None:                        # its slip from the authored arc (``_arc_bounds``)
+            begin, turned = copy.coefficients[3:]
+            slip = max(abs(begin-(_start+sweep)), abs(begin+turned-_start))
+            published = max(published, sum(copy.published_widths(engine))+slip*reach)
+    else:
+        first, last = span.coefficients
+        squares = [point[0]*point[0]+point[1]*point[1] for point in (first, last)]
+        # rho^2 is convex on a straight edge: its least value is at most the squared drift below an end.
+        drift = (last[0]-first[0])**2+(last[1]-first[1])**2
+        off = max(abs(max(squares)-radius*radius), abs(min(squares)-drift-radius*radius))
+        size = sum(map(abs, (*first, *last)))
+    size += radius+height
+    shell = 4*(off/radius+published)*(1+metric)+4*metric*(tolerance+size)+size/(1 << 45)
+    if 64*shell > tolerance:
+        return None
+    support = chart.support
+    return SpanEdge(span.coefficients, tuple(tuple(map(float, item)) if type(item) is tuple else float(item)
+                                             for item in span.coefficients), chart,
+                    (float(support.start_angle), float(chart.sweep), float(radius), float(chart.height)), metric, length,
+                    _outward(shell, True))
 
 
 def _arc_visits(span, radius, height, near, limit):
@@ -332,8 +514,8 @@ def loop_cover(parts):
 
 
 def _loop_cover(parts):
-    rows, (pad_u, pad_v), period = [], parts.pads, parts.period
-    for start, stop, cuts, more_u, more_v, span in parts.pieces:
+    rows, owners, (pad_u, pad_v), period = [], [], parts.pads, parts.period
+    for place, (start, stop, cuts, more_u, more_v, span) in enumerate(parts.pieces):
         more_u, more_v, left = more_u+pad_u, more_v+pad_v, start
         for index in range(1, cuts+1):
             if index == cuts:
@@ -346,6 +528,7 @@ def _loop_cover(parts):
                 return None                     # half a turn: the branch of the angle is not proved
             rows.append((box[0].lo-more_u, box[0].hi+more_u, box[1].lo-more_v, box[1].hi+more_v,
                          float(_midpoint(left[1])), float(_midpoint(right[1]))))
+            owners.append(-1 if place % 2 else place//2)
             left = right
     low, high = min(row[0] for row in rows), max(row[1] for row in rows)
     copies = []
@@ -357,7 +540,7 @@ def _loop_cover(parts):
             return None
         copies.append(tuple((_outward(left+shift[0], False), _outward(right+shift[1], True), _outward(bottom, False),
                              _outward(top, True), first, last) for left, right, bottom, top, first, last in rows))
-    return LoopCover(tuple(copies))
+    return LoopCover(tuple(copies), tuple(owners), parts.edges, parts.tolerance, parts.proved)
 
 
 def _line_bounds(span, engine, radius):

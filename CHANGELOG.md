@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- `project_to_face` is faster for points on the edges of a full-turn `Cylinder` face trimmed by straight edges and
+  plane cuts (40,880 such points of a tripod model: 175 s to 14 s in four processes): a point within half the
+  tolerance of a vertex, or of one edge and clear of the others, is proved not to be inside without an exact walk
+  of the whole trim. Points, parameters and distances are unchanged bit for bit. **Changed result:** as for points
+  inside (below), such a point may now be answered where the exact walk gives up at its work limit. None was found
+  in 10,480 random points.
 - **Changed behaviour:** `origin` and `normal` of a `BezierDirectrix` or `EllipseDirectrix`, and so `profile_origin`
   and `profile_normal` of an `ExtrudedSurface`, are read-only in every model, new ones included (owner decision
   261). A direct write now raises `ValueError: assignment destination is read-only`. It used to pass silently and
