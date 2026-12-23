@@ -176,11 +176,41 @@ def test_batch_planning_still_connects_a_member_out_of_a_nurbs_faces_reach():
     assert model.attachments
 
 
-def test_a_face_only_barely_apart_from_the_member_is_not_ruled_out():
-    """The boxes are floating-point bounds: a gap of a few tolerances is not proof that the two cannot meet."""
-    model, member, sheet = _model((_nurbs, _plate), ((0.4, 0.4, 5e-8), (0.4, 0.4, 1.5)))
+def test_a_far_unrelated_face_does_not_widen_another_faces_reach():
+    def wide_plate(model):
+        return _quad(model, ((0.0, 0.0, 1.0), (1e5, 0.0, 1.0), (1e5, 1.0, 1.0), (0.0, 1.0, 1.0)),
+                     Plane((0.0, 0.0, 1.0), (1e5, 0.0, 0.0), (0.0, 1.0, 0.0)))
+
+    model, member, sheet = _model((_nurbs, wide_plate), ((0.4, 0.4, 5e-8), (0.4, 0.4, 1.5)))
     result = query_intersection(model, member, sheet)
-    assert not result.classified and INCOMPLETE in result.diagnostics
+    assert result.classified and INCOMPLETE not in result.diagnostics
+
+
+@pytest.mark.parametrize("split", (False, True))
+def test_a_member_clearing_the_nurbs_face_by_millimetres_is_answered_however_it_is_divided(split):
+    model = GeometryModel()
+    faces = [_nurbs(model), _plate(model, z=1.0)]
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    heights = (0.005, 0.5, 10.0) if split else (0.005, 10.0)
+    vertices = [model.add_point(0.4, 0.4, z) for z in heights]
+    member = model.add_member([model.add_line(a, b) for a, b in zip(vertices, vertices[1:])])
+    result = query_intersection(model, ("member", member), ("sheet", sheet))
+    assert result.kind is IntersectionKind.CROSS and result.classified
+    plan = plan_intersections(model, [model.handle("member", member), model.handle("sheet", sheet)], policy="connect")
+    apply_intersections(model, plan, policy="connect")
+    assert model.attachments
+
+
+@pytest.mark.parametrize("other", ("curved_plate", "warped_quad"))
+def test_an_ordinary_refused_face_out_of_reach_is_still_ruled_out(other):
+    def build(model):
+        if other == "curved_plate":
+            return _rounded_plate(model, z=5.0)
+        return _quad(model, ((0.0, 0.0, 4.9), (1.0, 0.0, 5.1), (1.0, 1.0, 4.9), (0.0, 1.0, 5.1)))
+
+    model, member, sheet = _model((_nurbs, build, lambda m: _plate(m, z=1.0)), ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics
 
 
 def test_a_very_shallow_arc_trim_is_not_cleared_by_its_rounded_box():
@@ -325,3 +355,25 @@ def test_an_ill_conditioned_arc_trim_is_not_cleared_by_its_box():
                           surface=Plane((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
     probe = model.add_line(model.add_point(0.0, 500.00052498, 0.5), model.add_point(0.0, 500.00052498, 2.5))
     assert not edge_clear_of_face(model, probe, face)
+
+
+def test_a_long_coons_chain_evaluated_far_past_its_box_is_not_cleared():
+    """A knot span of 3e-14 turns the rounding of the local parameter into 0.016 of height."""
+    model = GeometryModel()
+    points = [(i / 16, 0.00082 * (i % 2), 1.0) for i in range(33)] + [(2.1, 0.0, 1.0), (2.1, 1.0, 1.0), (0.0, 1.0, 1.0)]
+    vertices = [model.add_point(*p) for p in points]
+    short = NurbsCurve(1, (0.0, 0.0, 1.0 - 3e-14, 1.0, 1.0), ((2.0, 0.0, 1.0), (2.05, 0.0, 0.96), (2.1, 0.0, 1.0)))
+    edges = [model.add_curve(a, b, short) if i == 32 else model.add_line(a, b)
+             for i, (a, b) in enumerate(zip(vertices, vertices[1:] + vertices[:1]))]
+    face = model.add_face(edges, corners=(0, 33, 34, 35))
+    x, y = map(float, model.face_support_point(face, 0.85, 0.1)[:2])
+    probe = model.add_line(model.add_point(x, y, 1.01), model.add_point(x, y, 2.5))
+    assert not edge_clear_of_face(model, probe, face)
+
+
+def test_a_four_edge_curved_coons_face_out_of_reach_is_still_ruled_out():
+    model, member, sheet = _model(
+        (_nurbs, lambda m: _coons_bulging_past_its_vertices(m, z=5.0, lift=0.0), lambda m: _plate(m, z=1.0)),
+        ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics

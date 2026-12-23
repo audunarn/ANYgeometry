@@ -10,7 +10,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   then attached the member without the missing contact. The found components and kind are kept; the
   certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
   with the refusals, and imprint, connect and contact-only refuse the result. A refused face does not
-  count when its bounds are clearly apart from the member (by 0.1 % of their joint size). **The same omission remains on
+  count when its bounds are known to hold it and are separated from the member; a face whose bounds cannot
+  be relied on (for example a Coons face with a curved edge in a side of several edges) always counts. **The same omission remains on
   sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
 - Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
   skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
