@@ -8,12 +8,9 @@ module (see tests/nurbs_surface_intersection/test_intervals.py).
 from __future__ import annotations
 
 import math
-from decimal import Decimal
 from fractions import Fraction
-from numbers import Rational
 from operator import index
 
-from ..errors import GeometryError
 
 __all__ = ["Interval", "float_down", "float_up"]
 
@@ -41,28 +38,13 @@ def float_up(value: Fraction) -> float:
 
 
 def exact_parameter(value) -> Fraction:
-    """The exact rational value of a curve parameter, on native Python integers.
+    """The one reading of a curve parameter: ``Fraction(value)`` on native Python integers.
 
-    Every entry point converts here, so that evaluation, charts, bounds and subcurves mean the same point: a
-    ``Decimal`` or a rational is never rounded to float64 first. Anything without an exact finite value is refused.
+    It accepts and refuses what ``Fraction`` does. The native integers matter because a fraction built from NumPy
+    integers cannot be hashed for the point caches.
     """
-    try:
-        if getattr(value, "shape", None) == ():
-            value = value.item()                                        # a NumPy scalar or zero-dimensional array
-        if isinstance(value, Rational):
-            return Fraction(index(value.numerator), index(value.denominator))
-        if isinstance(value, str):
-            if "/" in value:
-                return Fraction(value)
-            value = Decimal(value)
-        if isinstance(value, Decimal):
-            exponent = value.as_tuple().exponent
-            if isinstance(exponent, int) and abs(exponent) > 4096:      # a few characters could mean a huge integer
-                raise GeometryError("a curve parameter has too large a decimal exponent")
-        numerator, denominator = value.as_integer_ratio()
-        return Fraction(index(numerator), index(denominator))
-    except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
-        raise GeometryError("a curve parameter must be a finite real number with an exact value") from error
+    value = Fraction(value)
+    return Fraction(index(value.numerator), index(value.denominator))
 
 
 def sqrt_up(value: Fraction) -> Fraction:

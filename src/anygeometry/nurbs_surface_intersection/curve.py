@@ -275,10 +275,10 @@ class NurbsIntersectionCurve:
                 requests = []
                 values = []
                 for value in parameters:
+                    tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = exact_parameter(place(value))      # detached before the caller's check runs
-                    tick()
+                    value = exact_parameter(place(value))
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -482,9 +482,9 @@ class PreparedCurveShape:
     def enclose(self, start=0, end=1):
         import dataclasses
         self._validate()
-        if exact_parameter(start) > exact_parameter(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         delta = self._end-self._start
         output = []
@@ -500,9 +500,9 @@ class PreparedCurveShape:
 
     def _world_bounds(self,start=0,end=1):
         self._validate()
-        if exact_parameter(start) > exact_parameter(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized world interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         result = self._context._world_bounds(min(a,b),max(a,b))
         self._validate()
@@ -510,15 +510,16 @@ class PreparedCurveShape:
 
     def _chart_bounds(self,start=0,end=1):
         self._validate()
-        if exact_parameter(start) > exact_parameter(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized chart interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         result = self._context._chart_bounds(min(a,b),max(a,b))
         self._validate()
         return result
 
     def derivative(self, parameter):
+        parameter = exact_parameter(parameter)
         boxes = self.enclose(parameter,parameter)
         return tuple(float(x.mid) for x in boxes[-1].world_derivative)
 

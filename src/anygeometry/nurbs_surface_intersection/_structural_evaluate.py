@@ -68,7 +68,10 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
     levels = RefinementLevels(lambda index:_RootCopy(roots[index]),_RootCopy.refined)
     publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances)
     def evaluate_one(component_index,arc_index,station):
-        station = exact_parameter(station)
+        try:
+            station = exact_parameter(station)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise GeometryError("station must be a finite real number") from error
         if not 0 <= station <= 1:
             raise GeometryError("station must lie in [0,1]")
         try:

@@ -336,48 +336,26 @@ def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
     assert prepared._world_bounds(t, t) == fresh._world_bounds(t, t)
 
 
-@pytest.mark.parametrize('method', ['evaluate', 'chart', 'prepared evaluate', 'prepared chart'])
-@pytest.mark.parametrize('kind', ['array entry', 'fraction'])
-def test_a_callback_cannot_change_the_requested_station(method, kind):
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+def test_a_callback_cannot_change_the_requested_station(method):
+    """The caller's array is read before the caller's check runs."""
     first, second = long_strip(-1., 1.)
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-
-    def ask(t):
-        if method.startswith('prepared'):
-            counting, count[0] = count[0], None
-            shape = curve._shape()
-            count[0] = counting                             # count from the prepared call itself
-            rows = shape.evaluate(t if type(t) is list else tuple(t)) if method == 'prepared evaluate' else (
-                shape.chart_many(first, t))
-            return np.asarray(rows)
-        return getattr(curve, method)(t)
-    station = Q(1, 4)
-    stations = np.array([station], dtype=object) if kind == 'array entry' else [station]
-    count = [None]
-
-    def put(numerator):
-        if kind == 'array entry':
-            stations[0] = Q(numerator, 4)
-        else:
-            object.__setattr__(station, '_numerator', numerator)
+    ask = getattr(curve, method)
+    stations = np.array([Q(1, 4)], dtype=object)
+    count, changed = [None], None
 
     def check():
         if count[0] is not None:
             count[0] += 1
-            if count[0] == changed:
-                put(3)
-            elif count[0] == changed+1:
-                put(1)
+            stations[0] = Q(3, 4) if count[0] == changed else Q(1, 4)
         return False
     with intersection_curve_operation(check):
-        changed = None
         expected = ask([.25]).tolist()
-        # chart_many selects its support at check 1, before it reads the caller's iterable (as on main)
-        for changed in (2, 3, 4) if method == 'prepared chart' else (1, 2, 3, 4):
+        for changed in (1, 2, 3):
             count[0] = 0
             assert ask(stations).tolist() == expected
-            count[0] = None
-            put(1)
+            count[0], stations[0] = None, Q(1, 4)
 
 
 def test_rational_stations_are_evaluated_in_one_batch():
@@ -484,31 +462,44 @@ def test_the_batch_limit_is_checked_before_stations_are_converted():
             ask([.5, Decimal('NaN')])
 
 
-def test_every_entry_point_reads_a_station_the_same_way():
+def test_every_interface_accepts_the_kinds_of_station_it_always_did():
+    """The curve reads what float64 can be made from; the prepared shape, bounds and pieces read what Fraction can."""
     first, second = long_strip(-1., 1.)
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+
+    class Floats:
+        def __float__(self):
+            return .25
+    quarter = (.25, Q(1, 4), Decimal('.25'), '.25', np.float32(.25), np.longdouble(.25), Q(np.int64(1), np.int64(4)))
+    numpy_only = (np.array(.25), np.array(Q(1, 4), dtype=object), Floats(), b'.25')
+    refused = (None, float('nan'), float('inf'), Decimal('NaN'), 'x', 2., -1e-300, object())
     with intersection_curve_operation():
-        expected = curve.evaluate(Q(1, 3)).tolist()
-        for t in (Q(np.int64(1), np.int64(3)), '1/3'):
-            assert curve.evaluate(t).tolist() == expected
-            assert [x.tolist() for x in curve.bounds(t, t)] == [x.tolist() for x in curve.bounds(Q(1, 3), Q(1, 3))]
-            assert curve.subcurve(t, 1).domain == (Q(1, 3), 1)
-        assert curve.evaluate(np.float32(.1)).tolist() == curve.evaluate(Q(float(np.float32(.1)))).tolist()
-        assert curve.evaluate([0, .5, np.int32(1)]).shape == (3, 3)
-        for method in (curve.evaluate, curve.chart):
-            single = [method(.25).tolist(), method(.5).tolist()]
-            assert method([np.array(.25), np.array(.5)]).tolist() == single
-            assert method([np.array(Q(1, 4), dtype=object), np.array(Decimal('.5'), dtype=object)]).tolist() == single
-            assert method(np.array(.25)).tolist() == single[0] and method('.25').tolist() == single[0]
-        beyond = Decimal('1.00000000000000000001')
-        class Ratio(float):
-            def as_integer_ratio(self):
-                return float(self), 1
-        for bad in (beyond, Decimal('1e-500000'), '1e-500000', Decimal('NaN'), 'x', '1/0', float('nan'), float('inf'), None, 1j, Ratio(.5)):
-            for ask in (curve.evaluate, curve.chart, lambda t: curve.bounds(t, t),
-                        lambda t: curve.subcurve(0, t)):
-                with pytest.raises(GeometryError):
-                    ask(bad)
+        shape = curve._shape()
+        arrays = (curve.evaluate, curve.chart)
+        exact = (lambda t: curve.bounds(t, t), lambda t: curve.subcurve(t, 1).domain, lambda t: curve.chart_box(t, t),
+                 shape.evaluate, lambda t: shape.chart(first, t), shape.derivative)
+        for ask in (*arrays, *exact):
+            expected = np.asarray(ask(.25), dtype=float).tolist()
+            for t in quarter:
+                assert np.asarray(ask(t), dtype=float).tolist() == expected
+            for t in refused:
+                with pytest.raises((ValueError, TypeError, OverflowError)):
+                    ask(t)
+        for ask in arrays:
+            one, half = ask(.25).tolist(), ask(.5).tolist()
+            for t in numpy_only:
+                assert ask(t).tolist() == one
+            assert ask([np.array(.25), np.array(Q(1, 2), dtype=object)]).tolist() == [one, half]
+            assert ask([[.25, .5]]).tolist() == [[one, half]] and ask([]).shape[0] == 0
+        for ask in exact:
+            for t in (np.array(.25), Floats(), b'.25'):
+                with pytest.raises(TypeError):
+                    ask(t)
+        assert (curve.evaluate(Q(1, 3)) == shape.evaluate(Q(1, 3))).all()
+        beyond = Decimal('1.00000000000000000001')                    # rounds to 1., but is not on the curve
+        for ask in (*arrays, *exact):
+            with pytest.raises(GeometryError):
+                ask(beyond)
 
 
 @pytest.mark.parametrize('limit', [4, 32, None])

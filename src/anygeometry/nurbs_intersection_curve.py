@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace, field, fields
+from decimal import Decimal
 from fractions import Fraction as Q
 from functools import wraps
 
@@ -131,6 +132,23 @@ def _operation_check():
     return False
 
 
+def _stations(parameters):
+    """Shape and a flat snapshot of the requested stations, taken before any caller check runs.
+
+    Everything float64 can be made from is accepted, as float64; a ``Fraction`` or ``Decimal`` stays as given, so
+    that the evaluation reads it exactly.
+    """
+    floats = np.asarray(parameters,dtype=float)
+    given = np.asarray(parameters,dtype=object)
+    flat = floats.reshape(-1).tolist()
+    if given.shape == floats.shape:
+        for k,value in enumerate(given.reshape(-1)):
+            value = value.item() if isinstance(value,np.ndarray) else value
+            if isinstance(value,(Q,Decimal)):
+                flat[k] = value
+    return floats.shape,tuple(flat)
+
+
 @dataclass(frozen=True)
 class NurbsSurfaceIntersectionCurve:
     owner: NurbsIntersectionCurve
@@ -211,17 +229,8 @@ class NurbsSurfaceIntersectionCurve:
                 bank[key] = shape
         return shape
 
-    def _stations(self,parameters):
-        """Shape and exact values, detached from the caller's objects before any caller check can run."""
-        from types import SimpleNamespace
-        from .nurbs_surface_intersection._source import Limits,NurbsSurfaceIntersectionRefused
-        values = np.asarray(parameters,dtype=object)
-        if values.size > Limits.read(SimpleNamespace(**dict(self.qualification_values))).max_trace_segments:
-            raise NurbsSurfaceIntersectionRefused('source curve evaluation batch limit exhausted')
-        return values.shape,tuple(exact_parameter(value) for value in values.reshape(-1))
-
     def evaluate(self,parameters):
-        size,stations = self._stations(parameters)
+        size,stations = _stations(parameters)
         with intersection_curve_operation():
             return np.asarray(self._shape().evaluate(stations),dtype=float).reshape(size+(3,))
 
@@ -265,7 +274,7 @@ class NurbsSurfaceIntersectionCurve:
         return self.bounds(end,end)
 
     def chart(self,parameters):
-        size,stations = self._stations(parameters)
+        size,stations = _stations(parameters)
         surface = self.surface                 # bound before any caller check runs
         with intersection_curve_operation():
             return np.asarray(self._shape().chart_many(surface,stations),dtype=float).reshape(size+(2,))
