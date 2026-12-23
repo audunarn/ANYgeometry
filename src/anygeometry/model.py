@@ -2612,74 +2612,84 @@ class GeometryModel:
         if not changed_geometry and not semantic_change:
             return
 
-        for kind in geometry_kinds:
-            destination = self._entity_store(kind)
-            destination.clear()
-            destination.update(candidate._entity_store(kind))
-        for kind in self._next_structural_id:
-            destination = self._structural_store(kind)
-            destination.clear()
-            destination.update(candidate._structural_store(kind))
-        self._groups.clear()
-        self._groups.update(candidate._groups)
-        self._tags.clear()
-        self._tags.update(candidate._tags)
-        self._replacement_history = dict(candidate._replacement_history)
-        self._structural_replacement_history = dict(
-            candidate._structural_replacement_history
-        )
-        self._solid_regions.clear()
-        self._solid_regions.update(candidate._solid_regions)
-        self._interior_edges.clear()
-        self._interior_edges.update(candidate._interior_edges)
-        self._rebuild_interior_incidence()
-        self._construction_vertices = dict(candidate._construction_vertices)
-        self._retired_controls = dict(candidate._retired_controls)
-        self._replacements = list(candidate._replacements)
-        self._next_id.update(candidate._next_id)
-        self._next_structural_id.update(candidate._next_structural_id)
-        self._rebuild_incidence()
-        self._rebuild_structural_incidence()
-        self._arc_cache.clear()
-        self._edge_length_cache.clear()
-        self._spatial_index = None
-        for key in changed_geometry:
-            self._entity_versions[key] = self._entity_versions.get(key, 0) + 1
-
-        aabbs = []
-        for key in sorted(changed_geometry):
-            before = bounds_before[key]
-            after = self._entity_bounds(key)
-            if before != after:
-                aabbs.append(AABBChange(key, before, after))
         revision_before = self.revision
-        change_set = ChangeSet(
-            revision_before,
-            revision_before + 1,
-            added=added,
-            removed=removed,
-            modified=modified,
-            replacements=tuple(sorted(
-                ((old, descendants) for old, descendants in self._replacement_history.items()
-                 if previous_replacements.get(old) != descendants),
-                key=lambda item: (item[0].kind, item[0].id),
-            )),
-            ownership_changes=tuple(sorted(structural_changes["ownership"])),
-            member_changes=tuple(sorted(structural_changes["member"])),
-            attachment_changes=tuple(sorted(structural_changes["attachment"])),
-            group_changes=group_changes,
-            tag_changes=tag_changes,
-            affected_aabbs=tuple(aabbs),
-            invalidated_caches=tuple(sorted(changed_geometry)),
-            spatial_updates=tuple(sorted(changed_geometry)),
-        )
-        announcement = _Announcement(self._change_hooks, change_set)
-        self._revision = change_set.revision_after
-        self._last_change_set = change_set
+        versions = {key: self._entity_versions.get(key, 0) + 1 for key in changed_geometry}
+
+        def install():
+            """Take over the candidate; it can be repeated when an interrupt has cut it short."""
+            for kind in geometry_kinds:
+                destination = self._entity_store(kind)
+                destination.clear()
+                destination.update(candidate._entity_store(kind))
+            for kind in self._next_structural_id:
+                destination = self._structural_store(kind)
+                destination.clear()
+                destination.update(candidate._structural_store(kind))
+            self._groups.clear()
+            self._groups.update(candidate._groups)
+            self._tags.clear()
+            self._tags.update(candidate._tags)
+            self._replacement_history = dict(candidate._replacement_history)
+            self._structural_replacement_history = dict(
+                candidate._structural_replacement_history
+            )
+            self._solid_regions.clear()
+            self._solid_regions.update(candidate._solid_regions)
+            self._interior_edges.clear()
+            self._interior_edges.update(candidate._interior_edges)
+            self._rebuild_interior_incidence()
+            self._construction_vertices = dict(candidate._construction_vertices)
+            self._retired_controls = dict(candidate._retired_controls)
+            self._replacements = list(candidate._replacements)
+            self._next_id.update(candidate._next_id)
+            self._next_structural_id.update(candidate._next_structural_id)
+            self._rebuild_incidence()
+            self._rebuild_structural_incidence()
+            self._arc_cache.clear()
+            self._edge_length_cache.clear()
+            self._spatial_index = None
+            self._entity_versions.update(versions)
+
+            aabbs = []
+            for key in sorted(changed_geometry):
+                before = bounds_before[key]
+                after = self._entity_bounds(key)
+                if before != after:
+                    aabbs.append(AABBChange(key, before, after))
+            change_set = ChangeSet(
+                revision_before,
+                revision_before + 1,
+                added=added,
+                removed=removed,
+                modified=modified,
+                replacements=tuple(sorted(
+                    ((old, descendants) for old, descendants in self._replacement_history.items()
+                     if previous_replacements.get(old) != descendants),
+                    key=lambda item: (item[0].kind, item[0].id),
+                )),
+                ownership_changes=tuple(sorted(structural_changes["ownership"])),
+                member_changes=tuple(sorted(structural_changes["member"])),
+                attachment_changes=tuple(sorted(structural_changes["attachment"])),
+                group_changes=group_changes,
+                tag_changes=tag_changes,
+                affected_aabbs=tuple(aabbs),
+                invalidated_caches=tuple(sorted(changed_geometry)),
+                spatial_updates=tuple(sorted(changed_geometry)),
+            )
+            announcement = _Announcement(self._change_hooks, change_set)
+            self._revision = change_set.revision_after
+            self._last_change_set = change_set
+            return announcement
+
+        announcement = None
         try:
+            announcement = install()
             announcement.send(self)
-        except BaseException:
-            announcement.finish(self)
+        except BaseException as error:
+            if announcement is None and not isinstance(error, Exception):
+                announcement = install()
+            if announcement is not None:
+                announcement.finish(self)
             raise
 
     def _restore_topology_unchecked(self, snapshot: Mapping[str, object]) -> None:
@@ -2819,35 +2829,47 @@ class GeometryModel:
         )
         events: list[ChangeSet] = []
         original_hooks = self._change_hooks
-        self._change_hooks = [events.append]
-        try:
-            self.restore_topology(topology)
-        finally:
-            self._change_hooks = original_hooks
-        # Keep the owner-bound history object stable so previously acquired
-        # read handles cannot become a detached mutable design history.
-        self._features._restore_unchecked(staged_features._state_view())  # noqa: SLF001
-        if events or feature_changed:
+        revision_before = self.revision
+        features_after = staged_features._state_view()  # noqa: SLF001
+
+        def install():
+            """The second half; it can be repeated when an interrupt has cut it short."""
+            # Keep the owner-bound history object stable so previously acquired
+            # read handles cannot become a detached mutable design history.
+            self._features._restore_unchecked(features_after)  # noqa: SLF001
             if events:
                 change_set = replace(events[0], feature_history_changed=feature_changed)
             else:
-                revision_before = self.revision
-                self._revision += 1
                 change_set = ChangeSet(
                     revision_before,
-                    self._revision,
+                    revision_before + 1,
                     feature_history_changed=True,
                 )
+            made = _Announcement(original_hooks, change_set)
+            self._revision = change_set.revision_after
             self._last_change_set = change_set
-            # Feature intent is outside compact topology key space, but it is
-            # still one document mutation.  Publish the already-committed
-            # ChangeSet exactly once after both halves are installed.
-            announcement = _Announcement(original_hooks, change_set)
+            return made
+
+        announcement, installing = None, False
+        try:
+            self._change_hooks = [events.append]
             try:
+                self.restore_topology(topology)
+            finally:
+                self._change_hooks = original_hooks
+            if events or feature_changed:
+                installing = True
+                # Feature intent is outside compact topology key space, but it is
+                # still one document mutation.  Publish the already-committed
+                # ChangeSet exactly once after both halves are installed.
+                announcement = install()
                 announcement.send(self)
-            except BaseException:
+        except BaseException as error:
+            if announcement is None and (events or installing) and not isinstance(error, Exception):
+                announcement = install()
+            if announcement is not None:
                 announcement.finish(self)
-                raise
+            raise
 
     def __copy__(self):
         """Refuse a shallow copy: it would share every private store but not the units."""

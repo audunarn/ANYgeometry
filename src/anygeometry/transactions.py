@@ -132,7 +132,8 @@ class _Announcement:
     interrupt can still skip hooks.
 
     Python delivers an interrupt at the start of a function, after a call of a built-in function and at the
-    end of a round of a loop. ``inside`` changes where it cannot, so it is true only for the hook itself.
+    end of a round of a loop. ``inside`` changes where it cannot, so it is true only for the hook itself (a
+    debugger or another trace function can add places).
     """
 
     __slots__ = ("hooks", "change_set", "position", "inside")

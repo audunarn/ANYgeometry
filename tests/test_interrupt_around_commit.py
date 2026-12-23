@@ -1,7 +1,7 @@
 """An interrupt (Ctrl-C) around the end of a commit leaves the model in one of two whole states.
 
 Either the edit is undone completely, or it stays and every hook has heard of it (decision 242).
-The tests raise at every place where Python can deliver an interrupt, one after the other.
+The tests raise at each place in the commit and in the call of the hooks, one after the other.
 """
 
 import contextlib
@@ -10,8 +10,9 @@ import sys
 
 import pytest
 
-from anygeometry import GeometryModel, apply_intersections, batch_intersections, preparation_epochs
+from anygeometry import GeometryModel, apply_intersections, batch_intersections
 from anygeometry.batch_intersections import intersection_planning_record
+from anygeometry.features import FeatureHistory
 from anygeometry.r4_trim_membership import observing_change
 from anygeometry.transactions import _Announcement
 from test_interrupted_change_hook import MODES, Stop, new_epoch, plan_and_policy
@@ -21,11 +22,12 @@ SEND = (_Announcement.send, _Announcement.finish, observing_change.__wrapped__,
 
 
 def raise_at(number, functions, call):
-    """Run ``call`` and raise Stop at the n-th place where Python can deliver an interrupt; False without one.
+    """Run ``call`` and raise Stop at the n-th place of the functions; False when there are fewer.
 
-    The places are the start of a function, the end of a loop round and the return of a call. The return of a
-    hook is left out: a hook written in Python returns without one. A context manager counts only in ``send``.
-    Python itself ignores an interrupt that comes while it discards a generator.
+    The places are the start of a function, the end of a loop round and the return of a call. They stand for
+    the places where Python delivers an interrupt; those inside other functions are not covered. The return
+    of a hook is left out: a hook written in Python returns without one. A context manager counts only in
+    ``send``. Stop must reach the caller, except when Python was discarding a generator: it reports that.
     """
     seen, last = [0], {}
     events, tool = sys.monitoring.events, 4
@@ -50,6 +52,8 @@ def raise_at(number, functions, call):
         if now == "JUMP_BACKWARD" or before.startswith("CALL") and not after_hook:
             place(code)
 
+    escaped, reported, report = False, [], sys.unraisablehook
+    sys.unraisablehook = lambda problem: reported.append(problem.exc_type)
     sys.monitoring.use_tool_id(tool, "interrupts")
     try:
         sys.monitoring.register_callback(tool, events.PY_START, start)
@@ -58,11 +62,13 @@ def raise_at(number, functions, call):
             sys.monitoring.set_local_events(tool, code, events.PY_START | events.INSTRUCTION)
         call()
     except Stop:
-        pass
+        escaped = True
     finally:
         for code in codes:
             sys.monitoring.set_local_events(tool, code, 0)
         sys.monitoring.free_tool_id(tool)
+        sys.unraisablehook = report
+    assert escaped + (reported == [Stop]) == (seen[0] >= number)
     return seen[0] >= number
 
 
@@ -128,34 +134,42 @@ def test_a_transaction_interrupted_anywhere_in_its_commit():
 
         return (lambda: model.move_point(corner, 6, 1)), check
 
-    assert set(interrupted_everywhere((GeometryModel._commit_transaction, *SEND), case)) == {0, 1}
+    assert set(interrupted_everywhere((GeometryModel._commit_transaction, _Announcement.__init__, *SEND), case)) == {0, 1}
 
 
 @pytest.mark.parametrize("edit", [
     lambda model, other: model.set_document_settings(units="mm"),
     lambda model, other: model.features.append("geometry.note"),
     lambda model, other: model.restore_topology(other.topology_snapshot()),
-], ids=["settings", "features", "topology"])
+    lambda model, other: model.restore_design(other.design_snapshot()),
+], ids=["settings", "features", "topology", "design"])
 def test_other_edits_interrupted_while_the_hooks_are_called(edit):
     def case():
         model, corner, seen = plate()
-        other = model.clone()
-        other.move_point(corner, 6, 1)
+        design = edit.__code__.co_names[0] == "restore_design"
+        other = model.clone() if edit.__code__.co_names[0].startswith("restore") else None
+        if other is not None:
+            other.move_point(corner, 6, 1)
+            other.features.append("geometry.note")
         revision = model.revision
 
         def check():
             kept = model.revision != revision
             assert seen == ([(name, model.last_change_set) for name in "ab"] if kept else [])
+            if other is not None:
+                assert found(model, 5, 9) == kept and len(model.features.records) == (kept and design)
+                assert not model.strict_audit().issues
             edits_go_on(model, corner)
             return kept
 
         return (lambda: edit(model, other)), check
 
-    assert True in interrupted_everywhere(SEND, case)
+    assert True in interrupted_everywhere(
+        (*SEND, _Announcement.__init__, GeometryModel.restore_design, GeometryModel._rebuild_incidence,
+         GeometryModel._rebuild_structural_incidence, FeatureHistory._restore_unchecked), case)
 
 
 @MODES
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_an_epoch_application_interrupted_around_its_hooks(mode):
     def case():
         epoch, seen = new_epoch(), []
@@ -172,12 +186,11 @@ def test_an_epoch_application_interrupted_around_its_hooks(mode):
 
         return (lambda: apply_intersections(epoch, plan, policy=policy)), check
 
-    functions = (batch_intersections._publish_topology, preparation_epochs._consume_epoch, *SEND)
+    functions = (batch_intersections._publish_topology, _Announcement.__init__, *SEND)
     assert set(interrupted_everywhere(functions, case)) == {False, True}
 
 
 @MODES
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 def test_an_ordinary_application_interrupted_around_its_hooks(mode):
     def case():
         model, seen = GeometryModel(), []
@@ -197,5 +210,5 @@ def test_an_ordinary_application_interrupted_around_its_hooks(mode):
 
         return (lambda: apply_intersections(model, plan, policy=policy)), check
 
-    functions = (batch_intersections._publish_topology, preparation_epochs._consume_epoch, *SEND)
+    functions = (batch_intersections._publish_topology, _Announcement.__init__, *SEND)
     assert True in interrupted_everywhere(functions, case)
