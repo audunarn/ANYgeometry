@@ -8,6 +8,7 @@ module (see tests/nurbs_surface_intersection/test_intervals.py).
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from fractions import Fraction
 from numbers import Rational
 from operator import index
@@ -46,13 +47,21 @@ def exact_parameter(value) -> Fraction:
     ``Decimal`` or a rational is never rounded to float64 first. Anything without an exact finite value is refused.
     """
     try:
+        if getattr(value, "shape", None) == ():
+            value = value.item()                                        # a NumPy scalar or zero-dimensional array
         if isinstance(value, Rational):
             return Fraction(index(value.numerator), index(value.denominator))
         if isinstance(value, str):
-            return Fraction(value)
+            if "/" in value:
+                return Fraction(value)
+            value = Decimal(value)
+        if isinstance(value, Decimal):
+            exponent = value.as_tuple().exponent
+            if isinstance(exponent, int) and abs(exponent) > 4096:      # a few characters could mean a huge integer
+                raise GeometryError("a curve parameter has too large a decimal exponent")
         numerator, denominator = value.as_integer_ratio()
         return Fraction(index(numerator), index(denominator))
-    except (AttributeError, TypeError, ValueError, OverflowError, ZeroDivisionError) as error:
+    except (AttributeError, TypeError, ValueError, ArithmeticError) as error:
         raise GeometryError("a curve parameter must be a finite real number with an exact value") from error
 
 

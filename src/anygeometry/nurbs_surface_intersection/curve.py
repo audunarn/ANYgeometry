@@ -275,10 +275,10 @@ class NurbsIntersectionCurve:
                 requests = []
                 values = []
                 for value in parameters:
-                    tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = exact_parameter(place(value))
+                    value = exact_parameter(place(value))      # detached before the caller's check runs
+                    tick()
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
