@@ -436,9 +436,14 @@ def _publish_topology(model, snapshot, plan):
         return
     change_set = _certified_change_set(events[0], plan)
     model._last_change_set = change_set
-    model._notifying_hooks = True
+    _notify_hooks(model, hooks, change_set)
+
+
+def _notify_hooks(model, hooks, change_set):
+    """Call the hooks with a committed change set; an ordinary exception of one hook is ignored."""
+    from .r4_trim_membership import observing_change
     try:
-        from .r4_trim_membership import observing_change
+        model._notifying_hooks = True
         with observing_change():           # hooks run outside the publication scope
             for hook in tuple(hooks):
                 try:
@@ -447,13 +452,6 @@ def _publish_topology(model, snapshot, plan):
                     continue
     finally:
         model._notifying_hooks = False
-
-
-def _hooks_were_called(model, previous, plan):
-    """Whether ``_publish_topology`` had reached the hooks: it stores the final change set just before."""
-    current = model._last_change_set
-    return current is not previous and (
-        not isinstance(plan, TopologyCertifiedPlan) or isinstance(current, TopologyCertifiedChangeSet))
 
 
 def _context_forces_exact():
@@ -5038,12 +5036,15 @@ def _apply_intersections(model, plan, *, policy):
                           if type(value) in (dict,list,set)]
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
-    hooks_done=False
+        hooks,events=model._change_hooks,[]
     try:
+        if staged_epoch:
+            # The hooks are called last: a step that fails restores the owner, revision included, so
+            # no hook may have seen the new revision by then (decision 237 (coordinator)).
+            model._change_hooks=[events.append]
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a plan, not a load
             _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
-        hooks_done=True
         result = IntersectionApplication(plan,
             model.last_change_set if model.revision != before else ChangeSet(before, before),
             tuple(model.handle("edge", edge.id) for edge in outcome.joint_edges), model.revision == before)
@@ -5067,14 +5068,12 @@ def _apply_intersections(model, plan, *, policy):
             _publish_application_preimages(model, authored_preimages,
                                           model._intersection_preparation_receipt[3], checksum)
             _publish_edge_subcurve_preimages(model, edge_preimages, checksum)
+        if staged_epoch:
+            model._change_hooks=hooks
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
-        return result
     except BaseException:
-        # A hook that was interrupted has seen the new revision: the edit stays published, without a
-        # preparation receipt (decision 235 (coordinator)). Any other failure restores the owner.
-        if staged_epoch and (hooks_done or not _hooks_were_called(
-                model,saved_state['_last_change_set'],plan if recorded else None)):
+        if staged_epoch:
             for container,contents in saved_containers:
                 if type(container) is list:container[:]=contents
                 else:container.clear();container.update(contents)
@@ -5082,6 +5081,9 @@ def _apply_intersections(model, plan, *, policy):
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
         raise
+    if staged_epoch and events:
+        _notify_hooks(model,hooks,events[-1])
+    return result
 
 
 

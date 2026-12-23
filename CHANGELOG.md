@@ -5,13 +5,18 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
-  but no longer undoes the committed edit (decision 235 (coordinator)). This holds for `transaction()` and for
-  `apply_intersections` on a preparation epoch. Before, the model went back to the old revision after hooks
-  had seen the new one, and the next edit got the same revision number for other geometry; a spatial index
-  built earlier kept the undone edit. An interrupted epoch application leaves the epoch without preparation
-  receipts, so its queries refuse. A new plan prepares it with the published geometry as the source; a new
-  epoch from the source model keeps the full tracing. Ordinary exceptions in hooks, exceptions inside the
-  transaction and refused commits behave as before.
+  but no longer undoes the committed edit of a `transaction()` (decision 235 (coordinator)). Before, the model
+  went back to the old revision after hooks had seen the new one, and the next edit got the same revision
+  number for other geometry; a spatial index built earlier kept the undone edit. Ordinary exceptions in
+  hooks, exceptions inside the transaction and refused commits behave as before.
+- **Changed result:** `apply_intersections` on a preparation epoch (`plan_intersections` plans of the batch
+  route) calls the change hooks last, after the preparation receipts (decision 237 (coordinator)). An
+  interrupted hook leaves the epoch fully prepared. A step that fails still restores the epoch, but no hook
+  has seen the new revision by then. Preparation queries refuse inside a hook as before. Three
+  calls in a hook of such an epoch answer for the finished preparation now: the same plan applied again is
+  recognised instead of stale, `has_current_intersection_preparation` is true, and a
+  `clone_prepared_geometry` has the face preimages (its edge query refuses). Applications to other models
+  keep their order.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,

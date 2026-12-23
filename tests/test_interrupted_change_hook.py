@@ -6,8 +6,12 @@ interrupt gave the same revision number to other geometry.
 
 import pytest
 
+import anygeometry.edge_subcurve_preimages as edge_owner
 from anygeometry import (GeometryError, GeometryModel, apply_intersections, clone_prepared_geometry,
-                         plan_intersections, query_prepared_edge_subcurve_preimages)
+                         has_current_intersection_preparation, plan_intersections,
+                         query_prepared_edge_subcurve_preimages)
+from anygeometry.batch_intersections import (IntersectionBatchPolicy, TopologyCertifiedChangeSet,
+                                             TopologyCertifiedPlan)
 from anygeometry.prepared_face_preimages import query_prepared_face_preimages
 from anygeometry.serialization import to_dict
 from test_native_attachment_reference_scope import _axis_fixture, _cut
@@ -146,108 +150,142 @@ def test_hooks_after_the_interrupted_one_are_not_called_as_before():
     assert len(later) == 1
 
 
-def interrupted_epoch():
-    """A preparation epoch whose application was interrupted by a hook: source, epoch, plan, seen."""
-    source, *_ = _axis_fixture(cuts=(1.,))
+MODES = pytest.mark.parametrize("mode", ["exact", "topology_certified"])
+
+
+def new_epoch(source=None):
+    if source is None:
+        source, *_ = _axis_fixture(cuts=(1.,))
     epoch = clone_prepared_geometry(source, new_preparation_epoch=True)
     _cut(epoch, 3.)
-    return source, epoch, *interrupted_apply(epoch)
+    return epoch
 
 
-def interrupted_apply(model):
-    plan, seen = plan_intersections(model, tuple(model.faces), policy="connect"), []
-
-    def interrupt(_change):
-        seen.append((model.revision, to_dict(model)))
-        raise KeyboardInterrupt
-
-    model.add_change_hook(interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        apply_intersections(model, plan, policy="connect")
-    model.remove_change_hook(interrupt)
-    return plan, seen
+def plan_and_policy(model, mode="exact"):
+    policy = IntersectionBatchPolicy(planning_mode=mode)
+    plan = plan_intersections(model, tuple(model.faces), policy=policy)
+    assert isinstance(plan, TopologyCertifiedPlan) == (mode == "topology_certified")
+    return plan, policy
 
 
-def assert_unprepared(model, plan):
-    for query in (query_prepared_face_preimages, query_prepared_edge_subcurve_preimages):
-        with pytest.raises(GeometryError, match="requires a complete current preparation"):
-            query(model)
-    with pytest.raises(GeometryError, match="stale"):
-        apply_intersections(model, plan, policy="connect")
-
-
-def prepare(model):
-    apply_intersections(model, plan_intersections(model, tuple(model.faces), policy="connect"), policy="connect")
+def prepared(model):
+    """What an epoch answers about its preparation; model and vertex identities differ per fixture."""
     binding = query_prepared_face_preimages(model)
     assert binding.revision == model.revision
-    assert {face for _, made in binding.face_descendants for face in made} == set(model.faces)
-    return binding
+    query_prepared_edge_subcurve_preimages(model)
+    return (binding.revision, binding.face_descendants, binding.attachment_source_ids,
+            binding.epoch_derived_attachment_ids)
 
 
-def test_an_interrupted_epoch_application_stays_published_and_unprepared():
+def assert_refused(model, reason="requires a complete current preparation"):
+    for query in (query_prepared_face_preimages, query_prepared_edge_subcurve_preimages):
+        with pytest.raises(GeometryError, match=reason):
+            query(model)
+
+
+@MODES
+def test_an_interrupted_hook_leaves_the_epoch_prepared(mode):
     # on the old code the epoch went back to 5 faces, and the next edit got the revision of the 7 faces
-    _source, epoch, plan, seen = interrupted_epoch()
-    [(revision, document)] = seen
-    assert (epoch.revision, to_dict(epoch)) == (revision, document) and len(epoch.faces) == 7
-    assert_unprepared(epoch, plan)
+    reference = new_epoch()
+    plan, policy = plan_and_policy(reference, mode)
+    apply_intersections(reference, plan, policy=policy)
+
+    epoch, seen = new_epoch(), []
+    plan, policy = plan_and_policy(epoch, mode)
+
+    def interrupt(change):
+        assert_refused(epoch, "requires a committed model")         # as in every hook
+        assert has_current_intersection_preparation(epoch)
+        assert apply_intersections(epoch, plan, policy=policy).reused
+        clone = clone_prepared_geometry(epoch)
+        with pytest.raises(GeometryError, match="unavailable"):
+            query_prepared_edge_subcurve_preimages(clone)
+        seen.append((change, to_dict(epoch), query_prepared_face_preimages(clone).face_descendants))
+        raise KeyboardInterrupt
+
+    epoch.add_change_hook(interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        apply_intersections(epoch, plan, policy=policy)
+    epoch.remove_change_hook(interrupt)
+    assert seen == [(epoch.last_change_set, to_dict(epoch), prepared(epoch)[1])]
+    assert isinstance(epoch.last_change_set, TopologyCertifiedChangeSet) == (mode == "topology_certified")
+    assert len(epoch.faces) == 7 and prepared(epoch) == prepared(reference)
+    assert apply_intersections(epoch, plan, policy=policy).reused          # the ordinary repeated call
+    revision = epoch.revision
     epoch.add_point(50, 50, 50)
     assert epoch.revision == revision + 1
-
-
-def test_a_new_plan_prepares_the_interrupted_epoch():
-    _source, epoch, _plan, [(revision, _document)] = interrupted_epoch()
-    faces = tuple(epoch.faces)
-    binding = prepare(epoch)
-    # the published geometry is the source now: the split made by the interrupted call is not traced
-    assert epoch.revision == revision and binding.authored_face_ids == faces
-    assert all(key == source for key, source in binding.attachment_source_ids)
     following = clone_prepared_geometry(epoch, new_preparation_epoch=True)
     _cut(following, 2.)
-    plan, [(revision, document)] = interrupted_apply(following)
-    assert (following.revision, to_dict(following)) == (revision, document)
-    assert_unprepared(following, plan)
-    prepare(following)
+    plan, policy = plan_and_policy(following, mode)
+    apply_intersections(following, plan, policy=policy)
+    assert prepared(following)[0] == following.revision
 
 
-def test_a_new_epoch_of_the_untouched_source_keeps_the_full_tracing():
-    source, _epoch, _plan, _seen = interrupted_epoch()
-    epochs = []
-    for origin in (source, _axis_fixture(cuts=(1.,))[0]):
-        epoch = clone_prepared_geometry(origin, new_preparation_epoch=True)
-        _cut(epoch, 3.)
-        epochs.append(prepare(epoch))
-    again, never_interrupted = epochs
-    assert any(key != origin for key, origin in again.attachment_source_ids)
-    for name in ("attachment_source_ids", "epoch_derived_attachment_ids", "face_descendants", "revision"):
-        assert getattr(again, name) == getattr(never_interrupted, name)
+@MODES
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_no_hook_sees_an_epoch_application_that_fails(monkeypatch, mode, error):
+    # on the old code the hook saw the new revision before the failing step restored the old one
+    epoch, seen = new_epoch(), []
+    before, (plan, policy) = to_dict(epoch), plan_and_policy(epoch, mode)
+
+    def hook(change):
+        seen.append(change)
+
+    epoch.add_change_hook(hook)
+    actual = edge_owner._publish_edge_subcurve_preimages
+
+    def fail(model, *args):
+        if model is epoch:
+            raise error("last step")
+        return actual(model, *args)
+
+    monkeypatch.setattr(edge_owner, "_publish_edge_subcurve_preimages", fail)
+    with pytest.raises(error, match="last step"):
+        apply_intersections(epoch, plan, policy=policy)
+    assert to_dict(epoch) == before and seen == []
+    assert_refused(epoch)
+    monkeypatch.setattr(edge_owner, "_publish_edge_subcurve_preimages", actual)
+    apply_intersections(epoch, plan, policy=policy)             # the hook and the permit are still there
+    assert seen == [epoch.last_change_set] and prepared(epoch)
 
 
-def test_an_ordinary_hook_exception_leaves_an_epoch_application_as_before():
-    made = []
-    for fails in (False, True):
-        source, *_ = _axis_fixture(cuts=(1.,))
-        epoch = clone_prepared_geometry(source, new_preparation_epoch=True)
-        _cut(epoch, 3.)
+@MODES
+def test_epoch_hooks_run_once_in_order_and_cannot_edit(mode):
+    epoch, calls = new_epoch(), []
+    plan, policy = plan_and_policy(epoch, mode)
 
-        def fail(_change):
-            raise RuntimeError("consumer")
+    def first(change):
+        calls.append(("first", change))
+        raise RuntimeError("consumer")
 
-        if fails:
-            epoch.add_change_hook(fail)
-        binding = prepare(epoch)
-        made.append((epoch.revision, binding.face_descendants, binding.attachment_source_ids))
-    assert made[0] == made[1]
+    def second(change):
+        with pytest.raises(GeometryError, match="read-only observers"):
+            epoch.add_point(9, 9, 9)
+        calls.append(("second", change))
+
+    epoch.add_change_hook(first)
+    epoch.add_change_hook(second)
+    result = apply_intersections(epoch, plan, policy=policy)
+    assert calls == [("first", result.change_set), ("second", result.change_set)]
+    epoch.add_point(9, 9, 9)
+    assert len(calls) == 4
 
 
-def test_an_interrupted_ordinary_application_is_unprepared_too():
+def test_an_ordinary_application_keeps_its_hook_order():
+    # not an epoch: the hooks run before the receipts, as on the old code
     model = GeometryModel()
     model.add_plate(model.add_points([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)]))
     model.add_plate(model.add_points([(1, 0, -1), (1, 2, -1), (1, 2, 1), (1, 0, 1)]))
-    plan, [(revision, document)] = interrupted_apply(model)
-    assert (model.revision, to_dict(model)) == (revision, document) and len(model.faces) == 4
-    assert_unprepared(model, plan)
-    # an ordinary model goes on through a new preparation epoch, as on the old code
-    apply_intersections(model, plan_intersections(model, tuple(model.faces), policy="connect"), policy="connect")
-    with pytest.raises(GeometryError, match="unavailable"):
-        query_prepared_face_preimages(model)
-    prepare(clone_prepared_geometry(model, new_preparation_epoch=True))
+    plan, policy = plan_and_policy(model)
+    seen = []
+
+    def hook(_change):
+        assert_refused(model, "requires a committed model")
+        assert_refused(clone_prepared_geometry(model))                  # no receipts yet
+        assert not has_current_intersection_preparation(model)
+        seen.append((model.revision, len(model.faces)))
+
+    model.add_change_hook(hook)
+    apply_intersections(model, plan, policy=policy)
+    assert seen == [(model.revision, 4)]
+    assert query_prepared_face_preimages(model).revision == model.revision
