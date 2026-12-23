@@ -812,9 +812,7 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                          else frame.zeta(chart.evaluate(middle))[0])
                 if depth >= 0:
                     continue
-            local = frame.local(chart.evaluate(uv))
-            if in_plane:
-                local[:, 2] = chart.depth[0] + uv @ chart.depth[1:]
+            local = chart.local(uv) if in_plane else frame.local(chart.evaluate(uv))
             g = fields(local) * chart.jacobian(uv, n)[:, None]
             value += weighted_columns(.5 * (hi - lo) * weights, g)
         inner[k] = value if s >= 0 else -value

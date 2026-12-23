@@ -3489,7 +3489,10 @@ class _StrictAuditState:
             )
             if sampled:
                 # samples do not bound the curves, control points do
-                bounds = [control_points(self.model, face) for face in (first_face, second_face)]
+                try:
+                    bounds = [control_points(self.model, face) for face in (first_face, second_face)]
+                except GeometryError:                            # beyond the exact limits
+                    bounds = [None]
                 if None in bounds:
                     return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")   # samples only
                 first_uv, second_uv = (
@@ -3502,7 +3505,8 @@ class _StrictAuditState:
             if sampled:
                 # nothing more is decided here, so a narrow box must also have a small area
                 width, length = float(np.min(overlap_extents)), float(np.max(overlap_extents))
-                if width <= self.tolerance.effective_length(pair_extent) and width * length <= pair_area_tolerance:
+                if width <= 0. or (
+                        width <= self.tolerance.effective_length(pair_extent) and width * length <= pair_area_tolerance):
                     return _PairClassification(True)
                 return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")
             if float(np.min(overlap_extents)) <= self._plane_uv_length_tolerance(

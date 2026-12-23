@@ -46,7 +46,7 @@ from .plane_nurbs import charge_split, depth_limit
 MAX_COMPOSED_DEGREE = 64        # e.g. a cubic pcurve across a (10, 10) patch
 MAX_NET = 1 << 17               # controls of one support reconstructed exactly
 MAX_FACE_CONTROLS = 1 << 19     # controls read in exact arithmetic for one face, all edges together
-EXACT_DEPTH = 10                # halvings before a sign is decided by isolating roots (a root between dyadic numbers)
+PRIME = 2 ** 521 - 1            # a common root is looked for modulo this, and checked exactly
 WEIGHT_HALVINGS = 48
 WEIGHT_RATIO = 16               # between the control weights of one piece, so that its control points stay near it
 BOXES = 1 << 16                 # as the planar spline certificate
@@ -150,7 +150,8 @@ def curve_pieces(curve, spend=lambda controls: None) -> tuple:
                         if 0 < low_end < 1:
                             crossings.append((low_end, high_end))
                     elif (_value(power, low_end) > 0) != (_value(power, high_end) > 0):
-                        crossings.append(_enclosed_root(factor, low_end, high_end, width))
+                        root = _rational_root(factor, low_end, high_end)
+                        crossings.append(_enclosed_root(factor, low_end, high_end, width) if root is None else (root, root))
         merged = []
         for low_end, high_end in sorted(crossings):
             if merged and low_end <= merged[-1][1]:
@@ -263,6 +264,14 @@ def _casteljau(net, t):
     while len(rows) > 1:
         rows = [tuple((1 - t) * x + t * y for x, y in zip(p, q)) for p, q in zip(rows, rows[1:])]
     return rows[0]
+
+
+def _rational_root(factor, low, high):
+    """The one root of the square-free ``factor`` in ``[low, high]`` when it is rational (denominator up to ``2**30``, or any for
+    a linear factor), else None."""
+    from .exact_levels import _value
+    root = -factor[0] / factor[1] if len(factor) == 2 else ((low + high) / 2).limit_denominator(1 << 30)
+    return root if low <= root <= high and _value(factor, root) == 0 else None
 
 
 def _enclosed_root(factor, low, high, width):
@@ -397,7 +406,7 @@ def _certified_boundary(model, face) -> Boundary:
     result.moved2 = max(_distance2(joints[key], point) for key, point in vertices.items())
     if result.moved2 > residual2:
         raise GeometryError("a vertex is farther from the plane than the surface residual")
-    result.exact, gap2 = True, Q(0)
+    result.exact, gap2, planar2 = True, Q(0), Q(0)               # end movements in space, and in the plane
     for edge_id, nets in stored.items():
         for net in nets:
             heights = [_dot(n, h[:3]) - offset * h[3] for h in net]
@@ -408,10 +417,12 @@ def _certified_boundary(model, face) -> Boundary:
         edge = model.edges[edge_id]
         ends = (nets[0][0], edge.start), (nets[-1][-1], edge.end)
         for h, vertex in ends:
-            distance = _distance2(tuple(x / h[3] for x in h[:3]), vertices[vertex])
+            end = tuple(x / h[3] for x in h[:3])
+            distance = _distance2(end, vertices[vertex])
             if distance > length * length:
                 raise GeometryError(f"edge {edge_id}: the curve ends farther than the length tolerance from its vertex")
             gap2 = max(gap2, distance)
+            planar2 = max(planar2, _distance2(project(end), joints[vertex]))
         closed = [[tuple(x * h[3] for x in project(tuple(x / h[3] for x in h[:3]))) + (h[3],) for h in net]
                   for net in nets]
         unmoved[edge_id] = tuple(map(tuple, closed))
@@ -438,7 +449,7 @@ def _certified_boundary(model, face) -> Boundary:
 
     def flat(loops):
         return tuple(tuple(tuple((_dot(first, h), _dot(second, h), h[3]) for h in net) for net in loop) for loop in loops)
-    moved = 2 * Q(_sqrt_up(gap2))
+    moved = 2 * Q(_sqrt_up(planar2))
     clearance = length + moved
     areas = []                                                  # each loop's own scale: a small hole is no speck
     for loop in result.loops:
@@ -485,6 +496,12 @@ def _both_halves(piece):
     return tuple(zip(closed, closed if piece[1] is piece[0] else _halves(piece[1])))
 
 
+def _both_parts(piece, at):
+    """As ``_both_halves``, cut at ``at``."""
+    closed = _cut(piece[0], at)
+    return tuple(zip(closed, closed if piece[1] is piece[0] else _cut(piece[1], at)))
+
+
 def _product(a, b) -> list:
     """Bernstein coefficients of a product."""
     from math import comb
@@ -493,29 +510,68 @@ def _product(a, b) -> list:
             for k in range(m + n + 1)]
 
 
-def _signs(bernstein) -> set:
-    """The signs a polynomial takes on ``(0, 1)``, isolated zeros aside, exactly from its isolated roots."""
-    from .exact_levels import _bernstein_to_power, _roots_in_unit, _value
-    power = _bernstein_to_power(list(bernstein))
-    if not any(power):
-        return {0}
-    ends = [(Q(0), Q(0))] + sorted((low, high) for low, high, _factor in _roots_in_unit(power)) + [(Q(1), Q(1))]
-    if any(a > b for (_low, a), (b, _high) in zip(ends, ends[1:])):
-        return {1, -1}                                          # two roots not told apart: undecided
-    values = [_value(power, (a + b) / 2) for (_low, a), (b, _high) in zip(ends, ends[1:])]
-    return {1 if value > 0 else -1 for value in values if value}
+def _mod_gcd(a, b) -> list:
+    """Greatest common divisor modulo ``PRIME`` (ascending coefficients, monic)."""
+    def trimmed(p):
+        while p and p[-1] == 0:
+            p.pop()
+        return p
+    a, b = trimmed(list(a)), trimmed(list(b))
+    while b:
+        a, b = b, trimmed(_mod_divide(a, b)[1])
+    return [x * pow(a[-1], -1, PRIME) % PRIME for x in a] if a else a
 
 
-def _never_turns(net) -> bool:
-    """Whether a coordinate is strictly monotone along the homogeneous 2D net although its derivative vanishes somewhere."""
+def _mod_divide(a, b) -> tuple:
+    remainder, quotient, inverse = list(a), [0] * max(len(a) - len(b) + 1, 0), pow(b[-1], -1, PRIME)
+    for k in range(len(quotient) - 1, -1, -1):
+        factor = quotient[k] = remainder[k + len(b) - 1] * inverse % PRIME
+        for i, x in enumerate(b):
+            remainder[k + i] = (remainder[k + i] - factor * x) % PRIME
+    return quotient, remainder[:len(b) - 1]
+
+
+def _common_root(p, q):
+    """A rational parameter inside ``(0, 1)`` where both polynomials (Bernstein coefficients) vanish, or None.
+
+    Halving never meets a third; this does. Nearly always there is none, which a constant common divisor modulo a large prime
+    shows at once; one common root is read off modulo the prime, several are looked for among fractions with small denominators.
+    What is returned has been checked exactly."""
+    from .exact_levels import _bernstein_to_power, _value
+    p, q = _bernstein_to_power(list(p)), _bernstein_to_power(list(q))
+    common = _mod_gcd(*([x.numerator * pow(x.denominator, -1, PRIME) % PRIME for x in poly] for poly in (p, q)))
+    if len(common) < 2:
+        return None
+    repeated = _mod_gcd(common, [k * x % PRIME for k, x in enumerate(common)][1:])
+    simple = _mod_divide(common, repeated)[0]
+    if len(simple) == 2:
+        a, b, x, y = PRIME, -simple[0] * pow(simple[1], -1, PRIME) % PRIME, 0, 1       # the fraction with small terms
+        while b * b * 2 > PRIME:
+            a, b, x, y = b, a % b, y, x - a // b * y
+        found = [Q(b, y)] if y else []
+    else:
+        longer = max(p, q, key=len)
+        size = max(map(abs, longer))
+        found = [Q(float(root.real)).limit_denominator(1 << 12) for root in np.roots([float(x / size) for x in reversed(longer)])]
+    return next((root for root in found if 0 < root < 1 and _value(p, root) == 0 == _value(q, root)), None)
+
+
+def _derivative(bernstein) -> list:
+    return [b - a for a, b in zip(bernstein, bernstein[1:])] or [Q(0)]
+
+
+def _pause(net):
+    """A parameter inside ``(0, 1)`` where the homogeneous 2D net stops, or a coordinate pauses without turning, or None."""
     weights = [h[2] for h in net]
+    rates = []
     for k in (0, 1):
         values = [h[k] for h in net]
-        rates = [[b - a for a, b in zip(row, row[1:])] for row in (values, weights)]
-        signs = _signs([a - b for a, b in zip(_product(rates[0], weights), _product(values, rates[1]))])
-        if len(signs) == 1 and 0 not in signs:
-            return True
-    return False
+        rates.append([a - b for a, b in zip(_product(_derivative(values), weights), _product(values, _derivative(weights)))])
+    for p, q in ((rates[0], rates[1]), *((rate, _derivative(rate)) for rate in rates if any(rate))):
+        root = _common_root(p, q)
+        if root is not None:
+            return root
+    return None
 
 
 def _within(net, limit2) -> bool:
@@ -528,12 +584,17 @@ def _within(net, limit2) -> bool:
             continue
         if outside[0] or outside[-1]:                            # the ends are on the curve
             return False
-        if depth >= EXACT_DEPTH:                                 # it may touch the limit: exactly
+        if depth >= 48:
+            return False
+        at = None
+        if depth == 0:                                           # where it touches the limit, if it does
             heights, weights = ([h[k] for h in net] for k in (0, 1))
-            if _signs([limit2 * a - b for a, b in zip(_product(weights, weights), _product(heights, heights))]) != {1}:
-                return False
-            continue
-        pending.extend((half, depth + 1) for half in _halves(net))
+            room = [limit2 * a - b for a, b in zip(_product(weights, weights), _product(heights, heights))]
+            at = _common_root(room, _derivative(room))
+        if at is None:
+            pending.extend((half, depth + 1) for half in _halves(net))
+        else:
+            pending.extend((part, 0) for part in _cut(net, at))
     return True
 
 
@@ -544,23 +605,26 @@ def _at_a_corner(points, corners, ball2) -> bool:
 
 def _monotone(piece, corners, ball2, limit, budget):
     """Parts monotone in a coordinate, so free of self-meetings, both closed and as stored (or, as stored, at a corner)."""
-    def monotone(net, points, depth):
-        return _monotone_in_one_coordinate(points) or depth >= EXACT_DEPTH and depth % 4 == 2 and _never_turns(net)
-
-    def simple(net, depth):
+    def simple(net):
         points = _affine(net)
-        return monotone(net, points, depth) or _at_a_corner(points, corners, ball2)
+        return _monotone_in_one_coordinate(points) or _at_a_corner(points, corners, ball2)
     pending, pieces = [(piece, 0)], []
     while pending:
         current, depth = pending.pop()
         budget.spend()
-        if monotone(current[0], _affine(current[0]), depth) and (current[1] is current[0] or simple(current[1], depth)):
+        if _monotone_in_one_coordinate(_affine(current[0])) and (current[1] is current[0] or simple(current[1])):
             pieces.append(current)
             continue
         if depth >= limit:
             raise GeometryError("not certified: a boundary curve may stop or turn back")
-        left, right = _both_halves(current)
-        pending.extend(((right, depth + 1), (left, depth + 1)))
+        at = None
+        if depth == 0:                                           # a cusp or a pause, which halving may not meet; cut there first,
+            at = _pause(current[0])                              # so that a cusp's branches are neighbours until they are apart
+            if at is None and current[1] is not current[0]:
+                at = _pause(current[1])
+        left, right = _both_halves(current) if at is None else _both_parts(current, at)
+        depth = depth + 1 if at is None else 0                   # there may be another
+        pending.extend(((right, depth), (left, depth)))
     return pieces
 
 
@@ -853,9 +917,12 @@ def local_plane(model, face):
 
 
 def moment_chart(model, face, frame):
-    """The chart of ``face_moments`` on ``local_plane``, its depths below the clip plane from the exact data of both planes."""
+    """The chart of ``face_moments`` on ``local_plane``, its depths below the clip plane from the exact data of both planes, and
+    ``local(uv)`` the frame's coordinates without a detour through world coordinates."""
     from .face_moments import _PlaneChart
     chart = _PlaneChart(local_plane(model, face), frame)
+    base = np.array([float(Q(float(a)) - Q(float(b))) for a, b in zip(chart.origin, frame.origin)]) @ frame.axes.T
+    axes = np.stack((chart.u, chart.v)) @ frame.axes.T
     origin, chord, across = _local_axes(model, face)
     normal, offset = frame.exact_plane()
     largest = max(map(abs, normal))
@@ -867,6 +934,8 @@ def moment_chart(model, face, frame):
                                                          (_dot(normal, across), size * _length(across))))
     except OverflowError:
         raise GeometryError(f"face {face.id}: its depth below the frame's plane is out of the binary64 range") from None
+    base[2], axes[:, 2] = chart.depth[0], chart.depth[1:]
+    chart.local = lambda uv: base + uv @ axes
     return chart
 
 
@@ -960,9 +1029,8 @@ def _moment_piece(net, chart, frame, exact_offset, unit_roots):
             normal, offset = frame.exact_plane()
         else:
             k, level = query
-            along = chart.v if k == 0 else chart.u
-            normal = np.cross(np.cross(chart.u, chart.v), along)
-            offset = exact_offset(normal, chart.origin + level * (chart.u if k == 0 else chart.v))
+            normal = chart.inverse[k]
+            offset = exact_offset(normal, chart.origin) + Q(float(level))
         exact = [Q(float(x)) for x in normal]
         roots = unit_roots([_dot(exact, h[:3]) - offset * h[3] for h in net])
         return [x for x in map(float, roots) if 0.0 < x < 1.0]

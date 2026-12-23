@@ -266,6 +266,9 @@ def test_the_starboard_half_closes_and_its_hydrostatics_run():
     assert closed_shell(half, faces) == [] and not half.validate_topology()
     assert enclosed_volume(half, faces)["volume"] == pytest.approx(37.562722895518945, rel=1e-13)
     assert 0. < hydrostatics(half, faces, (17., 2., 1.))["volume"] < 37.562722895518945
+    # a heeled plane through the hull: the parts on its two sides make the whole
+    sides = [hydrostatics(half, faces, (16., 2., 1.4), normal)["volume"] for normal in ((.2, .35, 1.), (-.2, -.35, -1.))]
+    assert min(sides) > 10. and sum(sides) == pytest.approx(37.562722895518945, rel=1e-9)
     # heeled and wholly below the plane: the trimmed vertical faces now carry flux
     assert hydrostatics(half, faces, (17., 2., 50.), (.2, .35, 1.))["volume"] == pytest.approx(37.562722895518945, rel=1e-12)
 
