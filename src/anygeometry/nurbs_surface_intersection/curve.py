@@ -266,11 +266,10 @@ class NurbsIntersectionCurve:
                 if len(matches) != 1:
                     raise Integrity("pcurve needs one uniquely identified literal support")
                 return matches[0]
-            def evaluate_many(context, parameters, place=exact_parameter):
-                """Published points. ``place`` maps each input to a source parameter, after the limit check."""
+            def evaluate_many(context, parameters):
                 from ._evaluate import require_parameters
-                return require_parameters(context._certified_many(parameters,place))
-            def _certified_many(context, parameters, place=exact_parameter):
+                return require_parameters(context._certified_many(parameters))
+            def _certified_many(context, parameters):
                 """Points whose box qualifies; without float64 parameters where none were found."""
                 requests = []
                 values = []
@@ -278,7 +277,7 @@ class NurbsIntersectionCurve:
                     tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = exact_parameter(place(value))
+                    value = exact_parameter(value)
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -476,7 +475,7 @@ class PreparedCurveShape:
 
     def evaluate(self, parameter):
         if isinstance(parameter,(list,tuple)):
-            return tuple(x.witness for x in self._context.evaluate_many(parameter,self._parameter))
+            return tuple(x.witness for x in self._context.evaluate_many(self._parameter(t) for t in parameter))
         return self._context.evaluate(self._parameter(parameter)).witness
 
     def enclose(self, start=0, end=1):
@@ -573,7 +572,7 @@ class PreparedCurveShape:
             raise Integrity("pcurve support changed during batch selection")
         # The existing bounded batch consumes this iterator. Do not first
         # materialize an unbounded caller iterable outside its work limit.
-        points = self._context.evaluate_many(parameters,self._parameter)
+        points = self._context.evaluate_many(self._parameter(value) for value in parameters)
         output = []
         for point in points:
             output.append((point.first_parameters,point.second_parameters)[support])

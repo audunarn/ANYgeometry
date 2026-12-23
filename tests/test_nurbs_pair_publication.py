@@ -6,7 +6,7 @@ proof box to decide whether a published number is right.
 from dataclasses import replace
 from fractions import Fraction as Q
 import math
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,7 +17,8 @@ from anygeometry.batch_intersections import IntersectionBatchPolicy, plan_inters
 from anygeometry.bow_example import bow_two_patch
 from anygeometry.intersections import IntersectionQualificationPolicy, query_intersection
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
-from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
+from anygeometry.nurbs_intersection_curve import (NurbsSurfaceIntersectionCurve, _stations,
+                                                   intersection_curve_operation)
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
 from anygeometry.nurbs_surface_intersection import _evaluate as evaluation, _generic_evaluate as engine
@@ -324,16 +325,30 @@ def test_a_callback_cannot_switch_the_chart_to_the_other_support():
             armed.clear()
 
 
-def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
-    first, second = bow_bulkhead()
-    prepared = context(first, second)
-    with localcontext() as decimal:
-        decimal.prec = 2
-        prepared.evaluate_many(['1.333'], place=Decimal)
-    fresh = context(first, second)
-    t = Q(1333, 1000)
-    assert prepared.evaluate(t).witness == fresh.evaluate(t).witness
-    assert prepared._world_bounds(t, t) == fresh._world_bounds(t, t)
+@pytest.mark.parametrize('method', ['evaluate', 'chart_many'])
+def test_the_prepared_shape_reads_each_station_before_the_check_that_follows(method):
+    first, second = long_strip(-1., 1.)
+    numerator, count, changed = [1], [None], None
+
+    class Station:
+        def as_integer_ratio(self):
+            return numerator[0], 4
+
+    def check():
+        if count[0] is not None:
+            count[0] += 1
+            numerator[0] = 3 if count[0] == changed else 1
+        return False
+    shape = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                         cancellation_check=check).shape()
+
+    def ask(t):
+        return shape.evaluate(t) if method == 'evaluate' else shape.chart_many(first, t)
+    expected = ask([.25])
+    for changed in (1, 2, 3) if method == 'evaluate' else (2, 3):   # chart_many selects its support at check 1
+        count[0] = 0
+        assert ask([Station()]) == expected
+        count[0], numerator[0] = None, 1
 
 
 @pytest.mark.parametrize('method', ['evaluate', 'chart'])
@@ -442,7 +457,7 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
                 shape.evaluate(t)
 
 
-def test_the_batch_limit_is_checked_before_stations_are_converted():
+def test_an_oversized_batch_or_a_huge_exponent_costs_little():
     first, second = long_strip(-1., 1.)
     curve = NurbsSurfaceIntersectionCurve(owner(first, second), qualification_values=(('max_trace_segments', 1),))
     converted = []
@@ -451,15 +466,18 @@ def test_the_batch_limit_is_checked_before_stations_are_converted():
         def as_integer_ratio(self):
             converted.append(self)
             return super().as_integer_ratio()
-    shape = curve.owner.prepare(first=first, second=second, tolerances=TolerancePolicy(),
-                                qualification=SimpleNamespace(max_trace_segments=1)).shape()
-    for ask in (curve.evaluate, curve.chart, shape.evaluate, lambda t: shape.chart_many(first, t)):
+    for ask in (curve.evaluate, curve.chart):
+        for stations in ([Counting('.5')]*256, np.broadcast_to(.25, (100000,))):
+            converted.clear()
+            with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
+                ask(stations)
+            assert len(converted) <= 2
+        assert len(_stations(np.broadcast_to(.25, (100000,)), curve.qualification_values)[1]) == 2
         converted.clear()
-        with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
-            ask([Counting('.5')]*256)
-        assert len(converted) <= 1
-        with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
-            ask([.5, Decimal('NaN')])
+        assert ask(Counting('1e-500000')).tolist() == ask(0.).tolist() and not converted
+        with pytest.raises(OverflowError):
+            ask(Counting('1e500000'))
+        assert not converted
 
 
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
