@@ -4,6 +4,17 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** `GeometryModel.face_normal` is right just before the upper end of `u` or `v`, between 1 - 1e-8
+  and 1 (owner decision 270). Points on a face's edge that are projected with `project_to_face` often come back
+  there. The forward step shrank to rounding noise, so 7 % of 7,040 edge points on 160 random four-sided panels gave a
+  normal more than 0.1 degree wrong, up to 180 degrees, or raised "degenerate normal". The exact derivatives of
+  `face_normal_many` are taken there now, and the largest error on those points is 4.3e-5 degrees. A NURBS face, a
+  surface type of your own and a derivative that is only rounding take the full backward step used at exactly 1.
+  Normals at every other `u` and `v`, exactly 1 included, are unchanged bit for bit. What remains: next to a collapsed
+  side (a cone's tip, a sphere's pole) a normal can still be wrong or refused. A single point there that was right may
+  now be wrong; none was found in 27,000. Next to a corner where a side stops with zero speed, the normal now follows
+  the surface at that very point; before, it could be that of the surface about 1e-6 further in.
+
 - `project_to_face` is faster for points on the edges of a full-turn `Cylinder` face trimmed by straight edges and
   plane cuts (40,880 such points of a tripod model: 175 s to 14 s in four processes): a point within half the
   tolerance of a vertex, or of one edge and clear of the others, is proved not to be inside without an exact walk

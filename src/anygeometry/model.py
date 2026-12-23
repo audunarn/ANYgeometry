@@ -51,6 +51,7 @@ from .surfaces import (
     Plane,
     RuledSurface,
     Surface,
+    _EXACT_DERIVATIVE_SURFACES,
     _bounded_closest_uv,
     _clamp01,
     _closest_uv_many,
@@ -8967,15 +8968,51 @@ class GeometryModel:
         # out_of_plane_squared is a difference of squares: allow its cancellation error too.
         return max(bound - 1e-6 * scale, 0.0)
 
+    def _exact_face_normal(self, face_id: int, u: float, v: float) -> np.ndarray | None:
+        """The normal of ``face_derivatives_many``, or ``None`` where that is not exact, refused, degenerate or noise.
+
+        A parameter not next to an end is moved 1e-10 up: at a joint of two edges of a folded face, that is the side
+        the forward step of ``face_normal`` takes.
+        """
+
+        for name in ("face_point", "_topology_face_point"):
+            # An own evaluator of the model decides the shape of its faces.
+            if getattr(getattr(self, name), "__func__", None) is not getattr(GeometryModel, name):
+                return None
+        face = self._require_face(face_id)
+        evaluable = face.parameterization if face.parameterization is not None else face.surface
+        if evaluable is not None and type(evaluable) not in _EXACT_DERIVATIVE_SURFACES:
+            return None
+        if not (0.0 <= u <= 1.0 and 0.0 <= v <= 1.0):
+            return None
+        side = tuple(t + 1.0e-10 if 1.0e-8 < t <= 1.0 - 1.0e-8 else t for t in (u, v))
+        try:
+            du, dv = (item[0] for item in self.face_derivatives_many(face_id, (side,)))
+            if evaluable is None or type(evaluable) is CoonsSurface:
+                # A patch derivative sums differences of points. Where a side starts or ends with zero speed, or is
+                # collapsed, that sum can be nothing but the rounding of the coordinates.
+                size = float(np.max(np.abs(self.face_point(face_id, u, v)))) + float(np.linalg.norm(du) + np.linalg.norm(dv))
+                if min(float(np.linalg.norm(du)), float(np.linalg.norm(dv))) <= 1024.0 * np.finfo(float).eps * size:
+                    return None
+        except GeometryError:
+            return None
+        normal = np.cross(du, dv)
+        length = float(np.linalg.norm(normal))
+        return normal / length if 0.0 < length < np.inf else None
+
     def face_normal(self, face_id: int, u: float, v: float) -> np.ndarray:
         """Deterministic unit normal, including topology-backed Coons faces."""
 
         step = 1.0e-6
-        # Just before the upper end the forward step shrinks to rounding noise, so the full backward step of the end
-        # itself is taken. The band is narrow on purpose: at a corner where a side runs tangentially into an arc,
-        # the chord error of a full backward step turns the normal over at points where the forward step is right.
+        # Just before the upper end the forward step shrinks to rounding noise. The exact derivatives are taken there,
+        # or the full backward step of the end itself where the face has none. The backward step is only second
+        # choice: at a corner where a side runs tangentially into an arc its chord error turns the normal over.
         last = 1.0 - 1.0e-8
         u0, v0 = float(u), float(v)
+        if last < u0 < 1.0 or last < v0 < 1.0:
+            exact = self._exact_face_normal(face_id, u0, v0)
+            if exact is not None:
+                return exact
         point = self.face_point(face_id, u0, v0)
         du = self.face_point(face_id, min(1.0, u0 + step), v0) - point
         dv = self.face_point(face_id, u0, min(1.0, v0 + step)) - point

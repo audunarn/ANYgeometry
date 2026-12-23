@@ -1,16 +1,18 @@
-"""``face_normal`` just before the upper end of ``u`` or ``v`` (owner decision 269).
+"""``face_normal`` just before the upper end of ``u`` or ``v`` (owner decision 270).
 
-The forward step ends at 1, so just before 1 it shrank to rounding noise. From 1 - 1e-8 on, the full backward step of
-the end itself is taken. The band must not be wider: see the fillet corner below.
+The forward step ends at 1, so just before 1 it shrank to rounding noise. From 1 - 1e-8 on, the exact derivatives are
+taken, or the full backward step where a face has none (NURBS). Everything else is as before.
 """
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from anygeometry import GeometryModel
 from anygeometry.errors import GeometryError
+from anygeometry.model import OrientedEdge
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, cylinder_to_nurbs
 from anygeometry.operations import punch_hole
 from anygeometry.surfaces import Cone, Cylinder, Plane, RuledSurface
@@ -121,8 +123,8 @@ def test_normal_just_before_the_upper_end_is_the_true_normal(kind):
         for t in (0.0, 0.13, 0.5, 0.77, 1.0):
             for uv in ((near, t), (t, near), (near, near)):
                 worst = max(worst, degrees(side * model.face_normal(face, *uv), true_normal(*uv)))
-    # The step's ordinary chord error on these radii is about 5e-5 degrees.
-    assert worst < 2.0e-4
+    # On a NURBS surface the backward step leaves its ordinary chord error, about 5e-5 degrees on this radius.
+    assert worst < (2.0e-4 if kind in NURBS else 2.0e-8)
 
 
 def test_points_on_the_edges_of_random_panels_get_the_true_normal():
@@ -155,39 +157,128 @@ def test_points_on_the_edges_of_random_panels_get_the_true_normal():
                     side = 1.0 if model.face_normal(face, 0.5, 0.5) @ (turn @ [math.cos(sweep / 2), math.sin(sweep / 2), 0]) > 0 else -1.0
                 worst = max(worst, degrees(side * model.face_normal(face, *uv), true))
     assert below > 50
+    # Points with u or v exactly 1 keep the ordinary chord error of the full backward step.
     assert worst < 2.0e-4
 
 
-def fillet_plate():
-    """A flat plate whose corner (1, 1) is a straight edge running tangentially into a concave arc of 0.3 m."""
+def fillet_plate(shift=0, mirrored=False, radius=0.3, offset=0.0):
+    """A flat plate with a straight edge running tangentially into a concave arc at a parameter corner.
+
+    ``shift`` puts that point at each of the four parameter corners; ``mirrored`` turns the loop the other way.
+    """
 
     model = GeometryModel()
-    radius, angle = 0.3, math.radians(40)
+    angle = math.radians(40)
+
+    def point(x, y):
+        return model.add_point((-x if mirrored else x) + offset, y + offset, 0.0)
 
     def on_arc(a):
-        return model.add_point(radius * math.sin(a), radius * (1 - math.cos(a)), 0.0)
+        return point(radius * math.sin(a), radius * (1 - math.cos(a)))
 
-    corner, left, low, right = (model.add_point(0, 0, 0), model.add_point(-1, 0, 0), model.add_point(-1, -1, 0),
-                                on_arc(angle))
-    face = model.add_face([model.add_line(low, right), model.add_arc(right, on_arc(angle / 2), corner),
-                           model.add_line(corner, left), model.add_line(left, low)])
-    assert np.allclose(model.face_point(face, 1.0, 1.0), 0.0)
-    return model, face
+    corner, left, low, right = point(0, 0), point(-1, 0), point(-1, -1), on_arc(angle)
+    edges = [model.add_line(low, right), model.add_arc(right, on_arc(angle / 2), corner), model.add_line(corner, left),
+             model.add_line(left, low)]
+    loop = [OrientedEdge(edge, True) for edge in edges[shift:] + edges[:shift]]
+    face = model.add_face_from_loop(loop, (0, 1, 2, 3))
+    at = next((u, v) for u in (0.0, 1.0) for v in (0.0, 1.0)
+              if np.allclose(model.face_point(face, u, v), (offset, offset, 0.0)))
+    return model, face, at
 
 
-def test_band_is_not_wide_enough_to_turn_the_normal_at_a_fillet_corner():
-    """The two parameter directions are parallel at this corner, so a full step's chord error there can exceed the
-    area element and turn the normal over. With the band from 1 - 1e-6 on, some of these points fail."""
+@pytest.mark.parametrize("offset", (0.0, 10.0))
+@pytest.mark.parametrize("radius", (0.1, 0.3))
+@pytest.mark.parametrize("mirrored", (False, True))
+def test_normal_is_not_turned_over_at_a_fillet_corner(mirrored, radius, offset):
+    """The two parameter directions are parallel there, so a full step's chord error can exceed the area element.
+    A full backward step in the band turns the normal over at many of these points."""
 
-    model, face = fillet_plate()
-    for u, v in ((1 - 1e-7, 1.0), (1.0, 1 - 1e-7), (1.0, 1 - 3e-7), (1.0, 1 - 9e-7), (1 - 5e-8, 1 - 5e-8),
-                 (1 - 7e-8, 1 - 7e-8), (1 - 9e-7, 1 - 9e-7)):
-        assert np.array_equal(model.face_normal(face, u, v), [0.0, 0.0, 1.0]), (u, v)
+    seen = set()
+    random = np.random.default_rng(11)
+    for shift in range(4):
+        model, face, (cu, cv) = fillet_plate(shift, mirrored, radius, offset)
+        seen.add((cu, cv))
+        for index in range(120):
+            near, along = 10.0 ** random.uniform(-13, -8), 10.0 ** random.uniform(-13, -5)
+            if (cu, cv) == (0.0, 0.0):
+                continue  # not at an upper end
+            if cu == 0.0 or (cv == 1.0 and index % 2):
+                near, along = along, near
+            uv = near if cu == 0.0 else 1.0 - near, along if cv == 0.0 else 1.0 - along
+            assert np.array_equal(model.face_normal(face, *uv), [0.0, 0.0, -1.0 if mirrored else 1.0]), uv
+    assert len(seen) == 4
+
+
+def test_joint_of_a_folded_face_keeps_the_normal_of_the_forward_side():
+    model = GeometryModel()
+    a, b, c, d, e, f = (model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (2, 0, 0.5), (2, 3, 0.5), (1, 3, 0), (0, 3, 0)))
+    loop = [model.add_line(p, q) for p, q in ((a, b), (b, c), (c, d), (d, e), (e, f), (f, a))]
+    across_v = model.add_face(loop, corners=(0, 2, 3, 5))
+    joint = 1.0 / (1.0 + math.hypot(1.0, 0.5))
+    after = np.array([-0.5, 0.0, 1.0]) / math.hypot(1.0, 0.5)
+    for u in (np.nextafter(joint, 0.0), joint, np.nextafter(joint, 1.0)):
+        for v in (0.5, 1.0 - 1e-7, *INSIDE, 1.0):
+            assert np.allclose(model.face_normal(across_v, u, v), after, atol=1e-9), (u, v)
+
+
+def test_backward_step_where_the_exact_normal_is_degenerate_or_missing(monkeypatch):
+    model, face = flat_face("patch")
+    uv = (0.4, 1.0 - 1e-12)
+
+    def refuse(self, *_arguments):
+        raise GeometryError("degenerate normal")
+
+    monkeypatch.setattr(GeometryModel, "face_derivatives_many", refuse)
+    assert degrees(model.face_normal(face, *uv), AXIS) < 1e-5
+
+
+def test_exact_derivative_that_is_only_rounding_is_not_used():
+    """Next to a corner where a side stops with zero speed, the derivative along it is lost in the coordinates."""
+
+    model = GeometryModel()
+    origin = np.array([13.7, -8.2, 21.4])
+    a, b, c, d = (model.add_point(*(origin + p)) for p in ((0, 0, 0), (3, 0, 0.4), (3, 2, 0), (0, 2, 0)))
+    controls = tuple(tuple(map(float, origin + p)) for p in ((0, 0, 0), (1, 0.2, 0.3), (3, 0, 0.4), (3, 0, 0.4)))
+    stopping = model.add_curve(a, b, NurbsCurve(3, (0.0,) * 4 + (1.0,) * 4, controls))
+    face = model.add_face([stopping, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], corners=(0, 1, 2, 3))
+    # At the end the side's direction is its last control leg, and the other side goes from (3, 0, 0.4) to (3, 2, 0).
+    expected = np.cross((2.0, -0.2, 0.1), (0.0, 2.0, -0.4))
+    expected /= np.linalg.norm(expected)
+    # The full backward step sees a chord of about 6e-12 along this side, so its own rounding is about 0.03 degrees.
+    for u in (1.0, *(1.0 - k * 2.0 ** -53 for k in range(1, 100))):
+        assert degrees(model.face_normal(face, u, 0.0), expected) < 0.2, u
+
+
+def test_a_models_own_evaluator_is_not_bypassed():
+    class Bent(GeometryModel):
+        def face_point(self, face_id, u, v):
+            return np.array([u, v, 0.5 * v])
+
+    model = Bent()
+    points = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
+    expected = np.array([0.0, -0.5, 1.0]) / math.hypot(1.0, 0.5)
+    for v in (0.5, *INSIDE, 1.0):
+        assert np.allclose(model.face_normal(face, 0.4, v), expected, atol=1e-7), v
+
+
+def test_a_surface_type_with_its_own_evaluation_is_not_bypassed():
+    class Bent(Plane):
+        def evaluate(self, u, v):
+            return np.array([u, v, 0.5 * v])
+
+    model, face = flat_face("plane")
+    old = model.faces[face]
+    with model.transaction():
+        model._put_entity("face", replace(old, surface=Bent(old.surface.origin, old.surface.u_vector, old.surface.v_vector)))
+        for v in INSIDE:
+            assert np.allclose(model.face_normal(face, 0.4, v), np.array([0.0, -0.5, 1.0]) / math.hypot(1.0, 0.5), atol=1e-7), v
+        model._put_entity("face", old)
 
 
 @pytest.mark.parametrize("kind", ROUND + FLAT + ("fillet",))
 def test_normals_outside_the_band_are_unchanged_bit_for_bit(kind):
-    model, face = fillet_plate() if kind == "fillet" else made(kind)
+    model, face = fillet_plate(1)[:2] if kind == "fillet" else made(kind)
     random = np.random.default_rng(1)
     values = [0.0, 1.0, 0.5, BAND, np.nextafter(BAND, 0.0), 1 - 2e-8, 1 - 1e-7, 1 - 1e-6, 1 - 2e-6,
               *(1 - 10.0 ** random.uniform(-8, -6, 6)), *random.uniform(0, 1, 6)]
