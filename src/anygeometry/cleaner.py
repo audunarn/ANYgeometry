@@ -99,7 +99,7 @@ def _require_coordinate_contract(model):
 
 def _require_committed(model):
     # The revision is the same before, inside and after a rolled-back transaction, so it cannot bind
-    # a review or a plan to provisional geometry (decision 234).
+    # a review or a plan to provisional geometry (decision 234 (coordinator)).
     if model._transaction_journal is not None:  # noqa: SLF001
         raise GeometryError('Cleaner plans need committed geometry; the model has an open transaction.')
 

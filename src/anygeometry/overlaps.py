@@ -324,9 +324,18 @@ def find_coplanar_overlaps(
     if candidate_pairs is not None:
         pairs = tuple(sorted({normalized_pair(pair) for pair in candidate_pairs}))
     else:
-        # The maintained index follows an edit at its commit only (decision 234).
-        tree = (geometry._spatial() if geometry._transaction_journal is None  # noqa: SLF001
-                else geometry._build_spatial_index())  # noqa: SLF001
+        # The maintained index follows an edit at its commit only: inside a transaction the
+        # faces asked for are indexed as they are now (decision 234 (coordinator)).
+        committed = geometry._transaction_journal is None  # noqa: SLF001
+        if face_ids is not None:
+            face_ids = tuple(face_ids)
+        if committed:
+            tree = geometry._spatial()  # noqa: SLF001 - kernel-maintained query index
+        else:
+            asked = geometry.faces if face_ids is None else {
+                validate_local_id(item, name="face ID") for item in face_ids}
+            tree = geometry._build_spatial_index(  # noqa: SLF001
+                ("face", identifier) for identifier in asked if identifier in geometry.faces)
 
         def face_margin(key: SpatialKey) -> float:
             if tolerance_value is not None:

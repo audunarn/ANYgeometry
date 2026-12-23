@@ -79,7 +79,7 @@ def _shell(model, faces, order):
     """``(sign, volume, vertex mean, extent)`` of the whole shell (unclipped, in a world frame at its
     vertex mean): the loops' orientation and the refusal scales. Cached per model revision and faces
     (a stability sweep evaluates many waterplanes of one shell); not while a transaction is open, when
-    the revision does not tell provisional from committed geometry (decision 234)."""
+    the revision does not tell provisional from committed geometry (decision 234 (coordinator))."""
     # keyed on the model object itself (a weak reference checked on use) and its revision: clones that
     # share an identity and a revision can differ (review H1 round 1)
     committed = getattr(model, "_transaction_journal", None) is None

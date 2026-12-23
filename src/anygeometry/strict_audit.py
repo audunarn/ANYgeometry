@@ -1060,8 +1060,8 @@ class _StrictAuditState:
 
     def audit_existing_spatial_index(self) -> None:
         index = getattr(self.model, "_spatial_index", None)
-        if index is None:
-            return
+        if index is None or self.model._transaction_journal is not None:  # noqa: SLF001
+            return                              # the index follows an edit at its commit only
         try:
             index.validate()
             expected = tuple(
@@ -4242,7 +4242,7 @@ class _StrictAuditState:
         self.audit_junction_geometry()
 
     def run_changed(self, change_set: ChangeSet) -> None:
-        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
             raise GeometryError("changed-region audit requires a committed model")
         if change_set.revision_after != self.model.revision:
             raise GeometryError(

@@ -328,7 +328,7 @@ def _validate_pattern(model: GeometryModel, raw: object) -> None:
 
 def _require_committed(model: GeometryModel, code: str) -> None:
     # The revision is the same before, inside and after a rolled-back transaction, so it cannot bind
-    # a plan to provisional geometry (decision 234).
+    # a plan to provisional geometry (decision 234 (coordinator)).
     if model._transaction_journal is not None:  # noqa: SLF001
         raise _error(code, "plans need committed geometry; the model has an open transaction")
 

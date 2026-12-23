@@ -1252,13 +1252,13 @@ class GeometryModel:
             self._spatial_index = self._build_spatial_index()
         return self._spatial_index
 
-    def _build_spatial_index(self):
-        """A new entity AABB tree of the live geometry, provisional edits included."""
+    def _build_spatial_index(self, keys: Iterable[EntityKey] | None = None):
+        """A new AABB tree of the live entities (or ``keys``), provisional edits included."""
 
         from .spatial import AABB, AABBTree
 
         items = []
-        for key in sorted(self.entity_keys()):
+        for key in sorted(self.entity_keys() if keys is None else keys):
             bounds = self._entity_bounds(key)
             if bounds is not None:
                 items.append((key, AABB(bounds[:3], bounds[3:])))

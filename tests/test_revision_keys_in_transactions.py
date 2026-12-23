@@ -1,4 +1,4 @@
-"""Nothing keyed by the model revision is made or used while a transaction is open (owner decision 234).
+"""Nothing keyed by the model revision is made or used while a transaction is open (decision 234 (coordinator)).
 
 The revision changes at the commit only: it is the same before, inside and after a transaction that is
 rolled back, so it does not tell provisional geometry from committed geometry.
@@ -159,6 +159,35 @@ def test_a_changed_region_audit_needs_a_committed_model():
         assert [item.code for item in inside.issues] == [AuditCode.CHECK_FAILED]
     after = model.audit_changed_region(model.last_change_set)
     assert after.completed and len(after.issues) == 1 and after.issues[0].code is not AuditCode.CHECK_FAILED
+
+
+def test_change_hooks_audit_the_committed_edit():
+    # the ordinary use (ANYfem): every hook runs after the transaction is closed
+    model = GeometryModel()
+    reports = []
+    model.add_change_hook(lambda change: reports.append(model.audit_changed_region(change)))
+    with model.transaction():
+        a, b = model.add_points([(0, -1, 0), (0, 1, 0)])
+        model.add_line(a, b)
+    before = model.design_snapshot()
+    model.move_point(a, 0, -2)
+    model.restore_design(before)
+    model.set_document_settings(units="m", local_origin=(1., 0., 0.))
+    assert len(reports) >= 3 and all(report.completed for report in reports)
+    assert not [item for report in reports for item in report.issues]
+
+
+@pytest.mark.parametrize("indexed_before", [True, False])
+def test_a_full_audit_inside_a_transaction_does_not_blame_the_committed_index(indexed_before):
+    model = GeometryModel()
+    a, b = model.add_points([(0, 0, 0), (0, 1, 0)])
+    model.add_line(a, b)
+    if indexed_before:
+        model.spatial_candidates((-1, -1, -1), (1, 2, 1))
+    with model.transaction():
+        model.move_point(a, 10, 0)
+        assert not model.strict_audit().issues and not model.audit().issues
+    assert not model.strict_audit().issues
 
 
 # ------------------------------------------------------------------ plans: cleaner

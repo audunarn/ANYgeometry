@@ -5,11 +5,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
-  when a transaction is open or was rolled back (owner decision 234). The model revision is the same in
+  when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
   transaction that mirrored it, or after its rollback. The cache is now neither read nor written while a
-  transaction is open; calls outside transactions give the same numbers and still use the cache, calls
-  inside one compute the shell every time.
+  transaction is open; calls outside a transaction still use the cache and, unless a wrong entry
+  was left there, give the same numbers; calls inside one compute the shell every time.
 - **Changed result:** plans are made and applied on committed geometry only. `propose_repair`,
   `validate_repair_plan` and `apply_repair` of the cleaner refuse with a `GeometryError` while a
   transaction is open, and a review made inside one gives no right to a plan afterwards. `plan_commands`
@@ -19,7 +19,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   it had changed the model.
 - **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
   geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
-  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit.
+  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit; change
+  hooks run after the commit and audit as before. `strict_audit` and `audit` inside a transaction no longer
+  report `SPATIAL_INDEX_INCONSISTENT` because the committed index does not follow the edit yet.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
