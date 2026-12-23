@@ -12,8 +12,8 @@ the arms of a narrow fold, which the cone test of (4) does not see; decision 246
    found exactly, the pieces on both sides are exact up to a tiny enclosure of the crossing, in which the curve must stay
    within ``2**-50`` of its size of one point (``JOIN``); they are joined there.
 2. A piece lies *exactly* in the plane when every homogeneous control does (Bernstein polynomials are
-   independent: also necessary), or *within* the surface residual when every control does (convex hull,
-   positive weights). Anything else refuses. Pieces within the residual are projected onto the plane.
+   independent: also necessary), or *within* the surface residual when, after halving where needed, every control is (convex
+   hull, positive weights). Anything else refuses. Pieces within the residual are projected onto the plane.
 3. The closed boundary: every vertex is projected onto the plane, and a curve's end control is moved to its
    vertex's projection. Within a loop this moves no point of the curve by more than the end's distance from the
    vertex, which may be at most the length tolerance. What is certified is this boundary (in the plane: distances to the
@@ -22,7 +22,7 @@ the arms of a narrow fold, which the cone test of (4) does not see; decision 246
 4. That boundary is certified as in ``_planar_spline_embedding``: pieces monotone in one coordinate, neighbours
    separated by a cone at their joint, all other pairs apart by more than the length tolerance plus twice the largest
    end movement (or only apart, when the boundary between them is shorter than that), holes nested by exact parity. Where
-   ends moved by more than rounding, neighbours are also certified with their ends as stored: they, and the parts of one curve,
+   ends moved, neighbours are also certified with their ends as stored: they, and the parts of one curve,
    may meet only near a vertex: within the length tolerance plus twice the largest end movement. With positive
    weights the projected control points of a rational piece bound it exactly as a polynomial's do (convex hull and
    variation diminution), so the same tests hold; only the halving is homogeneous.

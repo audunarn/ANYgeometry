@@ -1540,7 +1540,7 @@ def fold(h, tolerance):
 
 
 @pytest.mark.parametrize("h", [2. ** -12, 2. ** -14, 2. ** -20, 2. ** -32])
-def test_a_fold_narrower_than_the_length_tolerance_is_refused(h):
+def test_a_fold_with_samples_closer_than_the_length_tolerance_is_refused(h):
     """Review round 16: neighbouring pieces were only kept from crossing at their joint, not from running side by side."""
     assert problems(*fold(h, .001)) != []
 
@@ -1655,3 +1655,17 @@ def test_a_hole_of_an_in_plane_face_is_subtracted_below_a_clip_plane_too(along):
     flipped = tuple(OrientedEdge(item.edge, not item.forward) for item in reversed(hole))
     model._faces[face] = replace(model.faces[face], holes=(flipped,))  # noqa: SLF001
     assert winding_with_outer(model, model.faces[face]) == (not along,)
+
+
+def test_a_crossing_beside_a_corner_is_refused_by_the_exact_check():
+    """Review round 17: the last piece crosses the neighbouring straight edge at (1, 0.0166), between the seventeen samples."""
+    row = [(0., 0., 0.), (.5, -.3, 0.), (.99, .02, 0.), (1.02, .012, 0.), (1., 0., 0.)]
+    model, face = bottom(row, degree=2, knots=(0., 0., 0., 31 / 32, 31 / 32, 1., 1., 1.))
+    assert "meets itself or comes too close" in problems(model, face)[0]
+
+
+def test_a_hole_in_a_notch_between_the_samples_is_refused():
+    """Review round 17: the hole lies in the notch, outside the face; the seventeen samples do not see the notch."""
+    outer = [((1., 0., 0.), iso(patch(**spike(.8)))), ((1., 1., 0.), None), ((0., 1., 0.), None), ((0., 0., 0.), None)]
+    hole = [((.53, .4003, 0.), None), ((.5298, .4, 0.), None), ((.5302, .4, 0.), None)]
+    assert "hole 1 is not strictly inside the outer loop" in problems(*face_model(outer, holes=[hole]))[0]
