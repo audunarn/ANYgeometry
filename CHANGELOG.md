@@ -10,6 +10,21 @@ All notable user-visible changes to ANYgeometry are documented here.
   of the whole trim. Points, parameters and distances are unchanged bit for bit. **Changed result:** as for points
   inside (below), such a point may now be answered where the exact walk gives up at its work limit. None was found
   in 10,480 random points.
+- **Changed behaviour:** `origin` and `normal` of a `BezierDirectrix` or `EllipseDirectrix`, and so `profile_origin`
+  and `profile_normal` of an `ExtrudedSurface`, are read-only in every model, new ones included (owner decision
+  261). A direct write now raises `ValueError: assignment destination is read-only`. It used to pass silently and
+  changed the extrusion coordinate of every point (for an ellipse also the curve itself), with no new revision
+  and no call of a change hook. Results are the same.
+- **Changed behaviour:** a point or a face's surface can no longer be written in place in a model that has been
+  through one of these (owner decision 257): a rolled-back transaction; `restore_topology`, `restore_design`
+  or `clone`; an undone or replayed feature; `apply_intersections`, `apply_plane_split` or `apply_volume_cut`;
+  `clone_prepared_geometry`, `set_prepared_face_corners` or `declare_prepared_sheet`; a translational ring
+  imprint and its prepared copy; `copy_entities`, `insert_model`, `mirror_entities` or a pattern. The arrays
+  are read-only there, as in every other model: such a write now raises
+  `ValueError: assignment destination is read-only`. It used to pass silently and moved the geometry with no
+  new revision and no call of a change hook. After `restore_model_transfer` the same holds for two derived
+  arrays of an extruded surface; the others were read-only already. After a rollback the model holds the same
+  records as before the transaction, not copies. Results are the same.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
   topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
   through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m. The

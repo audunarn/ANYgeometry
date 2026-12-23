@@ -24,7 +24,7 @@ from .structural import (
     Orientation,
     ParameterRange,
 )
-from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface
+from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface, _surface_copy
 from .transforms import AffineLike, AffineTransform, coerce_affine_transform
 
 __all__ = [
@@ -166,7 +166,7 @@ def _insert_selected(
         made = destination.add_face_from_loop(
             mapped_loop(face.loop),
             face.corners or None,                  # a neutral arbitrary-loop face has no mapped corners
-            surface=deepcopy(face.surface),
+            surface=_surface_copy(face.surface),
         )
         destination._put_entity(  # noqa: SLF001
             "face",
@@ -174,7 +174,7 @@ def _insert_selected(
                 destination.faces[made],
                 holes=tuple(mapped_loop(loop) for loop in face.holes),
                 metadata=deepcopy(face.metadata),
-                parameterization=deepcopy(face.parameterization),
+                parameterization=_surface_copy(face.parameterization),
             ),
         )
         mapping[EntityRef("face", face_id)] = EntityRef("face", made)
