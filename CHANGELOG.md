@@ -17,6 +17,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
+- **Changed result:** `apply_intersections` (and `apply_imprint` through it) now refuses, with a
+  `GeometryError` and an unchanged model, a `connect` or `imprint` application whose new
+  `QuadricIntersectionCurve` edge computes a point off one of its two supports, or not finite (owner
+  decision 220). Next to a fold the evaluator can lose precision: such imprints were applied with
+  edge points up to 134 units away from the pipe. In the sample jobs 8 of 523 applied imprints are
+  now refused. The test is a sample of 16 parameters, clustered at the ends, against
+  `TolerancePolicy.effective_surface_residual`. Known limits: it does not show that an accepted edge
+  is right, since a point displaced along the curve next to a fold can lie on both surfaces; other
+  curve classes are not checked; `query_intersection` and `evaluate` are unchanged.
+
 - Exact branch stations (owner decisions 207 and 213). Where the stations that the float finder proposes on an
   intersection-curve branch do not correspond to the exact contacts, `roots_on` and planning now publish the
   exact contacts, each point proved within the tolerance of the curve's supports and of the other support,

@@ -57,6 +57,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .extruded_supports import extruded_support
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
+from ._imprint_surface_check import quadric_edges, require_new_edges_on_supports
 from .identity import EntityHandle
 from . import r3_source_stations
 from .material_arrangement import (ArrangementPath, ArrangementPoint, ArrangementCell, MaterialDomain,
@@ -4060,13 +4061,18 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
     tolerance = model.tolerance.length
     joint_ids = set(plan.existing_cap_edges)
     examined = 0
+    def check_cancelled():
+        if policy.cancellation_check is not None and policy.cancellation_check():
+            raise GeometryError("intersection application cancelled")
     def check():
         nonlocal examined
         examined += 1
-        if policy.cancellation_check is not None and policy.cancellation_check():
-            raise GeometryError("intersection application cancelled")
+        check_cancelled()
         if policy.max_predicates is not None and examined > policy.max_predicates:
             raise GeometryError("intersection application budget exhausted")
+    # REUSE_EXISTING publishes no new topology and keeps its own refusal.
+    checked_supports = policy.intent is not ConnectionIntent.REUSE_EXISTING
+    earlier_quadric_edges = quadric_edges(model) if checked_supports else {}
     with model.transaction():
         check()
         if plan.skew_contacts:
@@ -4822,6 +4828,11 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
                 certify_persisted_cells(support, cells,
                                         lambda edge: (model.edges[edge].start, model.edges[edge].end),
                                         model.vertex_position, check, expected=expected)
+        # Decision 220: the detached candidate (or the caller's transaction) is refused when a new quadric
+        # edge computes points off its supports. Last, so every split and replaced edge is seen. It honours
+        # cancellation and spends none of the predicate budget.
+        if checked_supports:
+            require_new_edges_on_supports(model, earlier_quadric_edges, check_cancelled)
         check()
     change_set=model.last_change_set
     reused=model.revision == plan.revision

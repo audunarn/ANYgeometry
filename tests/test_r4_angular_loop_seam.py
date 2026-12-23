@@ -15,8 +15,8 @@ import pytest
 
 from anygeometry.exact_predicates import Box, Canonical, _BudgetExhausted, exact
 
-mp.mp.dps = 50
-_TWO_PI = F(mp.nstr(2*mp.pi, 45))   # within 1e-44 of 2 pi
+with mp.workdps(50):
+    _TWO_PI = F(mp.nstr(2*mp.pi, 45))   # within 1e-44 of 2 pi
 _START = exact(-0.1308996938995747)
 _EPS = F(1, 10**17)
 

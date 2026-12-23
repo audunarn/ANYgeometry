@@ -152,6 +152,13 @@ def quantity(result, name):
     return result.section("plane").quantity(name)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """The digits of ``ch3_reference``, for every test here and no other."""
+    with mp.workdps(ref.DPS):
+        yield
+
+
 def as_fraction(x):
     return F(mp.nstr(x, 28))
 
@@ -303,7 +310,6 @@ def test_fa_events_of_the_design_are_refused_or_answered_as_listed(fa):
     # the kink x^2 = 7/8 - z) lies inside the claim
     result = query_certified_hydrostatics(fa, fa_query((0, 1, 1), F(7, 8)))
     assert result.occupancy == "PARTIAL"
-    mp.mp.dps = 30
     q = mp.mpf(7) / 8
 
     def inner(z):
