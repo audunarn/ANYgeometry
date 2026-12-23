@@ -1944,72 +1944,7 @@ def _r4_coincident_curve_face(model, source, edge, face, trim, tolerance, policy
                    boxes=examined())
 
 
-def _reach_slack(geometry: GeometryModel, edge_id: int) -> float | None:
-    """How far an edge's computed curve can sit from the authored one; ``None`` when its box is not trusted."""
-
-    edge = geometry.edges[edge_id]
-    if type(edge.curve) not in (Straight, Arc, Spline, *EXACT_CURVES):
-        return None
-    if type(edge.curve) is EllipticArc:
-        if abs(edge.curve.start_angle) + abs(edge.curve.sweep_angle) > 64.0 * np.pi:
-            return None
-    if type(edge.curve) is not Arc:
-        return 0.0
-    frame = geometry.arc_frame(edge_id)
-    error = _arc_construction_bound(*(geometry.vertex_position(vertex) for vertex in
-                                      (edge.start, edge.curve.via_vertex, edge.end)), frame)
-    if error is None:
-        return None
-    deviation, sweep_error = error
-    return float(np.linalg.norm(deviation)) + sweep_error * float(frame.radius)
-
-
-def _face_reach(geometry: GeometryModel, face_id: int):
-    """The face's share of :func:`edge_clear_of_face`: ``(box, slack, misfit, support)`` or ``None``."""
-
-    from .line_ranges import LineRange
-    from .nurbs import NurbsSurface
-
-    face = geometry.faces[face_id]
-    support = face.support_surface
-    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
-        return None
-    boundary = [use.edge for loop in (face.loop, *face.holes) for use in loop]
-    from_vertices = type(support) is CoonsSurface and not support.has_boundaries
-    try:
-        if from_vertices and any(len(side) > 1 and any(type(geometry.edges[use.edge].curve) not in (Straight, LineRange)
-                                                       for use in side) for side in face.sides()):
-            return None
-        slack = misfit = 0.0
-        if from_vertices:
-            for item in boundary:
-                edge = geometry.edges[item]
-                for point, vertex in zip(geometry.evaluate_edge_many(item, [0.0, 1.0]), (edge.start, edge.end)):
-                    misfit = max(misfit, float(np.linalg.norm(point - geometry.vertex_position(vertex))))
-        for item in boundary:
-            own = _reach_slack(geometry, item)
-            if own is None:
-                return None
-            slack = max(slack, own)
-        raw = geometry.conservative_face_bounds(face_id)
-        if raw is None:
-            return None
-        return _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:])), slack, misfit, support
-    except (AttributeError, ArithmeticError, GeometryError, ValueError):
-        return None
-
-
-def _edge_reach(geometry: GeometryModel, edge_id: int):
-    """The edge's share of :func:`edge_clear_of_face`: ``(box, slack)`` or ``None``."""
-
-    try:
-        slack = _reach_slack(geometry, edge_id)
-        return None if slack is None else (_curve_bounds(geometry, edge_id, 0.0, 1.0), slack)
-    except (AttributeError, ArithmeticError, GeometryError, ValueError):
-        return None
-
-
-def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int, cache: dict | None = None) -> bool:
+def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> bool:
     """Whether an edge and a face are certainly apart, so that they cannot meet.
 
     Used by the member query and by batch pairing: the DISJOINT test of ``qualified_curve_face``, but only where
@@ -2022,23 +1957,46 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int, cach
     - edges: exactly a straight, arc, spline or one of ``EXACT_CURVES``. An arc allows for how far its
       computed circle can sit from the authored one, and none if that has no bound; an elliptic arc far round
       its angle loses its extrema.
-
-    ``cache`` is a dict for one read-only call on one revision. A face's and an edge's share of the test is kept in
-    it, so that pairing many edges with many faces computes each once.
     """
-    cache = {} if cache is None else cache
-    face_key, edge_key = ("face", face_id), ("edge", edge_id)
-    if face_key not in cache:
-        cache[face_key] = _face_reach(geometry, face_id)
-    if cache[face_key] is None:
+    from .line_ranges import LineRange
+    from .nurbs import NurbsSurface
+
+    face = geometry.faces[face_id]
+    support = face.support_surface
+    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
         return False
-    if edge_key not in cache:
-        cache[edge_key] = _edge_reach(geometry, edge_id)
-    if cache[edge_key] is None:
-        return False
-    face_box, face_slack, misfit, support = cache[face_key]
-    edge_box, edge_slack = cache[edge_key]
+    boundary = [use.edge for loop in (face.loop, *face.holes) for use in loop]
+    from_vertices = type(support) is CoonsSurface and not support.has_boundaries
     try:
+        if from_vertices and any(len(side) > 1 and any(type(geometry.edges[use.edge].curve) not in (Straight, LineRange)
+                                                       for use in side) for side in face.sides()):
+            return False
+        slack = misfit = 0.0
+        if from_vertices:
+            for item in boundary:
+                edge = geometry.edges[item]
+                for point, vertex in zip(geometry.evaluate_edge_many(item, [0.0, 1.0]), (edge.start, edge.end)):
+                    misfit = max(misfit, float(np.linalg.norm(point - geometry.vertex_position(vertex))))
+        for item in (edge_id, *boundary):
+            edge = geometry.edges[item]
+            if type(edge.curve) not in (Straight, Arc, Spline, *EXACT_CURVES):
+                return False
+            if type(edge.curve) is EllipticArc:
+                if abs(edge.curve.start_angle) + abs(edge.curve.sweep_angle) > 64.0 * np.pi:
+                    return False
+            if type(edge.curve) is Arc:
+                frame = geometry.arc_frame(item)
+                error = _arc_construction_bound(*(geometry.vertex_position(vertex) for vertex in
+                                                  (edge.start, edge.curve.via_vertex, edge.end)), frame)
+                if error is None:
+                    return False
+                deviation, sweep_error = error
+                slack = max(slack, float(np.linalg.norm(deviation)) + sweep_error * float(frame.radius))
+        edge_box = _curve_bounds(geometry, edge_id, 0.0, 1.0)
+        raw = geometry.conservative_face_bounds(face_id)
+        if raw is None:
+            return False
+        face_box = _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:]))
         corners = np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper))
         extent = feature_extent(corners)
         magnitude = float(np.max(np.abs(corners)))
@@ -2047,7 +2005,7 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int, cach
             magnitude = max(magnitude, float(radius) + float(np.linalg.norm(support.origin)))
         limit = (max(geometry.tolerance.effective_length(extent),
                      geometry.tolerance.effective_surface_residual(extent))
-                 + max(face_slack, edge_slack) + 2.0 * misfit + 64.0 * float(np.finfo(float).eps) * magnitude)
+                 + slack + 2.0 * misfit + 64.0 * float(np.finfo(float).eps) * magnitude)
         return bool(edge_box.distance(face_box) > limit)
     except (AttributeError, ArithmeticError, GeometryError, ValueError):
         return False

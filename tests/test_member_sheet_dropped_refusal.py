@@ -444,32 +444,3 @@ def test_a_divided_retained_line_side_is_straight_to_the_coons_guard(split):
     model, member, sheet = _model((_nurbs, coons, lambda m: _plate(m, z=1.0)), ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
     result = query_intersection(model, member, sheet)
     assert result.classified and INCOMPLETE not in result.diagnostics
-
-
-def test_a_faces_bounds_are_computed_once_however_many_members_are_paired_with_it(monkeypatch):
-    def planned(members):
-        model = GeometryModel()
-        faces = [_quad(model, ((0.0, 0.0, 1.0), (10.0, 0.0, 1.0), (10.0, 10.0, 1.0), (0.0, 10.0, 1.0)),
-                       Plane((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))]
-        for x in (20.0, 22.0, 24.0):
-            faces.append(_bow_face(model, NurbsSurface(
-                1, 1, K, K, (((x, 0.0, 0.0), (x, 1.0, 0.0)), ((x + 1.0, 0.0, 0.0), (x + 1.0, 1.0, 0.0))))))
-        sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
-        parents = [("sheet", sheet)]
-        for index in range(members):
-            y = 1.0 + index
-            start, end = model.add_point(0.4, y, -0.5), model.add_point(0.4, y, 1.5)
-            parents.append(("member", model.add_member([model.add_line(start, end)])))
-        asked, bounds = [], GeometryModel.conservative_face_bounds
-
-        def counting(self, face_id):
-            asked.append(face_id)
-            return bounds(self, face_id)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(GeometryModel, "conservative_face_bounds", counting)
-            plan = plan_intersections(model, parents, policy="connect")
-        assert len(plan.contacts) == members
-        return sorted(asked)
-
-    assert planned(3) == planned(1)
