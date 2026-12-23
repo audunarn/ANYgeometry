@@ -306,9 +306,11 @@ def _default_r4_ambient() -> bool:
     from . import material_arrangement as ma, r3_source_stations as r3, r4_stored_ruling_join as srj
     from . import r4_trim_membership as tm
     from .r4_angular_patch import angular_patch_enabled
+    from .r4_unproved_answer import opt_in_on
 
+    # Sector endpoint incidence makes the input range of a domain build stricter (``_unsupported_bound``).
     return not (
-        tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
+        opt_in_on() or tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
         or tm._coverage.get() is not None or tm._persisting.get() is not None
         or ma._CONTEXTS_OFF_ROUTE.get() is not None or ma._MAIN_ANSWERS.get() is not None
         or ma._PREDICATE_LEDGER.get() is not None
@@ -8358,7 +8360,7 @@ class GeometryModel:
 
         The domain is a function of the committed model and the ambient R4
         state.  It is reused only outside a transaction, with every R4/R3
-        context and recorder at its default (those record coverage, ledgers or
+        context, opt-in and recorder at its default (those record coverage, ledgers or
         main answers while building), for the same Face object at the same
         revision, tolerance and per-edge decomposition-seam tags (``tag`` does
         not advance the revision).  A refusal is never cached.

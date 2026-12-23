@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- With the sector endpoint incidence opt-in active (`experimental_sector_endpoint_incidence`, off by default),
+  a cylinder or cone face queried before with the opt-in off could still answer where a fresh model refuses
+  (`input_range`: a nonzero coordinate below 2^-64). The kept trim of a face is no longer reused under the
+  opt-in, so both refuse. Nothing changes with the opt-in off.
 - `project_to_face` is faster for many points on one face of a full-turn `Cylinder` trimmed by straight and
   elliptic edges (no holes, unless an edge is extremely steep or there are dozens of edges): after the first point found inside, points clearly inside are
   answered from kept boxes around the trim instead of an exact walk of it (8-20 ms a point before). Points,
