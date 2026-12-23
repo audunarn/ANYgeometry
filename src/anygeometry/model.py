@@ -1249,24 +1249,19 @@ class GeometryModel:
         """Return the lazily materialized deterministic entity AABB tree."""
 
         if self._spatial_index is None:
-            self._spatial_index = self._build_spatial_index()
+            from .spatial import AABB, AABBTree
+
+            items = []
+            for key in sorted(self.entity_keys()):
+                bounds = self._entity_bounds(key)
+                if bounds is not None:
+                    items.append((key, AABB(bounds[:3], bounds[3:])))
+            self._spatial_index = AABBTree(
+                items,
+                fat_margin=float(self.tolerance.aabb_padding),
+                relative_margin=self.tolerance.relative_length,
+            )
         return self._spatial_index
-
-    def _build_spatial_index(self, keys: Iterable[EntityKey] | None = None):
-        """A new AABB tree of the live entities (or ``keys``), provisional edits included."""
-
-        from .spatial import AABB, AABBTree
-
-        items = []
-        for key in sorted(self.entity_keys() if keys is None else keys):
-            bounds = self._entity_bounds(key)
-            if bounds is not None:
-                items.append((key, AABB(bounds[:3], bounds[3:])))
-        return AABBTree(
-            items,
-            fat_margin=float(self.tolerance.aabb_padding),
-            relative_margin=self.tolerance.relative_length,
-        )
 
     def spatial_candidates(
         self,
