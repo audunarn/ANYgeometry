@@ -474,27 +474,27 @@ class CoonsSurface:
 Surface = Union[Plane, Cylinder, Cone, ExtrudedSurface, RuledSurface, CoonsSurface]
 
 
+_READ_ONLY = ("_vector", "_array", "origin", "normal")   # the last three belong to a directrix
 _COPIED_TYPES = (*get_args(Surface), BezierDirectrix, EllipseDirectrix)
 
 
 def _surface_copy(surface: "Surface | None") -> "Surface | None":
     """An independent copy whose arrays are read-only where the constructors above make them so.
 
-    A plain deep copy loses that protection. The arrays are those in dataclass fields and the two derived ones
-    ``_array`` (of a directrix) and ``_vector``; the other derived arrays are writable in every surface. The
-    value of a cached property is left out: the copy works it out again, protected as its getter makes it.
+    A plain deep copy loses that protection. The arrays are those in dataclass fields and the derived ones named
+    in ``_READ_ONLY``; the other derived arrays are private and writable in every surface. The value of a cached
+    property is left out: the copy works it out again, protected as its getter makes it.
     A surface type of the caller is copied as it is, unless it is a subclass of one of these.
     """
     made = deepcopy(surface)
     for record in (made, getattr(made, "directrix", None)):
         if isinstance(record, _COPIED_TYPES):
-            for name in (*(item.name for item in fields(record)), "_array", "_vector"):
-                value = getattr(record, name, None)
-                if isinstance(value, np.ndarray):
+            own, names = vars(record), {*(item.name for item in fields(record)), *_READ_ONLY}
+            for name, value in tuple(own.items()):
+                if isinstance(getattr(type(record), name, None), cached_property):
+                    del own[name]
+                elif name in names and isinstance(value, np.ndarray):
                     value.flags.writeable = False
-            cached = getattr(record, "__dict__", {})
-            for name in [item for item in cached if isinstance(getattr(type(record), item, None), cached_property)]:
-                del cached[name]
     return made
 
 

@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed behaviour:** `origin` and `normal` of a `BezierDirectrix` or `EllipseDirectrix`, and so `profile_origin`
+  and `profile_normal` of an `ExtrudedSurface`, are read-only in every model, new ones included (owner decision
+  261). A direct write now raises `ValueError: assignment destination is read-only`. It used to pass silently and
+  changed the extrusion coordinate of every point, with no new revision. Results are the same.
 - **Changed behaviour:** a point or a face's surface can no longer be written in place in a model that has been
   through one of these (owner decision 257): a rolled-back transaction; `restore_topology`, `restore_design`
   or `clone`; an undone or replayed feature; `apply_intersections`, `apply_plane_split` or `apply_volume_cut`;

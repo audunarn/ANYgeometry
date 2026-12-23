@@ -319,3 +319,24 @@ def test_the_faces_after_an_intersection_cannot_be_written():
     assert len(model.faces) > before
     for face in model.faces.values():
         assert isinstance(face.surface, Plane) and not any(protection(face.surface).values())
+
+
+DIRECTRICES = {
+    "Bezier": lambda: BezierDirectrix(((0, 0, 0), (1, 1, 0), (2, 0, 0))),
+    "Bezier, normal turned": lambda: BezierDirectrix(((0, 0, 0), (0, 1, 1), (0, 2, 0))),
+    "ellipse": lambda: EllipseDirectrix((1, 2, 3), (1, 0, 0), (0, 2, 0), 0.5, 1.0),
+}
+
+
+@pytest.mark.parametrize("name", DIRECTRICES)
+def test_the_profile_plane_of_an_extruded_surface_cannot_be_written(name):
+    """In a new model as well: ``origin`` and ``normal`` set the extrusion coordinate of every point."""
+    directrix = DIRECTRICES[name]()
+    moved = directrix.transformed(np.eye(4))
+    surface = ExtrudedSurface(directrix, (1, 1, 1))
+    for owner in (directrix, moved, _surface_copy(surface).directrix):
+        for array in (owner.origin, owner.normal):
+            with pytest.raises(ValueError, match="read-only"):
+                array[0] = 5.0
+    for array in (surface.profile_origin, surface.profile_normal, _surface_copy(surface).profile_normal):
+        assert not array.flags.writeable
