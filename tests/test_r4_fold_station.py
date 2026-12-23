@@ -29,8 +29,8 @@ _STATIONS = (F(0), F(1, 1000), F(1, 4), F(1, 2), F(3, 4), F(999, 1000), F(1))
 
 @pytest.fixture(scope="module", autouse=True)
 def _precision():
-    """The digits of the independent references, for every test here and no other."""
-    with mp.workdps(60):
+    """The bits of the independent references (some checks need 60 digits), for every test here and no other."""
+    with mp.workprec(320):
         yield
 
 
@@ -230,9 +230,8 @@ def test_both_sine_right_end_velocity_uses_the_exact_anchor():
     start = math.asin(y-r)
     sweep = math.asin(y+r)-start
     curve = CylinderIntersectionCurve(_UNIT, _cylinder((-2, y, 0), r), start, sweep, 1, parameterization="both_sine")
-    with mp.workdps(90):
-        anchor = _mp(F(start)+F(sweep))
-        expected = -mp.pi/2*mp.sqrt(2*_mp(F(sweep))*(mp.sin(anchor)-mp.mpf(y))*mp.cos(anchor))
+    anchor = _mp(F(start)+F(sweep))
+    expected = -mp.pi/2*mp.sqrt(2*_mp(F(sweep))*(mp.sin(anchor)-mp.mpf(y))*mp.cos(anchor))
     velocity = fold_station_jet(Canonical(1), curve, F(1))[1][2]
     assert _mp(velocity.lo) <= expected <= _mp(velocity.hi)
 

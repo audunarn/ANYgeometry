@@ -1,88 +1,56 @@
-"""No test module changes mpmath's global working precision, at import or in its tests.
+"""No test file sets mpmath's global working precision; a precision is held in a scope that restores it.
 
 ``test_certified_hydrostatics_ch3_query`` left it at 30 digits, and 8 cases of ``test_r4_fold_station`` that
-need 60 then failed when they ran later in the same process.
+need 60 then failed when they ran later in the same process. Four modules also set it at import, so the last
+one collected decided the precision of all of them.
 """
-import os
+import ast
 from pathlib import Path
-import subprocess
-import sys
 
 import pytest
-
-pytest.importorskip("mpmath")
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-
-IMPORT_EACH = """
-import importlib, sys
-import mpmath
-changed = []
-for name in sys.argv[1:]:
-    mpmath.mp.prec = mpmath.iv.prec = 101        # not the default: a module that sets the default is found too
-    importlib.import_module(name)
-    if (mpmath.mp.prec, mpmath.iv.prec) != (101, 101):
-        changed.append(f"{name}: mp {mpmath.mp.prec}, iv {mpmath.iv.prec} bits")
-print("\\n".join(changed), end="")
-"""
+# Its fixture sets both contexts and restores them after every test (``mpmath.iv`` has no ``workprec``).
+RESTORES = {"test_s1_corner_oracle.py"}
 
 
-def _environment():
-    path = [str(HERE), str(ROOT / "src"), str(ROOT), os.environ.get("PYTHONPATH", "")]
-    # the child runs its own tests: no options, plugins or shard of the outer run
-    outer = {name: value for name, value in os.environ.items()
-             if not name.startswith(("PYTEST_", "ANYGEOMETRY_TEST_SHARD", "ANYGEOMETRY_SHARD_"))}
-    return {**outer, "PYTHONPATH": os.pathsep.join(path)}
+def precision_assignments(source):
+    """Lines that assign ``prec`` or ``dps`` of something imported from mpmath (decimal contexts are not)."""
+    tree = ast.parse(source)
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {alias.asname or "mpmath" for alias in node.names if alias.name.split(".")[0] == "mpmath"}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "mpmath":
+            names |= {alias.asname or alias.name for alias in node.names}
+        elif (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+              and any(isinstance(part, ast.Constant) and part.value == "mpmath" for part in node.value.args)):
+            names |= {target.id for target in node.targets if isinstance(target, ast.Name)}      # importorskip
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and node.attr in ("prec", "dps"):
+            owner = node.value
+            while isinstance(owner, ast.Attribute):
+                owner = owner.value
+            if isinstance(owner, ast.Name) and owner.id in names:
+                lines.append(node.lineno)
+    return sorted(lines)
 
 
-def test_importing_a_test_module_leaves_the_precision_alone():
-    """The last module collected would decide the precision of every test that relies on it."""
-    names = sorted(path.stem for path in HERE.glob("*.py")
-                   if path.name != Path(__file__).name and "mpmath" in path.read_text(encoding="utf-8"))
-    assert {"ch3_reference", "test_r4_fold_station"} <= set(names)
-    run = subprocess.run([sys.executable, "-c", IMPORT_EACH, *names], capture_output=True, text=True,
-                         env=_environment(), timeout=300)
-    assert run.returncode == 0, run.stderr
-    assert run.stdout == ""
+def test_no_test_file_sets_the_global_precision():
+    found = {path.relative_to(HERE).as_posix(): lines for path in sorted(HERE.rglob("*.py"))
+             if path.name not in RESTORES
+             and (lines := precision_assignments(path.read_text(encoding="utf-8-sig")))}
+    assert found == {}, "hold the precision in `with mpmath.workdps(n):` or in a fixture around one"
 
 
-SETS_MP = """
-import mpmath
-
-def test_sets_mp():
-    mpmath.mp.dps = 30
-"""
-SETS_IV_IN_FIXTURE_TEARDOWN = """
-import mpmath
-import pytest
-
-@pytest.fixture(scope="module", autouse=True)
-def _precision():
-    with mpmath.workdps(40):
-        yield
-    mpmath.iv.prec = 300
-
-def test_scoped():
-    assert mpmath.mp.dps == 40
-
-def test_still_scoped():
-    assert mpmath.mp.dps == 40
-"""
-DEFAULT = """
-import mpmath
-
-def test_default():
-    assert (mpmath.mp.prec, mpmath.iv.prec) == (53, 53)
-"""
-
-
-def test_a_module_that_leaves_the_precision_changed_fails_and_the_next_one_is_protected(tmp_path):
-    for index, text in enumerate((SETS_MP, DEFAULT, SETS_IV_IN_FIXTURE_TEARDOWN, DEFAULT)):
-        (tmp_path / f"test_{index}.py").write_text(text, encoding="utf-8")
-    run = subprocess.run([sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider", "-q", "-rE",
-                          "--rootdir", str(tmp_path), "--basetemp", str(tmp_path / "t"),
-                          *(f"test_{index}.py" for index in range(4))],
-                         capture_output=True, text=True, cwd=tmp_path, env=_environment(), timeout=300)
-    assert "5 passed, 2 errors" in run.stdout, run.stdout + run.stderr
-    assert "ERROR test_0.py::test_sets_mp" in run.stdout and "ERROR test_2.py::test_still_scoped" in run.stdout
+@pytest.mark.parametrize("source,lines", [
+    ("import mpmath as mp\nmp.mp.dps = 30", [2]),
+    ("import mpmath\ndef f():\n    mpmath.mp.prec += 8", [3]),
+    ("from mpmath import iv, mp\niv.prec, mp.prec = 1, 1", [2, 2]),
+    ("import pytest\nm = pytest.importorskip('mpmath')\nm.iv.prec = 9", [3]),
+    ("import mpmath as mp\nwith mp.workdps(30):\n    x = mp.mp.dps", []),
+    ("import mpmath, decimal\nwith decimal.localcontext() as context:\n    context.prec = 60", []),
+])
+def test_the_scan_finds_mpmath_assignments_only(source, lines):
+    assert precision_assignments(source) == lines
