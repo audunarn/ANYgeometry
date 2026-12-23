@@ -5,7 +5,8 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import math
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, fields, is_dataclass
 from functools import cached_property
 from typing import Protocol, Union, runtime_checkable
 
@@ -471,6 +472,22 @@ class CoonsSurface:
 
 
 Surface = Union[Plane, Cylinder, Cone, ExtrudedSurface, RuledSurface, CoonsSurface]
+
+
+def _surface_copy(surface: "Surface | None") -> "Surface | None":
+    """An independent copy whose arrays are read-only where the constructors above make them so.
+
+    A plain deep copy loses that protection. The arrays are those in dataclass fields and the two derived ones
+    ``_array`` (of a directrix) and ``_vector``; the other derived arrays are writable in every surface.
+    """
+    made = deepcopy(surface)
+    for record in (made, getattr(made, "directrix", None)):
+        if is_dataclass(record):
+            for name in (*(item.name for item in fields(record)), "_array", "_vector"):
+                value = getattr(record, name, None)
+                if isinstance(value, np.ndarray):
+                    value.flags.writeable = False
+    return made
 
 
 def _piecewise_boundary_many(

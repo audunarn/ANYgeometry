@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed behaviour:** a point or a face's surface can no longer be written in place after a rolled-back
+  transaction, `restore_topology`, `restore_design`, `clone`, or an undone or replayed feature (owner decision
+  257). The arrays are read-only there, as in every other model: such a write now raises
+  `ValueError: assignment destination is read-only`. It used to pass silently and moved the geometry with no
+  new revision and no call of a change hook. After a rollback the model holds the same records as before the
+  transaction, not copies. Results are the same.
 - A change hook that is a method of an object keeps working after an `apply_intersections` on a preparation
   epoch has failed (owner decision 242). The epoch was restored with a copy of the object, so the object
   itself heard of no later edit, and `remove_change_hook` did not find the hook. The epoch also gets its

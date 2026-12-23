@@ -55,6 +55,7 @@ from .surfaces import (
     _clamp01,
     _closest_uv_many,
     _evaluate_surface_many,
+    _surface_copy,
     _surface_derivatives_many,
     _vector3,
     closest_uv,
@@ -2743,8 +2744,8 @@ class GeometryModel:
                 corners=corners,
                 metadata=metadata,
                 holes=holes,
-                surface=deepcopy(surface),
-                parameterization=deepcopy(parameterization),
+                surface=_surface_copy(surface),
+                parameterization=_surface_copy(parameterization),
             )
         saved_ids = dict(snapshot["ids"])  # type: ignore[arg-type]
         for kind in self._next_id:

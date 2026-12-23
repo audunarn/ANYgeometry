@@ -1,14 +1,19 @@
-"""A rolled-back transaction gives back the model's own records, not copies of them.
+"""An undone transaction and a restored snapshot leave no point or surface that can be written in place.
 
-A deep copy of a record has arrays that can be written: the point or surface could then be moved in place, with
-no new revision and no call of a change hook.
+A deep copy of a record has arrays that can be written: the point or surface could then be moved with no new
+revision and no call of a change hook.
 """
+
+from typing import get_args
 
 import numpy as np
 import pytest
 
-from anygeometry import Arc, GeometryError, GeometryModel
-from anygeometry.surfaces import CoonsSurface, Plane, RuledSurface
+from anygeometry import Arc, GeometryError, GeometryModel, to_dict
+from anygeometry.extrusions import BezierDirectrix, EllipseDirectrix
+from anygeometry.surfaces import (
+    Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface, Surface, _surface_copy,
+)
 
 LINE = np.linspace(0.0, 1.0, 5)
 ZERO, ONE = 0.0 * LINE, 0.0 * LINE + 1.0
@@ -88,7 +93,9 @@ def test_deleted_records_come_back_as_they_were():
         model.remove_edge(arc)
         model.remove_edge(spline)
 
+    before = to_dict(model)
     undone(model, delete)
+    assert to_dict(model) == before
     assert model.faces[face] is record
     assert all(model.edges[number] is edge for number, edge in edges.items())
     assert isinstance(model.edges[arc].curve, Arc)
@@ -116,3 +123,117 @@ def test_two_edits_of_one_record_give_the_first_back():
 
     undone(model, edits)
     assert model.vertices[points[0]] is vertex
+    assert tuple(vertex.position) == (0.0, 0.0, 0.0)
+
+
+# The curved ones do not fit the flat plate above; they go through the copy itself or a generated model.
+CURVED = {
+    "cylinder": lambda: Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 2.0),
+    "cone": lambda: Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1.0, 2.0, 2.0),
+    "extruded Bezier": lambda: ExtrudedSurface(BezierDirectrix(((0, 0, 0), (1, 1, 0), (2, 0, 0))), (0, 0, 1)),
+    "extruded ellipse": lambda: ExtrudedSurface(EllipseDirectrix((0, 0, 0), (1, 0, 0), (0, 1, 0)), (0, 0, 1)),
+}
+
+
+def protection(value, path=""):
+    """Which arrays of a surface can be written, the derived ones included."""
+    found = {}
+    for name in {*getattr(value, "__dict__", ()), *getattr(type(value), "__dataclass_fields__", ())}:
+        item = getattr(value, name)
+        if isinstance(item, np.ndarray):
+            found[path + name] = item.flags.writeable
+        elif hasattr(type(item), "__dataclass_fields__"):
+            found.update(protection(item, f"{path}{name}."))
+    return found
+
+
+def test_the_copy_of_every_surface_type_is_protected_like_the_surface():
+    made = [build() for build in (SURFACES | CURVED).values()]
+    assert {type(surface) for surface in made} == set(get_args(Surface))
+    for surface in made:
+        expected = protection(surface)
+        copy = _surface_copy(surface)
+        assert expected and protection(copy) == expected
+        assert protection(_surface_copy(copy)) == expected
+        assert np.array_equal(copy.evaluate(0.3, 0.7), surface.evaluate(0.3, 0.7))
+        for name in getattr(surface, "__dict__", ()):
+            if isinstance(getattr(surface, name), np.ndarray):
+                assert not np.shares_memory(getattr(copy, name), getattr(surface, name))
+
+
+RESTORE = {"topology": ("topology_snapshot", "restore_topology"), "design": ("design_snapshot", "restore_design")}
+
+
+@pytest.mark.parametrize("route", RESTORE)
+@pytest.mark.parametrize("name", SURFACES)
+def test_a_restored_face_cannot_be_written(name, route):
+    model, points, face = plate()
+    model.set_face_surface(face, SURFACES[name]())
+    model.set_face_parameterization(face, SURFACES[name]())
+    expected = protection(model.faces[face].surface)
+    take, restore = (getattr(model, method) for method in RESTORE[route])
+    snapshot = take()
+    model.move_point(points[0], -1.0, 0.0, 0.0)
+    restore(snapshot)
+    record = model.faces[face]
+    assert expected and not any(expected.values())
+    assert protection(record.surface) == protection(record.parameterization) == expected
+    assert tuple(model.vertices[points[0]].position) == (0.0, 0.0, 0.0)
+    assert not any(vertex.position.flags.writeable for vertex in model.vertices.values())
+
+
+def test_the_faces_of_a_clone_cannot_be_written():
+    model, _points, face = plate()
+    model.set_face_surface(face, SURFACES["plane"]())
+    copy = model.clone()
+    assert protection(copy.faces[face].surface) == protection(model.faces[face].surface)
+    assert not np.shares_memory(copy.faces[face].surface.origin, model.faces[face].surface.origin)
+
+
+def test_a_restored_model_does_not_share_the_surfaces_of_its_snapshot():
+    """The snapshot belongs to the caller; a change of it does not reach the model."""
+    model, points, face = plate()
+    model.set_face_surface(face, SURFACES["plane"]())
+    snapshot = model.topology_snapshot()
+    model.move_point(points[0], -1.0, 0.0, 0.0)
+    model.restore_topology(snapshot)
+    snapshot["face_state"][face][4].origin[2] = 7.0
+    assert tuple(model.faces[face].surface.origin) == (0.0, 0.0, 0.0)
+
+
+def generated():
+    model = GeometryModel()
+    model.features.capture_baseline(model)
+    feature = model.features.append("generator.cylinder", parameters={
+        "radius": 1.0, "height": 2.0, "circumferential_segments": 8})
+    assert model.regenerate_features().success
+    return model, feature
+
+
+def cylinders_are_protected(model):
+    found = [face.surface for face in model.faces.values() if isinstance(face.surface, Cylinder)]
+    assert found and all(protection(surface) == protection(CURVED["cylinder"]()) for surface in found)
+
+
+def test_the_faces_of_a_replayed_feature_cannot_be_written():
+    model, feature = generated()
+    cylinders_are_protected(model)
+    model.features.update(feature.feature_id, parameters={
+        "radius": 2.0, "height": 2.0, "circumferential_segments": 8})
+    assert model.regenerate_features().success
+    assert {surface.radius for face in model.faces.values()
+            if isinstance(surface := face.surface, Cylinder)} == {2.0}
+    cylinders_are_protected(model)
+
+
+def test_the_faces_after_an_undone_feature_cannot_be_written():
+    """Undo as an application does it: the design from before is restored."""
+    model, feature = generated()
+    before = model.design_snapshot()
+    model.features.update(feature.feature_id, parameters={
+        "radius": 2.0, "height": 2.0, "circumferential_segments": 8})
+    assert model.regenerate_features().success
+    model.restore_design(before)
+    assert {surface.radius for face in model.faces.values()
+            if isinstance(surface := face.surface, Cylinder)} == {1.0}
+    cylinders_are_protected(model)
