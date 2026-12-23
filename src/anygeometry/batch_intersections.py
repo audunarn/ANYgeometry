@@ -5036,12 +5036,12 @@ def _apply_intersections(model, plan, *, policy):
                           if type(value) in (dict,list,set)]
         from .preparation_epochs import _seals
         saved_seal=_seals.get(model)
-        hooks,events=model._change_hooks,[]
+        hooks=model._change_hooks
     try:
         if staged_epoch:
             # The hooks are called last: a step that fails restores the owner, revision included, so
             # no hook may have seen the new revision by then (decision 237 (coordinator)).
-            model._change_hooks=[events.append]
+            model._change_hooks=[]
         from .r4_trim_membership import deciding_document
         with deciding_document():           # publishing a plan, not a load
             _publish_topology(model, candidate.topology_snapshot(), plan if recorded else None)
@@ -5081,8 +5081,8 @@ def _apply_intersections(model, plan, *, policy):
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
         raise
-    if staged_epoch and events:
-        _notify_hooks(model,hooks,events[-1])
+    if staged_epoch and model.revision!=before:
+        _notify_hooks(model,hooks,model._last_change_set)
     return result
 
 

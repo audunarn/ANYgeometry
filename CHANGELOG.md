@@ -11,12 +11,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   hooks, exceptions inside the transaction and refused commits behave as before.
 - **Changed result:** `apply_intersections` on a preparation epoch (`plan_intersections` plans of the batch
   route) calls the change hooks last, after the preparation receipts (decision 237 (coordinator)). An
-  interrupted hook leaves the epoch fully prepared. A step that fails still restores the epoch, but no hook
-  has seen the new revision by then. Preparation queries refuse inside a hook as before. Three
-  calls in a hook of such an epoch answer for the finished preparation now: the same plan applied again is
-  recognised instead of stale, `has_current_intersection_preparation` is true, and a
-  `clone_prepared_geometry` has the face preimages (its edge query refuses). Applications to other models
-  keep their order.
+  interrupted hook leaves the epoch as prepared as an uninterrupted application does. A step that fails
+  still restores the epoch, but no hook has seen the new revision by then. Preparation queries refuse inside
+  a hook as before. The same plan applied again in such a hook is now recognised instead of stale. If the
+  plan covers all faces, `has_current_intersection_preparation` is also true there, and
+  `clone_prepared_geometry` keeps the model identity and the face preimages (its edge query refuses).
+  Applications to other models keep their order.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
