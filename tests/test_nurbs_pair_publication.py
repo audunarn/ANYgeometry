@@ -21,7 +21,8 @@ from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, 
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
 from anygeometry.nurbs_surface_intersection import _generic_evaluate as engine
-from anygeometry.nurbs_surface_intersection._source import Limits, NurbsSurfaceIntersectionRefused
+from anygeometry.nurbs_surface_intersection._source import (Limits, NurbsSurfaceIntersectionCancelled,
+                                                            NurbsSurfaceIntersectionRefused)
 from anygeometry.nurbs_surface_intersection._structural_evaluate import _evaluate_validated_structural
 from anygeometry.predicates import IntersectionKind
 from anygeometry.tolerance import TolerancePolicy
@@ -264,6 +265,39 @@ def test_an_exact_station_answers_where_its_rounded_value_does_not():
     assert outcome[0] == outcome[1]
 
 
+def test_an_exact_station_is_tried_when_the_rounded_one_cannot_be_enclosed():
+    first = ruled(*((0., y, z) for y in (10000000., 10000004.) for z in (-1., 1.)))
+    second = ruled(*((x, y, 0.) for x in (-1., 1.) for y in (9999998., 10000006.)))
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second)).subcurve(0, Q(3, 4))
+    with pytest.raises(NurbsSurfaceIntersectionRefused):
+        curve.evaluate(1/3)
+    assert curve.evaluate(Q(1, 3)).tolist() == [0., 10000001., 0.]
+    assert curve.evaluate([Q(1, 3), 0, Q(1, 3)]).tolist()[::2] == [[0., 10000001., 0.]]*2
+    assert curve.for_support(first).chart(Q(1, 3)).tolist() == [.25, .5]
+
+
+def test_the_caller_can_stop_the_check_of_rational_stations():
+    """From any check onwards a cancelled call must not return points."""
+    first, second = long_strip(-1., 1.)
+    stations = [Q(k, 7) for k in range(1, 7)]
+    count, stop = [0], [None]
+
+    def check():
+        count[0] += 1
+        return stop[0] is not None and count[0] >= stop[0]
+    shape = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+                                         cancellation_check=check).shape()
+    shape._published(stations)
+    count[0] = 0
+    shape._published(stations)                                   # every point is cached now
+    needed = count[0]
+    assert needed >= 2*len(stations)
+    for stop[0] in (1, needed-len(stations), needed-1, needed):
+        count[0] = 0
+        with pytest.raises(NurbsSurfaceIntersectionCancelled):
+            shape._published(stations)
+
+
 def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
     first, second = bow_bulkhead()
     prepared = context(first, second)
@@ -322,9 +356,22 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
         v = (y/scale+Q(1, 4)+1)/8
         return x-scale*(Q(33, 2)+2*v*(1-v)-Q(67, 4))
 
-    def may_hold_the_point(low, high):
-        corners = [off_bulkhead(Q(x), Q(y)) for x in (low[0], high[0]) for y in (low[1], high[1])]
-        return min(corners) <= 0 <= max(corners)            # monotone over so small a box
+    def off_bow(x, y, z, start):
+        """Height above the bow at the same (x, y), by Newton's method in rational arithmetic."""
+        net, uv, h = first.exact_net(), [Q(t) for t in start], Q(1, 10**12)
+        for _ in range(6):
+            here = first.exact_point(*uv, net)
+            du = [(a-b)/h for a, b in zip(first.exact_point(uv[0]+h, uv[1], net), here)]
+            dv = [(a-b)/h for a, b in zip(first.exact_point(uv[0], uv[1]+h, net), here)]
+            ex, ey, det = x-here[0], y-here[1], du[0]*dv[1]-du[1]*dv[0]
+            uv = [(uv[0]+(ex*dv[1]-ey*dv[0])/det).limit_denominator(10**30),
+                  (uv[1]+(du[0]*ey-du[1]*ex)/det).limit_denominator(10**30)]
+        return z-first.exact_point(*uv, net)[2]
+
+    def holds_a_true_point(low, high):
+        middle = [(a+b)/2 for a, b in zip(low, high)]
+        off = max(abs(off_bulkhead(*middle[:2])), abs(off_bow(*middle, truth.first_parameters)))
+        return off < Q(LENGTH)/8
     small = owner(*bow_bulkhead())
     assert len(small.segments) == len(curve.owner.segments)
     truth = small.prepare(first=bow_bulkhead()[0], second=bow_bulkhead()[1], tolerances=TolerancePolicy(length=1e-12)
@@ -333,9 +380,11 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
         for shape, t in ((curve, Q(1, 10)), (curve.subcurve(Q(1, 2), 0), Q(4, 5))):
             low, high = shape.bounds(t, t)
             low, high = [Q(x) for x in low.tolist()], [Q(x) for x in high.tolist()]
-            assert may_hold_the_point(low, high)
-            for step in (Q(LENGTH), -Q(LENGTH)):             # the check notices one tolerance
-                assert not may_hold_the_point([low[0]+step, *low[1:]], [high[0]+step, *high[1:]])
+            assert holds_a_true_point(low, high)
+            for axis in range(3):                            # the check notices one tolerance along each axis
+                for step in (Q(LENGTH), -Q(LENGTH)):
+                    assert not holds_a_true_point(*([x+step*(k == axis) for k, x in enumerate(box)]
+                                                    for box in (low, high)))
             # Along the curve: the same station of the unscaled pair, enclosed separately, must overlap.
             for l, h, a, b, c in zip(low, high, truth.world_lo, truth.world_hi, (16.75, .25, .25)):
                 assert l <= (Q(b)-Q(c))*scale and (Q(a)-Q(c))*scale <= h

@@ -308,9 +308,14 @@ class NurbsIntersectionCurve:
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
+            def _live(context):
+                tick()
+            def _raised_by_caller(context, error):
+                return bool(raised) and raised[0] is error
             def _stands_for(context, point, other):
                 """Whether the published numbers of ``point`` are within the target of ``other``'s certified box."""
                 from ._evaluate import PointPublication
+                tick()
                 if point.first_parameters is None:
                     return False
                 if not publication:
@@ -390,7 +395,7 @@ class NurbsIntersectionCurve:
                         try:
                             point, = context._certified_many((start,))
                         except Refused as error:
-                            if raised and raised[0] is error:
+                            if context._raised_by_caller(error):
                                 raise                  # the caller's own check refused, not the evaluation
                                                        # otherwise the wide box stays: it is certified
                         else:
@@ -499,12 +504,22 @@ class PreparedCurveShape:
             exact.append(self._parameter(station))
             rounded.append(self._parameter(Fraction(float(station))))
             return rounded[-1]
-        points = list(self._context._certified_many(parameters,place))
-        moved = [k for k,(station,near) in enumerate(zip(exact,rounded)) if station != near]
-        if moved:
-            for k,point in zip(moved,self._context._certified_many([exact[k] for k in moved])):
-                if not self._context._stands_for(points[k],point):
-                    points[k] = point
+        try:
+            points = list(self._context._certified_many(parameters,place))
+        except Refused as error:
+            if self._context._raised_by_caller(error) or exact == rounded:
+                raise
+            points = list(self._context._certified_many(parameters,self._parameter))
+        else:
+            moved = {station:near for station,near in zip(exact,rounded) if station != near}
+            certified = dict(zip(moved,self._context._certified_many(moved))) if moved else {}
+            published = dict(zip(rounded,points))
+            for station,point in certified.items():
+                if self._context._stands_for(published[moved[station]],point):
+                    certified[station] = published[moved[station]]
+            points = [certified.get(station,point) for station,point in zip(exact,points)]
+            if moved:
+                self._context._live()
         self._validate()
         return require_parameters(tuple(points))
 
