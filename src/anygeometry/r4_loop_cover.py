@@ -7,7 +7,7 @@ rounding at query time.
 
 The boxes. Stations are the walk's certified lifts (``_span_ends`` and ``_Span.uv``). Between two stations
 
-- of a straight edge (chart-local ``x``, ``y``, ``z`` linear, not through the axis) the angle is monotone and turns by less
+- of a straight edge (a ruling up to rounding: chart-local ``x``, ``y``, ``z`` linear, not through the axis) the angle is monotone and turns by less
   than ``pi``, and the height is linear: both stay in the hull of the stations;
 - of an elliptic arc a function lies within ``max |f''| h^2/8`` of its chord, ``h`` the parameter step. With ``s`` the sweep,
   ``A = |u_xy|+|v_xy|`` and ``rho`` the least radius, ``|z''| <= s^2 (|u_z|+|v_z|)`` and, from
@@ -190,12 +190,11 @@ class CoverUse:
     @classmethod
     def of(cls, model, face_id):
         """The use of the committed face ``face_id``, or None when its queries go to the walk: an open transaction, a
-        running change hook, an active recorder, an R4 opt-in (the walk's input range is then stricter), another closure
+        running change hook, an active recorder, any R4/R3 context or opt-in (``_default_r4_ambient``), another closure
         distance, a replaced helper of the walk (``_setup_native``: a kept answer would hide it), changed work limits or a subclassed model."""
-        from .model import GeometryModel
-        from .r4_unproved_answer import opt_in_on
+        from .model import GeometryModel, _default_r4_ambient
         if (type(model) is not GeometryModel or model._transaction_journal is not None or model._notifying_hooks
-                or opt_in_on() or _loop._CLOSURE.get() is not None or not _setup_idle() or not _setup_native()
+                or not _default_r4_ambient() or _loop._CLOSURE.get() is not None or not _setup_idle() or not _setup_native()
                 or (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) != _LIMITS):
             return None
         face = model._faces.get(face_id)
@@ -211,8 +210,7 @@ class CoverUse:
     def walked(self, inside, domain, tolerance):
         """Keep what a completed walk on ``domain`` leaves, after the first Interior."""
         if inside and self.state is None:
-            bound = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
-            self._keep(loop_parts(bound, tolerance) or False)
+            self._keep(loop_parts(domain, tolerance) or False)
 
     def _keep(self, state):
         self.state = state
@@ -230,10 +228,11 @@ def _outward(value, up):
     return made if Fraction(made) <= value else math.nextafter(made, -math.inf)
 
 
-def loop_parts(bound, tolerance):
-    """The ``LoopParts`` of a bound full-turn cylinder ``AngularLoop`` that a walk has just answered on (its ends,
+def loop_parts(domain, tolerance):
+    """The ``LoopParts`` of the one loop of a full-turn cylinder ``domain`` that a walk has just answered on (its ends,
     chart copies and closure are formed: this only collects them), or None when no cover can be formed."""
     try:
+        bound = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
         return _loop_parts(bound, exact(tolerance))
     except (_BudgetExhausted, TrimMembershipRefusal):
         return None

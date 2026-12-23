@@ -237,7 +237,7 @@ def test_the_shapes_of_the_walk_tests_answer_alike(monkeypatch, bottom, top):
 
 
 def test_the_boxes_hold_the_trim_and_its_published_points():
-    """Every sampled boundary point, moved by the band in any direction, is refused by the cover."""
+    """Every sampled boundary point, moved by the band along either chart direction, is refused by the cover."""
     for shape in SHAPES.values():
         model, face, world = panel(**shape)
         first, last = shape.get("first", .3), shape.get("last", 1.4)
@@ -381,11 +381,14 @@ def test_contexts_recorders_hooks_and_limits_send_every_query_to_the_walk(monkey
     assert seen and not any(seen)
     model._change_hooks.clear()
     assert lc.CoverUse.of(model, face) is not None
-    token = al._CLOSURE.set(0.)
-    try:
-        assert lc.CoverUse.of(model, face) is None
-    finally:
-        al._CLOSURE.reset(token)
+    from anygeometry import material_arrangement as ma, r4_trim_membership as tm
+    for variable, value in ((al._CLOSURE, 0.), (ma._PREDICATE_LEDGER, []), (ma._MAIN_ANSWERS, []),
+                            (ma._CONTEXTS_OFF_ROUTE, True), (tm._persisting, True), (tm._coverage, [])):
+        token = variable.set(value)
+        try:
+            assert lc.CoverUse.of(model, face) is None
+        finally:
+            variable.reset(token)
     for module, name in ((ep, "_MAX_OPERATIONS"), (al, "_RENEW_OPERATIONS"), (al, "_CLEARANCE_VISITS")):
         with monkeypatch.context() as patch:
             patch.setattr(module, name, getattr(module, name)-1)
@@ -470,7 +473,7 @@ def test_where_the_walk_refuses_at_its_visit_limit_nothing_is_served(monkeypatch
     assert bound.classify(np.array((.5, .525)), model.tolerance.length) == "Interior"
     with monkeypatch.context() as patch:
         patch.setattr(lc, "_arc_visits", lambda *args: 0)
-        unbounded = lc.loop_cover(lc.loop_parts(bound, model.tolerance.length))
+        unbounded = lc.loop_cover(lc.loop_parts(domain, model.tolerance.length))
     level = min(row[2] for row in unbounded.copies[0] if row[4] > .6 and row[0] < .5 < row[1])
     assert unbounded.inside(.5, math.nextafter(level, 0.))
     with pytest.raises(GeometryError, match="could not be certified"):
@@ -607,6 +610,13 @@ def test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_gi
     assert len(refusal) == 2 and "could not be certified" in refusal[1]
     fresh, other = tilted_tower()
     assert outcome(fresh, other, point) == refusal
+
+
+def test_the_visit_and_depth_limits_are_those_of_the_walk():
+    # Literals of the walk: the bound of an arc's visits is measured against them.
+    import dis
+    numbers = [step.argval for step in dis.get_instructions(al.AngularLoop._classify) if type(step.argval) is int]
+    assert numbers.count(lc._VISITS) == 2 and 54 in numbers
 
 
 def test_a_loop_of_very_many_edges_is_walked():
