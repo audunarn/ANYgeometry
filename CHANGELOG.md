@@ -4,6 +4,25 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
+  topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
+  through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m. The
+  height above the plane is now examined at its turning points: a dip that stays within tolerance gives one
+  `TANGENT` contact, with the diagnostic `curve_touches_flat_face`, and a deeper one both crossings. One touch
+  is no longer reported as two or three crossings a few nanometres apart. A contact that cannot be settled, such
+  as a touch within rounding of the plate's edge, is `UNCLASSIFIED` with `curve_plane_contact_refused`, and so
+  is a member with such an edge. The certificate's `separation_bound` can be smaller than before. A curve that
+  ends on the plate, such as a bilge arc running out on it, keeps its answer around that end: with rounded
+  coordinates such an arc can dip a few micrometres through the plate and come back some millimetres from its
+  end, and that second crossing is still missed where it was missed before. The exception is an arc that ends
+  exactly on a plate's edge and is evaluated a rounding error outside it: 7 of 1,400 random rounded bilge arcs,
+  all about 100 m from the origin, go from `DISJOINT` to one contact at the arc's end, the answer the same arc
+  already had when stored in the opposite direction, and `connect` then accepts the member instead of raising.
+  Of 482 ordinary curve and flat face queries, one changed its contacts (a crossing reported twice is now
+  reported once) and 57 changed only in a smaller `separation_bound`. Faces that are not flat also keep
+  their answers, and there a miss between samples is still possible. An elliptic arc against a four-sided patch
+  no longer raises `AttributeError`. `plan_imprint` refuses to connect a member at a touch unless the connection
+  planner places it exactly once, which it seldom does; before, it connected nothing, or at two points.
 - With the sector endpoint incidence opt-in active (`experimental_sector_endpoint_incidence`, off by default),
   a cylinder or cone face queried before with the opt-in off could still answer where a fresh model refuses
   (`input_range`: a nonzero coordinate below 2^-64). The kept trim of a face is no longer reused under the
