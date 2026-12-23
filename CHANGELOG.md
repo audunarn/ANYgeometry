@@ -11,7 +11,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   real sides and holes of the face, so `DISJOINT` is proved. It is answered without sampling, with the algorithm
   `curve_quadric_roots`. A dip that stays within tolerance is one `TANGENT`, a deeper one both crossings. A curve
   that ends on the face is one `TOUCH_POINT` at its end, in both directions, also where it leaves the face
-  tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. A curve that only
+  tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. That one contact
+  also stands for any other contact within 1/256 of the curve's parameter range from the end, so a second crossing
+  that close, 0.4 m or less from the end of a 100 m line, is not reported on its own. A curve that only
   grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
   cannot be settled, such as a contact within rounding of the tolerance from a side, is `UNCLASSIFIED` with
   `curve_quadric_contact_refused` and a reason. So is a spline of degree above 20 for which the samples find no

@@ -328,9 +328,10 @@ class _Sides:
 
     PIECES = 256
     BOXES = 32
+    MOST_BOXES = 2000       # ordinary contacts next to an intersection curve need fewer than 1,000
 
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
-        self.model, self.support, self.tolerance = model, support, tolerance
+        self.model, self.support, self.tolerance, self.boxes = model, support, tolerance, 0
         face = model.faces[face_id]
         rows = []
         for loop in (face.loop, *face.holes):
@@ -365,6 +366,9 @@ class _Sides:
             aim = rounding + max(aim, rounding)
         else:
             # Any other curve is somewhere in its box.
+            self.boxes += pieces
+            if self.boxes > self.MOST_BOXES:
+                raise CurveQuadricRefusal("the curve runs too close along a side of the face that only has bounds")
             boxes = [_curve_bounds(self.model, edge_id, *sorted(pair)) for pair in zip(parameters, parameters[1:])]
             margin = np.asarray([np.linalg.norm(np.maximum(box.upper, np.maximum(one, other))
                                                 - np.minimum(box.lower, np.minimum(one, other)))
@@ -376,10 +380,10 @@ class _Sides:
                                 parameters[:-1], parameters[1:], np.full(pieces, aim)))
 
     def near(self, one, other, off: float, limit: float) -> tuple[float, float]:
-        """Bounds of the distance from a piece of curve to the boundary, sharp only up to ``limit``.
+        """Bounds of the least and the greatest distance from a piece of curve to the boundary.
 
-        The piece leaves its chord from ``one`` to ``other`` by at most ``off``.
-        The upper bound is one for the point ``one``.
+        The piece leaves its chord from ``one`` to ``other`` by at most ``off``. The first bound is sharp only up to
+        ``limit``. The second holds because the distance to one straight chord is greatest at an end of the piece.
         """
 
         for _ in range(12):
@@ -402,33 +406,39 @@ class _Sides:
             rows = self.rows
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
         low = float(np.min(distance - rows[:, 6])) - off
-        if not np.array_equal(one, other):
-            return low, np.inf
+        if low <= limit and not np.array_equal(one, other):
+            distance = np.maximum(*(_between(end, end, rows[:, :3], rows[:, 3:6]) for end in (one, other)))
         return low, float(np.min(distance + rows[:, 6])) + off
 
     def surround(self, point) -> bool:
-        """Whether a point near the surface and off the boundary lies over the material.
+        """Whether the foot on the surface of a point within the band lies in the material.
 
-        Counts the boundary along the ruling through the point, in the direction of the axis. That needs no angle
-        and has no seam: a ruling that is traversed twice counts twice.
+        Counts the boundary along the ruling through the foot, in the direction in which the surface widens, so away
+        from the tip of a cone. That needs no angle and has no seam: a ruling that is traversed twice counts twice.
+        The boundary must be further from the point than from its chords and than the point is from the surface; then
+        the chords can take the place of the boundary without one of them passing the foot.
         """
 
-        unit = self.support.unit
-        here = point - self.support.base
-        height = float(here @ unit)
-        outward = here - height * unit
+        support, slope = self.support, float(self.support.slope)
+        here = point - support.base
+        height = float(here @ support.unit)
+        outward = here - height * support.unit
         length = float(np.linalg.norm(outward))
         if not length:
             return False            # the tip of the cone: a face that comes near it is refused earlier
         outward = outward / length
-        across = np.cross(unit, outward)
-        first, last = self.rows[:, :3] - self.support.base, self.rows[:, 3:6] - self.support.base
+        ruling = support.unit + slope * outward
+        if slope < 0.0:
+            ruling = -ruling
+        across = np.cross(support.unit, outward)
+        first, last = self.rows[:, :3] - point, self.rows[:, 3:6] - point
         one, other = first @ across, last @ across
         spans = (one > 0.0) != (other > 0.0)
         first, last = first[spans], last[spans]
         share = (one[spans] / (one[spans] - other[spans]))[:, None]
         crossing = first + share * (last - first)
-        return bool(np.count_nonzero((crossing @ outward > 0.0) & (crossing @ unit > height)) % 2)
+        # The foot is square to the ruling from the point.
+        return bool(np.count_nonzero((crossing @ outward > -length) & (crossing @ ruling > 0.0)) % 2)
 
     def least_radius(self) -> float:
         """At most the smallest radius of the support along the face."""
@@ -630,9 +640,10 @@ class _Query:
 
         one, other = self.point(lower), self.point(upper)
         off = self.bend * (upper - lower) ** 2 / 8.0 + self.rounding
-        if self.sides.near(one, other, off, self.band)[0] > self.band:
+        low, high = self.sides.near(one, other, off, self.band)
+        if low > self.band:
             return INSIDE if self.sides.surround(one) else BESIDE
-        if float(np.linalg.norm(other - one)) + off <= 0.125 * self.tolerance or not lower < 0.5 * (lower + upper) < upper:
+        if high <= self.band or float(np.linalg.norm(other - one)) + off <= 0.125 * self.tolerance or not lower < 0.5 * (lower + upper) < upper:
             return NEAR
         return None
 
@@ -690,6 +701,14 @@ class _Query:
         if start >= stop:
             return []
         turns, passages = [], []
+        for (before, _first, end), (after, begin, _last) in zip(stretch, stretch[1:]):
+            # A turn or a passage at the joint of two pieces can be found in both or in neither.
+            before, after = self.bounds[before], self.bounds[after]
+            joint = after.chart.parameter(begin)
+            if start < joint < stop:
+                turns.append((joint, after.height(begin)))
+                if _at(before.level, end) * _at(after.level, begin) <= 0:
+                    passages.append(joint)
         for index, first, last in stretch:
             bound = self.bounds[index]
             for place in bound.turns(first, last):
@@ -698,8 +717,9 @@ class _Query:
                     turns.append((parameter, bound.height(place)))
             passages += [value for value in map(bound.chart.parameter, _roots(bound.level, first, last))
                          if start <= value <= stop]
-        path = [(start, self.height(start)), *sorted(turns), (stop, self.height(stop))]
-        found = _events(path, sorted(passages), 1.0e-6 * self.tolerance)
+        zero = 1.0e-6 * self.tolerance
+        path = _simple([(start, self.height(start)), *sorted(turns), (stop, self.height(stop))], zero)
+        found = _events(path, sorted(passages), zero)
         if not found:
             if (start, stop) != (lower, upper):
                 return []
@@ -714,6 +734,24 @@ class _Query:
             if not self.reaches(contact.parameter):
                 raise CurveQuadricRefusal("the curve passes the surface beside the face, within the tolerance of a side")
         return found
+
+
+def _simple(path, zero: float):
+    """``path`` without the turns that rise or fall by no more than ``zero``, and without points that are no turn."""
+
+    path = list(path)
+    while True:
+        for index in range(1, len(path) - 1):
+            before, here, after = (path[place][1] for place in (index - 1, index, index + 1))
+            if min(before, after) <= here <= max(before, after):
+                del path[index]
+                break
+        else:
+            steps = [(abs(path[index][1] - path[index + 1][1]), index) for index in range(1, len(path) - 2)]
+            if not steps or min(steps)[0] > zero:
+                return path
+            index = min(steps)[1]
+            del path[index:index + 2]
 
 
 def _events(path, passages, zero: float) -> list[QuadricContact]:

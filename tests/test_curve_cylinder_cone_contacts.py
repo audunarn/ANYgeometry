@@ -185,16 +185,28 @@ def test_a_hole_is_no_material(kind, curve):
         assert result.kind.value == expected, (x, angle)
 
 
-def test_a_curve_that_only_reaches_the_edge_of_the_face_is_refused():
+def test_a_line_that_passes_just_beside_the_face_is_refused():
+    # It goes through the surface 2 tolerances beyond the panel's end, and is already 0.9 tolerances from the end there.
     panel = Panel("cylinder")
-    # Square to the ruling and tangent to the ring beside the panel's end, 0.9 tolerances off it.
-    x, angle = 1.0 + 0.9 * TOLERANCE, 1.5
-    ring = np.array((0.0, -math.sin(angle), math.cos(angle)))
-    up = panel.on(x, angle, 1.0) - panel.on(x, angle)
-    result = panel.ask(panel.curve("arc", lambda t: panel.on(x, angle, 0.4 * TOLERANCE) + 0.4 * (t - 0.5) * ring
-                                   + 0.4 * (t - 0.5) ** 2 * up))
+    foot = panel.on(1.0 + 2.0 * TOLERANCE, 1.5)
+    run = np.array((1.0, 0.0, 0.0)) + 0.5 * (panel.on(0.5, 1.5, 1.0) - panel.on(0.5, 1.5))
+    result = panel.ask(panel.model.add_line(panel.add(foot - 0.3 * run), panel.add(foot + 0.2 * run)))
     assert result.kind.value == "unclassified"
     assert result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
+
+
+@pytest.mark.parametrize("slant", [0.0, 1e-3, 3e-3, 0.1])
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+def test_an_end_on_a_side_that_leaves_it_slowly_is_one_touch_point(kind, slant):
+    # The arc starts on the panel's end, tangential to the surface, and leaves that end at a small angle.
+    panel = Panel(kind)
+    angle = 1.4
+    up, ring = panel.on(0.0, angle, 1.0) - panel.on(0.0, angle), np.array((0.0, -math.sin(angle), math.cos(angle)))
+    generator = np.cross(ring, up)
+    generator *= np.sign(generator[0]) / np.linalg.norm(generator)
+    along = math.cos(slant) * ring + math.sin(slant) * generator
+    result = panel.ask(panel.runout("arc", panel.on(0.0, angle), along, up))
+    assert (result.kind.value, stations(result)) == ("touch_point", [0.0])
 
 
 @pytest.mark.parametrize("kind, curve", ALL)
@@ -248,6 +260,106 @@ def test_the_seam_of_the_support_is_no_side():
                               for t in (0.0, 0.5, 1.0)))
         result = query_intersection(model, ("edge", arc), ("face", face))
         assert (result.kind.value, stations(result)) == ("tangent", pytest.approx([0.5], abs=1e-9))
+
+
+def sector(tip_first):
+    """A cone face from its tip to a ring; the axis points away from the tip, or towards it."""
+
+    model = GeometryModel()
+    axis = 1.0 if tip_first else -1.0
+    at = lambda z, angle: model.add_point(z * math.cos(angle), z * math.sin(angle), z)
+    tip, first, last = model.add_point(0, 0, 0), at(1.0, 0.2), at(1.0, 2.2)
+    arc = model.add_arc(first, at(1.0, 1.2), last)
+    angles = (0.2, 2.0) if tip_first else (2.0 * math.pi - 2.2, 2.0)
+    support = (Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0.0, 1.0, 1.0, *angles) if tip_first
+               else Cone((0, 0, 1), (0, 0, axis), (1, 0, 0), 1.0, 0.0, 1.0, *angles))
+    face = model.add_face_from_loop([OrientedEdge(model.add_line(tip, first), True), OrientedEdge(arc, True),
+                                     OrientedEdge(model.add_line(last, tip), True)], surface=support)
+    return model, face
+
+
+@pytest.mark.parametrize("tip_first", [True, False])
+@pytest.mark.parametrize("height, angle", [(0.3, 0.7), (0.5, 1.2), (0.7, 2.0)])
+def test_a_face_that_reaches_the_tip_is_crossed_whichever_way_the_axis_points(tip_first, height, angle):
+    model, face = sector(tip_first)
+    foot = height * np.array((math.cos(angle), math.sin(angle), 1.0))
+    normal = np.array((math.cos(angle), math.sin(angle), -1.0))
+    edge = model.add_line(model.add_point(*(foot - 0.1 * normal)), model.add_point(*(foot + 0.2 * normal)))
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert (result.kind.value, stations(result)) == ("cross", pytest.approx([1.0 / 3.0], abs=1e-9))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("height", [0.5e-8, 0.9e-8, -0.5e-8])
+@pytest.mark.parametrize("inside", [2e-8, 3e-8, 3e-7])
+@pytest.mark.parametrize("start, end, length", [(0.2, 1.2, 0.2), (1.2, 0.2, 0.2), (0.5, 1.5, 0.02)])
+def test_a_touch_next_to_the_end_of_a_steep_cone_is_found(start, end, length, inside, height, reverse):
+    # Square to such a surface is nearly along the axis, so the foot of a point has another height than the point.
+    model, slope = GeometryModel(), (end - start) / length
+    lean = math.hypot(1.0, slope)
+    small = 0.0 if start < end else length
+    inwards = 1.0 if start < end else -1.0
+    ring = lambda x, angle: model.add_point(x, (start + slope * x) * math.cos(angle), (start + slope * x) * math.sin(angle))
+    corner = [ring(0.0, 0.5), ring(length, 0.5), ring(length, 2.5), ring(0.0, 2.5)]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], ring(length, 1.5), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], ring(0.0, 1.5), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cone(
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), start, end, length, 0.5, 2.0))
+    x = small + inwards * inside / lean
+    out = np.array((0.0, math.cos(1.5), math.sin(1.5)))
+    foot = np.array((x, 0.0, 0.0)) + (start + slope * x) * out
+    normal = (out - np.array((slope, 0.0, 0.0))) / lean
+    side = np.array((0.0, -math.sin(1.5), math.cos(1.5)))
+    points = [foot + height * normal + t * side for t in (-0.1, 0.1)]
+    edge = model.add_line(*(model.add_point(*point) for point in (points[::-1] if reverse else points)))
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert result.kind.value != "disjoint" and result.classified
+
+
+@pytest.mark.parametrize("sweep, place", [(3.0, 0.5), (3.9, 0.5), (5.0, 1.0 / 3.0), (5.0, 2.0 / 3.0)])
+@pytest.mark.parametrize("off, expected", [(0.0, "tangent"), (5e-9, "tangent"), (-5e-9, "tangent"), (-3e-8, "cross"),
+                                           (3e-8, "disjoint")])
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+@pytest.mark.parametrize("curve", ["arc", "ellipse"])
+def test_a_long_arc_that_touches_where_it_is_divided(kind, curve, sweep, place, off, expected):
+    # Arcs over 2 rad are treated in pieces; these touch exactly where two pieces meet.
+    panel = Panel(kind)
+    foot, up = panel.on(0.5, 1.5, off), panel.on(0.5, 1.5, 1.0) - panel.on(0.5, 1.5)
+    along = panel.on(1.0, 1.5) - panel.on(0.0, 1.5)
+    along /= np.linalg.norm(along)
+    at = lambda t: foot + 0.2 * (math.sin(sweep * (t - place)) * along + (1.0 - math.cos(sweep * (t - place))) * up)
+    if curve == "arc":
+        edge = panel.model.add_arc(*(panel.add(at(t)) for t in (0.0, 0.45, 1.0)))
+    else:
+        start = -sweep * place
+        ellipse = EllipticArc(tuple(foot + 0.15 * up), tuple(-0.15 * up), tuple(0.2 * along), start, sweep)
+        edge = panel.model.add_curve(*(panel.add(point) for point in ellipse.evaluate((0.0, 1.0))), ellipse)
+    result = panel.ask(edge)
+    assert result.kind.value == expected
+    assert len(result.components) == {"tangent": 1, "cross": 2, "disjoint": 0}[expected]
+
+
+def test_the_work_next_to_a_side_with_only_bounds_is_limited(monkeypatch):
+    from anygeometry.nurbs import NurbsCurve
+
+    panel = Panel("cylinder")
+    ends = [tuple(map(float, panel.on(x, panel.low))) for x in (0.0, 1.0)]
+    model = GeometryModel()
+    corner = [model.add_point(*map(float, panel.on(*at))) for at in
+              ((0.0, panel.low), (1.0, panel.low), (1.0, panel.high), (0.0, panel.high))]
+    loop = (model.add_curve(corner[0], corner[1], NurbsCurve(1, (0.0, 0.0, 1.0, 1.0), ends)),
+            model.add_arc(corner[1], model.add_point(*panel.on(1.0, math.pi / 2)), corner[2]),
+            model.add_line(corner[2], corner[3]),
+            model.add_arc(corner[3], model.add_point(*panel.on(0.0, math.pi / 2)), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cylinder(
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 1.0, panel.low, panel.high - panel.low))
+    angle = panel.low + 3e-8
+    up = panel.on(0.5, angle, 1.0) - panel.on(0.5, angle)
+    edge = model.add_arc(*(model.add_point(*(panel.on(0.5, angle) + (0.4 * (t - 0.5), 0, 0) + 0.4 * (t - 0.5) ** 2 * up))
+                           for t in (0.0, 0.5, 1.0)))
+    monkeypatch.setattr(contacts._Sides, "MOST_BOXES", 500)
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert result.kind.value == "unclassified" and result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
 
 
 def test_near_the_tip_of_a_cone_nothing_is_called_clear():
