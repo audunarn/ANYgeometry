@@ -40,6 +40,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
   copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
   receipts stale; before, the application failed. Other applications keep their order.
+- NURBS x NURBS queries refuse and exclude faster. The search stops at the first cell that can no longer be
+  split, because from there only a refusal is possible; the reason now says how many cells were not examined
+  (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90
+  minutes). Many close surfaces without contact are proved apart by separating planes, decided in exact
+  arithmetic on the control points (10 mm apart over 4 m: `disjoint` in 2 s, before no answer in 20 s); some
+  much smaller gaps between curved surfaces are still refused. Certified curves and their saved form are unchanged.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
