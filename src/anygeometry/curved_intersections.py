@@ -1958,6 +1958,7 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
       computed circle can sit from the authored one, and none if that has no bound; an elliptic arc far round
       its angle loses its extrema.
     """
+    from .line_ranges import LineRange
     from .nurbs import NurbsSurface
 
     face = geometry.faces[face_id]
@@ -1967,7 +1968,7 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
     boundary = [use.edge for loop in (face.loop, *face.holes) for use in loop]
     from_vertices = type(support) is CoonsSurface and not support.has_boundaries
     try:
-        if from_vertices and any(len(side) > 1 and any(type(geometry.edges[use.edge].curve) is not Straight
+        if from_vertices and any(len(side) > 1 and any(type(geometry.edges[use.edge].curve) not in (Straight, LineRange)
                                                        for use in side) for side in face.sides()):
             return False
         slack = misfit = 0.0

@@ -3,6 +3,8 @@
 On main a straight member through a NURBS face and a plate was answered CROSS with a complete certificate
 listing the plate crossing alone, and imprint/connect then attached the member without the NURBS crossing.
 """
+from fractions import Fraction
+
 import pytest
 
 from anygeometry import GeometryError, GeometryModel
@@ -12,6 +14,7 @@ from anygeometry.curved_intersections import edge_clear_of_face
 from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
 from anygeometry import BezierDirectrix, ExtrudedSurface
 from anygeometry.exact_curves import EllipticArc
+from anygeometry.line_ranges import LineRange
 from anygeometry.plane_split import apply_plane_split, plan_plane_split
 from anygeometry.policies import MutationPolicy
 from anygeometry.support_curves import PlaneNurbsCurve
@@ -424,3 +427,20 @@ def test_a_distant_half_of_a_split_nurbs_face_is_ruled_out():
     plan = plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy="connect")
     apply_intersections(model, plan, policy="connect")
     assert model.attachments
+
+
+@pytest.mark.parametrize("split", (False, True))
+def test_a_divided_retained_line_side_is_straight_to_the_coons_guard(split):
+    def coons(model):
+        a, b = (0.0, 0.0, 5.0), (1.0, 0.0, 5.0)
+        stops = (0, Fraction(1, 2), 1) if split else (0, 1)
+        points = [a] + ([(0.5, 0.0, 5.0)] if split else []) + [b, (1.0, 1.0, 5.0), (0.0, 1.0, 5.0)]
+        vertices = [model.add_point(*p) for p in points]
+        edges = [model.add_curve(vertices[i], vertices[i + 1], LineRange(a, b, stops[i:i + 2]))
+                 for i in range(len(stops) - 1)]
+        edges += [model.add_line(x, y) for x, y in zip(vertices[len(edges):], vertices[len(edges) + 1:] + vertices[:1])]
+        return model.add_face(edges, corners=(0, 2, 3, 4) if split else (0, 1, 2, 3))
+
+    model, member, sheet = _model((_nurbs, coons, lambda m: _plate(m, z=1.0)), ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics
