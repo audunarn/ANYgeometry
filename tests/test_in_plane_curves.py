@@ -468,7 +468,7 @@ def test_shifted_knots_and_a_distorted_plane_frame():
     assert problems(model, face) == [] and area(model, face)[0] == pytest.approx(5 / 6, rel=1e-13)
 
 
-@pytest.mark.parametrize("depth", [.5, .5 + 2. ** -54, .25, 1. - 2. ** -40])
+@pytest.mark.parametrize("depth", [.5, .5 + 2. ** -53, .25, 1. - 2. ** -40])
 def test_a_clip_beside_a_knot(depth):
     """Clipped at x < depth by an oblique plane, with a knot of the bottom edge at x = 0.5."""
     model, face = bottom([(0., 0., 0.), (.5, 0., 0.), (1., 0., 0.)], degree=1, knots=(0., 0., .5, 1., 1.))
@@ -947,3 +947,50 @@ def test_a_box_that_touches_the_waterplane_with_its_in_plane_face(normal, aside)
     for key in ("volume", "waterplane_area"):
         assert state[key] == pytest.approx(1. if normal[2] > 0 else 0., abs=1e-14)
         assert state[key] == pytest.approx(plain[key], abs=1e-14)
+
+
+# ------------------------------------------------------------------ review round 11
+
+
+def test_a_stored_curve_that_folds_over_itself_is_refused_although_its_moved_end_unfolds_it():
+    eps = 2. ** -31                                                        # both ends within the length tolerance of their vertices
+    fold = iso(patch([(eps, 0., 0.), (0., 19 / 16, 0.), (0., 6 / 16, 0.), (eps, 9 / 16, 0.)]))
+    assert np.allclose(fold.evaluate(.25), fold.evaluate(.75), rtol=0, atol=1e-16)            # meets itself 0.56 from either end
+    model, face = face_model([((eps, 9 / 16, 0.), fold), ((1., 9 / 16, 0.), None), ((1., -1., 0.), None), ((0., -1., 0.), None),
+                              ((0., 0., 0.), None)])
+    assert any("not certified simple" in problem for problem in problems(model, face))
+
+
+def uneven(knot, weight, controls, v_knots=(0., 0., 1., 1.)):
+    """A curved pcurve on a flat patch whose first row weighs ``weight``: composed control weights can be zero or negative,
+    although the weight function is positive everywhere."""
+    rows = tuple(tuple((x, y, 0.) for y in sorted(set(v_knots))) for x in (0., knot, 1.))
+    support = NurbsSurface(1, 1, (0., 0., knot, 1., 1.), v_knots, rows,
+                           tuple((w,) * len(rows[0]) for w in (weight, 1., 1.)))
+    return CurveOnSurface(support, NurbsCurve(2, (0.,) * 3 + (1.,) * 3, controls))
+
+
+@pytest.mark.parametrize("knot, weight, controls, v_knots", [
+    (43 / 64, 44., ((.5, 1.), (1., .5), (0., 2. ** -100)), (0., 0., .5, 1., 1.)),            # weight exactly zero, at a crossing
+    (.46, 60., ((0., 0.), (.9, .5), (0., 1.)), (0., 0., 1., 1.))])                             # a negative one
+def test_nonpositive_control_weights_of_a_positive_weight_function(knot, weight, controls, v_knots):
+    curve = uneven(knot, weight, controls, v_knots)
+    assert all(h[3] > 0 for net in curve_pieces(curve) for h in net)
+    start, end = (tuple(curve.evaluate(t)) for t in (0., 1.))
+    model, face = face_model([(end, curve), ((-1., end[1], 0.), None), ((-1., start[1], 0.), None), (start, None)])
+    assert problems(model, face) == []
+    t = np.linspace(0., 1., 20001)
+    x, y = np.array([curve.evaluate(value)[:2] for value in t]).T
+    dense = abs(float(np.sum((x[1:] + x[:-1]) / 2 * np.diff(y)))) + abs(end[1] - start[1])
+    assert abs(area(model, face)[0]) == pytest.approx(dense, rel=1e-6)
+
+
+def test_a_clip_frame_too_far_away_to_tell_wet_from_dry_is_refused():
+    """The same plane, 2**-14 above the face, from an origin at the face and one 2**40 away along the plane: there the
+    rounding of a unit normal is worth more than that depth."""
+    from anygeometry.hydrostatics import waterplane_frame
+    model, face = tilted_square((0., 0., 0.), (1., 0., 1.), (0., 1., 1.))
+    wet, far = (waterplane_frame((shift, -shift, 2. ** -14), (-1., -1., 1.)) for shift in (0., 2. ** 40))
+    assert abs(face_moments(model, face, wet, waterplane_fields, 24, True)[0]) == pytest.approx(math.sqrt(3.), rel=1e-12)
+    with pytest.raises(GeometryError, match="too far"):
+        face_moments(model, face, far, waterplane_fields, 24, True)

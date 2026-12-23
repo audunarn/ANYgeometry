@@ -43,6 +43,7 @@ from .plane_nurbs import charge_split, depth_limit
 MAX_COMPOSED_DEGREE = 64        # e.g. a cubic pcurve across a (10, 10) patch
 MAX_NET = 1 << 17               # controls of one support reconstructed exactly
 MAX_FACE_CONTROLS = 1 << 19     # controls read in exact arithmetic for one face, all edges together
+WEIGHT_HALVINGS = 8
 BOXES = 1 << 16                 # as the planar spline certificate
 MAX_MOMENT_PIECES = 4096
 MAX_CROSSINGS = 1024            # knot lines within the box of one part of a curved pcurve
@@ -170,8 +171,8 @@ def curve_pieces(curve, spend=lambda controls: None) -> tuple:
             values = [h[k] / h[2] for h in crossing]
             touched.append([i for i in range(p, count) if knots[i] < knots[i + 1]
                             and knots[i] <= max(values) and min(values) <= knots[i + 1]])
-        joint = _affine(before)[-1]
-        points = _affine(before) + _affine(after)
+        joint = _affine(before[-1:])[0]
+        points = _affine((before[0], before[-1], after[0], after[-1]))          # on the curve: positive weights
         size2 = sum((max(p[k] for p in points) - min(p[k] for p in points)) ** 2 for k in range(3))
         for i in touched[0]:
             for j in touched[1]:
@@ -223,7 +224,21 @@ def curve_pieces(curve, spend=lambda controls: None) -> tuple:
         else:
             raise GeometryError("a curved pcurve is not certified where it crosses a knot line of its support")
         pieces.extend(nets)
-    return tuple(pieces)
+    return tuple(part for net in pieces for part in _positive(net))
+
+
+def _positive(net) -> tuple:
+    """``net`` halved until every control weight is positive: those of a positive weight function converge to its values.
+    (After ``WEIGHT_HALVINGS`` as it is: such a face is refused.)"""
+    pending, done = [(net, 0)], []
+    while pending:
+        net, depth = pending.pop()
+        if depth == WEIGHT_HALVINGS or all(h[-1] > 0 for h in net):
+            done.append(net)
+        else:
+            left, right = _halves(net)
+            pending.extend(((right, depth + 1), (left, depth + 1)))
+    return tuple(done)
 
 
 def _casteljau(net, t):
@@ -439,12 +454,18 @@ def _both_halves(piece):
     return tuple(zip(closed, closed if piece[1] is piece[0] else _halves(piece[1])))
 
 
-def _monotone(piece, limit, budget):
+def _monotone(piece, clearance2, limit, budget):
+    """Parts monotone in a coordinate, so free of self-meetings, both closed and as stored (or, as stored, no larger than
+    the clearance: a fold at the moved end)."""
+    def simple(net):
+        points = _affine(net)
+        return _monotone_in_one_coordinate(points) or sum(
+            (max(p[i] for p in points) - min(p[i] for p in points)) ** 2 for i in (0, 1)) <= clearance2
     pending, pieces = [(piece, 0)], []
     while pending:
         current, depth = pending.pop()
         budget.spend()
-        if _monotone_in_one_coordinate(_affine(current[0])):
+        if _monotone_in_one_coordinate(_affine(current[0])) and (current[1] is current[0] or simple(current[1])):
             pieces.append(current)
             continue
         if depth >= limit:
@@ -555,7 +576,7 @@ def _certify(loops, stored, clearance2, areas2):
     originals = []
     for loop, unmoved in zip(loops, stored):
         sequence = [piece for net, own in zip(loop, unmoved)
-                    for piece in _monotone((net, net if own == net else own), limit, budget)]
+                    for piece in _monotone((net, net if own == net else own), clearance2, limit, budget)]
         while len(sequence) < 3:                                 # so that two pieces share at most one joint
             sequence = [half for piece in sequence for half in _both_halves(piece)]
         sequences.append([closed for closed, _own in sequence])
@@ -698,12 +719,15 @@ def local_plane(model, face):
 def clip_side(boundary, frame) -> str:
     """Where the face lies about the frame's plane ``zeta = 0``: ``"above"``, ``"below"`` or ``"across"``, from the exact
     depths of its boundary's control points. A face within the rounding of the frame's origin and unit normal of that plane lies
-    in it and counts as above: it bounds nothing below; sampled, its depth of zero would round to either side in every part."""
+    in it and counts as above: it bounds nothing below; sampled, its depth of zero would round to either side in every part.
+    An origin so far from the face that this rounding is worth more than ``2**-32`` of its size cannot tell, and refuses."""
     n, origin = ([Q(float(x)) for x in vector] for vector in (frame.normal, frame.origin))
     points = [p for loop in boundary.loops for net in loop for p in _affine(net)]
     depths = [_dot(n, p) - _dot(n, origin) for p in points]
     size = [max(abs(p[k] - origin[k]) for p in points) for k in range(3)]
-    if max(map(abs, depths)) * 2 ** 51 <= sum(abs(a) * (abs(o) + s) for a, o, s in zip(n, origin, size)):
+    if any(depths) and max(map(abs, depths)) * 2 ** 51 <= sum(abs(a) * (abs(o) + s) for a, o, s in zip(n, origin, size)):
+        if sum(abs(a) * s for a, s in zip(n, size)) ** 2 > 2 ** 38 * boundary.extent2:
+            raise GeometryError("the clip plane's origin is too far from a plane face near that plane to tell wet from dry")
         return "above"
     return "above" if min(depths) >= 0 else "below" if max(depths) <= 0 else "across"
 
