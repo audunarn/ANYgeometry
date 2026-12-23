@@ -55,7 +55,7 @@ def flat(z=0., size=2.):
 
 
 def bowl(lift=0.):
-    """z = lift - x**2 - y**2 on a skewed chart, highest at one interior point."""
+    """z = lift - (s**2 + t**2)/2 with s, t in [-1, 1] on a skewed chart, highest at one interior point."""
     square = (1., -1., 1.)
     return NurbsSurface(2, 2, knots(2), knots(2), tuple(tuple(
         (float(i-1)+.25*(i == 1)*(j-1), float(j-1), -(square[i]+square[j])/2+lift) for j in range(3))
@@ -120,7 +120,7 @@ def test_close_sheets_are_proved_apart(gap, spans, weights):
 
 def test_touching_and_crossing_surfaces_are_never_proved_apart():
     assert prove(bowl(), flat()) == 0                       # one common point
-    assert prove(bowl(1e-9), flat()) == 0                   # a loop of radius 3e-5
+    assert prove(bowl(1e-9), flat()) == 0                   # a loop of about 4.5e-5 in s and t
     assert prove(flat(), flat()) == 0
     assert prove(shell(), plate_edge_on_shell()) == 0
     assert prove(sheet(), sheet()) == 0
@@ -242,10 +242,16 @@ def test_separation_respects_the_box_limit_and_cancellation(monkeypatch):
     seen = []
     assert prove(sheet(0., 3), sheet(.05, 3), tick=lambda: seen.append(1)) > 0 and len(seen) >= 18
     # what the search may use is what the caller's limits leave
-    assert prove(sheet(), sheet(.01), depth=2) == 0
     evaluated = []
     run = _separation._gap
-    monkeypatch.setattr(_separation, '_gap', lambda a, b: evaluated.append(1) or run(a, b))
+
+    def watched(a, b):
+        part = math.prod(high-low for low, high in a.box+b.box)         # halved by every subdivision
+        evaluated.append(round(-math.log2(part)))
+        return run(a, b)
+    monkeypatch.setattr(_separation, '_gap', watched)
+    assert prove(sheet(), sheet(.01), depth=2) == 0 and max(evaluated) == 2
+    evaluated.clear()
     needed = prove(sheet(), sheet(.1)) and len(evaluated)
     assert 1 < needed < 100
     for limit in (needed-1, needed):
