@@ -26,7 +26,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   limits). Models holding such faces no longer load. Moments also need every such curve exactly in the plane (a model rotated by a
   general angle validates but has no moments) and every hole stored against the outer loop. Faces that also have arcs, splines or world
   NURBS curves are sampled as before and have no moments. `strict_audit` reports a coplanar face pair with an in-plane curve as
-  unclassified unless the boxes about their control points overlap by no more than the length and area tolerances.
+  unclassified unless the boxes about their vertices and control points overlap by no more than the length and area tolerances.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
