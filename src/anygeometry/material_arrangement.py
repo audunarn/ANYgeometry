@@ -23,7 +23,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve, authored_readi
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
-from .exact_predicates import correctly_rounded_sqrt, exact_dot, exact_vector
+from .exact_predicates import _BudgetExhausted, correctly_rounded_sqrt, exact_dot, exact_vector
 from .planar_exact import ExactPlane
 from . import planar_stations as stations
 from . import r3_source_stations as r3
@@ -39,6 +39,7 @@ from . import r4_cylinder_ordering as _r4_order
 from . import r4_default_ordering as _r4_default_order
 from .r4_native_partial_trim import NativePartialLoop
 from . import r4_angular_loop
+from .r4_published_span import stored_geometry
 from .r4_angular_patch import AngularPatchRefusal
 
 _EPS = float(np.finfo(float).eps)
@@ -5710,7 +5711,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
             exact_chains.append(chain)
             return
         item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
-                                               boundaries=probe_bounds, check=check)
+                                               boundaries=probe_bounds, check=check, uncut=uncut)
         if item is not None:
             cycles.append(item)
     # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
@@ -5718,6 +5719,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
     walked = []
     _walk_cycles(edges, endpoints_by_edge, outgoing, check, walked.append)
     probe_bounds = _ArrangementProbeBounds(domain, edges, walked, check)
+    uncut = [] if _uncut_boundary(domain, edges, walked, tolerance) else None
     for chain in walked:
         visit(chain)
 
@@ -5734,7 +5736,7 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
         return MaterialArrangement(domain.face_id, tuple(edges), cells, retained, tolerance,
                                    native_area_tolerance, domain.support, -1 if outer_area < 0 else 1)
     cells, retained, outer_area, original = _float_material_cells(
-        domain, cycles, tolerance, native_area_tolerance, check=check)
+        domain, cycles, tolerance, native_area_tolerance, (uncut[0], uncut[0]) if uncut else None, check=check)
     if not cells or not abs(original-retained) <= native_area_tolerance:     # a NaN area refuses
         failure = GeometryError("arrangement failed material conservation")
         if exact and not deferred and edge_segments and max_predicates is None:
@@ -5891,6 +5893,8 @@ class _ArrangementProbeBounds:
                     pieces.extend((index, span) for span in r4_angular_loop._curve_spans(
                         chart, *r4_angular_loop._authored(chart, self.edges[index].curve)))
             self.pieces = r4_angular_loop.ProbePieces(pieces)
+            self.pieces.__dict__["_curves"] = tuple((index, edge.curve) for index, edge in enumerate(self.edges)
+                                                    ) if isinstance(self.edges, (list, tuple)) else ()
         return self.pieces
 
 
@@ -5941,15 +5945,60 @@ def _chain_loop(edges, chain, chart=None):
                  for e, direction in chain)
 
 
-def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None):
+#: A copied edge may differ from its stored boundary path by the rounding of its end points only: ``_COPY_ULPS`` units
+#: of the largest coordinate, and never more than this part of the tolerance.
+_COPY_ULPS = 4*float(np.finfo(float).eps)
+_COPY_PART = 1./1024
+
+
+def _same_path(copy, stored, tolerance):
+    """Whether an arrangement edge's curve is the stored boundary curve: the same storage (with that of the curve it
+    reads backwards, if any: ``stored_geometry``), or for a straight path the same end points to rounding (``LinePath.subcurve(0, 1)`` evaluates them). Then every point of one path lies that
+    close to the point of equal parameter on the other."""
+    if type(copy) is not type(stored):
+        return False
+    if type(stored) is LinePath:
+        first, second = (np.array((path.start, path.end), dtype=float) for path in (copy, stored))
+        return bool(np.abs(first-second).max() <= min(_COPY_ULPS*np.abs(second).max(), _COPY_PART*tolerance))
+    if type(stored) not in (EllipticArc, CylinderIntersectionCurve):
+        return False
+    try:
+        return stored_geometry(copy) == stored_geometry(stored)
+    except _BudgetExhausted:
+        return False
+
+
+def _uncut_boundary(domain, edges, chains, tolerance):
+    """Whether the arrangement is the face's only stored loop, uncut: one edge per boundary path, in order, each the
+    stored path to rounding (``_same_path``), walked once forwards and once backwards. Every question about either
+    walk is then one about the stored loop, which has the same points."""
+    if type(domain.support) not in (Cylinder, Cone) or len(domain.boundaries) != 1:
+        return False
+    loop, count = domain.boundaries[0], len(edges)
+    if len(loop) != count or len(chains) != 2:
+        return False
+    walks = {tuple((k, True) for k in range(count)), tuple((k, False) for k in (0, *range(count-1, 0, -1)))}
+    return set(chains) == walks and all(_same_path(edge.curve, path.curve, tolerance)
+                                        for edge, path in zip(edges, loop, strict=True))
+
+
+def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None,
+                 uncut=None):
     """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
 
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
-    polled by the probe's clearance walk and classifiers."""
+    polled by the probe's clearance walk and classifiers. ``uncut``: a list when the arrangement is the stored loop
+    itself (``_uncut_boundary``), else None. The probe then asks the stored loop once, and the positive forward walk
+    leaves its area in the list for the backward one."""
     loop = _chain_loop(edges, chain, domain._stored_angular_chart()
                        if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
-    area = domain.area_loop(loop, native_area_tolerance*.05)
+    if uncut:
+        area = -uncut[0]
+    else:
+        area = domain.area_loop(loop, native_area_tolerance*.05)
+        if uncut is not None and chain[0][1] and area > 0:
+            uncut.append(area)
     if abs(area) <= tolerance*tolerance:
         return None
     curve = loop[0].curve
@@ -5976,11 +6025,14 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         # shorter step is tried (Codex task-4 round 1).
         chart = domain._stored_angular_chart()
         bind = r4_angular_loop.AngularLoop.bind
-        own, outer, holes = bind(chart, loop), bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in
-                                                                                  domain.boundaries[1:]]
+        own = None if uncut is not None else bind(chart, loop)
+        outer, holes = bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in domain.boundaries[1:]]
         own_side = "Interior" if area > 0 else "Exterior"
 
         def decide(point):
+            if own is None:                  # the cycle's own loop is the domain's only one: one question, not two
+                state = outer.classify(point, tolerance, check=check, far_runs=True)
+                return state == "Interior" if state == own_side else None
             if own.classify(point, tolerance, check=check, far_runs=True) != own_side:
                 return None
             states = [outer.classify(point, tolerance, check=check)]
