@@ -1128,6 +1128,7 @@ class GeometryModel:
             bounds.append((*tuple(lower), *tuple(upper)))
 
         support = face.support_surface
+        from .nurbs import NurbsSurface
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
         chart_owner = self
         if has_sweep_chart(face):
@@ -1172,7 +1173,7 @@ class GeometryModel:
         elif isinstance(support, ExtrudedSurface):
             lower, upper = support.bounds()
             add_box(lower, upper)
-        elif type(support).__name__ == "NurbsSurface":
+        elif isinstance(support, NurbsSurface):
             # The chart box of the trim pcurves (their sound boxes, clipped to the
             # chart), enclosed by the support's exact sub-patch hull (A3a).
             from .surface_capabilities import capabilities
