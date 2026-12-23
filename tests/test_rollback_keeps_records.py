@@ -191,6 +191,10 @@ class OwnSurface:
     def notes(self):
         return {}
 
+    @property
+    def directrix(self):
+        raise RuntimeError("not for the kernel to read")
+
 
 def test_a_surface_type_of_the_caller_is_copied_as_it_is():
     surface = OwnSurface()
