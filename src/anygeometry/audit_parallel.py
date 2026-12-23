@@ -120,8 +120,11 @@ class _ParallelState(_StrictAuditState):
         self.execution.update(route='serial', effective_workers=1, candidate_count=count,
                               requested_workers=self.workers, status='running')
         # A model cannot be sent to other processes during a transaction (decision 234 (coordinator)).
-        if (workers < 2 or count < self.min_candidates
-                or self.model._transaction_journal is not None):  # noqa: SLF001
+        in_transaction = self.model._transaction_journal is not None  # noqa: SLF001
+        if in_transaction and self.cancelled is not None and self.cancelled():
+            self.execution['status'] = 'cancelled'
+            raise RuntimeError('Parallel strict audit cancelled.')
+        if workers < 2 or count < self.min_candidates or in_transaction:
             self.classify_spatial_pairs(pairs)
             self.execution['status'] = 'completed'
             return

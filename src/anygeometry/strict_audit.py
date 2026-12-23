@@ -4247,7 +4247,11 @@ class _StrictAuditState:
 
     def run_changed(self, change_set: ChangeSet) -> None:
         if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234 (coordinator)
-            raise GeometryError("changed-region audit requires a committed model")
+            self.collector.mark_incomplete()
+            self.issue(AuditCode.CHECK_FAILED, AuditSeverity.BLOCKER,
+                       "a changed-region audit needs a committed model; close the transaction first",
+                       classification="open_transaction", blocks_strict_handoff=True)
+            return
         if change_set.revision_after != self.model.revision:
             raise GeometryError(
                 "changed-region audit requires the ChangeSet for the current model revision"

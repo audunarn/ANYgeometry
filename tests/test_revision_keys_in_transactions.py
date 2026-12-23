@@ -5,6 +5,8 @@ rolled back, so it does not tell provisional geometry from committed geometry.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -157,7 +159,9 @@ def test_a_changed_region_audit_needs_a_committed_model():
         model.move_point(b, 10, 1)
         inside = model.audit_changed_region(before)
         assert not inside.clean and not inside.completed
-        assert [item.code for item in inside.issues] == [AuditCode.CHECK_FAILED]
+        assert [(item.code, item.classification) for item in inside.issues] == [
+            (AuditCode.CHECK_FAILED, "open_transaction")]
+        assert "close the transaction first" in inside.issues[0].message
     after = model.audit_changed_region(model.last_change_set)
     assert after.completed and len(after.issues) == 1 and after.issues[0].code is not AuditCode.CHECK_FAILED
 
@@ -311,7 +315,8 @@ def test_automation_applies_no_plan_inside_a_transaction(edit):
         assert sorted(model.edges) == made[1:]
 
 
-def test_a_parallel_audit_inside_a_transaction_keeps_its_findings():
+def test_a_parallel_audit_inside_a_transaction_keeps_its_findings(monkeypatch):
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2, raising=False)     # also on a one-CPU runner
     model = GeometryModel()
     for i in (-1, 0, 1):
         model.add_line(*model.add_points([(-2, i, 0), (2, i, 0)]))
@@ -321,4 +326,9 @@ def test_a_parallel_audit_inside_a_transaction_keeps_its_findings():
         report = strict_audit_parallel(model, workers=2, min_candidates=0, execution=execution)
     assert report.completed and not report.certifiable
     assert report.issue_counts["edge_crossing"] == 9
+    assert any(item.classification == "open_transaction" for item in report.issues)
     assert (execution["route"], execution["status"]) == ("serial", "completed")
+    with model.transaction():
+        report = strict_audit_parallel(model, workers=2, min_candidates=0, execution=execution,
+                                       cancelled=lambda: True)
+    assert not report.completed and execution["status"] == "cancelled"
