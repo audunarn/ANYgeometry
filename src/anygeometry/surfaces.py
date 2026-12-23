@@ -489,7 +489,8 @@ def _surface_copy(surface: "Surface | None") -> "Surface | None":
 
     A plain deep copy loses that protection. The arrays are those in dataclass fields and the derived ones
     ``_vector`` and, in a directrix, ``_array``, ``origin`` and ``normal``; the other derived arrays are private
-    and writable in every surface. The value of a cached property is left out: the copy works it out again, protected as its getter makes it.
+    and writable in every surface. The value of a cached property is left out: the copy works it out again,
+    protected as its getter makes it.
     A surface type of the caller is copied as it is, unless it is a subclass of one of these.
     """
     made = deepcopy(surface)
