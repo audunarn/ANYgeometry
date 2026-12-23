@@ -248,7 +248,9 @@ def test_crossing_beside_a_sample_in_a_hole_is_found():
 def test_elliptic_arc_read_backwards_and_far_round_its_angle():
     curve = EllipticArc((0.5, 0.5, 0.1), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
     turn = _turned(0.7)
-    far = EllipticArc(tuple(turn @ (0.5, 0.5, 0.1)), tuple(turn @ (0.1, 0, 0)), tuple(turn @ (0, 0, 0.1)), 1e13, 2.0)
+    low = 1e13 + math.ulp(1e13)     # the angle at which it reaches the plate
+    far = EllipticArc(tuple(turn @ (0.5, 0.5, 0.1)), tuple(turn @ (-0.1 * math.sin(low), 0, -0.1 * math.cos(low))),
+                      tuple(turn @ (0.1 * math.cos(low), 0, -0.1 * math.sin(low))), 1e13, 2.0)
     for drawn, tilt, kind in ((curve.subcurve(1.0, 0.0), 0.0, "tangent"),
                               (replace(curve, start_angle=curve.start_angle + 8 * math.pi), 0.0, "tangent"),
                               (far, 0.7, "unclassified")):      # its evaluated angle moves in steps of 0.002
@@ -370,14 +372,81 @@ def _bowed(*control):
     return lambda model, start, end: model.add_spline(start, [model.add_point(*control)], end)
 
 
-def test_patch_that_leaves_the_plane_within_its_slack():
-    for turning in (0.5, 0.413):
-        model, face, place = _plate_with_bottom(_bowed(0.5, 0, 5e-10), "patch")
-        u = np.polynomial.Polynomial((-turning, 1))
-        edge = _bezier(model, place, (0.5 + 0.5 * u).coef, [0.25], (u * u + 1.01e-8).coef)
-        result = _query(model, edge, face)
-        assert result.kind is IntersectionKind.TANGENT
-        assert result.certificate.max_residual == pytest.approx(9.9125e-9, abs=1e-12)
+def test_patch_with_a_bent_side_keeps_the_sampled_answer():
+    """A side 6e-10 out of the plane: the dip is 1.074e-8 below the patch itself, so it crosses twice."""
+
+    model, face, place = _plate_with_bottom(_bowed(0.5, 0, 6e-10), "patch")
+    result = _query(model, _spline(model, place, 0.5, 1.05e-8, y=0.2), face)
+    assert result.kind is IntersectionKind.CROSS and len(result.components) == 2
+
+
+def test_two_touches_parted_by_a_hole():
+    h = 1 / 256
+    c = 0.5 + 0.75 * h / 2
+    model, face, place = _plate(hole=((c - 5e-4, 0.4, 0), (c - 5e-4, 0.6, 0), (c + 5e-4, 0.6, 0), (c + 5e-4, 0.4, 0)))
+    t = np.polynomial.Polynomial([0, 1])
+    edge = _bezier(model, place, [0.125, 0.75], [0.5], (192 * (t - 0.5) ** 2 * (t - 0.5 - h) ** 2).coef)
+    result = _query(model, edge, face)
+    assert result.kind is IntersectionKind.TANGENT
+    assert [item.first_parameter[0] for item in result.components] == pytest.approx([0.5, 0.5 + h], abs=1e-9)
+
+
+def test_patch_whose_line_carriers_do_not_meet_keeps_the_sampled_answer():
+    from anygeometry.line_ranges import LineRange
+
+    corners = np.array(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), dtype=float)
+    model = GeometryModel()
+    points = model.add_points(corners)
+    edges = []
+    for i in range(4):
+        moved = corners + (0, 2 ** -27 if i % 2 == 0 else -2 ** -27, 0)
+        edges.append(model.add_curve(points[i], points[(i + 1) % 4],
+                                     LineRange(tuple(moved[i]), tuple(moved[(i + 1) % 4]))))
+    face = model.add_face(edges)
+    result = _query(model, _bezier(model, model.add_point, [0.125, 0.75], [-2 ** -28], [0.25, -1, 1]), face)
+    assert result.kind is IntersectionKind.TANGENT and result.components[0].first_parameter == (0.5,)
+
+
+@pytest.mark.parametrize("bow, off, lift, wrong", ((1048577, 524278, 3e-9, "tangent"), (1048579, 524279, 0, "disjoint")))
+def test_curved_side_far_from_the_origin_is_not_read_finer_than_its_numbers(bow, off, lift, wrong):
+    north, step = 6e6, math.ulp(6e6)
+    model = GeometryModel()
+    a, b, c, d = model.add_points(((0, north, 0), (1, north, 0), (1, north + 1, 0), (0, north + 1, 0)))
+    bottom = model.add_spline(a, [model.add_point(0.5, north + bow * step, 0)], b)
+    face = model.add_face([bottom, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)],
+                          surface=Plane((0, north, 0), (1, 0, 0), (0, 1, 0)))
+    edge = _bezier(model, model.add_point, [0.4375, 0.125], [north + off * step], [0.25 + lift, -1, 1])
+    assert _query(model, edge, face).kind.value != wrong
+
+
+def test_crossing_beyond_a_plate_with_a_side_of_another_kind():
+    from anygeometry.nurbs import NurbsCurve
+
+    model, face, place = _plate("patch")
+    corners = [model.add_point(*point) for point in ((0.1, 0.1, 0), (0.1, 0.3, 0), (0.3, 0.3, 0), (0.3, 0.1, 0))]
+    side = NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((0.1, 0.1, 0), (0.1, 0.2, 0), (0.1, 0.3, 0)))
+    lines = [model.add_curve(corners[0], corners[1], side),
+             *(model.add_line(corners[i], corners[(i + 1) % 4]) for i in (1, 2, 3))]
+    model._put_entity("face", replace(model.faces[face], holes=(tuple(OrientedEdge(line, True) for line in lines),)))
+    result = _query(model, _bezier(model, place, [0.25, 1.25], [0.6], [0.16, -1, 1]), face)
+    assert result.kind is IntersectionKind.CROSS and len(result.components) == 1
+
+
+@pytest.mark.parametrize("off, kinds", ((1e-7, ("disjoint",)), (2e-8, ("disjoint", "unclassified"))))
+def test_curve_running_along_a_curved_side_is_clear(off, kinds):
+    model, face, place = _plate_with_bottom(_bowed(0.5, -0.2, 0))
+    u = np.polynomial.Polynomial([-0.5, 1])
+    x = 0.5 + 0.75 * u
+    edge = _bezier(model, place, x.coef, (-0.4 * x * (1 - x) - off).coef, (1e-6 * u * u).coef)
+    assert _query(model, edge, face).kind.value in kinds
+
+
+def test_shallow_arc_well_clear_of_the_plate_is_clear():
+    model, face, place = _plate(turn=0.7)
+    edge = model.add_arc(place(-5.5, 0.5, 0.00106), place(0.5, 0.5, 0.001), place(6.5, 0.5, 0.00106))
+    result = _query(model, edge, face)
+    assert result.kind is IntersectionKind.DISJOINT
+    assert result.certificate.separation_bound == pytest.approx(0.001, rel=1e-3)
 
 
 @pytest.mark.parametrize("beside, kind", ((1.14e-8, "disjoint"), (0.9e-8, "tangent"), (-1e-7, "tangent")))
