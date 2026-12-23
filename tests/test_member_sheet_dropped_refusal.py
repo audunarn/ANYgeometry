@@ -15,6 +15,7 @@ from anygeometry.structural import SheetTopologyPolicy
 from anygeometry.surfaces import Plane
 
 from test_nurbs_face_without_inverse import _bow_face, _quad
+from test_nurbs_sweep_chart import cropped_rational_sweep
 
 INCOMPLETE = "member_material_incomplete"
 NOT_PLANAR = "face_line_clipping_requires_a_planar_support"
@@ -193,3 +194,40 @@ def test_a_very_shallow_arc_trim_is_not_cleared_by_its_rounded_box():
                     for dz in (-1e-9, 0.5))
     probe = model.add_line(below, above)
     assert not _edge_clear_of_face(model, probe, face)
+
+
+def test_a_curved_member_is_not_told_it_misses_a_subclassed_bulge():
+    """The bound of a NurbsSurface subclass was its boundary alone, so the arc was answered DISJOINT."""
+    def bulge(model):
+        return _bow_face(model, _Derived(2, 2, BULGE_KNOTS, BULGE_KNOTS, BULGE_NET))
+
+    model = GeometryModel()
+    faces = [bulge(model), _plate(model, z=1.25)]
+    sheet = model.add_sheet(faces, policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    start, mid, end = (model.add_point(*p) for p in ((0.5, 0.25, 0.5), (0.5, 0.5, 1.0), (0.5, 0.25, 1.5)))
+    member = model.add_member([model.add_arc(start, mid, end)])
+    result = query_intersection(model, ("member", member), ("sheet", sheet))
+    assert not result.classified
+    with pytest.raises(GeometryError):
+        plan = plan_imprint(model, model.handle("member", member), model.handle("sheet", sheet), policy="connect")
+        apply_imprint(model, plan, policy="connect")
+    assert not model.attachments
+
+
+def test_batch_planning_keeps_its_answer_for_a_coons_face_on_a_nurbs_chart():
+    """A cropped sweep is a Coons face whose domain borrows the whole NURBS chart: not a NURBS face."""
+    model, face, _profile, _connectors = cropped_rational_sweep()
+    sheet = model.add_sheet([face, _plate(model, z=1.5, x=2.0)],
+                            policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+    start, end = model.add_point(2.5, 0.1, 0.0), model.add_point(2.5, 0.1, 2.0)
+    member = model.add_member([model.add_line(start, end)])
+    plan = plan_intersections(model, [model.handle("member", member), model.handle("sheet", sheet)], policy="connect")
+    apply_intersections(model, plan, policy="connect")
+    assert model.attachments
+
+
+def test_batch_planning_reaches_a_nurbs_face_as_far_as_the_query_does():
+    model, member, sheet = _model((_nurbs, _plate), ((0.4, 0.4, 5e-9), (0.4, 0.4, 1.5)))
+    assert not query_intersection(model, member, sheet).classified
+    with pytest.raises(GeometryError, match="NURBS support are not certified"):
+        plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy="connect")

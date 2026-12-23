@@ -17,6 +17,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   that contact. The control net now bounds the face, so such a plan is refused (`curve contacts on this
   NURBS support are not certified`). A member inside the control net's box is refused even when it does
   not touch the face.
+- A face on a subclass of `NurbsSurface` was bounded by its boundary alone, so a query could answer
+  `DISJOINT` for a curve meeting its interior. Its bounds now cover the patch.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
