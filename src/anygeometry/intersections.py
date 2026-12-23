@@ -3941,6 +3941,7 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
+    from ._curve_plane_contacts import CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE
     from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE, edge_clear_of_face
     from .r4_trim_membership import trim_membership_enabled
 
@@ -3955,6 +3956,7 @@ def _query_member_material(
     unsupported: list[str] = []
     refused: list[tuple[int, int | None]] = []   # (edge, face) pairs that gave no answer
     face_without_inverse = False
+    touch: tuple[str, ...] = ()
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
@@ -3988,9 +3990,13 @@ def _query_member_material(
                     refused.append((edge.id, face_id))
                     # A face without a (u, v) inverse was never answered at all: the
                     # contacts with the other faces must not stand as the result.
-                    if CURVE_FACE_WITHOUT_INVERSE in local.diagnostics:
+                    # The same holds for a contact with a flat face that was found but not settled.
+                    if (CURVE_FACE_WITHOUT_INVERSE in local.diagnostics
+                            or CURVE_PLANE_CONTACT_REFUSED in local.diagnostics):
                         face_without_inverse = True
                     continue
+                if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
+                    touch = (CURVE_TOUCHES_FLAT_FACE,)
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
                         keys = tuple(_member_endpoint_key(use,use_index,edge,face_id,end)
@@ -4186,7 +4192,7 @@ def _query_member_material(
             target,
             IntersectionKind.CONTAINED if complete else IntersectionKind.OVERLAP_CURVE,
             components if angular_faces else interval_components,
-            diagnostics=("member_material_intervals",),
+            diagnostics=("member_material_intervals", *touch),
             dimension=IntersectionDimension.CURVE,
             tolerance_used=tolerance,
         ))
@@ -4203,7 +4209,7 @@ def _query_member_material(
         target,
         kind,
         components,
-        diagnostics=("member_material_points",),
+        diagnostics=("member_material_points", *touch),
         tolerance_used=tolerance,
     ))
 
@@ -4685,6 +4691,23 @@ def _preflight_intersection_policy(
     return family
 
 
+def _touches_placed_once(geometry, result: IntersectionResult, batch_plan) -> bool:
+    """Whether the batch plan has exactly the point contacts of a member/material query, face by face."""
+
+    if batch_plan is None or result.dimension is not IntersectionDimension.POINT:
+        return False
+    placed = [contact for contact in batch_plan.contacts if contact.face_id is not None]
+    for component in result.components:
+        faces = {part.id for part in (component.first_subparent, component.second_subparent)
+                 if part is not None and part.kind == "face"}
+        near = [contact for contact in placed if contact.face_id in faces
+                and math.dist(contact.position, component.witnesses[0]) <= geometry.tolerance.merge_length]
+        if len(near) != 1:
+            return False
+        placed.remove(near[0])
+    return not placed
+
+
 def _unsupported_imprint_result(
     result: IntersectionResult, diagnostic: str
 ) -> IntersectionResult:
@@ -5018,6 +5041,15 @@ def plan_imprint(
         if shared_material:
             from .batch_intersections import plan_intersections
             batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy)
+        from ._curve_plane_contacts import CURVE_TOUCHES_FLAT_FACE
+
+        if (policy_value in ("connect", "imprint") and CURVE_TOUCHES_FLAT_FACE in result.diagnostics
+                and not _touches_placed_once(geometry, result, batch_plan)):
+            # The batch roots are exact zeros: rounding turns a touch into none (nothing would be
+            # connected) or into two a few nanometres apart (the face would be split at both).
+            batch_plan = None
+            result = _unsupported_imprint_result(
+                result, "member touches a flat face and the connection planner does not place that touch once")
         classification_limitation = (
             _member_sheet_preflight_supported(
                 geometry, first_parent, second_parent, result

@@ -44,6 +44,8 @@ from .predicates import (
 from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface, _surface_derivatives_many
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
+from ._curve_plane_contacts import (
+    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1633,6 +1635,8 @@ def _curve_exactly_on_support(
         return bool(np.all(np.isfinite(residuals)) and float(np.max(residuals)) <= tolerance)
 
     if isinstance(edge.curve, EllipticArc):
+        if not isinstance(surface, (Plane, Cylinder)):
+            return False
         curve = edge.curve
         offset = np.asarray(curve.center)-surface.origin
         u, v = np.asarray(curve.u_vector), np.asarray(curve.v_vector)
@@ -2284,12 +2288,27 @@ def qualified_curve_face(
         if current[3] <= tolerance and current[3] <= before[3] and current[3] <= after[3]:
             candidates.append((current[0], current[1], current[2], current[3]))
     candidates.sort(key=lambda item: item[0])
+    # Samples can step over a touch or a shallow pair of crossings. Against a
+    # flat face the contacts of these curves are proved instead.
+    try:
+        settled = settle(model, edge.id, face.id, candidates, trim_loops, chart, tolerance, parameter_tolerance)
+    except CurveTouchRefusal as error:
+        return _result(
+            edge, face, IntersectionKind.UNCLASSIFIED,
+            tolerance=tolerance,
+            algorithm="curve_surface_subdivision",
+            diagnostics=(CURVE_PLANE_CONTACT_REFUSED, str(error)),
+            boxes=count,
+        )
+    touches, placed = (frozenset(), frozenset()) if settled is None else (settled.touches, settled.placed)
+    if settled is not None:
+        candidates = settled.candidates
     unique = []
     for candidate in candidates:
         if candidate[3] > tolerance:
             continue
         try:
-            inside = _inside_material_face(
+            inside = candidate[0] in placed or _inside_material_face(
                 model, face.id, candidate[2], trim_loops, query_trim, candidate[1], tolerance
             )
         except TrimMembershipRefusal as error:
@@ -2321,7 +2340,7 @@ def qualified_curve_face(
             algorithm="curve_surface_subdivision",
             diagnostics=("certified_curve_face_disjoint",),
             boxes=count,
-            separation=max(0.0, minimum - tolerance),
+            separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
     components = []
     kinds = []
@@ -2351,7 +2370,7 @@ def qualified_curve_face(
             model.tolerance.angular * tangent_length * normal_length
         )
         endpoint = min(parameter, 1.0 - parameter) <= parameter_tolerance
-        kind = IntersectionKind.TANGENT if tangential and not endpoint else (
+        kind = IntersectionKind.TANGENT if parameter in touches or tangential and not endpoint else (
             IntersectionKind.TOUCH_POINT if tangential or endpoint else IntersectionKind.CROSS
         )
         kinds.append(kind)
@@ -2386,6 +2405,7 @@ def qualified_curve_face(
         components,
         tolerance=tolerance,
         algorithm="curve_surface_subdivision",
+        diagnostics=(CURVE_TOUCHES_FLAT_FACE,) if any(item[0] in touches for item in unique) else (),
         dimension=IntersectionDimension.POINT,
         boxes=count,
         subdivisions=count - 1,
