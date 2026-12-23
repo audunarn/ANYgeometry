@@ -3941,6 +3941,7 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
+    from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE
     from .r4_trim_membership import trim_membership_enabled
 
     member_record = geometry.members[member.id]
@@ -3952,6 +3953,7 @@ def _query_member_material(
     covered_endpoints = set()
     point_kinds: list[IntersectionKind] = []
     unsupported: list[str] = []
+    face_without_inverse = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
@@ -3981,6 +3983,10 @@ def _query_member_material(
                     IntersectionKind.UNCLASSIFIED,
                 ):
                     unsupported.extend(local.diagnostics)
+                    # A face without a (u, v) inverse was never answered at all: the
+                    # contacts with the other faces must not stand as the result.
+                    if CURVE_FACE_WITHOUT_INVERSE in local.diagnostics:
+                        face_without_inverse = True
                     continue
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
@@ -4086,6 +4092,9 @@ def _query_member_material(
                     )
                 )
                 point_kinds.append(clipped.kind)
+    if face_without_inverse:
+        return _qualified_result(geometry,member,target,IntersectionKind.UNCLASSIFIED,
+                                 diagnostics=tuple(sorted(set(unsupported))),tolerance_used=tolerance)
     if unsupported and (angular_faces or not components):
         if "planar_backend_unavailable" in unsupported:
             kind = IntersectionKind.CAPABILITY_MISSING
@@ -4465,10 +4474,13 @@ def _query_intersection(geometry, first, second, *, qualification=None):
         bounded = handles_bounded(geometry, (first_handle, second_handle))
         result = (query_pair(geometry, first_handle, second_handle, qualified_policy) if bounded else
                   _query_face_face(geometry, first_handle, second_handle, qualified_policy))
+        from .curved_intersections import NURBS_FACE_PAIR_REFUSAL
         r4_refused = ("r4_support_precondition" in result.diagnostics
                       or (result.certificate is not None and result.certificate.algorithm.startswith("r4_")))
+        # The exact pair engine has no NurbsSurface family: it would replace the reason with another one.
         if (not bounded and not result.classified and not r4_refused
-                and BOUNDARY_CURVE_REFUSAL not in result.diagnostics):
+                and BOUNDARY_CURVE_REFUSAL not in result.diagnostics
+                and NURBS_FACE_PAIR_REFUSAL not in result.diagnostics):
             from .material_pair import domains_for_pair, query_exact_pair
             try:
                 domains_for_pair(geometry, first_handle, second_handle)

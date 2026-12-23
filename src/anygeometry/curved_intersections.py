@@ -22,6 +22,7 @@ import numpy as np
 
 from .curves import Arc, Spline, Straight, _wrapped_angle
 from .errors import GeometryError
+from .model import NoLocalInverseError
 from .exact_curves import EXACT_CURVES, EllipticArc, CylinderIntersectionCurve
 from .line_ranges import LineRange
 from .nurbs import CurveOnSurface, NurbsCurve
@@ -1413,6 +1414,8 @@ def _support_projection(
     try:
         local = model.face_support_local_uv(face_id, point)
         candidates.append(bound(np.asarray(local, dtype=float)))
+    except NoLocalInverseError:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError):
         pass
     candidates.extend(bound(np.asarray(item, dtype=float)) for item in seeds)
@@ -2011,7 +2014,8 @@ def qualified_curve_face(
             edge, face, IntersectionKind.UNCLASSIFIED,
             tolerance=tolerance,
             algorithm="curve_surface_subdivision",
-            diagnostics=(f"curve_surface_projection_failed:{error}",),
+            diagnostics=(f"curve_surface_projection_failed:{error}",
+                         *((CURVE_FACE_WITHOUT_INVERSE,) if isinstance(error, NoLocalInverseError) else ())),
         )
     parameter_tolerance = model.tolerance.effective_parameter(model.edge_length(edge.id), extent)
 
@@ -3114,6 +3118,11 @@ def _query_r4_cap(model, first, second, plane_id, cylinder_id, policy):
                    algorithm=algorithm, dimension=IntersectionDimension.CURVE, boxes=examined)
 
 
+NURBS_FACE_PAIR_REFUSAL = "nurbs_support_face_pair_not_certified"
+# A whole diagnostic of its own, so that no error message can be mistaken for it.
+CURVE_FACE_WITHOUT_INVERSE = "curve_face_support_without_local_inverse"
+
+
 def qualified_face_face(
     model,
     first: EntityHandle,
@@ -3121,6 +3130,17 @@ def qualified_face_face(
     qualification: IntersectionQualificationPolicy | None = None,
 ) -> IntersectionResult:
     """Qualified fallback for every built-in curved support pair."""
+
+    try:
+        return _qualified_face_face(model, first, second, qualification)
+    except NoLocalInverseError:
+        # Raised where the route first needs the missing inverse; every answer
+        # reached before that point is unchanged.
+        return _result(first, second, IntersectionKind.UNCLASSIFIED, tolerance=model.tolerance.length,
+                       algorithm="surface_surface_subdivision", diagnostics=(NURBS_FACE_PAIR_REFUSAL,))
+
+
+def _qualified_face_face(model, first, second, qualification):
 
     from .r4_angular_patch import angular_patch_enabled
     from .r4_trim_membership import certificate_for, trim_membership_enabled
@@ -3286,6 +3306,8 @@ def qualified_face_face(
                 diagnostics=("certified_coincident_region",),
                 dimension=IntersectionDimension.REGION,
             )
+    except NoLocalInverseError:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,
@@ -3298,6 +3320,8 @@ def qualified_face_face(
     try:
         first_chart = _plane_chart(model, first.id)
         second_chart = _plane_chart(model, second.id)
+    except NoLocalInverseError:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,
@@ -3332,6 +3356,8 @@ def qualified_face_face(
                 signed[row, column] = float((point - projected) @ normal)
                 residuals[row, column] = residual
                 projected_uv[row, column] = uv
+    except NoLocalInverseError:
+        raise
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
         return _result(
             first, second, IntersectionKind.UNCLASSIFIED,
