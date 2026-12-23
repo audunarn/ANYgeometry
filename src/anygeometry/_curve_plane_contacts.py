@@ -542,11 +542,16 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             kept.extend(here or [candidate(contact.parameter)])
             if any(_inside_face(model, face_id, item[2], loops) for item in here):
                 continue
-            # Off the material there, it may still turn on it farther along.
+            # An end off the plate can still be followed by a touch on it, farther along.
             farther = [dip for dip in contact.dips if np.linalg.norm(
                 _edge_points(model, edge_id, (0.0, 1.0)) - _edge_points(model, edge_id, (dip,)), axis=1
             ).min() > model.tolerance.merge_length]
-            if not farther:
+            if not farther or not bounded:
+                continue
+            material = material or _Material(model, face_id, origin, unit, tolerance)
+            if any(abs(height(end)) <= tolerance + slack and material.beside(
+                    _edge_points(model, edge_id, (end,))[0], rounding)[0] <= model.tolerance.merge_length
+                   for end in (0.0, 1.0)):
                 continue
             here, single = [], None
             contact = replace(contact, parameter=min(farther, key=lambda dip: abs(height(dip))))

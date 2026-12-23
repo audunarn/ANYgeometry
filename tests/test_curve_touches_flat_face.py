@@ -263,7 +263,7 @@ def test_touch_at_the_very_edge_of_the_tolerance_ends():
     model, face, _place = _plate()
     curve = EllipticArc((0.5, 0.5, math.nextafter(0.1 + TOLERANCE, 1)), (0.3, 0, 0), (0, 0, 0.1), math.pi + 0.3, 2.0)
     ends = [model.add_point(*point) for point in curve.evaluate((0.0, 1.0))]
-    assert _query(model, model.add_curve(*ends, curve), face).kind.value in ("tangent", "disjoint", "unclassified")
+    assert _query(model, model.add_curve(*ends, curve), face).kind is IntersectionKind.UNCLASSIFIED
 
 
 def test_flat_patch_with_large_uneven_sides_is_flat():
@@ -296,7 +296,8 @@ def test_crossing_that_cannot_be_projected_is_refused():
     face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
                           surface=Plane((0, 0, 0), (1, 0, 0), (1, 1e-10, 0)))
     result = _query(model, _spline(model, place, 205 / 512, 2 ** -20, x=0.50000005), face)
-    assert result.kind in (IntersectionKind.CROSS, IntersectionKind.UNCLASSIFIED)
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert "curve_plane_contact_refused" in result.diagnostics
 
 
 def test_touch_is_measured_in_space():
@@ -432,7 +433,7 @@ def test_crossing_beyond_a_plate_with_a_side_of_another_kind():
     assert result.kind is IntersectionKind.CROSS and len(result.components) == 1
 
 
-@pytest.mark.parametrize("off, kinds", ((1e-7, ("disjoint",)), (2e-8, ("disjoint", "unclassified"))))
+@pytest.mark.parametrize("off, kinds", ((1e-7, ("disjoint",)), (2e-8, ("unclassified",))))
 def test_curve_running_along_a_curved_side_is_clear(off, kinds):
     model, face, place = _plate_with_bottom(_bowed(0.5, -0.2, 0))
     u = np.polynomial.Polynomial([-0.5, 1])
@@ -509,7 +510,7 @@ def test_shallow_arc_side_is_not_read_finer_than_its_circle():
              *(model.add_line(points[i], points[(i + 1) % 4]) for i in (1, 2, 3))]
     face = model.add_face(lines, surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
     edge = _bezier(model, model.add_point, [11.75, 0.5], [-sag - gap], [0.25, -1, 1])
-    assert _query(model, edge, face).kind is not IntersectionKind.TANGENT
+    assert _query(model, edge, face).kind is IntersectionKind.UNCLASSIFIED
 
 
 @pytest.mark.parametrize("a, off, wrong", ((61 / 128, 39.8e-6, "tangent"), (44 / 128, 35.8e-6, "disjoint")))
@@ -597,3 +598,26 @@ def test_crossings_on_the_plate_edge_keep_the_sampled_answer(monkeypatch):
     result = _query(model, edge, face)
     monkeypatch.setattr(engine, "settle", lambda *_args: None)
     assert _query(model, edge, face).components == result.components
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("digits", (4, 6, 9))
+def test_bilge_arc_with_rounded_coordinates_keeps_its_answer(monkeypatch, support, digits):
+    """Rounding lets the arc dip a little beside the plate, just past its end on the plate's edge."""
+
+    import anygeometry.curved_intersections as engine
+
+    settle = engine.settle
+    for radius, sweep in ((2.5, math.pi / 2), (0.3, math.pi / 2), (2.5, 0.5)):
+        for edge_x, out in ((1.0, 1), (0.0, -1), (1.0, -1), (0.5, 1)):
+            for back in (False, True):
+                model, face, place = _plate(support)
+                points = [place(round(edge_x + out * radius * math.sin(a), digits), 0.5,
+                                round(radius - radius * math.cos(a), digits)) for a in (0, sweep / 2, sweep)]
+                edge = model.add_arc(*(points[::-1] if back else points))
+                result = _query(model, edge, face)
+                monkeypatch.setattr(engine, "settle", lambda *_args: None)
+                main = _query(model, edge, face)
+                monkeypatch.setattr(engine, "settle", settle)
+                assert (result.kind, result.components, result.diagnostics) == (
+                    main.kind, main.components, main.diagnostics)

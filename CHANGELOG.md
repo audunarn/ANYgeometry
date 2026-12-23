@@ -6,14 +6,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge against a flat face (a `Plane`, or a four-sided
   topology patch whose sides lie in one plane) no longer answers `DISJOINT` when it touches the face or dips
-  through it between two samples. The height above the plane is now examined at its turning points: a curve
-  within tolerance there gives one `TANGENT` contact, with the diagnostic `curve_touches_flat_face`, a deeper
-  dip gives both crossings, and only a curve that is clear at every turning point is `DISJOINT`. One touch is
-  no longer reported as two or three crossings a few nanometres apart. Before, a touch was missed in 39 of 40
-  positions along a spline and 32 of 40 along an arc, and dips up to 1e-6 m were missed in part. The certificate's
-  `separation_bound` can be smaller than before. Contacts at the curve's own ends, such as a bilge arc running
-  out on a plate, are unchanged, as are faces that are not flat, where a miss between samples is still possible.
-  `plan_imprint` refuses to connect a member at such a touch unless the connection planner places it exactly once.
+  through it between two samples, as it did for most positions of a touch and some of the dips up to 1e-6 m.
+  The height above the plane is now examined at its turning points: a dip that stays within tolerance gives one
+  `TANGENT` contact, with the diagnostic `curve_touches_flat_face`, and a deeper one both crossings. One touch is
+  no longer reported as two or three crossings a few nanometres apart. A contact that cannot be settled, such as
+  a touch within rounding of the plate's edge, is `UNCLASSIFIED` with `curve_plane_contact_refused`, and so is a
+  member with such an edge. The certificate's `separation_bound` can be smaller than before. A curve that ends
+  on the plate, such as a bilge arc running out on it, keeps its answer, as do faces that are not flat, where a
+  miss between samples is still possible. `plan_imprint` refuses to connect a member at a touch unless the
+  connection planner places it exactly once, which it seldom does; before, it connected nothing, or at two points.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
