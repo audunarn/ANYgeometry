@@ -710,3 +710,21 @@ def test_arc_that_starts_beside_a_bowed_side_and_grazes_over_it(gap, touching, s
         result = _query(model, model.add_arc(*(model.add_point(*point) for point in points)), face)
         assert result.classified and len(result.components) == touching
         assert (result.kind is IntersectionKind.DISJOINT) != touching
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+def test_arc_that_starts_just_inside_a_round_hole_and_grazes_over_its_edge(support):
+    """It starts 1e-6 off the material, at a joint of the hole's four arcs, and heads onto the plate."""
+
+    model, face, place = _plate(support)
+
+    def on(a, r=0.2):
+        return place(0.5 + r * math.cos(a), 0.5 + r * math.sin(a), 0)
+
+    joints = [on(i * math.pi / 2) for i in range(4)]
+    ring = [model.add_arc(joints[i], on((i + 0.5) * math.pi / 2), joints[(i + 1) % 4]) for i in range(4)]
+    model._put_entity("face", replace(model.faces[face], holes=(tuple(OrientedEdge(edge, True) for edge in ring),)))
+    points = [place(0.5, 0.7 - 1e-6 + math.sin(b), 1 - math.cos(b)) for b in (0, math.pi / 4, math.pi / 2)]
+    result = _query(model, model.add_arc(*points), face)
+    assert result.classified and len(result.components) == 1
+    assert result.components[0].witnesses[0] == pytest.approx((0.5, 0.7, 0), abs=2e-4)
