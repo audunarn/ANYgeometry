@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace, field, fields
-from decimal import Decimal
+from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN
 from fractions import Fraction as Q
 from functools import wraps
 
@@ -133,34 +133,42 @@ def _operation_check():
 
 
 def _exact_station(value):
-    """Whether a station is read exactly: a ``Fraction`` or ``Decimal`` whose exact value is of ordinary size."""
+    """A ``Fraction`` or ``Decimal`` station as given, an extremely long one to about 400 digits; else ``None``."""
     if isinstance(value,Q):
-        return max(int(value.numerator).bit_length(),int(value.denominator).bit_length()) <= 4096
-    if isinstance(value,Decimal) and value.is_finite():
-        _,digits,exponent = value.as_tuple()
-        return len(digits) <= 400 and abs(exponent) <= 400
-    return False
+        top,bottom = int(value.numerator),int(value.denominator)
+        if max(top.bit_length(),bottom.bit_length()) <= 4096:
+            return value
+        return Q((top << 1400)//bottom,1 << 1400)
+    if isinstance(value,Decimal) and value.is_finite() and abs(value.adjusted()) <= 400:
+        return value.normalize(Context(prec=400,Emax=MAX_EMAX,Emin=MIN_EMIN))
+    return None
 
 
 def _stations(parameters,qualification_values):
     """Shape and a flat snapshot of the requested stations, taken before any caller check runs.
 
-    The caller's values are read once; the conversions below, which may run the caller's code, see only that copy.
-    Everything float64 can be made from is accepted, as float64, except what ``_exact_station`` admits: that stays
-    as given and the evaluation reads it exactly. No more is converted than the batch limit needs to refuse.
+    The stations are read as float64, in one pass over the caller's values. A ``Fraction`` or ``Decimal`` then takes
+    the place of the float64 it rounds to, and of no other, so the station used is never further from the one read
+    than float64 rounding, whatever the caller's own conversions do. A batch over the limit is only cut short.
     """
     from types import SimpleNamespace
     from .nurbs_surface_intersection._source import Limits
     enough = Limits.read(SimpleNamespace(**dict(qualification_values))).max_trace_segments+1
-    given = np.asarray(parameters) if isinstance(parameters,np.ndarray) else np.asarray(parameters,dtype=object)
-    raw = given.flat[:enough]                          # a copy, also for a broadcast or non-contiguous array
-    if raw.dtype != object:
-        return given.shape,tuple(np.asarray(raw,dtype=float).tolist())
-    for k,value in enumerate(raw):
-        if isinstance(value,np.ndarray) and value.ndim == 0:
-            raw[k] = value.item()
-    floats = np.asarray(raw,dtype=float).tolist()
-    return given.shape,tuple(value if _exact_station(value) else x for value,x in zip(raw,floats))
+    shape = None
+    if isinstance(parameters,np.ndarray):
+        shape,parameters = parameters.shape,np.asarray(parameters).flat[:enough]          # a copy
+    floats = np.asarray(parameters,dtype=float)
+    shape = floats.shape if shape is None else shape
+    flat = floats.flat[:enough].tolist()
+    if len(flat) < enough and not (isinstance(parameters,np.ndarray) and parameters.dtype != object):
+        given = np.asarray(parameters,dtype=object)
+        if given.shape == floats.shape:
+            for k,value in enumerate(given.flat):
+                value = value.item() if isinstance(value,np.ndarray) else value
+                exact = _exact_station(value)
+                if exact is not None and float(value) == flat[k]:
+                    flat[k] = exact
+    return shape,tuple(flat)
 
 
 @dataclass(frozen=True)

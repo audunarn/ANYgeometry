@@ -527,6 +527,35 @@ def test_a_conversion_cannot_change_the_other_requested_stations(method):
     assert ask(stations).tolist() == expected
 
 
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+def test_insignificant_digits_do_not_change_the_answer(method):
+    """The curve is 2e8 m long: this station is 2e-9 m from the middle, and float64 has nothing between."""
+    first = ruled((-1., -2e8, 0.), (-1., 2e8, 0.), (1., -2e8, 0.), (1., 2e8, 0.))
+    second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 1e8, -1.), (0., 1e8, 1.))
+    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
+    text = '0.50000000000000001'
+    for station in (Decimal(text), Decimal(text+'0'*384), Decimal(text+'0'*5000), Decimal(text+'0'*5000+'1'),
+                    Q(Decimal(text)), Q(Decimal(text))+Q(1, 2**5000)):
+        with pytest.raises(NurbsSurfaceIntersectionRefused):
+            ask(station)
+    assert ask(Decimal('.5'+'0'*5000)).tolist() == ask(.5).tolist()
+
+
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+def test_the_shape_is_read_with_the_stations(method):
+    first, second = long_strip(-1., 1.)
+    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
+    expected = ask([.25, .5, .75])
+
+    class Half:
+        def __float__(self):
+            stations.shape = (1, 3)
+            return .5
+    stations = np.empty(3, dtype=object)
+    stations[:] = [.25, Half(), Q(3, 4)]
+    assert np.array_equal(ask(stations), expected)
+
+
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
     """The curve reads what float64 can be made from; the prepared shape, bounds and pieces read what Fraction can."""
     first, second = long_strip(-1., 1.)
