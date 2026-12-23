@@ -28,8 +28,11 @@ query outside a padded box in every chart copy is, from every boundary point in 
 So the query is off the walk's band everywhere: its verdict is Interior or Exterior. The boundary and the polygon here run
 through one chain of convex boxes that do not hold the query, so they wind equally about it. The chord of a box left of the
 query, or apart in height, does not meet the rightward ray; the chord of a box right of it does exactly when its two heights
-lie on different sides. Exactly one chart copy must hold the query; anything else is left to the walk. The pads also keep the
-query at least ``2**-20`` of the chart away from the boundary, where the walk ends far below its visit limit.
+lie on different sides. Exactly one chart copy must hold the query; anything else is left to the walk.
+
+What is not proved: that the walk would reach its Interior within its limit of 4096 visits (beyond it the walk refuses). The
+pads keep every served query at least ``2**-20`` of the chart away from the boundary, where the most visits measured are 18
+more than one per span. Only loops of at most ``_SPANS`` spans are served, which leaves 64 visits for every span.
 """
 from __future__ import annotations
 
@@ -56,7 +59,10 @@ _PAD = Fraction(1, 1 << 20)
 #: extent in one chart direction.
 _THIN = Fraction(1, 32)
 _PIECES = 8
-#: The walk's work limits at import: under other limits a walk may refuse, so nothing is served.
+#: Most spans of a served loop (see the docstring: the walk's visit limit).
+_SPANS = 64
+#: The work limits at import: under other limits a walk may refuse, so nothing is served. (The walk's own visit limit is a
+#: literal; ``_CLEARANCE_VISITS`` is the clearance walk's, watched with it.)
 _LIMITS = _predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS
 _VECTORS = ("origin", "axis", "radial_direction", "circumferential_direction")
 _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
@@ -86,10 +92,12 @@ class LoopCover:
 @dataclass(frozen=True, slots=True)
 class LoopParts:
     """What a walk leaves for the cover: ``pieces`` per span and connector ``(start box, end box, cuts, extra pad in u, in
-    v, the exact span to cut or None)``, the ``pads`` and the chart ``period``. Only numbers and spans without sources."""
+    v, the exact span to cut or None)``, the ``pads``, the chart ``period`` and the ``support`` the spans read: the parts are
+    used only while it is the face's own surface (whose bits are in the content key)."""
     pieces: tuple
     pads: tuple
     period: object
+    support: object
 
 
 def face_content(model, face):
@@ -137,7 +145,7 @@ def face_content(model, face):
             if type(row) is not np.ndarray or row.dtype != np.float64 or row.shape != (3,):
                 return None
             parts.append(row.tobytes())
-    return b"|".join(parts)
+    return tuple(parts)
 
 
 class CoverUse:
@@ -152,15 +160,18 @@ class CoverUse:
     def __init__(self, model, face, face_id, content):
         self.model, self.face, self.key, self.content = model, face, ("cover", face_id), content
         held = model._material_domain_cache.get(self.key)
-        self.state = held[1] if held is not None and held[0] == content else None
+        state = held[1] if held is not None and held[0] == content else None
+        self.state = None if type(state) is LoopParts and state.support is not face.surface else state
 
     @classmethod
     def of(cls, model, face_id):
         """The use of the committed face ``face_id``, or None when its queries go to the walk: an open transaction, a
-        running change hook, an active recorder, a replaced helper of the walk (``_setup_native``: a kept answer would
-        hide it) or changed work limits."""
-        if (model._transaction_journal is not None or model._notifying_hooks or not _setup_idle()
-                or not _setup_native()
+        running change hook, an active recorder, an R4 opt-in (the walk's input range is then stricter), a replaced helper
+        of the walk (``_setup_native``: a kept answer would hide it), changed work limits or a subclassed model."""
+        from .model import GeometryModel
+        from .r4_unproved_answer import opt_in_on
+        if (type(model) is not GeometryModel or model._transaction_journal is not None or model._notifying_hooks
+                or opt_in_on() or not _setup_idle() or not _setup_native()
                 or (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) != _LIMITS):
             return None
         face = model._faces.get(face_id)
@@ -216,6 +227,8 @@ def _loop_parts(bound, tolerance):
     bound._check_closure(engine, tolerance)
     spans = bound._chain(engine)
     count = len(spans)
+    if count > _SPANS:
+        return None
     connectors = [bound._connector(engine, spans, position) for position in range(count)]
     stations = [item[k] for item in connectors for k in (1, 2)]
     extent = [max(box[k].hi for box in stations)-min(box[k].lo for box in stations) for k in (0, 1)]
@@ -247,7 +260,7 @@ def _loop_parts(bound, tolerance):
         pieces.append((start, stop, cuts, _above(more_u/sweep), _above(more_v/height),
                        None if cuts == 1 else replace(span, chart=bare, source=None, widths=None, alias_span=None)))
         pieces.append((stop, tuple(map(_coarse, connectors[position][2])), 1, Fraction(0), Fraction(0), None))
-    return LoopParts(tuple(pieces), pads, tuple(map(_coarse, (_period(engine, chart),)))[0])
+    return LoopParts(tuple(pieces), pads, tuple(map(_coarse, (_period(engine, chart),)))[0], chart.support)
 
 
 def _above(value):

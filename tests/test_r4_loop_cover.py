@@ -387,3 +387,50 @@ def test_a_cover_holds_only_floats_and_is_shared_by_threads(monkeypatch):
         assert list(pool.map(lambda point: outcome(model, face, point), points)) == reference
     rows = cover_of(model, face).copies
     assert type(rows) is tuple and all(type(row) is tuple and set(map(type, row)) == {float} for copy in rows for row in copy)
+
+
+def test_the_sector_incidence_opt_in_sends_queries_to_the_walk():
+    # With the opt-in the walk's input range is stricter: a refusal must not become an answer.
+    from anygeometry.r4_legacy_plane_cylinder import experimental_sector_endpoint_incidence
+    model, face, world = panel(origin=(1e-30, 0., 0.))
+    point = world(.9, 1.)
+    warm(model, face, point)
+    with experimental_sector_endpoint_incidence():
+        kept = outcome(model, face, point)
+        fresh, other, where = panel(origin=(1e-30, 0., 0.))
+        assert kept == outcome(fresh, other, where(.9, 1.)) and len(kept) == 2
+        assert lc.CoverUse.of(model, face) is None
+
+
+def test_a_loop_of_many_edges_is_walked_so_its_visit_limit_still_refuses():
+    model, face, world = panel(pieces=(32, 31))             # 65 edges, one more than a cover holds
+    for angle in (.8, .9, 1.):
+        outcome(model, face, world(angle, 1.))
+    assert type(cover_of(model, face)) is not lc.LoopCover
+    model, face, world = panel(pieces=(31, 31))
+    assert type(warm(model, face, world(.9, 1.))) is lc.LoopCover
+
+
+def test_the_parts_of_another_support_object_are_not_used():
+    # An equal copy of the face takes over; the first support is then changed. Its parts must not form a cover.
+    from dataclasses import replace
+    model, face, world = panel(slopes=(.45, -.45))
+    point = world(.9, 1.)
+    outcome(model, face, point)
+    assert type(cover_of(model, face)) is lc.LoopParts
+    old = model._faces[face]
+    model._faces[face] = replace(old, surface=replace(old.surface), parameterization=None)
+    assert lc.CoverUse.of(model, face).state is None
+
+
+def test_the_content_key_keeps_its_parts_apart():
+    model, face, _ = panel()
+    content = lc.face_content(model, model._faces[face])
+    assert type(content) is tuple and all(type(part) is bytes for part in content)
+
+
+def test_a_subclassed_model_is_walked():
+    model, face, world = panel()
+    warm(model, face, world(.9, 1.))
+    model.__class__ = type("Other", (type(model),), {})
+    assert lc.CoverUse.of(model, face) is None
