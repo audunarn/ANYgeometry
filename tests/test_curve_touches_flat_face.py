@@ -645,3 +645,23 @@ def test_touch_just_before_a_curve_runs_out_over_the_edge(side, back, lift):
         assert result.kind is IntersectionKind.TANGENT
     # Forwards, main takes the start for a crossing as well.
     assert at and max(at) == pytest.approx(touch, abs=2e-5)
+
+
+_A = 0.5 + 1 / 512
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("x, z, expected", (
+    # From the plate, and through it with a wiggle of 6e-9.
+    (0.2 + 0.6 * _T, _T * ((_T - _A) ** 3 - 1e-5 * (_T - _A)), (0, _A - 1e-5 ** 0.5, _A, _A + 1e-5 ** 0.5)),
+    # In the plane but 0.5 mm beside the plate, through it at 0.001, and ending on it.
+    (0.8 * _T - 0.0005, _T * (_T - 0.001) * (1 - _T), (0.001, 1)),
+    # From the plate, and 0.5 micrometres through it between two samples 0.3 m away.
+    (0.2 + 0.6 * _T, -_T * ((_T - _A) ** 2 - 1e-6), (0, _A - 1e-3, _A + 1e-3))))
+def test_crossing_away_from_the_end_is_not_left_out(x, z, expected, back):
+    model, face, place = _plate()
+    if back:
+        x, z = x(1 - _T), z(1 - _T)
+    result = _query(model, _bezier(model, place, x.coef, [0.5], z.coef), face)
+    at = sorted(1 - item.first_parameter[0] if back else item.first_parameter[0] for item in result.components)
+    assert at == pytest.approx(expected, abs=1e-6)

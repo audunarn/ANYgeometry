@@ -30,6 +30,9 @@ from .surfaces import CoonsSurface, Plane
 CURVE_TOUCHES_FLAT_FACE = "curve_touches_flat_face"
 CURVE_PLANE_CONTACT_REFUSED = "curve_plane_contact_refused"
 
+# The curve/face query samples a curve at 257 even parameters.
+SAMPLE_STEP = 1.0 / 256.0
+
 
 class CurveTouchRefusal(GeometryError):
     """A contact of a curve and a flat face that could not be settled."""
@@ -552,7 +555,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     # The passage next to a curve's end: with rounded coordinates, a tangential end dips a
     # little through the plane and comes back close by.
     passages = [(contacts[inner], contacts[outer], end) for end, outer, inner in ((0.0, 0, 1), (1.0, -1, -2))
-                if len(contacts) > 1 and contacts[outer].at_end and contacts[inner].crossing
+                if len(contacts) > 1 and contacts[outer].at_end and contacts[inner].crossing and not contacts[inner].alone
                 and contacts[outer].lower <= contacts[inner].upper and contacts[inner].lower <= contacts[outer].upper]
     for contact in contacts:
         # Contacts that share a stretch are counted by the turning points, not by the samples on their bounds.
@@ -578,12 +581,9 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             contact = replace(contact, parameter=min(farther, key=lambda dip: abs(height(dip))))
         held = [item for item in here if _inside_face(model, face_id, item[2], loops)]
         if contact.crossing:
-            if not (held and single) and any(
-                    passage is contact and at_plate(end) for passage, _own, end in passages):
-                kept.extend(here)
-                continue
+            own = [end for passage, _own, end in passages if passage is contact] if not single else []
             if held:
-                kept.extend(here if single else [min(held, key=lambda item: (item[3], item[0]))])
+                kept.extend(here if single or any(map(at_plate, own)) else [min(held, key=lambda item: (item[3], item[0]))])
                 continue
         elif not bounded:
             found = here if single and parallel(single[0]) else [candidate(contact.parameter)]
@@ -599,6 +599,9 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             located = candidate(_passage(height, contact.lower, contact.upper))
             if any(abs(item[0] - located[0]) <= parameter_tolerance for item in here):
                 kept.extend(here)
+                continue
+            # The samples step over a return this close to an end; there their answer stands.
+            if not here and any(abs(located[0] - end) < SAMPLE_STEP and at_plate(end) for end in own):
                 continue
             if located[3] > tolerance and (material.beside(located[1], rounding)[0] <= tolerance if bounded
                                            else _inside_face(model, face_id, located[2], loops)):
