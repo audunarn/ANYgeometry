@@ -4,6 +4,21 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `KeyboardInterrupt` or `SystemExit` raised by a change hook still reaches the caller,
+  but no longer undoes the committed edit of a `transaction()` (decision 235 (coordinator)). Before, the model
+  went back to the old revision after hooks had seen the new one, and the next edit got the same revision
+  number for other geometry; a spatial index built earlier kept the undone edit. Ordinary exceptions in
+  hooks, exceptions inside the transaction and refused commits behave as before.
+- **Changed result:** `apply_intersections` on a preparation epoch that is new, or whose provenance is still current,
+  calls the change hooks last, after its receipts (owner decision 242). A step that fails still restores the
+  epoch, but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
+  application, nor anything the hook itself did, such as adding or removing a hook or clearing the
+  replacement log; this is as for a hook that returns or raises an ordinary exception. The face and edge
+  preimage queries and `set_prepared_face_corners` refuse inside a hook as before, the last with another
+  message. If the application covered every face with `face_connections` on, the same plan applied again and
+  `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
+  copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
+  receipts stale; before, the application failed. Other applications keep their order.
 - NURBS x NURBS queries: the published numbers are now checked, not only the proof boxes behind them. A point on
   an intersection curve is accepted only when the point and the (u, v) on BOTH surfaces, as the float64 numbers
   returned, agree within the tolerance in exact arithmetic. Before, one (u, v) could be wrong while the stated
