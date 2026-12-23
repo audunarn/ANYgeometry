@@ -364,8 +364,8 @@ def test_only_a_directrix_has_its_origin_protected_by_a_copy():
 
 
 @pytest.mark.parametrize("name", DIRECTRICES)
-def test_an_extruded_face_cannot_be_written_on_any_route(name):
-    """An extruded face in a model: undone, restored, cloned and copied."""
+def test_an_extruded_face_stays_protected_when_undone_restored_cloned_and_inserted(name):
+    """An extruded face in a model: undone, restored, cloned and inserted."""
     model, _points, face = plate()
     model.set_face_parameterization(face, ExtrudedSurface(DIRECTRICES[name](), (1, 1, 1)))
     expected = protection(model.faces[face].parameterization)
