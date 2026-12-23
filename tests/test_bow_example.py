@@ -113,7 +113,7 @@ def test_the_deck_bounded_by_both_patches_sections_validates():
     assert validate_plane_section_face(model, deck) == []
 
 
-def test_a_plane_face_bounded_by_iso_curves_in_its_plane_is_refused():
+def test_the_section_certificate_leaves_iso_curves_in_the_plane_to_their_own():
     from anygeometry import Plane
     from anygeometry.bow_example import build_bow_faces_below_deck
     from anygeometry.section_faces import validate_plane_section_face
@@ -124,6 +124,7 @@ def test_a_plane_face_bounded_by_iso_curves_in_its_plane_is_refused():
                               surface=Plane((15., 0., 0.), (0., 1., 0.), (0., 0., 1.)))
     problems = validate_plane_section_face(model, bulkhead)
     assert len(problems) == 2 and all("only straight and plane x NURBS section edges" in p for p in problems)
+    assert not model.validate_topology()                    # the model uses the in-plane curve certificate instead
 
 
 import pytest
@@ -257,14 +258,19 @@ def test_the_full_bow_fails_to_close_only_on_the_duplicate_stem_and_keel_edges()
                                           for edge in duplicates]
 
 
-def test_the_starboard_half_closes_but_its_hydrostatics_refuse_the_in_plane_iso_curves():
-    from anygeometry import GeometryError
+def test_the_starboard_half_closes_and_its_hydrostatics_run():
+    """Response 3 of the probe: the bulkhead and centreline faces, trimmed by iso-curves in their planes."""
     from anygeometry.hydrostatics import hydrostatics
-    from anygeometry.shell_volume import closed_shell
+    from anygeometry.shell_volume import closed_shell, enclosed_volume
     _full, (half, faces) = _closed_models()
-    assert closed_shell(half, faces) == []
-    with pytest.raises(GeometryError, match="only straight and section edges bound plane faces"):
-        hydrostatics(half, faces, (17., 2., 1.))
+    assert closed_shell(half, faces) == [] and not half.validate_topology()
+    assert enclosed_volume(half, faces)["volume"] == pytest.approx(37.562722895518945, rel=1e-13)
+    assert 0. < hydrostatics(half, faces, (17., 2., 1.))["volume"] < 37.562722895518945
+    # a heeled plane through the hull: the parts on its two sides make the whole
+    sides = [hydrostatics(half, faces, (16., 2., 1.4), normal)["volume"] for normal in ((.2, .35, 1.), (-.2, -.35, -1.))]
+    assert min(sides) > 10. and sum(sides) == pytest.approx(37.562722895518945, rel=1e-9)
+    # heeled and wholly below the plane: the trimmed vertical faces now carry flux
+    assert hydrostatics(half, faces, (17., 2., 50.), (.2, .35, 1.))["volume"] == pytest.approx(37.562722895518945, rel=1e-12)
 
 
 def test_a_port_face_cannot_use_the_starboard_stem_edge():
