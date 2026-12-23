@@ -248,31 +248,16 @@ def flip_holes(model, face_id):
             tuple(OrientedEdge(item.edge, not item.forward) for item in hole[::-1]) for hole in face.holes)))
 
 
-def test_a_retained_line_does_not_hide_a_hole_direction():
-    """Review of the hole slice, round 1: a retained line on the caps switched the reading of their holes off."""
-    from anygeometry.shell_volume import closed_shell
-    from test_certified_hydrostatics_admission import bored_box
-    for wrong in (False, True):
-        model, faces = bored_box(wrong_winding=wrong)
-        for face in faces[:2]:
-            recurve(model, face, retained_line)
-        assert not model.validate_topology()
-        assert len(closed_shell(model, faces)) == (8 if wrong else 0)
-    model, faces = bored_box()
-    recurve(model, faces[0], retained_line)
-    flip_holes(model, faces[0])
-    assert closed_shell(model, faces) == []
-
-
+@pytest.mark.parametrize("make", [straight_spline, retained_line])
 @pytest.mark.parametrize("wrong", [False, True])
 @pytest.mark.parametrize("flipped", [(), (0,), (1,), (0, 1)])
-def test_a_shell_with_an_undecided_hole_is_read_as_stored(wrong, flipped):
-    """A spline on one cap: its hole has no certified direction, so no hole of the shell is turned. Turning only the others
+def test_a_shell_with_an_undecided_hole_is_read_as_stored(make, wrong, flipped):
+    """A spline or a retained line on one cap: its hole has no certified direction, so no hole of the shell is turned. Turning only the others
     would make a reversed bore look consistent; as stored, every flipped cap disagrees with its four bore walls."""
     from anygeometry.shell_volume import closed_shell
     from test_certified_hydrostatics_admission import bored_box
     model, faces = bored_box(wrong_winding=wrong)
-    recurve(model, faces[0], straight_spline)
+    recurve(model, faces[0], make)
     assert not model.validate_topology()
     for k in flipped:
         flip_holes(model, faces[k])
@@ -280,7 +265,7 @@ def test_a_shell_with_an_undecided_hole_is_read_as_stored(wrong, flipped):
 
 
 def test_a_sliver_hole_keeps_its_answer():
-    """A hole of area 2**-46, far below any rounding bound of the box: its direction is exact."""
+    """The sign alone (validation refuses such a hole): area 2**-46, far below any rounding bound of the box."""
     from dataclasses import replace
     from anygeometry.face_moments import winding_with_outer
     d = 2. ** -47
@@ -418,23 +403,34 @@ def test_a_full_direction_cache_serves_threads_at_once(monkeypatch):
         module._WINDINGS.clear()
 
 
-@pytest.mark.parametrize("along", [False, True])
-def test_a_retained_line_beside_a_section_edge_keeps_the_direction(along):
-    """A hole with one section edge and three retained lines, and a retained line on the outer loop."""
-    from anygeometry.face_moments import winding_with_outer
-    from anygeometry.nurbs import NurbsSurface
-    from anygeometry.support_curves import PlaneNurbsCurve
-    plane = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
-    model, face = polygon_face([(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)], plane)
-    recurve(model, face, retained_line)
-    wall = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((1., 1., -1.), (1., 1., 1.)), ((2., 1., -1.), (2., 1., 1.))))
-    section = PlaneNurbsCurve.from_plane(plane, wall, 0)
-    if section.evaluate(0.)[0] > 1.5:
-        section = section.subcurve(1., 0.)
-    corners = [model.add_point(*p, 0.) for p in [(1., 1.), (2., 1.), (2., 3.), (1., 3.)]]
-
-    def edge(a, b):
-        ends = [model.vertices[v].position for v in (a, b)]
-        return model.add_curve(a, b, section if a == corners[0] else retained_line(model, *ends))
-    store_hole(model, face, corners, along=along, edge=edge)
-    assert winding_with_outer(model, model.faces[face]) == (along,)
+@pytest.mark.parametrize("walls_reversed", [False, True])
+def test_retained_lines_of_a_narrow_slot_whose_vertices_are_exchanged(walls_reversed):
+    """Review of the hole slice, round 2: a retained line has its own ends, which its vertices only approximate. Here the
+    vertices of a 0.1 mm slot lie on the opposite sides, within the curve tolerance, so they wind the other way."""
+    from dataclasses import replace
+    from anygeometry.line_ranges import LineRange
+    from anygeometry.shell_volume import closed_shell
+    from anygeometry.tolerance import TolerancePolicy
+    from test_certified_hydrostatics_admission import bored_box
+    source, faces = bored_box()
+    model = GeometryModel(tolerance=TolerancePolicy(curve_fit_residual=2e-4))
+    ends, ids = {}, {}
+    for i, vertex in source.vertices.items():
+        x, y, z = map(float, vertex.position)
+        slot = y in (1., 3.)
+        ends[i] = (2 + (x - 2) * 5e-5 if slot else x, y, z)
+        ids[i] = model.add_point(4 - ends[i][0] if slot else x, y, z)
+    edges = {i: model.add_curve(ids[e.start], ids[e.end], LineRange(ends[e.start], ends[e.end]))
+             if ends[e.start][1] in (1., 3.) else model.add_line(ids[e.start], ids[e.end]) for i, e in source.edges.items()}
+    shell = []
+    for i in faces:
+        loops = [tuple(OrientedEdge(edges[item.edge], item.forward) for item in loop)
+                 for loop in (source.faces[i].loop, *source.faces[i].holes)]
+        if walls_reversed and i in faces[-4:]:
+            loops[0] = tuple(OrientedEdge(item.edge, not item.forward) for item in loops[0][::-1])
+        a, b, c = (np.array(ends[source.oriented_start_vertex(item)]) for item in source.faces[i].loop[:3])
+        shell.append(model.add_face_from_loop(loops[0], surface=Plane(a, b - a, c - a)))
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[shell[-1]], holes=tuple(loops[1:])))
+    assert not model.validate_topology()
+    assert len(closed_shell(model, shell)) == (8 if walls_reversed else 0)
