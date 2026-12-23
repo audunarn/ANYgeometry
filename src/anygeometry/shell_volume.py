@@ -19,18 +19,33 @@ import numpy as np
 from .errors import GeometryError
 
 
+def _holes_with_outer(model, faces) -> dict:
+    """``{face: per hole, stored in the outer loop's direction}`` for the faces with holes. All or none: if one of them
+    has a surface or edge kind without moments, its hole directions are not decided and every hole is read as
+    stored. Turning only some would make faces that disagree look consistent."""
+    from .face_moments import has_hole_directions, winding_with_outer
+    holed = [model.faces[face_id] for face_id in faces if model.faces[face_id].holes]
+    if not all(has_hole_directions(model, face) for face in holed):
+        return {}
+    return {face.id: winding_with_outer(model, face) for face in holed}
+
+
 def closed_shell(model, faces) -> list[str]:
     """Problems that keep the faces from being a closed, consistently oriented shell (empty: closed).
 
     Also connected through shared edges (review B1-P5 round 1: two components oriented independently
-    would add with opposite signs)."""
+    would add with opposite signs). A hole bounds its face against the outer loop whichever way it is
+    stored, so a hole stored in the outer loop's direction is read reversed (``_holes_with_outer``);
+    ``GeometryError`` when a hole's direction cannot be certified."""
     faces = list(faces)
+    with_outer = _holes_with_outer(model, faces)
     uses: dict = {}
     for face_id in faces:
         face = model.faces[face_id]
-        for loop in (face.loop,) + tuple(face.holes):
+        for loop, against in zip((face.loop,) + tuple(face.holes),
+                                 (False,) + with_outer.get(face_id, (False,) * len(face.holes))):
             for item in loop:
-                uses.setdefault(item.edge, []).append((face_id, item.forward))
+                uses.setdefault(item.edge, []).append((face_id, item.forward != against))
     problems = []
     for edge_id, owners in sorted(uses.items()):
         if len(owners) != 2:

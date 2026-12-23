@@ -26,6 +26,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   Known limit, as before: when the interrupt comes as `apply_intersections` or a feature replay ends its
   publication, a save made while the interrupt is still being handled can refuse such a model; it works
   again afterwards.
+- `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
+  (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
+  section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
+  a shell whose bore walls, or the plate that closes a hole, face into the material is reported as inconsistently oriented (a bored
+  box of 48 had the volume 80; with a closing plate two errors cancelled and the volume was right, and is now refused), and a
+  shell whose cap holes are merely stored the other way is accepted. A shell in which a face with holes has an arc, a spline, a
+  retained line or another edge or surface without moments is read as stored, as before. Holes stored against their
+  outer loops give bit-identical results. The first moments of a face with section edges and a hole take up to about a second longer
+  (the direction is then kept).
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
   when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
@@ -118,6 +127,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
   left after the cut at 1000.
+- Plane faces trimmed by lines and curves of NURBS surfaces that lie in the plane (`CurveOnSurface` edges, e.g. a bulkhead along
+  an iso-curve of the hull patch) are now certified in exact arithmetic, besides the check at 17 points per edge they had, and have
+  face moments; so the starboard half of the curved bow example has an enclosed volume and hydrostatics. **Changed
+  results:** such a face is now refused when its boundary crosses or comes within the length tolerance of itself, leaves the
+  plane by more than the surface residual, has an end farther than the length tolerance from its vertex, or cannot be decided (work
+  limits). Models holding such faces no longer load. Moments also need every such curve exactly in the plane (a model rotated by a
+  general angle validates but has no moments). Faces that also have arcs, splines or world
+  NURBS curves are sampled as before and have no moments. `strict_audit` reports a coplanar face pair with an in-plane curve as
+  unclassified unless the boxes about their vertices and control points overlap by no more than the length and area tolerances.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or
 published; the latest release is 0.4.5. The entries below are on main only.
 
