@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Trimmed `Cylinder` and `Cone` faces are qualified faster (`query_trimmed_surface_charts`: 432 cylinder faces of a
+  tripod model take less than a third of the time). The side of an edge on which the material lies is first proved
+  with a point far from the edge, which needs far fewer halvings than one 32 tolerances away; and a face with one
+  loop that nothing cuts is asked once per direction instead of twice, and integrated once. Cells and areas are
+  unchanged bit for bit in 432 tripod faces and 1,571 random ones. **Changed result:** a face whose material side
+  could only be decided from the far point is now answered instead of refused, and a refusal that came only from
+  the arrangement's copy of an uncut loop (equal to the stored one to rounding) is gone. Neither was found.
 - `project_to_face` is faster for points on the edges of a full-turn `Cylinder` face trimmed by straight edges and
   plane cuts (40,880 such points of a tripod model: 175 s to 14 s in four processes): a point within half the
   tolerance of a vertex, or of one edge and clear of the others, is proved not to be inside without an exact walk

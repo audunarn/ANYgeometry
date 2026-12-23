@@ -3391,12 +3391,12 @@ _LONG_STEP_LEAST = 1 << 10
 _LONG_STEP_PIECES = 64
 _LONG_STEP_VISITS = 256
 _LONG_STEP = "long step"
-_CHORDS = np.linspace(0., 1., 9)
+_CHORDS = tuple(k/8 for k in range(9))
 
 
 def _chords(curve):
     """Rounded points of ``curve`` at the ends of eight chords."""
-    points = np.asarray(curve.evaluate(_CHORDS), dtype=float)
+    points = np.asarray(curve.evaluate(np.array(_CHORDS)), dtype=float)
     if points.shape != (len(_CHORDS), 3):
         raise ValueError("no chords")
     return points
