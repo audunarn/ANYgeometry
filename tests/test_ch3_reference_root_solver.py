@@ -15,8 +15,9 @@ CI_COEFFICIENTS = (
 
 @pytest.fixture(scope="module", autouse=True)
 def _precision():
-    """The digits of ``ch3_reference``, for every test here and no other."""
-    with mp.workdps(reference.DPS):
+    """For every test here and no other. 320 bits, not ``reference.DPS``: the chord check is relative to ``mp.eps``
+    and had this precision in a full run, where the last module imported used to set it."""
+    with mp.workprec(320):
         yield
 
 
