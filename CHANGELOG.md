@@ -4,6 +4,20 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a member query now answers a straight edge against faces that straight-line clipping
+  refused, and no longer leaves them out of a complete answer. Answered: a `Plane` face with arc, spline or
+  elliptic arc trim; a `Cylinder` face bounded by rulings and circles about its axis; a ruled or Coons face with
+  four straight sides. Where another face of the sheet gave a contact, these faces were dropped and the answer
+  was certified complete without their crossings; a ruled or warped face then stayed unattached after `connect`.
+  Where no other face gave a contact, or the target was such a face alone, the answer was `UNSUPPORTED` and is
+  now the contacts or `DISJOINT`. A member lying in a curved-edged plate reports the stretch it covers and keeps
+  the contacts with the other faces.
+- **Changed result:** whatever still cannot be answered stays visible on every sheet, not only on sheets with a
+  NURBS face. This covers cone, extruded and curved-sided ruled or Coons faces that the member may meet,
+  contacts close to a touch, members running in a ruled or Coons face, and curved members a face refuses. The
+  contacts found are kept, the certificate is incomplete (`classified` is false, `member_material_incomplete`),
+  and imprint, connect and contact-only refuse the result. Sheets of planes and cylinders that connected before
+  because the batch planner did not need the refused face are refused too.
 - **Changed file format and changed refusals:** a saved curve between two NURBS surfaces that was found by the general
   route is now proved from its own data when it is used; it no longer has to match what the current engine would
   compute (owner decisions 252 and 266). A later change to the engine's subdivision therefore no longer makes saved
@@ -162,8 +176,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
   with the refusals, and imprint, connect and contact-only refuse the result. A refused face does not
   count when its bounds are known to hold it and are separated from the member; a face whose bounds cannot
-  be relied on (for example a Coons face with a curved edge in a side of several edges) always counts. **The same omission remains on
-  sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
+  be relied on (for example a Coons face with a curved edge in a side of several edges) always counts.
 - Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
   skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
   that contact. It now uses the same reach test as the member query, so such a plan is refused (`curve

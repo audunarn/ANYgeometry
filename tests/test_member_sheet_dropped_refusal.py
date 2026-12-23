@@ -29,7 +29,6 @@ from test_nurbs_sweep_chart import cropped_rational_sweep
 
 INCOMPLETE = "member_material_incomplete"
 NOT_PLANAR = "face_line_clipping_requires_a_planar_support"
-CURVED_TRIM = "curved_planar_trim_requires_a_qualified_curve_backend"
 K = (0.0, 0.0, 1.0, 1.0)
 
 
@@ -130,16 +129,22 @@ def test_nurbs_face_out_of_reach_keeps_the_complete_answer():
 
 
 def test_another_refused_face_on_a_nurbs_sheet_is_kept_visible_too():
-    """The member is nowhere near the NURBS face; the curved plate it goes through is the one dropped."""
+    """The member is nowhere near the NURBS face; the Coons face it goes through cannot be answered."""
     def far_nurbs(model):
         surface = NurbsSurface(1, 1, K, K, (((9.0, 0.0, 0.0), (9.0, 1.0, 0.0)), ((10.0, 0.0, 0.0), (10.0, 1.0, 0.0))))
         return _bow_face(model, surface)
 
-    model, member, sheet = _model((far_nurbs, _rounded_plate, lambda m: _plate(m, z=2.0)),
+    def curved_side(model):
+        a, b, c, d = (model.add_point(x, y, 1.0) for x, y in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)))
+        edges = [model.add_line(a, b), model.add_arc(b, model.add_point(1.2, 0.5, 1.0), c),
+                 model.add_line(c, d), model.add_line(d, a)]
+        return model.add_face(edges)
+
+    model, member, sheet = _model((far_nurbs, curved_side, lambda m: _plate(m, z=2.0)),
                                   ((0.4, 0.4, 0.5), (0.4, 0.4, 2.5)))
     result = query_intersection(model, member, sheet)
     assert not result.classified
-    assert INCOMPLETE in result.diagnostics and CURVED_TRIM in result.diagnostics
+    assert INCOMPLETE in result.diagnostics and NOT_PLANAR in result.diagnostics
     assert [round(component.witnesses[0][2], 9) for component in result.components] == [2.0]
 
 
