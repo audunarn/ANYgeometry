@@ -511,6 +511,19 @@ def test_a_file_cannot_hold_a_surface_with_a_gap():
         prepare(decode_curve(payload))
 
 
+def wall_beside_the_lower_edge(middle):
+    wall = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, y, -.5), (x, y, .5)) for x, y in ((.15, .1), (middle, .5), (.15, .9))))
+    return by_hand(FLOOR, wall, ((UNIT,)*4, ((Q(-2, 5), HALF), (Q(1, 20), Q(19, 20)), UNIT, (Q(3, 10), Q(7, 10))), 2, 1,
+                                 (station((2, 0), (.15, .1, 0, .5)), station((2, 1), (.15, .9, 1, .5), 0))))
+
+
+def test_a_curve_may_not_leave_over_a_lower_edge():
+    assert prepare(wall_beside_the_lower_edge(-.1498)).evaluate(HALF).witness[0] == pytest.approx(1e-4)
+    for middle in (-.1502, -.25):
+        with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match='segment 0 leaves a surface'):
+            prepare(wall_beside_the_lower_edge(middle))
+
+
 @pytest.mark.parametrize('by', ['knot line', 'edge'])
 def test_two_pieces_that_meet_on_an_edge_are_not_one_curve(by):
     ends = (-.75, .75)
@@ -646,10 +659,14 @@ def test_a_malformed_station_is_named(reason, change):
 
 
 @pytest.mark.parametrize('segments', [[], {'rational': ['1', '2']}, 3, None, [['generic']], {'rational': ['1', '0']},
-                                      {'rational': ['x', '1']}, {'rational': ['1']}])
+                                      {'rational': ['x', '1']}, {'rational': ['1']}, {'rational': [math.inf, 1]}, 'nested'])
 @pytest.mark.parametrize('version', [1, 2])
 def test_text_that_is_no_curve_gives_a_typed_error(segments, version):
-    payload = encode_curve(straight(WHOLE))
+    if segments == 'nested':
+        segments = []
+        for _ in range(5000):
+            segments = [segments]
+    payload = encode_curve(computed('open')[2][0])      # a pair whose query is complete
     payload.update(schema=payload['schema'][:-1]+str(version), segments=segments)
     with pytest.raises(GeometryError):
         prepare(decode_curve(payload))

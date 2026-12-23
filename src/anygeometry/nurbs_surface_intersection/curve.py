@@ -656,14 +656,14 @@ def decode_curve(payload):
     A general-route curve in v1 gets the segment of each station by a fixed
     rule, so it is v2 when it is written again.
     """
-    def decode(value):
-        if isinstance(value,list):
-            return tuple(decode(x) for x in value)
+    def decode(value,depth=0):
+        if isinstance(value,list) and depth < 16:       # a curve needs 6 levels
+            return tuple(decode(x,depth+1) for x in value)
         if isinstance(value,dict) and set(value)=={"rational"}:
             try:
                 n,d = value["rational"]
                 return Fraction(int(n),int(d))
-            except (TypeError,ValueError,ZeroDivisionError) as error:
+            except (TypeError,ValueError,ArithmeticError) as error:
                 raise GeometryError("malformed curve literal") from error
         if value is None or type(value) in (str,int,float,bool):
             return value
@@ -675,7 +675,7 @@ def decode_curve(payload):
     a,b = SourceDefinition.capture(a.rebuild()),SourceDefinition.capture(b.rebuild())
     anchor,segments,closed = decode(payload["anchor"]),decode(payload["segments"]),payload["closed"]
     generic = _is_generic(segments)
-    if payload["schema"] == _SCHEMAS[1] and not generic:
+    if type(segments) is not tuple or payload["schema"] == _SCHEMAS[1] and not generic:
         raise GeometryError("unsupported curve encoding")
     if payload["schema"] == _SCHEMAS[0] and generic:
         from ._saved_curve import name_station_segments
