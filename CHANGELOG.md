@@ -56,6 +56,25 @@ All notable user-visible changes to ANYgeometry are documented here.
   `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
   copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
   receipts stale; before, the application failed. Other applications keep their order.
+- NURBS x NURBS queries: the published numbers are now checked, not only the proof boxes behind them. A point on
+  an intersection curve is accepted only when the point and the (u, v) on BOTH surfaces, as the float64 numbers
+  returned, agree within the tolerance in exact arithmetic. Before, one (u, v) could be wrong while the stated
+  residual was near zero (measured: 3.4e-5 m on a bow crossed by a cambered deck). Changed results: such points
+  are corrected; `query_intersection` now answers `cross` for certified crossings that it refused with
+  "two-support witness enclosure exceeds the model length tolerance"; a point whose parameters float64 cannot
+  place accurately enough (seen on a 3e8 m strip, and at coordinates of 5e6 m, where neighbouring float64
+  numbers are almost the tolerance apart) is refused; `max_residual` covers the point and both surface points at
+  the published parameters, against each other and against the certified box, and `max_enclosure_width` is the
+  width of the certified point box instead of a copy of the residual, also in the certificate of the whole
+  result; `bounds(t, t)` returns a box within the tolerance where one is reachable; a point no longer depends on
+  the other points requested in the same call. A point at a float station that was right when asked alone is
+  unchanged or, at coordinates of several 1e6 m, can be refused, because the numbers must agree with the whole
+  certified box and not only with the true point. One asked together with others now equals the one asked alone,
+  which can be less refined than before but always within the tolerance. So a policy with `curve_fit_residual`
+  far below 1e-9 may now find a curve end asked in a batch too coarse where it passed by chance before.
+  Known limit, unchanged: `evaluate` and `chart` of a saved curve read every station as float64. A `Fraction` or
+  `Decimal` that float64 cannot hold is rounded first, which can miss the requested station by more than the
+  tolerance on a very long curve (5.6e-9 m on 3e8 m). The prepared shape of a curve reads such stations exactly.
 - A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
   the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
   contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
