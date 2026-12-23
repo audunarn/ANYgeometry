@@ -6,7 +6,7 @@ proof box to decide whether a published number is right.
 from dataclasses import replace
 from fractions import Fraction as Q
 import math
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,6 +20,7 @@ from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (NurbsIntersectionCurve,
                                                     query_nurbs_surface_intersection)
+from anygeometry.nurbs_surface_intersection import _generic_evaluate as engine
 from anygeometry.nurbs_surface_intersection._source import Limits, NurbsSurfaceIntersectionRefused
 from anygeometry.nurbs_surface_intersection._structural_evaluate import _evaluate_validated_structural
 from anygeometry.predicates import IntersectionKind
@@ -131,19 +132,20 @@ def assert_published(result, first, second, count=1):
     for component in result.components:
         trace = component.curve_traces[0]
         certificate = component.certificate
-        gap = Q(0)
-        for point, a, b in zip(trace.points, component.first_parameter_path, component.second_parameter_path):
-            gap = max(gap, squared_gap(first, a, point), squared_gap(second, b, point))
-        assert gap <= Q(LENGTH)**2
-        assert gap <= Q(certificate.max_residual)**2, 'the stated residual must cover both parameter pairs'
-        assert certificate.max_residual <= LENGTH and component.max_residual == certificate.max_residual
         curve = component.analytic_curve
         stations = (0., .25, .5, .75, 1.) if curve.owner.closed else (0., .5, 1.)
         with intersection_curve_operation():
             boxes = [curve.bounds(t, t) for t in stations]
-        corner = max(sum(max(abs(Q(l)-Q(x)), abs(Q(h)-Q(x)))**2 for l, h, x in zip(low.tolist(), high.tolist(), point))
-                     for (low, high), point in zip(boxes, trace.points))
-        assert corner <= Q(certificate.max_residual)**2, 'the stated residual must cover the certified point box'
+        gap = corner = Q(0)
+        for point, a, b, (low, high) in zip(trace.points, component.first_parameter_path,
+                                            component.second_parameter_path, boxes, strict=True):
+            places = [tuple(map(Q, map(float, point))), first.exact_point(*a), second.exact_point(*b)]
+            gap = max(gap, *(sum((x-y)**2 for x, y in zip(p, q)) for p in places for q in places))
+            corner = max(corner, *(sum(max(abs(Q(l)-x), abs(Q(h)-x))**2 for l, h, x in zip(
+                low.tolist(), high.tolist(), p)) for p in places))
+        assert gap <= Q(LENGTH)**2, 'the point and both surface points must agree'
+        assert max(gap, corner) <= Q(certificate.max_residual)**2, 'the stated residual must cover all of them'
+        assert certificate.max_residual <= LENGTH and component.max_residual == certificate.max_residual
         width = max(sum((Q(h)-Q(l))**2 for l, h in zip(low.tolist(), high.tolist())) for low, high in boxes)
         assert width <= Q(certificate.max_enclosure_width)**2, 'the width must cover the whole point box'
         assert certificate.max_enclosure_width <= LENGTH
@@ -219,16 +221,75 @@ def test_an_ordinary_rational_station_keeps_its_published_digits(pair):
                 assert shape.chart(t).tolist() == shape.chart(float(t)).tolist()
 
 
-def test_a_rational_station_answers_where_its_rounded_value_qualifies():
-    first = ruled((0., 4150000., -1.), (0., 4150000., 1.), (0., 6700001., -1.), (0., 6700001., 1.))
+@pytest.mark.parametrize('size, must_answer', [(1., False), (.5, True)])
+def test_a_rational_station_far_from_the_origin(size, must_answer):
+    """At 5e6 m neighbouring float64 numbers are 0.93e-9 apart: refusing is right, a wrong number is not."""
+    first = ruled(*((0., y*size, z) for y in (4150000., 6700001.) for z in (-1., 1.)))
+    second = ruled(*((x, y*size, 0.) for x in (-1., 1.) for y in (-25600002.5, 6800000.5)))
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    try:
+        point = curve.evaluate(Q(1, 3)).tolist()
+    except NurbsSurfaceIntersectionRefused as error:
+        assert not must_answer and 'float64' in str(error)
+        return
+    assert point == curve.evaluate(1/3).tolist()
+    low, high = curve.bounds(Q(1, 3), Q(1, 3))
+    places = [tuple(map(Q, point))]+[surface.exact_point(*map(float, curve.for_support(surface).chart(Q(1, 3))))
+                                     for surface in (first, second)]
+    for place in places:
+        assert sum(max(abs(Q(l)-x), abs(Q(h)-x))**2 for l, h, x in zip(low.tolist(), high.tolist(), place)) <= Q(LENGTH)**2
+
+
+def test_both_surface_points_must_agree_with_each_other():
+    """Each lies within 1e-9 of the published point here, but they are 1.02e-9 apart."""
+    first = ruled((0., 4150000., -1.), (0., 4150000., 1.), (0., 6700000.000000001, -1.), (0., 6700000.000000001, 1.))
+    second = ruled((-1., -25600000.5, 0.), (-1., 6800000.5, 0.), (1., -25600000.5, 0.), (1., 6800000.5, 0.))
+    result = public(first, second)
+    if result.kind is IntersectionKind.CROSS:
+        assert_published(result, first, second)
+    else:
+        assert 'float64' in result.diagnostics[0]
+
+
+def test_an_exact_station_answers_where_its_rounded_value_does_not():
+    first = ruled((0., -3e6, -1.), (0., -3e6, 1.), (0., 9e6, -1.), (0., 9e6, 1.))
     second = ruled((-1., -25600002.5, 0.), (-1., 6800000.5, 0.), (1., -25600002.5, 0.), (1., 6800000.5, 0.))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    point = curve.evaluate(Q(1, 3)).tolist()
-    assert point == curve.evaluate(1/3).tolist()
-    for surface in (first, second):
-        assert squared_gap(surface, curve.for_support(surface).chart(Q(1, 3)), point) <= Q(LENGTH)**2
-    low, high = curve.bounds(Q(1, 3), Q(1, 3))
-    assert sum(max(abs(Q(l)-Q(x)), abs(Q(h)-Q(x)))**2 for l, h, x in zip(low.tolist(), high.tolist(), point)) <= Q(LENGTH)**2
+    outcome = []
+    for shape, t in ((curve, Q(2, 3)), (curve.subcurve(Q(2, 3), 1), 0)):
+        try:
+            outcome.append(shape.evaluate(t).tolist())
+        except NurbsSurfaceIntersectionRefused:
+            outcome.append('refused')
+    assert outcome[0] == outcome[1]
+
+
+def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
+    first, second = bow_bulkhead()
+    prepared = context(first, second)
+    with localcontext() as decimal:
+        decimal.prec = 2
+        prepared.evaluate_many(['1.333'], place=Decimal)
+    fresh = context(first, second)
+    t = Q(1333, 1000)
+    assert prepared.evaluate(t).witness == fresh.evaluate(t).witness
+    assert prepared._world_bounds(t, t) == fresh._world_bounds(t, t)
+
+
+def test_rational_stations_need_one_further_batch():
+    first, second = bow_bulkhead()
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    calls = []
+    run = engine._evaluate_validated_generic
+
+    def count(*args, **kwargs):
+        calls.append(len(args[1]))
+        return run(*args, **kwargs)
+    with pytest.MonkeyPatch.context() as patch, intersection_curve_operation():
+        curve.bounds(0, 1)
+        patch.setattr(engine, '_evaluate_validated_generic', count)
+        curve.evaluate(tuple(Q(i, 11) for i in range(1, 11)))
+    assert len(calls) <= 2
 
 
 def test_advisory_derivatives_do_not_need_representable_parameters():
@@ -254,6 +315,16 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
         tuple((v-c)*2.**24 for v, c in zip(point, (16.75, .25, .25))) for point in row) for row in s.controls),
         s.weights) for s in bow_bulkhead())
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    # The bulkhead is x = 16.5+2v(1-v) with y = 8v-1, here shifted and scaled exactly.
+    scale = Q(2)**24
+
+    def off_bulkhead(x, y):
+        v = (y/scale+Q(1, 4)+1)/8
+        return x-scale*(Q(33, 2)+2*v*(1-v)-Q(67, 4))
+
+    def may_hold_the_point(low, high):
+        corners = [off_bulkhead(Q(x), Q(y)) for x in (low[0], high[0]) for y in (low[1], high[1])]
+        return min(corners) <= 0 <= max(corners)            # monotone over so small a box
     small = owner(*bow_bulkhead())
     assert len(small.segments) == len(curve.owner.segments)
     truth = small.prepare(first=bow_bulkhead()[0], second=bow_bulkhead()[1], tolerances=TolerancePolicy(length=1e-12)
@@ -261,10 +332,14 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
     with intersection_curve_operation():
         for shape, t in ((curve, Q(1, 10)), (curve.subcurve(Q(1, 2), 0), Q(4, 5))):
             low, high = shape.bounds(t, t)
-            # the same point of the unscaled pair, enclosed separately: both boxes hold it, so they overlap
-            for l, h, a, b, c in zip(low.tolist(), high.tolist(), truth.world_lo, truth.world_hi, (16.75, .25, .25)):
-                assert Q(l) <= (Q(b)-Q(c))*2**24 and (Q(a)-Q(c))*2**24 <= Q(h)
-            assert sum((Q(h)-Q(l))**2 for l, h in zip(low.tolist(), high.tolist())) <= Q(LENGTH)**2
+            low, high = [Q(x) for x in low.tolist()], [Q(x) for x in high.tolist()]
+            assert may_hold_the_point(low, high)
+            for step in (Q(LENGTH), -Q(LENGTH)):             # the check notices one tolerance
+                assert not may_hold_the_point([low[0]+step, *low[1:]], [high[0]+step, *high[1:]])
+            # Along the curve: the same station of the unscaled pair, enclosed separately, must overlap.
+            for l, h, a, b, c in zip(low, high, truth.world_lo, truth.world_hi, (16.75, .25, .25)):
+                assert l <= (Q(b)-Q(c))*scale and (Q(a)-Q(c))*scale <= h
+            assert sum((h-l)**2 for l, h in zip(low, high)) <= Q(LENGTH)**2
             with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
                 shape.evaluate(t)
 

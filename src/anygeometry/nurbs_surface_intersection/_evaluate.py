@@ -152,15 +152,19 @@ def _gap_squared(surface, net, uv, target) -> Fraction:
     return sum(((a - b) ** 2 for a, b in zip(surface.exact_point(*uv, net), target)), Fraction(0))
 
 
-def published_gap_squared(point, evaluations) -> Fraction:
-    """Exact square of the largest distance from a published float point to a surface at published parameters.
+def published_gap_squared(point, evaluations, low, high) -> Fraction:
+    """Exact square of the largest disagreement between published float64 numbers and the certified box.
 
-    ``evaluations`` holds ``(surface, exact_net, (u, v))``. This judges the float64 numbers themselves: a proof
-    box may be small while the parameters inside it cannot be written accurately enough, and the overlap of two
-    surface boxes may be small while the box of one surface is wide.
+    ``evaluations`` holds ``(surface, exact_net, (u, v))``. The point and both surface evaluations are compared
+    with each other and with every corner of the box ``low, high`` that holds the true point. This judges the
+    float64 numbers themselves: a proof box may be small while the parameters inside it cannot be written
+    accurately enough.
     """
-    target = tuple(map(Fraction, point))
-    return max(_gap_squared(surface, net, uv, target) for surface, net, uv in evaluations)
+    points = [tuple(map(Fraction, point)), *(surface.exact_point(*uv, net) for surface, net, uv in evaluations)]
+    apart = max(sum(((x - y) ** 2 for x, y in zip(p, q)), Fraction(0)) for p in points for q in points)
+    corner = max(sum((max(abs(x - Fraction(lo)), abs(x - Fraction(hi))) ** 2 for x, lo, hi in zip(p, low, high)),
+                     Fraction(0)) for p in points)
+    return max(apart, corner)
 
 
 def _nearest_parameters(surface, net, uv, target):
@@ -187,8 +191,8 @@ def require_parameters(points):
 class PointPublication:
     """Chooses the float64 numbers of one point: the witness and the (u, v) on both surfaces.
 
-    Numbers are published only when the certified world box, and the exact distances from the witness to both
-    surfaces at those (u, v), are within ``min(length, surface_residual)``. Where only the box qualifies, the
+    Numbers are published only when the witness and both surfaces at those (u, v) agree with each other and with
+    the whole certified world box within ``min(length, surface_residual)``. Where only the box qualifies, the
     record carries no parameters: it still serves bounds and advisory derivatives.
     """
 
@@ -210,17 +214,17 @@ class PointPublication:
         if not all(map(math.isfinite, witness)):
             return False
         witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
-        if not self._qualified(witness, uv):
+        if not self.qualified(witness, uv, low, high):
             # The float64 numbers next to the middle of the box may qualify where the middle does not.
-            target = tuple(map(Fraction, witness))
+            target = tuple((Fraction(l) + Fraction(h)) / 2 for l, h in zip(low, high))
             uv = [_nearest_parameters(s, net, x, target) for (s, net), x in zip(self.surfaces, uv)]
-            if not self._qualified(witness, uv):
+            if not self.qualified(witness, uv, low, high):
                 uv = (None, None)
         self.payload = (native, charts, low, high, witness, uv, squared, step)
         return uv[0] is not None
 
-    def _qualified(self, witness, uv):
-        gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)))
+    def qualified(self, witness, uv, low, high):
+        gap = published_gap_squared(witness, tuple((s, net, x) for (s, net), x in zip(self.surfaces, uv)), low, high)
         return gap <= self._target_squared
 
     def result(self, message):

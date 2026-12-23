@@ -254,7 +254,7 @@ class NurbsIntersectionCurve:
         point_cache,bounds_cache,world_cache,chart_cache = {},{},{},{}
         bound_evaluator = prepare_bound_evaluator(result,ci)
         first_order_witness = FirstOrderChartWitness(result,ci,tick)
-        membership = []
+        membership,publication = [],[]
         class PreparedCurve:
             __slots__ = ('__weakref__',)
             domain = (Fraction(0),Fraction(n))
@@ -278,7 +278,7 @@ class NurbsIntersectionCurve:
                     tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = place(value)
+                    value = exact_parameter(place(value))
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -308,6 +308,16 @@ class NurbsIntersectionCurve:
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
+            def _stands_for(context, point, other):
+                """Whether the published numbers of ``point`` are within the target of ``other``'s certified box."""
+                from ._evaluate import PointPublication
+                if point.first_parameters is None:
+                    return False
+                if not publication:
+                    surfaces = (result.first_source.rebuild(),result.second_source.rebuild())
+                    publication.append(PointPublication(tuple((s,s.exact_net()) for s in surfaces),tolerances))
+                return publication[0].qualified(point.witness,(point.first_parameters,point.second_parameters),
+                                                other.world_lo,other.world_hi)
             def chart_derivative_witness_many(context, parameters):
                 """Approximate first-order values ONLY for advisory integration."""
                 values = []
@@ -477,9 +487,11 @@ class PreparedCurveShape:
     def _published(self, parameters):
         """Point records at stations that may not be float64 numbers.
 
-        The nearest float64 station is evaluated. Its point is published when it is within the target of the
-        whole certified box of the exact station; only otherwise is the exact station evaluated itself.
+        The nearest float64 stations are evaluated, and in one further batch the exact stations they stand for.
+        A rounded station's numbers are published when they are within the target of the whole certified box of
+        the exact station, otherwise the exact station's own.
         """
+        from ._evaluate import require_parameters
         self._validate()
         exact,rounded = [],[]
         def place(value):
@@ -487,20 +499,14 @@ class PreparedCurveShape:
             exact.append(self._parameter(station))
             rounded.append(self._parameter(Fraction(float(station))))
             return rounded[-1]
-        points = list(self._context.evaluate_many(parameters,place))
-        moved = []
-        for k,(station,near) in enumerate(zip(exact,rounded)):
-            if station != near:
-                low,high = self._context._world_bounds(station,station)
-                reach = sum(max(abs(Fraction(x)-Fraction(lo)),abs(Fraction(x)-Fraction(hi)))**2
-                            for x,lo,hi in zip(points[k].witness,low,high))
-                if reach > Fraction(points[k].target)**2:
-                    moved.append(k)
+        points = list(self._context._certified_many(parameters,place))
+        moved = [k for k,(station,near) in enumerate(zip(exact,rounded)) if station != near]
         if moved:
-            for k,point in zip(moved,self._context.evaluate_many([exact[k] for k in moved])):
-                points[k] = point
+            for k,point in zip(moved,self._context._certified_many([exact[k] for k in moved])):
+                if not self._context._stands_for(points[k],point):
+                    points[k] = point
         self._validate()
-        return tuple(points)
+        return require_parameters(tuple(points))
 
     def evaluate(self, parameter):
         if isinstance(parameter,(list,tuple)):

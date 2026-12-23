@@ -55,14 +55,13 @@ def query_pair(model,first,second,qualification):
                 uv_a = tuple(tuple(float(x) for x in p) for p in curve.for_support(a).chart(stations))
                 uv_b = tuple(tuple(float(x) for x in p) for p in curve.for_support(b).chart(stations))
                 # Decided exactly on the float64 numbers that are published. The residual covers the point
-                # against its certified box and against both surfaces at the published parameters.
+                # and both surfaces at the published parameters, against each other and the certified box.
                 supports = ((a,a.exact_net()),(b,b.exact_net()))
                 residual_squared = width_squared = Q(0)
                 for t,p,ua,ub in zip(stations,points,uv_a,uv_b):
                     low,high = (tuple(map(float,x)) for x in curve.bounds(t,t))
-                    corner = sum((max(abs(Q(l)-Q(x)),abs(Q(h)-Q(x)))**2 for l,h,x in zip(low,high,p)),Q(0))
-                    gap = published_gap_squared(p,tuple((s,net,uv) for (s,net),uv in zip(supports,(ua,ub))))
-                    residual_squared = max(residual_squared,corner,gap)
+                    residual_squared = max(residual_squared,published_gap_squared(
+                        p,tuple((s,net,uv) for (s,net),uv in zip(supports,(ua,ub))),low,high))
                     width_squared = max(width_squared,sum(((Q(h)-Q(l))**2 for l,h in zip(low,high)),Q(0)))
                 limit = model.tolerance.length
                 if max(residual_squared,width_squared) > Q(limit)**2:

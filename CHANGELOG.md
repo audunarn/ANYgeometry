@@ -10,16 +10,17 @@ All notable user-visible changes to ANYgeometry are documented here.
   residual was near zero (measured: 3.4e-5 m on a bow crossed by a cambered deck). Changed results: such points
   are corrected; `query_intersection` now answers `cross` for certified crossings that it refused with
   "two-support witness enclosure exceeds the model length tolerance"; a point whose parameters float64 cannot
-  place accurately enough (seen on a 3e8 m strip) is refused with a message naming float64; a station float64
-  cannot hold (`Fraction`, `Decimal`) keeps the numbers of its rounded value only when they are within the
-  tolerance of the exact station, and a station without an exact finite value raises `GeometryError`;
-  `max_residual` covers both parameter pairs and `max_enclosure_width` is the width of the certified point box
-  instead of a copy of the residual, also in the certificate of the whole result; `bounds(t, t)` returns a box
-  within the tolerance where one is reachable; a point no longer depends on the other points requested in the
-  same call. A point that was right when asked alone is unchanged; one asked together with others now equals the
-  one asked alone, which can be less refined than before but always within the tolerance. So a policy with
-  `curve_fit_residual` far below 1e-9 may now find a curve end asked in a batch too coarse where it passed by
-  chance before.
+  place accurately enough (seen on a 3e8 m strip, and at coordinates of 5e6 m, where neighbouring float64
+  numbers are almost the tolerance apart) is refused with a message naming float64; a station float64 cannot
+  hold (`Fraction`, `Decimal`) keeps the numbers of its rounded value only when they are within the tolerance of
+  the exact station, and a station without an exact finite value raises `GeometryError`; `max_residual` covers
+  the point and both surface points at the published parameters, against each other and against the certified
+  box, and `max_enclosure_width` is the width of the certified point box instead of a copy of the residual, also
+  in the certificate of the whole result; `bounds(t, t)` returns a box within the tolerance where one is
+  reachable; a point no longer depends on the other points requested in the same call. A point that was right
+  when asked alone is unchanged; one asked together with others now equals the one asked alone, which can be
+  less refined than before but always within the tolerance. So a policy with `curve_fit_residual` far below 1e-9
+  may now find a curve end asked in a batch too coarse where it passed by chance before.
 - New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
   `anymcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
