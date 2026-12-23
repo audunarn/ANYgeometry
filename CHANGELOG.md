@@ -14,7 +14,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   is a member with such an edge. The certificate's `separation_bound` can be smaller than before. A curve that
   ends on the plate, such as a bilge arc running out on it, keeps its answer around that end: with rounded
   coordinates such an arc can dip a few micrometres through the plate and come back some millimetres from its
-  end, and that second crossing is still missed where it was missed before. Faces that are not flat also keep
+  end, and that second crossing is still missed where it was missed before. The exception is an arc that ends
+  exactly on a plate's edge and is evaluated a rounding error outside it: 7 of 1,400 random rounded bilge arcs,
+  all about 100 m from the origin, go from `DISJOINT` to one contact at the arc's end, the answer the same arc
+  already had when stored in the opposite direction, and `connect` then accepts the member instead of raising.
+  Of 482 ordinary curve and flat face queries, one changed its contacts (a crossing reported twice is now
+  reported once) and 57 changed only in a smaller `separation_bound`. Faces that are not flat also keep
   their answers, and there a miss between samples is still possible. An elliptic arc against a four-sided patch
   no longer raises `AttributeError`. `plan_imprint` refuses to connect a member at a touch unless the connection
   planner places it exactly once, which it seldom does; before, it connected nothing, or at two points.
