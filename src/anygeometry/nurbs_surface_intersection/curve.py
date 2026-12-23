@@ -1,9 +1,11 @@
 """Literal, source-bound intersection curves with an oriented common parameter.
 
 The persistent records contain geometric sections and proof domains, never
-adaptive array indices. Proofs are rederived for each operation. A changed
-partition that cannot reproduce these literal sections refuses; it must never
-silently select another branch by overlap or a digest.
+adaptive array indices. Proofs are rederived for each operation: a general-route
+curve proves itself from its own segments (``_saved_curve``), and a scalar-route
+curve must be found again among the results of a fresh query. A changed
+partition that cannot reproduce these literal sections refuses there; it must
+never silently select another branch by overlap or a digest.
 """
 from __future__ import annotations
 
@@ -83,32 +85,49 @@ def prepared_context_configuration(context):
 
 def _root_key(result, ident):
     root = result.roots[ident]
-    if result.algorithm != "generic-atlas":
-        return ("scalar-section", root.axis, root.value, root.lo, root.hi,
-                root.poly, root.edge)
-    # Native span definitions, rather than witness/span array positions.
-    w = result.atlas.witnesses[root.witness]
-    from ._atlas import _Surface
-    from ._source import WorkCounters
-    prepared = tuple(_Surface(s, WorkCounters()) for s in (result.first_source,result.second_source))
-    knots = tuple(prepared[j].spans[k][w.spans[j][k]] for j in range(2) for k in range(2))
-    native = tuple((a+lo*(b-a),a+hi*(b-a)) for (lo,hi),(a,b) in zip(root.region,knots))
-    a,b = knots[root.free_coordinate]
-    return ("graph-section", root.free_coordinate, a+root.value*(b-a), native)
+    return ("scalar-section", root.axis, root.value, root.lo, root.hi,
+            root.poly, root.edge)
 
 
-def _arc_key(result, arc):
-    ends = (_root_key(result,arc.first_root),_root_key(result,arc.second_root))
-    if result.algorithm != "generic-atlas":
+def _component_keys(result, component):
+    if result.algorithm == "generic-atlas":
+        return _generic_keys(result,component)
+    keys = []
+    for arc in component.arcs:
         box = result.boxes[arc.box_index]
-        return ("scalar",box.u_range,box.v_range,box.coefficients,box.kind,
-                arc.slicing_axis,ends)
+        keys.append(("scalar",box.u_range,box.v_range,box.coefficients,box.kind,
+                     arc.slicing_axis,(_root_key(result,arc.first_root),_root_key(result,arc.second_root))))
+    return tuple(keys)
+
+
+def _generic_keys(result, component):
+    """Native span definitions, rather than witness/span array positions.
+
+    A station also says which segment it was computed from: 0 the one before
+    it, 1 the one after it. Evaluation starts from there.
+    """
     from ._atlas import _Surface
     from ._source import WorkCounters
     prepared = tuple(_Surface(s,WorkCounters()) for s in (result.first_source,result.second_source))
-    w = result.atlas.witnesses[arc.witness]
-    knots = tuple(prepared[j].spans[k][w.spans[j][k]] for j in range(2) for k in range(2))
-    return ("generic",knots,w.region,w.free_coordinate,arc.direction,ends)
+    witnesses,arcs = result.atlas.witnesses,component.arcs
+    def spans(witness):
+        return tuple(prepared[j].spans[k][witness.spans[j][k]] for j in range(2) for k in range(2))
+    def station(j):
+        arc = arcs[j] if j < len(arcs) else None
+        root = result.roots[arc.first_root if arc is not None else arcs[-1].second_root]
+        if component.closed:
+            arc = arcs[j % len(arcs)]
+        before = arcs[j-1] if j or component.closed else None
+        side = next((side for side,near in ((1,arc),(0,before)) if near is not None and near.witness == root.witness),None)
+        if side is None:
+            raise Integrity("a curve station does not belong to a segment beside it")
+        knots = spans(witnesses[root.witness])
+        native = tuple((a+lo*(b-a),a+hi*(b-a)) for (lo,hi),(a,b) in zip(root.region,knots))
+        a,b = knots[root.free_coordinate]
+        return ("graph-section",root.free_coordinate,a+root.value*(b-a),native,side)
+    stations = tuple(station(j) for j in range(len(arcs)+1))
+    return tuple(("generic",spans(w),w.region,w.free_coordinate,arc.direction,(stations[i],stations[i+1]))
+                 for i,arc in enumerate(arcs) for w in (witnesses[arc.witness],))
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,9 +176,9 @@ class NurbsIntersectionCurve:
             component = result.components[component_index]
         except IndexError as error:
             raise GeometryError("invalid component index") from error
-        keys = tuple(_arc_key(result,arc) for arc in component.arcs)
-        if not keys:
+        if not component.arcs:
             raise Refused("an empty component is not a curve")
+        keys = _component_keys(result,component)
         return cls(SourceDefinition(tuple(result.first_source.values)),
                    SourceDefinition(tuple(result.second_source.values)),keys[0][-1][0],keys,component.closed)
 
@@ -184,6 +203,13 @@ class NurbsIntersectionCurve:
             if snapshot != (self.first_source,self.second_source,self.branch_anchor,self.segments,self.closed):
                 raise Integrity("curve descriptors changed during their operation")
         tick()
+        if any(type(s) is tuple and s[:1] == ("generic",) for s in segments):
+            # Proved from its own segments. This says nothing about other common curves of the
+            # two surfaces, and neither does the record: whoever needs them all runs the query.
+            from ._saved_curve import prove
+            proved = prove(NurbsIntersectionCurve(*snapshot),qualification,tick)
+            tick()
+            return proved,(0,tuple(range(len(segments)))),tick
         result = query_nurbs_surface_intersection(first,second,tolerances=tolerances,
             qualification=qualification,cancellation_check=tick)
         if result.status is not IntersectionStatus.CERTIFIED:
@@ -192,7 +218,7 @@ class NurbsIntersectionCurve:
         for ci, component in enumerate(result.components):
             if component.closed != closed or len(component.arcs) != len(segments):
                 continue
-            keys = tuple(_arc_key(result,arc) for arc in component.arcs)
+            keys = _component_keys(result,component)
             # Cyclic rotations preserve the persistent seam occurrence. Reversal
             # is deliberately not adopted: oriented pcurves have one direction.
             offsets = range(len(keys)) if closed else (0,)
@@ -600,6 +626,10 @@ class PreparedCurveShape:
         return tuple((min(box[k][0] for box in boxes),max(box[k][1] for box in boxes)) for k in range(2))
 
 
+# A general-route curve is written as v2: each station also names the segment it was computed from.
+_SCHEMAS = ("anygeometry.nurbs-intersection-curve.v1","anygeometry.nurbs-intersection-curve.v2")
+
+
 def encode_curve(curve):
     """JSON-compatible literal encoding; no cached certificates or ordinal IDs."""
     def encode(value):
@@ -610,13 +640,18 @@ def encode_curve(curve):
         if value is None or type(value) in (str,int,float,bool):
             return value
         raise GeometryError("unsupported curve literal")
-    return {"schema":"anygeometry.nurbs-intersection-curve.v1",
+    generic = bool(curve.segments) and curve.segments[0][:1] == ("generic",)
+    return {"schema":_SCHEMAS[generic],
             "first":encode(curve.first_source.values),"second":encode(curve.second_source.values),
             "anchor":encode(curve.branch_anchor),"segments":encode(curve.segments),"closed":curve.closed}
 
 
 def decode_curve(payload):
-    """Decode untrusted literals. Evaluation always rederives branch proofs."""
+    """Decode untrusted literals. Evaluation always rederives branch proofs.
+
+    A general-route curve in v1 gets the segment of each station by a fixed
+    rule, so it is v2 when it is written again.
+    """
     def decode(value):
         if isinstance(value,list):
             return tuple(decode(x) for x in value)
@@ -627,8 +662,19 @@ def decode_curve(payload):
             return value
         raise GeometryError("malformed curve literal")
     if (type(payload) is not dict or set(payload)!={"schema","first","second","anchor","segments","closed"}
-            or payload["schema"]!="anygeometry.nurbs-intersection-curve.v1" or type(payload["closed"]) is not bool):
+            or payload["schema"] not in _SCHEMAS or type(payload["closed"]) is not bool):
         raise GeometryError("unsupported curve encoding")
     a,b = SourceDefinition(decode(payload["first"])),SourceDefinition(decode(payload["second"]))
     a,b = SourceDefinition.capture(a.rebuild()),SourceDefinition.capture(b.rebuild())
-    return NurbsIntersectionCurve(a,b,decode(payload["anchor"]),decode(payload["segments"]),payload["closed"])
+    anchor,segments,closed = decode(payload["anchor"]),decode(payload["segments"]),payload["closed"]
+    generic = type(segments) is tuple and any(type(s) is tuple and s[:1] == ("generic",) for s in segments)
+    if payload["schema"] == _SCHEMAS[1] and not generic:
+        raise GeometryError("unsupported curve encoding")
+    if payload["schema"] == _SCHEMAS[0] and generic:
+        from ._saved_curve import name_station_segments
+        named = name_station_segments(segments,closed)
+        # The anchor is the first station. A different one stays different, and is refused when it is used.
+        if anchor == segments[0][5][0]:
+            anchor = named[0][5][0]
+        segments = named
+    return NurbsIntersectionCurve(a,b,anchor,segments,closed)
