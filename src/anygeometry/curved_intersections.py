@@ -1950,25 +1950,26 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
     Used by the member query and by batch pairing: the DISJOINT test of ``qualified_curve_face``, but only where
     the two boxes are known to hold their geometry. Anything else is never clear:
 
-    - faces: exactly a Plane, Cylinder, Cone, RuledSurface, CoonsSurface or NurbsSurface. A Coons face without
+    - faces: exactly a Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface or NurbsSurface.
+      A Coons face without
       stored boundaries builds its box from the vertices, so it allows for how far its curves' ends miss them,
       and is never clear with a curved edge in a side of several (evaluated past that edge's end);
-    - edges: straight, arc, spline, NURBS, curve on surface or elliptic arc. An arc allows for how far its
+    - edges: exactly a straight, arc, spline or one of ``EXACT_CURVES``. An arc allows for how far its
       computed circle can sit from the authored one, and none if that has no bound; an elliptic arc far round
       its angle loses its extrema.
     """
-    from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    from .nurbs import NurbsSurface
 
     face = geometry.faces[face_id]
     support = face.support_surface
-    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, NurbsSurface):
+    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
         return False
     boundary = [use.edge for loop in (face.loop, *face.holes) for use in loop]
     from_vertices = type(support) is CoonsSurface and not support.has_boundaries
-    if from_vertices and len(face.loop) != 4 \
-            and any(type(geometry.edges[item].curve) is not Straight for item in boundary):
-        return False
     try:
+        if from_vertices and any(len(side) > 1 and any(type(geometry.edges[use.edge].curve) is not Straight
+                                                       for use in side) for side in face.sides()):
+            return False
         slack = misfit = 0.0
         if from_vertices:
             for item in boundary:
@@ -1977,7 +1978,7 @@ def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> b
                     misfit = max(misfit, float(np.linalg.norm(point - geometry.vertex_position(vertex))))
         for item in (edge_id, *boundary):
             edge = geometry.edges[item]
-            if type(edge.curve) not in (Straight, Arc, Spline, NurbsCurve, CurveOnSurface, EllipticArc):
+            if type(edge.curve) not in (Straight, Arc, Spline, *EXACT_CURVES):
                 return False
             if type(edge.curve) is EllipticArc:
                 if abs(edge.curve.start_angle) + abs(edge.curve.sweep_angle) > 64.0 * np.pi:

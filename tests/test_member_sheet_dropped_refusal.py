@@ -10,7 +10,11 @@ from anygeometry.automation import AutomationError, Command, CommandBatch, execu
 from anygeometry.batch_intersections import apply_intersections, plan_intersections
 from anygeometry.curved_intersections import edge_clear_of_face
 from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
+from anygeometry import BezierDirectrix, ExtrudedSurface
 from anygeometry.exact_curves import EllipticArc
+from anygeometry.plane_split import apply_plane_split, plan_plane_split
+from anygeometry.policies import MutationPolicy
+from anygeometry.support_curves import PlaneNurbsCurve
 from anygeometry.nurbs import NurbsCurve, NurbsSurface
 from anygeometry.tolerance import TolerancePolicy
 from anygeometry.predicates import IntersectionKind
@@ -377,3 +381,46 @@ def test_a_four_edge_curved_coons_face_out_of_reach_is_still_ruled_out():
         ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
     result = query_intersection(model, member, sheet)
     assert result.classified and INCOMPLETE not in result.diagnostics
+
+
+def _split_square(model):
+    """Half of a NURBS square cut by a plane: its new edge is a ``PlaneNurbsCurve``."""
+    face = _nurbs(model)
+    plan = plan_plane_split(model, [face], Plane((0.5, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)))
+    apply_plane_split(model, plan, policy=MutationPolicy.IMPRINT)
+    return next(item for item in model.faces
+                if any(type(model.edges[use.edge].curve) is PlaneNurbsCurve for use in model.faces[item].loop))
+
+
+def _extrusion(model):
+    controls = ((0.0, 0.0, 5.0), (1.0, 2.0, 5.0), (2.0, -1.0, 5.0), (3.0, 1.0, 5.0))
+    vector = (0.25, 0.0, 1.5)
+    points = model.add_points(controls)
+    face = model.extrude((model.add_spline(points[0], points[1:-1], points[-1]),), vector)[0]
+    model.set_face_surface(face, ExtrudedSurface(BezierDirectrix(controls), vector))
+    return face
+
+
+def _coons_with_one_curved_side_and_one_divided_straight_side(model):
+    a, b, c, d, e = model.add_points(((0.0, 0.0, 5.0), (0.5, 0.0, 5.0), (1.0, 0.0, 5.0),
+                                      (1.0, 1.0, 5.0), (0.0, 1.0, 5.0)))
+    via = model.add_point(1.0, 0.5, 5.1)
+    edges = [model.add_line(a, b), model.add_line(b, c), model.add_arc(c, via, d), model.add_line(d, e),
+             model.add_line(e, a)]
+    return model.add_face(edges, corners=(0, 2, 3, 4))
+
+
+@pytest.mark.parametrize("build", (_extrusion, _coons_with_one_curved_side_and_one_divided_straight_side))
+def test_a_distant_refused_face_of_an_ordinary_kind_is_ruled_out(build):
+    model, member, sheet = _model((_nurbs, build, lambda m: _plate(m, z=1.0)), ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics
+
+
+def test_a_distant_half_of_a_split_nurbs_face_is_ruled_out():
+    model, member, sheet = _model((_split_square, lambda m: _plate(m, z=1.0)), ((0.4, 0.4, 0.5), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics
+    plan = plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy="connect")
+    apply_intersections(model, plan, policy="connect")
+    assert model.attachments
