@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace, field, fields
 from decimal import Context, Decimal, MAX_EMAX, MIN_EMIN
 from fractions import Fraction as Q
 from functools import wraps
+from itertools import islice
 
 import numpy as np
 
@@ -133,37 +134,66 @@ def _operation_check():
 
 
 def _exact_station(value):
-    """A ``Fraction`` or ``Decimal`` station as given, an extremely long one to about 400 digits; else ``None``."""
+    """Exact value and float64 of a ``Fraction`` or ``Decimal``, an extremely long one to about 400 digits."""
     if isinstance(value,Q):
         top,bottom = int(value.numerator),int(value.denominator)
+        try:
+            rounded = top/bottom
+        except OverflowError:
+            return None
         if max(top.bit_length(),bottom.bit_length()) > 4096:
             top,bottom = (top << 1400)//bottom,1 << 1400
-        return Q(top,bottom)
+        return Q(top,bottom),rounded
     if isinstance(value,Decimal) and value.is_finite() and abs(value.adjusted()) <= 400:
-        return value.normalize(Context(prec=400,Emax=MAX_EMAX,Emin=MIN_EMIN))
+        return value.normalize(Context(prec=400,Emax=MAX_EMAX,Emin=MIN_EMIN)),Decimal.__float__(value)
     return None
+
+
+def _exact_stations(parameters,enough):
+    """Every ``Fraction`` and ``Decimal`` among the first ``enough`` stations, by its index in the batch."""
+    found,left = {},[64*enough]                        # NumPy itself reads at most 64 levels
+
+    def walk(item,index,level):
+        left[0] -= 1
+        if left[0] < 0 or level > 64 or isinstance(item,(float,int,str,bytes,bytearray,memoryview,range,dict)):
+            return
+        exact,kind,dtype = _exact_station(item),type(item),getattr(item,'dtype',None)
+        if exact is not None:
+            found[index] = exact
+        elif isinstance(dtype,np.dtype):
+            if dtype == object:
+                for k,value in islice(np.ndenumerate(np.asarray(item)),enough):
+                    walk(value,index+k,level+1)
+        elif hasattr(kind,'__len__') and hasattr(kind,'__getitem__') and not hasattr(kind,'__array__'):
+            for k,value in islice(enumerate(item),enough):
+                walk(value,index+(k,),level+1)
+    walk(parameters,(),0)
+    return found
 
 
 def _stations(parameters,qualification_values):
     """Shape and a flat snapshot of the requested stations, taken before any caller check runs.
 
-    The caller's container is read once, into ``raw``. Shape and exact stations are taken from it before the
-    float64 conversion, which may run the caller's own code and sees only ``raw``. A ``Fraction`` or ``Decimal`` is
-    used exactly, everything else as float64. At most one station more than the batch limit is kept, to refuse it.
+    NumPy's float64 conversion alone decides what is accepted, the shape and the float64 stations. A ``Fraction`` or
+    ``Decimal`` noted before it, which may run the caller's own code, is then used exactly where it rounds to the
+    float64 that was read. At most one station more than the batch limit is kept, to refuse the batch.
     """
     from types import SimpleNamespace
     from .nurbs_surface_intersection._source import Limits
     enough = Limits.read(SimpleNamespace(**dict(qualification_values))).max_trace_segments+1
-    given = np.asarray(parameters,dtype=None if isinstance(parameters,(np.ndarray,memoryview)) else object)
-    shape,raw = given.shape,given.flat[:enough]        # always a copy
-    if raw.dtype != object:
-        return shape,tuple(np.asarray(raw,dtype=float).tolist())
-    for k,value in enumerate(raw):
-        if isinstance(value,np.ndarray) and value.ndim == 0:
-            raw[k] = value.item()
-    exact = [_exact_station(value) for value in raw]
-    floats = np.asarray(raw,dtype=float).tolist()
-    return shape,tuple(x if value is None else value for value,x in zip(exact,floats))
+    shape = None
+    if isinstance(parameters,(np.ndarray,memoryview)):
+        parameters = np.asarray(parameters)
+        shape,parameters = parameters.shape,parameters.flat[:enough]           # a copy
+    exact = _exact_stations(parameters,enough)
+    floats = np.asarray(parameters,dtype=float)
+    flat = floats.flat[:enough].tolist()
+    for index,(value,rounded) in exact.items():
+        if len(index) == floats.ndim and all(k < n for k,n in zip(index,floats.shape)):
+            k = int(np.ravel_multi_index(index,floats.shape)) if index else 0
+            if k < enough and flat[k] == rounded:
+                flat[k] = value
+    return floats.shape if shape is None else shape,tuple(flat)
 
 
 @dataclass(frozen=True)

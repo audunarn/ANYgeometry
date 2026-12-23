@@ -13,7 +13,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   place accurately enough (seen on a 3e8 m strip, and at coordinates of 5e6 m, where neighbouring float64
   numbers are almost the tolerance apart) is refused; `evaluate` and `chart` use a `Fraction` or `Decimal`
   station as given instead of rounding it to float64 first, which could miss the requested station by more than
-  the tolerance on very long curves (5.6e-9 m on 3e8 m); on ordinary curves only last digits differ (at most
+  the tolerance on very long curves (5.6e-9 m on 3e8 m), and one just outside 0 to 1 is refused; on ordinary curves only last digits differ (at most
   3.6e-15 measured), and float stations and imprints keep theirs (a `Fraction` or `Decimal` of
   extreme length is used to 400 digits, and a `Decimal` below 1e-400 in size is 0, as before); `max_residual`
   covers the point and both surface points at the published parameters, against each other and against the

@@ -579,6 +579,78 @@ def test_two_exact_stations_with_one_float64_are_never_exchanged(method, kind):
         assert ask(stations).tolist() == expected
 
 
+def test_numpy_decides_what_a_station_is_and_which_float64_it_has():
+    """Masked values, units and odd containers: exactly the answer or refusal of a float64 conversion."""
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+
+    class Percent(np.ndarray):
+        def __float__(self):
+            return float(self.view(np.ndarray))/100
+
+    class OtherFloat(Q):
+        def __float__(self):
+            return .75
+
+    class FloatOnly:
+        def __array__(self, dtype=None, copy=None):
+            if dtype != float:
+                raise TypeError('float64 only')
+            return np.array([.25, .5])
+    masked = np.ma.array([.25, .5], mask=[False, True])
+    own = [.5]
+    own.append(own)
+    for stations in (list(masked), (np.ma.masked,), [np.ma.array(.25, mask=True)], np.array([.25, None], dtype=object),
+                     [np.ma.array(Q(1, 4), mask=True, dtype=object)], [own, own], [[.25], [.5, 1.]]):
+        with pytest.raises((ValueError, TypeError)) as raised:
+            np.asarray(stations, dtype=float)
+            Q(float(np.asarray(stations, dtype=float).reshape(-1)[-1]))           # NaN has no exact value
+        with pytest.raises(raised.type):
+            curve.evaluate(stations)
+    for stations in ([np.array(50.).view(Percent)], [OtherFloat(1, 4)], FloatOnly(), [FloatOnly()], masked,
+                     [np.array([0, 1], dtype='m8[s]')], [np.array([(.25,), (.5,)], dtype=[('a', float)])]):
+        floats = np.asarray(stations, dtype=float)
+        assert np.array_equal(curve.evaluate(stations), curve.evaluate(floats))
+
+
+def test_exact_stations_keep_their_place_in_every_container():
+    """Between neighbours that must not move them; a float64 reading would be answered instead of refused."""
+    from collections import deque
+    first = ruled((-1., -2e8, 0.), (-1., 2e8, 0.), (1., -2e8, 0.), (1., 2e8, 0.))
+    second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 1e8, -1.), (0., 1e8, 1.))
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    fine, middle = Decimal('0.50000000000000001'), Decimal('.5')
+
+    def boxed(value):
+        box = np.empty((), dtype=object)
+        box[()] = value
+        return box
+
+    def fill(value):
+        cells = np.empty((2, 2), dtype=object)
+        cells[:] = [[0, 1], [.5, value]]
+        return cells
+    for wrap in (lambda x: x, lambda x: [x], lambda x: (0, x), lambda x: [range(2), [.5, x]], lambda x: deque([1, x]),
+                 lambda x: [np.array([0., 1.]), (.5, x)], boxed, lambda x: [boxed(x)], fill, lambda x: [fill(x)],
+                 lambda x: fill(x).T, lambda x: [[[1], [0]], [[x], [1]]]):
+        assert np.array_equal(curve.evaluate(wrap(middle)), curve.evaluate(wrap(.5)))
+        for station in (fine, Q(fine)):
+            with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
+                curve.evaluate(wrap(station))
+
+
+def test_a_long_station_is_used_to_400_digits():
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    ask = curve.evaluate
+    for tail in (1, 390):                            # just outside the curve, seen only with every digit
+        with pytest.raises(GeometryError):
+            ask(Decimal('1.'+'0'*tail+'1'))
+        with pytest.raises(GeometryError):
+            ask(1+Q(1, 10**tail))
+    assert ask(Decimal('1.'+'0'*500+'1')).tolist() == ask(1.).tolist() == ask(1+Q(1, 10**2000)).tolist()
+
+
 @pytest.mark.parametrize('method', ['evaluate', 'chart'])
 def test_the_shape_is_read_with_the_stations(method):
     first, second = long_strip(-1., 1.)
