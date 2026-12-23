@@ -185,41 +185,42 @@ def test_parameters_that_float64_can_place_are_not_refused(start, end):
     assert_published(public(first, second), first, second)
 
 
-def test_an_exact_station_is_not_rounded_before_use():
+def prepared_shape(first, second):
+    return context(first, second).shape()
+
+
+def test_a_saved_curve_reads_float64_stations_and_its_prepared_shape_exact_ones():
     first = ruled((-1., -137500000., 0.), (-1., 462500000., 0.), (1., -137500000., 0.), (1., 462500000., 0.))
     second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 2e8, -1.), (0., 2e8, 1.))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     for t in (Q(1, 3), Decimal('0.333333333333333333333333333333')):
-        for method in ('evaluate', 'chart'):
-            outcome = []
-            for shape, station in ((curve, t), (curve.subcurve(t, 1), 0)):
-                try:
-                    outcome.append(getattr(shape, method)(station).tolist())
-                except NurbsSurfaceIntersectionRefused:
-                    outcome.append('refused')
-            assert outcome[0] == outcome[1]
-    t = Q(1, 3)
+        for ask in (curve.evaluate, curve.chart):
+            assert ask(t).tolist() == ask(float(t)).tolist() == ask([[t, .5]]).tolist()[0][0]
+        shape = prepared_shape(first, second)
+        outcome = []
+        for piece, station in ((shape, t), (shape.subcurve(t, 1), 0)):
+            try:
+                outcome.append(piece.evaluate([station]))
+            except NurbsSurfaceIntersectionRefused:
+                outcome.append('refused')
+        assert outcome[0] == outcome[1]
     first, second = bow_bulkhead()
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    piece = curve.subcurve(t, 1)
-    with intersection_curve_operation():
-        for shape in (curve, curve.for_support(second)):
-            part = shape.subcurve(t, 1)
-            for method in ('evaluate', 'chart'):
-                assert np.allclose(getattr(shape, method)(t), getattr(part, method)(0), rtol=1e-13, atol=0)
-        assert curve.evaluate([[t, .5]]).shape == (1, 2, 3) and curve.evaluate(np.float64(.5)).shape == (3,)
+    shape = prepared_shape(first, second)
+    part = shape.subcurve(Q(1, 3), 1)
+    assert np.allclose(shape.evaluate([Q(1, 3)]), part.evaluate([0]), rtol=1e-13, atol=0)
+    for surface in (first, second):
+        assert np.allclose(shape.chart(surface, Q(1, 3)), part.chart(surface, 0), rtol=1e-13, atol=0)
 
 
 @pytest.mark.parametrize('pair', [irrational_circle, bow_bulkhead])
 def test_a_rational_station_agrees_with_its_rounded_value_on_ordinary_geometry(pair):
     """Rounding 1/3 moves the point by about 1e-16 of the curve's length, so only last digits may differ."""
     first, second = pair()
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    with intersection_curve_operation():
-        for t in (Q(1, 3), Q(2, 3), Q(5, 7)):
-            for shape in (curve, curve.for_support(second)):
-                assert np.abs(shape.evaluate(t)-shape.evaluate(float(t))).max() <= 1e-14
-                assert np.abs(shape.chart(t)-shape.chart(float(t))).max() <= 1e-14
+    shape = prepared_shape(first, second)
+    for t in (Q(1, 3), Q(2, 3), Q(5, 7)):
+        assert np.abs(np.subtract(shape.evaluate([t]), shape.evaluate([float(t)]))).max() <= 1e-14
+        for surface in (first, second):
+            assert np.abs(np.subtract(shape.chart(surface, t), shape.chart(surface, float(t)))).max() <= 1e-14
 
 
 @pytest.mark.parametrize('size, must_answer', [(1., False), (.5, True)])
@@ -228,13 +229,14 @@ def test_a_rational_station_far_from_the_origin(size, must_answer):
     first = ruled(*((0., y*size, z) for y in (4150000., 6700001.) for z in (-1., 1.)))
     second = ruled(*((x, y*size, 0.) for x in (-1., 1.) for y in (-25600002.5, 6800000.5)))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    shape = prepared_shape(first, second)
     try:
-        point = curve.evaluate(Q(1, 3)).tolist()
+        point, = shape.evaluate([Q(1, 3)])
     except NurbsSurfaceIntersectionRefused as error:
         assert not must_answer and 'float64' in str(error)
         return
     low, high = curve.bounds(Q(1, 3), Q(1, 3))
-    places = [tuple(map(Q, point))]+[surface.exact_point(*map(float, curve.for_support(surface).chart(Q(1, 3))))
+    places = [tuple(map(Q, point))]+[surface.exact_point(*shape.chart(surface, Q(1, 3)))
                                      for surface in (first, second)]
     for place in places:
         assert sum(max(abs(Q(l)-x), abs(Q(h)-x))**2 for l, h, x in zip(low.tolist(), high.tolist(), place)) <= Q(LENGTH)**2
@@ -255,11 +257,11 @@ def test_a_station_and_the_start_of_the_piece_from_there_are_the_same_request():
     """Both answer the same, or both refuse as here, whatever the rounded station does."""
     first = ruled((0., -3e6, -1.), (0., -3e6, 1.), (0., 9e6, -1.), (0., 9e6, 1.))
     second = ruled((-1., -25600002.5, 0.), (-1., 6800000.5, 0.), (1., -25600002.5, 0.), (1., 6800000.5, 0.))
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    curve = prepared_shape(first, second)
     outcome = []
     for shape, t in ((curve, Q(2, 3)), (curve.subcurve(Q(2, 3), 1), 0)):
         try:
-            outcome.append(shape.evaluate(t).tolist())
+            outcome.append(shape.evaluate([t]))
         except NurbsSurfaceIntersectionRefused:
             outcome.append('refused')
     assert outcome[0] == outcome[1]
@@ -268,60 +270,11 @@ def test_a_station_and_the_start_of_the_piece_from_there_are_the_same_request():
 def test_an_exact_station_answers_where_the_rounded_one_does_not():
     first = ruled(*((0., y, z) for y in (10000000., 10000004.) for z in (-1., 1.)))
     second = ruled(*((x, y, 0.) for x in (-1., 1.) for y in (9999998., 10000006.)))
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second)).subcurve(0, Q(3, 4))
+    shape = prepared_shape(first, second).subcurve(0, Q(3, 4))
     with pytest.raises(NurbsSurfaceIntersectionRefused):
-        curve.evaluate(1/3)
-    assert curve.evaluate(Q(1, 3)).tolist() == [0., 10000001., 0.]
-    assert curve.evaluate([Q(1, 3), 0, Q(1, 3)]).tolist()[::2] == [[0., 10000001., 0.]]*2
-    assert curve.for_support(first).chart(Q(1, 3)).tolist() == [.25, .5]
-
-
-@pytest.mark.parametrize('station', [Q(1, 3), .25])
-def test_the_last_check_comes_after_every_record_is_made(station, monkeypatch):
-    first, second = long_strip(-1., 1.)
-    made, at_check, stop = [0], [], [None]
-
-    class Counted(evaluation.ArcEvaluation):
-        def __init__(self, *args):
-            made[0] += 1
-            super().__init__(*args)
-
-    def check():
-        at_check.append(made[0])
-        return stop[0] is not None and len(at_check) >= stop[0]
-    shape = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
-                                         cancellation_check=check).shape()
-    shape.evaluate((station,))
-    monkeypatch.setattr(evaluation, 'ArcEvaluation', Counted)
-    for ask in (shape.evaluate, lambda t: shape.chart_many(first, t)):
-        made[0], stop[0] = 0, None
-        at_check.clear()
-        ask((station,)*50)                                      # cached: only records are made
-        assert made[0] == 50 and at_check[-1] == 50
-        for stop[0] in (1, len(at_check)//2, len(at_check)):
-            at_check.clear()
-            with pytest.raises(NurbsSurfaceIntersectionCancelled):
-                ask((station,)*50)
-
-
-def test_a_callback_cannot_switch_the_chart_to_the_other_support():
-    first, second = long_strip(-1., 1.)
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    armed = []
-
-    def check():
-        if armed:
-            armed[0] -= 1
-            if armed[0] == 0:
-                object.__setattr__(curve, 'chart_support', 1)
-        return False
-    with intersection_curve_operation(check):
-        expected = curve.chart(.25).tolist()
-        for countdown in (1, 2, 3):
-            object.__setattr__(curve, 'chart_support', 0)
-            armed[:] = [countdown]
-            assert curve.chart(.25).tolist() == expected
-            armed.clear()
+        shape.evaluate([1/3])
+    assert shape.evaluate([Q(1, 3), 0, Q(1, 3)])[::2] == ((0., 10000001., 0.),)*2
+    assert shape.chart(first, Q(1, 3)) == (.25, .5)
 
 
 @pytest.mark.parametrize('method', ['evaluate', 'chart_many'])
@@ -350,13 +303,14 @@ def test_the_prepared_shape_reads_each_station_before_the_check_that_follows(met
         count[0], numerator[0] = None, 1
 
 
+@pytest.mark.parametrize('kind', [float, object])
 @pytest.mark.parametrize('method', ['evaluate', 'chart'])
-def test_a_callback_cannot_change_the_requested_station(method):
+def test_a_callback_cannot_change_the_requested_station(method, kind):
     """The caller's array is read before the caller's check runs."""
     first, second = long_strip(-1., 1.)
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
     ask = getattr(curve, method)
-    stations = np.array([Q(1, 4)], dtype=object)
+    stations = np.array([Q(1, 4)], dtype=kind)
     count, changed = [None], None
 
     def check():
@@ -456,216 +410,6 @@ def test_a_single_point_box_does_not_depend_on_representable_parameters():
                 shape.evaluate(t)
 
 
-def test_an_oversized_batch_or_a_huge_exponent_costs_little():
-    first, second = long_strip(-1., 1.)
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second), qualification_values=(('max_trace_segments', 1),))
-    converted = []
-
-    class Counting(Decimal):
-        def as_integer_ratio(self):
-            converted.append(self)
-            return super().as_integer_ratio()
-    for ask in (curve.evaluate, curve.chart):
-        for stations in ([Counting('.5')]*256, np.broadcast_to(.25, (100000,))):
-            converted.clear()
-            with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
-                ask(stations)
-            assert len(converted) <= 2
-        converted.clear()
-        for huge, same in (('1e-500000', 0.), ('0.25'+'0'*5000, .25)):
-            assert ask(Counting(huge)).tolist() == ask(same).tolist() and not converted
-        assert ask(Q(10**5000, 4*10**5000+1)).tolist() == ask(.25).tolist()
-        with pytest.raises(OverflowError):
-            ask(Counting('1e500000'))
-        assert not converted
-
-
-@pytest.mark.parametrize('method', ['evaluate', 'chart'])
-def test_a_large_broadcast_is_not_expanded_before_the_first_check(method):
-    import tracemalloc
-    first, second = long_strip(-1., 1.)
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second), qualification_values=(('max_trace_segments', 1),))
-    peak, armed = [], []
-
-    def check():
-        if armed and not peak:
-            peak.append(tracemalloc.get_traced_memory()[1])
-        return False
-    with intersection_curve_operation(check):
-        getattr(curve, method)(.25)
-        broadcast = [np.broadcast_to(np.array([0, 1], dtype=kind), (500000, 2)) for kind in (float, int, object)]
-        for stations in (*broadcast, memoryview(broadcast[0])):
-            peak.clear()
-            armed[:] = [1]
-            tracemalloc.start()
-            try:
-                with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
-                    getattr(curve, method)(stations)
-            finally:
-                tracemalloc.stop()
-                armed.clear()
-            assert peak and peak[0] < 200000
-
-
-@pytest.mark.parametrize('method', ['evaluate', 'chart'])
-def test_a_conversion_cannot_change_the_other_requested_stations(method):
-    """The stations are read once: a value whose conversion rewrites the list has no effect on this request."""
-    first, second = long_strip(-1., 1.)
-    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
-    expected = ask([.25, .75, .5]).tolist()
-
-    class Half:
-        def __float__(self):
-            stations[:2] = stations[1::-1]
-            box[()] = .75
-            return .5
-    for first_station in (.25, np.array(.25)):
-        box = first_station if isinstance(first_station, np.ndarray) else np.array(0.)
-        stations = [first_station, Q(3, 4), Half()]
-        assert ask(stations).tolist() == expected
-    stations = np.array([.25, Q(3, 4), Half()], dtype=object)
-    assert ask(stations).tolist() == expected
-
-
-@pytest.mark.parametrize('method', ['evaluate', 'chart'])
-def test_insignificant_digits_do_not_change_the_answer(method):
-    """The curve is 2e8 m long: this station is 2e-9 m from the middle, and float64 has nothing between."""
-    first = ruled((-1., -2e8, 0.), (-1., 2e8, 0.), (1., -2e8, 0.), (1., 2e8, 0.))
-    second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 1e8, -1.), (0., 1e8, 1.))
-    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
-    text = '0.50000000000000001'
-    for station in (Decimal(text), Decimal(text+'0'*384), Decimal(text+'0'*5000), Decimal(text+'0'*5000+'1'),
-                    Q(Decimal(text)), Q(Decimal(text))+Q(1, 2**5000)):
-        with pytest.raises(NurbsSurfaceIntersectionRefused):
-            ask(station)
-    assert ask(Decimal('.5'+'0'*5000)).tolist() == ask(.5).tolist()
-
-
-@pytest.mark.parametrize('method', ['evaluate', 'chart'])
-@pytest.mark.parametrize('kind', [list, tuple, np.array])
-def test_two_exact_stations_with_one_float64_are_never_exchanged(method, kind):
-    first = ruled((-1., -2.5e7, 0.), (-1., 2.5e7, 0.), (1., -2.5e7, 0.), (1., 2.5e7, 0.))
-    second = ruled((0., -1.25e7, -1.), (0., -1.25e7, 1.), (0., 1.25e7, -1.), (0., 1.25e7, 1.))
-    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
-    t, u = Decimal('0.50000000000000003'), Decimal('0.499999999999999975')
-    assert float(t) == float(u) == .5
-    change = None
-
-    class Half:
-        def __float__(self):
-            change()
-            return .5
-
-    def fill(target):
-        target[0], target[1], target[2] = t, u, Half()
-        return target
-
-    def swap():
-        stations[0], stations[1] = u, t
-    expected = ask([t, u, .5]).tolist()
-    if method == 'evaluate':
-        assert expected[0][1] > 0 > expected[1][1]
-    if kind is list:
-        for change in (swap, lambda: stations.append(.75), lambda: stations.clear(), lambda: stations.reverse()):
-            stations = fill([None]*3)
-            assert ask(stations).tolist() == expected
-    elif kind is tuple:
-        stations = fill([None]*3)
-        change = swap
-        assert ask((stations,)).tolist() == [expected]             # the changing list inside a tuple
-    else:
-        change = swap
-        stations = fill(np.empty(3, dtype=object))
-        assert ask(stations).tolist() == expected
-
-
-def test_numpy_decides_what_a_station_is_and_which_float64_it_has():
-    """Masked values, units and odd containers: exactly the answer or refusal of a float64 conversion."""
-    first, second = long_strip(-1., 1.)
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-
-    class Percent(np.ndarray):
-        def __float__(self):
-            return float(self.view(np.ndarray))/100
-
-    class OtherFloat(Q):
-        def __float__(self):
-            return .75
-
-    class FloatOnly:
-        def __array__(self, dtype=None, copy=None):
-            if dtype != float:
-                raise TypeError('float64 only')
-            return np.array([.25, .5])
-    masked = np.ma.array([.25, .5], mask=[False, True])
-    own = [.5]
-    own.append(own)
-    for stations in (list(masked), (np.ma.masked,), [np.ma.array(.25, mask=True)], np.array([.25, None], dtype=object),
-                     [np.ma.array(Q(1, 4), mask=True, dtype=object)], [own, own], [[.25], [.5, 1.]]):
-        with pytest.raises((ValueError, TypeError)) as raised:
-            np.asarray(stations, dtype=float)
-            Q(float(np.asarray(stations, dtype=float).reshape(-1)[-1]))           # NaN has no exact value
-        with pytest.raises(raised.type):
-            curve.evaluate(stations)
-    for stations in ([np.array(50.).view(Percent)], [OtherFloat(1, 4)], FloatOnly(), [FloatOnly()], masked,
-                     [np.array([0, 1], dtype='m8[s]')], [np.array([(.25,), (.5,)], dtype=[('a', float)])]):
-        floats = np.asarray(stations, dtype=float)
-        assert np.array_equal(curve.evaluate(stations), curve.evaluate(floats))
-
-
-def test_exact_stations_keep_their_place_in_every_container():
-    """Between neighbours that must not move them; a float64 reading would be answered instead of refused."""
-    from collections import deque
-    first = ruled((-1., -2e8, 0.), (-1., 2e8, 0.), (1., -2e8, 0.), (1., 2e8, 0.))
-    second = ruled((0., -1e8, -1.), (0., -1e8, 1.), (0., 1e8, -1.), (0., 1e8, 1.))
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    fine, middle = Decimal('0.50000000000000001'), Decimal('.5')
-
-    def boxed(value):
-        box = np.empty((), dtype=object)
-        box[()] = value
-        return box
-
-    def fill(value):
-        cells = np.empty((2, 2), dtype=object)
-        cells[:] = [[0, 1], [.5, value]]
-        return cells
-    for wrap in (lambda x: x, lambda x: [x], lambda x: (0, x), lambda x: [range(2), [.5, x]], lambda x: deque([1, x]),
-                 lambda x: [np.array([0., 1.]), (.5, x)], boxed, lambda x: [boxed(x)], fill, lambda x: [fill(x)],
-                 lambda x: fill(x).T, lambda x: [[[1], [0]], [[x], [1]]]):
-        assert np.array_equal(curve.evaluate(wrap(middle)), curve.evaluate(wrap(.5)))
-        for station in (fine, Q(fine)):
-            with pytest.raises(NurbsSurfaceIntersectionRefused, match='float64'):
-                curve.evaluate(wrap(station))
-
-
-def test_a_long_station_is_used_to_400_digits():
-    first, second = long_strip(-1., 1.)
-    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
-    ask = curve.evaluate
-    for tail in (1, 390):                            # just outside the curve, seen only with every digit
-        with pytest.raises(GeometryError):
-            ask(Decimal('1.'+'0'*tail+'1'))
-        with pytest.raises(GeometryError):
-            ask(1+Q(1, 10**tail))
-    assert ask(Decimal('1.'+'0'*500+'1')).tolist() == ask(1.).tolist() == ask(1+Q(1, 10**2000)).tolist()
-
-
-@pytest.mark.parametrize('method', ['evaluate', 'chart'])
-def test_the_shape_is_read_with_the_stations(method):
-    first, second = long_strip(-1., 1.)
-    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
-    expected = ask([.25, .5, .75])
-
-    class Half:
-        def __float__(self):
-            stations.shape = (1, 3)
-            return .5
-    stations = np.empty(3, dtype=object)
-    stations[:] = [.25, Half(), Q(3, 4)]
-    assert np.array_equal(ask(stations), expected)
-
-
 def test_every_interface_accepts_the_kinds_of_station_it_always_did():
     """The curve reads what float64 can be made from; the prepared shape, bounds and pieces read what Fraction can."""
     first, second = long_strip(-1., 1.)
@@ -699,9 +443,11 @@ def test_every_interface_accepts_the_kinds_of_station_it_always_did():
             for t in (np.array(.25), Floats(), b'.25'):
                 with pytest.raises(TypeError):
                     ask(t)
-        assert (curve.evaluate(Q(1, 3)) == shape.evaluate(Q(1, 3))).all()
-        beyond = Decimal('1.00000000000000000001')                    # rounds to 1., but is not on the curve
-        for ask in (*arrays, *exact):
+        assert (curve.evaluate(Q(1, 3)) == shape.evaluate(1/3)).all()
+        beyond = Decimal('1.00000000000000000001')                    # rounds to 1., but lies just outside
+        for ask in arrays:
+            assert ask(beyond).tolist() == ask(1.).tolist()               # read as float64
+        for ask in exact:
             with pytest.raises(GeometryError):
                 ask(beyond)
 

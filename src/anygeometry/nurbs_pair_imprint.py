@@ -176,7 +176,7 @@ def candidate_pair(model,handles,policy,qualification,*,require_cells):
             {Q(i,len(curve.owner.segments)) for i in range(len(curve.owner.segments)+1)})
         trace_edges,mappings = [],[]
         with candidate.transaction():
-            vertices = [candidate.add_point(*map(float,point)) for point in curve.evaluate([float(t) for t in stations[:-1]])]
+            vertices = [candidate.add_point(*map(float,point)) for point in curve.evaluate(stations[:-1])]
             vertices.append(vertices[0])
             for a,b,v,w in zip(stations,stations[1:],vertices,vertices[1:]):
                 check()
