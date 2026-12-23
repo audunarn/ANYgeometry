@@ -1,8 +1,8 @@
-"""No test file sets mpmath's global working precision; a precision is held in a scope that restores it.
+"""No test file sets the global working precision of mpmath or decimal; a precision is held in a scope that restores it.
 
 ``test_certified_hydrostatics_ch3_query`` left it at 30 digits, and 8 cases of ``test_r4_fold_station`` that
 need 60 then failed when they ran later in the same process. Four modules also set it at import, so the last
-one collected decided the precision of all of them.
+one collected decided the precision of all of them. ``test_k6_fold_bound`` left decimal at 60 digits.
 """
 import ast
 from pathlib import Path
@@ -15,7 +15,7 @@ RESTORES = {"test_s1_corner_oracle.py"}
 
 
 def precision_assignments(source):
-    """Lines that assign ``prec`` or ``dps`` of something imported from mpmath (decimal contexts are not)."""
+    """Lines that assign ``prec`` or ``dps`` of something imported from mpmath or of ``getcontext()``."""
     tree = ast.parse(source)
     names = set()
     for node in ast.walk(tree):
@@ -34,6 +34,8 @@ def precision_assignments(source):
                 owner = owner.value
             if isinstance(owner, ast.Name) and owner.id in names:
                 lines.append(node.lineno)
+            elif isinstance(owner, ast.Call) and getattr(owner.func, "id", getattr(owner.func, "attr", "")) == "getcontext":
+                lines.append(node.lineno)
     return sorted(lines)
 
 
@@ -41,7 +43,7 @@ def test_no_test_file_sets_the_global_precision():
     found = {path.relative_to(HERE).as_posix(): lines for path in sorted(HERE.rglob("*.py"))
              if path.name not in RESTORES
              and (lines := precision_assignments(path.read_text(encoding="utf-8-sig")))}
-    assert found == {}, "hold the precision in `with mpmath.workdps(n):` or in a fixture around one"
+    assert found == {}, "hold the precision in `with mpmath.workdps(n):`, `with localcontext() as c:` or a fixture"
 
 
 @pytest.mark.parametrize("source,lines", [
@@ -51,6 +53,8 @@ def test_no_test_file_sets_the_global_precision():
     ("import pytest\nm = pytest.importorskip('mpmath')\nm.iv.prec = 9", [3]),
     ("import mpmath as mp\nwith mp.workdps(30):\n    x = mp.mp.dps", []),
     ("import mpmath, decimal\nwith decimal.localcontext() as context:\n    context.prec = 60", []),
+    ("from decimal import getcontext\ngetcontext().prec = 60", [2]),
+    ("import decimal\nx = decimal.getcontext().prec\ndecimal.getcontext().prec = x", [3]),
 ])
-def test_the_scan_finds_mpmath_assignments_only(source, lines):
+def test_the_scan_finds_global_assignments_only(source, lines):
     assert precision_assignments(source) == lines
