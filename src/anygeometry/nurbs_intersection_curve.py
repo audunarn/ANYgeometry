@@ -211,11 +211,19 @@ class NurbsSurfaceIntersectionCurve:
                 bank[key] = shape
         return shape
 
-    def evaluate(self,parameters):
+    def _stations(self,parameters):
+        """Shape and exact values, detached from the caller's objects before any caller check can run."""
+        from types import SimpleNamespace
+        from .nurbs_surface_intersection._source import Limits,NurbsSurfaceIntersectionRefused
         values = np.asarray(parameters,dtype=object)
+        if values.size > Limits.read(SimpleNamespace(**dict(self.qualification_values))).max_trace_segments:
+            raise NurbsSurfaceIntersectionRefused('source curve evaluation batch limit exhausted')
+        return values.shape,tuple(exact_parameter(value) for value in values.reshape(-1))
+
+    def evaluate(self,parameters):
+        size,stations = self._stations(parameters)
         with intersection_curve_operation():
-            output = np.asarray(self._shape().evaluate(tuple(values.reshape(-1))),dtype=float)
-            return output.reshape(values.shape+(3,))
+            return np.asarray(self._shape().evaluate(stations),dtype=float).reshape(size+(3,))
 
     def derivative(self,parameters):
         values = np.asarray(parameters,dtype=float)
@@ -257,11 +265,10 @@ class NurbsSurfaceIntersectionCurve:
         return self.bounds(end,end)
 
     def chart(self,parameters):
-        values = np.asarray(parameters,dtype=object)
+        size,stations = self._stations(parameters)
         surface = self.surface                 # bound before any caller check runs
         with intersection_curve_operation():
-            output = np.asarray(self._shape().chart_many(surface,tuple(values.reshape(-1))),dtype=float)
-            return output.reshape(values.shape+(2,))
+            return np.asarray(self._shape().chart_many(surface,stations),dtype=float).reshape(size+(2,))
 
     def chart_enclosure(self,parameter):
         return self.chart_box(parameter,parameter)

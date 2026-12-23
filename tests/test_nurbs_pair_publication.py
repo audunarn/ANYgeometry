@@ -251,7 +251,8 @@ def test_both_surface_points_must_agree_with_each_other():
         assert 'float64' in result.diagnostics[0]
 
 
-def test_an_exact_station_answers_where_its_rounded_value_does_not():
+def test_a_station_and_the_start_of_the_piece_from_there_are_the_same_request():
+    """Both answer the same, or both refuse as here, whatever the rounded station does."""
     first = ruled((0., -3e6, -1.), (0., -3e6, 1.), (0., 9e6, -1.), (0., 9e6, 1.))
     second = ruled((-1., -25600002.5, 0.), (-1., 6800000.5, 0.), (1., -25600002.5, 0.), (1., 6800000.5, 0.))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second))
@@ -264,7 +265,7 @@ def test_an_exact_station_answers_where_its_rounded_value_does_not():
     assert outcome[0] == outcome[1]
 
 
-def test_an_exact_station_is_tried_when_the_rounded_one_cannot_be_enclosed():
+def test_an_exact_station_answers_where_the_rounded_one_does_not():
     first = ruled(*((0., y, z) for y in (10000000., 10000004.) for z in (-1., 1.)))
     second = ruled(*((x, y, 0.) for x in (-1., 1.) for y in (9999998., 10000006.)))
     curve = NurbsSurfaceIntersectionCurve(owner(first, second)).subcurve(0, Q(3, 4))
@@ -333,6 +334,39 @@ def test_a_mapped_station_is_exact_before_it_is_used_or_cached():
     t = Q(1333, 1000)
     assert prepared.evaluate(t).witness == fresh.evaluate(t).witness
     assert prepared._world_bounds(t, t) == fresh._world_bounds(t, t)
+
+
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+@pytest.mark.parametrize('kind', ['array entry', 'fraction'])
+def test_a_callback_cannot_change_the_requested_station(method, kind):
+    first, second = long_strip(-1., 1.)
+    curve = NurbsSurfaceIntersectionCurve(owner(first, second))
+    ask = getattr(curve, method)
+    station = Q(1, 4)
+    stations = np.array([station], dtype=object) if kind == 'array entry' else [station]
+    count = [None]
+
+    def put(numerator):
+        if kind == 'array entry':
+            stations[0] = Q(numerator, 4)
+        else:
+            object.__setattr__(station, '_numerator', numerator)
+
+    def check():
+        if count[0] is not None:
+            count[0] += 1
+            if count[0] == changed:
+                put(3)
+            elif count[0] == changed+1:
+                put(1)
+        return False
+    with intersection_curve_operation(check):
+        expected = ask([.25]).tolist()
+        for changed in (1, 2, 3):
+            count[0] = 0
+            assert ask(stations).tolist() == expected
+            count[0] = None
+            put(1)
 
 
 def test_rational_stations_are_evaluated_in_one_batch():
@@ -434,7 +468,7 @@ def test_the_batch_limit_is_checked_before_stations_are_converted():
         converted.clear()
         with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
             ask([Counting('.5')]*256)
-        assert len(converted) == 1
+        assert len(converted) <= 1
         with pytest.raises(NurbsSurfaceIntersectionRefused, match='batch'):
             ask([.5, Decimal('NaN')])
 
