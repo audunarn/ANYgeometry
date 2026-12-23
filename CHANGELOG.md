@@ -7,10 +7,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 - `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
   (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
   section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
-  a shell whose bore walls face into the material is reported as inconsistently oriented (it had the volume 80 for a box of 48), and a
+  a shell whose bore walls, or the plate that closes a hole, face into the material is reported as inconsistently oriented (a bored
+  box of 48 had the volume 80; with a closing plate two errors cancelled and the volume was right, and is now refused), and a
   shell whose cap holes are merely stored the other way is accepted. A shell in which a face with holes has an arc, a spline, a
   retained line or another edge or surface without moments is read as stored, as before. Holes stored against their
-  outer loops give bit-identical results.
+  outer loops give bit-identical results. The first moments of a face with section edges and a hole take up to about a second longer
+  (the direction is then kept).
 - NURBS x NURBS queries refuse and exclude faster. The search stops at the first cell that can no longer be
   split, because from there only a refusal is possible; the reason now says how many cells were not examined
   (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90

@@ -36,7 +36,8 @@ def closed_shell(model, faces) -> list[str]:
 
     Also connected through shared edges (review B1-P5 round 1: two components oriented independently
     would add with opposite signs). A hole bounds its face against the outer loop whichever way it is
-    stored, so a hole stored in the outer loop's direction is read reversed (``_holes_with_outer``)."""
+    stored, so a hole stored in the outer loop's direction is read reversed (``_holes_with_outer``);
+    ``GeometryError`` when a hole's direction cannot be certified."""
     faces = list(faces)
     with_outer = _holes_with_outer(model, faces)
     uses: dict = {}

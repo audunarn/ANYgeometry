@@ -480,7 +480,8 @@ def test_a_section_edge_that_ends_beside_its_vertex_keeps_the_direction(gap, wid
 @pytest.mark.parametrize("sections", [0, 1])
 @pytest.mark.parametrize("gap, width", [(4e-4, 1e-4), (0., 1e-4)])
 def test_chart_curves_that_end_beside_each_other_keep_the_direction(sections, gap, width):
-    """The same on a NURBS face: chart segments, or a section edge and chart segments, that miss each other by ``gap``."""
+    """The same on a NURBS face: chart segments, or a section edge and chart segments, that miss each other by ``gap``. The
+    function alone: validation accepts only far smaller gaps in the chart."""
     from dataclasses import replace
     from types import SimpleNamespace
     from anygeometry.face_moments import winding_with_outer

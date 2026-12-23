@@ -757,7 +757,6 @@ def winding_with_outer(model, face) -> tuple:
 
 def _straight_area(model, face, loop):
     """The exact signed area (up to one positive factor per face) of a loop of straight edges, else None."""
-    from fractions import Fraction
     from .surfaces import Plane
 
     def exact(vector):
