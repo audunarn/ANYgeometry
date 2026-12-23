@@ -156,7 +156,7 @@ EDITS = ("set_document_settings", "append", "restore_topology", "restore_design"
     lambda model, other: model.restore_topology(other.topology_snapshot()),
     lambda model, other: model.restore_design(other.design_snapshot()),
 ], ids=["settings", "features", "topology", "design"])
-def test_other_edits_interrupted_while_the_hooks_are_called(edit):
+def test_other_edits_interrupted_before_and_around_their_hooks(edit):
     def case():
         model, corner, seen = plate()
         other = model.clone() if name_of(edit).startswith("restore") else None
@@ -181,6 +181,46 @@ def test_other_edits_interrupted_while_the_hooks_are_called(edit):
         (*SEND, _Announcement.__init__, GeometryModel.restore_design, GeometryModel.restore_topology,
          GeometryModel._feature_history_did_change, FeatureHistory._apply_mutation, GeometryModel._rebuild_incidence,
          GeometryModel._rebuild_structural_incidence, FeatureHistory._restore_unchecked), case)) == {False, True}
+
+
+@pytest.mark.parametrize("owned", [True, False])
+@pytest.mark.parametrize("edit", [
+    lambda history: history.append("geometry.note"),
+    lambda history: history.remove(1, cascade=True),
+    lambda history: history.update(2, parameters={"a": 2}),
+    lambda history: history.set_suppressed(1),
+    lambda history: history.restore(FeatureHistory().snapshot()),
+], ids=["append", "remove", "update", "suppress", "restore"])
+def test_a_feature_edit_is_undone_or_kept_as_a_whole(edit, owned):
+    def prepared_history():
+        model = GeometryModel()
+        history = model.features if owned else FeatureHistory()
+        history.append("geometry.note", parameters={"a": 1})
+        history.append("geometry.note", dependencies=(1,))
+        return model, history
+
+    done = prepared_history()[1]
+    edit(done)
+
+    def case():
+        model, history = prepared_history()
+        before, revision, seen = history.snapshot(), model.revision, []
+        model.add_change_hook(lambda change: seen.append(change))
+
+        def check():
+            kept = history.snapshot() != before
+            assert history.snapshot() == (done.snapshot() if kept else before)
+            assert model.revision == revision + (kept and owned)
+            assert seen == ([model.last_change_set] if kept and owned else [])
+            history.append("geometry.note")
+            return kept
+
+        return (lambda: edit(history)), check
+
+    outcomes = set(interrupted_everywhere(
+        (*SEND, _Announcement.__init__, GeometryModel._feature_history_did_change,
+         FeatureHistory._apply_mutation, FeatureHistory._restore_unchecked), case))
+    assert outcomes == ({False, True} if owned else {False})
 
 
 @MODES
