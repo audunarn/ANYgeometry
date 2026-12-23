@@ -13,6 +13,7 @@ from .exact_curves import EllipticArc, CylinderIntersectionCurve
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .errors import GeometryError
+from .nurbs import NurbsSurface
 from .material_arrangement import ArrangementPath, ArrangementPoint, _clip
 from .r4_trim_membership import trim_membership_enabled
 from .structural import Orientation
@@ -345,6 +346,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 break
             check()
             lo2, hi2 = domain_bounds[face_id]
+            if isinstance(domain.support, NurbsSurface):
+                # A patch can bulge past its boundary curves: the control net bounds all of it.
+                net = np.asarray(domain.support.controls, dtype=float).reshape(-1, 3)
+                lo2, hi2 = np.minimum(lo2, net.min(axis=0)), np.maximum(hi2, net.max(axis=0))
             tolerance = model.tolerance.effective_length(max(np.linalg.norm(hi1-lo1),np.linalg.norm(hi2-lo2)))
             if np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
                 continue

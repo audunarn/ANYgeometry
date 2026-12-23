@@ -7,7 +7,8 @@ import pytest
 
 from anygeometry import GeometryError, GeometryModel
 from anygeometry.automation import AutomationError, Command, CommandBatch, apply_plan, execute_query, plan_commands
-from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
+from anygeometry.batch_intersections import apply_intersections, plan_intersections
+from anygeometry.intersections import _edge_clear_of_face, apply_imprint, plan_imprint, query_intersection
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.predicates import IntersectionKind
 from anygeometry.structural import SheetTopologyPolicy
@@ -128,3 +129,67 @@ def test_another_refused_face_on_a_nurbs_sheet_is_kept_visible_too():
     assert not result.classified
     assert INCOMPLETE in result.diagnostics and CURVED_TRIM in result.diagnostics
     assert [round(component.witnesses[0][2], 9) for component in result.components] == [2.0]
+
+
+BULGE_KNOTS = (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)
+# Flat boundary at z = 0, the middle of the patch at z = 1.
+BULGE_NET = tuple(tuple((i / 2, j / 2, 4.0 if i == j == 1 else 0.0) for j in range(3)) for i in range(3))
+
+
+class _Derived(NurbsSurface):
+    pass
+
+
+@pytest.mark.parametrize("surface", (NurbsSurface, _Derived))
+def test_a_bulge_above_the_boundary_is_in_reach(surface):
+    def bulge(model):
+        return _bow_face(model, surface(2, 2, BULGE_KNOTS, BULGE_KNOTS, BULGE_NET))
+
+    model, member, sheet = _model((bulge, lambda m: _plate(m, z=2.0)), ((0.5, 0.5, 0.5), (0.5, 0.5, 2.5)))
+    result = query_intersection(model, member, sheet)
+    assert not result.classified and INCOMPLETE in result.diagnostics
+
+
+@pytest.mark.parametrize("policy", ("imprint", "connect"))
+def test_batch_planning_reaches_a_bulge_above_the_boundary(policy):
+    """Batch planning bounded a NURBS face by its boundary curves and skipped the member without a word."""
+    def bulge(model):
+        return _bow_face(model, NurbsSurface(2, 2, BULGE_KNOTS, BULGE_KNOTS, BULGE_NET))
+
+    model, member, sheet = _model((bulge, lambda m: _plate(m, z=2.0)), ((0.5, 0.5, 0.5), (0.5, 0.5, 2.5)))
+    revision = model.revision
+    with pytest.raises(GeometryError, match="NURBS support are not certified"):
+        plan = plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy=policy)
+        apply_intersections(model, plan, policy=policy)
+    assert model.revision == revision and not model.attachments
+
+
+def test_batch_planning_still_connects_a_member_out_of_a_nurbs_faces_reach():
+    model, member, sheet = _model((_nurbs, lambda m: _plate(m, x=5.0)), ((5.4, 0.4, 0.5), (5.4, 0.4, 1.5)))
+    plan = plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy="connect")
+    apply_intersections(model, plan, policy="connect")
+    assert model.attachments
+
+
+def test_a_far_unrelated_face_does_not_widen_another_faces_reach():
+    def wide_plate(model):
+        return _quad(model, ((0.0, 0.0, 1.0), (1e5, 0.0, 1.0), (1e5, 1.0, 1.0), (0.0, 1.0, 1.0)),
+                     Plane((0.0, 0.0, 1.0), (1e5, 0.0, 0.0), (0.0, 1.0, 0.0)))
+
+    model, member, sheet = _model((_nurbs, wide_plate), ((0.4, 0.4, 5e-8), (0.4, 0.4, 1.5)))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and INCOMPLETE not in result.diagnostics
+
+
+def test_a_very_shallow_arc_trim_is_not_cleared_by_its_rounded_box():
+    """The computed box of a circle of radius about 1.4e8 ends 3e-8 inside the curve it evaluates to."""
+    model = GeometryModel()
+    a, b, c, d = (model.add_point(x, y, 0.1991) for x, y in
+                  ((500.0, 0.5), (-500.0, 0.5), (-500.0, -0.5), (500.0, -0.5)))
+    arc = model.add_arc(a, model.add_point(0.0, 0.5, 0.2), b)
+    face = model.add_face([arc, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    on_arc = model.evaluate_edge_many(arc, [0.4999])[0]
+    below, above = (model.add_point(float(on_arc[0]), float(on_arc[1]), float(on_arc[2]) + dz)
+                    for dz in (-1e-9, 0.5))
+    probe = model.add_line(below, above)
+    assert not _edge_clear_of_face(model, probe, face)

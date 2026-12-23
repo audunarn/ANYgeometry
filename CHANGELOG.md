@@ -10,8 +10,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   then attached the member without the missing contact. The found components and kind are kept; the
   certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
   with the refusals, and imprint, connect and contact-only refuse the result. A refused face whose
-  conservative bounds are separated from the member does not count. Sheets without a NURBS face are
-  unchanged.
+  conservative bounds are separated from the member does not count. **The same omission remains on
+  sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
+- Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
+  skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
+  that contact. The control net now bounds the face, so such a plan is refused (`curve contacts on this
+  NURBS support are not certified`). A member inside the control net's box is refused even when it does
+  not touch the face.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
