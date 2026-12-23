@@ -474,9 +474,9 @@ class CoonsSurface:
 Surface = Union[Plane, Cylinder, Cone, ExtrudedSurface, RuledSurface, CoonsSurface]
 
 
-def _protect(record: object, derived: str) -> None:
+def _protect(record: object, *derived: str) -> None:
     """Make the arrays in the fields and in ``derived`` read-only and forget the cached properties."""
-    own, names = vars(record), {*(item.name for item in fields(record)), derived}
+    own, names = vars(record), {*(item.name for item in fields(record)), *derived}
     for name, value in tuple(own.items()):
         if any(isinstance(vars(base).get(name), cached_property) for base in type(record).__mro__):
             del own[name]
@@ -488,15 +488,17 @@ def _surface_copy(surface: "Surface | None") -> "Surface | None":
     """An independent copy whose arrays are read-only where the constructors above make them so.
 
     A plain deep copy loses that protection. The arrays are those in dataclass fields and the derived ones
-    ``_vector`` and, in a directrix, ``_array``; the other derived arrays are writable in every surface. The
-    value of a cached property is left out: the copy works it out again, protected as its getter makes it.
-    A surface type of the caller is copied as it is, unless it is a subclass of one of these.
+    ``_vector`` and, in a directrix, ``_array``, ``origin`` and ``normal``; the other derived arrays are private
+    and writable in every surface. The value of a cached property is left out: the copy works it out again,
+    protected as its getter makes it.
+    A surface type of the caller is copied as it is, unless it is a subclass of one of these. The argument
+    is a whole surface: a directrix on its own gets no protection.
     """
     made = deepcopy(surface)
     if isinstance(made, get_args(Surface)):
         _protect(made, "_vector")
         if isinstance(made, ExtrudedSurface):
-            _protect(made.directrix, "_array")
+            _protect(made.directrix, "_array", "origin", "normal")
     return made
 
 
