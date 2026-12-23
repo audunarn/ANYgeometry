@@ -314,6 +314,29 @@ def test_a_subscription_changed_by_an_interrupted_hook_stays(ordinary):
     assert later == [model.last_change_set]
 
 
+@MODES
+@pytest.mark.parametrize("error", [None, RuntimeError, Stop])
+def test_what_an_epoch_hook_did_to_the_replacement_log_stays(mode, error):
+    # the old code did the same, except that an interrupt put the epoch and its log back
+    epoch = new_epoch()
+    plan, policy = plan_and_policy(epoch, mode)
+    assert epoch.replacement_log()
+
+    def clear(_change):
+        epoch.begin_replacement_log()
+        if error is not None:
+            raise error
+
+    epoch.add_change_hook(clear)
+    if error is Stop:
+        with pytest.raises(Stop):
+            apply_intersections(epoch, plan, policy=policy)
+    else:
+        apply_intersections(epoch, plan, policy=policy)
+    assert epoch.replacement_log() == [] and len(epoch.faces) == 7
+    assert has_current_intersection_preparation(epoch)
+
+
 def test_an_ordinary_application_keeps_its_hook_order():
     # not an epoch: the hooks run before the receipts, as on the old code
     model = GeometryModel()

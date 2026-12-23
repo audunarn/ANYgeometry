@@ -30,13 +30,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   went back to the old revision after hooks had seen the new one, and the next edit got the same revision
   number for other geometry; a spatial index built earlier kept the undone edit. Ordinary exceptions in
   hooks, exceptions inside the transaction and refused commits behave as before.
-- **Changed result:** `apply_intersections` on a preparation epoch whose provenance is current calls the change
-  hooks last, after its receipts (decision 237 (coordinator)). A step that fails still restores the epoch,
-  but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
-  application, nor what the hook itself did, such as adding or removing a hook. The face and edge
-  preimage queries refuse inside a hook as before; the same plan applied again,
-  `has_current_intersection_preparation` and `clone_prepared_geometry` see the receipts of the finished
-  application there. A hook that changes the document, for example with `reserve_id_state`, makes these
+- **Changed result:** `apply_intersections` on a preparation epoch that is new, or whose provenance is still current,
+  calls the change hooks last, after its receipts (owner decision 242). A step that fails still restores the
+  epoch, but no hook has seen the new revision by then. A hook that is interrupted no longer undoes the
+  application, nor anything the hook itself did, such as adding or removing a hook or clearing the
+  replacement log; this is as for a hook that returns or raises an ordinary exception. The face and edge
+  preimage queries refuse inside a hook as before; the same plan applied again and
+  `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
+  copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
   receipts stale; before, the application failed. Other applications keep their order.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
