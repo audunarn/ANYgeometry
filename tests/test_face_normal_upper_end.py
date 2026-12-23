@@ -54,7 +54,7 @@ def turned(radius, angle, height):
 def round_face(kind):
     """A quarter-like patch of a cylinder or cone, on its own surface or (``coons``) on its four edges only."""
 
-    low, high = (2.0, 1.2) if kind == "cone" else (2.0, 2.0)
+    low, high = (2.0, 1.2) if "cone" in kind else (2.0, 2.0)
     start, sweep, height = 0.3, 1.4, 3.0
     model = GeometryModel()
 
@@ -66,7 +66,7 @@ def round_face(kind):
              model.add_arc(d, corner(high, 0.5, height), c), model.add_line(d, a)]
     surface = {"cylinder": lambda: Cylinder(ORIGIN, AXIS, E1, low, height, start, sweep),
                "cone": lambda: Cone(ORIGIN, AXIS, E1, low, high, height, start, sweep),
-               "coons": lambda: None}[kind]()
+               "coons": lambda: None, "coons cone": lambda: None}[kind]()
     return model, model.add_face(edges, corners=(0, 1, 2, 3), surface=surface)
 
 
@@ -249,11 +249,47 @@ def test_exact_derivative_that_is_only_rounding_is_not_used():
         assert degrees(model.face_normal(face, u, 0.0), expected) < 0.2, u
 
 
-def test_a_models_own_evaluator_is_not_bypassed():
-    class Bent(GeometryModel):
-        def face_point(self, face_id, u, v):
-            return np.array([u, v, 0.5 * v])
+def test_small_exact_derivative_above_the_rounding_is_used():
+    """1e-10 from such a corner in both directions the two parts of the derivative are of one size. A full backward
+    step sees only the first."""
 
+    model = GeometryModel()
+    origin = np.array([13.7, -8.2, 21.4])
+    a, b, c, d = (model.add_point(*(origin + p)) for p in ((0, 0, 0), (3, 0, 0.4), (3, 2, 0), (0, 2, 0)))
+    controls = tuple(tuple(map(float, origin + p)) for p in ((0, 0, 0), (1, 1.5, 0.3), (3, 0, 0.4), (3, 0, 0.4)))
+    stopping = model.add_curve(a, b, NurbsCurve(3, (0.0,) * 4 + (1.0,) * 4, controls))
+    face = model.add_face([stopping, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)], corners=(0, 1, 2, 3))
+    # The side's derivative 1e-10 before its end is 6e-10 times the last leg; the opposite side adds 1e-10 times (3, 0, 0).
+    expected = np.cross(6.0 * np.array([2.0, -1.5, 0.1]) + np.array([3.0, 0.0, 0.0]), (0.0, 2.0, -0.4))
+    expected /= np.linalg.norm(expected)
+    assert degrees(model.face_normal(face, 1.0 - 1e-10, 1e-10), expected) < 0.01
+
+
+def test_tip_of_a_cone_is_refused_not_nan():
+    model, face = flat_face("plane")
+    old = model.faces[face]
+    with model.transaction():
+        model._put_entity("face", replace(old, surface=Cone(ORIGIN, AXIS, E1, 2.0, 0.0, 3.0, 0.3, 1.4)))
+        with pytest.raises(GeometryError, match="degenerate normal"):
+            model.face_normal(face, 1.0 - 1e-9, 1.0)
+        model._put_entity("face", old)
+
+
+def test_outside_the_unit_square_the_exact_route_is_not_taken():
+    """Beyond its ends a side stays at its end point, so the exact derivative is not the shape there."""
+
+    model, face = round_face("coons cone")
+    uv = (1.0 - 1e-9, 1.5)
+    point = model.face_point(face, *uv)
+    du = point - model.face_point(face, uv[0] - STEP, uv[1])
+    dv = model.face_point(face, uv[0], 1.0) - point
+    expected = np.cross(du, dv)
+    assert np.array_equal(model.face_normal(face, *uv), expected / float(np.linalg.norm(expected)))
+
+
+@pytest.mark.parametrize("name", ("face_point", "_topology_face_point"))
+def test_a_models_own_evaluator_is_not_bypassed(name):
+    Bent = type("Bent", (GeometryModel,), {name: lambda self, face_id, u, v: np.array([u, v, 0.5 * v])})
     model = Bent()
     points = [model.add_point(*p) for p in ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))]
     face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
