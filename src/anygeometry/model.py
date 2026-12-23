@@ -1012,7 +1012,11 @@ class GeometryModel:
                     self._validate_interior_edges()
                 self._commit_transaction(journal)
             except BaseException:
-                self._rollback_transaction(journal)
+                # The edit is published when the commit detaches the journal; the hooks run after that.
+                # An interrupt raised there reaches the caller, but the published revision stays
+                # (decision 235 (coordinator)).
+                if self._transaction_journal is journal:
+                    self._rollback_transaction(journal)
                 raise
         finally:
             self._transaction_journal = None

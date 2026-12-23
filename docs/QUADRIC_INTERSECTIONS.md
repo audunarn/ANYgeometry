@@ -40,6 +40,11 @@ most two, so a branch is `s = (-B +- sqrt(B^2 - 4AC)) / (2A)` (a single rational
   surface) and `parameters_of(point)`.
 * Known limit: on some fold charts `evaluate` returns points far off the supports. `evaluate_checked(t,
   tolerance)` checks each returned point and raises on those; see [checked evaluation](CHECKED_EVALUATION.md).
+* Known limit (owner decision 244): for a curve on a cone, the exact work reads the stored cone axis as a unit
+  vector. A tilted axis is only a unit vector up to rounding, so near the tip of a long cone `evaluate` can be
+  slightly off the stored cone: up to 2.1e-8 was measured (cone height 100, pipe radius 0.0002). Axes along x, y
+  or z are not affected. A search of about 80 near-tip joints found no applied model outside the tolerance of
+  1e-10; it is a search, not a proof.
 * Serialization: a document is written at the lowest schema that holds its records. A
   `QuadricIntersectionCurve` needs schema 6, so a reader below 6 refuses it; a document with no record that
   needs schema 6 or later stays schema 5. Main reads schemas 1-14 (table in [MIGRATION.md](../MIGRATION.md)).
