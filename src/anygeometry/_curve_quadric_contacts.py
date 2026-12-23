@@ -329,11 +329,11 @@ class _Sides:
     PIECES = 256
     BOXES = 32
     MOST_BOXES = 2000       # of smaller boxes; contacts next to an intersection curve need fewer than 1,000
-    MOST_ROWS = 200000      # compared with pieces of the curve; contacts next to a side need fewer than 50,000
+    MOST_WORK = 10000000    # chords looked at, about 1 s; contacts beside a side need up to a few 100,000
 
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
         self.model, self.support, self.tolerance = model, support, tolerance
-        self.boxes = self.compared = 0
+        self.boxes = self.work = 0
         face = model.faces[face_id]
         rows = []
         for loop in (face.loop, *face.holes):
@@ -349,7 +349,6 @@ class _Sides:
                     rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
         self.boxes = 0          # what every face needs does not count
         self.replace(np.vstack(rows))
-        self.first = len(self.rows)
         self.slack = 8.0 * float(np.finfo(float).eps) * float(np.abs(self.rows[:, :6]).max())
 
     def replace(self, rows) -> None:
@@ -405,8 +404,8 @@ class _Sides:
             rows = self.rows[within]
             if not len(rows):
                 return np.inf, np.inf
-            self.compared += len(rows) + len(self.rows) - self.first      # and what the refinement added
-            if self.compared > self.MOST_ROWS:
+            self.work += 2000 + len(self.rows) // 4 + len(rows)     # numpy's calls, the filter and the comparison
+            if self.work > self.MOST_WORK:
                 raise CurveQuadricRefusal("the curve is within the tolerance of a side of the face for too long")
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
             blocking = distance - rows[:, 6] - off <= limit
@@ -423,6 +422,7 @@ class _Sides:
                 parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
                 start = row + 1
             self.replace(np.vstack((*parts, self.rows[start:])))
+            self.work += 1000 * len(coarse) + len(self.rows)
         low = float(np.min(distance - rows[:, 6])) - off
         if low <= limit and not np.array_equal(one, other):
             distance = np.maximum(*(_between(end, end, rows[:, :3], rows[:, 3:6]) for end in (one, other)))
@@ -734,14 +734,18 @@ class _Query:
                     turns.append((parameter, bound.height(place)))
             passages += [value for value in map(bound.chart.parameter, _roots(bound.level, first, last))
                          if start <= value <= stop]
-        # Far from the origin, turns within the curve's own rounding mean nothing.
-        coarse = self.rounding > 0.01 * self.tolerance
-        zero = 2.0 * self.rounding if coarse else 1.0e-6 * self.tolerance
-        path = _simple([(start, self.height(start)), *sorted(turns), (stop, self.height(stop))], zero)
-        clean = len(path) == 2 and path[0][1] * path[1][1] < 0.0 and min(abs(path[0][1]), abs(path[1][1])) > zero
-        if zero > 0.25 * self.tolerance and not clean:
-            raise CurveQuadricRefusal("the curve's own rounding hides its distance to the surface")
+        # Far from the origin the evaluated curve may lie this much to either side of the one treated here.
+        shift = self.rounding if self.rounding > 0.01 * self.tolerance else 0.0
+        zero = 1.0e-6 * self.tolerance
+        path = _simple([(start, self.height(start)), *sorted(turns), (stop, self.height(stop))], max(zero, 2.0 * shift))
         found = _events(path, sorted(passages), zero)
+        if shift:
+            clean = len(path) == 2 and path[0][1] * path[1][1] < 0.0
+            if shift > 0.125 * self.tolerance and not clean or any(
+                    [item.kind for item in found]
+                    != [item.kind for item in _events([(at, value + by) for at, value in path], None, zero)]
+                    for by in (-shift, shift)):
+                raise CurveQuadricRefusal("the curve's own rounding hides what it does at the surface")
         if not found:
             if (start, stop) != (lower, upper):
                 return []
@@ -781,7 +785,7 @@ def _events(path, passages, zero: float) -> list[QuadricContact]:
 
     A path that ends on the side it began has one touch for each dip towards the surface, also where the dip goes
     through it by less than the tolerance. A path that ends on the other side has every passage, and a touch for each
-    turn that stops short of one.
+    turn that stops short of one. Without ``passages`` only the kinds are right.
     """
 
     at = [item[0] for item in path]
@@ -801,7 +805,7 @@ def _events(path, passages, zero: float) -> list[QuadricContact]:
     found = []
     for place, (one, other) in enumerate(zip(off, off[1:])):
         if level[one] * level[other] < 0.0:
-            between = [value for value in passages if at[one] <= value <= at[other]]
+            between = [value for value in passages if at[one] <= value <= at[other]] if passages is not None else [at[one]]
             if other > one + 1:
                 crossing = at[one + 1]          # it turns on the surface itself, and goes on
             elif between:

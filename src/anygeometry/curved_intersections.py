@@ -2419,14 +2419,17 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
             here = [(contact.parameter, point, uv, residual)]
         unique.append(here[0])
         kinds.append(contact.kind)
-    for item in sampled:
+    # The other samples must lie beside the material. One is asked in any case: a face whose sides cannot be certified
+    # is refused.
+    other = [item for item in sampled if not any(lower <= item[0] <= upper for lower, upper in exact.taken)]
+    for item in other or sampled[:1]:
         try:
             inside = _inside_material_face(model, face.id, item[2], trim_loops, query_trim, item[1], tolerance)
         except TrimMembershipRefusal as error:
             if error.predicate == "query_trim_offset":
-                continue        # only this point is too close to a side for that route; the exact rule has decided it
+                break           # too close to a side for that route, and slow to find out; the exact rule has decided it
             return _query_trim_refused(edge, face, tolerance, "curve_quadric_roots", error)
-        if inside and not any(lower <= item[0] <= upper for lower, upper in exact.taken):
+        if inside and other:
             return refused("a sampled contact belongs to no exact one")
     return _point_contacts(model, edge, face, unique, frozenset(), tolerance, parameter_tolerance, count, kinds)
 

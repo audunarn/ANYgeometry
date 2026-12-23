@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import sys
 from fractions import Fraction
 
 import numpy as np
@@ -345,17 +346,17 @@ def test_a_long_arc_that_touches_where_it_is_divided(kind, curve, sweep, place, 
 def test_a_curve_that_follows_a_round_side_is_refused_in_bounded_work(kind, monkeypatch):
     # The ring of the panel's end, moved 3 tolerances sideways, is within tolerance of that end over about 0.7 rad.
     panel, compared = Panel(kind), []
-    near = contacts._Sides.near
+    between = contacts._between
 
-    def counted(self, *arguments):
-        compared.append(len(self.rows))
-        return near(self, *arguments)
+    def counted(one, other, first, last):
+        compared.append(len(first))
+        return between(one, other, first, last)
 
-    monkeypatch.setattr(contacts._Sides, "near", counted)
+    monkeypatch.setattr(contacts, "_between", counted)
     edge = panel.model.add_arc(*(panel.add(panel.on(1.0, angle) + (0.0, 3e-8, 0.0)) for angle in (0.7, 1.5, 2.4)))
     result = panel.ask(edge)
     assert result.kind.value == "unclassified" and result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
-    assert sum(compared) <= 2 * contacts._Sides.MOST_ROWS
+    assert len(compared) <= 10000 and sum(compared) <= 2 * contacts._Sides.MOST_WORK
 
 
 @pytest.mark.parametrize("domain", [(0, 1), (Fraction(1, 7), Fraction(5, 6)), (Fraction(5, 6), Fraction(1, 7))])
@@ -385,8 +386,8 @@ def test_a_member_does_not_drop_an_undecided_contact_of_one_of_its_curves():
 
 
 def test_a_face_with_many_holes_is_crossed_in_its_clear_material(monkeypatch):
-    # The sides far from the curve do not count as work.
-    monkeypatch.setattr(contacts._Sides, "MOST_ROWS", 20000)
+    # The sides far from the curve hardly count as work.
+    monkeypatch.setattr(contacts._Sides, "MOST_WORK", 200000)
     panel = Panel("cylinder")
     columns, rows = 10, 10
     holes = tuple(tuple(panel.loop(0.05 + 0.9 * i / columns, 0.05 + 0.9 * (i + 0.6) / columns,
@@ -418,6 +419,76 @@ def test_a_crossing_far_from_the_origin_is_reported(far):
     edge = model.add_arc(add(400.0, 1.4, -200.0), add(520.0, 1.5, 20.0), add(600.0, 1.6, 200.0))
     result = query_intersection(model, ("edge", edge), ("face", face))
     assert (result.kind.value, len(result.components)) == ("cross", 1)
+
+
+@pytest.mark.parametrize("beside, kind", [(2e-7, "cross"), (5e-7, "cross"), (3e-8, "unclassified")])
+@pytest.mark.parametrize("mirror", [False, True])
+def test_a_shallow_crossing_just_inside_a_side_far_from_the_origin(beside, kind, mirror):
+    # 1,000 km away rounding is 9 % of the tolerance. At this slope it moves the crossing by at most 1.5e-7 m along
+    # the surface: 2e-7 m inside the side is certain, 3e-8 m is not.
+    model, far, low, high = GeometryModel(), 1.0e6, math.pi / 6, 5 * math.pi / 6
+    add = lambda x, angle, height=0.0: model.add_point(
+        far + x, (1.0 + height) * math.cos(angle), (1.0 + height) * math.sin(angle))
+    corner = [add(0.0, low), add(1.0, low), add(1.0, high), add(0.0, high)]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], add(1.0, 1.5), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], add(0.0, 1.5), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cylinder(
+        (far, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 1.0, low, high - low))
+    angle = low + beside
+    up, along = np.array((0.0, math.cos(angle), math.sin(angle))), np.array((0.0, -math.sin(angle), math.cos(angle)))
+    ends = [np.array((far + 0.5, 0.0, 0.0)) + up + step * (along - 0.006 * up) for step in (-0.01, 0.01)]
+    edge = model.add_line(*(model.add_point(*point) for point in (ends[::-1] if mirror else ends)))
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert (result.kind.value, len(result.components)) == (kind, int(kind == "cross"))
+    if kind == "cross":
+        assert stations(result) == pytest.approx([0.5], abs=1e-5)
+
+
+@pytest.mark.parametrize("beside", [2e-3, 8e-4, 2e-4])
+def test_a_grazing_arc_that_crosses_near_a_side_is_not_refused_for_its_work(beside):
+    # It stays within tolerance of the surface along the side, and crosses 1 rad further on.
+    panel = Panel("cylinder")
+    start, middle, stop = (panel.on(1.0 - beside + lean, angle, height) for angle, lean, height in (
+        (0.8, 0.0, 0.0), (1.4, 0.0, 1e-9), (2.0, 0.0, 0.0)))
+    result = panel.ask(panel.model.add_arc(*map(panel.add, (start, middle, stop))))
+    assert result.diagnostics[-1:] != ("the curve is within the tolerance of a side of the face for too long",)
+
+
+def test_samples_that_belong_to_a_proved_contact_need_no_other_inside_test(monkeypatch):
+    from anygeometry import curved_intersections as module
+
+    panel, asked = Panel("cone"), []
+    inside = module._inside_material_face
+
+    def counted(*arguments):
+        asked.append(arguments)
+        return inside(*arguments)
+
+    monkeypatch.setattr(module, "_inside_material_face", counted)
+    # Within half a tolerance of the cone along its ruling, so nearly every sample is within tolerance.
+    normal = panel.on(0.5, 1.4, 1.0) - panel.on(0.5, 1.4)
+    bend = lambda t: panel.on(0.2 + 0.6 * t, 1.4) + (0.4e-8 + 0.4 * (t - 0.5) ** 2 * 1e-7) * normal
+    result = panel.ask(panel.curve("spline", bend))
+    assert result.kind.value == "tangent" and len(asked) == 1
+
+
+def test_a_proved_contact_that_cannot_be_projected_is_refused_by_name(monkeypatch):
+    from anygeometry import curved_intersections as module
+    from anygeometry.errors import GeometryError
+
+    panel = Panel("cylinder")
+    monkeypatch.setattr(module, "_contact_kind", lambda *arguments, **named: None)
+
+    project = module._support_projection
+
+    def fails(*arguments, **named):
+        if sys._getframe(1).f_code.co_name == "_quadric_result":       # the samples are projected as always
+            raise GeometryError("no")
+        return project(*arguments, **named)
+
+    monkeypatch.setattr(module, "_support_projection", fails)
+    result = panel.ask(panel.curve("straight", lambda t: panel.on(0.4, 1.4, 0.5 - t)))
+    assert result.kind.value == "unclassified" and result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
 
 
 def test_the_work_next_to_a_side_with_only_bounds_is_limited(monkeypatch):
