@@ -271,6 +271,27 @@ def test_epoch_hooks_run_once_in_order_and_cannot_edit(mode):
     assert len(calls) == 4
 
 
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_a_subscription_changed_by_an_interrupted_hook_stays(ordinary):
+    # the same for a transaction and an epoch application; the old code restored the epoch's hook list
+    model, later = (line()[0] if ordinary else new_epoch()), []
+
+    def interrupt(_change):
+        model.remove_change_hook(interrupt)
+        model.add_change_hook(later.append)
+        raise KeyboardInterrupt
+
+    model.add_change_hook(interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        if ordinary:
+            model.add_point(5, 5, 5)
+        else:
+            plan, policy = plan_and_policy(model)
+            apply_intersections(model, plan, policy=policy)
+    model.add_point(6, 6, 6)
+    assert later == [model.last_change_set]
+
+
 def test_an_ordinary_application_keeps_its_hook_order():
     # not an epoch: the hooks run before the receipts, as on the old code
     model = GeometryModel()
