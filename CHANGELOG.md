@@ -15,10 +15,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   also stands for any other contact within 1/256 of the curve's parameter range from the end, so a second crossing
   that close, 0.4 m or less from the end of a 100 m line, is not reported on its own. A curve that only
   grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
-  cannot be settled, such as a contact within rounding of the tolerance from a side, is `UNCLASSIFIED` with
-  `curve_quadric_contact_refused` and a reason. So is a spline of degree above 20 for which the samples find no
-  contact. A crossing that was reported once and rightly named keeps its numbers. A spline against a cylinder has a
-  route of its own and is unchanged.
+  cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
+  an edge: a contact that only the very edge of the face comes within tolerance of, a curve that follows a side
+  within tolerance for a long way, one that comes too close to the tip of a cone, a touch so far from the origin that
+  rounding exceeds an eighth of the tolerance, and a spline of degree above 20 for which the samples find no contact.
+  A crossing that was reported once and rightly named keeps its numbers. A member that touches such a face is still
+  answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or refuses. A spline
+  against a cylinder has a route of its own and is unchanged.
 - **Changed behaviour:** `origin` and `normal` of a `BezierDirectrix` or `EllipseDirectrix`, and so `profile_origin`
   and `profile_normal` of an `ExtrudedSurface`, are read-only in every model, new ones included (owner decision
   261). A direct write now raises `ValueError: assignment destination is read-only`. It used to pass silently and

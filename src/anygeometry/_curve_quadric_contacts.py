@@ -329,7 +329,7 @@ class _Sides:
     PIECES = 256
     BOXES = 32
     MOST_BOXES = 2000       # of smaller boxes; contacts next to an intersection curve need fewer than 1,000
-    MOST_ROWS = 400000      # compared with pieces of the curve; contacts next to a side need fewer than 200,000
+    MOST_ROWS = 200000      # compared with pieces of the curve; contacts next to a side need fewer than 50,000
 
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
         self.model, self.support, self.tolerance = model, support, tolerance
@@ -347,8 +347,15 @@ class _Sides:
             for before, after in zip(sides, sides[1:] + sides[:1]):
                 if tuple(before[-1, 3:6]) != tuple(after[0, :3]):
                     rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
-        self.rows = np.vstack(rows)
         self.boxes = 0          # what every face needs does not count
+        self.replace(np.vstack(rows))
+        self.first = len(self.rows)
+        self.slack = 8.0 * float(np.finfo(float).eps) * float(np.abs(self.rows[:, :6]).max())
+
+    def replace(self, rows) -> None:
+        self.rows = rows
+        self.middle = 0.5 * (rows[:, :3] + rows[:, 3:6])
+        self.reach = 0.5 * np.linalg.norm(rows[:, 3:6] - rows[:, :3], axis=1) + rows[:, 6]
 
     def pieces(self, edge_id: int) -> int:
         curve = type(self.model.edges[edge_id].curve)
@@ -389,28 +396,33 @@ class _Sides:
         ``limit``. The second holds because the distance to one straight chord is greatest at an end of the piece.
         """
 
-        for _ in range(12):
-            rows = self.rows
-            self.compared += len(rows)
+        centre, off = 0.5 * (one + other), off + self.slack
+        around = 0.5 * float(np.linalg.norm(other - one)) + off + limit
+        for attempt in range(13):
+            # Chords further away than this cannot matter.
+            within = np.flatnonzero(np.sum((self.middle - centre) ** 2, axis=1)
+                                    <= ((self.reach + around) * (1.0 + 1.0e-9) + self.slack) ** 2)
+            rows = self.rows[within]
+            if not len(rows):
+                return np.inf, np.inf
+            self.compared += len(rows) + len(self.rows) - self.first      # and what the refinement added
             if self.compared > self.MOST_ROWS:
-                raise CurveQuadricRefusal("the curve follows a side of the face within the tolerance")
+                raise CurveQuadricRefusal("the curve is within the tolerance of a side of the face for too long")
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
             blocking = distance - rows[:, 6] - off <= limit
             coarse = np.flatnonzero(blocking & (rows[:, 6] > rows[:, 10]))
             # A close chord that is already fine decides, whatever the others would give.
-            if not len(coarse) or np.any(blocking & (rows[:, 6] <= rows[:, 10])) and not np.array_equal(one, other):
+            if attempt == 12 or not len(coarse) or (
+                    np.any(blocking & (rows[:, 6] <= rows[:, 10])) and not np.array_equal(one, other)):
                 break
             parts, start = [], 0
-            for row in coarse:
-                pieces = min(self.PIECES, 1 + ceil((2.0 * rows[row, 6] / rows[row, 10]) ** 0.5))
-                if self.pieces(int(rows[row, 7])) == self.BOXES:
-                    pieces = 8
-                parts += [rows[start:row], self._divided(int(rows[row, 7]), rows[row, 8], rows[row, 9], pieces)]
+            for row in within[coarse]:
+                edge_id, first, last = int(self.rows[row, 7]), self.rows[row, 8], self.rows[row, 9]
+                pieces = 8 if self.pieces(edge_id) == self.BOXES else (
+                    min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / self.rows[row, 10]) ** 0.5)))
+                parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
                 start = row + 1
-            self.rows = np.vstack((*parts, rows[start:]))
-        else:
-            rows = self.rows
-            distance = _between(one, other, rows[:, :3], rows[:, 3:6])
+            self.replace(np.vstack((*parts, self.rows[start:])))
         low = float(np.min(distance - rows[:, 6])) - off
         if low <= limit and not np.array_equal(one, other):
             distance = np.maximum(*(_between(end, end, rows[:, :3], rows[:, 3:6]) for end in (one, other)))
@@ -527,7 +539,8 @@ class _Query:
         self.model, self.edge, self.face_id, self.tolerance = model, edge, face_id, tolerance
         straight = type(edge.curve) in (Straight, LineRange)
         # The evaluated curve is this close to the one treated here.
-        self.rounding = 0.0 if straight else _rounding(model, edge)
+        self.rounding = _rounding(model, edge) if not straight else 4.0 * float(np.finfo(float).eps) * max(
+            float(np.abs(model.vertex_position(item)).max()) for item in (edge.start, edge.end))
         self.bend = 0.0 if straight else _bend_bound(model, edge)
         self.support = _Support(surface)
         self.bounds = [self.support.bind(chart) for chart in charts]
@@ -554,8 +567,6 @@ class _Query:
         groups = [(stretch, *group) for stretch in stretches for group in self.groups(stretch)]
         if not groups:
             return QuadricContacts(())
-        if self.rounding > 0.01 * self.tolerance:
-            raise CurveQuadricRefusal("the curve's own rounding hides its distance to the surface")
         ends = [end for end in (0.0, 1.0)
                 if any(lower <= end <= upper for _stretch, lower, upper, _inside in groups) and self.reaches(end)]
         found = [QuadricContact(IntersectionKind.TOUCH_POINT, end, end, end) for end in ends]
@@ -723,8 +734,13 @@ class _Query:
                     turns.append((parameter, bound.height(place)))
             passages += [value for value in map(bound.chart.parameter, _roots(bound.level, first, last))
                          if start <= value <= stop]
-        zero = 1.0e-6 * self.tolerance
+        # Far from the origin, turns within the curve's own rounding mean nothing.
+        coarse = self.rounding > 0.01 * self.tolerance
+        zero = 2.0 * self.rounding if coarse else 1.0e-6 * self.tolerance
         path = _simple([(start, self.height(start)), *sorted(turns), (stop, self.height(stop))], zero)
+        clean = len(path) == 2 and path[0][1] * path[1][1] < 0.0 and min(abs(path[0][1]), abs(path[1][1])) > zero
+        if zero > 0.25 * self.tolerance and not clean:
+            raise CurveQuadricRefusal("the curve's own rounding hides its distance to the surface")
         found = _events(path, sorted(passages), zero)
         if not found:
             if (start, stop) != (lower, upper):

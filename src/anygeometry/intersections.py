@@ -3942,6 +3942,7 @@ def _query_member_material(
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
     from ._curve_plane_contacts import CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE
+    from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED
     from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE, edge_clear_of_face
     from .r4_trim_membership import trim_membership_enabled
 
@@ -3990,9 +3991,9 @@ def _query_member_material(
                     refused.append((edge.id, face_id))
                     # A face without a (u, v) inverse was never answered at all: the
                     # contacts with the other faces must not stand as the result.
-                    # The same holds for a contact with a flat face that was found but not settled.
-                    if (CURVE_FACE_WITHOUT_INVERSE in local.diagnostics
-                            or CURVE_PLANE_CONTACT_REFUSED in local.diagnostics):
+                    # The same holds for a contact with a flat, cylinder or cone face that was not settled.
+                    if not {CURVE_FACE_WITHOUT_INVERSE, CURVE_PLANE_CONTACT_REFUSED,
+                            CURVE_QUADRIC_CONTACT_REFUSED}.isdisjoint(local.diagnostics):
                         face_without_inverse = True
                     continue
                 if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:

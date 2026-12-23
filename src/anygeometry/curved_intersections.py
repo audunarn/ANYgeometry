@@ -2410,7 +2410,10 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
                 here.append(item)
         if len(here) != 1 or _contact_kind(model, edge, face, here[0], parameter_tolerance) is not contact.kind:
             point = _edge_points(model, edge.id, (contact.parameter,))[0]
-            _projected, uv, residual, _normal = _support_projection(model, face.id, point, (), chart)
+            try:
+                _projected, uv, residual, _normal = _support_projection(model, face.id, point, (), chart)
+            except (GeometryError, ValueError, np.linalg.LinAlgError):
+                return refused("a proved contact could not be projected on the face")
             if residual > tolerance:
                 return refused("a proved contact could not be projected on the face")
             here = [(contact.parameter, point, uv, residual)]

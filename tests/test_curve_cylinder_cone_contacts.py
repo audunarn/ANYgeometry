@@ -372,6 +372,54 @@ def test_a_part_of_a_line_is_treated_as_a_line(kind, domain):
     assert (result.kind.value, stations(result)) == ("cross", pytest.approx(places, abs=1e-9))
 
 
+def test_a_member_does_not_drop_an_undecided_contact_of_one_of_its_curves():
+    # One arc follows the panel's end and is refused, the next one crosses the panel.
+    panel = Panel("cylinder")
+    beside = [panel.add(panel.on(1.0, angle) + (0.0, 3e-8, 0.0)) for angle in (0.7, 1.5, 2.4)]
+    middle, last = panel.add(panel.on(0.7, 2.2, 0.15)), panel.add(panel.on(0.5, 1.9, -0.3))
+    edges = [panel.model.add_arc(*beside), panel.model.add_arc(beside[-1], middle, last)]
+    assert panel.ask(edges[0]).kind.value == "unclassified" and panel.ask(edges[1]).components
+    member = panel.model.add_member(edges)
+    result = query_intersection(panel.model, ("member", member), ("face", panel.face))
+    assert result.kind.value == "unclassified" and contacts.CURVE_QUADRIC_CONTACT_REFUSED in result.diagnostics
+
+
+def test_a_face_with_many_holes_is_crossed_in_its_clear_material(monkeypatch):
+    # The sides far from the curve do not count as work.
+    monkeypatch.setattr(contacts._Sides, "MOST_ROWS", 20000)
+    panel = Panel("cylinder")
+    columns, rows = 10, 10
+    holes = tuple(tuple(panel.loop(0.05 + 0.9 * i / columns, 0.05 + 0.9 * (i + 0.6) / columns,
+                                   0.6 + 1.9 * j / rows, 0.6 + 1.9 * (j + 0.6) / rows))
+                  for i in range(columns) for j in range(rows))
+    panel.model._put_entity("face", dataclasses.replace(panel.model.faces[panel.face], holes=holes))
+    x, angle = 0.05 + 0.9 * 4.8 / columns, 0.6 + 1.9 * 6.8 / rows
+    up = panel.on(x, angle, 1.0) - panel.on(x, angle)
+    for kind in ("straight", "arc", "ellipse"):
+        bend = 0.0 if kind == "straight" else 0.05
+        result = panel.ask(panel.curve(kind, lambda t: panel.on(x, angle) + 0.4 * (t - 0.5) * up
+                                       + bend * (t - 0.5) ** 2 * np.array((1.0, 0.0, 0.0))))
+        assert (result.kind.value, len(result.components)) == ("cross", 1)
+
+
+@pytest.mark.parametrize("far", [1.2e5, 1.0e6])
+def test_a_crossing_far_from_the_origin_is_reported(far):
+    # A model in millimetres, 120 m and 1 km away, where rounding is 1 % and 10 % of the tolerance.
+    model, radius = GeometryModel(), 1000.0
+    at = lambda x, angle, height=0.0: np.array((far + x, (radius + height) * math.cos(angle),
+                                                (radius + height) * math.sin(angle)))
+    add = lambda *place: model.add_point(*at(*place))
+    low, high = math.pi / 6, 5 * math.pi / 6
+    corner = [add(0.0, low), add(1000.0, low), add(1000.0, high), add(0.0, high)]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], add(1000.0, 1.5), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], add(0.0, 1.5), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cylinder(
+        (far, 0, 0), (1, 0, 0), (0, 1, 0), radius, 1000.0, low, high - low))
+    edge = model.add_arc(add(400.0, 1.4, -200.0), add(520.0, 1.5, 20.0), add(600.0, 1.6, 200.0))
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert (result.kind.value, len(result.components)) == ("cross", 1)
+
+
 def test_the_work_next_to_a_side_with_only_bounds_is_limited(monkeypatch):
     from anygeometry.nurbs import NurbsCurve
 
