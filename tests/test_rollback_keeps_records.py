@@ -191,6 +191,10 @@ class OwnSurface:
     def notes(self):
         return {}
 
+    @property
+    def directrix(self):
+        raise RuntimeError("not for the kernel to read")
+
 
 def test_a_surface_type_of_the_caller_is_copied_as_it_is():
     surface = OwnSurface()
@@ -323,7 +327,7 @@ def test_the_faces_after_an_intersection_cannot_be_written():
 
 DIRECTRICES = {
     "Bezier": lambda: BezierDirectrix(((0, 0, 0), (1, 1, 0), (2, 0, 0))),
-    "Bezier, normal turned": lambda: BezierDirectrix(((0, 0, 0), (0, 1, 1), (0, 2, 0))),
+    "Bezier, normal turned": lambda: BezierDirectrix(((0, 0, 0), (1, 0, -1), (2, 0, 0))),
     "ellipse": lambda: EllipseDirectrix((1, 2, 3), (1, 0, 0), (0, 2, 0), 0.5, 1.0),
 }
 
@@ -338,5 +342,41 @@ def test_the_profile_plane_of_an_extruded_surface_cannot_be_written(name):
         for array in (owner.origin, owner.normal):
             with pytest.raises(ValueError, match="read-only"):
                 array[0] = 5.0
-    for array in (surface.profile_origin, surface.profile_normal, _surface_copy(surface).profile_normal):
+    copy = _surface_copy(surface)
+    for array in (surface.profile_origin, surface.profile_normal, copy.profile_origin, copy.profile_normal):
         assert not array.flags.writeable
+
+
+@dataclass(frozen=True)
+class OwnExtrusion(ExtrudedSurface):
+    """A caller's subclass with an array of its own under a name that a directrix uses as well."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        object.__setattr__(self, "origin", np.zeros(3))
+
+
+def test_only_a_directrix_has_its_origin_protected_by_a_copy():
+    surface = OwnExtrusion(DIRECTRICES["ellipse"](), (1, 1, 1))
+    copy = _surface_copy(surface)
+    assert surface.origin.flags.writeable and copy.origin.flags.writeable
+    assert not copy.directrix.origin.flags.writeable
+
+
+@pytest.mark.parametrize("name", DIRECTRICES)
+def test_an_extruded_face_cannot_be_written_on_any_route(name):
+    """An extruded face in a model: undone, restored, cloned and copied."""
+    model, _points, face = plate()
+    model.set_face_parameterization(face, ExtrudedSurface(DIRECTRICES[name](), (1, 1, 1)))
+    expected = protection(model.faces[face].parameterization)
+    assert expected["directrix.origin"] is expected["directrix.normal"] is False
+    undone(model, lambda: model.set_face_metadata(face, {"undone": True}))
+    assert protection(model.faces[face].parameterization) == expected
+    copies = [model.clone(), GeometryModel()]
+    insert_model(copies[1], model)
+    snapshot = model.topology_snapshot()
+    model.set_face_metadata(face, {"later": True})
+    model.restore_topology(snapshot)
+    for item in (model, *copies):
+        (record,) = item.faces.values()
+        assert protection(record.parameterization) == expected
