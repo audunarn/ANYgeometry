@@ -17,7 +17,7 @@ else is written here from the geometry:
   The cap (waterplane) quantities integrate the chord weights over ``z`` with the exact area element
   ``|n| / sqrt(n_x^2 + n_y^2) dt dz`` of the plane parametrised by ``(t, z)``.
 
-Accuracy: ``mpmath`` at 30 digits for the arithmetic and roots, Gauss-Legendre nodes of ``numpy`` (double
+Accuracy: ``mpmath`` at ``DPS`` digits (the caller sets them, ``with mp.workdps(ref.DPS)``) for the arithmetic and roots, Gauss-Legendre nodes of ``numpy`` (double
 precision), so the references are good to about ``1e-13`` relative, far inside the 1e-9 requests. The tests
 check the reference itself against the known closed values (H1 hydrostatics numbers of design section 1)."""
 from __future__ import annotations
@@ -25,7 +25,7 @@ from __future__ import annotations
 import mpmath as mp
 import numpy as np
 
-mp.mp.dps = 30
+DPS = 30
 
 _NODES = {}
 

@@ -20,6 +20,13 @@ from anygeometry.surfaces import (
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """Bits beyond the binary64 exponent range, for every test here and no other."""
+    with mpmath.workprec(3000):
+        yield
+
+
 def _ulp(value):
     return math.ulp(abs(value)) if value else 2.0**-1074
 
@@ -38,7 +45,6 @@ def _arguments():
 
 
 def test_platform_atan2_meets_the_stated_ulp_bound():
-    mpmath.mp.prec = 200
     worst = 0.0
     for y, x in _arguments():
         truth = mpmath.atan2(mpmath.mpf(y), mpmath.mpf(x))
@@ -51,7 +57,6 @@ def test_platform_atan2_meets_the_stated_ulp_bound():
 
 
 def _true_relative(start, sweep, x, y):
-    mpmath.mp.prec = 300
     rel = mpmath.atan2(mpmath.mpf(y), mpmath.mpf(x)) - (mpmath.mpf(start) + mpmath.mpf(sweep) / 2)
     return rel - 2 * mpmath.pi * mpmath.floor((rel + mpmath.pi) / (2 * mpmath.pi))
 
@@ -180,7 +185,6 @@ def test_a_point_at_a_zero_origin_on_the_axis_is_not_a_division_by_zero():
 
 def _exact_lift(support, point):
     """mpmath truth: the exact lift of the azimuth of the same formula on the same stored doubles."""
-    mpmath.mp.prec = 3000
     mp = [mpmath.mpf(float(v)) for v in point]
     origin, axis = ([mpmath.mpf(float(v)) for v in vec] for vec in (support.origin, support.axis))
     radial_direction = [mpmath.mpf(float(v)) for v in support.radial_direction]
@@ -340,7 +344,6 @@ def test_apex_keeps_a_cone_subclass_own_local_uv():
 
 def _exact_azimuth(support, xyz):
     """mpmath azimuth of the exact dots of the same stored doubles (a direction or radial offset)."""
-    mpmath.mp.prec = 3000
     d = [mpmath.mpf(float(v)) for v in xyz]
     x = sum(a * mpmath.mpf(float(b)) for a, b in zip(d, support.radial_direction))
     y = sum(a * mpmath.mpf(float(b)) for a, b in zip(d, support.circumferential_direction))

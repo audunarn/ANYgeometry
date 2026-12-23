@@ -19,13 +19,19 @@ from anygeometry.exact_curves import CylinderIntersectionCurve
 from anygeometry.exact_predicates import Box, Canonical, L_MAX, _BudgetExhausted
 from anygeometry.surfaces import Cylinder
 
-mp.mp.dps = 60
 _FOLD = math.asin(0.6)
 _FIRST = Cylinder(origin=(0, 0, -2), axis=(0, 0, 1), radius=1.0, height=4.0, radial_direction=(1, 0, 0))
 _SECOND = Cylinder(origin=(-2, 0, 0), axis=(1, 0, 0), radius=0.6, height=4.0, radial_direction=(0, 1, 0))
 _CHARTS = (("right_square", 0.0, _FOLD), ("left_square", _FOLD, -_FOLD), ("both_sine", -_FOLD, 2*_FOLD),
            ("right_square", 0.3, _FOLD-0.3))
 _STATIONS = (F(0), F(1, 1000), F(1, 4), F(1, 2), F(3, 4), F(999, 1000), F(1))
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """The bits of the independent references (some checks need 60 digits), for every test here and no other."""
+    with mp.workprec(320):
+        yield
 
 
 def _mp(value):
@@ -224,10 +230,8 @@ def test_both_sine_right_end_velocity_uses_the_exact_anchor():
     start = math.asin(y-r)
     sweep = math.asin(y+r)-start
     curve = CylinderIntersectionCurve(_UNIT, _cylinder((-2, y, 0), r), start, sweep, 1, parameterization="both_sine")
-    mp.mp.dps = 90
     anchor = _mp(F(start)+F(sweep))
     expected = -mp.pi/2*mp.sqrt(2*_mp(F(sweep))*(mp.sin(anchor)-mp.mpf(y))*mp.cos(anchor))
-    mp.mp.dps = 60
     velocity = fold_station_jet(Canonical(1), curve, F(1))[1][2]
     assert _mp(velocity.lo) <= expected <= _mp(velocity.hi)
 

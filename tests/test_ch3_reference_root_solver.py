@@ -13,6 +13,14 @@ CI_COEFFICIENTS = (
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _precision():
+    """For every test here and no other. 320 bits, not ``reference.DPS``: the chord check is relative to ``mp.eps``
+    and had this precision in a full run, where the last module imported used to set it."""
+    with mp.workprec(320):
+        yield
+
+
 def coefficient_hull(a, b, c):
     # Bypass Hull's data-only production import; these are synthetic numerators.
     hull = object.__new__(reference.Hull)
