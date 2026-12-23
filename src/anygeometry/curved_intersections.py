@@ -41,7 +41,7 @@ from .predicates import (
     ParameterRange,
     ParameterRegion,
 )
-from .surfaces import CoonsSurface, Cone, Cylinder, Plane, RuledSurface, _surface_derivatives_many
+from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, RuledSurface, _surface_derivatives_many
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 
@@ -1942,6 +1942,44 @@ def _r4_coincident_curve_face(model, source, edge, face, trim, tolerance, policy
         kind,dimension = IntersectionKind.DISJOINT,IntersectionDimension.NONE
     return _result(edge,face,kind,components,tolerance=tolerance,algorithm=algorithm,dimension=dimension,
                    boxes=examined())
+
+
+def edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> bool:
+    """Whether conservative boxes of an edge and a face are separated, so the two cannot meet.
+
+    Used by the member query and by batch pairing. The DISJOINT bound of ``qualified_curve_face`` for this pair alone, with two gaps of it closed: a support
+    subclass is never clear (its bound may be the boundary's only), and circle arithmetic gets a rounding
+    allowance. No bound means not clear.
+    """
+    from .nurbs import NurbsSurface
+
+    face = geometry.faces[face_id]
+    support = face.support_surface
+    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
+        return False
+    try:
+        edge_box = _curve_bounds(geometry, edge_id, 0.0, 1.0)
+        raw = geometry.conservative_face_bounds(face_id)
+        if raw is None:
+            return False
+        face_box = _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:]))
+        corners = np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper))
+        extent = feature_extent(corners)
+        # centre + radius * direction cancels: a shallow circle is evaluated outside its computed box.
+        magnitude = float(np.max(np.abs(corners)))
+        for item in (edge_id, *(use.edge for loop in (face.loop, *face.holes) for use in loop)):
+            if isinstance(geometry.edges[item].curve, Arc):
+                frame = geometry.arc_frame(item)
+                magnitude = max(magnitude, float(frame.radius) + float(np.linalg.norm(frame.center)))
+        if isinstance(support, (Cylinder, Cone)):
+            radius = max(getattr(support, name, 0.0) for name in ("radius", "radius_start", "radius_end"))
+            magnitude = max(magnitude, float(radius) + float(np.linalg.norm(support.origin)))
+        limit = (max(geometry.tolerance.effective_length(extent),
+                     geometry.tolerance.effective_surface_residual(extent))
+                 + 64.0 * float(np.finfo(float).eps) * magnitude)
+        return bool(edge_box.distance(face_box) > limit)
+    except (AttributeError, ArithmeticError, GeometryError, ValueError):
+        return False
 
 
 def qualified_curve_face(

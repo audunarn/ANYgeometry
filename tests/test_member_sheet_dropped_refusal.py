@@ -6,9 +6,10 @@ listing the plate crossing alone, and imprint/connect then attached the member w
 import pytest
 
 from anygeometry import GeometryError, GeometryModel
-from anygeometry.automation import AutomationError, Command, CommandBatch, apply_plan, execute_query, plan_commands
+from anygeometry.automation import AutomationError, Command, CommandBatch, execute_query, plan_commands
 from anygeometry.batch_intersections import apply_intersections, plan_intersections
-from anygeometry.intersections import _edge_clear_of_face, apply_imprint, plan_imprint, query_intersection
+from anygeometry.curved_intersections import edge_clear_of_face
+from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.predicates import IntersectionKind
 from anygeometry.structural import SheetTopologyPolicy
@@ -87,15 +88,16 @@ def test_incomplete_answer_cannot_be_applied(policy):
     assert not model.attachments and not model.junctions
 
 
-def test_automation_blocks_the_plan_and_names_the_refusal_in_the_query():
-    model, member, sheet = _model((_nurbs, _plate), CONTACTS["pierce"])
+@pytest.mark.parametrize("case", ("pierce", "subclass_the_staged_copy_forgets"))
+def test_automation_blocks_the_plan_and_names_the_refusal_in_the_query(case):
+    builders, ends = (((_nurbs, _plate), CONTACTS["pierce"]) if case == "pierce"
+                      else BATCH_AS_THE_QUERY["subclass_never_cleared"])
+    model, member, sheet = _model(builders, ends)
     ref = lambda item: {"model_id": str(model.model_id), "kind": item[0], "id": item[1]}
     operands = {"first": ref(member), "second": ref(sheet)}
     command = Command("join", "imprint", {**operands, "policy": "imprint"})
-    plan = plan_commands(model, CommandBatch(1, "join", model.model_id, model.revision, (command,)))
-    assert any(INCOMPLETE in item for item in plan.diagnostics)
-    with pytest.raises(AutomationError, match="BLOCKED_PLAN"):
-        apply_plan(model, plan)
+    with pytest.raises(AutomationError, match=f"UNCLASSIFIED.*{INCOMPLETE}"):
+        plan_commands(model, CommandBatch(1, "join", model.model_id, model.revision, (command,)))
     answer = execute_query(model, {"protocol_version": 1, "request_id": "q", "model_id": str(model.model_id),
                                    "expected_revision": model.revision, "operation": "intersection",
                                    "arguments": operands})
@@ -193,7 +195,7 @@ def test_a_very_shallow_arc_trim_is_not_cleared_by_its_rounded_box():
     below, above = (model.add_point(float(on_arc[0]), float(on_arc[1]), float(on_arc[2]) + dz)
                     for dz in (-1e-9, 0.5))
     probe = model.add_line(below, above)
-    assert not _edge_clear_of_face(model, probe, face)
+    assert not edge_clear_of_face(model, probe, face)
 
 
 def test_a_curved_member_is_not_told_it_misses_a_subclassed_bulge():
@@ -231,3 +233,30 @@ def test_batch_planning_reaches_a_nurbs_face_as_far_as_the_query_does():
     assert not query_intersection(model, member, sheet).classified
     with pytest.raises(GeometryError, match="NURBS support are not certified"):
         plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy="connect")
+
+
+def _wide(model):
+    """A flat NURBS strip 12000 long: the reach of a pair grows with their joint size."""
+    return _bow_face(model, NurbsSurface(1, 1, K, K, (((0.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+                                                     ((12000.0, 0.0, 0.0), (12000.0, 1.0, 0.0)))))
+
+
+def _derived_square(model):
+    return _bow_face(model, _Derived(1, 1, K, K, _square_surface().controls))
+
+
+BATCH_AS_THE_QUERY = {
+    "joint_size": ((_wide, lambda m: _plate(m, z=9600.0)), ((0.4, 0.4, 1.5e-8), (0.4, 0.4, 12000.0))),
+    "rounding_allowance": ((_nurbs, _plate), ((0.4, 0.4, 1.000001e-8), (0.4, 0.4, 1.5))),
+    "subclass_never_cleared": ((_derived_square, lambda m: _plate(m, x=5.0)), ((5.4, 0.4, 0.5), (5.4, 0.4, 1.5))),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BATCH_AS_THE_QUERY))
+@pytest.mark.parametrize("policy", ("imprint", "connect"))
+def test_batch_planning_refuses_what_the_query_cannot_answer(case, policy):
+    builders, ends = BATCH_AS_THE_QUERY[case]
+    model, member, sheet = _model(builders, ends)
+    assert not query_intersection(model, member, sheet).classified
+    with pytest.raises(GeometryError, match="NURBS support are not certified"):
+        plan_intersections(model, [model.handle(*member), model.handle(*sheet)], policy=policy)

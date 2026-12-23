@@ -14,9 +14,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
 - Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
   skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
-  that contact. The control net now bounds the face, so such a plan is refused (`curve contacts on this
-  NURBS support are not certified`). A member inside the control net's box is refused even when it does
-  not touch the face.
+  that contact. It now uses the same reach test as the member query, so such a plan is refused (`curve
+  contacts on this NURBS support are not certified`). A member inside the face's bounds is refused even
+  when it does not touch it, and a `NurbsSurface` subclass face is never ruled out.
+- Automation `imprint` refuses an answer that is not classified (`UNCLASSIFIED`) while planning.
 - A face on a subclass of `NurbsSurface` was bounded by its boundary alone, so a query could answer
   `DISJOINT` for a curve meeting its interior. Its bounds now cover the patch.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no

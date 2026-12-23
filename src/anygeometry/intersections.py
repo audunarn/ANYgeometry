@@ -45,9 +45,8 @@ from .predicates import (
     qualified_plane_plane,
     qualified_segment_segment,
 )
-from .tolerance import feature_extent
 from .transactions import ChangeSet
-from .surfaces import Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface, SurfaceProtocol
+from .surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface, SurfaceProtocol
 from .structural import ParameterRange as StructuralParameterRange
 
 __all__ = [
@@ -3935,45 +3934,6 @@ def _member_endpoint_key(use, use_index, edge, face_id, edge_endpoint):
     return face_id,vertex,member_endpoint_visit(use,use_index,edge_endpoint)
 
 
-def _edge_clear_of_face(geometry: GeometryModel, edge_id: int, face_id: int) -> bool:
-    """Whether conservative boxes of an edge and a face are separated, so the two cannot meet.
-
-    The DISJOINT bound of ``qualified_curve_face`` for this pair alone, with two gaps of it closed: a support
-    subclass is never clear (its bound may be the boundary's only), and circle arithmetic gets a rounding
-    allowance. No bound means not clear.
-    """
-    from .curved_intersections import _Bounds, _curve_bounds
-    from .nurbs import NurbsSurface
-
-    face = geometry.faces[face_id]
-    support = face.support_surface
-    if type(support) not in (Plane, Cylinder, Cone, RuledSurface, CoonsSurface, ExtrudedSurface, NurbsSurface):
-        return False
-    try:
-        edge_box = _curve_bounds(geometry, edge_id, 0.0, 1.0)
-        raw = geometry.conservative_face_bounds(face_id)
-        if raw is None:
-            return False
-        face_box = _Bounds(np.asarray(raw[:3]), np.asarray(raw[3:]))
-        corners = np.vstack((edge_box.lower, edge_box.upper, face_box.lower, face_box.upper))
-        extent = feature_extent(corners)
-        # centre + radius * direction cancels: a shallow circle is evaluated outside its computed box.
-        magnitude = float(np.max(np.abs(corners)))
-        for item in (edge_id, *(use.edge for loop in (face.loop, *face.holes) for use in loop)):
-            if isinstance(geometry.edges[item].curve, Arc):
-                frame = geometry.arc_frame(item)
-                magnitude = max(magnitude, float(frame.radius) + float(np.linalg.norm(frame.center)))
-        if isinstance(support, (Cylinder, Cone)):
-            radius = max(getattr(support, name, 0.0) for name in ("radius", "radius_start", "radius_end"))
-            magnitude = max(magnitude, float(radius) + float(np.linalg.norm(support.origin)))
-        limit = (max(geometry.tolerance.effective_length(extent),
-                     geometry.tolerance.effective_surface_residual(extent))
-                 + 64.0 * float(np.finfo(float).eps) * magnitude)
-        return bool(edge_box.distance(face_box) > limit)
-    except (AttributeError, ArithmeticError, GeometryError, ValueError):
-        return False
-
-
 def _query_member_material(
     geometry: GeometryModel,
     member: EntityHandle,
@@ -3981,7 +3941,7 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
-    from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE
+    from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE, edge_clear_of_face
     from .r4_trim_membership import trim_membership_enabled
 
     member_record = geometry.members[member.id]
@@ -4155,7 +4115,7 @@ def _query_member_material(
     # Only sheets with a NURBS face: the same loss on other sheets is left as it is until the owner decides.
     incomplete = (bool(refused) and bool(components)
                   and any(isinstance(geometry.faces[face_id].surface, NurbsSurface) for face_id in face_ids)
-                  and any(face_id is None or not _edge_clear_of_face(geometry, edge_id, face_id)
+                  and any(face_id is None or not edge_clear_of_face(geometry, edge_id, face_id)
                           for edge_id, face_id in refused))
 
     def answered(result: IntersectionResult) -> IntersectionResult:

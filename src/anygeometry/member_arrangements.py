@@ -326,6 +326,8 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     tolerances = {edge_id: model.tolerance.effective_length(float(np.linalg.norm(hi-lo)))
                   for edge_id, (lo, hi) in bounds.items()}
     split = {edge_id: {0., 1.} for edge_id in edge_ids}
+    from .curved_intersections import edge_clear_of_face
+
     contacts = []
     shared_endpoint_contacts = {}
     paired_endpoint_index = None
@@ -346,16 +348,13 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 break
             check()
             lo2, hi2 = domain_bounds[face_id]
-            surface = model.faces[face_id].surface      # not the domain's: a Coons face may borrow a NURBS chart
-            if isinstance(surface, NurbsSurface):
-                # A patch can bulge past its boundary curves: the control net bounds all of it.
-                net = np.asarray(surface.controls, dtype=float).reshape(-1, 3)
-                lo2, hi2 = np.minimum(lo2, net.min(axis=0)), np.maximum(hi2, net.max(axis=0))
-            size = max(np.linalg.norm(hi1-lo1),np.linalg.norm(hi2-lo2))
-            tolerance = model.tolerance.effective_length(size)
-            if isinstance(surface, NurbsSurface):       # as far as query_intersection looks
-                tolerance = max(tolerance, model.tolerance.effective_surface_residual(size))
-            if np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
+            tolerance = model.tolerance.effective_length(max(np.linalg.norm(hi1-lo1),np.linalg.norm(hi2-lo2)))
+            if isinstance(model.faces[face_id].surface, NurbsSurface):   # not the domain's: a Coons face may borrow a NURBS chart
+                # The member query's own reach, so a contact it cannot answer cannot be planned either. The box of
+                # the boundary curves below would miss a patch that bulges past them.
+                if edge_clear_of_face(model, edge_id, face_id):
+                    continue
+            elif np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
                 continue
             if check_pair is not None:
                 check_pair()
