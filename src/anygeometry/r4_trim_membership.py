@@ -287,12 +287,11 @@ def observing_change():
     notifies it (``deciding_document``, a save, or a lifted replay) does not reach it: a save in a hook is an
     ordinary save and a geometric decision in a hook is an ordinary decision.
     """
-    before = _persisting.get()
+    token = _persisting.set(None)
     try:
-        _persisting.set(None)       # inside the try: an interrupt may not leave the scope switched off
         yield
     finally:
-        _persisting.set(before)
+        _persisting.reset(token)
 
 
 def require_supported_model(model):

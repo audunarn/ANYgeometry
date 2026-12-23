@@ -21,6 +21,12 @@ SEND = (_Announcement.send, _Announcement.finish, observing_change.__wrapped__,
         contextlib._GeneratorContextManager.__enter__, contextlib._GeneratorContextManager.__exit__)
 
 
+def own_code(function):
+    """The code of a function and of the function ``install`` inside it."""
+    code = function.__code__
+    return [code, *(item for item in code.co_consts if getattr(item, "co_name", "") == "install")]
+
+
 def raise_at(number, functions, call):
     """Run ``call`` and raise Stop at the n-th place of the functions; False when there are fewer.
 
@@ -31,7 +37,7 @@ def raise_at(number, functions, call):
     """
     seen, last = [0], {}
     events, tool = sys.monitoring.events, 4
-    codes = [function.__code__ for function in functions]
+    codes = [code for function in functions for code in own_code(function)]
 
     def place(code):
         frame = sys._getframe(2)
@@ -137,6 +143,13 @@ def test_a_transaction_interrupted_anywhere_in_its_commit():
     assert set(interrupted_everywhere((GeometryModel._commit_transaction, _Announcement.__init__, *SEND), case)) == {0, 1}
 
 
+def name_of(edit):
+    return next(name for name in edit.__code__.co_names if name in EDITS)
+
+
+EDITS = ("set_document_settings", "append", "restore_topology", "restore_design")
+
+
 @pytest.mark.parametrize("edit", [
     lambda model, other: model.set_document_settings(units="mm"),
     lambda model, other: model.features.append("geometry.note"),
@@ -146,8 +159,7 @@ def test_a_transaction_interrupted_anywhere_in_its_commit():
 def test_other_edits_interrupted_while_the_hooks_are_called(edit):
     def case():
         model, corner, seen = plate()
-        design = edit.__code__.co_names[0] == "restore_design"
-        other = model.clone() if edit.__code__.co_names[0].startswith("restore") else None
+        other = model.clone() if name_of(edit).startswith("restore") else None
         if other is not None:
             other.move_point(corner, 6, 1)
             other.features.append("geometry.note")
@@ -157,16 +169,18 @@ def test_other_edits_interrupted_while_the_hooks_are_called(edit):
             kept = model.revision != revision
             assert seen == ([(name, model.last_change_set) for name in "ab"] if kept else [])
             if other is not None:
-                assert found(model, 5, 9) == kept and len(model.features.records) == (kept and design)
+                assert found(model, 5, 9) == kept
                 assert not model.strict_audit().issues
+            assert len(model.features.records) == (kept and name_of(edit) in ("append", "restore_design"))
             edits_go_on(model, corner)
             return kept
 
         return (lambda: edit(model, other)), check
 
-    assert True in interrupted_everywhere(
-        (*SEND, _Announcement.__init__, GeometryModel.restore_design, GeometryModel._rebuild_incidence,
-         GeometryModel._rebuild_structural_incidence, FeatureHistory._restore_unchecked), case)
+    assert set(interrupted_everywhere(
+        (*SEND, _Announcement.__init__, GeometryModel.restore_design, GeometryModel.restore_topology,
+         GeometryModel._feature_history_did_change, FeatureHistory._apply_mutation, GeometryModel._rebuild_incidence,
+         GeometryModel._rebuild_structural_incidence, FeatureHistory._restore_unchecked), case)) == {False, True}
 
 
 @MODES
