@@ -911,13 +911,11 @@ def _cached_boundary(model, face) -> Boundary:
 
 
 def moment_boundary(model, face) -> Boundary:
-    """The boundary ``face_moments`` integrates: exactly in the plane, closed to rounding level, holes against the outer loop."""
+    """The boundary ``face_moments`` integrates: exactly in the plane and closed to rounding level."""
     try:
         boundary = _cached_boundary(model, face)
     except GeometryError as error:
         raise GeometryError(f"face {face.id}: {error}") from None
-    if any(sign == boundary.signs[0] for sign in boundary.signs[1:]):
-        raise GeometryError(f"face {face.id}: a hole is stored in the direction of the outer loop; moments need it the other way")
     if not boundary.exact:
         raise GeometryError(f"face {face.id}: an edge curve lies in the plane only within the surface residual; "
                             "moments need it exactly in the plane")
@@ -925,6 +923,15 @@ def moment_boundary(model, face) -> Boundary:
         raise GeometryError(f"face {face.id}: a vertex off the plane or off its curve's end; moments need the boundary "
                             "closed to rounding level")
     return boundary
+
+
+def loops_with_outer(model, face) -> tuple:
+    """Per hole: whether it is stored in the same direction as the outer loop (``face_moments.winding_with_outer``)."""
+    try:
+        signs = _cached_boundary(model, face).signs
+    except GeometryError as error:
+        raise GeometryError(f"face {face.id}: {error}") from None
+    return tuple(sign == signs[0] for sign in signs[1:])
 
 
 def _local_axes(model, face) -> tuple:

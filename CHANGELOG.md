@@ -4,6 +4,21 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- `face_moments`, `enclosed_volume` and `hydrostatics` added a hole stored in the outer loop's direction instead of subtracting it
+  (area 1.25 instead of 0.75 for a unit square with a hole of 0.25). The direction is now decided exactly, or certified for loops with
+  section edges, and either one gives the same moments; an undecided direction is refused. `closed_shell` reads holes the same way:
+  a shell whose bore walls, or the plate that closes a hole, face into the material is reported as inconsistently oriented (a bored
+  box of 48 had the volume 80; with a closing plate two errors cancelled and the volume was right, and is now refused), and a
+  shell whose cap holes are merely stored the other way is accepted. A shell in which a face with holes has an arc, a spline, a
+  retained line or another edge or surface without moments is read as stored, as before. Holes stored against their
+  outer loops give bit-identical results. The first moments of a face with section edges and a hole take up to about a second longer
+  (the direction is then kept).
+- NURBS x NURBS queries refuse and exclude faster. The search stops at the first cell that can no longer be
+  split, because from there only a refusal is possible; the reason now says how many cells were not examined
+  (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90
+  minutes). Many close surfaces without contact are proved apart by separating planes, decided in exact
+  arithmetic on the control points (10 mm apart over 4 m: `disjoint` in 2 s, before no answer in 20 s); some
+  much smaller gaps between curved surfaces are still refused. Certified curves and their saved form are unchanged.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
@@ -24,7 +39,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   results:** such a face is now refused when its boundary crosses or comes within the length tolerance of itself, leaves the
   plane by more than the surface residual, has an end farther than the length tolerance from its vertex, or cannot be decided (work
   limits). Models holding such faces no longer load. Moments also need every such curve exactly in the plane (a model rotated by a
-  general angle validates but has no moments) and every hole stored against the outer loop. Faces that also have arcs, splines or world
+  general angle validates but has no moments). Faces that also have arcs, splines or world
   NURBS curves are sampled as before and have no moments. `strict_audit` reports a coplanar face pair with an in-plane curve as
   unclassified unless the boxes about their vertices and control points overlap by no more than the length and area tolerances.
 `pyproject.toml` on main says version 0.4.7. Neither 0.4.6 nor 0.4.7 has been tagged or

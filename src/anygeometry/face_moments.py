@@ -22,11 +22,18 @@ over the face (the waterline then crosses the iso-lines transversally; a waterli
 ``w`` inside the face leaves a square-root kink that the order-doubling estimate reports).
 Values are quadratures (the caller compares two orders), not rigorous bounds.
 
+Orientation: ``N`` follows the outer loop. A hole counts against its outer loop whichever way it is
+stored: validation prescribes its traversal only for complete section loops (``winding_with_outer``).
+
 Boundaries: straight lines and plane x NURBS section edges on plane faces, or straight lines and curves of NURBS
 surfaces lying exactly in the plane (``in_plane_curves``: the certified closed boundary, piece by piece); section edges and
 straight chart segments on NURBS faces. Anything else refuses (``GeometryError``).
 """
 from __future__ import annotations
+
+from fractions import Fraction
+import math
+import threading
 
 import numpy as np
 from ._fixed_sums import weighted_columns
@@ -699,18 +706,197 @@ def _section_level_roots(curve, coordinate: int, level: float) -> list:
 
 
 def _boundary_pieces(model, face, chart, frame):
-    """``(function, cuts, events, hull)`` per edge; ``hull``: chart points containing the piece in their box, where known
-    (else empty)."""
+    """``(function, cuts, events, hull, against)`` per edge; ``hull``: chart points containing the piece in their box, where
+    known (else empty); ``against``: the edge belongs to a hole stored in the outer loop's direction, so its contribution is
+    subtracted."""
     from .curves import has_certified_boundary
     if has_certified_boundary(model, face):
         from .in_plane_curves import moment_boundary, moment_pieces
-        return [piece for loop in moment_pieces(moment_boundary(model, face), chart, frame) for piece in loop]
+        loops = moment_pieces(moment_boundary(model, face), chart, frame)
+        return [(*piece, against) for loop, against in zip(loops, (False,) + winding_with_outer(model, face)) for piece in loop]
     pieces = []
-    for loop in (face.loop,) + tuple(face.holes):
+    loops = (face.loop,) + tuple(face.holes)
+    for index, loop in enumerate(loops):
         for item in loop:
             function, breaks, events = _edge_map(model, item, chart, frame)
-            pieces.append((function, sorted({0.0, 1.0, *breaks}), events, np.empty((0, 2))))
-    return pieces
+            pieces.append((index, function, sorted({0.0, 1.0, *breaks}), events))
+    against = (False,) + winding_with_outer(model, face)
+    return [(function, cuts, events, np.empty((0, 2)), against[index]) for index, function, cuts, events in pieces]
+
+
+def has_moment_edge(surface, curve) -> bool:
+    """Whether ``_edge_map`` integrates this edge kind on this kind of face."""
+    from .nurbs import CurveOnSurface, NurbsSurface
+    from .surfaces import Plane
+    if isinstance(curve, PlaneNurbsCurve):
+        return isinstance(surface, (Plane, NurbsSurface))
+    if isinstance(surface, Plane):
+        return isinstance(curve, Straight)
+    return (isinstance(surface, NurbsSurface) and isinstance(curve, CurveOnSurface)
+            and curve.pcurve.degree == 1 and len(curve.pcurve.controls) == 2)
+
+
+def has_hole_directions(model, face) -> bool:
+    """Whether ``winding_with_outer`` decides the face's holes: it has only edges with moments, or a boundary that
+    ``in_plane_curves`` certifies."""
+    from .curves import has_certified_boundary
+    return has_certified_boundary(model, face) or all(
+        has_moment_edge(face.surface, model.edges[item.edge].curve) for loop in (face.loop,) + tuple(face.holes) for item in loop)
+
+
+_WINDINGS: dict = {}          # everything the answer depends on -> (the keyed objects, answer)
+_WINDINGS_LOCK = threading.Lock()
+
+
+def winding_with_outer(model, face) -> tuple:
+    """Per hole of a face with moments: whether it is stored in the same direction as the outer loop.
+
+    By the signs of the loops' chart areas, each loop closed by straight pieces where its curves end beside each other.
+    Straight loops exactly in rationals; a loop with section edges by the bounds validation uses, refused (``GeometryError``)
+    when the sign is not certified; faces with in-plane curves by their certified boundary. A straight hole of exactly zero area counts as
+    against the outer loop. Certificates with section edges are cached (they take about a second, and a
+    stability sweep evaluates many waterplanes of one shell) under the geometry itself: a model's revision
+    does not change inside a transaction or on its rollback."""
+    from .curves import has_certified_boundary
+    from .surfaces import Plane
+    if not face.holes:
+        return ()
+    loops = (face.loop,) + tuple(face.holes)
+    edges = [model.edges[item.edge] for loop in loops for item in loop]
+    if not has_hole_directions(model, face):
+        raise GeometryError(f"face {face.id}: only faces with moments have certified hole directions")
+    if has_certified_boundary(model, face):
+        from .in_plane_curves import loops_with_outer
+        return loops_with_outer(model, face)
+    if not any(isinstance(edge.curve, PlaneNurbsCurve) for edge in edges):
+        return _winding_with_outer(model, face)
+    held = [face.surface] + [edge.curve for edge in edges]
+    surface = (tuple(np.concatenate((face.surface.origin, face.surface.u_vector, face.surface.v_vector)).tolist())
+               if isinstance(face.surface, Plane) else ())
+    key = (surface, tuple(map(id, held)), tuple(tuple((item.edge, item.forward) for item in loop) for loop in loops),
+           tuple((edge.start, edge.end, *model.vertices[edge.start].position.tolist(),
+                  *model.vertices[edge.end].position.tolist()) for edge in edges), model.tolerance)
+    with _WINDINGS_LOCK:
+        entry = _WINDINGS.pop(key, None)
+        if entry is not None:
+            _WINDINGS[key] = entry                                # now the most recently used
+            return entry[1]
+    entry = (held, _winding_with_outer(model, face))              # held: the ids stay theirs while cached
+    with _WINDINGS_LOCK:
+        while len(_WINDINGS) >= 4096 and key not in _WINDINGS:
+            del _WINDINGS[next(iter(_WINDINGS))]                 # the least recently used
+        _WINDINGS[key] = entry
+    return entry[1]
+
+
+def _straight_area(model, face, loop):
+    """The exact signed area (up to one positive factor per face) of a loop of straight edges, else None."""
+    from .surfaces import Plane
+
+    def exact(vector):
+        return [Fraction(float(x)) for x in vector]
+    curves = [model.edges[item.edge].curve for item in loop]
+    if any(isinstance(curve, PlaneNurbsCurve) for curve in curves):
+        return None
+    if not isinstance(face.surface, Plane):
+        ends = [[curve.pcurve.exact_point(k) for k in ((0, 1) if item.forward else (1, 0))]
+                for item, curve in zip(loop, curves)]
+        joints = [(p[1], q[0]) for p, q in zip(ends, ends[1:] + ends[:1])]        # segments may end beside each other
+        return sum(a[0] * b[1] - a[1] * b[0] for a, b in ends + joints)
+    u, v = exact(face.surface.u_vector), exact(face.surface.v_vector)
+    normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    points = [exact(model.vertices[model.oriented_start_vertex(item)].position) for item in loop]
+    return sum(normal[0] * (a[1] * b[2] - a[2] * b[1]) + normal[1] * (a[2] * b[0] - a[0] * b[2])
+               + normal[2] * (a[0] * b[1] - a[1] * b[0]) for a, b in zip(points, points[1:] + points[:1]))
+
+
+def _winding_with_outer(model, face) -> tuple:
+    from .surfaces import Plane
+    loops = (face.loop,) + tuple(face.holes)
+    areas = [_straight_area(model, face, loop) for loop in loops]
+    if None not in areas:
+        return tuple(area * areas[0] > 0 for area in areas[1:])
+    signs = []
+    if isinstance(face.surface, Plane):
+        from .section_faces import _sections_simple
+        boxes = [np.array([model.vertices[model.oriented_start_vertex(item)].position for loop in loops
+                           for item in loop], dtype=float)]
+        boxes += [np.asarray(model.edges[item.edge].curve.bounds()) for loop in loops for item in loop
+                  if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)]
+        tolerance = model.tolerance.effective_length(float(np.linalg.norm(np.ptp(np.vstack(boxes), axis=0))))
+        loose, certified = _sections_simple(model, loops, tolerance)
+    for index, (loop, exact) in enumerate(zip(loops, areas)):
+        if exact is not None:
+            signs.append((exact > 0) - (exact < 0))
+            continue
+        enclosures = (_chart_enclosures(model, face, loop) if not isinstance(face.surface, Plane) else
+                      _plane_enclosures(model, face, loop, None if loose else certified))
+        sign = next((1 if low > 0 else -1 for low, high in enclosures if low > 0 or high < 0), None)
+        if sign is None:
+            raise GeometryError(f"face {face.id}: the direction of loop {index} is not certified")
+        signs.append(sign)
+    return tuple(sign * signs[0] > 0 for sign in signs[1:])
+
+
+def _closing_area(ends) -> tuple:
+    """Bounds of the area between a loop's curves and the straight pieces that close it. Curves end beside their vertices within
+    the tolerance, and the area integral of the open path depends on the point it is taken about. ``ends``: per edge its
+    start and end in loop direction, each two intervals of coordinates about that same point."""
+    low = high = Fraction(0)
+    for (_start, p), (q, _end) in zip(ends, ends[1:] + ends[:1]):
+        for sign, a, b in ((1, p[0], q[1]), (-1, q[0], p[1])):
+            products = [sign * Fraction(x) * Fraction(y) / 2 for x in a for y in b]
+            low += min(products)
+            high += max(products)
+    return low, high
+
+
+def _chart_enclosures(model, face, loop):
+    """Ever narrower bounds of a loop's area in the chart of a NURBS face: validation's, with the loop closed."""
+    from .nurbs_section_faces import _center, _Chart, _ends, chart_loop_area
+    chart = _Chart(face.surface)
+    ends = [_ends(model, item, chart) for item in loop]
+    about = _center(ends[0][0])
+    low, high = _closing_area([[tuple((a - c, b - c) for (a, b), c in zip(rect, about)) for rect in pair] for pair in ends])
+    for level in (3, 5, 7):
+        value, bound = chart_loop_area(model, loop, face.surface, level)
+        yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+
+
+def _plane_enclosures(model, face, loop, certified):
+    """The same for a plane face, by the two certificates of validation: ``section_faces.loop_area`` on the monotone pieces
+    (``certified``, None where it has none) and that of complete section loops. A valid face has one of them."""
+    from .planar_exact import ExactPlane
+    from .plane_section_plate import _project_interval, loop_area as enclosed_area
+    from .section_faces import _Frame, loop_area
+    from .surfaces import Plane
+    world = []                                                  # per edge: its ends in loop direction, and their error
+    for item in loop:
+        edge = model.edges[item.edge]
+        if isinstance(edge.curve, PlaneNurbsCurve):
+            ends, error = edge.curve.evaluate(np.array([0., 1.])), math.sqrt(float(edge.curve._world_bound()[3]))
+        else:
+            ends, error = np.array([model.vertices[v].position for v in (edge.start, edge.end)]), 0.
+        world.append((ends if item.forward else ends[::-1], error))
+    about = model.vertices[model.oriented_start_vertex(loop[0])].position
+    if certified is not None:
+        frame = _Frame(face.surface, about)
+        ends = []
+        for points, error in world:
+            points = frame.xy(points)
+            error = 2 * error + 16 * np.finfo(float).eps * float(np.max(np.abs(points)))
+            ends.append([tuple((float(x) - error, float(x) + error) for x in point) for point in points])
+        low, high = _closing_area(ends)
+        for split in (1, 4, 16, 64):
+            pieces = {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split) for a, b in spans for k in range(split)]
+                      for edge, spans in certified.items()}
+            value, bound = loop_area(model, loop, face.surface, pieces)
+            yield Fraction(value) - Fraction(bound) + low, Fraction(value) + Fraction(bound) + high
+    exact = ExactPlane.from_plane(Plane(about, face.surface.u_vector, face.surface.v_vector))
+    low, high = _closing_area([[_project_interval(exact, tuple((Fraction(float(x)) - Fraction(error), Fraction(float(x)) + Fraction(error))
+                                                               for x in point)) for point in points] for points, error in world])
+    bounds = enclosed_area(model, loop, exact, lambda: None)
+    yield bounds[0] + low, bounds[1] + high
 
 
 # ------------------------------------------------------------------ moments
@@ -737,7 +923,7 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     # the inner coordinate s (axis) and the outer w: zeta varies most along s
     axis = 0
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h in pieces] + [piece[3] for piece in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h, _a in pieces] + [piece[3] for piece in pieces])
         extent = np.ptp(sample, axis=0)
         scores = [chart.gradient_scale(k) * float(extent[k]) for k in (0, 1)]
         axis = 0 if scores[0] >= scores[1] else 1
@@ -746,14 +932,14 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
     nodes_out, rates_out, ws_out = [], [], []
     levels, turns = [], []
     if clip:
-        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h in pieces] + [piece[3] for piece in pieces])
+        sample = np.vstack([function(np.linspace(0., 1., 17))[0] for function, _b, _e, _h, _a in pieces] + [piece[3] for piece in pieces])
         w_lo, w_hi = float(np.min(sample[:, other])), float(np.max(sample[:, other]))
         margin = 1e-9 * max(1.0, w_hi - w_lo)
         levels = chart.roots(other, 0.0, w_lo - margin, w_hi + margin)
         if isinstance(chart, _NurbsChart):
             turns = [level for level in _waterline_turns(chart.surface, frame, axis, _chart_box(model, face))
                      if w_lo - margin < level < w_hi + margin]
-    for function, cuts, events, _hull in pieces:
+    for function, cuts, events, _hull, against in pieces:
         singular = set()
         if clip:
             extra = list(events(None))
@@ -786,7 +972,7 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
             p, r, _w = function(t)
             nodes_out.append(p)
             rates_out.append(r)
-            ws_out.append(wt)
+            ws_out.append(-wt if against else wt)
     points, rates, ws = np.vstack(nodes_out), np.vstack(rates_out), np.concatenate(ws_out)
     # Green: oint G dw with G = int_0^s g dr along the inner coordinate; swapping (u, v) reverses the
     # orientation, so the outer integral changes sign (int int g du dv = -oint G_v du)

@@ -416,17 +416,13 @@ def hole_chain(along, *, curved=True):
 
 
 @pytest.mark.parametrize("along", [False, True])
-def test_a_hole_is_subtracted_or_refused_when_stored_along_the_outer_loop(along):
+def test_a_hole_is_subtracted_whichever_way_it_is_stored(along):
     outer = [((1., 0., 0.), iso(patch([(0., 0., 0.), (.5, -.5, 0.), (1., 0., 0.)]))), ((1., 1., 0.), None),
              ((0., 1., 0.), None), ((0., 0., 0.), None)]
     for chains in (outer, [(end, None) for end, _curve in outer]):         # curves on both loops, or on the hole only
         model, face = face_model(chains, holes=[hole_chain(along)])
         assert problems(model, face) == []
         whole = 1. + (1 / 6 if chains is outer else 0.)
-        if along:                                                          # validates, as on every plane face; no moments
-            with pytest.raises(GeometryError, match="direction of the outer loop"):
-                area(model, face)
-            continue
         assert area(model, face)[0] == pytest.approx(whole - 1 / 16, rel=1e-13)
 
 
@@ -610,12 +606,6 @@ def test_a_bored_box_with_in_plane_top_edges(hole):
     from anygeometry.shell_volume import closed_shell, enclosed_volume
     model, faces = box(hole=hole)
     assert not model.validate_topology()
-    if hole == "along":                                                    # a typed refusal, never a wrong volume
-        assert closed_shell(model, faces)
-        for call in (lambda: enclosed_volume(model, faces), lambda: hydrostatics(model, faces, (0., 0., .5))):
-            with pytest.raises(GeometryError):
-                call()
-        return
     assert closed_shell(model, faces) == []
     assert enclosed_volume(model, faces)["volume"] == pytest.approx(.75, rel=1e-13)
     assert hydrostatics(model, faces, (0., 0., .5))["volume"] == pytest.approx(.375, rel=1e-13)
@@ -1590,3 +1580,78 @@ def test_a_waterplane_point_may_be_a_one_row_array():
     values = [face_moments(model, face, frame, waterplane_fields, clip=True) for point in ((.5, 0., 0.), [[.5, 0., 0.]])
               for frame in (waterplane_frame(point, (1., 0., 1.)), Frame(point, (0., 1., 0.), (-1., 0., 1.)))]
     assert values[0].any() and np.array_equal(values[0], values[2]) and np.array_equal(values[1], values[3])
+
+
+def bored_box(*, curved, along=(False, False), bore_out=True):
+    """A box 4 x 4 x 4 with a bore 2 x 2 along z: volume 48. The caps' holes run along their outer loops where ``along``; the
+    bore walls' normals point into the bore (out of the material) or not. ``curved``: which edges are iso-curves of patches."""
+    model, lines = GeometryModel(), {}
+    ring = lambda low, high, z: [(low, low, z), (high, low, z), (high, high, z), (low, high, z)]  # noqa: E731
+    corners = {name: [model.add_point(*map(float, p)) for p in ring(*spec)]
+               for name, spec in {"o0": (0, 4, 0), "o1": (0, 4, 4), "i0": (1, 3, 0), "i1": (1, 3, 4)}.items()}
+    position = lambda v: tuple(model.vertices[v].position.tolist())  # noqa: E731
+
+    def edge(a, b, name):
+        key = frozenset((a, b))
+        if key not in lines:
+            bend = iso(patch([position(a), position(b)], rise=(0., 0., 1.))) if name in curved else None
+            lines[key] = model.add_line(a, b) if bend is None else model.add_curve(a, b, bend)
+        return OrientedEdge(lines[key], model.edges[lines[key]].start == a)
+
+    def ring_loop(name, forward):
+        ids = corners[name] if forward else corners[name][::-1]
+        return [edge(ids[k], ids[(k + 1) % 4], (name, frozenset((ids[k], ids[(k + 1) % 4])) == frozenset(corners[name][:2])))
+                for k in range(4)]
+    faces = []
+    for name, z, up in (("0", 0., False), ("1", 4., True)):                # outward: the top anticlockwise from above
+        hole = ring_loop("i" + name, up if along[int(name)] else not up)
+        cap = model.add_face_from_loop(ring_loop("o" + name, up), surface=Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.)))
+        model._faces[cap] = replace(model.faces[cap], holes=(tuple(hole),))  # noqa: SLF001
+        faces.append(cap)
+    for wall, out in (("o", True), ("i", not bore_out)):
+        low, high = corners[wall + "0"], corners[wall + "1"]
+        for k in range(4):
+            m = (k + 1) % 4
+            loop = [edge(low[k], low[m], (wall + "0", k == 0)), edge(low[m], high[m], None),
+                    edge(high[m], high[k], (wall + "1", k == 0)), edge(high[k], low[k], None)]
+            if not out:
+                loop = [OrientedEdge(item.edge, not item.forward) for item in reversed(loop)]
+            at = [np.array(position(v)) for v in (low[k], low[m], high[k])]
+            faces.append(model.add_face_from_loop(loop, surface=Plane(at[0], at[1] - at[0], at[2] - at[0])))
+    return model, faces
+
+
+@pytest.mark.parametrize("curved", [(), (("o1", True),), (("i1", True),), (("o1", True), ("i1", True)), (("i0", True), ("o1", True))])
+@pytest.mark.parametrize("along", [(False, False), (True, False), (False, True), (True, True)])
+def test_a_bored_box_with_in_plane_curves_reads_its_holes_one_way(curved, along):
+    """Moments and ``closed_shell`` take a hole's direction from the same place, also where only one cap has such curves."""
+    from anygeometry.hydrostatics import hydrostatics
+    from anygeometry.shell_volume import closed_shell, enclosed_volume
+    model, faces = bored_box(curved=curved, along=along)
+    assert not model.validate_topology() and closed_shell(model, faces) == []
+    assert enclosed_volume(model, faces)["volume"] == pytest.approx(48., rel=1e-12)
+    assert hydrostatics(model, faces, (0., 0., 1.))["volume"] == pytest.approx(12., rel=1e-12)
+    model, faces = bored_box(curved=curved, along=along, bore_out=False)
+    assert any("inconsistent orientation" in text for text in closed_shell(model, faces))
+    with pytest.raises(GeometryError, match="not a closed shell"):
+        enclosed_volume(model, faces)
+
+
+@pytest.mark.parametrize("along", [False, True])
+def test_a_hole_of_an_in_plane_face_is_subtracted_below_a_clip_plane_too(along):
+    from anygeometry.face_moments import winding_with_outer
+    outer = [((1., 0., 0.), iso(patch([(0., 0., 0.), (.5, -.5, 0.), (1., 0., 0.)]))), ((1., 1., 0.), None),
+             ((0., 1., 0.), None), ((0., 0., 0.), None)]
+    model, face = face_model(outer, holes=[hole_chain(along)])
+    frame = Frame((0., .5, 0.), (1., 0., 0.), (0., 1., -1.))               # zeta = (y - 1/2 + z) / sqrt(2): y < 1/2 is below
+    whole = Frame((0., 5., 0.), (1., 0., 0.), (0., 1., -1.))
+    # the hole lies above y = 1/2; below it are the half square and the bulge of 1/6
+    assert abs(face_moments(model, face, frame, waterplane_fields, clip=True)[0]) == pytest.approx((1 / 2 + 1 / 6) / math.sqrt(2.))
+    assert abs(face_moments(model, face, whole, waterplane_fields, clip=True)[0]) == pytest.approx((7 / 6 - 1 / 16) / math.sqrt(2.))
+    across = Frame((0., .625, 0.), (1., 0., 0.), (0., 1., -1.))            # y < 5/8: the hole's lower part, 3/64, is cut out
+    assert abs(face_moments(model, face, across, waterplane_fields, clip=True)[0]) == pytest.approx((5 / 8 + 1 / 6 - 3 / 64) / math.sqrt(2.))
+    assert winding_with_outer(model, model.faces[face]) == (along,)
+    hole = model.faces[face].holes[0]
+    flipped = tuple(OrientedEdge(item.edge, not item.forward) for item in reversed(hole))
+    model._faces[face] = replace(model.faces[face], holes=(flipped,))  # noqa: SLF001
+    assert winding_with_outer(model, model.faces[face]) == (not along,)
