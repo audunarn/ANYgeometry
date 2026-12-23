@@ -7,6 +7,7 @@ interrupt gave the same revision number to other geometry.
 import pytest
 
 import anygeometry.edge_subcurve_preimages as edge_owner
+import anygeometry.preparation_epochs as preparation_epochs
 from anygeometry import (GeometryError, GeometryModel, apply_intersections, clone_prepared_geometry,
                          has_current_intersection_preparation, plan_intersections,
                          query_prepared_edge_subcurve_preimages)
@@ -359,16 +360,37 @@ def test_a_method_hook_survives_a_failed_epoch_application(monkeypatch, mode, er
     plan, policy = plan_and_policy(epoch, mode)
     epoch.add_change_hook(listener.hear)
     epoch.add_change_hook(order.append)
+    hooks = epoch._change_hooks
     with monkeypatch.context() as patch:
         patch.setattr(edge_owner, "_publish_edge_subcurve_preimages", fail)
         with pytest.raises(error, match="late step"):
             apply_intersections(epoch, plan, policy=policy)
+    assert epoch._change_hooks is hooks and hooks == [listener.hear, order.append]
     assert listener.seen == order == []
     epoch.add_point(50, 50, 50)
     assert listener.seen == order == [epoch.last_change_set]
     epoch.remove_change_hook(listener.hear)
     epoch.add_point(60, 60, 60)
     assert len(listener.seen) == 1 and len(order) == 2
+
+
+@MODES
+def test_an_interrupt_after_the_last_step_gives_the_permit_back(monkeypatch, mode):
+    consume = preparation_epochs._consume_epoch
+
+    def interrupted(model):
+        consume(model)
+        raise Stop
+
+    epoch = new_epoch()
+    before, (plan, policy) = to_dict(epoch), plan_and_policy(epoch, mode)
+    with monkeypatch.context() as patch:
+        patch.setattr(preparation_epochs, "_consume_epoch", interrupted)
+        with pytest.raises(Stop):
+            apply_intersections(epoch, plan, policy=policy)
+    assert to_dict(epoch) == before
+    apply_intersections(epoch, plan, policy=policy)
+    assert prepared(epoch)                  # the old code had lost the permit, and with it the preimages
 
 
 def test_an_ordinary_application_keeps_its_hook_order():

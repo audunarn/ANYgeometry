@@ -5036,8 +5036,8 @@ def _apply_intersections(model, plan, *, policy):
         hooks=model._change_hooks
         saved_containers=[(value,list(value) if value is hooks else deepcopy(value))
                           for value in saved_state.values() if type(value) in (dict,list,set)]
-        from .preparation_epochs import _seals
-        saved_seal=_seals.get(model)
+        from .preparation_epochs import _permits,_seals
+        saved_seal,saved_permit=_seals.get(model),_permits.get(model)
     try:
         if staged_epoch:
             # The hooks are called last: a step that fails restores the owner, revision included, so
@@ -5081,6 +5081,8 @@ def _apply_intersections(model, plan, *, policy):
             model.__dict__.clear();model.__dict__.update(saved_state)
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
+            if saved_permit is None:_permits.pop(model,None)
+            else:_permits[model]=saved_permit
         raise
     if staged_epoch and model.revision!=before:
         _notify_hooks(model,hooks,model._last_change_set)
