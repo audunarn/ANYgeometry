@@ -9,10 +9,13 @@ import numpy as np
 import pytest
 
 from anygeometry import GeometryError, GeometryModel
+from anygeometry.audit import AuditCode
 from anygeometry.automation import AutomationError, Command, CommandBatch, apply_plan, plan_commands
 from anygeometry.cleaner import apply_repair, propose_repair, review_geometry, validate_repair_plan
 from anygeometry.hydrostatics import float_at, hydrostatics
 from anygeometry.operations import transform
+from anygeometry.overlaps import find_coplanar_overlaps
+from anygeometry.surfaces import Plane
 
 from test_face_moments import box
 
@@ -62,14 +65,29 @@ def test_hydrostatics_after_two_edits_in_one_transaction_and_its_commit():
     assert volume(model, faces) == pytest.approx(1.5, rel=1e-12)
 
 
-def test_hydrostatics_after_an_edit_that_the_model_refuses():
+def test_hydrostatics_after_a_commit_that_the_model_refuses():
     model, faces, _place = box((1., 1., 1.))
+    revision, reached = model.revision, []
     with pytest.raises(GeometryError):
         with model.transaction():
             transform(model, MIRROR)
-            volume(model, faces)
-            model.move_point(next(iter(model.vertices)), 5., 5., 5.)  # leaves a face without a plane
+            reached.append(volume(model, faces))
+            model.set_face_surface(faces[0], Plane((0., 0., 9.), (1., 0., 0.), (0., 1., 0.)))
+            reached.append("end of the body")                         # refused at the commit
+    assert reached == [pytest.approx(.5, rel=1e-12), "end of the body"]
+    assert model.revision == revision
     assert volume(model, faces) == pytest.approx(.5, rel=1e-12)
+
+
+def test_hydrostatics_in_a_change_hook_sees_the_committed_edit():
+    model, faces, _place = box((1., 1., 1.))
+    volume(model, faces)
+    seen = []
+    model.add_change_hook(lambda change: seen.append((change.revision_after, volume(model, faces))))
+    with model.transaction():
+        transform(model, MIRROR)
+        volume(model, faces)
+    assert seen == [(model.revision, pytest.approx(.5, rel=1e-12))]
 
 
 def test_the_shell_cache_still_serves_repeated_calls(monkeypatch):
@@ -94,6 +112,53 @@ def test_the_shell_cache_still_serves_repeated_calls(monkeypatch):
     again = [hydrostatics(model, faces, (0., 0., z)) for z in (.2, .5, .8)]
     assert len(calls) == 2                                            # the committed entry is still right
     assert [r["volume"] for r in again] == [r["volume"] for r in first]
+
+
+# ------------------------------------------------------------------ the spatial index
+
+
+def overlap_area(model, **kwargs):
+    return sum(item.area for item in find_coplanar_overlaps(model, **kwargs))
+
+
+@pytest.mark.parametrize("indexed_before", [True, False])
+@pytest.mark.parametrize("route", ["all", "face_ids", "changed_aabbs"])
+def test_overlaps_inside_a_transaction_are_those_of_the_edited_geometry(route, indexed_before):
+    model = GeometryModel()
+    first, second = (model.add_plate(model.add_points([(x, 0, 0), (x + 1, 0, 0), (x + 1, 1, 0), (x, 1, 0)]))
+                     for x in (0., 10.))
+    chosen = {"all": {}, "face_ids": {"face_ids": (first, second)},
+              "changed_aabbs": {"changed_aabbs": [(0., 0., 0., 2., 1., 0.)]}}[route]
+    if indexed_before:
+        assert overlap_area(model, **chosen) == 0
+    near = np.eye(4)
+    near[0, 3] = -9.5
+    with pytest.raises(Abort):
+        with model.transaction():
+            transform(model, near, [("face", second)])
+            assert overlap_area(model, **chosen) == pytest.approx(.5, rel=1e-9)
+            raise Abort
+    assert overlap_area(model, **chosen) == 0
+    transform(model, near, [("face", second)])
+    assert overlap_area(model, **chosen) == pytest.approx(.5, rel=1e-9)
+
+
+def test_a_changed_region_audit_needs_a_committed_model():
+    # on the old code: no issue inside the transaction, although the moved line crosses the other one
+    model = GeometryModel()
+    a, b = model.add_points([(0, -1, 0), (0, 1, 0)])
+    model.add_line(a, b)
+    model.add_line(*model.add_points([(9, 0, 0), (11, 0, 0)]))
+    before = model.last_change_set
+    model.spatial_candidates((8, -2, -1), (12, 2, 1))
+    with model.transaction():
+        model.move_point(a, 10, -1)
+        model.move_point(b, 10, 1)
+        inside = model.audit_changed_region(before)
+        assert not inside.clean and not inside.completed
+        assert [item.code for item in inside.issues] == [AuditCode.CHECK_FAILED]
+    after = model.audit_changed_region(model.last_change_set)
+    assert after.completed and len(after.issues) == 1 and after.issues[0].code is not AuditCode.CHECK_FAILED
 
 
 # ------------------------------------------------------------------ plans: cleaner

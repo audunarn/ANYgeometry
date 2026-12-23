@@ -4242,6 +4242,8 @@ class _StrictAuditState:
         self.audit_junction_geometry()
 
     def run_changed(self, change_set: ChangeSet) -> None:
+        if self.model._transaction_journal is not None:  # noqa: SLF001 - decision 234
+            raise GeometryError("changed-region audit requires a committed model")
         if change_set.revision_after != self.model.revision:
             raise GeometryError(
                 "changed-region audit requires the ChangeSet for the current model revision"

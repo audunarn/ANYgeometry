@@ -8,8 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   when a transaction is open or was rolled back (owner decision 234). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
   transaction that mirrored it, or after its rollback. The cache is now neither read nor written while a
-  transaction is open; calls outside transactions give the same numbers at the same speed, calls inside
-  one compute the shell every time.
+  transaction is open; calls outside transactions give the same numbers and still use the cache, calls
+  inside one compute the shell every time.
 - **Changed result:** plans are made and applied on committed geometry only. `propose_repair`,
   `validate_repair_plan` and `apply_repair` of the cleaner refuse with a `GeometryError` while a
   transaction is open, and a review made inside one gives no right to a plan afterwards. `plan_commands`
@@ -17,6 +17,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   geometry was accepted: a snap limited to 0.01 moved a point by 0.6, and a "delete edges up to 1.5 m"
   batch deleted a 3 m edge. `apply_plan` inside a transaction used to end in `INTERNAL_ERROR` after
   it had changed the model.
+- **Changed result:** `find_coplanar_overlaps` inside a transaction finds the overlaps of the edited
+  geometry; it searched the index of the committed geometry and could miss them. `audit_changed_region`
+  inside a transaction is a blocker (`CHECK_FAILED`), not a clean report on the last commit.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS
   route does not take (a planar face without a stored `Plane`, such as one built from four lines; ruled,
