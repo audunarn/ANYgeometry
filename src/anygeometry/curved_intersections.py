@@ -46,6 +46,7 @@ from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
     CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
+from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED, CurveQuadricRefusal, quadric_contacts
 
 
 @dataclass(frozen=True, slots=True)
@@ -2071,6 +2072,21 @@ def qualified_curve_face(
     exact_on_support = _curve_exactly_on_support(
         model, edge.id, face.id, tolerance
     )
+    # Against a cylinder or cone the contacts of these curves are known exactly, so "clear" needs no samples.
+    exact, exact_refusal = None, None
+    if not exact_on_support:
+        try:
+            exact = quadric_contacts(model, edge.id, face.id, tolerance)
+        except CurveQuadricRefusal as error:
+            exact_refusal = error
+        if exact is not None and not exact.contacts:
+            return _result(
+                edge, face, IntersectionKind.DISJOINT,
+                tolerance=tolerance,
+                algorithm="curve_quadric_roots",
+                diagnostics=("certified_curve_face_disjoint",),
+                separation=exact.separation,
+            )
     try:
         chart = _plane_chart(model, face.id)
         trim_loops = _support_trim_loops(model, face.id)
@@ -2267,6 +2283,14 @@ def qualified_curve_face(
             boxes=1 if exact_on_support else count,
         )
 
+    if exact_refusal is not None:
+        return _result(
+            edge, face, IntersectionKind.UNCLASSIFIED,
+            tolerance=tolerance,
+            algorithm="curve_quadric_roots",
+            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, str(exact_refusal)),
+            boxes=count,
+        )
     candidates: list[tuple[float, np.ndarray, np.ndarray, float]] = []
     for previous, current in zip(samples, samples[1:]):
         sign_change = previous[4] == 0.0 or current[4] == 0.0 or previous[4] * current[4] < 0.0
@@ -2288,6 +2312,9 @@ def qualified_curve_face(
         if current[3] <= tolerance and current[3] <= before[3] and current[3] <= after[3]:
             candidates.append((current[0], current[1], current[2], current[3]))
     candidates.sort(key=lambda item: item[0])
+    if exact is not None:
+        return _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart,
+                               tolerance, parameter_tolerance, count)
     # Samples can step over a touch or a shallow pair of crossings. Against a
     # flat face the contacts of these curves are proved instead.
     try:
@@ -2342,20 +2369,88 @@ def qualified_curve_face(
             boxes=count,
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
+    return _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
+
+
+def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,
+                    parameter_tolerance, count):
+    """The exact contacts with a cylinder or cone face; one that was sampled once, and named rightly, keeps its sample."""
+
+    def refused(reason):
+        return _result(
+            edge, face, IntersectionKind.UNCLASSIFIED,
+            tolerance=tolerance,
+            algorithm="curve_quadric_roots",
+            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, reason),
+            boxes=count,
+        )
+
+    sampled = [item for item in candidates if item[3] <= tolerance]
+    unique, kinds = [], []
+    for contact in exact.contacts:
+        reach = parameter_tolerance if contact.kind is IntersectionKind.TOUCH_POINT else 0.0
+        here = []
+        for item in sampled:
+            if not contact.lower - reach <= item[0] <= contact.upper + reach:
+                continue
+            if here and abs(item[0] - here[-1][0]) <= parameter_tolerance:
+                if item[3] < here[-1][3]:
+                    here[-1] = item
+            else:
+                here.append(item)
+        if len(here) != 1 or _contact_kind(model, edge, face, here[0], parameter_tolerance) is not contact.kind:
+            point = _edge_points(model, edge.id, (contact.parameter,))[0]
+            _projected, uv, residual, _normal = _support_projection(model, face.id, point, (), chart)
+            if residual > tolerance * (1.0 + 1.0e-6):
+                return refused("a proved contact could not be projected on the face")
+            here = [(contact.parameter, point, uv, residual)]
+        unique.append(here[0])
+        kinds.append(contact.kind)
+    for item in sampled:
+        if any(lower <= item[0] <= upper for lower, upper in exact.taken):
+            continue
+        try:
+            inside = _inside_material_face(model, face.id, item[2], trim_loops, query_trim, item[1], tolerance)
+        except TrimMembershipRefusal:
+            continue            # the exact rule has decided this point; there is nothing to compare it with
+        if inside:
+            return refused("a sampled contact belongs to no exact one")
+    return _point_contacts(model, edge, face, unique, frozenset(), tolerance, parameter_tolerance, count, kinds)
+
+
+def _contact_kind(model, edge, face, contact, parameter_tolerance, touches=frozenset()):
+    """The kind of a sampled contact by the curve's direction there, ``None`` where it has none."""
+
+    parameter, _point, uv, _residual = contact
+    tangent = _curve_derivative(model, edge.id, parameter)
+    _surface_point, du, dv = _surface_point_derivatives(model, face.id, uv)
+    normal = np.cross(du, dv)
+    tangent_length = float(np.linalg.norm(tangent))
+    normal_length = float(np.linalg.norm(normal))
+    if (
+        not np.isfinite(tangent_length)
+        or not np.isfinite(normal_length)
+        or tangent_length <= np.finfo(float).tiny
+        or normal_length <= np.finfo(float).tiny
+    ):
+        return None
+    tangential = abs(float(tangent @ normal)) <= (
+        model.tolerance.angular * tangent_length * normal_length
+    )
+    endpoint = min(parameter, 1.0 - parameter) <= parameter_tolerance
+    return IntersectionKind.TANGENT if parameter in touches or tangential and not endpoint else (
+        IntersectionKind.TOUCH_POINT if tangential or endpoint else IntersectionKind.CROSS
+    )
+
+
+def _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count, proved=None):
+    """The point answer for a list of contacts; ``proved`` gives their kinds where they are known."""
+
     components = []
     kinds = []
-    for parameter, point, uv, residual in unique:
-        tangent = _curve_derivative(model, edge.id, parameter)
-        _surface_point, du, dv = _surface_point_derivatives(model, face.id, uv)
-        normal = np.cross(du, dv)
-        tangent_length = float(np.linalg.norm(tangent))
-        normal_length = float(np.linalg.norm(normal))
-        if (
-            not np.isfinite(tangent_length)
-            or not np.isfinite(normal_length)
-            or tangent_length <= np.finfo(float).tiny
-            or normal_length <= np.finfo(float).tiny
-        ):
+    for index, (parameter, point, uv, residual) in enumerate(unique):
+        kind = _contact_kind(model, edge, face, unique[index], parameter_tolerance, touches)
+        if kind is None:
             return _result(
                 edge,
                 face,
@@ -2366,14 +2461,7 @@ def qualified_curve_face(
                 boxes=count,
                 subdivisions=count - 1,
             )
-        tangential = abs(float(tangent @ normal)) <= (
-            model.tolerance.angular * tangent_length * normal_length
-        )
-        endpoint = min(parameter, 1.0 - parameter) <= parameter_tolerance
-        kind = IntersectionKind.TANGENT if parameter in touches or tangential and not endpoint else (
-            IntersectionKind.TOUCH_POINT if tangential or endpoint else IntersectionKind.CROSS
-        )
-        kinds.append(kind)
+        kinds.append(kind if proved is None else proved[index])
         certificate = _certificate(
             "curve_surface_subdivision",
             tolerance,

@@ -1,0 +1,694 @@
+"""Where a line, spline, arc or elliptic arc comes within tolerance of a cylinder or cone face, with nothing missed.
+
+Sampling a curve cannot show that it stays clear between two samples. Put into
+the equation of a cylinder or cone, these curves give a polynomial, so the
+places where they enter and leave the tolerance band around the surface are
+polynomial roots, which are isolated exactly. A stretch within the band is then
+cut by the real sides and holes of the face, with bounds that hold between
+points, and what is left is counted: one ``CROSS`` for a passage, one
+``TANGENT`` for a dip towards the surface and back, one ``TOUCH_POINT`` for a
+curve end. What cannot be decided is refused, never called clear.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from math import atan, atan2, ceil, cos, hypot, isqrt, pi, sin, sqrt, tan
+
+import numpy as np
+
+from ._curve_plane_contacts import SAMPLE_STEP, _bend_bound, _rounding
+from .analytic_roots import isolate_real_roots
+from .curves import Arc, Spline, Straight
+from .errors import GeometryError
+from .exact_curves import EllipticArc
+from .exact_predicates import exact_cross, exact_vector
+from .line_ranges import LineRange
+from .predicates import IntersectionKind
+from .surfaces import Cone, Cylinder
+
+
+# Diagnostic of a contact left undecided.
+CURVE_QUADRIC_CONTACT_REFUSED = "curve_quadric_contact_refused"
+
+MAX_DEGREE = 8          # of a spline; the polynomials have twice the degree and their cost grows quickly
+NARROW = 16             # a radius of fewer tolerances than this is no surface to speak of
+ROOT_WIDTH = Fraction(1, 2 ** 60)
+_BITS = 100             # irrational circle data are carried as rationals this fine
+
+
+class CurveQuadricRefusal(GeometryError):
+    """A contact of a curve and a cylinder or cone face that could not be settled."""
+
+
+# ---------------------------------------------------------------- polynomials, coefficients by ascending power
+
+def _times(first, second):
+    result = [Fraction(0)] * (len(first) + len(second) - 1)
+    for i, a in enumerate(first):
+        if a:
+            for j, b in enumerate(second):
+                result[i + j] += a * b
+    return result
+
+
+def _plus(first, second, factor=1):
+    size = max(len(first), len(second))
+    first, second = (list(row) + [Fraction(0)] * (size - len(row)) for row in (first, second))
+    return [a + factor * b for a, b in zip(first, second)]
+
+
+def _slope(polynomial):
+    return [power * value for power, value in enumerate(polynomial)][1:] or [Fraction(0)]
+
+
+def _at(polynomial, place):
+    value = Fraction(0)
+    for coefficient in reversed(polynomial):
+        value = value * place + coefficient
+    return value
+
+
+def _roots(polynomial, lower, upper):
+    """Middles of the isolated roots in a closed interval; none of a constant."""
+
+    if lower >= upper or not any(polynomial[1:]):
+        return []
+    return [(root.lower + root.upper) / 2
+            for root in isolate_real_roots(polynomial, interval=(lower, upper), tolerance=ROOT_WIDTH)]
+
+
+def _fine(value: Fraction, scale: Fraction) -> Fraction:
+    """``value`` to within ``scale / 2**_BITS``, with a short denominator."""
+
+    shift = _BITS - (scale.numerator.bit_length() - scale.denominator.bit_length())
+    unit = Fraction(2) ** shift
+    return Fraction(round(value * unit)) / unit
+
+
+def _fine_root(value: Fraction) -> Fraction:
+    shift = 2 * _BITS + abs(value.numerator.bit_length() - value.denominator.bit_length())
+    return Fraction(isqrt(value.numerator * value.denominator << (2 * shift)), value.denominator << shift)
+
+
+# ---------------------------------------------------------------- the curve
+
+@dataclass(frozen=True, slots=True)
+class _Chart:
+    """A piece of the curve as ``rows / weights``, polynomials in ``s`` from ``first`` to ``last``."""
+
+    rows: tuple          # three polynomials, one for each coordinate
+    weights: list
+    first: Fraction
+    last: Fraction
+    turn: tuple | None = None       # (centre angle, sign, start angle, sweep) of a circular piece
+
+    def parameter(self, place) -> float:
+        if self.turn is None:
+            return float(place)
+        centre, sign, start, sweep = self.turn
+        return min(1.0, max(0.0, (centre + sign * 2.0 * atan(float(place)) - start) / sweep))
+
+    def place(self, parameter: float) -> Fraction:
+        if self.turn is None:
+            value = Fraction(parameter)
+        else:
+            centre, sign, start, sweep = self.turn
+            value = Fraction(tan(0.5 * sign * (start + sweep * parameter - centre)))
+        return min(self.last, max(self.first, value))
+
+
+def _bezier_chart(points) -> _Chart:
+    from .r4_support_events import bezier_power
+
+    power = bezier_power(tuple(points))
+    return _Chart(tuple(zip(*power)), [Fraction(1)], Fraction(0), Fraction(1))
+
+
+def _turning_charts(centre, across, along, start: float, sweep: float) -> list[_Chart]:
+    """``centre + across cos(x) + along sin(x)`` for ``x`` from ``start`` over ``sweep``, in pieces of at most 2 rad."""
+
+    pieces = max(1, ceil(abs(sweep) / 2.0))
+    sign = 1.0 if sweep > 0.0 else -1.0
+    charts = []
+    for index in range(pieces):
+        middle = start + sweep * (index + 0.5) / pieces
+        half = atan2(sin(middle), cos(middle)) / 2.0
+        flip = -1 if abs(half) > pi / 4.0 else 1
+        if flip < 0:
+            half -= pi / 2.0 if half > 0.0 else -pi / 2.0
+        # A rational rotation next to the middle; the angle it really turns by is what counts.
+        ratio = Fraction(round(tan(half) * 2 ** 30), 2 ** 30)
+        middle += 2.0 * (atan(float(ratio)) - half)
+        cosine, sine = flip * (1 - ratio * ratio) / (1 + ratio * ratio), flip * 2 * ratio / (1 + ratio * ratio)
+        near = tuple(cosine * a + sine * b for a, b in zip(across, along))
+        side = tuple(int(sign) * (cosine * b - sine * a) for a, b in zip(across, along))
+        ends = [Fraction(tan(0.5 * sign * (start + sweep * (index + step) / pieces - middle))) for step in (0, 1)]
+        # With s = tan(half the angle): cos = (1 - s^2) / (1 + s^2), sin = 2 s / (1 + s^2).
+        rows = tuple([c + a, 2 * b, c - a] for c, a, b in zip(centre, near, side))
+        charts.append(_Chart(rows, [Fraction(1), Fraction(0), Fraction(1)], *ends, (middle, sign, start, sweep)))
+    return charts
+
+
+def curve_charts(model, edge) -> list[_Chart] | None:
+    """The curve the stored numbers define, or ``None`` for a kind that is not handled here."""
+
+    curve = edge.curve
+    if type(curve) is Straight:
+        return [_bezier_chart(exact_vector(model.vertex_position(item)) for item in (edge.start, edge.end))]
+    if type(curve) is LineRange:
+        return [_bezier_chart(exact_vector(curve.exact_point(end)) for end in (0, 1))]
+    if type(curve) is Spline:
+        points = model._spline_points(edge)  # noqa: SLF001
+        return [_bezier_chart(map(exact_vector, points))] if len(points) <= MAX_DEGREE + 1 else None
+    if type(curve) is EllipticArc:
+        return _turning_charts(*map(exact_vector, (curve.center, curve.u_vector, curve.v_vector)),
+                               float(curve.start_angle), float(curve.sweep_angle))
+    if type(curve) is not Arc:
+        return None
+    from .curved_intersections import _exact_circumcircle
+
+    circle = _exact_circumcircle([model.vertex_position(item) for item in (edge.start, curve.via_vertex, edge.end)])
+    if circle is None:
+        return None
+    centre, radial, _square, axis, axis_square = circle
+    scale = max(map(abs, (*centre, *radial)))
+    length = _fine_root(axis_square)
+    along = (value / length for value in exact_cross(axis, radial))
+    return _turning_charts(*(tuple(_fine(value, scale) for value in row) for row in (centre, radial, along)),
+                           0.0, float(model.arc_frame(edge.id).sweep))
+
+
+# ---------------------------------------------------------------- the surface
+
+class _Support:
+    """A cylinder or cone as ``rho = r(z)``, and the polynomials of a curve chart against it."""
+
+    def __init__(self, surface) -> None:
+        self.origin, self.axis = exact_vector(surface.origin), exact_vector(surface.axis)
+        self.square = sum(value * value for value in self.axis)
+        if type(surface) is Cone:
+            self.radius = Fraction(surface.radius_start)
+            self.slope = (Fraction(surface.radius_end) - self.radius) / Fraction(surface.height)
+        else:
+            self.radius, self.slope = Fraction(surface.radius), Fraction(0)
+        self.lean = _fine(_fine_root(1 + self.slope * self.slope), Fraction(1)) if self.slope else Fraction(1)
+        axis = np.asarray([float(value) for value in self.axis])
+        self.unit = axis / np.linalg.norm(axis)
+        self.base = np.asarray([float(value) for value in self.origin])
+
+    def bind(self, chart: _Chart) -> _Bound:
+        weights = chart.weights
+        rows = [_plus(row, weights, -start) for row, start in zip(chart.rows, self.origin)]
+        height = [Fraction(0)]
+        for row, value in zip(rows, self.axis):
+            height = _plus(height, row, value)
+        square = [Fraction(0)]
+        for row in rows:
+            square = _plus(square, _times(row, row))
+        square = _plus(square, _times(height, height), -1 / self.square)       # rho^2 w^2
+        radius = _plus([self.radius * value for value in weights], height, self.slope / self.square)    # r w
+        return _Bound(chart, square, radius, _plus(square, _times(radius, radius), -1), float(self.lean))
+
+    def radius_at(self, point) -> float:
+        return float(self.radius) + float(self.slope) * float((point - self.base) @ self.unit)
+
+
+@dataclass(frozen=True, slots=True)
+class _Bound:
+    """One chart against the surface: ``rho^2 w^2``, ``r w`` and ``(rho^2 - r^2) w^2``."""
+
+    chart: _Chart
+    square: list
+    radius: list
+    level: list
+    lean: float
+
+    def shifted(self, by: Fraction):
+        """``rho^2 - (r + by)^2``, times ``w^2``."""
+
+        weights = self.chart.weights
+        twice = _times(_plus([2 * value for value in self.radius], weights, by), weights)
+        return _plus(self.level, twice, -by)
+
+    def state(self, out, inn, by: Fraction, place) -> int:
+        """1 or -1 beyond the band outside or inside, 0 within it."""
+
+        weight, radius = _at(self.chart.weights, place), _at(self.radius, place)
+        if radius + by * weight <= 0 or _at(out, place) > 0:
+            return 1
+        return -1 if radius - by * weight > 0 and _at(inn, place) < 0 else 0
+
+    def turns(self, lower, upper):
+        """Where ``rho^2 - r^2`` turns."""
+
+        weights = self.chart.weights
+        return _roots(_plus(_times(_slope(self.level), weights), _times(self.level, _slope(weights)), -2), lower, upper)
+
+    def height(self, place) -> float:
+        """Signed distance to the surface (to its tangent cone line, on the near side)."""
+
+        weight = _at(self.chart.weights, place)
+        rho = sqrt(max(0.0, float(_at(self.square, place) / weight ** 2)))
+        reach = rho + float(_at(self.radius, place) / weight)
+        if reach <= 0.0:
+            return hypot(rho, reach)
+        return float(_at(self.level, place) / weight ** 2) / reach / self.lean
+
+
+# ---------------------------------------------------------------- the sides and holes
+
+class _Sides:
+    """The boundary of a face as chords in space that know how far the boundary leaves them.
+
+    Rows: start (3), end (3), margin, edge, its two parameters, the margin aimed at.
+    """
+
+    PIECES = 256
+    BOXES = 32
+
+    def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
+        self.model, self.support, self.tolerance = model, support, tolerance
+        face = model.faces[face_id]
+        rows = []
+        for loop in (face.loop, *face.holes):
+            first = len(rows)
+            for oriented in loop:
+                pieces = self.pieces(oriented.edge)
+                ends = (0.0, 1.0) if oriented.forward else (1.0, 0.0)
+                rows.append(self._divided(oriented.edge, *ends, pieces))
+            # Sides that do not evaluate to the same corner are joined, so that every loop is closed.
+            sides = rows[first:]
+            for before, after in zip(sides, sides[1:] + sides[:1]):
+                if tuple(before[-1, 3:6]) != tuple(after[0, :3]):
+                    rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
+        self.rows = np.vstack(rows)
+
+    def pieces(self, edge_id: int) -> int:
+        curve = type(self.model.edges[edge_id].curve)
+        return 1 if curve in (Straight, LineRange) else self.PIECES if curve in (Spline, Arc, EllipticArc) else self.BOXES
+
+    def _divided(self, edge_id: int, first: float, last: float, pieces: int):
+        from .curved_intersections import _curve_bounds, _edge_points
+
+        edge = self.model.edges[edge_id]
+        parameters = np.linspace(first, last, pieces + 1)
+        points = np.asarray(_edge_points(self.model, edge_id, parameters))
+        aim = 1.0e-3 * self.tolerance
+        if type(edge.curve) in (Straight, LineRange):
+            margin = np.zeros(pieces)
+        elif type(edge.curve) in (Spline, Arc, EllipticArc):
+            rounding = _rounding(self.model, edge)
+            margin = np.full(pieces, _bend_bound(self.model, edge) * ((last - first) / pieces) ** 2 / 8.0 + rounding)
+            aim = rounding + max(aim, rounding)
+        else:
+            # Any other curve is somewhere in its box.
+            boxes = [_curve_bounds(self.model, edge_id, *sorted(pair)) for pair in zip(parameters, parameters[1:])]
+            margin = np.asarray([np.linalg.norm(np.maximum(box.upper, np.maximum(one, other))
+                                                - np.minimum(box.lower, np.minimum(one, other)))
+                                 for box, one, other in zip(boxes, points, points[1:])])
+            if not np.all(np.isfinite(margin)):
+                raise CurveQuadricRefusal("a side of the face has no finite bounds")
+            aim = 0.05 * self.tolerance
+        return np.column_stack((points[:-1], points[1:], margin, np.full(pieces, float(edge_id)),
+                                parameters[:-1], parameters[1:], np.full(pieces, aim)))
+
+    def near(self, one, other, off: float, limit: float) -> tuple[float, float]:
+        """Bounds of the distance from a piece of curve to the boundary, sharp only up to ``limit``.
+
+        The piece leaves its chord from ``one`` to ``other`` by at most ``off``.
+        The upper bound is one for the point ``one``.
+        """
+
+        for _ in range(12):
+            rows = self.rows
+            distance = _between(one, other, rows[:, :3], rows[:, 3:6])
+            blocking = distance - rows[:, 6] - off <= limit
+            coarse = np.flatnonzero(blocking & (rows[:, 6] > rows[:, 10]))
+            # A close chord that is already fine decides, whatever the others would give.
+            if not len(coarse) or np.any(blocking & (rows[:, 6] <= rows[:, 10])) and not np.array_equal(one, other):
+                break
+            parts, start = [], 0
+            for row in coarse:
+                pieces = min(self.PIECES, 1 + ceil((2.0 * rows[row, 6] / rows[row, 10]) ** 0.5))
+                if self.pieces(int(rows[row, 7])) == self.BOXES:
+                    pieces = 8
+                parts += [rows[start:row], self._divided(int(rows[row, 7]), rows[row, 8], rows[row, 9], pieces)]
+                start = row + 1
+            self.rows = np.vstack((*parts, rows[start:]))
+        else:
+            rows = self.rows
+            distance = _between(one, other, rows[:, :3], rows[:, 3:6])
+        low = float(np.min(distance - rows[:, 6])) - off
+        if not np.array_equal(one, other):
+            return low, np.inf
+        return low, float(np.min(distance + rows[:, 6])) + off
+
+    def surround(self, point) -> bool:
+        """Whether a point near the surface and off the boundary lies over the material.
+
+        Counts the boundary along the ruling through the point, in the direction of the axis. That needs no angle
+        and has no seam: a ruling that is traversed twice counts twice.
+        """
+
+        unit = self.support.unit
+        here = point - self.support.base
+        height = float(here @ unit)
+        outward = here - height * unit
+        outward = outward / np.linalg.norm(outward)
+        across = np.cross(unit, outward)
+        first, last = self.rows[:, :3] - self.support.base, self.rows[:, 3:6] - self.support.base
+        one, other = first @ across, last @ across
+        spans = (one > 0.0) != (other > 0.0)
+        first, last = first[spans], last[spans]
+        share = (one[spans] / (one[spans] - other[spans]))[:, None]
+        crossing = first + share * (last - first)
+        return bool(np.count_nonzero((crossing @ outward > 0.0) & (crossing @ unit > height)) % 2)
+
+    def least_radius(self) -> float:
+        """At most the smallest radius of the support along the face."""
+
+        heights = np.concatenate(((self.rows[:, :3] - self.support.base) @ self.support.unit,
+                                  (self.rows[:, 3:6] - self.support.base) @ self.support.unit))
+        margin = float(self.rows[:, 6].max())
+        slope = float(self.support.slope)
+        return float(self.support.radius) + min(slope * (float(heights.min()) - margin),
+                                                slope * (float(heights.max()) + margin))
+
+
+def _between(one, other, starts, ends):
+    """Distances from one segment to many; a segment may be a point."""
+
+    def to_segments(points, first, last):
+        run, away = last - first, points - first
+        square = np.sum(run * run, axis=-1)
+        along = np.clip(np.sum(away * run, axis=-1) / np.where(square > 0.0, square, 1.0), 0.0, 1.0)
+        return np.linalg.norm(away - along[..., None] * run, axis=-1)
+
+    result = to_segments(one, starts, ends)
+    if np.array_equal(one, other):
+        return result
+    result = np.minimum.reduce((result, to_segments(other, starts, ends), to_segments(starts, one, other),
+                                to_segments(ends, one, other)))
+    # The closest points can both be inside their segments.
+    run, side, away = other - one, ends - starts, starts - one
+    normal = np.cross(run, side)
+    square = np.sum(normal * normal, axis=1)
+    safe = np.where(square > 0.0, square, 1.0)
+    first = np.sum(np.cross(away, side) * normal, axis=1) / safe
+    second = np.sum(np.cross(away, run) * normal, axis=1) / safe
+    inner = (square > 0.0) & (first > 0.0) & (first < 1.0) & (second > 0.0) & (second < 1.0)
+    return np.where(inner, np.minimum(result, np.abs(np.sum(away * normal, axis=1)) / np.sqrt(safe)), result)
+
+
+# ---------------------------------------------------------------- the contacts
+
+@dataclass(frozen=True, slots=True)
+class QuadricContact:
+    """One contact, between ``lower`` and ``upper`` where a sample of it can lie."""
+
+    kind: IntersectionKind
+    parameter: float
+    lower: float
+    upper: float
+
+
+@dataclass(frozen=True, slots=True)
+class QuadricContacts:
+    """``contacts`` in parameter order; ``separation`` is a proved distance beyond the tolerance when there is none.
+
+    ``taken`` are the parameter ranges these contacts account for: every part of the curve within tolerance of the
+    face, and one sample step from an end that touches it.
+    """
+
+    contacts: tuple[QuadricContact, ...]
+    separation: float = 0.0
+    taken: tuple[tuple[float, float], ...] = ()
+
+
+INSIDE, NEAR, BESIDE = "inside", "near a side", "beside"
+
+
+def quadric_contacts(model, edge_id: int, face_id: int, tolerance: float) -> QuadricContacts | None:
+    """Every contact of a curve and a cylinder or cone face, or ``None`` for a pair of another kind."""
+
+    surface, edge = model.faces[face_id].surface, model.edges[edge_id]
+    if type(surface) not in (Cylinder, Cone):
+        return None
+    charts = curve_charts(model, edge)
+    if charts is None:
+        return None
+    return _Query(model, edge, face_id, surface, charts, tolerance).answer()
+
+
+class _Query:
+    def __init__(self, model, edge, face_id: int, surface, charts, tolerance: float) -> None:
+        self.model, self.edge, self.face_id, self.tolerance = model, edge, face_id, tolerance
+        straight = type(edge.curve) in (Straight, LineRange)
+        # The evaluated curve is this close to the one treated here.
+        self.rounding = 0.0 if straight else _rounding(model, edge)
+        self.bend = 0.0 if straight else _bend_bound(model, edge)
+        self.support = _Support(surface)
+        self.bounds = [self.support.bind(chart) for chart in charts]
+        self.starts = [bound.chart.parameter(bound.chart.first) for bound in self.bounds]
+        self.band = tolerance + self.rounding
+        self.sides = None
+
+    def point(self, parameter: float):
+        from .curved_intersections import _edge_points
+
+        return np.asarray(_edge_points(self.model, self.edge.id, (parameter,))[0])
+
+    def height(self, parameter: float) -> float:
+        index = max(0, sum(start <= parameter for start in self.starts) - 1)
+        bound = self.bounds[index]
+        return bound.height(bound.chart.place(parameter))
+
+    def answer(self) -> QuadricContacts:
+        stretches = self.stretches()
+        if not stretches:
+            return QuadricContacts((), max(0.0, self.clearance() - self.tolerance))
+        self.sides = _Sides(self.model, self.face_id, self.support, self.tolerance)
+        self.refuse_near_tip()
+        groups = [(stretch, *group) for stretch in stretches for group in self.groups(stretch)]
+        if not groups:
+            return QuadricContacts(())
+        if self.rounding > 0.01 * self.tolerance:
+            raise CurveQuadricRefusal("the curve's own rounding hides its distance to the surface")
+        ends = [end for end in (0.0, 1.0)
+                if any(lower <= end <= upper for _stretch, lower, upper, _inside in groups) and self.reaches(end)]
+        found = [QuadricContact(IntersectionKind.TOUCH_POINT, end, end, end) for end in ends]
+        for stretch, lower, upper, inside in groups:
+            found.extend(self.events(stretch, lower, upper, inside, ends))
+        taken = [(lower, upper) for _stretch, lower, upper, _inside in groups]
+        taken += [(max(0.0, end - SAMPLE_STEP), min(1.0, end + SAMPLE_STEP)) for end in ends]
+        return QuadricContacts(tuple(sorted(found, key=lambda item: item.parameter)), taken=tuple(taken))
+
+    # ---- where the curve is within tolerance of the endless surface
+
+    def stretches(self):
+        """``[(chart, first place, last place), ...]`` for every stretch within the band."""
+
+        by = Fraction(self.band) * self.support.lean
+        result, before = [], None
+        for index, bound in enumerate(self.bounds):
+            chart = bound.chart
+            out, inn = bound.shifted(by), bound.shifted(-by)
+            cuts = sorted({*_roots(out, chart.first, chart.last), *_roots(inn, chart.first, chart.last)})
+            for lower, upper in zip([chart.first, *cuts], [*cuts, chart.last]):
+                if lower == upper:
+                    continue
+                state = bound.state(out, inn, by, (lower + upper) / 2)
+                if state == 0:
+                    if before == 0:
+                        last = result[-1]
+                        if last[-1][0] == index:
+                            last[-1] = (index, last[-1][1], upper)
+                        else:
+                            last.append((index, lower, upper))
+                    else:
+                        result.append([(index, lower, upper)])
+                elif before == -state:
+                    raise CurveQuadricRefusal("a passage through the surface is narrower than its isolated roots")
+                before = state
+        return result
+
+    def clearance(self) -> float:
+        """At most the distance from the whole curve to the endless surface."""
+
+        least, reach = np.inf, 0.0
+        for bound in self.bounds:
+            chart = bound.chart
+            places = [chart.first, *bound.turns(chart.first, chart.last), chart.last]
+            if not self.support.slope:
+                least = min(least, *(abs(bound.height(place)) for place in places))
+                continue
+            # rho^2 - r^2 runs one way between its turns; divided by at most rho + |r| it bounds the distance.
+            levels = [float(_at(bound.level, place) / _at(chart.weights, place) ** 2) for place in places]
+            if min(levels) * max(levels) <= 0.0:
+                return 0.0                      # it passes through the other half of the double cone
+            least = min(least, *map(abs, levels))
+        if self.support.slope:
+            from .curved_intersections import _curve_bounds
+
+            box = _curve_bounds(self.model, self.edge.id, 0.0, 1.0)
+            far = float(np.linalg.norm(np.maximum(np.abs(box.lower - self.support.base),
+                                                  np.abs(box.upper - self.support.base))))
+            reach = far + float(self.support.radius) + abs(float(self.support.slope)) * far
+            least = least / reach / float(self.support.lean)
+        return max(0.0, float(least) * (1.0 - 1.0e-12) - self.rounding)
+
+    def refuse_near_tip(self) -> None:
+        narrow = NARROW * self.band * float(self.support.lean)
+        if self.sides.least_radius() >= narrow:
+            return
+        if not self.support.slope:
+            raise CurveQuadricRefusal("the cylinder's radius is too close to the tolerance")
+        # The surface is that narrow only this close to its tip.
+        away = Fraction(2.0 * narrow * float(self.support.lean)) / abs(self.support.slope)
+        tip = [start - axis * self.support.radius / self.support.slope
+               for start, axis in zip(self.support.origin, self.support.axis)]
+        for bound in self.bounds:
+            chart = bound.chart
+            square = [Fraction(0)]
+            for row, value in zip(chart.rows, tip):
+                offset = _plus(row, chart.weights, -value)
+                square = _plus(square, _times(offset, offset))
+            square = _plus(square, _times(chart.weights, chart.weights), -away * away)
+            if _at(square, chart.first) <= 0 or _roots(square, chart.first, chart.last):
+                raise CurveQuadricRefusal("the curve comes too close to the tip of the cone")
+
+    # ---- what of it lies over the material
+
+    def label(self, lower: float, upper: float) -> str | None:
+        """Where a piece of the curve lies, or ``None`` when it must be divided to tell."""
+
+        one, other = self.point(lower), self.point(upper)
+        off = self.bend * (upper - lower) ** 2 / 8.0 + self.rounding
+        if self.sides.near(one, other, off, self.band)[0] > self.band:
+            return INSIDE if self.sides.surround(one) else BESIDE
+        if float(np.linalg.norm(other - one)) + off <= 0.125 * self.tolerance or not lower < 0.5 * (lower + upper) < upper:
+            return NEAR
+        return None
+
+    def groups(self, stretch):
+        """``(lower, upper, inside)`` of the parts of a stretch that are not clearly beside the material.
+
+        ``inside`` lists the pieces of it that are clearly inside, more than the tolerance from every side.
+        """
+
+        first, last = (self.bounds[index].chart.parameter(place)
+                       for index, place in ((stretch[0][0], stretch[0][1]), (stretch[-1][0], stretch[-1][2])))
+        pending, result, count = [(first, last)], [], 0
+        current = None
+        while pending:
+            count += 1
+            if count > 2000:
+                raise CurveQuadricRefusal("the curve runs along a side of the face within the tolerance")
+            lower, upper = pending.pop()
+            label = self.label(lower, upper)
+            if label is None:
+                middle = 0.5 * (lower + upper)
+                pending += [(middle, upper), (lower, middle)]
+            elif label is BESIDE:
+                current = None
+            else:
+                if current is None:
+                    current = [lower, upper, []]
+                    result.append(current)
+                current[1] = upper
+                if label is INSIDE:
+                    current[2].append((lower, upper))
+        return [tuple(group) for group in result]
+
+    def reaches(self, parameter: float) -> bool:
+        """Whether a point of the curve within the band is within tolerance of the closed material."""
+
+        point = self.point(parameter)
+        low, high = self.sides.near(point, point, self.rounding, self.band)
+        if high <= self.band or low > 0.0 and self.sides.surround(point):
+            return True
+        if low > self.band:
+            return False
+        raise CurveQuadricRefusal("a contact is too close to the tolerance from a side of the face")
+
+    # ---- what happens there
+
+    def events(self, stretch, lower: float, upper: float, inside, ends) -> list[QuadricContact]:
+        """The passages and dips of one part of a stretch, without what a touching end of the curve takes."""
+
+        start, stop = lower, upper
+        if 0.0 in ends:
+            start = max(start, SAMPLE_STEP)
+        if 1.0 in ends:
+            stop = min(stop, 1.0 - SAMPLE_STEP)
+        if start >= stop:
+            return []
+        turns, passages = [], []
+        for index, first, last in stretch:
+            bound = self.bounds[index]
+            for place in bound.turns(first, last):
+                parameter = bound.chart.parameter(place)
+                if start < parameter < stop:
+                    turns.append((parameter, bound.height(place)))
+            passages += [value for value in map(bound.chart.parameter, _roots(bound.level, first, last))
+                         if start <= value <= stop]
+        path = [(start, self.height(start)), *sorted(turns), (stop, self.height(stop))]
+        found = _events(path, sorted(passages), 1.0e-6 * self.tolerance)
+        if not found:
+            if (start, stop) != (lower, upper):
+                return []
+            if not inside:
+                raise CurveQuadricRefusal("the curve reaches only the edge of the face, within the tolerance")
+            # The curve passes through the surface beside the face and only grazes the face itself.
+            nearest = min((place for piece in inside for place in piece), key=lambda place: abs(self.height(place)))
+            return [QuadricContact(IntersectionKind.TANGENT, nearest, start, stop)]
+        for contact in found:
+            if any(one <= contact.parameter <= other for one, other in inside):
+                continue
+            if not self.reaches(contact.parameter):
+                raise CurveQuadricRefusal("the curve passes the surface beside the face, within the tolerance of a side")
+        return found
+
+
+def _events(path, passages, zero: float) -> list[QuadricContact]:
+    """Passages and dips along ``path``, the signed heights at its ends and turns.
+
+    A path that ends on the side it began has one touch for each dip towards the surface, also where the dip goes
+    through it by less than the tolerance. A path that ends on the other side has every passage, and a touch for each
+    turn that stops short of one.
+    """
+
+    at = [item[0] for item in path]
+    level = [0.0 if abs(item[1]) <= zero else item[1] for item in path]
+    off = [index for index, value in enumerate(level) if value]
+    cross, tangent = IntersectionKind.CROSS, IntersectionKind.TANGENT
+    if not off:
+        middle = len(path) // 2
+        return [QuadricContact(tangent, at[middle] if len(path) > 2 else 0.5 * (at[0] + at[-1]), at[0], at[-1])]
+    if level[off[0]] * level[off[-1]] > 0.0:
+        side = 1.0 if level[off[0]] > 0.0 else -1.0
+        raised = [side * item[1] for item in path]
+        dips = [index for index in range(1, len(path) - 1) if raised[index - 1] > raised[index] < raised[index + 1]]
+        parts = [max(range(one, other + 1), key=raised.__getitem__) for one, other in zip(dips, dips[1:])]
+        bounds = [at[0], *(at[index] for index in parts), at[-1]]
+        return [QuadricContact(tangent, at[index], one, other) for one, index, other in zip(bounds, dips, bounds[1:])]
+    found = []
+    for place, (one, other) in enumerate(zip(off, off[1:])):
+        if level[one] * level[other] < 0.0:
+            between = [value for value in passages if at[one] <= value <= at[other]]
+            if other > one + 1:
+                crossing = at[one + 1]          # it turns on the surface itself, and goes on
+            elif between:
+                crossing = between[len(between) // 2]
+            else:
+                raise CurveQuadricRefusal("a passage through the surface has no isolated root")
+            found.append(QuadricContact(cross, crossing, at[one], at[other]))
+        elif other > one + 1:
+            found.append(QuadricContact(tangent, at[one + 1], at[one], at[other]))
+        after = off[place + 2] if place + 2 < len(off) else None
+        if after is not None and level[one] * level[other] > 0.0 < level[other] * level[after] and (
+                abs(level[one]) > abs(level[other]) < abs(level[after])):
+            found.append(QuadricContact(tangent, at[other], at[one], at[after]))
+    return found
