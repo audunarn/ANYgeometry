@@ -9,9 +9,11 @@ from typing import get_args
 import numpy as np
 import pytest
 
-from anygeometry import Arc, EntityRef, GeometryError, GeometryModel, to_dict
+from anygeometry import (
+    Arc, EntityRef, GeometryError, GeometryModel, apply_intersections, plan_intersections, to_dict,
+)
 from anygeometry.editing import (
-    circular_pattern, copy_translated, insert_model, linear_pattern, mirror_entities, rectangular_pattern,
+    circular_pattern, copy_entities, copy_translated, insert_model, linear_pattern, mirror_entities, rectangular_pattern,
 )
 from anygeometry.extrusions import BezierDirectrix, EllipseDirectrix
 from anygeometry.surfaces import (
@@ -139,8 +141,10 @@ CURVED = {
 
 
 def protection(value, path=""):
-    """Which arrays of a surface can be written, the derived ones included."""
+    """Which arrays of a surface can be written, the derived and the cached ones included."""
     found = {}
+    if isinstance(value, Plane):
+        assert value.normal is value.normal   # cached: it is in ``__dict__`` from now on
     for name in {*getattr(value, "__dict__", ()), *getattr(type(value), "__dataclass_fields__", ())}:
         item = getattr(value, name)
         if isinstance(item, np.ndarray):
@@ -154,6 +158,7 @@ def test_the_copy_of_every_surface_type_is_protected_like_the_surface():
     made = [build() for build in (SURFACES | CURVED).values()]
     assert {type(surface) for surface in made} == set(get_args(Surface))
     for surface in made:
+        surface.local_uv(surface.evaluate(0.3, 0.7))   # fills what an evaluation caches
         expected = protection(surface)
         copy = _surface_copy(surface)
         assert expected and protection(copy) == expected
@@ -162,6 +167,15 @@ def test_the_copy_of_every_surface_type_is_protected_like_the_surface():
         for name in getattr(surface, "__dict__", ()):
             if isinstance(getattr(surface, name), np.ndarray):
                 assert not np.shares_memory(getattr(copy, name), getattr(surface, name))
+
+
+def test_a_cached_value_is_not_copied():
+    """A cached normal belongs to the plane that worked it out; the copy works out its own."""
+    plane = SURFACES["plane"]()
+    normal = plane.normal
+    copy = _surface_copy(plane)
+    assert "normal" not in vars(copy) and "normal" in vars(plane)
+    assert np.array_equal(copy.normal, normal) and not copy.normal.flags.writeable
 
 
 RESTORE = {"topology": ("topology_snapshot", "restore_topology"), "design": ("design_snapshot", "restore_design")}
@@ -243,6 +257,7 @@ def test_the_faces_after_an_undone_feature_cannot_be_written():
 
 
 COPIES = {
+    "copy in place": lambda model, refs: copy_entities(model, refs),
     "copy": lambda model, refs: copy_translated(model, refs, (0, 0, 5)),
     "insert": lambda model, _refs: insert_model(model, model.clone()),
     "mirror": lambda model, refs: mirror_entities(model, refs, (0, 0, 5), (0, 0, 1)),
@@ -258,6 +273,7 @@ def test_the_faces_of_a_copy_cannot_be_written(name):
     model, _points, face = plate()
     model.set_face_surface(face, SURFACES["plane"]())
     model.set_face_parameterization(face, SURFACES["ruled"]())
+    protection(model.faces[face].surface)   # reads the normal, which a copy then took over
     COPIES[name](model, [EntityRef("face", face)])
     assert len(model.faces) > 1
     for record in model.faces.values():
@@ -266,3 +282,17 @@ def test_the_faces_of_a_copy_cannot_be_written(name):
     for number, record in model.faces.items():
         if number != face:
             assert not np.shares_memory(record.surface.origin, model.faces[face].surface.origin)
+
+
+def test_the_faces_after_an_intersection_cannot_be_written():
+    """``apply_intersections`` publishes its result as a restored snapshot."""
+    model = GeometryModel()
+    for corners in (((0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)), ((1, -1, -1), (1, 2, -1), (1, 2, 1), (1, -1, 1))):
+        model.add_plate(model.add_points(corners))
+    for face in model.faces.values():
+        protection(face.surface)
+    before = len(model.faces)
+    apply_intersections(model, plan_intersections(model, tuple(model.faces), policy="connect"), policy="connect")
+    assert len(model.faces) > before
+    for face in model.faces.values():
+        assert isinstance(face.surface, Plane) and not any(protection(face.surface).values())

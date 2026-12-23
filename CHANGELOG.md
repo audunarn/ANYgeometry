@@ -4,10 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Changed behaviour:** a point or a face's surface can no longer be written in place after a rolled-back
-  transaction, `restore_topology`, `restore_design`, `clone`, an undone or replayed feature, or in geometry made
-  by `copy_entities`, `insert_model`, `mirror_entities` and the patterns (owner decision
-  257). The arrays are read-only there, as in every other model: such a write now raises
+- **Changed behaviour:** a point or a face's surface can no longer be written in place in a model that has been
+  through one of these (owner decision 257): a rolled-back transaction; `restore_topology`, `restore_design`
+  or `clone`; an undone or replayed feature; `apply_intersections` or a translational ring imprint;
+  `copy_entities`, `insert_model`, `mirror_entities` or a pattern; `restore_model_transfer`. The arrays are
+  read-only there, as in every other model: such a write now raises
   `ValueError: assignment destination is read-only`. It used to pass silently and moved the geometry with no
   new revision and no call of a change hook. After a rollback the model holds the same records as before the
   transaction, not copies. Results are the same.
