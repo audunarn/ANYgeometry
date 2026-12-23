@@ -375,6 +375,67 @@ def test_only_a_point_within_half_the_tolerance_is_served(monkeypatch):
             uv = model._builtin_projection_uv_many(model.faces[face].surface, (point+side*factor*length*around)[None])[0][0]
             served[side*factor] = held.on_edge(float(uv[0]), float(uv[1]))
     assert served == {side*factor: factor < .5 for factor in (.4, .49, .51, .6, .99, 1.01) for side in (1, -1)}
+    # The exact distance decides by itself, whatever the float estimate says.
+    for factor in (.4, .499, .501, .6, 1.01):
+        uv = model._builtin_projection_uv_many(model.faces[face].surface, (point+factor*length*around)[None])[0][0]
+        assert held.edges[1].within(float(uv[0]), float(uv[1]), .3) == (factor < .5)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_station_of_another_edge_at_the_edge_of_the_band_is_left_to_the_walk(monkeypatch, reverse):
+    """At a sharp corner a point of one edge, farther than the tolerance from the vertex, can be the tolerance away from a
+    midpoint of the walk on the other edge: the walk refuses there if that edge comes first."""
+    model, face, world = panel(slopes=(2., -2.), height=12., levels=(4., 8.), reverse=reverse)
+    length, points = model.tolerance.length, []
+
+    def at(use, t):
+        return model.sample_edge(use.edge, np.array((t,)))[0]
+    loop = model.faces[face].loop
+    for one in loop:
+        for other in loop:
+            for start in (0., 1.):
+                for end in (0., 1.):
+                    if one is other or np.linalg.norm(at(one, start)-at(other, end)) > length/100:
+                        continue
+                    away = (lambda t, e=end: t if e == 0. else 1.-t)
+                    size = np.linalg.norm(at(other, away(2.**-10))-at(other, end))*2**10
+                    speed = np.linalg.norm(at(one, abs(start-2.**-10))-at(one, start))*2**10
+                    for k in range(20, 45):
+                        if not .3 < size*2.**-k/length < 1.9:
+                            continue
+                        station = at(other, away(2.**-k))
+                        low, high = 1.02*length/speed, 3*length/speed
+                        gap = lambda t: np.linalg.norm(at(one, abs(start-t))-station)-length
+                        if gap(low) > 0 or gap(high) < 0:
+                            continue
+                        for _ in range(60):
+                            middle = (low+high)/2
+                            low, high = (middle, high) if gap(middle) < 0 else (low, middle)
+                        points.append(at(one, abs(start-low)))
+    assert points
+    expected = walked(monkeypatch, model, face, points)
+    assert any(len(found) == 2 for found in expected)
+    warm(model, face, world(.9, 6.))
+    assert [outcome(model, face, point) for point in points] == expected
+
+
+@pytest.mark.parametrize("off", [.1, .45])
+def test_edges_off_the_cylinder_by_a_part_of_the_tolerance_are_left_to_the_walk(monkeypatch, off):
+    # The walk takes the radial part off its band: near its midpoints it refuses where the distance alone would do.
+    model, face, world = panel(slopes=(0., 0.))
+    length = model.tolerance.length
+    surface = dataclasses.replace(model.faces[face].surface, radius=1.+off*length)
+    model._faces[face] = dataclasses.replace(model._faces[face], surface=surface)
+    points = []
+    for use in model.faces[face].loop:
+        middle, ahead = model.sample_edge(use.edge, np.array((.5, .5+1e-3)))
+        ahead = (ahead-middle)/np.linalg.norm(ahead-middle)
+        points += [middle+part*length*ahead for part in (-.95, -.8, -.6, .3, .6, .7, .8, .9, .95, 1.05)]
+    expected = walked(monkeypatch, model, face, points)
+    assert any(len(found) == 2 for found in expected)
+    for _ in range(2):
+        assert [outcome(model, face, point) for point in points] == expected
+    assert cover_of(model, face) and all(edge is None for edge in cover_of(model, face).edges)
 
 
 def _move_vertex(model, face):
