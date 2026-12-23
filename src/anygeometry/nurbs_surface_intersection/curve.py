@@ -16,7 +16,7 @@ from ._source import (SourceDefinition, IntersectionStatus, isolate_callback,
     NurbsSurfaceIntersectionIntegrityError as Integrity,
     NurbsSurfaceIntersectionRefused as Refused,
     NurbsSurfaceIntersectionCancelled as Cancelled)
-from ._intervals import Interval
+from ._intervals import Interval, exact_parameter
 
 _INTERVAL_PAYLOAD = object()
 _RATIONAL_PAYLOAD = object()
@@ -241,10 +241,17 @@ class NurbsIntersectionCurve:
         tolerances = TolerancePolicy(**{f.name:getattr(tolerances,f.name) for f in dataclasses.fields(tolerances)})
         limits = Limits.read(qualification)
         started = time.perf_counter()
-        result,(ci,indices),tick = self._operation(first,second,tolerances,limits,cancellation_check)
+        result,(ci,indices),checked = self._operation(first,second,tolerances,limits,cancellation_check)
+        raised = []
+        def tick():
+            try:
+                checked()
+            except BaseException as error:
+                raised[:] = (error,)
+                raise
         n = len(indices)
         support_values = (tuple(result.first_source.values),tuple(result.second_source.values))
-        point_cache,bounds_cache,world_cache,chart_cache = {},{},{},{}
+        point_cache,box_cache,bounds_cache,world_cache,chart_cache = {},{},{},{},{}
         bound_evaluator = prepare_bound_evaluator(result,ci)
         first_order_witness = FirstOrderChartWitness(result,ci,tick)
         membership = []
@@ -260,13 +267,23 @@ class NurbsIntersectionCurve:
                     raise Integrity("pcurve needs one uniquely identified literal support")
                 return matches[0]
             def evaluate_many(context, parameters):
+                from ._evaluate import require_parameters
+                return require_parameters(context._certified_many(parameters))
+            def _certified_many(context, parameters, box_only=False):
+                """Points whose box qualifies; without float64 parameters where none were found.
+
+                With ``box_only`` a record holds the first qualified box and no parameters are looked for. A point
+                request stores that record too. So neither kind depends on which of them was asked for first, and
+                derivatives at evaluated points cost no new evaluation.
+                """
+                cache = box_cache if box_only else point_cache
                 requests = []
                 values = []
                 for value in parameters:
                     tick()
                     if len(requests) >= limits.max_trace_segments:
                         raise Refused("source curve evaluation batch limit exhausted")
-                    value = Fraction(value)
+                    value = exact_parameter(value)
                     if not 0 <= value <= n:
                         raise GeometryError("curve parameter leaves its fixed range")
                     i = min(int(value),n-1)
@@ -275,9 +292,11 @@ class NurbsIntersectionCurve:
                 missing = []
                 pending = set()
                 for value,request in zip(values,requests):
-                    if value not in point_cache and value not in pending:
+                    if value not in cache and value not in pending:
                         missing.append((value,request)); pending.add(value)
-                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started)
+                first_boxes = None if box_only else []
+                args = dict(tolerances=tolerances,limits=limits,tick=tick,live=tick,started=started,
+                            box_only=box_only,first_boxes=first_boxes)
                 if not missing:
                     output = ()
                 elif result.algorithm == "generic-atlas":
@@ -286,13 +305,15 @@ class NurbsIntersectionCurve:
                     output = _evaluate_validated_structural(result,[r for value,r in missing],
                         source_a=result.first_source,source_b=result.second_source,**args)
                 from ._evaluate import ArcEvaluation
-                for (value,request),point in zip(missing,output):
-                    point_cache[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
-                tick()
+                for records,points in ((cache,output),(box_cache,first_boxes or ())):
+                    for (value,request),point in zip(missing,points):
+                        records[value] = tuple(getattr(point,f.name) for f in dataclasses.fields(point))
                 # No caller-visible mutable record is ever the cached authority.
-                issued = tuple(ArcEvaluation(*point_cache[value]) for value in values)
-                if len(point_cache) > 16384:
-                    point_cache.clear()
+                issued = tuple(ArcEvaluation(*cache[value]) for value in values)
+                tick()
+                for records in (point_cache,box_cache):
+                    if len(records) > 16384:
+                        records.clear()
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
@@ -303,8 +324,8 @@ class NurbsIntersectionCurve:
                     tick()
                     if len(values) >= limits.max_trace_segments:
                         raise Refused("source derivative-witness batch limit exhausted")
-                    values.append(Fraction(parameter))
-                points = context.evaluate_many(values)
+                    values.append(exact_parameter(parameter))
+                points = context._certified_many(values,box_only=True)
                 output = []
                 for value,point in zip(values,points):
                     tick()
@@ -313,7 +334,7 @@ class NurbsIntersectionCurve:
                 tick()
                 return tuple(output)
             def enclose(context, start, end):
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve interval")
                 output = []
@@ -335,7 +356,7 @@ class NurbsIntersectionCurve:
                 return tuple(output)
             def _world_bounds(context,start,end):
                 tick()
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 tick()
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve world interval")
@@ -357,13 +378,29 @@ class NurbsIntersectionCurve:
                             world_cache.clear()
                         world_cache[key] = world  # detached immutable float tuples
                     output.append(world_cache[key])
+                low = tuple(min(box[0][k] for box in output) for k in range(3))
+                high = tuple(max(box[1][k] for box in output) for k in range(3))
+                if start == end:
+                    # The interval contraction starts from the whole arc and may stop while a single point
+                    # still has a wide box. The point evaluation refines the end roots as well.
+                    from ._evaluate import _diameter_squared
+                    squared = _diameter_squared(low,high)
+                    if squared is None or squared > Fraction(min(tolerances.length,tolerances.surface_residual))**2:
+                        try:
+                            point, = context._certified_many((start,),box_only=True)
+                        except Refused as error:
+                            if raised and raised[0] is error:
+                                raise                  # the caller's own check refused, not the evaluation
+                                                       # otherwise the wide box stays: it is certified
+                        else:
+                            if squared is None or _diameter_squared(point.world_lo,point.world_hi) < squared:
+                                low,high = point.world_lo,point.world_hi
                 tick()
-                return (tuple(min(box[0][k] for box in output) for k in range(3)),
-                        tuple(max(box[1][k] for box in output) for k in range(3)))
+                return low,high
             def _chart_bounds(context,start,end):
                 """Same contracted original-support charts, without unused jets."""
                 tick()
-                start,end = Fraction(start),Fraction(end)
+                start,end = exact_parameter(start),exact_parameter(end)
                 tick()
                 if not 0 <= start <= end <= n:
                     raise GeometryError("invalid source curve chart interval")
@@ -412,8 +449,8 @@ class PreparedCurveShape:
         self._sources = (SourceDefinition.capture(first),SourceDefinition.capture(second))
         if tuple(s.values for s in self._sources) != binding[:2]:
             raise Integrity("prepared shape supports differ from its issued owner context")
-        self._start = context.domain[0] if start is None else Fraction(start)
-        self._end = context.domain[1] if end is None else Fraction(end)
+        self._start = context.domain[0] if start is None else exact_parameter(start)
+        self._end = context.domain[1] if end is None else exact_parameter(end)
         if self._start == self._end:
             raise Refused("a constant subcurve has no regular curve parameter")
         self._definition = (context,tuple(s.values for s in self._sources),self._start,self._end)
@@ -438,7 +475,7 @@ class PreparedCurveShape:
 
     def _parameter(self, value):
         self._validate()
-        value = Fraction(value)
+        value = exact_parameter(value)
         self._validate()
         if not 0 <= value <= 1:
             raise GeometryError("normalized curve parameter leaves [0,1]")
@@ -454,9 +491,9 @@ class PreparedCurveShape:
     def enclose(self, start=0, end=1):
         import dataclasses
         self._validate()
-        if Fraction(start) > Fraction(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         delta = self._end-self._start
         output = []
@@ -472,9 +509,9 @@ class PreparedCurveShape:
 
     def _world_bounds(self,start=0,end=1):
         self._validate()
-        if Fraction(start) > Fraction(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized world interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         result = self._context._world_bounds(min(a,b),max(a,b))
         self._validate()
@@ -482,15 +519,16 @@ class PreparedCurveShape:
 
     def _chart_bounds(self,start=0,end=1):
         self._validate()
-        if Fraction(start) > Fraction(end):
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
             raise GeometryError("normalized chart interval endpoints are reversed")
-        self._validate()
         a,b = self._parameter(start),self._parameter(end)
         result = self._context._chart_bounds(min(a,b),max(a,b))
         self._validate()
         return result
 
     def derivative(self, parameter):
+        parameter = exact_parameter(parameter)
         boxes = self.enclose(parameter,parameter)
         return tuple(float(x.mid) for x in boxes[-1].world_derivative)
 
@@ -547,8 +585,7 @@ class PreparedCurveShape:
         points = self._context.evaluate_many(self._parameter(value) for value in parameters)
         output = []
         for point in points:
-            box = (point.first_chart,point.second_chart)[support]
-            output.append(tuple((a+b)/2 for a,b in box))
+            output.append((point.first_parameters,point.second_parameters)[support])
         self._validate()
         if not expected.matches(surface) or self._support(surface) != support:
             raise Integrity("pcurve support changed during point evaluation")

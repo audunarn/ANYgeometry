@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 from fractions import Fraction
+from operator import index
+
 
 __all__ = ["Interval", "float_down", "float_up"]
 
@@ -33,6 +35,16 @@ def float_up(value: Fraction) -> float:
     if math.isinf(made):
         return math.inf if made > 0 else -math.nextafter(math.inf, 0.0)
     return math.nextafter(made, math.inf) if Fraction(made) < value else made
+
+
+def exact_parameter(value) -> Fraction:
+    """The one reading of a curve parameter: ``Fraction(value)`` on native Python integers.
+
+    It accepts and refuses what ``Fraction`` does. The native integers matter because a fraction built from NumPy
+    integers cannot be hashed for the point caches.
+    """
+    value = Fraction(value)
+    return Fraction(index(value.numerator), index(value.denominator))
 
 
 def sqrt_up(value: Fraction) -> Fraction:
