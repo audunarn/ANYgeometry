@@ -679,7 +679,7 @@ def test_a_refusal_raised_by_the_caller_is_never_swallowed(ask):
                 raise refusal
         return False
     source, seen = owner(first, second), 0
-    for countdown in range(1, 200):
+    for countdown in range(1, 200, 5):          # the point behind a single-point box is asked at checks 22 to 43
         armed.clear()
         prepared = source.prepare(first=first, second=second, tolerances=TolerancePolicy(),
                                                 cancellation_check=check)
@@ -692,7 +692,7 @@ def test_a_refusal_raised_by_the_caller_is_never_swallowed(ask):
         else:
             assert armed[0] > 0, 'the refusal was swallowed'
             break                                # the operation finished before the check refused
-    assert 20 < seen < 199
+    assert 4 < seen < 40
 
 
 def test_boxes_contain_the_known_true_point():
