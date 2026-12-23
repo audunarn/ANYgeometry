@@ -1,4 +1,4 @@
-"""An undone transaction and a restored snapshot leave no point or surface that can be written in place.
+"""An undone transaction, a restored snapshot and a copy leave no point or surface that can be written in place.
 
 A deep copy of a record has arrays that can be written: the point or surface could then be moved with no new
 revision and no call of a change hook.
@@ -9,7 +9,10 @@ from typing import get_args
 import numpy as np
 import pytest
 
-from anygeometry import Arc, GeometryError, GeometryModel, to_dict
+from anygeometry import Arc, EntityRef, GeometryError, GeometryModel, to_dict
+from anygeometry.editing import (
+    circular_pattern, copy_translated, insert_model, linear_pattern, mirror_entities, rectangular_pattern,
+)
 from anygeometry.extrusions import BezierDirectrix, EllipseDirectrix
 from anygeometry.surfaces import (
     Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface, Surface, _surface_copy,
@@ -237,3 +240,29 @@ def test_the_faces_after_an_undone_feature_cannot_be_written():
     assert {surface.radius for face in model.faces.values()
             if isinstance(surface := face.surface, Cylinder)} == {1.0}
     cylinders_are_protected(model)
+
+
+COPIES = {
+    "copy": lambda model, refs: copy_translated(model, refs, (0, 0, 5)),
+    "insert": lambda model, _refs: insert_model(model, model.clone()),
+    "mirror": lambda model, refs: mirror_entities(model, refs, (0, 0, 5), (0, 0, 1)),
+    "linear pattern": lambda model, refs: linear_pattern(model, refs, (0, 0, 1), 5.0, 3),
+    "circular pattern": lambda model, refs: circular_pattern(model, refs, (5, 0, 0), (0, 1, 0), 0.5, 3),
+    "rectangular pattern": lambda model, refs: rectangular_pattern(
+        model, refs, ((1, 0, 0), (0, 0, 1)), (5.0, 5.0), (2, 2)),
+}
+
+
+@pytest.mark.parametrize("name", COPIES)
+def test_the_faces_of_a_copy_cannot_be_written(name):
+    model, _points, face = plate()
+    model.set_face_surface(face, SURFACES["plane"]())
+    model.set_face_parameterization(face, SURFACES["ruled"]())
+    COPIES[name](model, [EntityRef("face", face)])
+    assert len(model.faces) > 1
+    for record in model.faces.values():
+        for surface in (record.surface, record.parameterization):
+            assert surface is not None and not any(protection(surface).values())
+    for number, record in model.faces.items():
+        if number != face:
+            assert not np.shares_memory(record.surface.origin, model.faces[face].surface.origin)
