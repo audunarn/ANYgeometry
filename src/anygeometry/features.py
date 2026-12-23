@@ -1183,14 +1183,22 @@ class FeatureHistory:
         before = self.snapshot()
         if self._owner is not None:
             self._owner._feature_history_will_change(self)  # noqa: SLF001
+        owner = self._owner
+        revision = None if owner is None else owner.revision
         try:
-            result = operation()
-            self.validate()
-        except Exception:
-            self._restore_unchecked(before)
+            try:
+                result = operation()
+                self.validate()
+            except Exception:
+                self._restore_unchecked(before)
+                raise
+            if not _values_equal(before, self._state_view()) and owner is not None:
+                owner._feature_history_did_change(self)  # noqa: SLF001
+        except BaseException as error:
+            # An interrupt before the publication undoes the edit; after it the edit stays.
+            if not isinstance(error, Exception) and (owner is None or owner.revision == revision):
+                self._restore_unchecked(before)
             raise
-        if not _values_equal(before, self._state_view()) and self._owner is not None:
-            self._owner._feature_history_did_change(self)  # noqa: SLF001
         return result
 
     def capture_baseline(self, geometry: "GeometryModel", *, force: bool = False) -> None:

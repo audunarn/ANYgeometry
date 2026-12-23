@@ -278,8 +278,11 @@ def _validate_arguments(model: GeometryModel, batch: CommandBatch, command: Comm
             raise _error("UNSUPPORTED", f"unsupported imprint policy {args['policy']!r}") from error
         result = query_intersection(model, inputs[0], inputs[1])
         preview = plan_imprint(model, result, policy=MutationPolicy(args["policy"]))
-        if preview.result.kind.value in ("unsupported", "capability_missing", "unclassified"):
-            raise _error(preview.result.kind.value.upper(), "; ".join(preview.result.diagnostics))
+        refused = preview.result.kind.value in ("unsupported", "capability_missing", "unclassified")
+        if refused or not preview.result.classified:
+            # An incomplete answer is a refusal here, on the live model: the staged copy may answer it differently.
+            raise _error(preview.result.kind.value.upper() if refused else "UNCLASSIFIED",
+                         "; ".join(preview.result.diagnostics))
     return tuple(sorted(set(inputs)))
 
 

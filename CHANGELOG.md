@@ -10,6 +10,22 @@ All notable user-visible changes to ANYgeometry are documented here.
   own vertices, edges and faces back, not copies whose coordinates could be written. An interrupt at the very
   end of such an application also gives back the right to a first preparation; the same plan applied
   again left the epoch without its preimages.
+- After an interrupt (Ctrl-C) an edit is either undone, or it stays and the change hooks receive it (owner
+  decision 242). This holds for `transaction()`, `set_document_settings`, edits of the feature history,
+  `restore_topology`, `restore_design` and the hooks of `apply_intersections`. Undoing it also puts
+  `last_change_set` and `last_structural_validation_diagnostics` back and drops a spatial index that the
+  commit had begun to change; it is built again when needed. An interrupt between the commit and the hooks,
+  or between two hooks, no longer skips hooks, and one just before the first hook no longer leaves the model
+  refusing every later edit. An interrupt as the hooks end no longer makes later saves in the thread refuse
+  models outside the supported input range. The interrupt still reaches the caller. As before, an interrupt
+  inside a hook skips the hooks after it, as can a second interrupt. `restore_topology` and `restore_design`
+  also finish what they had begun to install when an interrupt comes. An ordinary `apply_intersections` that
+  is interrupted in its hooks still has no receipts afterwards. Not covered: plane splits, translational
+  ring imprints, bounded NURBS joints, prepared sheets and existing material call the hooks as before; and a
+  hook that is a built-in function, such as `list.append`, can keep the hooks after it from being called.
+  Known limit, as before: when the interrupt comes as `apply_intersections` or a feature replay ends its
+  publication, a save made while the interrupt is still being handled can refuse such a model; it works
+  again afterwards.
 - **Changed result:** `hydrostatics` and `float_at` no longer use the shell of another state of the model
   when a transaction is open or was rolled back (decision 234 (coordinator)). The model revision is the same in
   all three states, and the shell cache was keyed by it: a valid 0.5 m3 box gave -0.5 m3 inside a
@@ -46,6 +62,23 @@ All notable user-visible changes to ANYgeometry are documented here.
   `has_current_intersection_preparation` see the finished application there, and `clone_prepared_geometry`
   copies its face preimages, but not its edge preimages. A hook that changes the document, for example with `reserve_id_state`, makes these
   receipts stale; before, the application failed. Other applications keep their order.
+- A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
+  the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
+  contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
+  then attached the member without the missing contact. The found components and kind are kept; the
+  certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
+  with the refusals, and imprint, connect and contact-only refuse the result. A refused face does not
+  count when its bounds are known to hold it and are separated from the member; a face whose bounds cannot
+  be relied on (for example a Coons face with a curved edge in a side of several edges) always counts. **The same omission remains on
+  sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
+- Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
+  skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
+  that contact. It now uses the same reach test as the member query, so such a plan is refused (`curve
+  contacts on this NURBS support are not certified`). A member inside the face's bounds is refused even
+  when it does not touch it, and a `NurbsSurface` subclass face is never ruled out.
+- Automation `imprint` refuses an answer that is not classified (`UNCLASSIFIED`) while planning.
+- A face on a subclass of `NurbsSurface` was bounded by its boundary alone, so a query could answer
+  `DISJOINT` for a curve meeting its interior. Its bounds now cover the patch.
 - NURBS x NURBS queries refuse and exclude faster. The search stops at the first cell that can no longer be
   split, because from there only a refusal is possible; the reason now says how many cells were not examined
   (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90
