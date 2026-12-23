@@ -16,7 +16,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   the tolerance on very long curves (5.6e-9 m on 3e8 m); on ordinary curves only last digits differ (at most
   3.6e-15 measured), and float stations and imprints keep theirs (a `Fraction` or `Decimal` of
   extreme length is used to 400 digits, and a `Decimal` below 1e-400 in size is 0, as before); `max_residual`
-  covers the point and both surface points at the published parameters, against each other and against the certified box, and
+  covers the point and both surface points at the published parameters, against each other and against the
+  certified box, and
   `max_enclosure_width` is the width of the certified point box instead of a copy of the residual, also in the
   certificate of the whole result; `bounds(t, t)` returns a box within the tolerance where one is reachable; a
   point no longer depends on the other points requested in the same call. A point at a float station that was

@@ -136,9 +136,9 @@ def _exact_station(value):
     """A ``Fraction`` or ``Decimal`` station as given, an extremely long one to about 400 digits; else ``None``."""
     if isinstance(value,Q):
         top,bottom = int(value.numerator),int(value.denominator)
-        if max(top.bit_length(),bottom.bit_length()) <= 4096:
-            return value
-        return Q((top << 1400)//bottom,1 << 1400)
+        if max(top.bit_length(),bottom.bit_length()) > 4096:
+            top,bottom = (top << 1400)//bottom,1 << 1400
+        return Q(top,bottom)
     if isinstance(value,Decimal) and value.is_finite() and abs(value.adjusted()) <= 400:
         return value.normalize(Context(prec=400,Emax=MAX_EMAX,Emin=MIN_EMIN))
     return None
@@ -147,28 +147,23 @@ def _exact_station(value):
 def _stations(parameters,qualification_values):
     """Shape and a flat snapshot of the requested stations, taken before any caller check runs.
 
-    The stations are read as float64, in one pass over the caller's values. A ``Fraction`` or ``Decimal`` then takes
-    the place of the float64 it rounds to, and of no other, so the station used is never further from the one read
-    than float64 rounding, whatever the caller's own conversions do. A batch over the limit is only cut short.
+    The caller's container is read once, into ``raw``. Shape and exact stations are taken from it before the
+    float64 conversion, which may run the caller's own code and sees only ``raw``. A ``Fraction`` or ``Decimal`` is
+    used exactly, everything else as float64. At most one station more than the batch limit is kept, to refuse it.
     """
     from types import SimpleNamespace
     from .nurbs_surface_intersection._source import Limits
     enough = Limits.read(SimpleNamespace(**dict(qualification_values))).max_trace_segments+1
-    shape = None
-    if isinstance(parameters,np.ndarray):
-        shape,parameters = parameters.shape,np.asarray(parameters).flat[:enough]          # a copy
-    floats = np.asarray(parameters,dtype=float)
-    shape = floats.shape if shape is None else shape
-    flat = floats.flat[:enough].tolist()
-    if len(flat) < enough and not (isinstance(parameters,np.ndarray) and parameters.dtype != object):
-        given = np.asarray(parameters,dtype=object)
-        if given.shape == floats.shape:
-            for k,value in enumerate(given.flat):
-                value = value.item() if isinstance(value,np.ndarray) else value
-                exact = _exact_station(value)
-                if exact is not None and float(value) == flat[k]:
-                    flat[k] = exact
-    return shape,tuple(flat)
+    given = np.asarray(parameters,dtype=None if isinstance(parameters,(np.ndarray,memoryview)) else object)
+    shape,raw = given.shape,given.flat[:enough]        # always a copy
+    if raw.dtype != object:
+        return shape,tuple(np.asarray(raw,dtype=float).tolist())
+    for k,value in enumerate(raw):
+        if isinstance(value,np.ndarray) and value.ndim == 0:
+            raw[k] = value.item()
+    exact = [_exact_station(value) for value in raw]
+    floats = np.asarray(raw,dtype=float).tolist()
+    return shape,tuple(x if value is None else value for value,x in zip(exact,floats))
 
 
 @dataclass(frozen=True)

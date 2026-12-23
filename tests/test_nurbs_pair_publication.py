@@ -493,8 +493,8 @@ def test_a_large_broadcast_is_not_expanded_before_the_first_check(method):
         return False
     with intersection_curve_operation(check):
         getattr(curve, method)(.25)
-        for kind in (float, int, object):
-            stations = np.broadcast_to(np.array([0, 1], dtype=kind), (500000, 2))
+        broadcast = [np.broadcast_to(np.array([0, 1], dtype=kind), (500000, 2)) for kind in (float, int, object)]
+        for stations in (*broadcast, memoryview(broadcast[0])):
             peak.clear()
             armed[:] = [1]
             tracemalloc.start()
@@ -539,6 +539,44 @@ def test_insignificant_digits_do_not_change_the_answer(method):
         with pytest.raises(NurbsSurfaceIntersectionRefused):
             ask(station)
     assert ask(Decimal('.5'+'0'*5000)).tolist() == ask(.5).tolist()
+
+
+@pytest.mark.parametrize('method', ['evaluate', 'chart'])
+@pytest.mark.parametrize('kind', [list, tuple, np.array])
+def test_two_exact_stations_with_one_float64_are_never_exchanged(method, kind):
+    first = ruled((-1., -2.5e7, 0.), (-1., 2.5e7, 0.), (1., -2.5e7, 0.), (1., 2.5e7, 0.))
+    second = ruled((0., -1.25e7, -1.), (0., -1.25e7, 1.), (0., 1.25e7, -1.), (0., 1.25e7, 1.))
+    ask = getattr(NurbsSurfaceIntersectionCurve(owner(first, second)), method)
+    t, u = Decimal('0.50000000000000003'), Decimal('0.499999999999999975')
+    assert float(t) == float(u) == .5
+    change = None
+
+    class Half:
+        def __float__(self):
+            change()
+            return .5
+
+    def fill(target):
+        target[0], target[1], target[2] = t, u, Half()
+        return target
+
+    def swap():
+        stations[0], stations[1] = u, t
+    expected = ask([t, u, .5]).tolist()
+    if method == 'evaluate':
+        assert expected[0][1] > 0 > expected[1][1]
+    if kind is list:
+        for change in (swap, lambda: stations.append(.75), lambda: stations.clear(), lambda: stations.reverse()):
+            stations = fill([None]*3)
+            assert ask(stations).tolist() == expected
+    elif kind is tuple:
+        stations = fill([None]*3)
+        change = swap
+        assert ask((stations,)).tolist() == [expected]             # the changing list inside a tuple
+    else:
+        change = swap
+        stations = fill(np.empty(3, dtype=object))
+        assert ask(stations).tolist() == expected
 
 
 @pytest.mark.parametrize('method', ['evaluate', 'chart'])
@@ -630,31 +668,31 @@ def test_a_strict_curve_fit_policy_does_not_move_a_point():
 
 @pytest.mark.parametrize('ask', [lambda c, t: c.evaluate(t), lambda c, t: c._world_bounds(t, t)])
 def test_a_refusal_raised_by_the_caller_is_never_swallowed(ask):
-    """The caller's check may raise the same exception type as the engine."""
+    """The caller's check may raise the same exception type as the engine, at any of its calls."""
     first, second = bow_bulkhead()
-    armed = []
+    armed, refusal = [], NurbsSurfaceIntersectionRefused('external work budget exhausted')
 
     def check():
         if armed:
             armed[0] -= 1
             if armed[0] == 0:
-                raise NurbsSurfaceIntersectionRefused('external work budget exhausted')
+                raise refusal
         return False
-    seen = 0
-    for countdown in (1, 2, 4, 6, 9, 13, 20):
+    source, seen = owner(first, second), 0
+    for countdown in range(1, 200):
         armed.clear()
-        prepared = owner(first, second).prepare(first=first, second=second, tolerances=TolerancePolicy(),
+        prepared = source.prepare(first=first, second=second, tolerances=TolerancePolicy(),
                                                 cancellation_check=check)
         armed.append(countdown)
         try:
             ask(prepared, Q(1))
         except NurbsSurfaceIntersectionRefused as error:
-            assert str(error) == 'external work budget exhausted'
+            assert error is refusal
             seen += 1
         else:
             assert armed[0] > 0, 'the refusal was swallowed'
             break                                # the operation finished before the check refused
-    assert seen >= 3
+    assert 20 < seen < 199
 
 
 def test_boxes_contain_the_known_true_point():
