@@ -3941,6 +3941,7 @@ def _query_member_material(
     face_ids: Sequence[int],
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
+    from ._curve_plane_contacts import CURVE_TOUCHES_FLAT_FACE
     from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE
     from .r4_trim_membership import trim_membership_enabled
 
@@ -3954,6 +3955,7 @@ def _query_member_material(
     point_kinds: list[IntersectionKind] = []
     unsupported: list[str] = []
     face_without_inverse = False
+    touch: tuple[str, ...] = ()
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
@@ -3988,6 +3990,8 @@ def _query_member_material(
                     if CURVE_FACE_WITHOUT_INVERSE in local.diagnostics:
                         face_without_inverse = True
                     continue
+                if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
+                    touch = (CURVE_TOUCHES_FLAT_FACE,)
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
                         keys = tuple(_member_endpoint_key(use,use_index,edge,face_id,end)
@@ -4173,7 +4177,7 @@ def _query_member_material(
         target,
         kind,
         components,
-        diagnostics=("member_material_points",),
+        diagnostics=("member_material_points", *touch),
         tolerance_used=tolerance,
     )
 
@@ -4986,6 +4990,14 @@ def plan_imprint(
         if shared_material:
             from .batch_intersections import plan_intersections
             batch_plan=plan_intersections(geometry,(first_parent,second_parent),policy=normalized_policy)
+            from ._curve_plane_contacts import CURVE_TOUCHES_FLAT_FACE
+
+            if CURVE_TOUCHES_FLAT_FACE in result.diagnostics and len(batch_plan.contacts) != len(result.components):
+                # The batch roots are exact zeros: rounding turns a touch into none (nothing would be
+                # connected) or into two a few nanometres apart (the face would be split at both).
+                batch_plan = None
+                result = _unsupported_imprint_result(
+                    result, "member touches a flat face and the connection planner does not place that touch once")
         classification_limitation = (
             _member_sheet_preflight_supported(
                 geometry, first_parent, second_parent, result
