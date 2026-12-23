@@ -4113,9 +4113,10 @@ def _query_member_material(
     from .nurbs import NurbsSurface
 
     # Only sheets with a NURBS face: the same loss on other sheets is left as it is until the owner decides.
+    reach: dict = {}
     incomplete = (bool(refused) and bool(components)
                   and any(isinstance(geometry.faces[face_id].surface, NurbsSurface) for face_id in face_ids)
-                  and any(face_id is None or not edge_clear_of_face(geometry, edge_id, face_id)
+                  and any(face_id is None or not edge_clear_of_face(geometry, edge_id, face_id, reach)
                           for edge_id, face_id in refused))
 
     def answered(result: IntersectionResult) -> IntersectionResult:
