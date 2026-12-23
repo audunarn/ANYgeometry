@@ -497,3 +497,103 @@ def test_touch_found_once_by_the_samples_keeps_its_values():
     result = _query(model, _bezier(model, place, [0.125, 0.75], [0.5], [0.25, -1, 1]), face)
     assert result.kind is IntersectionKind.TANGENT
     assert result.components[0].first_parameter == (0.5,) and result.certificate.max_residual == 0.0
+
+
+def test_shallow_arc_side_is_not_read_finer_than_its_circle():
+    """The side's circle has a radius of 4464 km, and its evaluated points are 0.6 nm off."""
+
+    sag, gap = 16.128e-6, 10.6e-9
+    model = GeometryModel()
+    points = model.add_points(((0, 0, 0), (24, 0, 0), (24, 4, 0), (0, 4, 0)))
+    lines = [model.add_arc(points[0], model.add_point(12, -sag, 0), points[1]),
+             *(model.add_line(points[i], points[(i + 1) % 4]) for i in (1, 2, 3))]
+    face = model.add_face(lines, surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    edge = _bezier(model, model.add_point, [11.75, 0.5], [-sag - gap], [0.25, -1, 1])
+    assert _query(model, edge, face).kind is not IntersectionKind.TANGENT
+
+
+@pytest.mark.parametrize("a, off, wrong", ((61 / 128, 39.8e-6, "tangent"), (44 / 128, 35.8e-6, "disjoint")))
+def test_height_far_from_the_origin_comes_from_the_stored_numbers(a, off, wrong):
+    north = 6e6
+    model = GeometryModel()
+    points = model.add_points(((0, north, 0), (1, north, 0), (1, north, 1), (0, north, 1)))
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                          surface=Plane((0, north, 0), (1, 0, 0), (0, 0, 1)))
+    controls = [model.add_point(i / 8 - a - off, north + 7 * a * a - (14 * a * i - i * (i - 1)) / 8, 0.5)
+                for i in range(9)]
+    assert _query(model, model.add_spline(controls[0], controls[1:-1], controls[-1]), face).kind.value != wrong
+
+
+def test_touch_far_from_the_origin_is_still_a_touch():
+    north = 6e6
+    model = GeometryModel()
+    points = model.add_points(((0, north, 0), (1, north, 0), (1, north + 1, 0), (0, north + 1, 0)))
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                          surface=Plane((0, north, 0), (1, 0, 0), (0, 1, 0)))
+    edge = _bezier(model, model.add_point, [0.25, 0.5], [north + 0.5], [0.413 ** 2, -0.826, 1])
+    assert _query(model, edge, face).kind is IntersectionKind.TANGENT
+
+
+H = 1 / 256
+_T = np.polynomial.Polynomial([0, 1])
+
+
+@pytest.mark.parametrize("x, z, at", (
+    # A touch on the plate, then a crossing beside it, in one stretch within tolerance.
+    (0.5 + 7 * H / 16 - _T, 12 * (_T - 0.5 - 3 * H / 8) ** 2 * (_T - 0.5 - 5 * H / 8), 0.5 + 3 * H / 8),
+    # The curve starts beside the plate within tolerance of its plane, and touches it farther along.
+    (_T - 5 * H / 16, 3 * (_T - 3 * H / 8) ** 2 * (_T + H / 8), 3 * H / 8)))
+def test_touch_is_not_lost_to_another_contact_of_its_stretch(x, z, at):
+    model, face, place = _plate()
+    result = _query(model, _bezier(model, place, x.coef, [0.5], z.coef), face)
+    assert result.kind is IntersectionKind.TANGENT
+    assert [item.first_parameter[0] for item in result.components] == pytest.approx([at], abs=1e-6)
+
+
+def _both_ways(z):
+    """First parameters of the contacts of z(t) over x = 0.125 + 0.75 t, drawn forwards and backwards."""
+
+    found = []
+    for poly, back in ((z, False), (z(1 - _T), True)):
+        model, face, place = _plate()
+        result = _query(model, _bezier(model, place, [0.875, -0.75] if back else [0.125, 0.75], [0.5], poly.coef), face)
+        at = [item.first_parameter[0] for item in result.components]
+        found.append((result.kind, sorted(1 - t for t in at) if back else at))
+    return found
+
+
+def test_contacts_do_not_depend_on_the_direction_of_the_curve():
+    u = _T - 0.5
+    forward, backward = _both_ways(3 * u ** 4 + 4 * H * u ** 3 - 12 * H ** 2 * u ** 2 + 16 * H ** 4)
+    assert forward[0] is backward[0] is IntersectionKind.TANGENT
+    assert forward[1] == pytest.approx([0.5 - 2 * H, 0.5 + H], abs=1e-6)
+    assert backward[1] == pytest.approx(forward[1], abs=1e-6)
+
+
+def test_every_passage_of_a_flat_stretch_is_found():
+    u, d = _T - 0.5, 1 / 1024
+    z = 60 * u ** 5 - 150 * d * u ** 4 - 100 * d ** 2 * u ** 3 + 300 * d ** 3 * u ** 2 - 30 * d ** 5
+    roots = sorted(0.5 + root.real for root in z(_T + 0.5).roots() if abs(root.imag) < 1e-9)
+    assert len(roots) == 5
+    for kind, at in _both_ways(z):
+        assert kind is IntersectionKind.CROSS and at == pytest.approx(roots, abs=2e-5)
+
+
+def test_curve_well_beside_a_straight_side_is_clear():
+    model = GeometryModel()
+    place = lambda x, y, z: model.add_point(x - y, x + y, z)  # noqa: E731
+    points = [place(*item, 0) for item in ((0, 0), (20, 0), (20, 4), (0, 4))]
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                          surface=Plane((0, 0, 0), (1, 1, 0), (-1, 1, 0)))
+    edge = model.add_spline(place(1, -2e-7, 2.5e-7), [place(2, -2e-7, -2.5e-7)], place(17, -2e-7, 2.5e-7))
+    assert _query(model, edge, face).kind is IntersectionKind.DISJOINT
+
+
+def test_crossings_on_the_plate_edge_keep_the_sampled_answer(monkeypatch):
+    import anygeometry.curved_intersections as engine
+
+    model, face, place = _plate("patch", turn=0.7)
+    edge = _arc(model, place, 0.5, 1e-3, y=1.0)
+    result = _query(model, edge, face)
+    monkeypatch.setattr(engine, "settle", lambda *_args: None)
+    assert _query(model, edge, face).components == result.components
