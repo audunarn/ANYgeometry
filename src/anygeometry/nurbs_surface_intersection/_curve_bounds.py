@@ -248,6 +248,9 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
         for _ in range(16):
             tick()
             cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi)
+            if not cert.unknown_enclosure and pair.origin is None:
+                pair = pair.anchored(w.region)  # as the segment was proved: less rounding on a wide box
+                cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi)
             if not cert.unknown_enclosure:
                 raise Refused("continuous generic contraction lacks a root enclosure")
             contracted = list(region)
@@ -284,7 +287,9 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
             rhs = [-sum((hessian[i][j][k]*velocity[i]*velocity[j] for i in range(4) for j in range(4)),Interval(0)) for k in range(3)]
             dependent_acceleration = solve(minor,rhs)
             acceleration = tuple(Interval(0) if k == free else dependent_acceleration[columns.index(k)] for k in range(4))
-        native = tuple((l+x*(r-l),l+y*(r-l)) for (x,y),(l,r) in zip(region,knots))
+        # A proof box may pass the edges, the curve does not.
+        native = tuple((max(l+x*(r-l),low),min(l+y*(r-l),high)) for (x,y),(l,r),(low,high) in
+                       zip(region,knots,supports[0].ranges+supports[1].ranges))
         native_a,native_b = native[:2],native[2:]
         if not positions_only:
             world_velocity,world_acceleration = world_jet(supports[0].piece(*w.spans[0])[0],region[:2],velocity[:2],acceleration[:2],local_jet)

@@ -33,6 +33,7 @@ from fractions import Fraction
 from ..errors import GeometryError
 from ._bernstein import bezier_piece, derivative_grid, subbox
 from ._certificate import _Pair, certify_prepared
+from ._corner import Corners
 from ._intervals import Interval, float_up, sqrt_up
 from ._records import AtlasReport, CoverWitness, CellReduction, CoverageUse
 from ._topology import chart_box
@@ -260,9 +261,11 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         for b in range(bucket(w.region[0][0]),bucket(w.region[0][1])+1):
             bins.setdefault(b,[]).append(index)
     pairs = {}
+    corners = Corners(first, second, limits.interval_mode, tick)
+    curve_ends = {}                 # witness index: the two ends that the corner proof found
     separated = 0
     stopped = False
-    reason = ""
+    reason = refusal = ""
     while stack:
         stats.peak_stack = max(stats.peak_stack, len(stack))
         tick()
@@ -406,7 +409,31 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
                 break
             if done:
                 continue
-        if max(_diameter(ha), _diameter(hb)) <= resolution or depth >= limits.max_subdivision_depth:
+        last = max(_diameter(ha), _diameter(hb)) <= resolution or depth >= limits.max_subdivision_depth
+        if None not in ia + ib:
+            began = time.perf_counter()
+            proof = corners.at_cell(pair, (ia, ib), cell, clips, order, last)
+            stats.certification_seconds += time.perf_counter()-began
+            if proof is not None and proof.kind == "empty":
+                excluded_k += 1
+                stats.excluded_by_k += 1
+                continue
+            if proof is not None and proof.kind == "graph":
+                if len(witnesses) >= limits.max_trace_segments:
+                    stopped, reason = True, "witness limit exhausted"
+                    stack.append(node)
+                    break
+                stats.certificates += 1
+                covered += 1
+                curve_ends[len(witnesses)] = proof.ends
+                witnesses.append(CoverWitness((ia, ib), tuple(cell), proof.free, proof.region))
+                index_witness(len(witnesses)-1)
+                stats.covered_cells += 1
+                continue
+            if proof is not None:
+                refusal = proof.reason
+                last = True
+        if last:
             unresolved += 1
             stats.unresolved_cells += 1
             if len(sample) < _SAMPLE:
@@ -428,6 +455,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         if unresolved:
             reason = (f"{unresolved} cells unresolved at the length resolution or depth limit; "
                       f"stopped there with {frontier} cells not examined")
+            if refusal:
+                reason = f"{refusal} ({unresolved} cells unresolved, stopped there with {frontier} cells not examined)"
         elif covered:
             reason = ("every cell is excluded or covered by a local regular-graph witness; "
                       "ordered section-root component accounting is pending")
@@ -443,7 +472,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         from ._source import NurbsSurfaceIntersectionRefused
         began = time.perf_counter()
         try:
-            roots, components = stitch(first,second,report.witnesses,limits,stats,tick)
+            roots, components = stitch(first,second,report.witnesses,limits,stats,tick,curve_ends)
         except NurbsSurfaceIntersectionRefused as error:
             report = replace(report,stitching_implemented=True,reason=f"generic continuation refused: {error}")
         else:
