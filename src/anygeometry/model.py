@@ -8473,6 +8473,9 @@ class GeometryModel:
                 if cover is not None and cover.inside(float(candidate[0]), float(candidate[1])):
                     inside_trim[index] = True
                     continue
+                if cover is not None and cover.on_edge(float(candidate[0]), float(candidate[1])):
+                    inside_trim[index] = False
+                    continue
                 inside_trim[index] = domain.contains_uv(candidate, self.tolerance.length, boundary=False)
                 if cover is not None:
                     cover.walked(bool(inside_trim[index]), domain, self.tolerance.length)
