@@ -49,15 +49,21 @@ def contract(pair, free, phi, region, steps, mode="filtered"):
 
 def _simplest(low, high):
     """The fraction with the smallest denominator in ``[low, high]``."""
-    whole = math.floor(low)
-    if whole == low:
-        return Fraction(whole)
-    if whole+1 <= high:
-        return Fraction(whole+1)
-    return whole+1/_simplest(1/(high-whole), 1/(low-whole))
+    p, q, last_p, last_q = 1, 0, 0, 1            # the continued fraction so far
+    while True:
+        whole = math.floor(low)
+        term = whole if whole == low else whole+1 if whole+1 <= high else None
+        n = whole if term is None else term
+        p, q, last_p, last_q = n*p+last_p, n*q+last_q, p, q
+        if term is not None:
+            return Fraction(p, q)
+        low, high = 1/(high-whole), 1/(low-whole)
 
 
 def _dyadic(low, high):
+    """The fraction with the smallest power of two below the line in ``[low, high]``."""
+    if low == high:
+        return low
     power = 0
     while True:
         n = math.ceil(low*(1 << power))

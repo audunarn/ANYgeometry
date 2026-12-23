@@ -311,7 +311,7 @@ def damaged(curve):
             yield f'station box just misses its point in {m}', moved(
                 curve, 2, shifted(s[2][5][0], b-a+Q(1, 1 << 46), only=m))
     if curve.closed:
-        yield 'twice round', replace(curve, segments=s+s)
+        yield 'twice round: it passes its first station again', replace(curve, segments=s+s)
     else:
         yield 'end cut back to the first joint', replace(curve, segments=s[1:], branch_anchor=s[1][5][0])
         yield 'end cut back to the last joint', replace(curve, segments=s[:n-1])
@@ -326,7 +326,7 @@ def test_damaged_data_is_refused_with_the_same_words(name):
         try:
             prepare(bad)
         except NurbsSurfaceIntersectionIntegrityError as error:
-            assert re.fullmatch(TEXT, str(error)), (what, str(error))
+            assert re.fullmatch(TEXT, str(error)) and what.partition(': ')[2] in str(error), (what, str(error))
         else:
             pytest.fail(what+' was accepted')
 
@@ -409,24 +409,56 @@ def test_a_segment_box_may_pass_an_edge_only_while_the_curve_stays_inside():
         prepare(wall_beside_the_edge(1.05, .2))                         # one station is outside
 
 
-def gutter_and_deck(shift=0.):
+def gutter_and_deck(shift=0., start=(0,)):
     """z = x**2 over 0 <= y <= 1 and a flat deck at z = 1/2: the curve x = sqrt(1/2) ends on two edges at both ends."""
     gutter = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, 0., z), (x, 1., z)) for x, z in ((0., 0.), (.5, 0.), (1., 1.))))
     deck = ruled((0., shift, .5), (0., 1., .5), (1., shift, .5), (1., 1., .5))
     x = math.sqrt(.5)
     region = ((Q(1, 2), Q(9, 10)), (Q(-1, 4), Q(5, 4)), (Q(1, 2), Q(9, 10)), UNIT)
     return by_hand(gutter, deck, ((UNIT,)*4, region, 3, 1,
-                                  (station((3, 0), (x, (0,), x, 0)), station((3, 1), (x, (1,), x, 1), 0))))
+                                  (station((3, 0), (x, start, x, 0)), station((3, 1), (x, (1,), x, 1), 0))))
 
 
 def test_an_end_on_two_edges_is_proved_in_their_common_plane():
     context = prepare(gutter_and_deck())
     for point, y in zip(context.evaluate_many((0, 1)), (0., 1.)):
         assert point.witness == pytest.approx((math.sqrt(.5), y, .5), abs=1e-15)
+    prepare(gutter_and_deck(start=0))           # the file states one edge; the other is found and proved
     # A gap of 1e-15 between the two edges, far below the box: the exact value is a false claim.
     for shift in (1e-15, -1e-15):
         with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match='exact coordinate of station 0'):
             prepare(gutter_and_deck(shift))
+
+
+def test_a_common_plane_proves_only_a_crossing_in_the_box():
+    from anygeometry.nurbs_surface_intersection._section_points import meets_both
+    from anygeometry.nurbs_surface_intersection._saved_curve import _Chain
+    from anygeometry.nurbs_surface_intersection._source import Limits
+    pair = _Chain(gutter_and_deck(), Limits(), lambda: None).graphs.pair(0)
+
+    def proved(x, second=(3, 0), near=(Q(-1, 100), Q(1, 100))):
+        box = ((x-Q(1, 100), x+Q(1, 100)), (Q(0), Q(0)), (x-Q(1, 100), x+Q(1, 100)), near)
+        return meets_both(pair, box, box, (1, Q(0)), second)
+    x = Q(math.sqrt(.5))
+    assert proved(x)
+    assert not proved(x-Q(1, 50)) and not proved(x+Q(1, 50))        # the edges cross outside the box
+    assert not proved(x, near=(Q(1, 1000), Q(1, 100)))              # the value is outside the box
+    assert not proved(x, second=(1, Q(0)))                          # the same coordinate twice says nothing
+
+
+def test_an_exact_point_needs_no_common_plane():
+    """The edge (3u, 3u**2, 3u**3) lies in no plane; at u = 1/2 a wall's edge meets it, or passes it by 2**-50."""
+    from anygeometry.nurbs_surface_intersection._saved_curve import _Chain
+    from anygeometry.nurbs_surface_intersection._section_points import meets_both
+    from anygeometry.nurbs_surface_intersection._source import Limits
+    twisted = NurbsSurface(3, 1, knots(3), knots(1), tuple(((x, y, z), (x, y+1., z)) for x, y, z in (
+        (0., 0., 0.), (1., 0., 0.), (2., 1., 0.), (3., 3., 3.))))
+    box = ((Q(2, 5), Q(3, 5)), (Q(0), Q(0)), (Q(2, 5), Q(3, 5)), (Q(-1, 100), Q(1, 100)))
+    for gap in (0., 2.**-50):
+        wall = ruled((1.5+gap, .75, 0.), (2.5, .75, 0.), (1.5+gap, .75, .75), (2.5, .75, .75))
+        curve = by_hand(twisted, wall, ((UNIT,)*4, (UNIT,)*4, 0, 1, (station((1, 0), (.5, 0, .5, 0)),)*2))
+        pair = _Chain(curve, Limits(), lambda: None).graphs.pair(0)
+        assert meets_both(pair, box, box, (1, Q(0)), (3, Q(0))) == (not gap)
 
 
 def ridge_and_wall(tilt, ends):
@@ -469,6 +501,16 @@ def test_an_end_where_an_edge_meets_a_knot_line_needs_nothing_across_it():
                 prepare(by_hand(roof, wall, ridge_segment(tilt, ends, side)))
 
 
+def test_a_file_cannot_hold_a_surface_with_a_gap():
+    """The proof goes across knot lines: the two sides of one must be the same edge."""
+    payload = encode_curve(straight(WHOLE))
+    floor = payload['first']
+    floor[2] = [0., 0., .5, .5, 1., 1.]
+    floor[4] = [floor[4][i] for i in (0, 0, 1, 1)]
+    with pytest.raises(GeometryError, match='multiplicity'):
+        prepare(decode_curve(payload))
+
+
 @pytest.mark.parametrize('by', ['knot line', 'edge'])
 def test_two_pieces_that_meet_on_an_edge_are_not_one_curve(by):
     ends = (-.75, .75)
@@ -480,6 +522,190 @@ def test_two_pieces_that_meet_on_an_edge_are_not_one_curve(by):
     left = left[:3]+(1, (left[4][1][:4]+(1,), joint))
     with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match='strictly inside|does not contain'):
         prepare(by_hand(roof, wall, left, right))
+
+
+def straight(*rows, floor=FLOOR, first=1, bend=0., low=0., closed=False):
+    """The line x = 1/2 over the floor, against an upright wall; rows are (from, to, direction, stations)."""
+    wall = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, y, -.5), (x, y, .5))
+                                                      for x, y in ((.5, low), (.5+bend, (1.+low)/2), (.5, 1.))))
+    segments = []
+    for i, (a, b, direction, stations) in enumerate(rows):
+        a, b = Q(a), Q(b)
+        ends = tuple(station((2, y), (.5, (y,) if y in (0, 1) and not low else y, 0, .5), first if i+j == 0 else 0)
+                     for j, y in enumerate(map(Q, stations)))
+        segments.append(((UNIT,)*4, ((Q(1, 4), Q(3, 4)), (a-Q(1, 4), b+Q(1, 4)), (a, b), (Q(1, 4), Q(3, 4))), 2, direction, ends))
+    return by_hand(floor, wall, *segments, closed=closed)
+
+
+HALF = Q(1, 2)
+WHOLE = (0, 1, 1, (0, 1))
+
+
+def bulge(*stations):
+    """x = 0.85 + 0.3 s (1-s): the section x = 0.90625 meets the wall at s = 1/4 and at s = 3/4."""
+    wall = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, y, -.5), (x, y, .5)) for x, y in ((.85, .1), (1., .5), (.85, .9))))
+    return by_hand(FLOOR, wall, ((UNIT,)*4, ((HALF, Q(7, 5)), (Q(1, 20), Q(19, 20)), UNIT, (Q(3, 10), Q(7, 10))), 2, 1, stations))
+
+
+def test_the_straight_line_loads():
+    assert prepare(straight(WHOLE)).evaluate(HALF).witness == pytest.approx((.5, .5, 0.))
+    assert prepare(straight((0, HALF, 1, (0, HALF)), (HALF, 1, 1, (HALF, 1)))).domain == (0, 2)
+
+
+CLAIMS = {
+    'the stations of segment 0 are not in order': lambda: straight((0, 1, -1, (0, 1))),
+    'segment 0 does not contain its stations': lambda: _short_of_its_joint(),
+    'station 0 names no segment': lambda: straight(WHOLE, first=0),
+    'station 1 is outside its segment': lambda: straight((0, Q(2, 5), 1, (0, HALF)), (HALF, 1, 1, (HALF, 1))),
+    'the direction changes at joint 1': lambda: straight((0, HALF, 1, (0, HALF)), (0, HALF, -1, (HALF, 0))),
+    'its end is not on an edge of a surface': lambda: straight((0, HALF, 1, (0, HALF))),
+    'its start is not on an edge of a surface': lambda: straight((HALF, 1, 1, (HALF, 1))),
+    'its start is not separated from an edge or a knot line': lambda: straight(WHOLE, low=1e-40),
+    'it does not leave the surfaces at its end': lambda: _touching_end(),
+    'station 1 is not proved to be one point': lambda: bulge(
+        station((2, 0), (.85, .1, 0, .5)),
+        ('graph-section', 0, Q(29, 32), ((Q(29, 32),)*2, (Q(1, 5), Q(4, 5)), (Q(1, 5), Q(4, 5)), (Q(2, 5), Q(3, 5))), 0)),
+    'segments 0 and 1 do not share a station': lambda: straight((0, HALF, 1, (0, HALF)), (0, 1, 1, (Q(1, 4), 1))),
+    'it does not return to its first station': lambda: straight(WHOLE, closed=True),
+    'segment 0 is not proved to be one curve in its box': lambda: changed(straight(WHOLE), 0, region=(
+        (Q(5, 8), Q(3, 4)), (Q(-1, 4), Q(5, 4)), UNIT, (Q(1, 4), Q(3, 4)))),
+    'segment 0 leaves a surface along its free coordinate': lambda: changed(straight(WHOLE), 0, region=(
+        (Q(1, 4), Q(3, 4)), (Q(-1, 4), Q(5, 4)), (Q(0), Q(9, 8)), (Q(1, 4), Q(3, 4)))),
+    'it does not say whether it is closed': lambda: replace(straight(WHOLE), closed=0),
+    'its anchor is not its first station': lambda: replace(straight(WHOLE), branch_anchor=straight(WHOLE).segments[0][5][1]),
+}
+
+
+def _short_of_its_joint():
+    """Segment 0 ends at s = 2/5; the joint at s = 1/2 is a proved point of segment 1."""
+    curve = straight((0, Q(2, 5), 1, (0, HALF)), (HALF, 1, 1, (HALF, 1)))
+    joint = curve.segments[1][5][0]
+    return moved(curve, 1, joint[:4]+(1,))
+
+
+def _touching_end():
+    """The wall's curve touches the floor's edge x = 1 at s = 1/2. It goes on there."""
+    wall = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, y, -.5), (x, y, .5))
+                                                      for x, y in ((.75, .125), (1.25, .5), (.75, .875))))
+    return by_hand(FLOOR, wall, ((UNIT,)*4, ((HALF, Q(3, 2)), (Q(0), Q(9, 10)), (Q(0), HALF), (Q(1, 4), Q(3, 4))), 2, 1,
+                                (station((2, 0), (.75, .125, 0, .5)), station((2, HALF), ((1,), (HALF,), 0, .5), 0))))
+
+
+@pytest.mark.parametrize('reason', CLAIMS)
+def test_each_false_claim_is_named(reason):
+    with pytest.raises(NurbsSurfaceIntersectionIntegrityError) as caught:
+        prepare(CLAIMS[reason]())
+    assert str(caught.value) == ('this saved intersection curve cannot be proved from its own data ('+reason+'); '
+                                 'compute the intersection again')
+
+
+MALFORMED = {
+    'a value is not a fraction': dict(region=((.25, Q(3, 4)),)),
+    'a box does not have four intervals': dict(region=(UNIT,)*3),
+    'an interval is reversed': dict(region=((Q(3, 4), Q(1, 4)), UNIT, UNIT, UNIT)),
+    'a segment is malformed': None,
+    'a knot span is empty': dict(knots=((Q(0), Q(0)), UNIT, UNIT, UNIT)),
+    'a segment has no free coordinate': dict(free=4),
+    "a segment's free interval is empty": dict(region=(UNIT, UNIT, (Q(1), Q(1)), UNIT)),
+    'a segment has no direction': dict(direction=0),
+    'a segment does not have two ends': dict(ends=()),
+}
+
+
+@pytest.mark.parametrize('version', ['.v1', '.v2'])
+@pytest.mark.parametrize('reason', MALFORMED)
+def test_a_malformed_segment_is_named_in_both_formats(reason, version):
+    curve = straight(WHOLE)
+    if MALFORMED[reason] is None:
+        curve = replace(curve, segments=(curve.segments[0][:5],))
+    else:
+        fields = dict(MALFORMED[reason])
+        if reason == 'a value is not a fraction':
+            fields['region'] += curve.segments[0][2][1:]
+        curve = changed(curve, 0, **fields)
+    with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match=re.escape('('+reason+')')):
+        payload = json.loads(json.dumps(encode_curve(curve)))
+        if version == '.v1':
+            payload['schema'] = payload['schema'].replace('.v2', '.v1')
+            for segment in payload['segments']:
+                for end in segment[5] if len(segment) == 6 else ():
+                    del end[4:]
+        prepare(decode_curve(payload))
+
+
+@pytest.mark.parametrize('reason, change', [
+    ('a station is malformed', lambda s: s[:4]), ('a station has no coordinate', lambda s: s[:1]+(4,)+s[2:]),
+    ("a station's box differs from its value", lambda s: s[:2]+(Q(1, 8),)+s[3:]),
+    ('a station does not name its segment', lambda s: s[:4]+(2,)),
+    ('a fraction is longer than 4096 bits', lambda s: s[:2]+(Q(1, 1 << 4096),)+s[3:])])
+def test_a_malformed_station_is_named(reason, change):
+    curve = straight(WHOLE)
+    first, last = curve.segments[0][5]
+    with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match=re.escape('('+reason+')')):
+        prepare(changed(curve, 0, ends=(change(first), last)))
+
+
+@pytest.mark.parametrize('segments', [[], {'rational': ['1', '2']}, 3, None, [['generic']], {'rational': ['1', '0']},
+                                      {'rational': ['x', '1']}, {'rational': ['1']}])
+@pytest.mark.parametrize('version', [1, 2])
+def test_text_that_is_no_curve_gives_a_typed_error(segments, version):
+    payload = encode_curve(straight(WHOLE))
+    payload.update(schema=payload['schema'][:-1]+str(version), segments=segments)
+    with pytest.raises(GeometryError):
+        prepare(decode_curve(payload))
+
+
+def test_the_work_is_limited():
+    from types import SimpleNamespace
+    curve = straight((0, HALF, 1, (0, HALF)), (HALF, 1, 1, (HALF, 1)))
+    prepare(curve, qualification=SimpleNamespace(max_trace_segments=2))
+    with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match='too many segments'):
+        prepare(curve, qualification=SimpleNamespace(max_trace_segments=1))
+    with pytest.raises(GeometryError, match=TEXT):
+        prepare(curve, qualification=SimpleNamespace(max_boxes_per_pair=3))
+
+
+@pytest.mark.parametrize('kind', [ZeroDivisionError, OverflowError, GeometryError, NurbsSurfaceIntersectionIntegrityError, KeyboardInterrupt])
+def test_an_error_of_the_callers_own_check_comes_through(kind):
+    curve, total = straight(WHOLE), []
+    prepare(curve, cancellation_check=lambda: total.append(0) and False)
+    for stop in range(1, len(total)+1):
+        left, own = [stop], kind('mine')
+
+        def check():
+            left[0] -= 1
+            if not left[0]:
+                raise own
+            return False
+        with pytest.raises(kind) as caught:
+            prepare(curve, cancellation_check=check)
+        assert caught.value is own
+
+
+def test_the_search_for_an_exact_point_ends():
+    from anygeometry.nurbs_surface_intersection._section_points import _dyadic, _simplest
+    third, tiny = Q(1, 3), Q(1, 1 << 4000)
+    assert _dyadic(third, third) == _simplest(third, third) == third
+    assert third <= _dyadic(third, third+tiny) <= third+tiny
+    assert (_simplest(Q(3, 10), Q(4, 10)), _simplest(Q(-5, 2), Q(-7, 3)), _simplest(Q(0), Q(1, 9))) == (third, Q(-5, 2), 0)
+    a, b = 1, 1
+    while b.bit_length() < 4096:                # the longest continued fraction for its length
+        a, b = b, a+b
+    golden = Q(a, b)
+    assert _simplest(golden, golden) == golden
+    assert golden-tiny <= _simplest(golden-tiny, golden) <= golden
+
+
+def test_an_exact_third_beside_an_edge_is_refused_in_time():
+    """The wall's upper edge is 2**-120 above the floor: the curve is not on it."""
+    top = 2.**-120
+    wall = ruled((-1., .5, top-3.), (-1., .5, top), (2., .5, top-3.), (2., .5, top))
+    region = (UNIT, (Q(1, 4), Q(3, 4)), (Q(1, 4), Q(3, 4)), (HALF, Q(3, 2)))
+    for s in (((Q(1, 3),), (Q(2, 3),)), (Q(1, 3), Q(2, 3))):
+        curve = by_hand(FLOOR, wall, ((UNIT,)*4, region, 0, 1,
+                                      (station((0, 0), (0, .5, s[0], 1)), station((0, 1), (1, .5, s[1], 1), 0))))
+        with pytest.raises(NurbsSurfaceIntersectionIntegrityError, match='not separated from an edge'):
+            prepare(curve)
 
 
 # ---- a loaded curve is not taken as the only one (decision 266) ---------------------------------------------------

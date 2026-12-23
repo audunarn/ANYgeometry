@@ -83,6 +83,10 @@ def prepared_context_configuration(context):
     return _ISSUED_CONTEXTS[id(context)][3]
 
 
+def _is_generic(segments):
+    return type(segments) is tuple and any(type(s) is tuple and s[:1] == ("generic",) for s in segments)
+
+
 def _root_key(result, ident):
     root = result.roots[ident]
     return ("scalar-section", root.axis, root.value, root.lo, root.hi,
@@ -203,7 +207,7 @@ class NurbsIntersectionCurve:
             if snapshot != (self.first_source,self.second_source,self.branch_anchor,self.segments,self.closed):
                 raise Integrity("curve descriptors changed during their operation")
         tick()
-        if any(type(s) is tuple and s[:1] == ("generic",) for s in segments):
+        if _is_generic(segments):
             # Proved from its own segments. This says nothing about other common curves of the
             # two surfaces, and neither does the record: whoever needs them all runs the query.
             from ._saved_curve import prove
@@ -656,8 +660,11 @@ def decode_curve(payload):
         if isinstance(value,list):
             return tuple(decode(x) for x in value)
         if isinstance(value,dict) and set(value)=={"rational"}:
-            n,d = value["rational"]
-            return Fraction(int(n),int(d))
+            try:
+                n,d = value["rational"]
+                return Fraction(int(n),int(d))
+            except (TypeError,ValueError,ZeroDivisionError) as error:
+                raise GeometryError("malformed curve literal") from error
         if value is None or type(value) in (str,int,float,bool):
             return value
         raise GeometryError("malformed curve literal")
@@ -667,7 +674,7 @@ def decode_curve(payload):
     a,b = SourceDefinition(decode(payload["first"])),SourceDefinition(decode(payload["second"]))
     a,b = SourceDefinition.capture(a.rebuild()),SourceDefinition.capture(b.rebuild())
     anchor,segments,closed = decode(payload["anchor"]),decode(payload["segments"]),payload["closed"]
-    generic = type(segments) is tuple and any(type(s) is tuple and s[:1] == ("generic",) for s in segments)
+    generic = _is_generic(segments)
     if payload["schema"] == _SCHEMAS[1] and not generic:
         raise GeometryError("unsupported curve encoding")
     if payload["schema"] == _SCHEMAS[0] and generic:

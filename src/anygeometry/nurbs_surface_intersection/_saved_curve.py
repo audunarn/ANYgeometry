@@ -97,7 +97,6 @@ def _station(value, length):
 
 
 def _segments(segments, length=5):
-    _need(type(segments) is tuple and len(segments) > 0, "it has no segments")
     made = []
     for segment in segments:
         _need(type(segment) is tuple and len(segment) == 6 and segment[0] == "generic", "a segment is malformed")
@@ -362,13 +361,13 @@ class _Chain:
         edges = {k: at for k, at in exact.items() if at in self.domain[k]}
         _need(edges and self.strictly_inside(native, edges), f"its {name} is not on an edge of a surface")
         place = tuple((exact[k],)*2 if k in exact else x for k, x in enumerate(native))
+        self.roots[self.index(j)] = SectionRoot(i, root.free_coordinate, root.value, self.local(i, place))
         tangent, free = cofactors(pair, self.local(i, place)), self.segments[i][2]
         for k, at in edges.items():
             into = (tangent[k]*tangent[free]).scale(inward)
             _need(into.lo > 0 if at == self.domain[k][0] else into.hi < 0, f"it does not leave the surfaces at its {name}")
-        inner = [k for k in exact if k not in edges]
-        _need(len(inner) < 2, f"its {name} is on two knot lines")
-        for k in inner:
+        # Only the free coordinate can be on a knot line: the others are strictly inside the segment's box.
+        for k in (k for k in exact if k not in edges):
             _need(self.only_point_across(i, spans, k, place, edges),
                   f"its {name} is on a knot line and the curve may go on across it")
 
@@ -397,7 +396,7 @@ class _Chain:
         if not 0 <= other[k] < len(self.lines[k]):
             return False
         if not self.same_edge(k, spans, other, above):
-            return False                        # the surface has a gap here: nothing is known across it
+            return False                        # a gap: no NurbsSurface has one, but the argument needs it
         knots = tuple(line[m] for line, m in zip(self.lines, other))
         at = _local(place, knots)
         pair = _Pair.from_pieces(self.surfaces[0].piece(*other[:2]), self.surfaces[1].piece(*other[2:]))
@@ -491,11 +490,11 @@ def prove(curve, limits, tick):
         chain.prove()
     except _Unproved as error:
         raise Integrity(MESSAGE.format(error)) from None
-    except (Refused, Integrity) as error:
+    except (Refused, Integrity, ZeroDivisionError, OverflowError) as error:
         if raised and raised[0] is error:
             raise                               # the caller's own check, not the proof
-        raise type(error)(MESSAGE.format(error)) from error
-    except (ZeroDivisionError, OverflowError) as error:
+        if isinstance(error, (Refused, Integrity)):
+            raise type(error)(MESSAGE.format(error)) from error
         raise Integrity(MESSAGE.format("a box is outside the range of the arithmetic")) from error
     ids = tuple(chain.index(j) for j in range(chain.n+1))
     # The stored boxes, not the narrowed ones: evaluation then gives the points it gave before saving.
