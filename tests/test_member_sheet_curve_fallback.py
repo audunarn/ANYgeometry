@@ -406,3 +406,24 @@ def test_a_shallow_arc_on_a_rotated_plane_is_still_taken(sagitta):
         normal = np.cross(first, second)
         result = _one_face(plate, (tuple(middle - .3 * normal), tuple(middle + .3 * normal)))
         assert result.classified and len(result.components) == 1, (shift, result.kind, result.diagnostics)
+
+
+# --- only the member itself is tested against a twisted face -----------------------------------------------------
+
+@pytest.mark.parametrize("sign", (1, -1))
+@pytest.mark.parametrize("reverse", (False, True))
+def test_a_member_ending_on_a_twisted_face_is_answered_from_either_end(sign, reverse):
+    point = np.asarray((.3, .4, .12))                                # on z = x*y; the line meets it again further on
+    direction = np.asarray((1.0, 1.0, .2)) / np.linalg.norm((1.0, 1.0, .2))
+    ends = [tuple(point + sign * .3 * direction), tuple(point)]
+    result = _one_face(_twisted, tuple(ends[::-1] if reverse else ends))
+    assert result.classified and len(result.components) == 1, (result.kind, result.diagnostics)
+
+
+@pytest.mark.parametrize("gap", (.1, 1e-3, 1e-5))
+@pytest.mark.parametrize("reverse", (False, True))
+def test_a_member_stopping_short_of_a_twisted_face_is_clear_from_either_end(gap, reverse):
+    point = np.asarray((.3, .4, .12))
+    direction = np.asarray((1.0, -1.0, .3)) / np.linalg.norm((1.0, -1.0, .3))
+    ends = [tuple(point + gap * direction), tuple(point + (gap + .4) * direction)]
+    _nothing(_one_face(_twisted, tuple(ends[::-1] if reverse else ends)))

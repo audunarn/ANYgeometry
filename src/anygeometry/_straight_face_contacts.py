@@ -737,9 +737,11 @@ def _clear(p00, b, c, d, segment, judged) -> None:
     """
 
     pending, left = [], 0.0
-    for low, high in (*sorted(judged), (1.0, 1.0)):
+    # Only the segment's own part of each range: a root beyond an end adds no piece to prove.
+    own = sorted((max(0.0, low), min(1.0, high)) for low, high in judged if high > 0.0 and low < 1.0)
+    for low, high in (*own, (1.0, 1.0)):
         if low > left:
-            pending.append((left, min(low, 1.0), 0.0, 1.0, 0.0, 1.0))
+            pending.append((left, low, 0.0, 1.0, 0.0, 1.0))
         left = max(left, high)
     budget = _BUDGET
     while pending:
