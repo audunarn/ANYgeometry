@@ -2417,13 +2417,13 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
         unique.append(here[0])
         kinds.append(contact.kind)
     for item in sampled:
-        if any(lower <= item[0] <= upper for lower, upper in exact.taken):
-            continue
         try:
             inside = _inside_material_face(model, face.id, item[2], trim_loops, query_trim, item[1], tolerance)
-        except TrimMembershipRefusal:
-            continue            # the exact rule has decided this point; there is nothing to compare it with
-        if inside:
+        except TrimMembershipRefusal as error:
+            if error.predicate == "query_trim_offset":
+                continue        # only this point is too close to a side for that route; the exact rule has decided it
+            return _query_trim_refused(edge, face, tolerance, "curve_quadric_roots", error)
+        if inside and not any(lower <= item[0] <= upper for lower, upper in exact.taken):
             return refused("a sampled contact belongs to no exact one")
     return _point_contacts(model, edge, face, unique, frozenset(), tolerance, parameter_tolerance, count, kinds)
 

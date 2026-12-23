@@ -328,10 +328,12 @@ class _Sides:
 
     PIECES = 256
     BOXES = 32
-    MOST_BOXES = 2000       # ordinary contacts next to an intersection curve need fewer than 1,000
+    MOST_BOXES = 2000       # of smaller boxes; contacts next to an intersection curve need fewer than 1,000
+    MOST_ROWS = 400000      # compared with pieces of the curve; contacts next to a side need fewer than 200,000
 
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
-        self.model, self.support, self.tolerance, self.boxes = model, support, tolerance, 0
+        self.model, self.support, self.tolerance = model, support, tolerance
+        self.boxes = self.compared = 0
         face = model.faces[face_id]
         rows = []
         for loop in (face.loop, *face.holes):
@@ -346,6 +348,7 @@ class _Sides:
                 if tuple(before[-1, 3:6]) != tuple(after[0, :3]):
                     rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
         self.rows = np.vstack(rows)
+        self.boxes = 0          # what every face needs does not count
 
     def pieces(self, edge_id: int) -> int:
         curve = type(self.model.edges[edge_id].curve)
@@ -388,6 +391,9 @@ class _Sides:
 
         for _ in range(12):
             rows = self.rows
+            self.compared += len(rows)
+            if self.compared > self.MOST_ROWS:
+                raise CurveQuadricRefusal("the curve follows a side of the face within the tolerance")
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
             blocking = distance - rows[:, 6] - off <= limit
             coarse = np.flatnonzero(blocking & (rows[:, 6] > rows[:, 10]))
@@ -682,10 +688,10 @@ class _Query:
 
         point = self.point(parameter)
         low, high = self.sides.near(point, point, self.rounding, self.band)
-        if high <= self.band or low > 0.0 and self.sides.surround(point):
+        if high <= self.band:
             return True
         if low > self.band:
-            return False
+            return self.sides.surround(point)
         raise CurveQuadricRefusal("a contact is too close to the tolerance from a side of the face")
 
     # ---- what happens there

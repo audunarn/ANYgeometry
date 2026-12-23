@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -18,6 +19,7 @@ from anygeometry import curved_intersections
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.intersections import query_intersection
+from anygeometry.line_ranges import LineRange
 from anygeometry.surfaces import Cone, Cylinder
 
 TOLERANCE = 1.0e-8
@@ -169,8 +171,8 @@ def test_a_line_that_passes_the_surface_beside_the_face_only_grazes_it(kind, bes
     edge = panel.model.add_line(panel.add(first), panel.add(first + 1.2 * (last - first)))
     result = panel.ask(edge)
     inside = 0.6 / np.linalg.norm(ruling) * np.linalg.norm(ruling) / (0.6 + beside) / 1.2
-    assert result.kind.value in ("tangent", "touch_point")
-    assert all(place <= inside + 1e-6 for place in stations(result))
+    assert result.kind.value == "tangent" and len(result.components) == 1
+    assert stations(result)[0] <= inside + 1e-6
 
 
 @pytest.mark.parametrize("kind, curve", ALL)
@@ -313,7 +315,7 @@ def test_a_touch_next_to_the_end_of_a_steep_cone_is_found(start, end, length, in
     points = [foot + height * normal + t * side for t in (-0.1, 0.1)]
     edge = model.add_line(*(model.add_point(*point) for point in (points[::-1] if reverse else points)))
     result = query_intersection(model, ("edge", edge), ("face", face))
-    assert result.kind.value != "disjoint" and result.classified
+    assert (result.kind.value, stations(result)) == ("tangent", pytest.approx([0.5], abs=1e-6))
 
 
 @pytest.mark.parametrize("sweep, place", [(3.0, 0.5), (3.9, 0.5), (5.0, 1.0 / 3.0), (5.0, 2.0 / 3.0)])
@@ -337,6 +339,37 @@ def test_a_long_arc_that_touches_where_it_is_divided(kind, curve, sweep, place, 
     result = panel.ask(edge)
     assert result.kind.value == expected
     assert len(result.components) == {"tangent": 1, "cross": 2, "disjoint": 0}[expected]
+
+
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+def test_a_curve_that_follows_a_round_side_is_refused_in_bounded_work(kind, monkeypatch):
+    # The ring of the panel's end, moved 3 tolerances sideways, is within tolerance of that end over about 0.7 rad.
+    panel, compared = Panel(kind), []
+    near = contacts._Sides.near
+
+    def counted(self, *arguments):
+        compared.append(len(self.rows))
+        return near(self, *arguments)
+
+    monkeypatch.setattr(contacts._Sides, "near", counted)
+    edge = panel.model.add_arc(*(panel.add(panel.on(1.0, angle) + (0.0, 3e-8, 0.0)) for angle in (0.7, 1.5, 2.4)))
+    result = panel.ask(edge)
+    assert result.kind.value == "unclassified" and result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
+    assert sum(compared) <= 2 * contacts._Sides.MOST_ROWS
+
+
+@pytest.mark.parametrize("domain", [(0, 1), (Fraction(1, 7), Fraction(5, 6)), (Fraction(5, 6), Fraction(1, 7))])
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+def test_a_part_of_a_line_is_treated_as_a_line(kind, domain):
+    panel = Panel(kind, radius=0.1)
+    height, length = 0.06, 40.0
+    first, last = (0.5, -0.313 * length, height), (0.5, 0.687 * length, height)
+    part = LineRange(first, last, domain)
+    edge = panel.model.add_curve(*(panel.add(point) for point in part.evaluate((0.0, 1.0))), part)
+    result = panel.ask(edge)
+    half = math.sqrt((panel.radius + panel.slope * 0.5) ** 2 - height ** 2)
+    places = sorted((0.313 + side * half / length - float(domain[0])) / float(domain[1] - domain[0]) for side in (-1, 1))
+    assert (result.kind.value, stations(result)) == ("cross", pytest.approx(places, abs=1e-9))
 
 
 def test_the_work_next_to_a_side_with_only_bounds_is_limited(monkeypatch):
@@ -385,7 +418,6 @@ def test_a_spline_of_too_high_degree_is_not_called_clear():
 
 
 def test_the_roots_are_those_of_the_kernel():
-    from fractions import Fraction
     from random import Random
 
     from anygeometry.analytic_roots import isolate_real_roots
