@@ -23,6 +23,23 @@ All notable user-visible changes to ANYgeometry are documented here.
   Known limit, unchanged: `evaluate` and `chart` of a saved curve read every station as float64. A `Fraction` or
   `Decimal` that float64 cannot hold is rounded first, which can miss the requested station by more than the
   tolerance on a very long curve (5.6e-9 m on 3e8 m). The prepared shape of a curve reads such stations exactly.
+- A member on a sheet with a `NurbsSurface` face is no longer reported as completely answered when one of
+  the faces it may meet refused. `query_intersection` used to drop that face whenever another face gave a
+  contact and return `CROSS` (or another contact kind) with a complete certificate, and imprint or connect
+  then attached the member without the missing contact. The found components and kind are kept; the
+  certificate is now incomplete (`classified` is false), the diagnostics add `member_material_incomplete`
+  with the refusals, and imprint, connect and contact-only refuse the result. A refused face does not
+  count when its bounds are known to hold it and are separated from the member; a face whose bounds cannot
+  be relied on (for example a Coons face with a curved edge in a side of several edges) always counts. **The same omission remains on
+  sheets without a NURBS face** (curved-edge, ruled, Coons or cylinder faces) and is not changed here.
+- Batch planning bounded a NURBS face by its boundary curves when pairing it with members, and silently
+  skipped a member that met only the interior of a bulging patch; apply then connected the sheet without
+  that contact. It now uses the same reach test as the member query, so such a plan is refused (`curve
+  contacts on this NURBS support are not certified`). A member inside the face's bounds is refused even
+  when it does not touch it, and a `NurbsSurface` subclass face is never ruled out.
+- Automation `imprint` refuses an answer that is not classified (`UNCLASSIFIED`) while planning.
+- A face on a subclass of `NurbsSurface` was bounded by its boundary alone, so a query could answer
+  `DISJOINT` for a curve meeting its interior. Its bounds now cover the patch.
 - NURBS x NURBS queries refuse and exclude faster. The search stops at the first cell that can no longer be
   split, because from there only a refusal is possible; the reason now says how many cells were not examined
   (an edge lying on a shell, equal pipes and touching surfaces: under 1 s, before up to an estimated 90
