@@ -3480,23 +3480,23 @@ class _StrictAuditState:
             from .in_plane_curves import control_points, has_in_plane_curves
             sampled = [face for face in (first_face, second_face) if has_in_plane_curves(self.model, face)]
             if sampled:
-                from .nurbs import CurveOnSurface
-                if any(not isinstance(self.model.edges[item.edge].curve, (Straight, CurveOnSurface))
-                       for face in (first_face, second_face)
-                       for loop in (face.loop,) + tuple(face.holes) for item in loop):
-                    return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")   # samples only
                 # the stored frame may have a tolerance wider than the faces, or round them away
                 from .in_plane_curves import local_plane
                 first_plane = local_plane(self.model, first_face)
-            # in-plane curves of NURBS surfaces: their control points bound them, samples do not
             first_uv, second_uv = (
-                np.asarray([
-                    self._plane_local_uv(first_plane, point)
-                    for point in (*self.face_points(face.id),
-                                  *(control_points(self.model, face) if face in sampled else ()))
-                ])
+                np.asarray([self._plane_local_uv(first_plane, point) for point in self.face_points(face.id)])
                 for face in (first_face, second_face)
             )
+            if sampled:
+                # points on the faces give the size of their coordinates; control points, which samples do not replace, their box
+                reach = max(float(np.max(np.abs(uv))) for uv in (first_uv, second_uv))
+                bounds = [control_points(self.model, face) for face in (first_face, second_face)]
+                if None in bounds:
+                    return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")   # samples only
+                first_uv, second_uv = (
+                    np.asarray([*uv, *(self._plane_local_uv(first_plane, point) for point in points)])
+                    for uv, points in ((first_uv, bounds[0]), (second_uv, bounds[1]))
+                )
             overlap_extents = np.minimum(first_uv.max(axis=0), second_uv.max(axis=0)) - np.maximum(
                 first_uv.min(axis=0), second_uv.min(axis=0)
             )
@@ -3506,7 +3506,7 @@ class _StrictAuditState:
                 width, length = float(np.min(overlap_extents)), float(np.max(overlap_extents))
                 if width <= self.tolerance.effective_length(pair_extent) and (
                         width * length <= pair_area_tolerance
-                        or width <= 2.0 ** -48 * max(float(np.max(np.abs(uv))) for uv in (first_uv, second_uv))):
+                        or width <= 2.0 ** -48 * reach):
                     return _PairClassification(True)
                 return self.unclassified(first_key, second_key, "coplanar_in_plane_curve_trim")
             if float(np.min(overlap_extents)) <= self._plane_uv_length_tolerance(

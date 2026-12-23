@@ -55,6 +55,16 @@ class Frame:
         # moved a plane given by a far point)
         n = np.cross(e1, e2) if normal is None else np.asarray(normal, dtype=float)
         self.axes = np.stack((e1, e2, n))
+        self.given = None                                       # the plane zeta = 0 as the caller gave it, if exactly known
+
+    def exact_plane(self) -> tuple:
+        """``(normal, offset)`` in fractions: the plane ``normal . X = offset`` is ``zeta = 0``, before any unit normal or foot
+        point was rounded where the caller's own data are known (``given``)."""
+        from fractions import Fraction
+        if self.given is not None:
+            return self.given
+        normal, origin = (tuple(Fraction(float(x)) for x in vector) for vector in (self.normal, self.origin))
+        return normal, sum(a * b for a, b in zip(normal, origin))
 
     @classmethod
     def world(cls, origin=(0., 0., 0.)) -> "Frame":
@@ -687,8 +697,8 @@ def _section_level_roots(curve, coordinate: int, level: float) -> list:
 def _boundary_pieces(model, face, chart, frame):
     """``(function, cuts, events, hull)`` per edge; ``hull``: chart points containing the piece in their box, where known
     (else empty)."""
-    from .in_plane_curves import has_in_plane_curves, moment_boundary, moment_pieces
-    if has_in_plane_curves(model, face):
+    from .in_plane_curves import has_certified_boundary, moment_boundary, moment_pieces
+    if has_certified_boundary(model, face):
         return [piece for loop in moment_pieces(moment_boundary(model, face), chart, frame) for piece in loop]
     pieces = []
     for loop in (face.loop,) + tuple(face.holes):
@@ -705,10 +715,11 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
                  clip: bool = False) -> np.ndarray:
     """``int phi (n . N) dA`` over the face (``clip``: its part with ``zeta < 0``), ``phi = fields``."""
     face = model.faces[face_id]
-    from .in_plane_curves import clip_side, has_in_plane_curves, local_plane, moment_boundary
-    if has_in_plane_curves(model, face):
-        chart = _PlaneChart(local_plane(model, face), frame)
+    from .in_plane_curves import clip_side, has_certified_boundary, moment_boundary, moment_chart
+    in_plane = has_certified_boundary(model, face)
+    if in_plane:
         side = clip_side(moment_boundary(model, face), frame) if clip else "below"
+        chart = moment_chart(model, face, frame)
         if side == "above":
             return np.zeros(fields(np.zeros((1, 3))).shape[1])
         clip = side == "across"                                 # below: nothing is clipped off
@@ -793,7 +804,9 @@ def face_moments(model, face_id: int, frame: Frame, fields=volume_fields, order:
             if clip:
                 middle = np.empty((1, 2))
                 middle[0, axis], middle[0, other] = .5 * (lo + hi), w
-                if frame.zeta(chart.evaluate(middle))[0] >= 0:
+                depth = (chart.depth[0] + float(middle[0] @ chart.depth[1:]) if in_plane     # as exact as the cuts
+                         else frame.zeta(chart.evaluate(middle))[0])
+                if depth >= 0:
                     continue
             g = fields(frame.local(chart.evaluate(uv))) * chart.jacobian(uv, n)[:, None]
             value += weighted_columns(.5 * (hi - lo) * weights, g)
