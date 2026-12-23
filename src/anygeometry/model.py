@@ -302,6 +302,23 @@ def _material_domain_inputs(model, face: Face) -> Any:
     return tuple(parts)
 
 
+def _default_r4_ambient() -> bool:
+    """Whether every R4/R3 context and recorder is at its default (what a material domain is reused under)."""
+
+    from . import material_arrangement as ma, r3_source_stations as r3, r4_stored_ruling_join as srj
+    from . import r4_trim_membership as tm
+    from .r4_angular_patch import angular_patch_enabled
+    from .r4_unproved_answer import opt_in_on
+
+    # Sector endpoint incidence makes the input range of a domain build stricter (``_unsupported_bound``).
+    return not (
+        opt_in_on() or tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
+        or tm._coverage.get() is not None or tm._persisting.get() is not None
+        or ma._CONTEXTS_OFF_ROUTE.get() is not None or ma._MAIN_ANSWERS.get() is not None
+        or ma._PREDICATE_LEDGER.get() is not None
+    )
+
+
 def _r4_model_contexts_on() -> bool:
     """Whether an opt-in R4 context (trim membership or angular patch) is active.
 
@@ -8356,25 +8373,14 @@ class GeometryModel:
 
         The domain is a function of the committed model and the ambient R4
         state.  It is reused only outside a transaction, with every R4/R3
-        context and recorder at its default (those record coverage, ledgers or
+        context, opt-in and recorder at its default (those record coverage, ledgers or
         main answers while building), for the same Face object at the same
         revision, tolerance and per-edge decomposition-seam tags (``tag`` does
         not advance the revision).  A refusal is never cached.
         """
 
         from . import material_arrangement as ma
-        if self._transaction_journal is not None:
-            return ma.MaterialDomain.from_model(self, face_id)
-        from . import r3_source_stations as r3, r4_stored_ruling_join as srj
-        from .r4_angular_patch import angular_patch_enabled
-        from . import r4_trim_membership as tm
-        ambient_default = not (
-            tm.trim_membership_enabled() or angular_patch_enabled() or r3.enabled() or srj.enabled()
-            or tm._coverage.get() is not None or tm._persisting.get() is not None
-            or ma._CONTEXTS_OFF_ROUTE.get() is not None or ma._MAIN_ANSWERS.get() is not None
-            or ma._PREDICATE_LEDGER.get() is not None
-        )
-        if not ambient_default:
+        if self._transaction_journal is not None or not _default_r4_ambient():
             return ma.MaterialDomain.from_model(self, face_id)
         face = self._require_face(face_id)
         from .entities import EntityRef
@@ -8440,7 +8446,14 @@ class GeometryModel:
 
         uv, inside_domain = self._builtin_projection_uv_many(surface, targets)
         projected = _evaluate_surface_many(surface, uv).reshape((-1, 3))
+        cover = None
         if trim_loops is None:
+            if type(surface) is Cylinder and _default_r4_ambient():
+                from .r4_loop_cover import CoverUse
+                cover = CoverUse.of(self, face_id)
+                if cover is not None and all(cover.inside(float(u), float(v)) for u, v in uv):
+                    # Every foot is proved inside by the boxes an earlier walk on the same bits left.
+                    return projected, uv, np.linalg.norm(projected - targets, axis=1)
             from .material_arrangement import MaterialDomain
             from .r4_trim_membership import TrimMembershipRefusal
 
@@ -8455,8 +8468,14 @@ class GeometryModel:
         if trim_loops is None:
             # A foot in the boundary band goes to the bounded edge search.
             # The band alone cannot certify the foot's material side.
-            inside_trim = np.asarray([domain.contains_uv(candidate, self.tolerance.length, boundary=False)
-                                      for candidate in uv], dtype=bool)
+            inside_trim = np.empty(len(uv), dtype=bool)
+            for index, candidate in enumerate(uv):
+                if cover is not None and cover.inside(float(candidate[0]), float(candidate[1])):
+                    inside_trim[index] = True
+                    continue
+                inside_trim[index] = domain.contains_uv(candidate, self.tolerance.length, boundary=False)
+                if cover is not None:
+                    cover.walked(bool(inside_trim[index]), domain, self.tolerance.length)
         else:
             inside_trim = self._points_in_face_trim(uv, trim_loops)
         boundary_indices = np.flatnonzero(~(inside_domain & inside_trim))
