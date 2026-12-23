@@ -355,3 +355,54 @@ def test_the_witness_of_a_contact_at_a_side_of_a_twisted_face_is_on_the_face():
     assert result.classified and len(result.components) == 1, (result.kind, result.diagnostics)
     witness = np.asarray(result.components[0].witnesses[0])
     assert float((witness - point) @ out) <= 2.0e-9 and abs(float((witness - point) @ normal)) <= 2.0e-9
+
+
+# --- a member on a twisted face, and members through its edges --------------------------------------------------
+
+def _on_ruling(u_first, u_last, v, lift):
+    """Ends of a member along the ruling ``v`` of the face z = x*y, lifted along the normal at its middle."""
+    normal = np.asarray((-v, -.5 * (u_first + u_last), 1.0))
+    normal *= lift / np.linalg.norm(normal)
+    return tuple(tuple(np.asarray((u, v, u * v)) + normal) for u in (u_first, u_last))
+
+
+@pytest.mark.parametrize("ends", ((.2, .8, .3, 1e-13), (.2, .8, .3, 5e-10), (0.0, .6, .3, 1e-13),
+                                  (.4, 1.0, .7, 1e-15)), ids=("lift", "half_tolerance", "to_a_side", "rounding"))
+def test_a_member_along_a_ruling_is_not_certified_clear_of_the_face(ends):
+    result = _one_face(_twisted, _on_ruling(*ends))
+    assert result.components or not result.classified, (result.kind, result.diagnostics)
+
+
+@pytest.mark.parametrize("inclination", (20, 25, 30, 35, 45))
+def test_a_member_through_an_edge_of_a_plate_is_answered(inclination):
+    angle = np.radians(inclination)
+    direction = np.asarray((0.0, cos(angle), sin(angle)))
+    point = np.asarray((.5, 0.0, 0.0))                               # on the straight side y = 0
+    result = _one_face(_rounded, (tuple(point - .3 * direction), tuple(point + .3 * direction)))
+    assert result.classified and len(result.components) == 1, (result.kind, result.diagnostics)
+
+
+def test_a_member_ending_just_past_an_edge_within_tolerance_of_it_is_found():
+    direction = np.asarray((0.0, -sqrt(.75), -.5))                   # down over the plate, ending on its plane
+    end = np.asarray((.5, -1.5e-9, 0.0))                             # 0.75 tolerances from the edge y = 0
+    result = _one_face(_rounded, (tuple(end - .3 * direction), tuple(end)))
+    assert result.components or not result.classified, (result.kind, result.diagnostics)
+
+
+@pytest.mark.parametrize("sagitta", (1e-4, 3e-5))
+def test_a_shallow_arc_on_a_rotated_plane_is_still_taken(sagitta):
+    first, second = np.asarray((.8, .36, .48)), np.asarray((-.6, .48, .64))        # orthonormal, in general position
+    for shift in (0.0, .137, .291, .463, .777):
+        origin = np.asarray((shift, 2 * shift, -shift))
+
+        def plate(model):
+            at = lambda u, v: tuple(origin + u * first + v * second)
+            a, b, c, d = (model.add_point(*at(u, v)) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1)))
+            edges = [model.add_line(a, b), model.add_arc(b, model.add_point(*at(1 + sagitta, .5)), c),
+                     model.add_line(c, d), model.add_line(d, a)]
+            return model.add_face(edges, surface=Plane(tuple(origin), tuple(first), tuple(second)))
+
+        middle = origin + .5 * first + .5 * second
+        normal = np.cross(first, second)
+        result = _one_face(plate, (tuple(middle - .3 * normal), tuple(middle + .3 * normal)))
+        assert result.classified and len(result.components) == 1, (shift, result.kind, result.diagnostics)

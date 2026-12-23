@@ -246,30 +246,37 @@ class _Chart:
             return "out"
         return "out" if any(self._parity(hole, point) for hole in self.loops[1:]) else "in"
 
-    def intervals(self, first, second, band):
-        """Material stretches and lone touches of the chart segment, as parameters of the segment."""
+    def breaks(self, first, second, band):
+        """Parameters of the chart segment where it can enter, leave or come nearest to the boundary."""
 
         direction = second - first
         length = float(np.linalg.norm(direction))
         unit = direction / length
         normal = np.asarray((-unit[1], unit[0]))
-        breaks = [0.0, 1.0]
+        found = [0.0, 1.0]
         for piece in self.pieces:
             # Crossings, and where a side comes nearest without crossing: its joints and its turns.
             for parameter in (*piece.crossings(first, unit, normal), *piece.turns(normal), 0.0, 1.0):
                 if -1.0e-9 <= parameter <= 1.0 + 1.0e-9:
                     along = float((piece.point(parameter) - first) @ unit) / length
                     if -band / length <= along <= 1.0 + band / length:
-                        breaks.append(min(1.0, max(0.0, along)))
+                        found.append(min(1.0, max(0.0, along)))
+        return sorted(found)
+
+    def intervals(self, first, second, band):
+        """Material stretches and lone touches of the chart segment, as parameters of the segment."""
+
+        direction = second - first
+        length = float(np.linalg.norm(direction))
         ordered = [0.0]
-        for item in sorted(breaks):
+        for item in self.breaks(first, second, band):
             if item - ordered[-1] > band / length:
                 ordered.append(item)
         ordered[-1] = 1.0
         stretches: list[list[float]] = []
         for low, high in zip(ordered, ordered[1:]):
             state = self.state(first + 0.5 * (low + high) * direction, band)
-            if state == "on":
+            if state == "on" and (high - low) * length > 2.0 * band:
                 # Running along a side. A part that leaves it without a break is not proved.
                 if any(self.state(first + (low + part * (high - low)) * direction, band) != "on"
                        for part in (0.25, 0.75)):
@@ -332,14 +339,32 @@ def _met(board, chart, segment, low, high, crossing):
 
     state = board.state(image(at), tolerance)
     first, second = image(low), image(high)
-    if float(np.linalg.norm(second - first)) > 2.0 * tolerance:
+    length = float(np.linalg.norm(second - first))
+    if length > 100.0 * tolerance:                              # a shallow crossing: long enough to go in and out
         stretches, points = board.intervals(first, second, tolerance)
         if len(stretches) + len(points) > 1:
             raise _Unsettled                                    # in and out of the material within tolerance
         if state == "out" and (stretches or points):            # the material is met beside the crossing
             local = points[0] if points else min(stretches[0], key=lambda item: abs(low + item * (high - low) - at))
             return [("point", low + local * (high - low), "on")]
+    elif state == "out" and length > 0.0:
+        # Outside at the crossing, the stretch meets the material only by coming to its boundary.
+        near = sorted(board.breaks(first, second, tolerance), key=lambda item: abs(low + item * (high - low) - at))
+        for local in near:
+            if board.on_boundary(first + local * (second - first), tolerance):
+                return [("point", low + local * (high - low), "on")]
     return [] if state == "out" else [("point", at, state)]
+
+
+def _swept_off(frame, direction, level) -> float:
+    """How far the arc, over its own sweep, leaves ``level`` along the unit ``direction``."""
+
+    a, b = float(frame.e1 @ direction), float(frame.e2 @ direction)
+    constant = float(frame.center @ direction) - level
+    low, high = sorted((0.0, frame.sweep))
+    phase = atan2(b, a)
+    angles = [low, high] + [item for item in (phase + turn * pi for turn in range(-3, 4)) if low <= item <= high]
+    return max(abs(constant + frame.radius * (a * cos(item) + b * sin(item))) for item in angles)
 
 
 # --- supports -------------------------------------------------------------------------------------------------
@@ -448,9 +473,8 @@ def _plane(geometry, face, segment):
                 # A nearly straight arc has a huge radius, and its evaluated circle is then not sharp enough.
                 if (frame.radius * 64.0 * _EPSILON > tolerance
                         or abs(float(np.linalg.norm(via - frame.center)) - frame.radius) > tolerance
-                        # The whole circle, not just its three points, lies in the plane.
-                        or off(frame.center) > tolerance
-                        or frame.radius * hypot(float(frame.e1 @ unit), float(frame.e2 @ unit)) > tolerance):
+                        # The whole swept arc, not just its three points, lies in the plane.
+                        or _swept_off(frame, unit, float(np.asarray(surface.origin) @ unit)) > tolerance):
                     return None
                 defining = [*ends, via]
                 piece = _Circular(chart(frame.center), frame.radius * flat(frame.e1), frame.radius * flat(frame.e2),
@@ -541,10 +565,9 @@ def _cylinder(geometry, face, segment):
                 frame = geometry.arc_frame(oriented.edge)
                 centre = cylindrical(frame.center)
                 turn = float(np.cross(frame.e1, frame.e2) @ axis)
-                # How far the arc's circle leaves its parallel: its radius times the sine of its tilt.
-                tilt = frame.radius * hypot(float(frame.e1 @ axis), float(frame.e2 @ axis))
-                via = cylindrical(geometry.vertex_position(curve.via_vertex))
-                if (centre[2] > tolerance or tilt > tolerance or abs(via[1] - ends[0][1]) > tolerance
+                # The swept arc stays on the parallel of its first end.
+                level = float(np.asarray(surface.origin) @ axis) + ends[0][1]
+                if (centre[2] > tolerance or _swept_off(frame, axis, level) > tolerance
                         or abs(frame.radius - radius) > tolerance or abs(ends[0][1] - ends[1][1]) > tolerance):
                     return None                                 # not a circle about the axis
                 sweep = frame.sweep if turn > 0 else -frame.sweep
@@ -686,6 +709,60 @@ def _near_sides(sides, segment, margin) -> None:
         raise _Unsettled
 
 
+def _separate(hull, piece, tolerance) -> bool:
+    """Whether some direction shows the piece of segment and the hull of four points farther apart than that."""
+
+    base = hull[0]
+    hull, piece = hull - base, piece - base
+    if float(np.maximum(hull.min(axis=0) - piece.max(axis=0), piece.min(axis=0) - hull.max(axis=0)).max()) > tolerance:
+        return True
+    along = piece[1] - piece[0]
+    for first, second in ((hull[3], hull[2] - hull[1]), (along, hull[2]), (along, hull[1])):
+        axis = np.asarray((first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2],
+                           first[0] * second[1] - first[1] * second[0]))
+        length = float(np.linalg.norm(axis))
+        if length == 0.0:
+            continue
+        hull_at, piece_at = hull @ axis, piece @ axis
+        if max(piece_at.min() - hull_at.max(), hull_at.min() - piece_at.max()) > tolerance * length:
+            return True
+    return False
+
+
+def _clear(p00, b, c, d, segment, judged) -> None:
+    """Refuse unless the segment, away from the ``judged`` ranges, stays farther than tolerance from the patch.
+
+    A subpatch of a bilinear patch lies in the hull of its four corners. Without this a segment running in the
+    patch, whose line has its only root far outside, would be answered as no contact.
+    """
+
+    pending, left = [], 0.0
+    for low, high in (*sorted(judged), (1.0, 1.0)):
+        if low > left:
+            pending.append((left, min(low, 1.0), 0.0, 1.0, 0.0, 1.0))
+        left = max(left, high)
+    budget = _BUDGET
+    while pending:
+        t0, t1, u0, u1, v0, v1 = pending.pop()
+        budget -= 1
+        if budget < 0:
+            raise _Unsettled
+        hull = np.asarray([p00 + u * b + v * c + u * v * d for u in (u0, u1) for v in (v0, v1)])
+        piece = np.asarray((segment.start + t0 * segment.vector, segment.start + t1 * segment.vector))
+        if _separate(hull, piece, segment.tolerance):
+            continue
+        sizes = ((t1 - t0) * segment.length,
+                 float(max(np.linalg.norm(hull[2] - hull[0]), np.linalg.norm(hull[3] - hull[1]))),
+                 float(max(np.linalg.norm(hull[1] - hull[0]), np.linalg.norm(hull[3] - hull[2]))))
+        if max(sizes) <= 2.0 * segment.tolerance:
+            raise _Unsettled
+        widest = sizes.index(max(sizes))
+        for half in (0, 1):
+            item = [t0, t1, u0, u1, v0, v1]
+            item[2 * widest + 1 - half] = 0.5 * (item[2 * widest] + item[2 * widest + 1])
+            pending.append(tuple(item))
+
+
 def _patch(geometry, face, segment):
     tolerance = segment.tolerance
     corners = _patch_corners(geometry, face, tolerance)
@@ -762,7 +839,7 @@ def _patch(geometry, face, segment):
                         raise _Unsettled                        # a touch, or close to one
             pairs = [(other(value), value) if swapped else (value, other(value)) for value in values]
 
-    found = []
+    found, judged = [], []
     for u, v in pairs:
         if not (-0.5 <= u <= 1.5 and -0.5 <= v <= 1.5):
             continue
@@ -772,6 +849,14 @@ def _patch(geometry, face, segment):
         sine = abs(float(across @ segment.vector)) / (float(np.linalg.norm(across)) * segment.length)
         # Within tolerance of the surface this far to each side of the crossing: the flatter, the farther.
         reach = tolerance / (max(sine, _EPSILON) * segment.length)
+        if sine > CURVED_SINE:
+            # Out to where the twist could bring the surface back, the line is only farther from it.
+            su, sv = b + v * d, c + u * d
+            twist = float(np.linalg.norm(d) * np.linalg.norm(su) * np.linalg.norm(sv))
+            far = segment.length if twist == 0.0 else min(
+                sine * float(np.linalg.norm(across)) ** 2 / (2.0 * twist), size / 8.0)
+            window = max(2.0 * reach, far / segment.length)
+            judged.append((parameter - window, parameter + window))
         low, high = max(0.0, parameter - reach), min(1.0, parameter + reach)
         if low > high:
             continue                                            # ends short of the surface
@@ -795,6 +880,7 @@ def _patch(geometry, face, segment):
                 continue
             state = "in"
         found.append(("point", at, state))
+    _clear(p00, b, c, d, segment, judged)
     return found
 
 
