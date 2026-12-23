@@ -531,6 +531,29 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     sampled = [item for item in candidates if item[3] <= tolerance]
     kept = [item for item in sampled if not any(entry.lower <= item[0] <= entry.upper for entry in contacts)]
     touches, placed = set(), set()
+
+    def at_plate(end):
+        """Whether a curve end in the plane lies at the face, so that the sampled answer stands around it."""
+
+        nonlocal material
+        if abs(height(end)) > tolerance + slack:
+            return False
+        point = _edge_points(model, edge_id, (end,))[0]
+        if bounded:
+            material = material or _Material(model, face_id, origin, unit, tolerance)
+            return material.beside(point, rounding)[0] <= model.tolerance.merge_length
+        if _inside_face(model, face_id, candidate(end)[2], loops):
+            return True
+        chains = [np.asarray(_edge_points(model, oriented.edge, np.linspace(0.0, 1.0, _Material.PIECES + 1)))
+                  for loop in (model.faces[face_id].loop, *model.faces[face_id].holes) for oriented in loop]
+        return min(float(_to_segments(point, chain[:-1], chain[1:]).min()) for chain in chains) <= (
+            model.tolerance.merge_length)
+
+    # The passage next to a curve's end: with rounded coordinates, a tangential end dips a
+    # little through the plane and comes back close by.
+    passages = [(contacts[inner], contacts[outer], end) for end, outer, inner in ((0.0, 0, 1), (1.0, -1, -2))
+                if len(contacts) > 1 and contacts[outer].at_end and contacts[inner].crossing
+                and contacts[outer].lower <= contacts[inner].upper and contacts[inner].lower <= contacts[outer].upper]
     for contact in contacts:
         # Contacts that share a stretch are counted by the turning points, not by the samples on their bounds.
         here = [] if contact.alone and contact.crossing else [
@@ -539,24 +562,26 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         single = _left_after_merging(here, parameter_tolerance)
         if contact.at_end:
             # A curve that ends on the plane, as a bilge or a rounded corner does, keeps its sampled answer.
-            kept.extend(here or [candidate(contact.parameter)])
+            beside = [item for passage, own, _end in passages if own is contact
+                      for item in sampled if passage.lower <= item[0] <= passage.upper]
+            kept.extend(here or ([] if any(_inside_face(model, face_id, item[2], loops) for item in beside)
+                                 else [candidate(contact.parameter)]))
             if any(_inside_face(model, face_id, item[2], loops) for item in here):
                 continue
             # An end off the plate can still be followed by a touch on it, farther along.
             farther = [dip for dip in contact.dips if np.linalg.norm(
                 _edge_points(model, edge_id, (0.0, 1.0)) - _edge_points(model, edge_id, (dip,)), axis=1
             ).min() > model.tolerance.merge_length]
-            if not farther or not bounded:
-                continue
-            material = material or _Material(model, face_id, origin, unit, tolerance)
-            if any(abs(height(end)) <= tolerance + slack and material.beside(
-                    _edge_points(model, edge_id, (end,))[0], rounding)[0] <= model.tolerance.merge_length
-                   for end in (0.0, 1.0)):
+            if not farther or any(at_plate(end) for end in (0.0, 1.0) if end in (contact.lower, contact.upper)):
                 continue
             here, single = [], None
             contact = replace(contact, parameter=min(farther, key=lambda dip: abs(height(dip))))
         held = [item for item in here if _inside_face(model, face_id, item[2], loops)]
         if contact.crossing:
+            if not (held and single) and any(
+                    passage is contact and at_plate(end) for passage, _own, end in passages):
+                kept.extend(here)
+                continue
             if held:
                 kept.extend(here if single else [min(held, key=lambda item: (item[3], item[0]))])
                 continue

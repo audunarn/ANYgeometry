@@ -12,8 +12,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   no longer reported as two or three crossings a few nanometres apart. A contact that cannot be settled, such as
   a touch within rounding of the plate's edge, is `UNCLASSIFIED` with `curve_plane_contact_refused`, and so is a
   member with such an edge. The certificate's `separation_bound` can be smaller than before. A curve that ends
-  on the plate, such as a bilge arc running out on it, keeps its answer, as do faces that are not flat, where a
-  miss between samples is still possible. `plan_imprint` refuses to connect a member at a touch unless the
+  on the plate, such as a bilge arc running out on it, keeps its answer around that end: with rounded coordinates
+  such an arc can dip a few micrometres through the plate and come back some millimetres from its end, and that
+  second crossing is still missed where it was missed before. Faces that are not flat also keep their answers, and
+  there a miss between samples is still possible. `plan_imprint` refuses to connect a member at a touch unless the
   connection planner places it exactly once, which it seldom does; before, it connected nothing, or at two points.
 - A face on a `NurbsSurface` support no longer ends in `AttributeError: 'NurbsSurface' object has no
   attribute 'local_uv'`. `query_intersection` of such a face with a face that the certified plane x NURBS

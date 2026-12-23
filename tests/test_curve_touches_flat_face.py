@@ -601,14 +601,14 @@ def test_crossings_on_the_plate_edge_keep_the_sampled_answer(monkeypatch):
 
 
 @pytest.mark.parametrize("support", ("plane", "patch"))
-@pytest.mark.parametrize("digits", (4, 6, 9))
+@pytest.mark.parametrize("digits", (3, 4, 6, 9))
 def test_bilge_arc_with_rounded_coordinates_keeps_its_answer(monkeypatch, support, digits):
-    """Rounding lets the arc dip a little beside the plate, just past its end on the plate's edge."""
+    """Rounding lets the arc dip a little, beside the plate or through it, just past its end."""
 
     import anygeometry.curved_intersections as engine
 
     settle = engine.settle
-    for radius, sweep in ((2.5, math.pi / 2), (0.3, math.pi / 2), (2.5, 0.5)):
+    for radius, sweep in ((2.5, math.pi / 2), (0.3, math.pi / 2), (0.6, math.pi / 2), (0.025, math.pi / 2), (2.5, 0.5)):
         for edge_x, out in ((1.0, 1), (0.0, -1), (1.0, -1), (0.5, 1)):
             for back in (False, True):
                 model, face, place = _plate(support)
@@ -621,3 +621,27 @@ def test_bilge_arc_with_rounded_coordinates_keeps_its_answer(monkeypatch, suppor
                 monkeypatch.setattr(engine, "settle", settle)
                 assert (result.kind, result.components, result.diagnostics) == (
                     main.kind, main.components, main.diagnostics)
+
+
+@pytest.mark.parametrize("side", ("line", "nurbs"))
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("lift", (0.0, 0.05))
+def test_touch_just_before_a_curve_runs_out_over_the_edge(side, back, lift):
+    """The near end is 1.5e-5 beyond the plate, within tolerance of its plane; the far end is on the plate or above it."""
+
+    from anygeometry.nurbs import NurbsCurve
+
+    straight = NurbsCurve(2, (0, 0, 0, 1, 1, 1), ((0, 0, 0), (0.5, 0, 0), (1, 0, 0)))
+    model, face, place = _plate_with_bottom(
+        (lambda model, a, b: model.add_line(a, b)) if side == "line" else
+        (lambda model, a, b: model.add_curve(a, b, straight)))
+    touch = 1 - 5e-5
+    z, x = (_T + lift) * (_T - touch) ** 2, 0.400015 + 0.6 * _T
+    if back:
+        z, x = z(1 - _T), x(1 - _T)
+    result = _query(model, _bezier(model, place, x.coef, [0.5], z.coef), face)
+    at = [1 - item.first_parameter[0] if back else item.first_parameter[0] for item in result.components]
+    if lift or back:
+        assert result.kind is IntersectionKind.TANGENT
+    # Forwards, main takes the start for a crossing as well.
+    assert at and max(at) == pytest.approx(touch, abs=2e-5)
