@@ -5945,6 +5945,11 @@ def _chain_loop(edges, chain, chart=None):
                  for e, direction in chain)
 
 
+def _cycle_curves(chain, loop):
+    """``(edge id, curve)`` of a walked cycle."""
+    return [(edge, path.curve) for (edge, _), path in zip(chain, loop, strict=True)]
+
+
 #: A copied edge may differ from its stored boundary path by the rounding of its end points only: ``_COPY_ULPS`` units
 #: of the largest coordinate, and never more than this part of the tolerance.
 _COPY_ULPS = 4*float(np.finfo(float).eps)
@@ -6045,7 +6050,7 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         if boundaries is None:
             boundaries = _ArrangementProbeBounds(domain, edges, [chain], check)
         material = r4_angular_loop.certified_left_probe(chart, curve, boundaries(), chain[0][0], tolerance, decide,
-                                                        check=check)
+                                                        check=check, cycle=_cycle_curves(chain, loop))
         return (chain, loop, area) if material else None
     probe = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
     material = (domain.contains_loop(domain.boundaries[0], probe, tolerance, boundary=False)
@@ -6076,7 +6081,7 @@ def _float_material_cells(domain, cycles, tolerance, native_area_tolerance, area
                           for _, outer, _ in positive]
                 return states.index("Interior") if states.count("Interior") == 1 and "Boundary" not in states else None
             owner = r4_angular_loop.certified_left_probe(angular_chart, curve, bounds, chain[0][0], tolerance,
-                                                         unique_owner, check=check)
+                                                         unique_owner, check=check, cycle=_cycle_curves(chain, loop))
         else:
             point = domain.left_probe(*_probe_station(domain, loop[0]), 2*tolerance)
             containers = [i for i, (_chain, outer, _area) in enumerate(positive)

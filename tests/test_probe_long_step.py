@@ -7,6 +7,7 @@ import pytest
 
 from anygeometry import material_arrangement, r4_angular_loop
 from anygeometry.arrangement_geometry import LinePath
+from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
 from anygeometry.r4_trim_membership import TrimMembershipRefusal
@@ -60,7 +61,7 @@ def as_before(monkeypatch):
     """Run something without the long step and without the reuse."""
     def run(function, *arguments, **options):
         with monkeypatch.context() as patch:
-            patch.setattr(r4_angular_loop, "_long_probe_step", lambda *a: None)
+            patch.setattr(r4_angular_loop, "_long_probe", lambda *a: None)
             patch.setattr(material_arrangement, "_uncut_boundary", lambda *a: False)
             return function(*arguments, **options)
     return run
@@ -201,6 +202,11 @@ def probe(decide, pieces=None, curve=None, *, tolerance=TOLERANCE, source=0, dom
                                                 tolerance, decide, check=check)
 
 
+def long(steps):
+    """A choice of the long step: this many tolerances from the walked cycle's first edge."""
+    return lambda chart, boundaries, cycle, tolerance: (*cycle[0], steps)
+
+
 def heights(points):
     return [float(v.lo) for _, v in points]
 
@@ -226,7 +232,7 @@ def test_a_long_step_that_does_not_decide_is_forgotten(monkeypatch, as_before):
     # Cleared by the long step alone: still the clearance refusal of the others.
     clear = r4_angular_loop._piece_clear
     monkeypatch.setattr(r4_angular_loop, "_piece_clear",
-                        lambda *a: clear(*a) if len(a) == 6 else False)
+                        lambda *a: clear(*a) if len(a) == 7 else False)
     with pytest.raises(TrimMembershipRefusal, match="crosses or cannot clear"):
         probe(refusing([]))
 
@@ -236,7 +242,7 @@ def test_a_long_step_that_cannot_be_formed_or_cleared_is_forgotten(monkeypatch):
     segment, clear = r4_angular_loop._left_probe_segment, r4_angular_loop._piece_clear
     expected = []
     with monkeypatch.context() as patch:
-        patch.setattr(r4_angular_loop, "_long_probe_step", lambda *a: None)
+        patch.setattr(r4_angular_loop, "_long_probe", lambda *a: None)
         assert probe(lambda point: expected.append(point) or "answer") == "answer"
     for fail in ("form", "clear"):
         seen = []
@@ -265,7 +271,7 @@ def test_the_long_step_clears_every_other_edge(monkeypatch):
     pieces = r4_angular_loop.probe_boundaries(chart, [((0, 1, 2, 3), domain.boundaries[0]),
                                                       ((4, 5, 6, 7), domain.boundaries[1])])
     for steps, first in ((1 << 23, .3+(1 << 23)*TOLERANCE), (1 << 25, .3+32*TOLERANCE), (1 << 28, .3+32*TOLERANCE)):
-        monkeypatch.setattr(r4_angular_loop, "_long_probe_step", lambda *a, steps=steps: steps)
+        monkeypatch.setattr(r4_angular_loop, "_long_probe", long(steps))
         seen.clear()
         assert probe(lambda point: seen.append(point) or "answer", pieces, domain=domain) == "answer"
         assert heights(seen)[0]*3. == pytest.approx(first, abs=1e-12)
@@ -275,29 +281,154 @@ def test_the_long_step_turns_by_less_than_a_quarter(monkeypatch):
     domain = sector(box(.5, 5.5, .5, 2.5), sweep=6.)
     seen, up = [], domain.boundaries[0][1].curve
     pieces = r4_angular_loop.ProbePieces([])
-    for turn, long in ((1.4, True), (1.7, False)):
+    for turn, formed in ((1.4, True), (1.7, False)):
         steps = round(2*turn/TOLERANCE)
-        monkeypatch.setattr(r4_angular_loop, "_long_probe_step", lambda *a, steps=steps: steps)
+        monkeypatch.setattr(r4_angular_loop, "_long_probe", long(steps))
         seen.clear()
         assert probe(lambda point: seen.append(point) or "answer", pieces, up, domain=domain) == "answer"
-        assert 5.5-6.*float(seen[0][0].lo) == pytest.approx(turn if long else 0., abs=1e-6)
+        assert 5.5-6.*float(seen[0][0].lo) == pytest.approx(turn if formed else 0., abs=1e-6)
 
 
 def test_the_length_of_the_long_step():
     domain = plate()
     chart, loop = domain._stored_angular_chart(), domain.boundaries[0]
-    pieces = r4_angular_loop.probe_boundaries(chart, [(range(4), loop)])
-    step = r4_angular_loop._long_probe_step
-    chosen = step(loop[0].curve, pieces, 0, TOLERANCE)
+    pieces, bottom = r4_angular_loop.probe_boundaries(chart, [(range(4), loop)]), [(0, loop[0].curve)]
+
+    def step(cycle, pieces, tolerance):
+        found = r4_angular_loop._long_probe(chart, pieces, cycle, tolerance)
+        assert found is None or found[:2] == cycle[0]
+        return found and found[2]
+    chosen = step(bottom, pieces, TOLERANCE)
     assert 3./16 < chosen*TOLERANCE <= 3./8 and chosen & chosen-1 == 0                # an eighth of 3 m
     room = r4_angular_loop.ProbePieces(pieces)
     room.__dict__["_curves"] = (*pieces.__dict__["_curves"], (9, arc(2., .2, 1.7, .4)))
-    assert .025/2 < step(loop[0].curve, room, 0, TOLERANCE)*TOLERANCE <= .025          # a quarter of the 0.1 m of room
-    assert step(loop[0].curve, room, 0, 2e-5) == 1 << 10 and step(loop[0].curve, room, 0, 3e-5) is None
+    assert .025/2 < step(bottom, room, TOLERANCE)*TOLERANCE <= .025                    # a quarter of the 0.1 m of room
+    assert step(bottom, room, 2e-5) == 1 << 10 and step(bottom, room, 3e-5) is None
     for tolerance in (0., math.nan, math.inf):
-        assert step(loop[0].curve, pieces, 0, tolerance) is None
-    assert step(loop[0].curve, list(pieces), 0, TOLERANCE) is None                     # pieces without their curves
-    assert step(object(), pieces, 0, TOLERANCE) is None
+        assert step(bottom, pieces, tolerance) is None
+    assert step(bottom, list(pieces), TOLERANCE) is None                               # pieces without their curves
+    assert step([(7, object())], pieces, TOLERANCE) is None and step([], pieces, TOLERANCE) is None
+
+
+def test_the_long_step_starts_at_the_longest_ruling_or_level_edge():
+    for options, longest in (({}, {0, 2}), ({"tilt": .4}, {0}), ({"radius": 1.}, {1, 3})):
+        domain = plate(**options)
+        chart, loop = domain._stored_angular_chart(), domain.boundaries[0]
+        pieces = r4_angular_loop.probe_boundaries(chart, [(range(4), loop)])
+        cycle = [(edge, path.curve) for edge, path in enumerate(loop)]
+        source, curve, _ = r4_angular_loop._long_probe(chart, pieces, cycle, TOLERANCE)
+        assert source in longest and curve is cycle[source][1]
+        assert r4_angular_loop._long_probe(chart, pieces, cycle[2:3], TOLERANCE) is None if "tilt" in options else True
+    walked = material_arrangement._cycle_curves(((3, False), (1, True)), domain.boundaries[0][:2])
+    assert walked == [(3, domain.boundaries[0][0].curve), (1, domain.boundaries[0][1].curve)]
+
+
+def notched():
+    """A clockwise block on a full turn whose first edge is a deep notch: a long step across it is inside again."""
+    r, h, start = 0.5674460859990781, 10.82399344396751, 0.8751803619332683
+    notch = EllipticArc((0., 0., 168.70804981826802), (0.4540616045815957, 0.3403279591224614, -159.43565889335665),
+                        (-0.3403279591224614, 0.4540616045815957, -28.284486870527246), 0., 0.39419102014495633)
+    top, bottom = 10.63692094592182, 0.18707249804567855
+    right = (0.2885316894731656, 0.4886149042809008, 0.), (-0.4886149042809008, 0.2885316894731656, 0.)
+    left = (0.36866092856927907, -0.43137475617160315, 0.), (0.43137475617160315, 0.36866092856927907, 0.)
+    edges = [notch, EllipticArc((0., 0., top), *right, 0., 1.5068204018597604), None,
+             EllipticArc((0., 0., bottom), *left, 3.407831823864477, -3.407831823864477), None,
+             EllipticArc((0., 0., 9.272390924911377), *left, 0., 1.5068204018597604)]
+    for k in (2, 4):
+        edges[k] = LinePath(tuple(edges[k-1].evaluate(1.)), tuple(edges[k+1].evaluate(0.)))
+    return MaterialDomain(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), r, h, start, math.tau),
+                          (tuple(ArrangementPath(edge) for edge in edges),))
+
+
+def test_a_long_step_does_not_cross_its_own_edge(monkeypatch):
+    domain, tolerance = notched(), 3.1668961660529615e-07
+    chart, loop, seen = domain._stored_angular_chart(), domain.boundaries[0], []
+    monkeypatch.setattr(r4_angular_loop, "_long_probe", long(1 << 19))
+    steps = counted(monkeypatch, r4_angular_loop, "_left_probe_segment")
+    assert probe(lambda point: seen.append(point) or "answer", tolerance=tolerance, domain=domain) == "answer"
+    assert [arguments[3] for arguments, _, _ in steps] == [1 << 19, 32]                # not cleared, then the next
+    walked, inside = steps[0][2][1], r4_angular_loop.AngularLoop.bind(chart, loop)
+    assert tuple(inside.classify(point, tolerance) for point in (walked, seen[0])) == \
+        ("Interior", "Exterior")                                                       # it had crossed the notch
+
+
+def test_no_cycle_of_a_notched_block_is_kept_for_the_wrong_side(monkeypatch, as_before):
+    expected = as_before(outcome, notched(), (), 3.1668961660529615e-07)
+    walks = counted(monkeypatch, material_arrangement, "_float_cycle")
+    for choose in (r4_angular_loop._long_probe, long(1 << 19)):
+        monkeypatch.setattr(r4_angular_loop, "_long_probe", choose)
+        assert outcome(notched(), (), 3.1668961660529615e-07) == expected
+    assert expected[0] == "refused" and all(result is None for _, _, result in walks)
+
+
+def test_the_long_step_needs_room_where_the_usual_steps_start():
+    """A hole within two tolerances of the first edge's station: refused as before, though another edge has room."""
+    domain = sector(box(.2, 1.7, .3, 2.6), box(.8, 1.1, .3+1.5*TOLERANCE, 1., clockwise=True))
+    chart, loops = domain._stored_angular_chart(), domain.boundaries
+    pieces = r4_angular_loop.probe_boundaries(chart, [((0, 1, 2, 3), loops[0]), ((4, 5, 6, 7), loops[1])])
+    cycle = [(edge, path.curve) for edge, path in enumerate(loops[0])]
+    choose = r4_angular_loop._long_probe
+    assert choose(chart, pieces, cycle, TOLERANCE) is None
+    assert choose(chart, pieces, cycle[1:]+cycle[:1], TOLERANCE)[0] in (1, 2, 3)
+
+
+def test_the_box_of_a_straight_edge_holds_its_points():
+    r, engine = random.Random(3), r4_angular_loop.Canonical(4)
+    for k in range(40):
+        radius, height, start = 10**r.uniform(-2, 2), 10**r.uniform(-1, 2), r.uniform(-3, 3)
+        sweep = math.tau if k % 2 else r.uniform(.5, 6)
+        support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), radius, height, start, sweep)
+        chart = MaterialDomain(1, support, ((),))._stored_angular_chart()
+        first = r.uniform(.05, .95)
+        last = first if k % 3 else first+r.uniform(-.04, .04)
+        line = LinePath(*(tuple(map(float, support.evaluate(u, r.uniform(0, 1)))) for u in (first, last)))
+        for _, span in r4_angular_loop._loop_pieces(chart, [0], [ArrangementPath(line)]):
+            if type(span) is not r4_angular_loop._Span:
+                assert r4_angular_loop._line_box(span) is None
+                continue
+            for copy in (0, 1):
+                span = r4_angular_loop.replace(span, copy=copy)
+                found = r4_angular_loop._line_box(span)
+                for t in (0, 1, *(r4_angular_loop.Fraction(r.random()) for _ in range(6))):
+                    for part, whole in zip(span.uv(engine, engine.box(t)), found, strict=True):
+                        assert whole.lo <= part.hi and part.lo <= whole.hi and part.hi-part.lo < 1e-12
+                        assert part.lo > whole.lo-1e-12 and part.hi < whole.hi+1e-12
+                if first == last:
+                    assert (found[0].hi-found[0].lo)*sweep < 1e-13                      # a ruling: no width to split
+
+
+def test_a_line_across_more_than_a_sector_and_a_curve_have_no_box():
+    chart = plate()._stored_angular_chart()
+    def spans(curve):
+        return [r4_angular_loop._Span.bind(chart, curve)]
+    def across(turn):
+        return LinePath((2*math.cos(1-turn/2), 2*math.sin(1-turn/2), 1.), (2*math.cos(1+turn/2), 2*math.sin(1+turn/2), 1.))
+    assert all(r4_angular_loop._line_box(span) is None for span in spans(across(3.1)))
+    assert all(r4_angular_loop._line_box(span) is not None for span in spans(across(2.9)))
+    assert all(r4_angular_loop._line_box(span) is None for span in spans(arc(2., .1, .5, 1.)))
+
+
+def test_an_error_of_the_long_walk_is_forgotten_but_not_one_of_the_caller(monkeypatch):
+    clear, error = r4_angular_loop._piece_clear, GeometryError("axis")
+
+    def walk(*arguments):
+        if len(arguments) == 7:
+            raise error
+        return clear(*arguments)
+    seen = []
+    with monkeypatch.context() as patch:
+        patch.setattr(r4_angular_loop, "_piece_clear", walk)
+        assert probe(lambda point: seen.append(point) or "answer") == "answer"
+    assert heights(seen)[0]*3. == pytest.approx(.3+32*TOLERANCE, abs=1e-12)
+    polls = [0]
+
+    def check():
+        polls[0] += 1
+        if polls[0] == 12:
+            raise error
+    with pytest.raises(GeometryError) as raised:
+        probe(lambda point: pytest.fail("decided"), check=check)
+    assert raised.value is error and polls[0] == 12
 
 
 def test_the_work_of_a_failed_long_step_is_bounded(monkeypatch):
@@ -306,17 +437,17 @@ def test_the_work_of_a_failed_long_step_is_bounded(monkeypatch):
 
     def check():
         polls[0] += 1
-    monkeypatch.setattr(r4_angular_loop, "_long_probe_step", lambda *a: 1 << 28)      # across the opposite edge
+    monkeypatch.setattr(r4_angular_loop, "_long_probe", long(1 << 28))      # across the opposite edge
     assert probe(lambda point: "answer", check=check) == "answer"
-    assert [result for arguments, _, result in calls if len(arguments) == 6].count(False) == 1
+    assert [result for arguments, _, result in calls if len(arguments) == 7].count(False) == 1
     with_failure = polls[0]
-    monkeypatch.setattr(r4_angular_loop, "_long_probe_step", lambda *a: None)
+    monkeypatch.setattr(r4_angular_loop, "_long_probe", lambda *a: None)
     polls[0] = 0
     assert probe(lambda point: "answer", check=check) == "answer"
     assert with_failure-polls[0] <= 2*r4_angular_loop._LONG_STEP_VISITS
     # Many edges in the way: not walked at all.
     calls.clear()
-    monkeypatch.setattr(r4_angular_loop, "_long_probe_step", lambda *a: 1 << 24)
+    monkeypatch.setattr(r4_angular_loop, "_long_probe", long(1 << 24))
     monkeypatch.setattr(r4_angular_loop, "_LONG_STEP_PIECES", 2)
     assert probe(lambda point: "answer") == "answer"
     assert calls and all(len(arguments) == 5 for arguments, _, _ in calls)
@@ -352,7 +483,7 @@ def test_only_the_other_steps_say_whether_a_probe_was_formed(monkeypatch):
 
 @pytest.mark.parametrize("wrong", ["Exterior", "Boundary", "Interior"])
 def test_a_probe_on_the_wrong_side_of_its_own_loop_does_not_decide(monkeypatch, wrong):
-    """A long step may cross the probed edge itself, which is not cleared: the next step is asked."""
+    """Whatever the clearance proves, a probe off the own side is not decisive: the next step is asked."""
     expected, answers = outcome(plate()), []
     classify = r4_angular_loop.AngularLoop.classify
 
