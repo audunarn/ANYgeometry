@@ -1,14 +1,12 @@
 """Canonical-once evaluation of exact structural scalar intersections."""
-from fractions import Fraction
 import dataclasses
-import math
 import time
 
 from ..errors import GeometryError
 from ..tolerance import TolerancePolicy
-from ._evaluate import ArcEvaluation, _RootCopy, _grid, _enclose_dependent, _diameter_squared
+from ._evaluate import ArcEvaluation, PointPublication, RefinementLevels, _RootCopy, _grid, _enclose_dependent
 from ._bernstein import derivative_grid
-from ._intervals import Interval, diameter_upper
+from ._intervals import Interval, diameter_upper, exact_parameter
 from ._topology import Enclosures, world_box
 from ._source import (IntersectionResult, IntersectionStatus, SourceDefinition, Limits, isolate_callback,
     NurbsSurfaceIntersectionIntegrityError, NurbsSurfaceIntersectionCancelled, NurbsSurfaceIntersectionRefused)
@@ -54,28 +52,28 @@ def evaluate_structural_batch(result, requests, *, first, second, tolerances,
         raise NurbsSurfaceIntersectionIntegrityError("structural descriptors differ from the canonical re-derivation")
     # No caller result/source/descriptor reads beyond this comparison. Iterator
     # and callback mutation cannot replace any invocation-local proof authority.
-    return _evaluate_validated_structural(canonical,requests,tolerances=tolerances,limits=limits,
-        tick=tick,live=live,started=started,source_a=source_a,source_b=source_b)
+    from ._evaluate import require_parameters
+    return require_parameters(_evaluate_validated_structural(canonical,requests,tolerances=tolerances,limits=limits,
+        tick=tick,live=live,started=started,source_a=source_a,source_b=source_b))
 
 
-def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b):
-    """Internal invocation-local continuation; canonical must be freshly rederived."""
+def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, tick, live, started, source_a, source_b,
+                                   box_only=False, first_boxes=None):
+    """Internal invocation-local continuation; canonical must be freshly rederived.
+
+    The list ``first_boxes`` receives for each point the record that ``box_only`` would give.
+    """
     roots,boxes,components = canonical.roots,canonical.boxes,canonical.components
     validation_seconds = time.perf_counter()-started
     surface_a,surface_b = source_a.rebuild(),source_b.rebuild()
     enclosures = Enclosures(surface_a,surface_b)
     cap = 4*limits.max_newton_iterations
-    target = min(tolerances.length,tolerances.surface_residual)
-    target_squared = Fraction(target)**2
-    root_cache = {}
-    def root_copy(index):
-        if index not in root_cache:
-            root_cache[index] = _RootCopy(roots[index])
-        return root_cache[index]
+    levels = RefinementLevels(lambda index:_RootCopy(roots[index]),_RootCopy.refined)
+    publication = PointPublication(tuple((s,s.exact_net()) for s in (surface_a,surface_b)),tolerances,box_only)
     def evaluate_one(component_index,arc_index,station):
         try:
-            station = Fraction(station)
-        except (TypeError,ValueError,OverflowError) as error:
+            station = exact_parameter(station)
+        except (TypeError, ValueError, OverflowError) as error:
             raise GeometryError("station must be a finite real number") from error
         if not 0 <= station <= 1:
             raise GeometryError("station must lie in [0,1]")
@@ -86,27 +84,18 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
         except (IndexError, TypeError) as error:
             raise GeometryError("no such component or arc") from error
         box = boxes[arc.box_index]
-        copies = (root_copy(arc.first_root), root_copy(arc.second_root))
         steps = 0
-    
-        def reached(low, high) -> bool:
-            squared = _diameter_squared(low, high)
-            return squared is not None and squared <= target_squared
-    
-        def refuse(message):
-            raise NurbsSurfaceIntersectionRefused(message)
-    
+        publication.begin()
         if station in (0, 1):
-            root = copies[0 if station == 0 else 1]
+            ident = arc.first_root if station == 0 else arc.second_root
             while True:
+                root = levels.at(ident, steps)
                 native = root.native()
                 charts, low, high = world_box(enclosures, native)
-                if reached(low, high):
+                if publication.offer(native, charts, low, high, steps) or steps >= cap or root.exact:
+                    message = "endpoint enclosure cannot reach the length/residual target (work or representability)"
                     break
-                if steps >= cap or root.exact:
-                    refuse("endpoint enclosure cannot reach the length/residual target (work or representability)")
                 tick()
-                root.refine()
                 steps += 1
         else:
             slicing = arc.slicing_axis
@@ -114,7 +103,10 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
             d_grid = derivative_grid(grid, 1)
             s_range, x_range = (box.u_range, box.v_range) if box.kind == "v" else (box.v_range, box.u_range)
             previous = None
+            message = ("the point enclosure cannot reach the length/residual target within the work bound "
+                       "(or the station is too close to an endpoint to separate)")
             while True:
+                copies = (levels.at(arc.first_root, steps), levels.at(arc.second_root, steps))
                 ia, ib = (c.projection(slicing) for c in copies)
                 s_int = ia.scale(1 - station) + ib.scale(station)          # actual endpoints, interval arithmetic
                 lo, hi = max(s_int.lo, s_range[0]), min(s_int.hi, s_range[1])
@@ -128,27 +120,26 @@ def _evaluate_validated_structural(canonical, requests, *, tolerances, limits, t
                         x_hi = x_range[0] + x.hi * (x_range[1] - x_range[0])
                         native = ((lo, hi), (x_lo, x_hi)) if box.kind == "v" else ((x_lo, x_hi), (lo, hi))
                         charts, low, high = world_box(enclosures, native)
-                        if reached(low, high):
+                        if publication.offer(native, charts, low, high, steps):
                             break
                 state = (native, copies[0].lo, copies[0].hi, copies[1].lo, copies[1].hi)
                 if steps >= cap or state == previous:
-                    refuse("the point enclosure cannot reach the length/residual target within the work bound "
-                           "(or the station is too close to an endpoint to separate)")
+                    break
                 previous = state
                 tick()
-                for c in copies:
-                    c.refine()
                 steps += 1
-        chart_a = tuple((a + b) / 2 for a, b in charts[0])
-        witness = tuple(float(v) for v in surface_a.evaluate(*chart_a))
-        witness = tuple(min(max(w, l), h) for w, l, h in zip(witness, low, high))
-        squared = _diameter_squared(low, high)
-        diameter = diameter_upper(squared) if squared is not None else math.inf
+        payload = publication.result(message)
         live()
         tick()                                  # the tail ends with a callback boundary (cancel, then live check)
         live()                                  # also without a callback; nothing below calls user code
-        return ArcEvaluation(component_index, arc_index, station, native, charts[0], charts[1], low, high, witness,
-                             False, diameter, target, steps, validation_seconds, time.perf_counter() - started)
+        def record(payload):
+            native, charts, low, high, witness, parameters, squared, steps = payload
+            return ArcEvaluation(component_index, arc_index, station, native, charts[0], charts[1], low, high, witness,
+                                 False, diameter_upper(squared), publication.target, steps, validation_seconds,
+                                 time.perf_counter() - started, *parameters)
+        if first_boxes is not None:
+            first_boxes.append(record(publication.box))
+        return record(payload)
     output=[]
     for request in requests:
         tick()
