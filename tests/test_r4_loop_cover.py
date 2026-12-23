@@ -9,6 +9,7 @@ import dataclasses
 import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -474,6 +475,62 @@ def test_where_the_walk_refuses_at_its_visit_limit_nothing_is_served(monkeypatch
     assert unbounded.inside(.5, math.nextafter(level, 0.))
     with pytest.raises(GeometryError, match="could not be certified"):
         visits(model, face, (.5, math.nextafter(level, 0.)))
+
+
+def notched_panel(center, u, v, start, sweep):
+    """A panel of the cylinder of radius 1/100 with a notch: the given arc, a step down to a level arc and up to
+    a level arc over both. Returns the angle at which the arc ends as well."""
+    radius, model = .01, GeometryModel()
+
+    def add(arc):
+        ends = [model.add_point(*map(float, arc.evaluate(np.asarray((t,)))[0])) for t in (0., 1.)]
+        return (*ends, model.add_curve(*ends, arc))
+
+    def level_arc(z, a, b):
+        return EllipticArc((0., 0., z), (radius, 0., 0.), (0., radius, 0.), a, b-a)
+    given = EllipticArc(center, u, v, start, sweep)
+    first, middle = (math.atan2(*given.evaluate(np.asarray((t,)))[0][1::-1]) for t in (0., 1.))
+    last = middle+.8
+    (a, b, arc), (c, d, low), (f, e, high) = (
+        add(given), add(level_arc(.5*radius, middle, last)), add(level_arc(1.5*radius, first, last)))
+    seam = (first+last)/2-math.pi
+    face = model.add_face(
+        [arc, model.add_line(b, c), low, model.add_line(d, e), high, model.add_line(f, a)],
+        surface=Cylinder((0., 0., 0.), (0., 0., 1.), (math.cos(seam), math.sin(seam), 0.), radius, 2*radius,
+                         sweep_angle=math.tau))
+    return model, face, middle, lambda angle, z: (radius*math.cos(angle), radius*math.sin(angle), z)
+
+
+def test_an_arc_that_is_no_plane_cut_of_the_cylinder_is_walked(monkeypatch):
+    # Review finding: a short piece of an ellipse a million times wider than the cylinder. The walk's box of its radii
+    # holds 0 down to tiny pieces, so at the arc's height it refuses at its visit limit, where a kept cover answered.
+    wide, half = 2.**20, 1e-9
+    short = math.sqrt(1-(wide*math.sin(half))**2)/math.cos(half)
+    model, face, middle, world = notched_panel(
+        (0., 0., .008), (wide*.01, 0., 0.), (0., short*.01, 0.), math.pi/2-half, 2*half)
+    for _ in range(2):
+        assert len(outcome(model, face, world(middle+.3, .01))) == 3
+    assert cover_of(model, face) is False
+    point = world(middle+.3, .008)
+    assert outcome(model, face, point) == walked(monkeypatch, model, face, [point])[0]
+    assert "could not be certified" in outcome(model, face, point)[1]
+
+
+@pytest.mark.parametrize("change, limit, served", [
+    (0., None, True), (2.**-40, None, True), (2.**-22, None, True), (2.**-22, 2.**-24, False)])
+def test_plane_cuts_with_rounded_numbers_are_served(monkeypatch, change, limit, served):
+    # An arc whose radius squared is off by ``change/2`` of itself, with the limit of a plane cut as it is and below that.
+    if limit is not None:
+        monkeypatch.setattr(lc, "_ROUND", Fraction(limit))
+    half, r = .1, .01*(1+change/4)
+    model, face, middle, world = notched_panel(
+        (0., 0., .008), (r, 0., .002), (0., r, .001), math.pi/2-half, 2*half)
+    inside = world(middle+.3, .01)
+    for _ in range(2):
+        outcome(model, face, inside)
+    assert (type(cover_of(model, face)) is lc.LoopCover) == served
+    points = [inside, world(middle+.3, .008), world(middle+.01, .0081), world(middle-.1, .0125), world(middle-.1, .0085)]
+    assert [outcome(model, face, point) for point in points] == walked(monkeypatch, model, face, points)
 
 
 @pytest.mark.parametrize("radius, amplitude", [(1., .3), (1., 30.), (1., 1e3), (1e-3, 3e-2), (1e-4, 3e-4)])

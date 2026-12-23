@@ -31,8 +31,13 @@ query, or apart in height, does not meet the rightward ray; the chord of a box r
 lie on different sides. Exactly one chart copy must hold the query; anything else is left to the walk.
 
 Proof that the walk reaches its Interior within its limit of ``_VISITS`` visits (beyond it the walk refuses, so a cover is
-formed only when the bound below allows it; ``_arc_visits``). A visit halves an arc's node when the node's box is not clear of
-the query. Over a node of half-width ``h`` (in the arc's angle) the walk's box of ``z`` reaches at most ``h (|u_z|+|v_z|)`` from
+formed only when the bound below allows it; ``_arc_visits``). An arc is served only as a plane cut of the cylinder: seen along
+the axis it is the circle of radius ``R`` about it, up to ``_ROUND`` (stored numbers are rounded). The walk's box of
+``rho^2`` over any piece, ``rho^2`` in its middle within the slope times the half-width, then stays within ``5 _ROUND`` of
+``R^2``, so the walk's distance to a box apart in angle is the one used above, for every piece however large. (For a general
+ellipse that box can reach 0, and pieces far from the query in angle are halved as well.)
+
+A visit halves an arc's node when the node's box is not clear of the query. Over a node of half-width ``h`` (in the arc's angle) the walk's box of ``z`` reaches at most ``h (|u_z|+|v_z|)`` from
 the node's middle, and that of ``x, y`` at most ``h A``, which is an angle of at most ``1.05 h A/rho`` while ``h A <= rho/2``.
 
 - The query is apart from every arc point by the pads, in height or in angle, and the pads exceed the band by ``2**-20`` of the
@@ -41,7 +46,8 @@ the node's middle, and that of ``x, y`` at most ``h A``, which is an angle of at
   angle runs with at least ``least`` per unit of the arc's angle (``theta' = p x p'/rho^2``) and the middles of a level are
   ``2 h`` apart, so at most ``D/(h least)+1`` nodes of a level are not clear, for each chart copy of the query within reach.
 
-An arc is visited at most ``1+2 n`` times, ``n`` the sum of these counts over the levels above ``h*``. A straight edge is served
+An arc is visited at most ``1+2 n`` times, ``n`` the sum of these counts over the levels above ``h*``; there are fewer than 54
+of them, the depth at which the walk gives up. A straight edge is served
 only as a ruling (it turns by less than half the least pad): its box is the hull itself, so one visit clears it.
 """
 from __future__ import annotations
@@ -69,6 +75,8 @@ _PAD = Fraction(1, 1 << 20)
 #: extent in one chart direction.
 _THIN = Fraction(1, 32)
 _PIECES = 8
+#: How far an arc's radius squared, and its slope, may be off those of a plane cut, relative to ``R^2``.
+_ROUND = Fraction(1, 1 << 20)
 #: The walk's visit limit (the literal of ``AngularLoop._classify``).
 _VISITS = 4096
 #: The work limits at import: under other limits a walk may refuse, so nothing is served. (The walk's own visit limit is a
@@ -299,7 +307,7 @@ def _arc_visits(span, radius, height, near, limit):
             copies = (2*half*most+2*hold)//6+1
             unclear = min(nodes, copies*(hold/(node*least)+1))
         count += 2*math.ceil(unclear)
-        if count > limit:
+        if count > limit or nodes >= 1 << 53:
             return limit+1
         nodes, node = 2*nodes, node/2
     return count
@@ -369,9 +377,9 @@ def _arc_bounds(span, engine, radius):
     """``(turn, bend, rise, angle, height)`` of an elliptic span over its parameter range: bounds of the angle's change
     and second derivative, of the height's change, and the widening by the published output and the reversed copy."""
     center, u, v, start, sweep = span.coefficients
-    terms, _ = _rho_terms(center, u, v)
-    if terms[0]-sum(map(abs, terms[1:])) < radius*radius/4:
-        return None
+    terms, slope = _rho_terms(center, u, v)
+    if abs(terms[0]-radius*radius)+slope > _ROUND*radius*radius:
+        return None                                 # not a plane cut of the cylinder (module docstring)
     reach, axial, s = abs(u[0])+abs(u[1])+abs(v[0])+abs(v[1]), abs(u[2])+abs(v[2]), abs(sweep)
     ratio = 2*reach/radius                          # every radius is at least radius/2
     widths = span.published_widths(engine)
