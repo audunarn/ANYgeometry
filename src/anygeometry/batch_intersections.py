@@ -68,7 +68,7 @@ from .predicates import IntersectionDimension, IntersectionKind, qualified_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
 from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
-from .transactions import AABBChange, ChangeSet
+from .transactions import AABBChange, ChangeSet, _Announcement
 from .definition_binding import definition_checksum
 
 
@@ -424,34 +424,32 @@ def _publish_topology(model, snapshot, plan):
         return
     # As GeometryModel.restore_design: collect the committed change set, complete the publication,
     # then notify the owner's hooks once with the final change set.
-    events = []
+    events, announcement = [], None
+    extensions = getattr(model, "_serialization_extensions", None)
     hooks = model._change_hooks
     model._change_hooks = [events.append]
     try:
-        model.restore_topology(snapshot)
-    finally:
-        model._change_hooks = hooks
-    _record_publication(model, plan)
-    if not events:
-        return
-    change_set = _certified_change_set(events[0], plan)
-    model._last_change_set = change_set
-    _notify_hooks(model, hooks, change_set)
-
-
-def _notify_hooks(model, hooks, change_set):
-    """Call the hooks with a committed change set; an ordinary exception of one hook is ignored."""
-    from .r4_trim_membership import observing_change
-    try:
-        model._notifying_hooks = True
-        with observing_change():           # hooks run outside the publication scope
-            for hook in tuple(hooks):
-                try:
-                    hook(change_set)
-                except Exception:
-                    continue
-    finally:
-        model._notifying_hooks = False
+        try:
+            model.restore_topology(snapshot)
+        finally:
+            model._change_hooks = hooks
+        _record_publication(model, plan)
+        if not events:
+            return
+        change_set = _certified_change_set(events[0], plan)
+        model._last_change_set = change_set
+        announcement = _Announcement(hooks, change_set)
+        announcement.send(model)
+    except BaseException as error:
+        if announcement is not None:
+            announcement.finish(model)
+        elif events and not isinstance(error, Exception):
+            # Interrupted between the publication and the hooks: the edit stays, so they must hear of it.
+            if getattr(model, "_serialization_extensions", None) is extensions:
+                _record_publication(model, plan)
+            model._last_change_set = _certified_change_set(events[0], plan)
+            _Announcement(hooks, model._last_change_set).send(model)
+        raise
 
 
 def _context_forces_exact():
@@ -5028,15 +5026,17 @@ def _apply_intersections(model, plan, *, policy):
         candidate._intersection_preparation_receipt=(plan,candidate.revision,sealed_candidate_checksum,
             tuple(sorted(candidate.faces)) if complete_material else ())
     if staged_epoch:
-        from copy import deepcopy
         saved_state=dict(model.__dict__)
         # Keep the original store/view and feature-owner objects. Snapshot only
-        # mutable containers changed by adoption, and restore them in place.
-        saved_containers=[(value,deepcopy(value)) for value in saved_state.values()
-                          if type(value) in (dict,list,set)]
-        from .preparation_epochs import _seals
-        saved_seal=_seals.get(model)
+        # mutable containers changed by adoption, and restore them in place. Adoption replaces their
+        # contents and edits no record, so shallow copies suffice, as in _publish_qualified. Deep copies
+        # gave back copies of the hooks' objects, and records whose arrays could be written.
         hooks=model._change_hooks
+        saved_containers=[(value,value.copy()) for value in saved_state.values()
+                          if type(value) in (dict,list,set)]
+        from .preparation_epochs import _permits,_seals
+        saved_seal,saved_permit=_seals.get(model),_permits.get(model)
+    announcement=None
     try:
         if staged_epoch:
             # The hooks are called last: a step that fails restores the owner, revision included, so
@@ -5070,6 +5070,8 @@ def _apply_intersections(model, plan, *, policy):
             _publish_edge_subcurve_preimages(model, edge_preimages, checksum)
         if staged_epoch:
             model._change_hooks=hooks
+            if model.revision!=before:
+                announcement=_Announcement(hooks,model._last_change_set)
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
     except BaseException:
@@ -5080,9 +5082,15 @@ def _apply_intersections(model, plan, *, policy):
             model.__dict__.clear();model.__dict__.update(saved_state)
             if saved_seal is None:_seals.pop(model,None)
             else:_seals[model]=saved_seal
+            if saved_permit is None:_permits.pop(model,None)
+            else:_permits[model]=saved_permit
         raise
-    if staged_epoch and model.revision!=before:
-        _notify_hooks(model,hooks,model._last_change_set)
+    if announcement is not None:
+        try:
+            announcement.send(model)
+        except BaseException:
+            announcement.finish(model)
+            raise
     return result
 
 

@@ -60,6 +60,7 @@ from .surfaces import (
     closest_uv,
 )
 from .transactions import (
+    _Announcement,
     AABBChange,
     ChangeHook,
     ChangeSet,
@@ -676,24 +677,19 @@ class GeometryModel:
             raise GeometryError("feature history is not owned by this model")
         history.validate()
         revision_before = self._revision
-        self._revision += 1
         change_set = ChangeSet(
             revision_before,
-            self._revision,
+            revision_before + 1,
             feature_history_changed=True,
         )
+        announcement = _Announcement(self._change_hooks, change_set)
+        self._revision = change_set.revision_after
         self._last_change_set = change_set
-        self._notifying_hooks = True
         try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+            announcement.send(self)
+        except BaseException:
+            announcement.finish(self)
+            raise
 
     def set_document_settings(
         self,
@@ -765,33 +761,28 @@ class GeometryModel:
             and made_crs == self._crs_metadata
         ):
             return
-        revision_before = self._revision
+        self._arc_cache.clear()
+        self._edge_length_cache.clear()
+        change_set = ChangeSet(
+            self._revision,
+            self._revision + 1,
+            document_settings_changed=True,
+        )
+        announcement = _Announcement(self._change_hooks, change_set)
+        # Assignments only from here to the hooks: no interrupt comes in between.
         self._tolerance = made_tolerance
         self._units = made_units
         self._local_origin = made_origin
         self._coordinate_transform = made_transform
         self._crs_metadata = made_crs
-        self._arc_cache.clear()
-        self._edge_length_cache.clear()
         self._spatial_index = None
-        self._revision += 1
-        change_set = ChangeSet(
-            revision_before,
-            self._revision,
-            document_settings_changed=True,
-        )
+        self._revision = change_set.revision_after
         self._last_change_set = change_set
-        self._notifying_hooks = True
         try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+            announcement.send(self)
+        except BaseException:
+            announcement.finish(self)
+            raise
 
     @property
     def groups(self) -> Mapping[str, frozenset[EntityRef]]:
@@ -974,6 +965,8 @@ class GeometryModel:
                 replacement_log_start=len(self._replacements),
                 spatial_index_before=self._spatial_index,
                 allocator_state_before=(dict(self._next_id),dict(self._next_structural_id)),
+                published_before=(self._last_change_set,
+                                  self._last_structural_validation_diagnostics),
             )
             self._transaction_journal = journal
             # A material domain still being built may read this edit's
@@ -1034,6 +1027,8 @@ class GeometryModel:
                 # (decision 235 (coordinator)).
                 if self._transaction_journal is journal:
                     self._rollback_transaction(journal)
+                else:
+                    journal.announcement.finish(self)       # the hooks that have not heard of it yet
                 raise
         finally:
             self._transaction_journal = None
@@ -1897,6 +1892,7 @@ class GeometryModel:
             if journal.spatial_index_before is _MISSING
             else journal.spatial_index_before
         )
+        self._last_change_set, self._last_structural_validation_diagnostics = journal.published_before
         # High-water marks deliberately remain at their highest allocation.
         self._revision = journal.revision_before
         journal.rolling_back = False
@@ -2040,6 +2036,8 @@ class GeometryModel:
                 *journal.changed,
                 *journal.spatial_updates,
             }
+            # The tree is edited in place: after a rollback from here on it is built again.
+            journal.spatial_index_before = None
             for key in sorted(reconcile):
                 after_bounds = self._entity_bounds(key)
                 if after_bounds is None:
@@ -2078,6 +2076,7 @@ class GeometryModel:
             invalidated_caches=tuple(sorted(journal.invalidated_caches)),
             spatial_updates=tuple(sorted(spatial_updates)),
         )
+        journal.announcement = _Announcement(self._change_hooks, change_set)
         self._revision = revision_after
         self._last_change_set = change_set
         if self._pending_structural_validation_diagnostics is not None:
@@ -2091,19 +2090,7 @@ class GeometryModel:
             # join the just-committed journal recursively corrupts revision
             # and ChangeSet boundaries.
             self._transaction_journal = None
-            self._notifying_hooks = True
-            try:
-                from .r4_trim_membership import observing_change
-                with observing_change():           # hooks run outside the publication scope
-                    for hook in tuple(self._change_hooks):
-                        try:
-                            hook(change_set)
-                        except Exception:
-                            # A consumer callback cannot make a valid commit
-                            # partial or prevent other observers from running.
-                            continue
-            finally:
-                self._notifying_hooks = False
+            journal.announcement.send(self)
 
     # ------------------------------------------------------------------
     # replacement log
@@ -2643,80 +2630,85 @@ class GeometryModel:
         if not changed_geometry and not semantic_change:
             return
 
-        for kind in geometry_kinds:
-            destination = self._entity_store(kind)
-            destination.clear()
-            destination.update(candidate._entity_store(kind))
-        for kind in self._next_structural_id:
-            destination = self._structural_store(kind)
-            destination.clear()
-            destination.update(candidate._structural_store(kind))
-        self._groups.clear()
-        self._groups.update(candidate._groups)
-        self._tags.clear()
-        self._tags.update(candidate._tags)
-        self._replacement_history = dict(candidate._replacement_history)
-        self._structural_replacement_history = dict(
-            candidate._structural_replacement_history
-        )
-        self._solid_regions.clear()
-        self._solid_regions.update(candidate._solid_regions)
-        self._interior_edges.clear()
-        self._interior_edges.update(candidate._interior_edges)
-        self._rebuild_interior_incidence()
-        self._construction_vertices = dict(candidate._construction_vertices)
-        self._retired_controls = dict(candidate._retired_controls)
-        self._replacements = list(candidate._replacements)
-        self._next_id.update(candidate._next_id)
-        self._next_structural_id.update(candidate._next_structural_id)
-        self._rebuild_incidence()
-        self._rebuild_structural_incidence()
-        self._arc_cache.clear()
-        self._edge_length_cache.clear()
-        self._spatial_index = None
-        for key in changed_geometry:
-            self._entity_versions[key] = self._entity_versions.get(key, 0) + 1
-
-        aabbs = []
-        for key in sorted(changed_geometry):
-            before = bounds_before[key]
-            after = self._entity_bounds(key)
-            if before != after:
-                aabbs.append(AABBChange(key, before, after))
         revision_before = self.revision
-        self._revision += 1
-        change_set = ChangeSet(
-            revision_before,
-            self._revision,
-            added=added,
-            removed=removed,
-            modified=modified,
-            replacements=tuple(sorted(
-                ((old, descendants) for old, descendants in self._replacement_history.items()
-                 if previous_replacements.get(old) != descendants),
-                key=lambda item: (item[0].kind, item[0].id),
-            )),
-            ownership_changes=tuple(sorted(structural_changes["ownership"])),
-            member_changes=tuple(sorted(structural_changes["member"])),
-            attachment_changes=tuple(sorted(structural_changes["attachment"])),
-            group_changes=group_changes,
-            tag_changes=tag_changes,
-            affected_aabbs=tuple(aabbs),
-            invalidated_caches=tuple(sorted(changed_geometry)),
-            spatial_updates=tuple(sorted(changed_geometry)),
-        )
-        self._last_change_set = change_set
-        self._notifying_hooks = True
+        versions = {key: self._entity_versions.get(key, 0) + 1 for key in changed_geometry}
+
+        def install():
+            """Take over the candidate; it can be repeated when an interrupt has cut it short."""
+            for kind in geometry_kinds:
+                destination = self._entity_store(kind)
+                destination.clear()
+                destination.update(candidate._entity_store(kind))
+            for kind in self._next_structural_id:
+                destination = self._structural_store(kind)
+                destination.clear()
+                destination.update(candidate._structural_store(kind))
+            self._groups.clear()
+            self._groups.update(candidate._groups)
+            self._tags.clear()
+            self._tags.update(candidate._tags)
+            self._replacement_history = dict(candidate._replacement_history)
+            self._structural_replacement_history = dict(
+                candidate._structural_replacement_history
+            )
+            self._solid_regions.clear()
+            self._solid_regions.update(candidate._solid_regions)
+            self._interior_edges.clear()
+            self._interior_edges.update(candidate._interior_edges)
+            self._rebuild_interior_incidence()
+            self._construction_vertices = dict(candidate._construction_vertices)
+            self._retired_controls = dict(candidate._retired_controls)
+            self._replacements = list(candidate._replacements)
+            self._next_id.update(candidate._next_id)
+            self._next_structural_id.update(candidate._next_structural_id)
+            self._rebuild_incidence()
+            self._rebuild_structural_incidence()
+            self._arc_cache.clear()
+            self._edge_length_cache.clear()
+            self._spatial_index = None
+            self._entity_versions.update(versions)
+
+            aabbs = []
+            for key in sorted(changed_geometry):
+                before = bounds_before[key]
+                after = self._entity_bounds(key)
+                if before != after:
+                    aabbs.append(AABBChange(key, before, after))
+            change_set = ChangeSet(
+                revision_before,
+                revision_before + 1,
+                added=added,
+                removed=removed,
+                modified=modified,
+                replacements=tuple(sorted(
+                    ((old, descendants) for old, descendants in self._replacement_history.items()
+                     if previous_replacements.get(old) != descendants),
+                    key=lambda item: (item[0].kind, item[0].id),
+                )),
+                ownership_changes=tuple(sorted(structural_changes["ownership"])),
+                member_changes=tuple(sorted(structural_changes["member"])),
+                attachment_changes=tuple(sorted(structural_changes["attachment"])),
+                group_changes=group_changes,
+                tag_changes=tag_changes,
+                affected_aabbs=tuple(aabbs),
+                invalidated_caches=tuple(sorted(changed_geometry)),
+                spatial_updates=tuple(sorted(changed_geometry)),
+            )
+            announcement = _Announcement(self._change_hooks, change_set)
+            self._revision = change_set.revision_after
+            self._last_change_set = change_set
+            return announcement
+
+        announcement = None
         try:
-            from .r4_trim_membership import observing_change
-            with observing_change():           # hooks run outside the publication scope
-                for hook in tuple(self._change_hooks):
-                    try:
-                        hook(change_set)
-                    except Exception:
-                        continue
-        finally:
-            self._notifying_hooks = False
+            announcement = install()
+            announcement.send(self)
+        except BaseException as error:
+            if announcement is None and not isinstance(error, Exception):
+                announcement = install()
+            if announcement is not None:
+                announcement.finish(self)
+            raise
 
     def _restore_topology_unchecked(self, snapshot: Mapping[str, object]) -> None:
         """Decode into an unpublished staging model."""
@@ -2855,40 +2847,47 @@ class GeometryModel:
         )
         events: list[ChangeSet] = []
         original_hooks = self._change_hooks
-        self._change_hooks = [events.append]
-        try:
-            self.restore_topology(topology)
-        finally:
-            self._change_hooks = original_hooks
-        # Keep the owner-bound history object stable so previously acquired
-        # read handles cannot become a detached mutable design history.
-        self._features._restore_unchecked(staged_features._state_view())  # noqa: SLF001
-        if events or feature_changed:
+        revision_before = self.revision
+        features_after = staged_features._state_view()  # noqa: SLF001
+
+        def install():
+            """The second half; it can be repeated when an interrupt has cut it short."""
+            # Keep the owner-bound history object stable so previously acquired
+            # read handles cannot become a detached mutable design history.
+            self._features._restore_unchecked(features_after)  # noqa: SLF001
             if events:
                 change_set = replace(events[0], feature_history_changed=feature_changed)
             else:
-                revision_before = self.revision
-                self._revision += 1
                 change_set = ChangeSet(
                     revision_before,
-                    self._revision,
+                    revision_before + 1,
                     feature_history_changed=True,
                 )
+            made = _Announcement(original_hooks, change_set)
+            self._revision = change_set.revision_after
             self._last_change_set = change_set
-            # Feature intent is outside compact topology key space, but it is
-            # still one document mutation.  Publish the already-committed
-            # ChangeSet exactly once after both halves are installed.
-            self._notifying_hooks = True
+            return made
+
+        announcement, installing = None, False
+        try:
+            self._change_hooks = [events.append]
             try:
-                from .r4_trim_membership import observing_change
-                with observing_change():           # hooks run outside the publication scope
-                    for hook in tuple(original_hooks):
-                        try:
-                            hook(change_set)
-                        except Exception:
-                            continue
+                self.restore_topology(topology)
             finally:
-                self._notifying_hooks = False
+                self._change_hooks = original_hooks
+            if events or feature_changed:
+                installing = True
+                # Feature intent is outside compact topology key space, but it is
+                # still one document mutation.  Publish the already-committed
+                # ChangeSet exactly once after both halves are installed.
+                announcement = install()
+                announcement.send(self)
+        except BaseException as error:
+            if announcement is None and (events or installing) and not isinstance(error, Exception):
+                announcement = install()
+            if announcement is not None:
+                announcement.finish(self)
+            raise
 
     def __copy__(self):
         """Refuse a shallow copy: it would share every private store but not the units."""
@@ -6127,6 +6126,14 @@ class GeometryModel:
             if not isinstance(face.surface, Plane):
                 return [f"face {face_id} has plane x NURBS section edges but no plane or NURBS support"]
             return validate_plane_section_face(self, face_id)
+        from .curves import has_certified_boundary
+        if has_certified_boundary(self, face):
+            from .in_plane_curves import validate_in_plane_face
+            # plane faces trimmed by lines and curves of NURBS surfaces in the plane: certified, and the sampled check below
+            # as for other curves, so it still refuses what it did (such as samples closer than the length tolerance on a fold)
+            problems = validate_in_plane_face(self, face_id)
+            if problems:
+                return problems
         if isinstance(face.surface, Plane) and all(
             isinstance(self.edges[item.edge].curve, Straight)
             for loop in loops

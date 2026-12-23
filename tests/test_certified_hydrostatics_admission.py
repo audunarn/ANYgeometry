@@ -98,7 +98,7 @@ def extrusion(polygon, height=1.0, *, reverse=False):
 
 def bored_box(*, wrong_winding=False):
     """4 x 4 x 4 box with a 2 x 2 square through-bore; ``wrong_winding``: hole loops wound like their outer loops
-    and the bore walls reversed (consistent edges, wrong hole winding)."""
+    and the bore walls reversed (each edge used once each way as stored, but the walls face into the material)."""
     outer, hole = [(0., 0.), (4., 0.), (4., 4.), (0., 4.)], [(1., 1.), (3., 1.), (3., 3.), (1., 3.)]
     points = ([(x, y, 0.) for x, y in outer] + [(x, y, 4.) for x, y in outer]
               + [(x, y, 0.) for x, y in hole] + [(x, y, 4.) for x, y in hole])
@@ -246,9 +246,10 @@ def test_a_spike_in_a_loop_is_an_invalid_loop():
 
 def test_the_wrong_winding_bored_box_has_invalid_holes():
     model, faces = bored_box(wrong_winding=True)
-    # the shell is closed and consistent: only the hole winding is wrong
+    # every edge is used once each way as stored; read as bounding their faces, the holes contradict the bore walls
     from anygeometry.shell_volume import closed_shell
-    assert closed_shell(model, faces) == []
+    problems = closed_shell(model, faces)
+    assert len(problems) == 8 and all("inconsistent orientation" in problem for problem in problems)
     assert category(model, faces) is C.INVALID_HOLES
 
 
