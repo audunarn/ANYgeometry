@@ -9,6 +9,68 @@ All notable user-visible changes to ANYgeometry are documented here.
   comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such
   faces. Cells are unchanged. **Changed result:** where the exact walk gave up on an edge that is in fact apart, the step
   is now accepted, so a refusal ("probe step crosses or cannot clear another boundary") can become a proved answer.
+- Planning intersections with trimmed full-turn `Cylinder` faces is faster: whether a point of a curve lies in the face
+  is answered from kept boxes about the face's boundary (as `project_to_face` already does for its points), and the
+  exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in
+  exact arithmetic, now also for a point outside the face and for a point on its edge, and for every point within the
+  rounding error of the curve's own point. They are used after one exact walk of the face has given an answer they agree
+  with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is formed once per question instead of
+  twice. Answers are unchanged. **Changed result:** a point that the walk refused at its work limit can now be answered,
+  when the boxes prove it.
+- **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
+  a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
+  or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
+  places where the curve is within tolerance of the surface are now found as roots of a polynomial, and cut by the
+  real sides and holes of the face, so `DISJOINT` is proved. It is answered without sampling, with the algorithm
+  `curve_quadric_roots`. A dip that stays within tolerance is one `TANGENT`, a deeper one both crossings. A curve
+  that ends on the face is one `TOUCH_POINT` at its end, in both directions, also where it leaves the face
+  tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. That one contact
+  also stands for a crossing or touch near the end, as rounded coordinates cause it: within 1/256 of the curve's
+  parameter range, and only while the curve stays within 1000 tolerances of the face (0.01 mm at the default, but no
+  more than a hundredth of the face's least radius, and no less than two tolerances; up to twice that where it passes
+  beside a side or over a hole). A curve that goes further away in between, such as a member that starts on a pipe and
+  leaves through its far wall, or one that passes a hole, has both contacts reported. A curve that only
+  grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
+  cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
+  a curved edge. That is a contact that only the very edge of the face comes within tolerance of; one at the tolerance
+  itself, within rounding; a curve that runs
+  close along a side for a long way, or next to very many or very complex sides; one that comes too close to the tip
+  of a cone; a radius below 16 tolerances; one that meets a face whose sides reach beyond the height range of its
+  cylinder or cone, out there; and a spline of degree above 20 for which the samples find no contact. Far
+  from the origin, where rounding exceeds a hundredth of the tolerance (beyond about 1e5 units at the default 1e-8),
+  it is also a contact whose kind or number that rounding could change, such as a touch next to a side, or one that
+  rounding could put beyond the tolerance; and where it exceeds an eighth, everything but a clean crossing and an
+  end that is certainly within the tolerance.
+  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, that side
+  is known here by boxes alone. A curve that runs along it closer than they tell apart, such as a member that ends on
+  the weld line and leaves within about 3 degrees of it, is not decided. If the samples find contacts there, they are
+  answered as before, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason (owner decision
+  281): such an answer can count one contact as two. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
+  A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
+  a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
+  refuses. A spline against a cylinder has a route of its own and is unchanged.
+- **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
+  the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
+  plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
+  `query_intersection` answers `CROSS`, when the surfaces have only that one point in common across the knot line. It
+  stays refused when a second piece starts there (`two curve pieces end in the same point where an edge meets a knot
+  line`) or when no curve ends there (`an edge meets a knot line in a point that no certified curve contains`). A pair
+  that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14
+  of 1,500 queries with random partial pipes needed 2.0 to 7.1 s instead of 0.06 to 2.3 s. Of the 252 that are now
+  certified, 48 needed 2.0 to 6.2 s. All 1,500 together: median 0.63 s instead of 0.41 s, total 1,274 s instead of 928
+  s. The search goes on for at most 750 cells past the first such point; then the pair is refused with `the search was
+  stopped 750 cells after a point where an edge meets a knot line`. Fine surfaces can reach this limit: pairs with a
+  surface of 16 x 16 spans were certified, some with 32 x 32 spans are refused. Pairs that were certified or disjoint
+  give the same result bit for bit (compared: 1,200 random queries, of which 715 had an answer before).
+- **Changed result:** some certified intersection curves of NURBS surfaces could not be evaluated, saved or loaded, and
+  `query_intersection` answered `UNCLASSIFIED` for them. This happened when a surface with a cropped parameter range
+  ended the curve inside a knot span ("the box of segment ... passes a knot line"), and when the box of an end point was
+  wide ("station ... is not proved to be one point"). Both now work. Example: a curve that ends on the edge 0.5 of a
+  surface with the range 0 to 0.5 and its inner knot at 0.875. Curves that could be used before are unchanged.
+- Planning intersections with trimmed `Cylinder` faces is faster: that a plate's cut of the cylinder lies within a thin
+  band about a plane is now proved once for the whole curve, from the rulings of the plate, instead of by many halvings.
+  Where the short proof does not decide, the halvings run as before. Results are unchanged. **Changed result:** a cut
+  that the halvings could not prove within their limits, and that was refused, can now be proved.
 - **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
   the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
   `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck
@@ -17,13 +79,18 @@ All notable user-visible changes to ANYgeometry are documented here.
   curve. Pairs that were certified or disjoint before give the same result bit for bit (compared: 24 certified results
   of the design's case list, every query of the existing tests and random pairs), and saved files keep their format.
   Imprints and connections still refuse such curves. Still refused: a curve that touches an edge without crossing it,
-  an edge that lies on the other surface, and an end on two edges that also lies on a knot line. **Changed
+  an edge that lies on the other surface, and an end that also lies on two knot lines. **Changed
   refusals:** four reasons are new: `the surfaces touch in a single point where edges meet`, `the surfaces meet in a
   single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
   knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of
   both surfaces, and whether a curve ends there is not decided`. A refusal can take longer than before, because the
   query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, except two pipes of equal
   radius whose curves cross each other (2.8 s instead of 0.6 s in one order).
+- Planning the intersections of flat plates with cylinders is faster. Whether the cut of a flat plate lies in a given
+  plane is now first proved once for the whole cut, by an exact bound from the plate's own straight lines (2,452 such
+  questions of a tripod model: 0.3 ms each instead of 49 ms). Where that does not prove it, the stepwise proof decides
+  as before. Answers are unchanged. **Changed result:** a cut for which the stepwise proof reached its work limit
+  ("not proved within the tolerance band") can now be proved to lie in the plane.
 - Trimmed `Cylinder` and `Cone` faces are qualified faster (`query_trimmed_surface_charts`: 432 cylinder faces of a
   tripod model take less than a third of the time). The side of an edge on which the material lies is first proved
   with a point far from the edge, which needs far fewer halvings than one 32 tolerances away; it starts at the longest

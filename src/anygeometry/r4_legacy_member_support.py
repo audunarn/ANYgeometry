@@ -1874,6 +1874,33 @@ def _real_over_chart(data, check):
     return True
 
 
+def _plane_band_proved(data, slope, coefficients, limit):
+    """Whether ``Q3^2 <= limit`` is proved at once on the whole linear chart of an affine ruled branch, where
+    ``Q3 = slope*s + c(u)`` is a plane's exact value (``coefficients``: those of ``c``, of degree at most 1).
+
+    The branch is ``s = (-B2 + branch*sqrt(D))/(2 A2)`` with ``D = B2^2 - 4 A2 C2``, ``A2`` a constant, ``B2`` of degree
+    at most 1 and ``C2`` at most 2. So ``Q3 = L(u) + k*sqrt(D(u))``, ``L`` of degree at most 1 and ``k`` a constant: with
+    ``L`` between its values at the chart's ends and ``sqrt(D)`` in a rational bracket of its range, ``|Q3|`` is at most
+    its largest value at the four corners. The range of the quadratic ``D`` is exact (the ends and the vertex); ``D >= 0``
+    on it proves every ruling real. Exact rational arithmetic; ``False`` only leaves the proof to the walk."""
+    a2, b2, c2 = (_ptrim(polynomial) for polynomial in data.abc_polynomials(data.second_form))
+    coefficients = _ptrim(coefficients)
+    if not a2[0] or len(a2) > 1 or len(b2) > 2 or len(c2) > 3 or len(coefficients) > 2:
+        return False
+    half = slope/(2*a2[0])
+    line = _padd(coefficients, _pscale(b2, -half), [Fraction(0), Fraction(0)])
+    d0, d1, d2 = _padd(_pmul(b2, b2), _pscale(c2, -4*a2[0]), [Fraction(0)]*3)
+    ends = data.start, data.start+data.sweep
+    values = [d0+u*(d1+u*d2) for u in ends]
+    if d2 and min(ends) < -d1/(2*d2) < max(ends):
+        values.append(d0-d1*d1/(4*d2))
+    if min(values) < 0:
+        return False
+    # ``_sqrt_below`` is within 2**-60 of the root, relative: so the root is below the second bound.
+    roots = _sqrt_below(min(values)), _sqrt_below(max(values))*(1+Fraction(1, 1 << 50))
+    return all((line[0]+u*line[1]+data.branch*half*root)**2 <= limit for u in ends for root in roots)
+
+
 def _prove_branch_band(data, other, other_form, tol, check, pieces=16, references=None):
     """``None`` without declared identity (slice 1's contract): the exact branch lies within ``tol``
     of ``other`` over the whole chart.
@@ -1891,7 +1918,8 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
 
     A plane against a linear chart of an affine (non-angular) ruled branch is also read on the exact identity
     ``Q3 = b s + c(u)`` over the same boxes, where the point enclosure fails; only for a chart whose
-    rulings are all proved real.
+    rulings are all proved real.  That identity is first tried once over the whole chart (:func:`_plane_band_proved`):
+    a straight cut, or a cut by the plane of the rulings, needs no walk.
 
     Where that enclosure is not sharp (``other`` is not near the second support, e.g. a boundary plane
     through a ruling-line branch), R4 decision 61: the resultant quotient (:class:`_BandQuotient`) on
@@ -1926,8 +1954,12 @@ def _prove_branch_band(data, other, other_form, tol, check, pieces=16, reference
               and len(data.power) == 2)
     if affine:
         a, b, c = data.abc_polynomials(other_form)
-        if _pzero(a) and len(b) == 1 and _real_over_chart(data, check):
-            plane = b[0], c
+        if _pzero(a) and len(b) == 1:
+            if _plane_band_proved(data, b[0], c, limit):
+                check()
+                return
+            if _real_over_chart(data, check):
+                plane = b[0], c
     quotient = _BandQuotient(data, other_form)
     # Within one arrangement attempt a whole walk completed earlier on identical exact inputs is replayed (its
     # polls at their own positions, its per-box outcomes taken from the record) instead of recomputed.

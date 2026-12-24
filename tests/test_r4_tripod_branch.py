@@ -123,6 +123,13 @@ def _plane(offset=OFFSET):
     return SimpleNamespace(kind="plane", axis=(1., 0., 0.)), ((zero, zero, zero), (F(1, 2), F(0), F(0)), -offset)
 
 
+@pytest.fixture(autouse=True)
+def _walk_only(monkeypatch):
+    """The proof tried before the walk (``tests/test_plane_band_at_once.py``) decides nothing here: this file is about
+    the walk."""
+    monkeypatch.setattr(walk, "_plane_band_proved", lambda *_: False)
+
+
 class _Probe:
     """What the proof did: ``abc`` formations of ``Q2`` coefficient boxes, and every ``complex``/``bounds``/
     ``_form_value`` step with the engine's operation count before and after."""

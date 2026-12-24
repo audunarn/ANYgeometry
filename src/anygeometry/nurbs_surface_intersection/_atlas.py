@@ -8,6 +8,8 @@ preferred) is exactly one of:
   inclusion on a PADDED neighborhood (clipped to the span and to the selected support, never extrapolated)
   proves every zero of the cell lies on one regular graph. Alternate free coordinates are tried
   on strongly anisotropic candidates or at the depth limit after the first proposal fails;
+* a contact - its one common point lies on an edge and on a knot line (``_corner``). A curve in the next span must end
+  there, which ``_continuation`` checks; without one the pair is refused, never apart. Counted with the excluded cells;
 * unresolved - counted and sampled (resolution floor, depth, uncertified). One such cell rules out every answer
   but a refusal, so the cover STOPS there; like a budget stop it leaves the remaining stack counted as frontier.
 After ``_SEPARATION_AT`` cells without a single graph the whole pair is tried once with separating planes
@@ -33,6 +35,7 @@ from fractions import Fraction
 from ..errors import GeometryError
 from ._bernstein import bezier_piece, derivative_grid, subbox
 from ._certificate import _Pair, certify_prepared
+from ._continuation import UNMATCHED_POINT
 from ._corner import Corners
 from ._intervals import Interval, float_up, sqrt_up
 from ._records import AtlasReport, CoverWitness, CellReduction, CoverageUse
@@ -42,6 +45,10 @@ __all__ = ["run_atlas"]
 
 _SAMPLE = 16
 _SEPARATION_AT = 64
+# Cells visited after the first point where an edge meets a knot line. A query without curve ends on knot lines is refused
+# there, so this limit takes no answer away. 750 cells are about 7 seconds. Pipes, bows and surfaces of 16 x 16 spans needed
+# up to 562 to be certified; surfaces of 32 x 32 spans can need more and are refused.
+_PAST_KNOT_LINE = 750
 
 
 class _Surface:
@@ -263,6 +270,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
     pairs = {}
     corners = Corners(first, second, limits.interval_mode, tick)
     curve_ends = {}                 # witness index: the two ends that the corner proof found
+    found_at = None                 # boxes visited at the first point on an edge and a knot line
+    contacts = []                   # (spans, (faces, box)): cells with one common point, on an edge and a knot line
     separated = 0
     stopped = False
     reason = refusal = ""
@@ -273,6 +282,11 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         if stats.boxes_visited >= limits.max_boxes_per_pair:           # authority checked before consuming
             stack.append(node)
             stopped, reason = True, "box budget exhausted; the remaining frontier is counted"
+            break
+        if corners.past_knot_line and stats.boxes_visited >= found_at+_PAST_KNOT_LINE:
+            stack.append(node)
+            stopped = True
+            reason = f"the search was stopped {_PAST_KNOT_LINE} cells after a point where an edge meets a knot line"
             break
         if stats.boxes_visited == _SEPARATION_AT and not covered:
             from ._separation import prove_separated
@@ -414,7 +428,14 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             began = time.perf_counter()
             proof = corners.at_cell(pair, (ia, ib), cell, clips, order, last)
             stats.certification_seconds += time.perf_counter()-began
+            if corners.past_knot_line and found_at is None:
+                found_at = stats.boxes_visited
             if proof is not None and proof.kind == "empty":
+                excluded_k += 1
+                stats.excluded_by_k += 1
+                continue
+            if proof is not None and proof.kind == "contact":
+                contacts.append(((ia, ib), proof.ends[0]))
                 excluded_k += 1
                 stats.excluded_by_k += 1
                 continue
@@ -451,6 +472,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             stack.append((child, box_b, depth + 1) if split_first else (box_a, child, depth + 1))
     frontier = len(stack) if stopped else 0
     complete = not stopped and unresolved == 0
+    if complete and contacts and not covered:
+        complete, reason = False, UNMATCHED_POINT
     if not reason:
         if unresolved:
             reason = (f"{unresolved} cells unresolved at the length resolution or depth limit; "
@@ -473,7 +496,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         began = time.perf_counter()
         try:
             roots, components = stitch(first,second,report.witnesses,limits,stats,tick,
-                                       curve_ends if corners.active else None)
+                                       curve_ends if corners.active else None, contacts)
         except NurbsSurfaceIntersectionRefused as error:
             report = replace(report,stitching_implemented=True,reason=f"generic continuation refused: {error}")
         else:
