@@ -3599,6 +3599,11 @@ class ProbePieces(tuple):
         return table
 
     @property
+    def _far_boxes(self):
+        """The rounded chart boxes of the pieces that every probe on them compares (``_FarPieces``)."""
+        return self.__dict__.setdefault("_far", {})
+
+    @property
     def axial_index(self):
         index = self.__dict__.get("_axial_index")
         if index is None:
@@ -4629,6 +4634,89 @@ def _piece_clear(clearance, start, end, piece, check, visits=None, first=Fractio
     return True
 
 
+#: How often ``_FarPieces`` halves a span before it leaves it to the clearance walk (a choice of cost only: the enclosure of a
+#: plate's cut of a cylinder is far wider than the cut itself, and seven halvings told all of a tripod's apart); the least gap in
+#: chart units, and the largest chart number, that rounded comparisons decide.
+_FAR_DEPTH = 7
+_FAR_GAP = 1./(1 << 30)
+_FAR_REACH = 64
+
+
+class _FarPieces:
+    """The pieces of a cylinder that are certainly apart from a whole probe step, told by comparisons of kept boxes.
+
+    ``far(position, piece)``: the box of the piece, or those of its parts down to ``_FAR_DEPTH`` halvings that together make it
+    up, are apart from the step's box in height, or in angle in every chart copy. Two points of a cylinder of positive radius
+    at different heights or angles are apart, so the walk's claim, a positive distance from every point of the piece, is
+    proved; the walk (``_piece_clear``) needs the sines and cosines of both boxes for it, at every probe. What it could not
+    prove within its bounds may be proved here (owner decision 280).
+
+    The box of a part is its enclosure over the part's whole range (``_span_uv``): it holds the exact points and what the
+    evaluator publishes at every binary64 parameter of the range, the ends too (they are dyadic), so the walk's further
+    enclosures at the two ends add no point. A connector's is its ``box``. Each is known up to whole turns, which is all that
+    is compared. They are rounded to nearest: all compared numbers are at most ``_FAR_REACH``, so rounding moves none by more
+    than ``2**-47``, and each comparison keeps ``_FAR_GAP``. ``kept``: ``{(position, depth, index): box or None}`` with the
+    pieces, for every probe on them. A piece beside the step is left to the walk after about one box per halving."""
+
+    def __init__(self, chart, kept, lifts, check):
+        self.chart, self.kept, self.lifts, self.check, self.step = chart, kept, lifts, check, None
+        self.serves = (type(chart.support) is Cylinder and exact(chart.support.radius) > 0
+                       and _metric_error(chart.support) < 1)
+        if self.serves:
+            period = _period(Canonical(1), chart)
+            self.period = abs(float(_midpoint(period)))
+            self.serves = 1 <= self.period <= _FAR_REACH and float(period.hi-period.lo) < _FAR_GAP/(1 << 10)
+
+    def at(self, segment):
+        """Compare with the step whose box is ``segment``."""
+        self.step = _rounded_box(segment) if self.serves else None
+
+    def far(self, position, piece):
+        return self.step is not None and self._far(position, piece, 0, 0)
+
+    def _far(self, position, piece, depth, index):
+        key = position, depth, index
+        if key in self.kept:
+            box = self.kept[key]
+        else:
+            if self.check is not None:
+                self.check()
+            box = self.kept[key] = _rounded_box(self._box(piece, Fraction(index, 1 << depth), Fraction(index+1, 1 << depth)))
+        if box is not None and self._apart(box):
+            return True
+        return (depth < _FAR_DEPTH and isinstance(piece, _Span) and self._far(position, piece, depth+1, 2*index)
+                and self._far(position, piece, depth+1, 2*index+1))
+
+    def _box(self, piece, first, last):
+        if isinstance(piece, _Connector):
+            return piece.box()
+        if not isinstance(piece, _Span):
+            return piece
+        engine = Canonical(1)
+        try:
+            return _span_uv(engine, piece, engine.box(first, last), {}, self.lifts)
+        except _BudgetExhausted:
+            return None
+
+    def _apart(self, box):
+        low_u, high_u, low_v, high_v = self.step
+        left, right, bottom, top = box
+        if bottom-high_v > _FAR_GAP or low_v-top > _FAR_GAP:
+            return True
+        # The step less the box: apart in every copy when a whole number of periods is neither in the range nor near it.
+        least, most = low_u-right, high_u-left
+        copy = math.floor(least/self.period)
+        return least-copy*self.period > _FAR_GAP and (copy+1)*self.period-most > _FAR_GAP
+
+
+def _rounded_box(box):
+    """``(u low, u high, v low, v high)`` rounded to nearest, or None (no box, or beyond ``_FAR_REACH``)."""
+    if box is None:
+        return None
+    ends = tuple(value for side in box for value in (side.lo, side.hi))
+    return tuple(map(float, ends)) if all(-_FAR_REACH <= value <= _FAR_REACH for value in ends) else None
+
+
 def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *, check=None, cycle=None):
     """Left probe of ``curve`` at 1/2 whose step is proved to cross no other boundary.
 
@@ -4676,6 +4764,8 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
         shared = {}                 # a clearance stand-in without a memo: its walks form everything themselves
     if isinstance(boundaries, ProbePieces):
         shared[_SHARED_LIFTS] = boundaries._lift_store
+    kept = boundaries._far_boxes if isinstance(boundaries, ProbePieces) else {}
+    far = _FarPieces(chart, kept, shared.get(_SHARED_LIFTS), check)
     try:
         long = _long_probe(chart, boundaries, ((source, curve),) if cycle is None else cycle, tolerance)
         for steps in (*(() if long is None else (long,)), *_PROBE_STEPS):
@@ -4699,7 +4789,10 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
             root = _segment_box(None, station, probe, Fraction(0), Fraction(1))
             span = root[1]
             shared[_STEP_SEGMENTS] = _StepSegments(station, probe, root)
-            candidates = [boundaries[position] for position in index.query(span.lo, span.hi)]
+            # A piece certainly apart from the whole step needs no walk, whichever step it is.
+            far.at(root)
+            candidates = [boundaries[position] for position in index.query(span.lo, span.hi)
+                          if not far.far(position, boundaries[position][1])]
             if long:
                 if len(candidates) > _LONG_STEP_PIECES or not _long_step_clear(
                         clearance, station, probe, steps, candidates, edge, check):

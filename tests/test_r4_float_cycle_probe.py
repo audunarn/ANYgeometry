@@ -79,9 +79,11 @@ def test_the_left_probe_step_is_proved_clear_of_every_arrangement_edge(band):
     assert [len(cell.holes) for cell in arranged.cells] == [1]
 
 
-def test_the_probe_clearance_polls_cancellation(monkeypatch):
+@pytest.mark.parametrize("kept_boxes", (False, True))
+def test_the_probe_clearance_polls_cancellation(monkeypatch, kept_boxes):
     """Codex task-4 round 1: the clearance walk of the certified left probe ran without the arrangement's
-    cancellation and predicate check; cancellation made pending at the first clearance piece was never polled."""
+    cancellation and predicate check; cancellation made pending at the first clearance piece was never polled. ``kept_boxes``: pending at the first
+    box that tells a piece apart without a walk (``_FarPieces``), else at the first walk, with no piece told so."""
     from anygeometry import r4_angular_loop
     from anygeometry.material_arrangement import arrange_material
     from anygeometry.errors import GeometryError
@@ -93,6 +95,15 @@ def test_the_probe_clearance_polls_cancellation(monkeypatch):
         pending[0] = True
         return original(*args)
     monkeypatch.setattr(r4_angular_loop, "_piece_clear", piece_clear)
+    if kept_boxes:
+        form = r4_angular_loop._FarPieces._box
+
+        def box(*args):
+            pending[0] = True
+            return form(*args)
+        monkeypatch.setattr(r4_angular_loop._FarPieces, "_box", box)
+    else:
+        monkeypatch.setattr(r4_angular_loop._FarPieces, "at", lambda self, segment: None)
     with pytest.raises(GeometryError, match="cancelled"):
         arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
                          cancellation_check=lambda: pending[0])

@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- The side of an edge on which the material of a trimmed `Cylinder` face lies is proved faster on faces with many
+  boundary edges. An edge certainly apart from the whole step to the test point, in height or in angle, is told by
+  comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such
+  faces. Cells are unchanged. **Changed result:** where the exact walk gave up on an edge that is in fact apart, the step
+  is now accepted, so a refusal ("probe step crosses or cannot clear another boundary") can become a proved answer.
 - **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
   the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
   `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck
