@@ -27,7 +27,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   curve. Pairs that were certified or disjoint before give the same result bit for bit (compared: 24 certified results
   of the design's case list, every query of the existing tests and random pairs), and saved files keep their format.
   Imprints and connections still refuse such curves. Still refused: a curve that touches an edge without crossing it,
-  an edge that lies on the other surface, and an end on two edges that also lies on a knot line. **Changed
+  an edge that lies on the other surface, and an end that also lies on two knot lines. **Changed
   refusals:** four reasons are new: `the surfaces touch in a single point where edges meet`, `the surfaces meet in a
   single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
   knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of
