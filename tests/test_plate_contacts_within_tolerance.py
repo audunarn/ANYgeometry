@@ -295,6 +295,32 @@ def test_member_within_tolerance_over_two_teeth():
         assert result.classified and spans == [pytest.approx(item, abs=1e-9) for item in truth]
 
 
+@pytest.mark.parametrize("start", (-1.0, .022, .032))
+@pytest.mark.parametrize("crossing", (.005, .025, .045))
+def test_flat_crossing_of_one_tooth_does_not_hide_the_others(crossing, start):
+    """One contact for each tooth in reach; the tooth that is crossed has the clip's own point."""
+    comb = [[(.01 * x, .01 * y) for x, y in COMB[0]]]
+    if start > crossing:
+        pytest.skip("no crossing")
+    ends = [(x, .015, 1.8e-8 * (x - crossing)) for x in (start, 2.0)]
+    answers, truth, length = _ask(comb, *ends)
+    assert len(truth) == {-1.0: 3, .022: 2, .032: 1}[start]
+    for result, spans in answers[1::2]:
+        assert result.classified and result.kind is IntersectionKind.CROSS and len(spans) == len(truth)
+        for low, high in truth:
+            assert sum(low - 4 * T / length <= span[0] <= high + 4 * T / length for span in spans) == 1
+        assert any(span[0] * length + start == pytest.approx(crossing, abs=1e-8) for span in spans)
+
+
+def test_stretch_along_a_side_beside_an_overlap_elsewhere():
+    """Beside the notch for a quarter, then off it; at its end it meets the other side of the notch."""
+    notched = [[(0, 0), (3, 0), (3, 1), (1, 1), (1, 3), (0, 3)]]
+    answers, truth, _length = _ask(notched, (2, 1 + .5 * T, 0), (1, 1 + 2.5 * T, 0))
+    assert truth[0] == pytest.approx((0, .25), abs=1e-6)
+    for result, spans in answers:
+        assert result.classified and spans[0] == pytest.approx(truth[0], abs=1e-6)
+
+
 def test_what_storing_the_coordinates_cannot_decide_is_refused():
     """7e6 m from the origin a coordinate is stored to 1e-9: beside the side nothing is certified."""
     model = GeometryModel()
@@ -406,7 +432,7 @@ def test_connecting_one_pair():
 
 @pytest.mark.parametrize("outside", (.5, 0.0, -.5))
 def test_connecting_a_member_along_an_oblique_side(outside):
-    """It is attached over the whole stretch or refused; it used to stay loose without a word (review)."""
+    """It is attached over the whole stretch, or refused; it never stays loose without a word."""
     corners = [(0, 0), (2, .5), (2.7, 1.9), (.7, 1.4)]
     along = np.subtract(corners[3], corners[2]) / np.linalg.norm(np.subtract(corners[3], corners[2]))
     away = outside * T * np.array((along[1], -along[0]))

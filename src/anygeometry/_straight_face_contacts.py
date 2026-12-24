@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import acos, atan2, cos, hypot, pi, sin, sqrt
+from math import acos, atan2, cos, hypot, inf, pi, sin, sqrt
 
 import numpy as np
 
@@ -979,6 +979,20 @@ def _stretch(first, second, side, station, tolerance) -> tuple[float, float]:
     return ends[0], ends[1]
 
 
+def _together(spots, slack) -> list[list]:
+    """The spots in groups that overlap, or are ``slack`` apart at most."""
+
+    groups: list[list] = []
+    reach = 0.0
+    for item in sorted(spots, key=lambda spot: spot[:4]):
+        if not groups or item[0] > reach + slack:
+            groups.append([])
+            reach = item[1]
+        groups[-1].append(item)
+        reach = max(reach, item[1])
+    return groups
+
+
 def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, rounding, found, verdict, holds, clip):
     """Contacts within ``tolerance`` of a plate that its exact clip did not report.
 
@@ -1027,12 +1041,12 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
                 if distance <= tolerance + rounding:
                     near.append((distance, station, (previous, corner)))
             previous = corner
-    ends_near = not found and verdict != "in plane" and min(map(abs, heights)) <= band
+    ends_near = verdict != "in plane" and min(map(abs, heights)) <= band
     if not near and not ends_near and verdict != "parallel":
         return []
 
     length = hypot(*vector)
-    slack = 4.0 * tolerance / length
+    slack, far = 4.0 * tolerance / length, 1000.0 * tolerance / length
     first, second = (0.0, 0.0, 0.0), vector
     warp = off if fitted else 0.0
     parallel = verdict == "parallel"
@@ -1041,15 +1055,17 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
     doubt = tolerance + warp + rounding
 
     def settled(answer):
+        if any(high > low for low, high in found):              # what the clip says of a stretch in the plane stays
+            return answer
         reported = [*found, *(item[1:3] if item[0] == "range" else item[1:2] * 2 for item in answer)]
         if any(not any(low - slack <= station <= high + slack for low, high in reported) for station in unsure):
             raise UndecidedPlateContact
         return answer
 
     ranges, spots = [], []                                      # spots: (low, high, distance, station, state)
-    if not found and verdict != "in plane":
+    if verdict != "in plane":
         close = [abs(height) <= tolerance for height in heights]
-        if all(close) or parallel and any(close):               # lies on the plate
+        if not found and (all(close) or parallel and any(close)):   # lies on the plate
             low_end, high_end = 0.0, 1.0
             if not all(close):                                  # drifts off: only the part within tolerance counts
                 part = (tolerance - min(map(abs, heights))) / abs(heights[1] - heights[0])
@@ -1061,7 +1077,7 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
                     ranges.append((low, high))
                 elif high >= low:
                     spots.append((low, high, 0.0, low, "on"))
-        elif parallel and heights[0] * heights[1] < 0.0:
+        elif not found and parallel and heights[0] * heights[1] < 0.0:
             crossing = heights[0] / (heights[0] - heights[1])
             stretches, touches = clip()
             if any(low - slack <= crossing <= high + slack for low, high in stretches):
@@ -1072,13 +1088,10 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
                 if height > doubt or not holds(point):
                     continue
                 if height <= tolerance:
-                    rate = abs(heights[1] - heights[0])
-                    reach = min(1.0, (tolerance - height) / rate) if rate else 1.0
-                    low, high = sorted((limit, abs(limit - reach)))
-                    spots.append((low, high, height, limit, "in"))
-                elif not any(_off_side(first, second, limit, side) <= tolerance for _distance, _station, side in near):
+                    spots.append((limit, limit, height, limit, "in"))
+                elif not found and all(_off_side(first, second, limit, side) > tolerance for _d, _s, side in near):
                     raise UndecidedPlateContact                 # e.g. within the warp of a plate that is not quite flat
-            if near and all(tolerance < abs(height) <= doubt for height in heights):
+            if near and not found and all(tolerance < abs(height) <= doubt for height in heights):
                 raise UndecidedPlateContact
 
     # Sides the segment runs along, less what is reported already.
@@ -1089,21 +1102,29 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
         if high - low > slack and _off_side(first, second, low, side) <= tolerance >= _off_side(first, second, high, side):
             beside.append((low, high))
     for low, high in sorted(beside):
+        whole = high - low
         for a, b in known:
             if b <= low:
                 continue
             if a >= high:
                 break
-            if a - low > slack:
+            if a - low > far:
                 ranges.append((low, a))
             low = max(low, b)
-        if high - low > slack:
+        if high - low > (far if high - low < whole else slack):
             ranges.append((low, high))
         known = sorted([item for item in found if item[1] > item[0]] + ranges)
-    if not near and not spots and not known:
-        return settled([])
-    if known:                                                   # a range is reported without the points beside it
+    if known or found and verdict == "in plane":                # a range is reported without the points beside it
+        for _distance, station, side in near:
+            if any(a - slack <= station <= b + slack for a, b in known):
+                continue
+            low, high = _stretch(first, second, side, station, tolerance)
+            if high - low > far and not any(low <= b + slack and high >= a - slack for a, b in known):
+                ranges.append((low, high))                      # but this is no point
+                known.append((low, high))
         return settled([("range", low, high) for low, high in sorted(ranges)])
+    if not near and not spots:
+        return settled([])
 
     crossing = heights[0] / (heights[0] - heights[1]) if heights[0] != heights[1] else None
     for distance, station, side in near:
@@ -1112,27 +1133,23 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
             distance, station = -1.0, crossing                  # where the clip would have put it
         spots.append((low, high, distance, station, "on"))
     spots += [(low, high, -2.0, low, None) for low, high in found]
-    groups: list[list] = []
-    reach = 0.0
-    for item in sorted(spots, key=lambda spot: spot[:4]):
-        if not groups or item[0] > reach + slack:
-            groups.append([])
-        groups[-1].append(item)
-        reach = max(reach, item[1])
     answer = []
+    groups = _together(spots, slack)
+    reach = tolerance / abs(heights[1] - heights[0]) if crossing is not None else 0.0
+    if any(after[0][0] - before[-1][0] <= 2.0 * reach for before, after in zip(groups, groups[1:])):
+        # So flat that it may be within tolerance from one side of the plate to the next: then that is one contact.
+        spots += [(max(low, crossing - reach), min(high, crossing + reach), inf, 0.0, "over") for low, high in clip()[0]
+                  if low <= crossing + reach and high >= crossing - reach]
+        groups = _together(spots, slack)
     for group in groups:
         if any(item[4] is None for item in group):
             continue                                            # the clip reported this contact
         best = min(group, key=lambda spot: spot[2])
-        answer.append(("point", best[3], "on" if any(item[4] == "on" for item in group) else "in"))
-    if len(answer) > 1 and not found and crossing is not None:
-        # Almost parallel: within tolerance from one side of the plate to the next, that is a range and no two points.
-        reach = tolerance / abs(heights[1] - heights[0])
-        if any(after[1] - before[1] <= 2.0 * reach for before, after in zip(answer, answer[1:])):
-            for low, high in clip()[0]:
-                low, high = max(low, crossing - reach), min(high, crossing + reach)
-                if sum(low - slack <= item[1] <= high + slack for item in answer) > 1:
-                    ranges.append((low, high))
-        if any(not any(low - slack <= item[1] <= high + slack for low, high in ranges) for item in answer if ranges):
-            raise UndecidedPlateContact                         # a range is reported without the points beside it
+        sides = [item[0] for item in group if item[4] == "on"]
+        if not found and any(item[4] == "over" for item in group) and max(sides) - min(sides) > far:
+            ranges.append((min(item[0] for item in group), max(item[1] for item in group)))
+        else:                                                   # ranges would displace the points of the clip
+            answer.append(("point", best[3], "on" if any(item[4] == "on" for item in group) else "in"))
+    if ranges and answer:
+        raise UndecidedPlateContact
     return settled([("range", low, high) for low, high in sorted(ranges)] or answer)

@@ -73,6 +73,13 @@ def clip_line_to_face(
     Line parameters are signed physical distances.
     """
 
+    return _clip_line_to_face(geometry, face_id, line_point_value, line_direction, [])
+
+
+def _clip_line_to_face(geometry: GeometryModel, face_id: int, line_point_value, line_direction,
+                       support: list) -> IntersectionResult:
+    """``clip_line_to_face``, which also leaves the plane that it found for the face in ``support``."""
+
     face_id = validate_local_id(face_id, name="face ID")
     face = geometry.faces.get(face_id)
     if face is None:
@@ -94,6 +101,7 @@ def clip_line_to_face(
         )
     try:
         plane = _qualified_face_plane(geometry, face_id)
+        support.append(plane)
     except GeometryError:
         return IntersectionResult(
             IntersectionKind.UNSUPPORTED,
@@ -3949,7 +3957,7 @@ def _refused_face_contacts(geometry, face_id, start, end, refused: IntersectionR
     return _straight_contact_result(geometry, face_id, start, end, found, tolerance, refused.tolerance_used)
 
 
-def _straight_contact_result(geometry, face_id, start, end, found, tolerance, tolerance_used, kept=()):
+def _straight_contact_result(geometry, face_id, start, end, found, tolerance, tolerance_used, kept=(), crossed=False):
     """Items of ``_straight_face_contacts`` in the form of ``clip_line_to_face``, with components it gave itself."""
 
     length = float(np.linalg.norm(end - start))
@@ -3967,7 +3975,7 @@ def _straight_contact_result(geometry, face_id, start, end, found, tolerance, to
             second_subparent=face_handle, **where))
     kind = (IntersectionKind.DISJOINT if not components
             else IntersectionKind.OVERLAP_CURVE if any(item.first_parameter_range is not None for item in components)
-            else IntersectionKind.TOUCH_POINT if all(item[2] == "on" for item in found)
+            else IntersectionKind.TOUCH_POINT if not crossed and all(item[2] == "on" for item in found)
             else IntersectionKind.CROSS)
     return IntersectionResult(kind, tuple(components), second_parent=face_handle, tolerance_used=tolerance_used)
 
@@ -3987,7 +3995,8 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
     The second value holds the components that the clip did not give.
     """
 
-    clipped = clip_line_to_face(geometry, face_id, start, (end - start) / length)
+    planes: list[Plane] = []
+    clipped = _clip_line_to_face(geometry, face_id, start, (end - start) / length, planes)
     if clipped.kind not in (IntersectionKind.DISJOINT, IntersectionKind.CROSS, IntersectionKind.TOUCH_POINT,
                             IntersectionKind.OVERLAP_CURVE):
         return clipped, ()
@@ -3998,7 +4007,10 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
         low, high = (place.lower, place.upper) if place is not None else component.first_parameter * 2
         if high >= -past and low <= length + past:
             kept.append((component, max(0.0, low / length), min(1.0, high / length)))
-    if kept and clipped.kind is IntersectionKind.CROSS:
+    plane = planes[0]
+    # A crossing hides no other contact, unless it is so flat that the member stays within tolerance of the plane
+    # for a thousand tolerances to either side: then another tooth of the plate may be in reach.
+    if kept and clipped.kind is IntersectionKind.CROSS and abs(float((end - start) @ plane.normal)) > 1.0e-3 * length:
         return clipped, ()
 
     face = geometry.faces[face_id]
@@ -4016,7 +4028,6 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
 
     from ._straight_face_contacts import UndecidedPlateContact, contacts_the_clip_misses
 
-    plane = _qualified_face_plane(geometry, face_id)
     support = (plane.origin.tolist(), plane.normal.tolist())
 
     @functools.cache
@@ -4056,7 +4067,7 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
     if not missed:
         return clipped, ()
     result = _straight_contact_result(geometry, face_id, start, end, missed, tolerance, clipped.tolerance_used,
-                                      [item[0] for item in kept])
+                                      [item[0] for item in kept], clipped.kind is IntersectionKind.CROSS and bool(kept))
     return result, result.components[len(kept):]
 
 
