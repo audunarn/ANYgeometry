@@ -186,11 +186,32 @@ def test_a_loop_across_the_seam_is_probed_as_before(probes, monkeypatch, as_main
 def test_an_end_half_a_turn_from_the_middle_of_its_edge_is_not_placed():
     """Which copy of a full turn it is on is then a matter of rounding."""
     def lift(sweep):
-        points = [(.5, .4), (.5+sweep, .4), (.5+sweep, 2.), (.5, 2.)]
-        loop = outline(points)
-        support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), RADIUS, HEIGHT, .4, math.tau)
+        loop = outline([(.5, .4), (.5+sweep, .4), (.5+sweep, 2.), (.5, 2.)])
+        support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), RADIUS, HEIGHT, .49, math.tau)
         return material_arrangement._one_lift(MaterialDomain(1, support, (loop,)), loop)
     assert lift(1.5) and lift(.95*math.tau) and not lift(.985*math.tau)
+
+
+@pytest.mark.parametrize("ends, one", [
+    (((.1, .4), (.4, .4), (.4, .1), (.1, .1)), True),
+    (((.1, .4), (1.4, 1.4), (1.4, 1.1), (1.1, 1.1)), False),                     # the second joint and the last
+    (((.1, .4), (.4, .7), (.7, 1.1)), False),                                    # only the last: once round
+    (((.1, .4), (.4, .4), (.4, .1), (.1, math.nan)), False),
+    (((.1, .595, .1), (.595, .1, .595)), False), (((.1, .595, .595), (.595, .1, .1)), False)])   # either end of an edge
+def test_every_joint_and_both_ends_of_an_edge_are_compared(ends, one):
+    """Edges stand for their two chart angles and, when it is not halfway, that of their middle."""
+    from types import SimpleNamespace
+
+    class Edge:
+        def __init__(self, first, last, middle=None):
+            self.ends, self.middle = (first, last), .5*(first+last) if middle is None else middle
+
+        def evaluate(self, t):
+            assert t == .5
+            return self.middle
+    domain = SimpleNamespace(uv=lambda curve, t: (curve.ends[int(t)], .5),
+                             support=SimpleNamespace(sweep_angle=math.tau, local_uv=lambda point: (point, .5)))
+    assert material_arrangement._one_lift(domain, [SimpleNamespace(curve=Edge(*pair)) for pair in ends]) is one
 
 
 def test_a_very_small_face_is_probed(probes):
