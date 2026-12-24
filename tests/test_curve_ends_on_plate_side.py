@@ -6,6 +6,7 @@ it, used to be a contact or certified clear as the rounding of its foot fell (ow
 
 import math
 from dataclasses import replace
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -293,3 +294,50 @@ def test_new_contact_on_the_side_of_a_patch_connects(back):
     assert len(plan.result.components) == 1
     apply_imprint(model, plan, policy="connect")
     assert [item.member_range.start for item in model.attachments.values()] == [float(back)]
+
+
+def test_attachment_to_another_plate_does_not_hide_a_loose_contact():
+    model, face, place = _plate()
+    corners = [place((x, 1.1, z)) for x, z in ((1, -1), (3, -1), (3, 1), (1, 1))]
+    upright = model.add_face([model.add_line(one, other) for one, other in zip(corners, corners[1:] + corners[:1])],
+                             surface=Plane((1, 1.1, -1), (2, 0, 0), (0, 0, 2)))
+    member = model.add_member([model.add_arc(*(place(point) for point in _rising(
+        (2 + 0.5 * TOLERANCE, 1.1, 0), 0.4, 1)))])
+    apply_imprint(model, plan_imprint(model, ("member", member), ("face", upright), policy="connect"), policy="connect")
+    assert len(model.attachments) == 1
+    plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+    assert len(plan.result.components) == 1
+    before = model.revision, dict(model._next_id), dict(model.attachments)
+    with pytest.raises(GeometryError, match="does not place that contact"):
+        apply_imprint(model, plan, policy="connect")
+    assert (model.revision, dict(model._next_id), dict(model.attachments)) == before
+
+
+def _past(off, bend=0.0):
+    """A curve that sets out ``off`` tolerances (in space) beside the hole's right side, up and towards the plate."""
+
+    x = 0.8 - off * TOLERANCE * math.sqrt(2)
+    points = [(x, 0.65, 0), (x + 0.5, 0.65 + bend, 0.5), (x + 1, 0.65, 1)]
+    return points, float((Fraction(0.8) - Fraction(x)) ** 2 / 2 - Fraction(TOLERANCE) ** 2)
+
+
+@pytest.mark.parametrize("bend", (0.0, 0.05))
+@pytest.mark.parametrize("off", (0.999, 0.9999, 0.99999, 1.00001, 1.0001, 1.001, 1.01))
+def test_distance_close_to_the_tolerance_is_decided(off, bend):
+    points, excess = _past(off, bend)                           # exact: the squared distance less the squared tolerance
+    for back in (False, True):
+        result, found = _ask(points, back, spline=True)
+        assert result.classified and len(found) == (excess <= 0)
+
+
+@pytest.mark.parametrize("off", (0.999, 0.9999, 1.0001, 1.001))
+def test_distance_close_to_the_tolerance_is_decided_beside_a_round_side(off):
+    radius = 0.5
+    model = GeometryModel()
+    around = [model.add_point(radius * math.cos(a), radius * math.sin(a), 0) for a in np.arange(8) * math.pi / 4]
+    side = [model.add_arc(around[k], around[k + 1], around[(k + 2) % 8]) for k in (0, 2, 4, 6)]
+    face = model.add_face(side, surface=Plane((-1, -1, 0), (2, 0, 0), (0, 2, 0)))
+    away, at = radius + off * TOLERANCE, 0.3
+    points = [model.add_point(*point) for point in _rising((away * math.cos(at), away * math.sin(at), 0), at, 1.2)]
+    result = query_intersection(model, ("edge", model.add_arc(*points)), ("face", face))
+    assert result.classified and len(result.components) == (off < 1)

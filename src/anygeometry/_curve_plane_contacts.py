@@ -341,8 +341,9 @@ class _Material:
 
     PIECES = 256
 
-    def __init__(self, model, face_id: int, origin, unit, tolerance: float) -> None:
-        self.model, self.origin, self.near = model, origin, tolerance
+    def __init__(self, model, face_id: int, origin, unit, tolerance: float, share: float = 1.0e-3) -> None:
+        self.model, self.origin, self.near, self.share = model, origin, tolerance, share
+        self.face_id, self._sharper = face_id, None
         first = np.eye(3)[int(np.argmin(np.abs(unit)))]
         first = first - (first @ unit) * unit
         first = first / np.linalg.norm(first)
@@ -390,7 +391,14 @@ class _Material:
             margin = _bend_bound(self.model, edge) * ((last - first) / pieces) ** 2 / 8.0 + rounding
         return np.column_stack((points[:-1], points[1:], np.full(pieces, margin), np.full(pieces, float(edge_id)),
                                 parameters[:-1], parameters[1:],
-                                np.full(pieces, rounding + max(1.0e-3 * self.near, rounding))))
+                                np.full(pieces, rounding + max(self.share * self.near, rounding))))
+
+    def sharper(self):
+        """The same material with margins that matter only for a distance within rounding of the tolerance."""
+
+        if self._sharper is None:
+            self._sharper = _Material(self.model, self.face_id, self.origin, self.normal, self.near, 1.0e-7)
+        return self._sharper
 
     def _refine(self, here, within: float = 0.0) -> None:
         for index in range(len(self.loops)):
@@ -456,6 +464,44 @@ class _Material:
             beyond = beyond - np.abs((bends @ self.axes.T) @ across.T).max(axis=0) - rounding
             low = max(low, float(np.min(np.maximum(distance, beyond) - rows[:, 4])))
         return low
+
+
+    def apart(self, first, last, heights, off: float) -> tuple[float, float]:
+        """At most the distance in space from the sides to a piece of curve, and about where on its chord that is.
+
+        The piece leaves its chord by at most ``off``. Each side is separated from the chord by a slab across the
+        line between their nearest points, so an inexact pair of such points only lowers the bound.
+        """
+
+        start, end = self.axes @ (first - self.origin), self.axes @ (last - self.origin)
+        self._refine(start, self.near)
+        self._refine(end, self.near)
+        rows = np.vstack(self.loops)
+        one, other = (np.column_stack((rows[:, k:k + 2], np.zeros(len(rows)))) for k in (0, 2))
+        start, end = np.array((*start, heights[0])), np.array((*end, heights[1]))
+        run, side, gap = end - start, other - one, start - one
+        a, b, c = float(run @ run), side @ run, np.sum(side * side, axis=1)
+        d, e = gap @ run, np.sum(side * gap, axis=1)
+        flat, full = a * c - b * b, np.where(c > 0.0, c, 1.0)
+        choices = [np.clip(np.where(flat > 0.0, (b * e - c * d) / np.where(flat > 0.0, flat, 1.0), 0.0), 0.0, 1.0),
+                   np.zeros(len(rows)), np.ones(len(rows))]
+        choices += [np.clip((there * b - d) / (a or 1.0), 0.0, 1.0) for there in (0.0, 1.0)]
+        least, where = np.full(len(rows), -np.inf), np.zeros(len(rows))
+        for along in choices:
+            there = np.clip((e + along * b) / full, 0.0, 1.0)
+            across = gap + along[:, None] * run - there[:, None] * side
+            for _ in range(2):                  # square to a side it stands on: a side is long beside the distance
+                length = np.linalg.norm(across, axis=1)
+                across = across / np.where(length > 0.0, length, 1.0)[:, None]
+                lean = np.where((there > 0.0) & (there < 1.0), np.sum(across * side, axis=1) / full, 0.0)
+                across = across - lean[:, None] * side
+            across = across / np.maximum(np.linalg.norm(across, axis=1), 1.0)[:, None]
+            bound = np.minimum(np.sum(gap * across, axis=1), np.sum((gap + run) * across, axis=1)) - np.maximum(
+                np.sum(side * across, axis=1), 0.0)
+            better = bound > least
+            least, where = np.where(better, bound, least), np.where(better, along, where)
+        nearest = int(np.argmin(least - rows[:, 4]))
+        return float(least[nearest] - rows[nearest, 4]) - off, float(where[nearest])
 
 
 def _rounding(model, edge) -> float:
@@ -773,20 +819,25 @@ def _goes_by(model, edge_id, start, contact, material, height, tolerance, slack)
     return all(abs(height(end)) > tolerance + spread for end in ends)
 
 
-def _touch_in_material(model, edge_id, touch, contact, material, height, candidate, tolerance, slack):
+def _touch_in_material(model, edge_id, touch, contact, material, height, candidate, tolerance, slack, sharp=False):
     """A parameter near ``touch`` at which the curve is within tolerance of the closed material, or ``None``.
 
     The curve stays within tolerance of the plane for some way either side of
     the turning point, so it can reach a face whose edge lies beside it. That
     stretch is searched piece by piece: a piece is dropped only when its chord,
     less the most the curve can leave a chord, stays out of reach. ``slack`` is
-    how far the face itself can leave the plane.
+    how far the face itself can leave the plane. A stretch that comes too near
+    the tolerance itself is searched once more, ``sharp``, with the distance in
+    space of each piece instead of its height and its distance in the plane.
     """
 
     from .curved_intersections import _edge_points
 
     edge, band = model.edges[edge_id], tolerance + slack
     rounding = _rounding(model, edge)
+    if sharp:                                   # the arithmetic of the distances counts here too
+        rounding += 8.0 * float(np.finfo(float).eps) * max(
+            float(np.abs(rows[:, :4]).max()) for rows in material.loops)
 
     def reached(parameter):
         _low, high = material.beside(_edge_points(model, edge_id, (parameter,))[0], rounding)
@@ -821,17 +872,31 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
         above = min(abs(one), abs(other)) - float(np.abs(bends @ material.normal).max()) * share
         above = max(above if one * other > 0.0 else 0.0, contact.least)
         above -= slack if type(edge.curve) is Spline else slack + rounding
-        if np.hypot(max(material.beside_piece(first, last, off, bends * share, rounding), 0.0),
-                    max(above, 0.0)) > tolerance:
+        clear = max(material.beside_piece(first, last, off, bends * share, rounding), 0.0)
+        if np.hypot(clear, max(above, 0.0)) > tolerance:
             continue
-        middle = 0.5 * (lower + upper)
+        middle, enough = 0.5 * (lower + upper), max(1.0e-3 * tolerance, 4.0 * rounding)
+        done = np.linalg.norm(last - first) + off <= enough
+        if sharp:
+            done = np.linalg.norm(last - first) + off <= 4.0 * rounding
+            if clear > 0.0:                     # beside the material all along, so a side is what is nearest
+                distance, along = material.apart(first, last, (one, other), off)
+                if distance - slack > tolerance:
+                    continue
+                nearest = lower + along * (upper - lower)
+                if reached(nearest):
+                    return nearest
+                done = done or bend * share <= rounding
         if reached(middle):
             return middle
-        if not lower < middle < upper or np.linalg.norm(last - first) + off <= max(1.0e-3 * tolerance, 4.0 * rounding):
+        if not lower < middle < upper or done:
             undecided = True        # too near the tolerance itself to say
             continue
         for piece in ((lower, middle), (middle, upper)):
             heappush(pending, (max(piece[0] - touch, touch - piece[1], 0.0), *piece))
+    if undecided and not pending and not sharp:
+        return _touch_in_material(model, edge_id, touch, contact, material.sharper(), height, candidate, tolerance,
+                                  slack, sharp=True)
     if pending or undecided:
         raise CurveTouchRefusal("a touch beside the face edge could not be placed")
     return None
