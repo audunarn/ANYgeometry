@@ -148,7 +148,7 @@ def test_passage_beside_a_side_is_judged_by_its_distance_in_space(where, back):
 
 @pytest.mark.parametrize("digits", (2, 3, 4, 5))
 @pytest.mark.parametrize("where", ("low side", "right side", "top side", "left side", "hole"))
-def test_rounded_bilge_arc_that_ends_on_a_side_has_one_contact(digits, where):
+def test_rounded_bilge_arc_that_ends_on_a_side_has_its_contact(digits, where):
     (x, y), (across, along) = SIDES[where]
     for radius in (0.5, 1.5, 2.5):
         for inward in (1, -1):
@@ -276,3 +276,20 @@ def test_quick_check_beside_the_face_agrees_with_the_search(monkeypatch):
             points = [tuple(2 * np.array(points[0]) - points[1]), *points[1:]]
         _ask(points, spline=bool(chance.random() < 0.5))
     assert used.count(True) > 10 and used.count(False) > 10
+
+
+@pytest.mark.parametrize("back", (False, True))
+def test_new_contact_on_the_side_of_a_patch_connects(back):
+    """A patch is connected by the one-pair route, which attaches at what the query found."""
+
+    model = GeometryModel()
+    corners = [model.add_point(*point) for point in ((0, 0, 0), (2, 0, 0), (3, 1, 0), (1, 1, 0))]
+    face = model.add_face([model.add_line(one, other) for one, other in zip(corners, corners[1:] + corners[:1])])
+    away = 0.95 * TOLERANCE * math.sqrt(0.5)
+    points = [model.add_point(*point) for point in _rising((2.5 + away, 0.5 - away, 0), 0.4, 0.9)]
+    edge = model.add_arc(*(points[::-1] if back else points))
+    member = model.add_member([edge])
+    plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+    assert len(plan.result.components) == 1
+    apply_imprint(model, plan, policy="connect")
+    assert [item.member_range.start for item in model.attachments.values()] == [float(back)]
