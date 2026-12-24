@@ -4326,6 +4326,7 @@ def _query_member_material(
                 components = [other for other in components if other is not item]
                 continue
             touch = tuple(dict.fromkeys((*touch, PLATE_CONTACT_WITHIN_TOLERANCE)))
+            tolerance = max(tolerance, item.max_residual)       # a very large plate has a larger one than the member
             if kind is not None:
                 point_kinds.append(kind)
     components.sort(
@@ -4457,7 +4458,8 @@ def _query_edge_face(
         from .r4_trim_membership import trim_membership_enabled
         if trim_membership_enabled():
             return qualified_curve_face(geometry, edge, face, qualification, exact_endpoints=exact_endpoints)
-    clipped, _added = _clip_segment_to_face(geometry, face.id, start, end, length, lambda _own: tolerance)
+    own_tolerance = tolerance
+    clipped, added = _clip_segment_to_face(geometry, face.id, start, end, length, lambda _own: own_tolerance)
     if PLATE_CONTACT_UNDECIDED in clipped.diagnostics:
         return _qualified_result(geometry, edge, face, clipped.kind, diagnostics=clipped.diagnostics,
                                  tolerance_used=clipped.tolerance_used)
@@ -4544,6 +4546,7 @@ def _query_edge_face(
                 second_subparent=face,
             )
         )
+    tolerance = max(tolerance, *(item.max_residual for item in added)) if added else tolerance
     if not components:
         return _qualified_result(
             geometry,
@@ -4891,6 +4894,36 @@ def _touches_placed_once(geometry, result: IntersectionResult, batch_plan) -> bo
     return not placed
 
 
+def _planner_places(geometry, component: IntersectionComponent, batch_plan) -> bool:
+    """Whether the batch plan has this point, or this whole stretch, of a member on a plate."""
+
+    from .arrangement_geometry import LinePath
+
+    near = geometry.tolerance.merge_length
+    if component.first_parameter_range is None:
+        return any(math.dist(contact.position, component.witnesses[0]) <= near for contact in batch_plan.contacts)
+    start, end = (np.asarray(point, dtype=float) for point in component.witnesses)
+    length = float(np.linalg.norm(end - start))
+    if length <= near:
+        return True
+    faces = {part.id for part in (component.first_subparent, component.second_subparent)
+             if part is not None and part.kind == "face"}
+    covered = []
+    for arrangement in batch_plan.arrangements:
+        for path in arrangement.paths if arrangement.face_id in faces else ():
+            if path.member_ids and isinstance(path.curve, LinePath):
+                points = [np.asarray(point, dtype=float) for point in (path.curve.start, path.curve.end)]
+                along = [float((point - start) @ (end - start)) / length for point in points]
+                if all(float(np.linalg.norm(point - start - at * (end - start) / length)) <= 2.0 * near
+                       for point, at in zip(points, along)):
+                    covered.append(sorted(along))
+    reached = 0.0
+    for low, high in sorted(covered):
+        if low <= reached + 2.0 * near:
+            reached = max(reached, high)
+    return reached >= length - 2.0 * near
+
+
 def _unsupported_imprint_result(
     result: IntersectionResult, diagnostic: str
 ) -> IntersectionResult:
@@ -5234,9 +5267,7 @@ def plan_imprint(
             result = _unsupported_imprint_result(
                 result, "member touches a flat face and the connection planner does not place that touch once")
         if (batch_plan is not None and PLATE_CONTACT_WITHIN_TOLERANCE in result.diagnostics
-                and result.dimension is IntersectionDimension.POINT
-                and not all(any(math.dist(contact.position, component.witnesses[0]) <= geometry.tolerance.merge_length
-                                for contact in batch_plan.contacts) for component in result.components)):
+                and not all(_planner_places(geometry, component, batch_plan) for component in result.components)):
             # The planner has no contact there: applying would leave the member loose without a word.
             batch_plan = None
             result = _unsupported_imprint_result(

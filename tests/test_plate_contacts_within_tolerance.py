@@ -404,6 +404,36 @@ def test_connecting_one_pair():
         apply_imprint(model, plan, policy="connect")
 
 
+@pytest.mark.parametrize("outside", (.5, 0.0, -.5))
+def test_connecting_a_member_along_an_oblique_side(outside):
+    """It is attached over the whole stretch or refused; it used to stay loose without a word (review)."""
+    corners = [(0, 0), (2, .5), (2.7, 1.9), (.7, 1.4)]
+    along = np.subtract(corners[3], corners[2]) / np.linalg.norm(np.subtract(corners[3], corners[2]))
+    away = outside * T * np.array((along[1], -along[0]))
+    model = GeometryModel()
+    face, _loops = _plate(model, [corners], _place("flat"))
+    start, end = (np.array(corners[2]) + station * along + away for station in (.3, 2.6))
+    member = model.handle("member", model.add_member([_line(model, (*start, 0), (*end, 0))]))
+    sheet = model.handle("sheet", model.add_sheet([face]))
+    result = query_intersection(model, member, sheet)
+    assert result.classified and result.kind is IntersectionKind.OVERLAP_CURVE
+    if outside > 0:
+        with pytest.raises(GeometryError):
+            apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
+    else:
+        apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
+    assert len(model.attachments) == (0 if outside > 0 else 1)
+
+
+def test_result_names_the_tolerance_of_a_very_large_plate():
+    plate = [[(1e4 * x, 1e4 * y) for x, y in SQUARE[0]]]
+    answers, _truth, _length = _ask(plate, (1e4 + 5e-9, 4e3, -1), (1e4 + 5e-9, 4e3, 1))
+    for result, spans in answers:
+        assert spans and result.tolerance_used >= 5e-9
+    answers, _truth, _length = _ask(plate, (1e4 + 5e-8, 4e3, -1), (1e4 + 5e-8, 4e3, 1))
+    assert all(result.kind is IntersectionKind.DISJOINT for result, _spans in answers)
+
+
 def test_random_members_against_the_exact_calculation():
     rng = np.random.default_rng(20261224)
     for index in range(160):
