@@ -17,6 +17,7 @@ from . import runtime_diagnostics as _diagnostics
 from . import r4_cylinder_ordering as interval
 from .arrangement_geometry import BezierPath, LinePath
 from .branch_curves import BezierQuadricCurve
+from .errors import GeometryError
 from .exact_curves import CylinderIntersectionCurve, EllipticArc, authored_reading
 from .exact_predicates import (Box, Canonical, Outcome, _BudgetExhausted, exact, exact_cross, exact_dot, exact_vector,
                                grid_bits)
@@ -3345,10 +3346,11 @@ def _probe_step(engine, chart, curve, tolerance, uv, quarter_turn, steps=32, rev
     return interval._sub(uv[0], shift), height
 
 
-def _left_probe_segment(chart, curve, tolerance, steps=32):
+def _left_probe_segment(chart, curve, tolerance, steps=32, *, short_turn=False):
     """``(station, probe)``: the chart boxes of the curve's station at 1/2 and of the point
     ``steps`` tolerances along the left chart normal. A registered reversed copy is probed on its authored curve
-    (design C4: the station at 1/2 is the same parameter, the left side is reversed)."""
+    (design C4: the station at 1/2 is the same parameter, the left side is reversed). ``short_turn``: refused unless
+    the step certainly turns by less than a quarter turn and stays on the regular nappe."""
     engine = Canonical(1)
     curve, reverse = _authored(chart, curve)
     try:
@@ -3364,7 +3366,7 @@ def _left_probe_segment(chart, curve, tolerance, steps=32):
             pass
         raise
     try:
-        return uv, _probe_step(engine, chart, curve, tolerance, uv, False, steps, reverse)
+        return uv, _probe_step(engine, chart, curve, tolerance, uv, short_turn, steps, reverse)
     except _BudgetExhausted:
         chart.refuse("angular_cell_ownership", "left-hand probe cannot be certified")
 
@@ -3380,6 +3382,110 @@ _PROBE_STEPS = (32, 16, 8, 4, 2)
 #: Walk bounds of one clearance proof (segment piece x curve piece visits, depth).
 _CLEARANCE_VISITS = 4096
 _CLEARANCE_DEPTH = 60
+#: The long step tried before them (``_long_probe``): this part of the edge's length and of the distance to the
+#: nearest other edge, when that is at least ``_LONG_STEP_LEAST`` tolerances; at most ``_LONG_STEP_PIECES`` pieces in
+#: its axial range are walked, each within ``_LONG_STEP_VISITS`` visits. Choices of cost only: a long step that does
+#: not decide changes nothing.
+_LONG_STEP_LENGTH = 8
+_LONG_STEP_ROOM = 4
+_LONG_STEP_LEAST = 1 << 10
+_LONG_STEP_PIECES = 64
+_LONG_STEP_VISITS = 256
+_CHORDS = tuple(k/8 for k in range(9))
+
+
+def _chords(curve):
+    """Rounded points of ``curve`` at the ends of eight chords."""
+    points = np.asarray(curve.evaluate(np.array(_CHORDS)), dtype=float)
+    if points.shape != (len(_CHORDS), 3):
+        raise ValueError("no chords")
+    return points
+
+
+def _line_box(span):
+    """A chart box of every point of a two-point line span, published points included, or None.
+
+    Both ends, widened by the bound of the published deviation (which holds at every parameter), lie in the box. A
+    sector of less than half a turn about the axis is convex, and so is a height range: they hold the points
+    between too. A split walk over such a line needs hundreds of boxes, as its coordinates vary together."""
+    if (type(span) is not _Span or span.kind != "polynomial" or len(span.coefficients) != 2
+            or span.alias_span is not None or span.fold_side is not None or type(span.source) is not LinePath):
+        return None
+    engine = Canonical(1)
+    try:
+        widths = span.published_widths(engine)
+        first, last = (span._lifted(engine, tuple(Box(exact(value)-width, exact(value)+width)
+                                                  for value, width in zip(control, widths, strict=True)))
+                       for control in span.coefficients)
+        u, v = _hull(first, last)
+        if not (u.hi-u.lo)*abs(span.chart.sweep) < 3:
+            return None
+        if span.copy:
+            u = interval._add(u, interval._scale(_period(engine, span.chart), span.copy))
+        return u, v
+    except _BudgetExhausted:
+        return None
+
+
+def _long_step_clear(clearance, station, probe, steps, pieces, source, check):
+    """Whether the long step is proved to cross no edge: no piece of another edge anywhere, and none of the probed
+    edge beyond ``_PROBE_STEPS[-1]`` tolerances from the station. The probe then lies in the region that every
+    shorter step beyond that lies in: crossing its own edge (a deep notch) would lead into another one. An error of
+    this extra walk is only a step that is not cleared; one raised by ``check`` comes through."""
+    raised = []
+
+    def poll():
+        try:
+            check()
+        except BaseException as error:
+            raised.append(error)
+            raise
+    try:
+        for edge, piece in pieces:
+            first = Fraction(_PROBE_STEPS[-1], steps) if edge is not None and edge == source else Fraction(0)
+            if not _piece_clear(clearance, station, probe, _line_box(piece) or piece, None if check is None else poll,
+                                _LONG_STEP_VISITS, first):
+                return False
+        return True
+    except GeometryError as error:
+        if any(error is other for other in raised):
+            raise
+        return False
+
+
+def _chord_distance(points, station):
+    """The rounded distance from ``station`` to the nearest chord of ``points`` (curves x points x 3)."""
+    starts, chords = points[:, :-1].reshape(-1, 3), np.diff(points, axis=1).reshape(-1, 3)
+    offsets, squares = station-starts, np.einsum("ij,ij->i", chords, chords)
+    along = np.clip(np.einsum("ij,ij->i", offsets, chords)/np.where(squares > 0, squares, 1.), 0., 1.)
+    return np.linalg.norm(offsets-along[:, None]*chords, axis=1).min(initial=math.inf)
+
+
+def _long_probe(chart, boundaries, cycle, tolerance):
+    """``(edge id, curve, steps)`` of the long first step of ``certified_left_probe`` (``steps`` tolerances, a power of
+    two), or None. It starts at the longest edge of ``cycle`` that is a ruling or lies at one height: such an edge is
+    cleared at its first box, a slanted one only after hundreds. A rounded estimate: it chooses which step is
+    tried, never what is decided."""
+    try:
+        rows, points = boundaries._chord_table
+        mine = points[[rows[edge] for edge, _ in cycle]]
+        lengths = np.linalg.norm(np.diff(mine, axis=1), axis=2).sum(axis=1)
+        straight = [type(curve) is LinePath for _, curve in cycle]
+        lengths[~(np.ptp(mine @ np.asarray(chart.support.axis, dtype=float), axis=1) <= tolerance) & ~np.array(straight)] = 0.
+        longest = int(np.argmax(lengths))
+        source, curve = cycle[longest]
+        step = float(lengths[longest])/_LONG_STEP_LENGTH
+        if not step >= _LONG_STEP_LEAST*tolerance:
+            return None
+        # The room at the station, and at the station of the usual steps: beside another edge there they refuse,
+        # and a long step from elsewhere is mostly not to answer instead (measured to chords, so beside a long
+        # curved edge it may: a proven answer all the same).
+        room = min(_chord_distance(np.delete(points, rows[cycle[row][0]], axis=0), mine[row, len(_CHORDS)//2])
+                   for row in {0, longest})
+        steps = float(min(step, room/_LONG_STEP_ROOM))/float(tolerance)
+        return (source, curve, 1 << math.frexp(steps)[1]-1) if _LONG_STEP_LEAST <= steps < math.inf else None
+    except Exception:            # an estimate only: no long step
+        return None
 
 
 def _curve_spans(chart, curve, reverse=False):
@@ -3463,8 +3569,11 @@ class _Connector:
 def probe_boundaries(chart, cycles, *, check=None):
     """Clearance pieces of the material cycles ``(edge ids, loop)``, bound once per arrangement;
     ``check`` (cancellation and predicate budget) is called per edge and per connector."""
+    cycles = tuple(cycles)
     pieces = ProbePieces(piece for edge_ids, loop in cycles for piece in _loop_pieces(chart, edge_ids, loop, check))
     pieces.__dict__["_check"] = check
+    pieces.__dict__["_curves"] = tuple((edge, path.curve) for edge_ids, loop in cycles
+                                       for edge, path in zip(edge_ids, loop))
     return pieces
 
 
@@ -3477,6 +3586,17 @@ class ProbePieces(tuple):
         """The lifts of span enclosures that the clearance walks of every probe on these pieces share
         (``_span_uv``): private, bounded, and as long-lived as the pieces (and so their spans) it holds."""
         return self.__dict__.setdefault("_lifts", {})
+
+    @property
+    def _chord_table(self):
+        """``({edge id: row}, points)``: rounded points of the curves ``(edge id, curve)`` that the builder of the
+        pieces named in ``_curves``, formed once, for the choice of the long step only (``_long_probe``)."""
+        table = self.__dict__.get("_chords")
+        if table is None:
+            curves = dict(self.__dict__["_curves"])
+            table = self.__dict__["_chords"] = ({edge: row for row, edge in enumerate(curves)},
+                                                np.array([_chords(curve) for curve in curves.values()]))
+        return table
 
     @property
     def axial_index(self):
@@ -4451,10 +4571,11 @@ def _span_uv(engine, span, t, lifts, shared=None):
     return u, v
 
 
-def _piece_clear(clearance, start, end, piece, check):
+def _piece_clear(clearance, start, end, piece, check, visits=None, first=Fraction(0)):
     """Whether every patch point of the chart segment start-end is certified at a positive
     metric distance from every patch point of ``piece`` (a span, or a fixed connector box);
-    False when not proved within the walk bounds of this piece.
+    False when not proved within the walk bounds of this piece (``visits``: default ``_CLEARANCE_VISITS``).
+    ``first``: only the part of the segment from this parameter on.
 
     Within one call the lift of a span enclosure formed before (``_span_uv``) and the segment enclosure of a
     parameter range are reused; the operations charged, the renewal and every refusal are those of forming them
@@ -4476,13 +4597,13 @@ def _piece_clear(clearance, start, end, piece, check):
     if type(shared) is not dict:
         shared = None
     lifts, segments = {}, ({} if step is None else step.boxes)
-    todo = [(Fraction(0), Fraction(1), Fraction(0), Fraction(1), 0)]
+    todo = [(first, Fraction(1), Fraction(0), Fraction(1), 0)]
     visited = 0
     while todo:
         if check is not None:
             check()
         visited += 1
-        if visited > _CLEARANCE_VISITS:
+        if visited > (_CLEARANCE_VISITS if visits is None else visits):
             return False
         if engine.operations > _RENEW_OPERATIONS:
             engine = Canonical(engine.level)
@@ -4508,7 +4629,7 @@ def _piece_clear(clearance, start, end, piece, check):
     return True
 
 
-def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *, check=None):
+def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *, check=None, cycle=None):
     """Left probe of ``curve`` at 1/2 whose step is proved to cross no other boundary.
 
     Owner decision 15 (2026-12-09). ``boundaries`` (``probe_boundaries``) are the
@@ -4521,7 +4642,14 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
     itself, where the caller's classification refuses or is unchanged. Edges of
     discarded (negligible or non-material) cycles are out of scope: crossing them
     reaches no region that another kept cycle classifies differently.
-    The unchanged 32-tolerance step is tried first, then halved down to two
+    A long step (``_long_probe``, a part of an edge's length) is tried first: a probe far
+    from the edge is classified in far fewer halvings. It starts at an edge of ``cycle``, the
+    ``(edge id, curve)`` of the walked cycle that ``curve`` starts (default: only ``curve``): the walk
+    keeps one region on the left of all of them. It must clear that edge too, beyond the shortest
+    step (``_long_step_clear``), so it lies in that region. Only its decision is used: when it is not
+    constructed, not cleared or not decisive it is forgotten, and the outcome is that of the other
+    steps.
+    The unchanged 32-tolerance step is tried next, then halved down to two
     tolerances. ``decide(probe)`` returns the caller's decision for a cleared
     probe, or None when it is not decisive at that step (a classifier refusal
     counts as not decisive); the first decision is returned. A step whose probe
@@ -4549,31 +4677,44 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
     if isinstance(boundaries, ProbePieces):
         shared[_SHARED_LIFTS] = boundaries._lift_store
     try:
-        for steps in _PROBE_STEPS:
+        long = _long_probe(chart, boundaries, ((source, curve),) if cycle is None else cycle, tolerance)
+        for steps in (*(() if long is None else (long,)), *_PROBE_STEPS):
             shared.pop(_STEP_SEGMENTS, None)
+            long = type(steps) is tuple      # (edge id, curve, steps)
             if check is not None:
                 check()
             try:
-                station, probe = _left_probe_segment(chart, curve, tolerance, steps)
+                if long:
+                    edge, path, steps = steps
+                    station, probe = _left_probe_segment(chart, path, tolerance, steps, short_turn=True)
+                else:
+                    station, probe = _left_probe_segment(chart, curve, tolerance, steps)
             except TrimMembershipRefusal as refusal:
-                construction = construction or refusal
+                if not long:
+                    construction = construction or refusal
                 continue
-            constructed = True
+            constructed = constructed or not long
             # The v range of the walk's own segment enclosure (it contains each segment piece the walk forms); the
             # box is also the walks' segment enclosure of the whole parameter range.
             root = _segment_box(None, station, probe, Fraction(0), Fraction(1))
             span = root[1]
             shared[_STEP_SEGMENTS] = _StepSegments(station, probe, root)
-            candidates = (boundaries[position] for position in index.query(span.lo, span.hi))
-            if not all(_piece_clear(clearance, station, probe, piece, check)
-                       for edge, piece in candidates if edge is None or edge != source):
+            candidates = [boundaries[position] for position in index.query(span.lo, span.hi)]
+            if long:
+                if len(candidates) > _LONG_STEP_PIECES or not _long_step_clear(
+                        clearance, station, probe, steps, candidates, edge, check):
+                    continue
+            elif not all(_piece_clear(clearance, station, probe, piece, check)
+                         for owner, piece in candidates if owner is None or owner != source):
                 continue
             shared.pop(_STEP_SEGMENTS, None)
-            cleared = True
+            cleared = cleared or not long
             try:
                 decision = decide(probe)
             except TrimMembershipRefusal as refusal:
-                decision, undecided = None, undecided or refusal
+                decision = None
+                if not long:
+                    undecided = undecided or refusal
             if decision is not None:
                 return decision
     finally:

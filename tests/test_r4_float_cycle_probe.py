@@ -204,22 +204,30 @@ def test_the_axial_index_returns_every_piece_meeting_the_range(monkeypatch):
 
 def test_the_final_side_predicate_polls_cancellation(monkeypatch):
     """Codex task-4 round 2: cancellation made pending in the classifier's last side predicate was not polled;
-    the arrangement returned a cell."""
+    the arrangement returned a cell. Asked at every side predicate of the arrangement, the last included (their
+    number depends on how many loops are asked)."""
     from anygeometry import exact_predicates
     from anygeometry.errors import GeometryError
     from anygeometry.material_arrangement import arrange_material
 
-    pending, calls = [False], [0]
-    original = exact_predicates.point_in_polygon
+    calls, last, original = [0], [math.inf], exact_predicates.point_in_polygon
 
     def point_in_polygon(*args):
         calls[0] += 1
-        pending[0] = pending[0] or calls[0] >= 4
         return original(*args)
     monkeypatch.setattr(exact_predicates, "point_in_polygon", point_in_polygon)
-    with pytest.raises(GeometryError, match="cancelled"):
-        arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
-                         cancellation_check=lambda: pending[0])
+
+    def arrange():
+        calls[0] = 0
+        return arrange_material(_rectangle(.3, 1., 2., 3.), (), tolerance=1e-3, area_tolerance=1e-8,
+                                cancellation_check=lambda: calls[0] >= last[0])
+    assert arrange().cells
+    count = calls[0]
+    assert count >= 2                                       # each direction of the loop
+    for last[0] in range(1, count+1):
+        with pytest.raises(GeometryError, match="cancelled"):
+            arrange()
+        assert calls[0] == last[0]
 
 
 def test_the_classifier_polls_before_its_end_checks():

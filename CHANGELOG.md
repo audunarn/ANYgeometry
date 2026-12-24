@@ -4,6 +4,17 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Trimmed `Cylinder` and `Cone` faces are qualified faster (`query_trimmed_surface_charts`: 432 cylinder faces of a
+  tripod model take less than a third of the time). The side of an edge on which the material lies is first proved
+  with a point far from the edge, which needs far fewer halvings than one 32 tolerances away; it starts at the longest
+  straight or level edge of the boundary and must be proved clear of every edge, its own included. A face with one
+  loop that nothing cuts is asked once per direction instead of twice, and integrated once. Cells and areas are
+  unchanged bit for bit in 432 tripod faces and in every random face that was answered before. **Changed result:** a
+  face whose first edge does not admit a point close beside it (some cylinder-cylinder intersection curves: "left-hand
+  probe cannot be certified") is now answered when another edge of the same boundary proves the side; the answer is
+  the one given before when the loop started at that edge. More generally a refusal of the close points may become a
+  proven answer, and a refusal that came only from the arrangement's copy of an uncut loop (equal to the stored one to
+  rounding) is gone.
 - **Changed result:** `GeometryModel.face_normal` is right just before the upper end of `u` or `v`, between 1 - 1e-8
   and 1 (owner decision 270). Points on a face's edge that are projected with `project_to_face` often come back
   there. The forward step shrank to rounding noise, so 7 % of 7,040 edge points on 160 random four-sided panels gave a
