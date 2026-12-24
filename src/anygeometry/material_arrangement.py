@@ -6014,8 +6014,9 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
     polled by the probe's clearance walk and classifiers. ``uncut``: a list when the arrangement is the stored loop
-    itself (``_uncut_boundary``), else None. The positive forward walk leaves its area in the list for the backward one,
-    and the sign of the area decides without a probe (``by_sign``; off under an explicit predicate budget), see below."""
+    itself (``_uncut_boundary``), else None. The sign of its area then decides without a probe (``by_sign``; off under
+    an explicit predicate budget), see below. The positive forward walk leaves its area in the list for the backward
+    one, and True behind it once the sign was shown to decide."""
     loop = _chain_loop(edges, chain, domain._stored_angular_chart()
                        if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
     if uncut:
@@ -6053,8 +6054,9 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         own = None if uncut is not None else bind(chart, loop)
         outer, holes = bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in domain.boundaries[1:]]
         own_side = "Interior" if area > 0 else "Exterior"
-        if (uncut is not None and by_sign and abs(area) > max(native_area_tolerance, _SIGN_AREA)
-                and _one_lift(domain, domain.boundaries[0])):
+        shown = uncut is not None and len(uncut) == 2                      # by the forward walk of the same loop
+        if shown or (uncut is not None and by_sign and abs(area) > max(native_area_tolerance, _SIGN_AREA)
+                     and _one_lift(domain, domain.boundaries[0])):
             # The stored loop uncut: no two of its edges meet except in the shared ends, else they were split there and
             # the arrangement is not the loop. Closed and not round the axis (``require_closed``, as every walk of the
             # probe requires it), it is one simple loop, whose left side is its inside exactly when its area is
@@ -6062,7 +6064,10 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
             # negative one. The sign is that of the true area: ``area_loop`` resolves it to a twentieth of the native
             # tolerance or to 2**-36 of the integrated heights (``_adaptive_gauss``), both far below the bound here;
             # and its edges are read on one copy of a full turn (``_one_lift``), without which it is not the loop's area.
-            outer.require_closed(tolerance, check)
+            if not shown:
+                outer.require_closed(tolerance, check)
+                if uncut:
+                    uncut.append(True)
             return (chain, loop, area) if area > 0 else None
 
         def decide(point):

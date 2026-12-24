@@ -75,6 +75,13 @@ def test_an_uncut_loop_is_answered_without_a_probe(name, probes, monkeypatch, as
     assert probes == questions == []
 
 
+def test_the_sign_is_shown_once_for_both_directions(monkeypatch):
+    lifts = counted(monkeypatch, material_arrangement, "_one_lift")
+    closed = counted(monkeypatch, r4_angular_loop.AngularLoop, "require_closed")
+    assert answer(plate().boundaries[0])[0] == "cells"
+    assert len(lifts) == len(closed) == 1
+
+
 @pytest.mark.parametrize("name", ["holes", "cuts"])
 def test_faces_with_holes_or_cuts_are_probed(name, probes):
     domain, traces = FACES[name]()
