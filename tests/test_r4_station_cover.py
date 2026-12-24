@@ -134,6 +134,8 @@ def test_inside_outside_and_edge_are_answered_without_a_walk():
                                   (world(.3, 1.), boundary), (world(1.4, .9), boundary),
                                   (world(.3, base.trim_level({}, 0, .3)), boundary)):
                 assert _ask(domain, _through(point), boundary=boundary) is answer
+        assert _ask(domain, _through(world(.3, 1.)), boundary=1) is True
+        assert _ask(domain, _through(world(.3, 1.)), boundary=0) == 0
     assert walks == []
 
 

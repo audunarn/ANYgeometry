@@ -500,7 +500,9 @@ class StationCover:
         if held is not None:
             return bool(held) if held < 2 else None
         reach = error+(exact(high_u)-exact(low_u))*7*radius+(exact(high_v)-exact(low_v))*height      # a turn is less than 7
-        return boundary if 4*reach <= exact(self.tolerance) and cover.touches(low_u, low_v) else None
+        if 4*reach > exact(self.tolerance) or not cover.touches(low_u, low_v):
+            return None
+        return True if boundary else boundary       # as ``MaterialDomain.contains_uv`` answers
 
 
 def _query(uv, published):
