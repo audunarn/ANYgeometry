@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import NamedTuple
 
 from ._certificate import certify_prepared
 from ._intervals import Interval
@@ -37,11 +36,28 @@ _TRIES = 16                             # undecided proofs in one query before t
 _STEEPEST = 1 << 100                    # another coordinate is a better choice for the free one
 
 
-class Face(NamedTuple):
+# A plain tuple class: the parallel planner refuses the hidden state of ``typing.NamedTuple`` (see ``exact_curves``).
+class Face(tuple):
     """``x_coordinate >= at`` (side 0) or ``<= at`` (side 1): an edge of a surface or a knot line."""
-    coordinate: int
-    side: int
-    at: Fraction
+    __slots__ = ()
+
+    def __new__(cls, coordinate, side, at):
+        return tuple.__new__(cls, (coordinate, side, at))
+
+    def __getnewargs__(self):
+        return tuple(self)
+
+    @property
+    def coordinate(self):
+        return self[0]
+
+    @property
+    def side(self):
+        return self[1]
+
+    @property
+    def at(self):
+        return self[2]
 
 
 @dataclass(frozen=True, slots=True)
