@@ -4,6 +4,7 @@ Such a point ends the curve only when the surfaces meet in nothing else across
 the knot line. A second piece there, or a point without any curve, is refused.
 """
 import json
+import sys
 from dataclasses import replace
 from fractions import Fraction as Q
 
@@ -22,6 +23,7 @@ from test_corner_ends import (
     reload, values)
 
 HALF = Q(1, 2)
+LIMIT = 'cells after a point where an edge meets a knot line'
 ALONE = 'an edge meets a knot line in a point that no certified curve contains'
 TWO = 'two curve pieces end in the same point where an edge meets a knot line'
 
@@ -239,6 +241,56 @@ def test_both_ends_may_lie_on_knot_lines(order):
     assert sorted(exact[2*order] for _, exact in end_values(result)) == [Q(1, 4), Q(1, 2)]
 
 
+# ---- the work limit ---------------------------------------------------------------------------------------------
+
+
+def beside_an_edge(corner):
+    """The curve runs 1e-12 beside an edge of the roof: no cell is decided there before the box limit."""
+    profile = NurbsSurface(1, 1, knots(1, 3), knots(1), tuple(
+        ((x, -1.25, z), (x, .75, z)) for x, z in ((-.75, 1.25), (-.5, .25), (0., -.5), (.75, -.5))))
+    return profile, upright((corner, -1.), (1.25, 1.25), ((-0.5000000000009095, .25), (-0.5000000000000001, 1.)))
+
+
+def test_the_search_past_a_knot_line_is_limited(monkeypatch):
+    """The search was refused at once at the knot line; without the limit it went on for 17 minutes."""
+    monkeypatch.setattr(_atlas, '_PAST_KNOT_LINE', 60)
+    boxes = Limits(max_boxes_per_pair=300)
+    result = ask(*beside_an_edge(-.5), qualification=boxes)
+    assert result.status is IntersectionStatus.UNCLASSIFIED and not result.components
+    assert LIMIT in result.reason and result.atlas.frontier_remaining > 0
+    assert 60 < result.stats.boxes_visited < 120
+    same = ask(*beside_an_edge(-.5), qualification=Limits(max_boxes_per_pair=result.stats.boxes_visited))
+    assert LIMIT not in same.reason and same.atlas.frontier_remaining == result.atlas.frontier_remaining
+    # The limit belongs to the knot line: beside it the search has only its ordinary limits.
+    result = ask(*beside_an_edge(-.4375), qualification=boxes)
+    assert result.status is IntersectionStatus.UNCLASSIFIED and LIMIT not in result.reason
+    assert result.stats.boxes_visited == 300
+
+
+@pytest.mark.parametrize('name', ['edge steeper than the roof', 'half deck, full bulkhead'])
+def test_the_limit_counts_from_the_first_point_on_the_knot_line(name, monkeypatch):
+    first, second = ENDS[name][0]()
+    seen, at_cell = [], _corner.Corners.at_cell
+
+    def watched(self, *args):
+        proof, stats = at_cell(self, *args), sys._getframe(1).f_locals['stats']
+        seen.append((stats.boxes_visited, self.past_knot_line))
+        return proof
+    monkeypatch.setattr(_corner.Corners, 'at_cell', watched)
+    whole = ask(first, second)
+    needed = whole.stats.boxes_visited-next(boxes for boxes, past in seen if past)
+    assert whole.status is IntersectionStatus.CERTIFIED and needed > 0
+    for limit, status in ((needed, IntersectionStatus.CERTIFIED), (needed-1, IntersectionStatus.UNCLASSIFIED)):
+        monkeypatch.setattr(_atlas, '_PAST_KNOT_LINE', limit)
+        assert ask(first, second).status is status
+
+
+def test_the_limit_never_starts_without_a_point_on_a_knot_line(monkeypatch):
+    monkeypatch.setattr(_atlas, '_PAST_KNOT_LINE', 0)
+    for make in (lambda: (bow(), half_deck()), cropped_corner):          # both end in a corner
+        assert ask(*make()).status is IntersectionStatus.CERTIFIED
+
+
 # ---- the rules --------------------------------------------------------------------------------------------------
 
 
@@ -363,6 +415,19 @@ def test_the_knot_coordinate_counts_only_for_a_point_on_the_knot_line(start, kin
         smaller = tuple((low, (low+high)/2) for low, high in cell)
         assert corners.knot_lines(pair, spans, smaller, [_corner.Face(0, 0, Q(0)), _corner.Face(2, 0, Q(0))],
                                   corners.edges(spans, clips), False) == ()
+
+
+def test_the_limit_also_starts_when_the_ordinary_attempt_finds_the_point(monkeypatch):
+    first, second = folded_wall(0.)
+    a, b = (_atlas._Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
+    spans, clips, cell = ((0, 0), (1, 0)), ((Q(0), Q(1)),)*4, ((Q(0), Q(1, 16)),)+cell_at(0., Q(1, 16))[1:]
+    pair = _Pair.from_pieces(a.piece(0, 0), b.piece(1, 0)).anchored(cell)
+    monkeypatch.setattr(_corner.Corners, 'knot_lines', lambda *args: ())
+    corners = _corner.Corners(a, b, 'filtered', lambda: None)
+    proof = corners.at_cell(pair, spans, cell, clips, (2, 0, 1), True)
+    assert proof.kind == 'graph' and corners.past_knot_line
+    monkeypatch.setattr(_corner, 'prove', lambda *args, **options: _corner.EMPTY)
+    assert corners.at_cell(pair, spans, cell, clips, (2, 0, 1), True).kind == 'empty' and corners.past_knot_line
 
 
 def test_the_knot_coordinate_is_not_tried_for_ever(monkeypatch):

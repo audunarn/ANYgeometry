@@ -45,6 +45,9 @@ __all__ = ["run_atlas"]
 
 _SAMPLE = 16
 _SEPARATION_AT = 64
+# Cells visited after the first point where an edge meets a knot line. A query without curve ends on knot lines is refused
+# there, so this limit takes no answer away. Certified pairs needed up to 434, and 750 are about 7 seconds.
+_PAST_KNOT_LINE = 750
 
 
 class _Surface:
@@ -266,6 +269,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
     pairs = {}
     corners = Corners(first, second, limits.interval_mode, tick)
     curve_ends = {}                 # witness index: the two ends that the corner proof found
+    found_at = None                 # boxes visited at the first point on an edge and a knot line
     contacts = []                   # (spans, (faces, box)): cells with one common point, on an edge and a knot line
     separated = 0
     stopped = False
@@ -277,6 +281,11 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         if stats.boxes_visited >= limits.max_boxes_per_pair:           # authority checked before consuming
             stack.append(node)
             stopped, reason = True, "box budget exhausted; the remaining frontier is counted"
+            break
+        if corners.past_knot_line and stats.boxes_visited >= found_at+_PAST_KNOT_LINE:
+            stack.append(node)
+            stopped = True
+            reason = f"the search was stopped {_PAST_KNOT_LINE} cells after a point where an edge meets a knot line"
             break
         if stats.boxes_visited == _SEPARATION_AT and not covered:
             from ._separation import prove_separated
@@ -418,6 +427,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             began = time.perf_counter()
             proof = corners.at_cell(pair, (ia, ib), cell, clips, order, last)
             stats.certification_seconds += time.perf_counter()-began
+            if corners.past_knot_line and found_at is None:
+                found_at = stats.boxes_visited
             if proof is not None and proof.kind == "empty":
                 excluded_k += 1
                 stats.excluded_by_k += 1

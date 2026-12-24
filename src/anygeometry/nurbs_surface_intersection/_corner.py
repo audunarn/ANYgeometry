@@ -345,6 +345,7 @@ class Corners:
     def __init__(self, first, second, mode, tick):
         self.surfaces, self.mode, self.tick = (first, second), mode, tick
         self.active = False
+        self.past_knot_line = False     # such a point was found; before these ends were accepted the search stopped there
         self.settled = {}               # spans: cells without such an end, or whose edges are closer than _FINE
         self.undecided = self.passed = 0
         self.beside, self.vain = {}, 0  # spans: cells without a point on a knot line; tries that decided nothing
@@ -369,9 +370,8 @@ class Corners:
         tried = {}
         for free in self.knot_lines(pair, spans, cell, touched, edges, last):
             tried[free] = proof = prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
-            if proof.kind == "contact" or proof.kind == "graph" and any(
-                    face not in edges for end in proof.ends if end is not None for face in end[0]):
-                self.active = True
+            if self.on_knot_line(proof, edges):
+                self.active = self.past_knot_line = True
                 return proof
             if proof.kind == "undecided":
                 self.vain += 1
@@ -394,9 +394,16 @@ class Corners:
                 continue
             if self.active or last or self.certain(proof):
                 self.active = True
+                self.past_knot_line |= self.on_knot_line(proof, edges)
                 return proof
             self.settled.setdefault(spans, []).append(tuple(cell))
         return None
+
+    @staticmethod
+    def on_knot_line(proof, edges):
+        """The cell has a point in common that lies on an edge and on a knot line."""
+        return proof.kind == "contact" or proof.kind == "graph" and any(
+            face not in edges for end in proof.ends if end is not None for face in end[0])
 
     @staticmethod
     def inside(cell, known):
