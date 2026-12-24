@@ -19,8 +19,10 @@ from anygeometry.branch_supports import bezier_quadric_support
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.extrusions import BezierDirectrix
 from anygeometry.plane_ruled import PlaneRuledSupport
+from anygeometry.errors import GeometryError
 from anygeometry.quadric_algebra import QuadricSupport
 from anygeometry.r4_angular_loop import Box
+from anygeometry.r4_legacy_member_support import _arrangement_band_scope
 from anygeometry.r4_trim_membership import TrimMembershipRefusal
 from anygeometry.surfaces import Cone, Cylinder, ExtrudedSurface
 
@@ -222,12 +224,13 @@ def test_kept_boxes_are_formed_once_and_a_poll_stops_the_forming():
     assert _far(chart, _box(.1, .11, .2, .21), span, kept, check) and polls[0] == made == len(kept)+1
 
 
-def test_a_refused_lift_is_no_box(monkeypatch):
+@pytest.mark.parametrize("refusal", (al._BudgetExhausted, GeometryError))
+def test_a_refused_lift_is_no_box(monkeypatch, refusal):
     chart = _chart()
     span = al._curve_spans(chart, EllipticArc((0., 0., 1.), (1., 0., .1), (0., 1., 0.), .1, .4))[0]
 
     def refuse(*arguments):
-        raise al._BudgetExhausted
+        raise refusal
     monkeypatch.setattr(al, "_span_uv", refuse)
     kept = {}
     assert not _far(chart, _box(.6, .7, .9, .95), span, kept) and set(kept.values()) == {None}
@@ -235,7 +238,8 @@ def test_a_refused_lift_is_no_box(monkeypatch):
 
 # ------------------------------------------------------------------------------------------------ the probe
 
-def _probe(domain, first, seen):
+def _probe(domain, first, seen, serve=True):
+    """Two probes of an edge as an arrangement makes them; ``serve=False``: of one with a predicate budget."""
     chart, loop = domain._stored_angular_chart(), domain.boundaries[0]
     pieces = al.probe_boundaries(chart, [(range(len(loop)), loop)])
     found = []
@@ -244,7 +248,8 @@ def _probe(domain, first, seen):
             seen.append(point)
             return len(seen) if len(seen) % 3 == 0 else None
         try:
-            found.append(al.certified_left_probe(chart, loop[position].curve, pieces, position, TOLERANCE, decide))
+            with _arrangement_band_scope(serve):
+                found.append(al.certified_left_probe(chart, loop[position].curve, pieces, position, TOLERANCE, decide))
         except TrimMembershipRefusal as refusal:
             found.append(str(refusal))
     return found, pieces
@@ -262,6 +267,17 @@ def test_a_probe_decides_as_with_every_piece_walked(monkeypatch, name):
             expected, _ = _probe(domain, first, walked)
         assert found == expected and seen == walked
         assert pieces._far_boxes and all(box is None or set(map(type, box)) == {float} for box in pieces._far_boxes.values())
+        for (position, depth, index), box in pieces._far_boxes.items():         # each is that of its own piece and part
+            alone, part = al._FarPieces(domain._stored_angular_chart(), {}, None, None), Fraction(1, 1 << depth)
+            assert box == al._rounded_box(alone._box(pieces[position][1], index*part, (index+1)*part)), (position, depth, index)
+        compared, far = set(), al._FarPieces.far
+        with monkeypatch.context() as patch:
+            patch.setattr(al._FarPieces, "far", lambda self, position, piece: compared.add(
+                next(k for k, other in enumerate(pieces) if other[1] is piece)) or far(self, position, piece))
+            patch.setattr(al, "probe_boundaries", lambda *arguments: pieces)
+            _probe(domain, first, [])
+        assert compared == {position for position, _, _ in pieces._far_boxes}
+        assert _probe(domain, first, [], serve=False)[1]._far_boxes == {}
 
 
 def test_most_pieces_of_a_long_boundary_are_not_walked(monkeypatch):
@@ -288,3 +304,11 @@ def test_most_pieces_of_a_long_boundary_are_not_walked(monkeypatch):
     monkeypatch.setattr(al._FarPieces, "at", lambda self, segment: None)
     assert _probe(domain, 5, [])[0] == found
     assert here*2 < len(calls)
+
+
+def test_a_predicate_budget_that_was_enough_still_is():
+    """An explicit ``max_predicates`` counts the polls of the walks: the boxes, which poll too, are not used with one."""
+    model, face, _ = base.panel(**base.SHAPES["steep arcs"])
+    domain = ma.MaterialDomain.from_model(model, face)
+    options = dict(tolerance=1e-9, area_tolerance=1e-7)
+    assert repr(ma.arrange_material(domain, (), max_predicates=175, **options).cells) == repr(ma.arrange_material(domain, (), **options).cells)

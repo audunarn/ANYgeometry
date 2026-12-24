@@ -9,6 +9,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such
   faces. Cells are unchanged. **Changed result:** where the exact walk gave up on an edge that is in fact apart, the step
   is now accepted, so a refusal ("probe step crosses or cannot clear another boundary") can become a proved answer.
+  An arrangement with an explicit `max_predicates` works as before.
 - Planning intersections with trimmed full-turn `Cylinder` faces is faster: whether a point of a curve lies in the face
   is answered from kept boxes about the face's boundary (as `project_to_face` already does for its points), and the
   exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in

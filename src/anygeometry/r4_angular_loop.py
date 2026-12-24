@@ -4673,9 +4673,8 @@ class _FarPieces:
     proved; the walk (``_piece_clear``) needs the sines and cosines of both boxes for it, at every probe. What it could not
     prove within its bounds may be proved here (owner decision 280).
 
-    The box of a part is its enclosure over the part's whole range (``_span_uv``): it holds the exact points and what the
-    evaluator publishes at every binary64 parameter of the range, the ends too (they are dyadic), so the walk's further
-    enclosures at the two ends add no point. A connector's is its ``box``. Each is known up to whole turns, which is all that
+    The box of a part is its enclosure over the part's whole range (``_span_uv``): it holds all that the walk's own enclosures
+    of the range hold, the ends too (they are dyadic), so the walk's further enclosures at the two ends add no point. A connector's is its ``box``. Each is known up to whole turns, which is all that
     is compared. They are rounded to nearest: all compared numbers are at most ``_FAR_REACH``, so rounding moves none by more
     than ``2**-47``, and each comparison keeps ``_FAR_GAP``. ``kept``: ``{(position, depth, index): box or None}`` with the
     pieces, for every probe on them. A piece beside the step is left to the walk after about one box per halving."""
@@ -4710,14 +4709,15 @@ class _FarPieces:
                 and self._far(position, piece, depth+1, 2*index+1))
 
     def _box(self, piece, first, last):
-        if isinstance(piece, _Connector):
-            return piece.box()
-        if not isinstance(piece, _Span):
-            return piece
-        engine = Canonical(1)
+        """The enclosure of ``piece`` from ``first`` to ``last``, or None: a refused one is left to the walk."""
         try:
+            if isinstance(piece, _Connector):
+                return piece.box()
+            if not isinstance(piece, _Span):
+                return piece
+            engine = Canonical(1)
             return _span_uv(engine, piece, engine.box(first, last), {}, self.lifts)
-        except _BudgetExhausted:
+        except (_BudgetExhausted, GeometryError):
             return None
 
     def _apart(self, box):
@@ -4786,8 +4786,12 @@ def certified_left_probe(chart, curve, boundaries, source, tolerance, decide, *,
         shared = {}                 # a clearance stand-in without a memo: its walks form everything themselves
     if isinstance(boundaries, ProbePieces):
         shared[_SHARED_LIFTS] = boundaries._lift_store
+    # Kept boxes, as kept band walks, serve only an arrangement attempt without a predicate budget: such a budget counts the
+    # polls of the walks alone, so a budgeted call ends where it did.
+    from .r4_legacy_member_support import _active_band_walks
     kept = boundaries._far_boxes if isinstance(boundaries, ProbePieces) else {}
     far = _FarPieces(chart, kept, shared.get(_SHARED_LIFTS), check)
+    far.serves = far.serves and _active_band_walks() is not None
     try:
         long = _long_probe(chart, boundaries, ((source, curve),) if cycle is None else cycle, tolerance)
         for steps in (*(() if long is None else (long,)), *_PROBE_STEPS):
