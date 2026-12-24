@@ -406,19 +406,21 @@ class _Sides:
                 return np.inf, np.inf
             self.work += 2000 + len(self.rows) // 4 + len(rows)     # numpy's calls, the filter and the comparison
             if self.work > self.MOST_WORK:
-                raise CurveQuadricRefusal("the curve is within the tolerance of a side of the face for too long")
+                raise CurveQuadricRefusal("finding the curve's distance to the sides of the face takes too long")
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
             blocking = distance - rows[:, 6] - off <= limit
-            coarse = np.flatnonzero(blocking & (rows[:, 6] > rows[:, 10]))
+            # A side need not be known much better than the piece of the curve; that is divided next.
+            enough = rows[:, 10] if around == off + limit else np.maximum(rows[:, 10], 0.25 * off)
+            coarse = np.flatnonzero(blocking & (rows[:, 6] > enough))
             # A close chord that is already fine decides, whatever the others would give.
             if attempt == 12 or not len(coarse) or (
-                    np.any(blocking & (rows[:, 6] <= rows[:, 10])) and not np.array_equal(one, other)):
+                    np.any(blocking & (rows[:, 6] <= enough)) and not np.array_equal(one, other)):
                 break
             parts, start = [], 0
-            for row in within[coarse]:
+            for row, margin in zip(within[coarse], enough[coarse]):
                 edge_id, first, last = int(self.rows[row, 7]), self.rows[row, 8], self.rows[row, 9]
                 pieces = 8 if self.pieces(edge_id) == self.BOXES else (
-                    min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / self.rows[row, 10]) ** 0.5)))
+                    min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / margin) ** 0.5)))
                 parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
                 start = row + 1
             self.replace(np.vstack((*parts, self.rows[start:])))
@@ -677,7 +679,7 @@ class _Query:
         while pending:
             count += 1
             if count > 2000:
-                raise CurveQuadricRefusal("the curve runs along a side of the face within the tolerance")
+                raise CurveQuadricRefusal("the curve runs too close along a side of the face")
             lower, upper = pending.pop()
             label = self.label(lower, upper)
             if label is None:
@@ -737,14 +739,15 @@ class _Query:
         # Far from the origin the evaluated curve may lie this much to either side of the one treated here.
         shift = self.rounding if self.rounding > 0.01 * self.tolerance else 0.0
         zero = 1.0e-6 * self.tolerance
-        path = _simple([(start, self.height(start)), *sorted(turns), (stop, self.height(stop))], max(zero, 2.0 * shift))
+        heights = [(start, self.height(start)), *sorted(turns), (stop, self.height(stop))]
+        path = _simple(heights, zero)
         found = _events(path, sorted(passages), zero)
         if shift:
             clean = len(path) == 2 and path[0][1] * path[1][1] < 0.0
+            others = [[(at, value + by) for at, value in path] for by in (-shift, shift)] + [_simple(heights, 2.0 * shift)]
             if shift > 0.125 * self.tolerance and not clean or any(
-                    [item.kind for item in found]
-                    != [item.kind for item in _events([(at, value + by) for at, value in path], None, zero)]
-                    for by in (-shift, shift)):
+                    [item.kind for item in found] != [item.kind for item in _events(other, None, zero)]
+                    for other in others):
                 raise CurveQuadricRefusal("the curve's own rounding hides what it does at the surface")
         if not found:
             if (start, stop) != (lower, upper):

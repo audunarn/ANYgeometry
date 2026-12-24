@@ -16,10 +16,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   that close, 0.4 m or less from the end of a 100 m line, is not reported on its own. A curve that only
   grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
   cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
-  a curved edge: a contact that only the very edge of the face comes within tolerance of, a curve that follows a side
-  within tolerance for a long way, one that comes too close to the tip of a cone, anything but a clean crossing so far
-  from the origin that rounding exceeds an eighth of the tolerance, a contact that rounding above a hundredth of the
-  tolerance could change, and a spline of degree above 20 for which the samples find no contact.
+  a curved edge. That is a contact that only the very edge of the face comes within tolerance of; a curve that runs
+  close along a side for a long way, or next to very many or very complex sides; one that comes too close to the tip
+  of a cone; a radius below 16 tolerances; and a spline of degree above 20 for which the samples find no contact. Far
+  from the origin, where rounding exceeds a hundredth of the tolerance (beyond about 1e5 units at the default 1e-8),
+  it is also a contact whose kind or number that rounding could change, such as a touch next to a side; and where
+  it exceeds an eighth, everything but a clean crossing.
   A crossing that was reported once and rightly named keeps its numbers. A member that touches such a face is still
   answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or refuses. A spline
   against a cylinder has a route of its own and is unchanged.

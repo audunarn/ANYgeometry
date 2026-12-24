@@ -444,14 +444,36 @@ def test_a_shallow_crossing_just_inside_a_side_far_from_the_origin(beside, kind,
         assert stations(result) == pytest.approx([0.5], abs=1e-5)
 
 
-@pytest.mark.parametrize("beside", [2e-3, 8e-4, 2e-4])
-def test_a_grazing_arc_that_crosses_near_a_side_is_not_refused_for_its_work(beside):
-    # It stays within tolerance of the surface along the side, and crosses 1 rad further on.
-    panel = Panel("cylinder")
-    start, middle, stop = (panel.on(1.0 - beside + lean, angle, height) for angle, lean, height in (
-        (0.8, 0.0, 0.0), (1.4, 0.0, 1e-9), (2.0, 0.0, 0.0)))
-    result = panel.ask(panel.model.add_arc(*map(panel.add, (start, middle, stop))))
-    assert result.diagnostics[-1:] != ("the curve is within the tolerance of a side of the face for too long",)
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+@pytest.mark.parametrize("inside", [1e-5, 1e-3, 0.3])
+def test_a_shallow_crossing_beside_a_round_side(kind, inside):
+    # A ring of the surface, moved 3 tolerances sideways, crosses it once and stays within tolerance over 0.7 rad.
+    panel = Panel(kind)
+    edge = panel.model.add_arc(*(panel.add(panel.on(1.0 - inside, angle) + (0.0, 3e-8, 0.0))
+                                 for angle in (0.7, 1.5, 2.4)))
+    result = panel.ask(edge)
+    assert (result.kind.value, len(result.components)) == ("cross", 1)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+@pytest.mark.parametrize("far, turn, kind", [
+    (0.0, 0.4, "cross"), (1.0e6, 0.4, "cross"), (1.0e6, 0.08, "unclassified"), (3.0e6, 0.25, "unclassified")])
+def test_three_shallow_crossings_far_from_the_origin_are_never_counted_as_one(far, turn, kind, mirror):
+    # Between its crossings the curve turns at `turn` tolerances from the cone; rounding is up to 0.27 tolerances.
+    model, low, high = GeometryModel(), math.pi / 6, 5 * math.pi / 6
+    at = lambda x, angle: np.array((far + x, (1.0 - 0.2 * x) * math.cos(angle), (1.0 - 0.2 * x) * math.sin(angle)))
+    corner = [model.add_point(*at(*place)) for place in ((0.0, low), (1.0, low), (1.0, high), (0.0, high))]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], model.add_point(*at(1.0, 1.5)), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], model.add_point(*at(0.0, 1.5)), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cone(
+        (far, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 0.8, 1.0, low, high - low))
+    # (t - 0.3) (t - 0.5) (t - 0.7) has the Bernstein coefficients below and turns at 0.00308.
+    normal = np.array((0.2, math.cos(1.4), math.sin(1.4))) / math.hypot(1.0, 0.2)
+    level = [-0.105, 0.13166666666666667, -0.13166666666666667, 0.105]
+    points = [at(0.3 + 0.4 * t / 3, 1.4) + turn * 1e-8 / 0.00308 * value * normal for t, value in enumerate(level)]
+    first, *middle, last = (model.add_point(*point) for point in (points[::-1] if mirror else points))
+    result = query_intersection(model, ("edge", model.add_spline(first, middle, last)), ("face", face))
+    assert (result.kind.value, len(result.components)) == (kind, 3 if kind == "cross" else 0)
 
 
 def test_samples_that_belong_to_a_proved_contact_need_no_other_inside_test(monkeypatch):
