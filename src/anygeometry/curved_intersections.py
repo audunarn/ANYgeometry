@@ -1741,8 +1741,11 @@ def _certified_edge_endpoint(model, edge, parameter, witness, world_error):
     return None
 
 
-def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints=None):
-    """A finite curve/face query on source-bound cylinder and cone trims."""
+def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints=None, notes=None):
+    """A finite curve/face query on source-bound cylinder and cone trims.
+
+    ``notes`` gets ``"on_surface"`` for a curve in the surface, else ``"kinds"``, the kind of each component.
+    """
     from .r4_trim_membership import certificate_for, classify_point, trim_membership_enabled
 
     target = model.faces[face.id]
@@ -1867,6 +1870,8 @@ def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact
             if exact_endpoints is not None:
                 finite_endpoints.append((_certified_edge_endpoint(model,edge,root.parameter,world,output_error),))
     except CoincidentCurveSupport:
+        if notes is not None:
+            notes["on_surface"] = True
         return _r4_coincident_curve_face(model,source,edge,face,trim,tolerance,policy,algorithm,spend,
                                         lambda: boxes,exact_endpoints=exact_endpoints)
     except (GeometryError, ValueError, OverflowError) as error:
@@ -1880,6 +1885,8 @@ def _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact
                                          exact_endpoints=exact_endpoints,finite_endpoints=finite_endpoints)
     if exact_endpoints is not None:
         exact_endpoints.extend(finite_endpoints)
+    if notes is not None:
+        notes["kinds"] = tuple(kinds)
     return _result(edge, face, kind, components, tolerance=tolerance, algorithm=algorithm,
                    dimension=IntersectionDimension.POINT if components else IntersectionDimension.NONE,
                    boxes=boxes)
@@ -2045,7 +2052,12 @@ def qualified_curve_face(
 
     separation = edge_bounds.distance(face_bounds)
     if trim_membership_enabled() or not separation > tolerance:
-        certified_trim = _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints)
+        notes: dict = {}
+        certified_trim = _r4_certified_curve_face(model, edge, face, tolerance, extent, policy, exact_endpoints, notes)
+        if certified_trim is not None and not trim_membership_enabled() and "on_surface" not in notes:
+            # A spline against a cylinder: its exact roots know neither the tolerance nor a curve that ends there.
+            certified_trim = _spline_cylinder_result(model, edge, face, certified_trim, notes.get("kinds", ()),
+                                                     tolerance, extent)
         if certified_trim is not None:
             return certified_trim
     if separation > tolerance:
@@ -2394,9 +2406,84 @@ def qualified_curve_face(
     return replace(result, diagnostics=(*result.diagnostics, CURVE_QUADRIC_CONTACT_SAMPLED, str(exact_refusal)))
 
 
+def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, extent):
+    """The answer for a spline and a cylinder face, or ``None`` where samples must be asked as for other curves.
+
+    ``certified`` is the answer from the exact places where the curve passes through the cylinder, ``kinds`` names each.
+    It stands if it has the proved contacts, each once and rightly named. A passage at a side of the face is a
+    ``TOUCH_POINT`` there and stays one.
+    """
+
+    try:
+        exact, reason = quadric_contacts(model, edge.id, face.id, tolerance), None
+    except CurveQuadricBoxRefusal:
+        return None
+    except CurveQuadricRefusal as error:
+        exact, reason = None, str(error)
+    if exact is None and reason is None:
+        return certified                    # its degree is too high for the exact rule
+    if exact is None or exact.contacts:
+        surface = model.faces[face.id].surface
+        away = _edge_points(model, edge.id, np.linspace(0.0, 1.0, 9)) - surface.origin
+        along = away @ surface.axis
+        if np.all(np.abs(np.linalg.norm(away - along[:, None] * surface.axis, axis=1) - surface.radius) <= tolerance):
+            return None                     # it may follow the face
+    if exact is None:
+        return _result(
+            edge, face, IntersectionKind.UNCLASSIFIED,
+            tolerance=tolerance,
+            algorithm="curve_quadric_roots",
+            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, reason),
+        )
+    if not exact.contacts:
+        return certified if certified.kind is IntersectionKind.DISJOINT else _result(
+            edge, face, IntersectionKind.DISJOINT,
+            tolerance=tolerance,
+            algorithm="curve_quadric_roots",
+            diagnostics=("certified_curve_face_disjoint",),
+            separation=exact.separation,
+        )
+    parameter_tolerance = model.tolerance.effective_parameter(model.edge_length(edge.id), extent)
+    found = sorted(zip((item.first_parameter[0] for item in certified.components), kinds, certified.components,
+                       strict=True), key=lambda item: item[0])
+    contacts, stands = [], len(found) == len(exact.contacts)
+    for contact in exact.contacts:
+        reach = parameter_tolerance if contact.kind is IntersectionKind.TOUCH_POINT else 0.0
+        here = [name for at, name, _item in found if contact.lower - reach <= at <= contact.upper + reach]
+        if here == [IntersectionKind.TOUCH_POINT]:
+            contact = replace(contact, kind=IntersectionKind.TOUCH_POINT)
+        stands = stands and here == [contact.kind]
+        contacts.append(contact)
+    if stands:
+        return certified
+    exact = replace(exact, contacts=tuple(contacts))
+    try:
+        chart = _plane_chart(model, face.id)
+        trim_loops, query_trim = _support_trim_loops(model, face.id), _query_trim(model, face.id)
+        if query_trim is not None and not certified.classified:
+            # The exact route has not certified the sides. That takes no point, and one is slow near a weld line.
+            query_trim.certify(tolerance)
+    except TrimMembershipRefusal as error:
+        return _query_trim_refused(edge, face, tolerance, "curve_quadric_roots", error)
+    except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
+        return _result(
+            edge, face, IntersectionKind.UNCLASSIFIED,
+            tolerance=tolerance,
+            algorithm="curve_quadric_roots",
+            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, f"the sides of the face could not be read: {error}"),
+        )
+    candidates = [(at, np.asarray(item.witnesses[0]), np.asarray(item.second_parameter), item.max_residual)
+                  for at, _name, item in found]
+    return _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,
+                           parameter_tolerance, len(candidates) + 1, {at: name for at, name, _item in found})
+
+
 def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,
-                    parameter_tolerance, count):
-    """The exact contacts with a cylinder or cone face; one that was sampled once, and named rightly, keeps its sample."""
+                    parameter_tolerance, count, names=None):
+    """The exact contacts with a cylinder or cone face; one that was sampled once, and named rightly, keeps its sample.
+
+    ``names`` are the kinds of ``candidates`` that were not sampled but certified, by parameter; so are the sides then.
+    """
 
     def refused(reason):
         return _result(
@@ -2420,7 +2507,8 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
                     here[-1] = item
             else:
                 here.append(item)
-        if len(here) != 1 or _contact_kind(model, edge, face, here[0], parameter_tolerance) is not contact.kind:
+        if len(here) != 1 or contact.kind is not (
+                _contact_kind(model, edge, face, here[0], parameter_tolerance) if names is None else names[here[0][0]]):
             point = _edge_points(model, edge.id, (contact.parameter,))[0]
             try:
                 _projected, uv, residual, _normal = _support_projection(model, face.id, point, (), chart)
@@ -2435,7 +2523,7 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
     # The other samples must lie beside the material. One point is asked in any case: a face whose sides cannot be
     # certified is refused.
     other = [item for item in sampled if not any(lower <= item[0] <= upper for lower, upper in exact.taken)]
-    for item in other or unique[:1]:
+    for item in other or unique[:1 if names is None else 0]:
         try:
             inside = _inside_material_face(model, face.id, item[2], trim_loops, query_trim, item[1], tolerance)
         except TrimMembershipRefusal as error:
