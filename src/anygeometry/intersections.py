@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -3971,6 +3972,7 @@ def _straight_contact_result(geometry, face_id, start, end, found, tolerance, to
     return IntersectionResult(kind, tuple(components), second_parent=face_handle, tolerance_used=tolerance_used)
 
 
+_BINARY64_EPSILON = float(np.finfo(float).eps)
 PLATE_CONTACT_UNDECIDED = "plate_contact_within_tolerance_undecided"
 PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
 
@@ -4005,47 +4007,50 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
     first, second = start.tolist(), end.tolist()
     tolerance = max(clipped.tolerance_used, geometry.tolerance.effective_length(length))
     # Half a unit in the last place for each coordinate of two points, one on either side.
-    rounding = 2.0 * float(np.finfo(float).eps) * max(map(abs, (*first, *second)))
-    spans = [[corner[k] for loop in loops for corner in loop] for k in range(3)]
-    extent = sum(max(span) - min(span) for span in spans)
-    margin = tolerance + rounding + geometry.tolerance.effective_surface_residual(extent)
-    for k, values in enumerate(spans):
-        if (min(first[k], second[k]) > max(values) + margin
-                or max(first[k], second[k]) < min(values) - margin):
+    rounding = 2.0 * _BINARY64_EPSILON * max(map(abs, (*first, *second)))
+    spans = [(min(values), max(values)) for values in zip(*(corner for loop in loops for corner in loop))]
+    margin = tolerance + rounding + geometry.tolerance.effective_surface_residual(sum(high - low for low, high in spans))
+    for one, other, (low, high) in zip(first, second, spans):
+        if one > high + margin and other > high + margin or one < low - margin and other < low - margin:
             return clipped, ()
 
     from ._straight_face_contacts import UndecidedPlateContact, contacts_the_clip_misses
 
     plane = _qualified_face_plane(geometry, face_id)
-    support = (tuple(map(float, plane.origin)), tuple(map(float, plane.normal)))
-    warp = 0.0 if isinstance(face.surface, Plane) else max(
-        abs(sum(n * (p - o) for n, p, o in zip(support[1], corner, support[0]))) for loop in loops for corner in loop)
-    exact_plane, _report = _exact_face_support(geometry, face_id, plane)
+    support = (plane.origin.tolist(), plane.normal.tolist())
+
+    @functools.cache
+    def exact_plane():
+        return _exact_face_support(geometry, face_id, plane)[0]
 
     def region():
-        made = _exact_face_region(geometry, face, exact_plane)
+        made = _exact_face_region(geometry, face, exact_plane())
         if not region_is_simple(made):
             raise UndecidedPlateContact
         return made
 
     def holds(point) -> bool:
-        return point_in_region(exact_plane.uv(point), region()) is not Outcome.BELOW
+        return point_in_region(exact_plane().uv(point), region()) is not Outcome.BELOW
 
     def clip():
         line = ExactLine.from_floats(first, _exact_sub(exact_vector(second), exact_vector(first)))
-        ranges, points = clip_line_to_region(exact_plane.uv(line.anchor), exact_plane.uv_direction(line.direction),
+        ranges, points = clip_line_to_region(exact_plane().uv(line.anchor), exact_plane().uv_direction(line.direction),
                                              region())
         return ([(float(max(low, 0)), float(min(high, 1))) for low, high in ranges if low <= 1 and high >= 0],
                 [float(item) for item in points if 0 <= item <= 1])
 
     try:
         missed = contacts_the_clip_misses(
-            loops, support, warp, first, second, tolerance, rounding, [item[1:] for item in kept],
-            "line_parallel_to_plane" in clipped.diagnostics, holds, clip)
+            loops, support, not isinstance(face.surface, Plane), first, second, tolerance, rounding,
+            [item[1:] for item in kept],
+            "parallel" if "line_parallel_to_plane" in clipped.diagnostics
+            else "in plane" if clipped.kind is IntersectionKind.OVERLAP_CURVE
+            or "coplanar_line_misses_face_material" in clipped.diagnostics else "", holds, clip)
     except UndecidedPlateContact:
         refused = IntersectionResult(IntersectionKind.UNCLASSIFIED, diagnostics=(PLATE_CONTACT_UNDECIDED,),
                                      second_parent=clipped.second_parent, tolerance_used=clipped.tolerance_used)
-        if warp > tolerance:                                    # a warped quad's own surface may settle it
+        warp = max(float(np.max(np.abs((np.asarray(loop) - plane.origin) @ plane.normal))) for loop in loops)
+        if warp > tolerance and isinstance(face.surface, CoonsSurface):     # its own surface may settle it
             refused = _refused_face_contacts(geometry, face_id, start, end, refused) or refused
         return refused, ()
     if not missed:
