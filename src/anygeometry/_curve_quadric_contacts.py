@@ -301,11 +301,38 @@ class _Bound:
             return 1
         return -1 if radius - by * weight > 0 and _at(inn, place) < 0 else 0
 
+    def climb(self):
+        """The derivative of ``rho^2 - r^2``, times ``w^3``."""
+
+        weights = self.chart.weights
+        return _plus(_times(_slope(self.level), weights), _times(self.level, _slope(weights)), -2)
+
     def turns(self, lower, upper):
         """Where ``rho^2 - r^2`` turns."""
 
+        return _roots(self.climb(), lower, upper)
+
+    def dips(self, lower, upper, by: Fraction):
+        """Where ``rho - r`` can turn between two places where it is at most ``by``.
+
+        On a cone that is not quite where ``rho^2 - r^2`` turns.
+        """
+
+        found = self.turns(lower, upper)
+        if self.lean == 1.0:
+            return found
         weights = self.chart.weights
-        return _roots(_plus(_times(_slope(self.level), weights), _times(self.level, _slope(weights)), -2), lower, upper)
+        fall = _slope(weights)
+        square = _plus(_times(_slope(self.square), weights), _times(self.square, fall), -2)
+        radius = _plus(_times(_slope(self.radius), weights), _times(self.radius, fall), -1)
+        # There (rho^2 - r^2)' is 2 (rho - r) r', so it lies between plus and minus 2 by r'. Mostly it never does.
+        climb, most = self.climb(), _times(radius, weights)
+        limits = [_plus(climb, most, factor * by) for factor in (-2, 2)]
+        if _at(limits[0], lower) * _at(limits[1], lower) > 0 and not any(_roots(limit, lower, upper) for limit in limits):
+            return found
+        # rho' = r', squared: ((rho^2)')^2 = 4 rho^2 r'^2. The roots of rho' = -r' are no turns and do no harm.
+        both = _plus(_times(square, square), _times(self.square, _times(radius, radius)), -4)
+        return sorted({*found, *_roots(both, lower, upper)})
 
     def height(self, place) -> float:
         """Signed distance to the surface (to its tangent cone line, on the near side)."""
@@ -574,6 +601,10 @@ class _Query:
         found = [QuadricContact(IntersectionKind.TOUCH_POINT, end, end, end) for end in ends]
         for stretch, lower, upper, inside in groups:
             found.extend(self.events(stretch, lower, upper, inside, ends))
+        if self.rounding > 0.01 * self.tolerance and any(
+                item.kind is not IntersectionKind.CROSS
+                and abs(self.height(item.parameter)) > self.tolerance - self.rounding for item in found):
+            raise CurveQuadricRefusal("the curve's own rounding hides whether it comes within the tolerance")
         taken = [(lower, upper) for _stretch, lower, upper, _inside in groups]
         taken += [(max(0.0, end - SAMPLE_STEP), min(1.0, end + SAMPLE_STEP)) for end in ends]
         return QuadricContacts(tuple(sorted(found, key=lambda item: item.parameter)), taken=tuple(taken))
@@ -719,7 +750,7 @@ class _Query:
             stop = min(stop, 1.0 - SAMPLE_STEP)
         if start >= stop:
             return []
-        turns, passages = [], []
+        turns, passages, by = [], [], Fraction(self.band) * self.support.lean
         for (before, _first, end), (after, begin, _last) in zip(stretch, stretch[1:]):
             # A turn or a passage at the joint of two pieces can be found in both or in neither.
             before, after = self.bounds[before], self.bounds[after]
@@ -730,7 +761,7 @@ class _Query:
                     passages.append(joint)
         for index, first, last in stretch:
             bound = self.bounds[index]
-            for place in bound.turns(first, last):
+            for place in bound.dips(first, last, by):
                 parameter = bound.chart.parameter(place)
                 if start < parameter < stop:
                     turns.append((parameter, bound.height(place)))

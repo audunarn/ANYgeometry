@@ -476,6 +476,41 @@ def test_three_shallow_crossings_far_from_the_origin_are_never_counted_as_one(fa
     assert (result.kind.value, len(result.components)) == (kind, 3 if kind == "cross" else 0)
 
 
+@pytest.mark.parametrize("mirror", [False, True])
+def test_two_shallow_dips_along_a_ruling_of_a_steep_cone(mirror):
+    # Between the dips the curve rises by 0.04 tolerances while the cone's radius falls by a tenth: the distance turns
+    # there, the difference of the squares does not.
+    model, low, high = GeometryModel(), math.pi / 6, 5 * math.pi / 6
+    at = lambda x, angle: np.array((x, (1.0 - 0.7 * x) * math.cos(angle), (1.0 - 0.7 * x) * math.sin(angle)))
+    corner = [model.add_point(*at(*place)) for place in ((0.0, low), (1.0, low), (1.0, high), (0.0, high))]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], model.add_point(*at(1.0, 1.5)), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], model.add_point(*at(0.0, 1.5)), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cone(
+        (0, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 0.3, 1.0, low, high - low))
+    normal = np.array((0.7, math.cos(1.4), math.sin(1.4))) / math.hypot(1.0, 0.7)
+    heights = [3.0, -0.472253, -0.029733, 1.386982, 1.026044, -2.01941, 3.0]
+    points = [at(0.03 + 0.94 * index / 6, 1.4) + 1e-8 * value * normal for index, value in enumerate(heights)]
+    first, *middle, last = (model.add_point(*point) for point in (points[::-1] if mirror else points))
+    result = query_intersection(model, ("edge", model.add_spline(first, middle, last)), ("face", face))
+    places = [0.2535, 0.6626] if mirror else [0.3374, 0.7465]
+    assert (result.kind.value, stations(result)) == ("tangent", pytest.approx(places, abs=1e-3))
+
+
+@pytest.mark.parametrize("height, kind", [(0.0, "touch_point"), (0.5, "touch_point"), (0.9, "unclassified")])
+def test_an_end_near_the_tolerance_far_from_the_origin(height, kind):
+    # Rounding is 27 % of the tolerance: an end 0.9 tolerances above the face may be beyond it.
+    model, far, low, high = GeometryModel(), 3.0e6, math.pi / 6, 5 * math.pi / 6
+    add = lambda x, angle, up=0.0: model.add_point(far + x, (1.0 + up) * math.cos(angle), (1.0 + up) * math.sin(angle))
+    corner = [add(0.0, low), add(1.0, low), add(1.0, high), add(0.0, high)]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], add(1.0, 1.5), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], add(0.0, 1.5), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cylinder(
+        (far, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 1.0, low, high - low))
+    edge = model.add_line(add(0.5, 1.4, height * 1e-8), add(0.6, 1.4, 0.5))
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert (result.kind.value, len(result.components)) == (kind, int(kind == "touch_point"))
+
+
 def test_samples_that_belong_to_a_proved_contact_need_no_other_inside_test(monkeypatch):
     from anygeometry import curved_intersections as module
 

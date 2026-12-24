@@ -2422,7 +2422,7 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
     # The other samples must lie beside the material. One point is asked in any case: a face whose sides cannot be
     # certified is refused.
     other = [item for item in sampled if not any(lower <= item[0] <= upper for lower, upper in exact.taken)]
-    for item in other or [*unique, *sampled][:1]:
+    for item in other or unique[:1]:
         try:
             inside = _inside_material_face(model, face.id, item[2], trim_loops, query_trim, item[1], tolerance)
         except TrimMembershipRefusal as error:
