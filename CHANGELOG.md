@@ -10,16 +10,18 @@ All notable user-visible changes to ANYgeometry are documented here.
   `query_intersection` answers `CROSS`, when the surfaces have only that one point in common across the knot line. It
   stays refused when a second piece starts there (`two curve pieces end in the same point where an edge meets a knot
   line`) or when no curve ends there (`an edge meets a knot line in a point that no certified curve contains`). A pair
-  that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14 of
-  1,500 queries with random partial pipes needed 2.1 to 6.6 s instead of 0.05 to 2.6 s. The search goes on for at most 750
-  cells past the first such point; then the pair is refused with `the search was stopped 750 cells after a point where an
-  edge meets a knot line`. Fine surfaces can reach this limit: pairs with a surface of 16 x 16 spans were certified, some
-  with 32 x 32 spans are refused. Pairs that were certified or disjoint give the same result bit for bit (compared:
-  1,200 random queries, of which 715 had an answer before).
+  that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14
+  of 1,500 queries with random partial pipes needed 2.0 to 7.1 s instead of 0.06 to 2.3 s. Of the 252 that are now
+  certified, 48 needed 2.0 to 6.2 s. All 1,500 together: median 0.63 s instead of 0.41 s, total 1,274 s instead of 928
+  s. The search goes on for at most 750 cells past the first such point; then the pair is refused with `the search was
+  stopped 750 cells after a point where an edge meets a knot line`. Fine surfaces can reach this limit: pairs with a
+  surface of 16 x 16 spans were certified, some with 32 x 32 spans are refused. Pairs that were certified or disjoint
+  give the same result bit for bit (compared: 1,200 random queries, of which 715 had an answer before).
 - **Changed result:** some certified intersection curves of NURBS surfaces could not be evaluated, saved or loaded, and
-  `query_intersection` answered `UNCLASSIFIED` for them. This happened when a surface with a cropped parameter range ended
-  the curve inside a knot span ("the box of segment ... passes a knot line"), and when the box of an end point was wide
-  ("station ... is not proved to be one point"). Both now work. Curves that could be used before are unchanged.
+  `query_intersection` answered `UNCLASSIFIED` for them. This happened when a surface with a cropped parameter range
+  ended the curve inside a knot span ("the box of segment ... passes a knot line"), and when the box of an end point was
+  wide ("station ... is not proved to be one point"). Both now work. Example: a curve that ends on the edge 0.5 of a
+  surface with the range 0 to 0.5 and its inner knot at 0.875. Curves that could be used before are unchanged.
 - Planning intersections with trimmed `Cylinder` faces is faster: that a plate's cut of the cylinder lies within a thin
   band about a plane is now proved once for the whole curve, from the rulings of the plate, instead of by many halvings.
   Where the short proof does not decide, the halvings run as before. Results are unchanged. **Changed result:** a cut
