@@ -277,9 +277,69 @@ def test_holed_and_part_faces_still_agree_with_main(as_main):
         assert run() == as_main(run)
 
 
-def test_cones_that_meet_themselves_are_refused():
-    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1.4, 3., 0., 2.)
-    good = box(.2, 1.7, 0., 3., top=1.4)
-    bow = (good[0], ArrangementPath(LinePath(tuple(good[0].curve.evaluate(1.)), tuple(good[2].curve.evaluate(1.)))),)
+def reversed_edges(loop):
+    """The loop the other way round, every arc a reversed copy that knows its authored curve."""
+    edges = tuple(ArrangementPath(path.curve.subcurve(1., 0.)) for path in reversed(loop))
+    assert any(getattr(edge.curve, "reversal_of", None) is not None for edge in edges)
+    return edges
+
+
+@pytest.mark.parametrize("name", FAULTY)
+def test_a_loop_of_reversed_edges_that_meets_itself_is_refused(name):
+    points, reason = FAULTY[name]
+    for loop in starts(points):
+        kind, message, *_ = answer(reversed_edges(loop))
+        assert kind == "refused" and reason in message
+
+
+def test_a_simple_loop_of_reversed_edges_is_answered_by_the_sign(probes):
+    points = [(.5, .3), (2.5, .3), (2.5, 2.), (1.5, 2.), (1.5, .9), (.5, .9)]
+    for loop in starts(points):
+        kind, cells, area, orientation = answer(reversed_edges(loop))
+        assert (kind, cells, orientation) == ("cells", 1, -answer(loop)[3])
+        assert math.isclose(area, abs(signed(points)), rel_tol=1e-9)
+    assert probes == []
+
+
+def cone_outline(points):
+    """Closed loop of rulings and circles of a cone of radius ``2 - .2 z`` through ``(angle, height)``."""
+    edges, radius = [], lambda z: 2.-.2*z
+    for (a, z), (b, w) in zip(points, [*points[1:], points[0]], strict=True):
+        edges.append(arc(radius(z), a, b, z) if z == w else
+                     LinePath((radius(z)*math.cos(a), radius(z)*math.sin(a), z),
+                              (radius(w)*math.cos(b), radius(w)*math.sin(b), w)))
+    return tuple(ArrangementPath(edge) for edge in edges)
+
+
+def on_cone(loop, sweep):
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1.4, 3., 0., sweep)
+    result = arrange_material(MaterialDomain(1, cone, (loop,)), (), tolerance=TOLERANCE, area_tolerance=1e-8)
+    return len(result.cells), result.area, result.orientation
+
+
+@pytest.mark.parametrize("sweep", [3., math.tau])
+@pytest.mark.parametrize("name", FAULTY)
+def test_a_loop_on_a_cone_that_meets_itself_is_refused(name, sweep):
+    points = FAULTY[name][0]
+    for way in (points, points[::-1]):
+        for k in range(len(way)):
+            loop = cone_outline(way[k:]+way[:k])
+            for form in (loop, reversed_edges(loop)):
+                with pytest.raises(GeometryError):
+                    on_cone(form, sweep)
+
+
+@pytest.mark.parametrize("sweep", [3., math.tau])
+def test_a_simple_loop_on_a_cone_is_answered_by_the_sign(probes, sweep):
+    points = [(.5, .3), (2.5, .3), (2.5, 2.), (1.5, 2.), (1.5, .9), (.5, .9)]
+    for way, sign in ((points, 1), (points[::-1], -1)):
+        cells, area, orientation = on_cone(cone_outline(way), sweep)
+        assert (cells, orientation) == (1, sign)
+        assert math.isclose(area, abs(signed(points))*math.tau/sweep, rel_tol=1e-9)
+    assert probes == []
+
+
+def test_a_loop_round_a_cone_is_refused():
+    loop = tuple(ArrangementPath(edge) for edge in (arc(1.8, .3, 3.3, 1.), arc(1.8, 3.3, .3+math.tau, 1.)))
     with pytest.raises(GeometryError):
-        arrange_material(MaterialDomain(1, cone, (bow,)), (), tolerance=1e-8, area_tolerance=1e-8)
+        on_cone(loop, math.tau)
