@@ -4,6 +4,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
+  certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
+  about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage
+  through its plane, the distance in space to the closed face now decides. Also found: a curve that ends beside a side
+  and comes within tolerance of it further on, and a curve that goes through the plane beside a side and grazes it.
+  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. Where
+  rounding hides whether the curve is within tolerance, which takes coordinates of about 1e5 or more, the query is
+  refused (`curve_plane_contact_refused`) instead of certified clear. Only for sides that are lines, `LineRange`s,
+  splines, arcs or elliptic arcs.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
@@ -13,9 +22,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   one direction and not in the other, and so are those of a curve that comes back later. Beside a hole or a side the distance to the material counts only when all
   sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does. Where
   that distance would take too long to find, the second contact is reported.
-  Two kinds of contact past a hole or notch are still missed, as before: one on a curve that has not left the
-  tolerance of the plane when it gets there, and one of a curve that goes through the plane just beside the face and
-  only grazes its edge.
+  One kind of contact past a hole or notch is still missed, as before: that of a curve that has not left the tolerance
+  of the plane when it gets there.
 - The side of an edge on which the material of a trimmed `Cylinder` face lies is proved faster on faces with many
   boundary edges. An edge certainly apart from the whole step to the test point, in height or in angle, is told by
   comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such

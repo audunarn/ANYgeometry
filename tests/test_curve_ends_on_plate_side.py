@@ -1,0 +1,199 @@
+"""A curve at the sides of a flat plate: what is within tolerance of the closed material in space is a contact.
+
+The trim of a face knows no tolerance, so a curve that ends exactly on a side, or goes through the plane just beside
+it, used to be a contact or certified clear as the rounding of its foot fell (owner decision 287).
+"""
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, Plane
+from anygeometry.entities import OrientedEdge
+from anygeometry.intersections import IntersectionKind, apply_imprint, plan_imprint, query_intersection
+
+TOLERANCE = 1e-8                        # the default surface residual
+HALF = math.sqrt(0.5)
+OUTER = ((0, 0), (2, 0), (2, 3), (1.4, 3), (1.4, 2.5), (1.2, 2.5), (1.2, 3), (0, 3))
+HOLE = ((0.5, 0.5), (0.5, 0.8), (0.8, 0.8), (0.8, 0.5))
+# A place on the rim, and the direction away from the material there: one step along it is one step from the nearest side.
+SIDES = {
+    "low side": ((0.7, 0), (0, -1)), "right side": ((2, 1.1), (1, 0)), "top side": ((0.3, 3), (0, 1)),
+    "left side": ((0, 1.3), (-1, 0)), "hole": ((0.8, 0.63), (-1, 0)), "hole, low": ((0.61, 0.5), (0, 1)),
+    "notch": ((1.4, 2.7), (-1, 0)), "notch, bottom": ((1.31, 2.5), (0, 1)),
+}
+CORNERS = {
+    "corner": ((2, 0), (HALF, -HALF)), "far corner": ((0, 3), (-HALF, HALF)), "hole corner": ((0.5, 0.5), (1, 1)),
+    "notch corner": ((1.2, 2.5), (1, 1)), "tooth": ((1.4, 3), (-HALF, HALF)),
+}
+
+
+def _plate(turn=0.0, origin=(0.0, 0.0, 0.0)):
+    model = GeometryModel()
+    c, s = math.cos(turn), math.sin(turn)
+    rotation = np.array(((1, 0, 0), (0, c, -s), (0, s, c))) @ np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)))
+
+    def place(point):
+        return model.add_point(*map(float, rotation @ np.array(point, float) + origin))
+
+    def ring(points):
+        items = [place((*point, 0)) for point in points]
+        return [model.add_line(one, other) for one, other in zip(items, items[1:] + items[:1])]
+
+    face = model.add_face(ring(OUTER), surface=Plane(tuple(origin), tuple(2 * rotation[:, 0]), tuple(3 * rotation[:, 1])))
+    hole = tuple(OrientedEdge(edge, True) for edge in ring(HOLE))
+    model._put_entity("face", replace(model.faces[face], holes=(hole,)))
+    return model, face, place
+
+
+def _ask(points, back=False, turn=0.0, origin=(0.0, 0.0, 0.0), spline=False):
+    model, face, place = _plate(turn, origin)
+    at = [place(point) for point in (points[::-1] if back else points)]
+    edge = model.add_spline(at[0], at[1:-1], at[-1]) if spline else model.add_arc(*at)
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    return result, sorted(1 - item.first_parameter[0] if back else item.first_parameter[0]
+                          for item in result.components if item.first_parameter)
+
+
+def _rising(at, heading, slope, radius=1.5, sweep=1.0):
+    """An arc from ``at`` (x, y, z) that sets out in direction ``heading`` at ``slope`` radians above the plate."""
+
+    along = np.array((math.cos(heading) * math.cos(slope), math.sin(heading) * math.cos(slope), math.sin(slope)))
+    up = np.array((-math.cos(heading) * math.sin(slope), -math.sin(heading) * math.sin(slope), math.cos(slope)))
+    return [tuple(np.array(at, float) + radius * (math.sin(a) * along + (1 - math.cos(a)) * up))
+            for a in (0, sweep / 2, sweep)]
+
+
+def _beside(where, tolerances, height=0.0):
+    (x, y), (across, along) = where
+    away = tolerances * TOLERANCE
+    return x + away * across, y + away * along, height * TOLERANCE
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("turn", (0.0, 0.7))
+@pytest.mark.parametrize("where", (*SIDES, *CORNERS))
+def test_curve_that_ends_on_the_rim_has_its_contact(where, turn, back):
+    for heading in (0.0, 0.4, 2.0, 3.5, 5.0):
+        for slope in (0.0, 0.3, 1.5):
+            points = _rising(_beside({**SIDES, **CORNERS}[where], 0), heading, slope)
+            result, at = _ask(points, back, turn)
+            # A tangent end can be listed twice, as anywhere on the plate.
+            assert result.classified and {round(item, 6) for item in at} == {0}, (heading, slope)
+    x, y = {**SIDES, **CORNERS}[where][0]
+    for low in (0.0, 0.4):                                      # a spline, tangent to the plate or not
+        result, at = _ask([(x, y, 0), (x + 0.4, y + 0.3, low), (x + 0.6, y + 1.0, 1)], back, turn, spline=True)
+        assert result.classified and {round(item, 6) for item in at} == {0}
+
+
+@pytest.mark.parametrize("origin", ((0.0, 0.0, 0.0), (3000.0, -7000.0, 5000.0)))
+@pytest.mark.parametrize("where", (*SIDES, *CORNERS))
+def test_end_beside_the_rim_is_judged_by_its_distance_in_space(where, origin):
+    """Steep curves going away from the plate: only the end can be within tolerance."""
+
+    place, (across, along) = {**SIDES, **CORNERS}[where]
+    for tolerances, height, touching in (
+            (0.5, 0, True), (0.95, 0, True), (1.05, 0, False), (1.5, 0, False), (3, 0, False),
+            (0.6, 0.75, True), (0.8, 0.8, False), (0.95, 0.5, False)):
+        at = _beside((place, (across, along)), tolerances, height)
+        result, found = _ask(_rising(at, math.atan2(along, across), 1.2), origin=origin)
+        assert result.classified and len(found) == touching, (tolerances, height)
+        assert result.kind is not IntersectionKind.DISJOINT if touching else result.kind is IntersectionKind.DISJOINT
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("where", SIDES)
+def test_flat_end_beside_a_side_reaches_the_plate_further_on(where, back):
+    """The end is 5 tolerances outside, less than the merge length; the curve rises 1e-8 only after 0.17 mm."""
+
+    place, (across, along) = SIDES[where]
+    at = _beside(SIDES[where], 5)
+    result, found = _ask(_rising(at, math.atan2(-along, -across), 0.0), back)
+    assert result.classified and len(found) == 1 and 0 < found[0] < 2e-4
+    # In the other direction it goes away from the plate.
+    result, found = _ask(_rising(at, math.atan2(along, across), 0.0), back)
+    assert result.kind is IntersectionKind.DISJOINT
+
+
+def test_flat_end_inside_a_side_is_not_lost_to_a_sample_beyond_it():
+    """The nearest sample to the plane lies past the side: the curve dips by less than the tolerance there."""
+
+    for inside in (1e-6, 1e-5, 1e-4):
+        for slope in (-1e-5, -1e-6, 0.0, 1e-6):
+            result, found = _ask(_rising((2 - inside, 1.1, 0), 0.0, slope, radius=100, sweep=0.5))
+            assert result.classified and found and found[0] == pytest.approx(0, abs=1e-4), (inside, slope)
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("where", SIDES)
+def test_passage_beside_a_side_is_judged_by_its_distance_in_space(where, back):
+    """The curve goes through the plane beside the side, so flat that it is still near the side when it gets there."""
+
+    (x, y), (across, along) = SIDES[where]
+    for slope in (1e-3, 1e-2, 0.3):
+        for tolerances, touching in ((0, True), (0.5, True), (0.9, True), (1.1, False), (3, False)):
+            away = tolerances * TOLERANCE / math.sin(slope)
+            t = np.array((-1.0, 0.0, 1.0)) * 0.4                # an arc through the point (away, 0) at ``slope``
+            radius = 8.0
+            points = [(x + across * (away + radius * math.sin(a) * math.cos(slope) - radius * (1 - math.cos(a)) * math.sin(slope)),
+                       y + along * (away + radius * math.sin(a) * math.cos(slope) - radius * (1 - math.cos(a)) * math.sin(slope)),
+                       radius * math.sin(a) * math.sin(slope) + radius * (1 - math.cos(a)) * math.cos(slope)) for a in t]
+            result, found = _ask(points, back)
+            assert result.classified
+            assert any(abs(item - 0.5) < 1e-3 for item in found) == touching, (slope, tolerances)
+
+
+@pytest.mark.parametrize("digits", (2, 3, 4, 5))
+@pytest.mark.parametrize("where", ("low side", "right side", "top side", "left side", "hole"))
+def test_rounded_bilge_arc_that_ends_on_a_side_has_one_contact(digits, where):
+    (x, y), (across, along) = SIDES[where]
+    for radius in (0.5, 1.5, 2.5):
+        for inward in (1, -1):
+            points = [tuple(round(value, digits) for value in (
+                x + inward * across * radius * math.sin(a), y + inward * along * radius * math.sin(a),
+                radius - radius * math.cos(a))) for a in (0, math.pi / 4, math.pi / 2)]
+            for back in (False, True):
+                result, found = _ask(points, back)
+                assert result.classified and found[0] == pytest.approx(0, abs=0.02), (radius, inward, back)
+            # The same arc 0.01 mm beside the side, on its way out, is clear of the plate.
+            if inward == 1:
+                moved = [(px + 1e-5 * across, py + 1e-5 * along, pz + 1e-5) for px, py, pz in points]
+                assert _ask(moved)[0].kind is IntersectionKind.DISJOINT
+
+
+def test_end_that_rounding_cannot_decide_is_refused():
+    origin, seen = (7.0e5, -6.0e5, 9.0e5), set()
+    for tolerances in np.linspace(0.7, 1.3, 13):
+        at = _beside(SIDES["right side"], tolerances)
+        result, _found = _ask(_rising(at, 0.0, 1.2), origin=origin)
+        exact = (float(np.float64(at[0] + origin[0])) - (2 + origin[0])) / TOLERANCE
+        if result.classified:
+            assert (result.kind is not IntersectionKind.DISJOINT) == (exact <= 1)
+        else:
+            assert abs(exact - 1) < 0.5
+        seen.add(result.classified)
+    assert seen == {True, False}
+
+
+def test_end_on_a_side_and_a_later_return_are_two_contacts():
+    """The arc starts on the side of the hole and comes back through the plate past 1/256 of its length."""
+
+    first = -math.pi / 2 - math.asin(0.3 / 2 / 2.0)
+    up = math.sqrt(4 - 0.15 ** 2)
+    points = [(0.8 + 0.15 + 2 * math.cos(a), 0.63, up + 2 * math.sin(a)) for a in (first, first + 1.0, first + 2.0)]
+    for back in (False, True):
+        result, found = _ask(points, back)
+        assert result.classified and found == pytest.approx([0, 2 * math.asin(0.075) / 2.0], abs=1e-7)
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("where", (*SIDES, *CORNERS))
+def test_member_that_ends_on_the_rim_is_connected(where, back):
+    model, face, place = _plate(0.7)
+    points = _rising(_beside({**SIDES, **CORNERS}[where], 0), 0.4, 0.9)
+    member = model.add_member([model.add_arc(*(place(point) for point in (points[::-1] if back else points)))])
+    plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+    apply_imprint(model, plan, policy="connect")
+    assert len(model.attachments) == 1

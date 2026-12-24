@@ -590,20 +590,26 @@ def test_curve_well_beside_a_straight_side_is_clear():
     assert _query(model, edge, face).kind is IntersectionKind.DISJOINT
 
 
-def test_crossings_on_the_plate_edge_keep_the_sampled_answer(monkeypatch):
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("turn", (0.0, 0.7, 1.1))
+@pytest.mark.parametrize("y", (0.0, 1.0))
+def test_crossings_on_the_plate_edge_are_both_found(monkeypatch, support, turn, y):
+    """Rounding puts each of them on either side of the edge; one the samples have keeps its values."""
+
     import anygeometry.curved_intersections as engine
 
-    model, face, place = _plate("patch", turn=0.7)
-    edge = _arc(model, place, 0.5, 1e-3, y=1.0)
+    model, face, place = _plate(support, turn)
+    edge = _arc(model, place, 0.5, 1e-3, y=y)
     result = _query(model, edge, face)
+    assert [item.first_parameter[0] for item in result.components] == pytest.approx([0.436091, 0.563909], abs=1e-6)
     monkeypatch.setattr(engine, "settle", lambda *_args: None)
-    assert _query(model, edge, face).components == result.components
+    assert set(_query(model, edge, face).components) <= set(result.components)
 
 
 @pytest.mark.parametrize("support", ("plane", "patch"))
 @pytest.mark.parametrize("digits", (3, 4, 6, 9))
 def test_bilge_arc_with_rounded_coordinates_keeps_its_answer(monkeypatch, support, digits):
-    """Rounding lets the arc dip a little, beside the plate or through it, just past its end."""
+    """Rounding lets the arc dip a little, beside the plate or through it, just past its end. That is one contact."""
 
     import anygeometry.curved_intersections as engine
 
@@ -619,6 +625,11 @@ def test_bilge_arc_with_rounded_coordinates_keeps_its_answer(monkeypatch, suppor
                 monkeypatch.setattr(engine, "settle", lambda *_args: None)
                 main = _query(model, edge, face)
                 monkeypatch.setattr(engine, "settle", settle)
+                if main.kind is IntersectionKind.DISJOINT:
+                    # An end on a side that the trim leaves out for rounding is a contact all the same.
+                    assert edge_x != 0.5 and result.classified
+                    assert [item.first_parameter[0] for item in result.components] == pytest.approx([float(back)], abs=0.02)
+                    continue
                 assert (result.kind, result.components, result.diagnostics) == (
                     main.kind, main.components, main.diagnostics)
 

@@ -534,7 +534,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
 
     sampled = [item for item in candidates if item[3] <= tolerance]
     kept = [item for item in sampled if not any(entry.lower <= item[0] <= entry.upper for entry in contacts)]
-    touches, placed = set(), set()
+    touches, placed, searched = set(), set(), set()
 
     def at_plate(end):
         """Whether a curve end in the plane lies at the face, so that the sampled answer stands around it."""
@@ -554,18 +554,24 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         return min(float(_to_segments(point, chain[:-1], chain[1:]).min()) for chain in chains) <= (
             model.tolerance.merge_length)
 
+    def later(end, passage):
+        """Whether a passage next to an end is more than one sample step away from it."""
+
+        turn, beyond, step = (passage.upper, passage.lower, 1.0 - SAMPLE_STEP) if end else (
+            passage.lower, passage.upper, SAMPLE_STEP)
+        return abs(turn - end) >= SAMPLE_STEP or (
+            abs(beyond - end) > SAMPLE_STEP and height(step) * height(turn) >= 0.0)
+
     def leaves(end, passage):
         """Whether the curve goes away from the face before a passage within one sample step of an end."""
 
         from ._curve_quadric_contacts import LEAVE
 
+        if later(end, passage):
+            return False
         limit = LEAVE * tolerance
         # There is one turning point between them, and the curve is farthest from the plane there.
-        turn, beyond, step = (passage.upper, passage.lower, 1.0 - SAMPLE_STEP) if end else (
-            passage.lower, passage.upper, SAMPLE_STEP)
-        if abs(turn - end) >= SAMPLE_STEP or (abs(beyond - end) > SAMPLE_STEP and height(step) * height(turn) >= 0.0):
-            return False                        # it comes back later than that
-        return abs(height(turn)) > limit or bounded and _leaves_beside(
+        return abs(height(passage.upper if end else passage.lower)) > limit or bounded and _leaves_beside(
             model, edge_id, face_id, unit, end, _passage(height, passage.lower, passage.upper), tolerance, limit)
 
     # The passage next to a curve's end: with rounded coordinates, a tangential end dips a
@@ -632,6 +638,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         parameter = _touch_in_material(model, edge_id, contact.parameter if sample is None else sample,
                                        contact, material, height, candidate, tolerance, slack)
         if parameter is None:
+            searched.add((contact.lower, contact.upper))
             continue
         found = (held or here) if parameter == sample else [candidate(parameter)]
         if found[0][3] > tolerance:
@@ -639,6 +646,34 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         kept.extend(found)
         touches.update(item[0] for item in found)
         placed.update(item[0] for item in found)
+
+    # The trim knows no tolerance: at a side it can leave out a contact that is there in space. Where a stretch has
+    # none, the distance to the closed material decides. An end and the dip next to it count as one contact.
+    dips = {id(own): passage for passage, own, end in passages if not later(end, passage)}
+    for contact in contacts if bounded else ():
+        if not (contact.at_end or contact.crossing) or any(contact is passage for passage in dips.values()):
+            continue
+        group = [contact, *([dips[id(contact)]] if id(contact) in dips else [])]
+        # A chart that ends at a side holds a point beyond it at the side; its distance tells.
+        here = [item for item in kept if item[3] <= tolerance
+                and any(one.lower <= item[0] <= one.upper for one in group)]
+        if any(item[0] in placed or _inside_face(model, face_id, item[2], loops) for item in here):
+            continue
+        group = [one for one in group if (one.lower, one.upper) not in searched]
+        material = material or _Material(model, face_id, origin, unit, tolerance)
+        starts = [(end, one) for one in group if one.at_end for end in (0.0, 1.0)
+                  if end in (one.lower, one.upper) and abs(height(end)) <= tolerance + slack]
+        starts += [(_passage(height, one.lower, one.upper), one) for one in group if one.crossing]
+        for start, one in starts:
+            parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance, slack)
+            if parameter is None:
+                continue
+            found = next((item for item in here if item[0] == parameter), None) or candidate(parameter)
+            if found[3] > tolerance:
+                raise CurveTouchRefusal("a contact at a side of the face could not be projected on it")
+            kept.append(found)
+            placed.add(parameter)
+            break
     kept.sort(key=lambda item: item[0])
     return SettledContacts(kept, frozenset(touches), frozenset(placed), np.inf)
 
