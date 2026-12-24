@@ -230,3 +230,49 @@ def test_contact_that_only_the_distance_shows_is_named():
     assert result.diagnostics == ("plate_contact_within_tolerance",)
     result, _found = _ask(_rising((0.3, 0.3, 0), 0.0, 1.0))
     assert result.diagnostics == ()
+
+
+@pytest.mark.parametrize("degrees", (30, 60, 75))
+@pytest.mark.parametrize("support", ("plane", "patch"))
+def test_end_beside_a_side_of_a_skew_plate_is_not_refused(degrees, support):
+    """The chart ends at the side and is not at right angles to it: its nearest point is not the chart's clipped one."""
+
+    lean = np.array((math.cos(math.radians(degrees)), math.sin(math.radians(degrees))))
+    for tolerances, touching in ((0.5, True), (0.9, True), (0.99, True), (1.01, False)):
+        model = GeometryModel()
+        corners = [model.add_point(*point, 0) for point in ((0, 0), (2, 0), (2 + lean[0], lean[1]), tuple(lean))]
+        face = model.add_face([model.add_line(one, other) for one, other in zip(corners, corners[1:] + corners[:1])],
+                              surface=Plane((0, 0, 0), (2, 0, 0), (*lean, 0)) if support == "plane" else None)
+        out = np.array((lean[1], -lean[0]))
+        at = np.array((2, 0)) + 0.4 * lean + tolerances * TOLERANCE * out
+        points = [model.add_point(*map(float, point)) for point in _rising((*at, 0), math.atan2(out[1], out[0]), 1.2)]
+        result = query_intersection(model, ("edge", model.add_arc(*points)), ("face", face))
+        assert result.classified and len(result.components) == touching, tolerances
+        assert all(item.max_residual <= TOLERANCE for item in result.components)
+
+
+def test_quick_check_beside_the_face_agrees_with_the_search(monkeypatch):
+    from anygeometry import _curve_plane_contacts
+
+    quick, search, used = _curve_plane_contacts._goes_by, _curve_plane_contacts._touch_in_material, []
+
+    def checked(model, edge_id, start, contact, material, height, tolerance, slack):
+        by = quick(model, edge_id, start, contact, material, height, tolerance, slack)
+        if by:
+            assert search(model, edge_id, start, contact, material, height, None, tolerance, slack) is None
+        used.append(by)
+        return by
+
+    monkeypatch.setattr(_curve_plane_contacts, "_goes_by", checked)
+    chance = np.random.default_rng(7)
+    for _ in range(150):
+        (x, y), (across, along) = SIDES[list(SIDES)[chance.integers(len(SIDES))]]
+        away, slope = 10 ** chance.uniform(-8.3, -1), 10 ** chance.uniform(-4, 0.1)
+        if chance.random() < 0.5:                           # just beside it, and flat: this takes the search
+            away, slope = chance.uniform(1.05, 4) * TOLERANCE, 10 ** chance.uniform(-2, -0.5)
+        heading = math.atan2(along, across) + chance.uniform(-1.5, 1.5)
+        points = _rising((x + away * across, y + away * along, 0), heading, slope, sweep=0.8)
+        if chance.random() < 0.6:                           # through the plane there
+            points = [tuple(2 * np.array(points[0]) - points[1]), *points[1:]]
+        _ask(points, spline=bool(chance.random() < 0.5))
+    assert used.count(True) > 10 and used.count(False) > 10

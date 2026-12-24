@@ -504,7 +504,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     curve's own ends are left as sampled.
     """
 
-    from .curved_intersections import _curve_derivative, _edge_points, _inside_face, _support_projection
+    from .curved_intersections import _curve_derivative, _edge_points, _inside_face, _on_patch_side, _support_projection
 
     flat = flat_support(model, face_id, tolerance)
     if flat is None:
@@ -538,7 +538,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
 
     sampled = [item for item in candidates if item[3] <= tolerance]
     kept = [item for item in sampled if not any(entry.lower <= item[0] <= entry.upper for entry in contacts)]
-    touches, placed, sides, searched = set(), set(), set(), set()
+    touches, placed, sides, searched, passed = set(), set(), set(), set(), {}
 
     def at_plate(end):
         """Whether a curve end in the plane lies at the face, so that the sampled answer stands around it."""
@@ -627,6 +627,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         if contact.crossing:
             # Nothing sampled in the material: the crossing itself decides, unless it is the one that was sampled.
             located = candidate(_passage(height, contact.lower, contact.upper))
+            passed[id(contact)] = located[0]
             if any(abs(item[0] - located[0]) <= parameter_tolerance for item in here):
                 kept.extend(here)
                 continue
@@ -661,20 +662,26 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         # A chart that ends at a side holds a point beyond it at the side; its distance tells.
         here = [item for item in kept if item[3] <= tolerance
                 and any(one.lower <= item[0] <= one.upper for one in group)]
-        if any(item[0] in placed or _inside_face(model, face_id, item[2], loops) for item in here):
+        if any(item[0] in placed or _inside_face(model, face_id, item[2], loops)
+               or item[0] in (0.0, 1.0) and _on_patch_side(model, face_id, item[2], loops) for item in here):
             continue
         group = [one for one in group if (one.lower, one.upper) not in searched]
-        material = material or _Material(model, face_id, origin, unit, tolerance)
         starts = [(end, one) for one in group if one.at_end for end in (0.0, 1.0)
                   if end in (one.lower, one.upper) and abs(height(end)) <= tolerance + slack]
-        starts += [(_passage(height, one.lower, one.upper), one) for one in group if one.crossing]
+        starts += [(passed.get(id(one)) or _passage(height, one.lower, one.upper), one) for one in group if one.crossing]
+        if starts:
+            material = material or _Material(model, face_id, origin, unit, tolerance)
         for start, one in starts:
+            if not one.dips and _goes_by(model, edge_id, start, one, material, height, tolerance, slack):
+                continue
             parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance, slack)
             if parameter is None:
                 continue
             found = next((item for item in here if item[0] == parameter), None) or candidate(parameter)
             if found[3] > tolerance:
-                raise CurveTouchRefusal("a contact at a side of the face could not be projected on it")
+                # A chart that ends at a side is not left at a right angle to it; the distance is known.
+                away = material.beside(found[1], rounding, tolerance)[1]
+                found = (*found[:3], min(float(np.hypot(abs(height(parameter)) + slack, away)), tolerance))
             kept.append(found)
             sides.add(parameter)
             break
@@ -744,6 +751,25 @@ def _passage(height, lower: float, upper: float) -> float:
             lower = middle
         else:
             upper = middle
+
+
+def _goes_by(model, edge_id, start, contact, material, height, tolerance, slack) -> bool:
+    """Whether the curve is out of the tolerance of the plane before it can get from ``start`` to the material.
+
+    Quick to see for a curve that goes through the plane well beside the face. The height is monotone either side of
+    ``start`` within the stretch.
+    """
+
+    from .curved_intersections import _edge_points
+
+    edge = model.edges[edge_id]
+    near = material.beside(_edge_points(model, edge_id, (start,))[0], _rounding(model, edge))[0]
+    reach = (near - tolerance) / _speed_bound(model, edge)
+    if reach <= 0.0:
+        return False
+    ends = [end for end in (max(start - reach, contact.lower), min(start + reach, contact.upper)) if end != start]
+    spread = slack if type(edge.curve) is Spline else slack + _rounding(model, edge)
+    return all(abs(height(end)) > tolerance + spread for end in ends)
 
 
 def _touch_in_material(model, edge_id, touch, contact, material, height, candidate, tolerance, slack):
@@ -820,6 +846,21 @@ def _bends(model, edge):
     if degree < 2:
         return np.zeros((1, 3))
     return degree * (degree - 1) * (1.0 + 1.0e-9) * np.diff(controls, 2, axis=0)
+
+
+def _speed_bound(model, edge) -> float:
+    """At least the length of the first derivative with respect to the edge parameter, everywhere, and above zero."""
+
+    curve = edge.curve
+    if type(curve) is Spline:
+        controls = model._spline_points(edge)  # noqa: SLF001
+        bound = (len(controls) - 1) * float(np.linalg.norm(np.diff(controls, axis=0), axis=1).max())
+    elif type(curve) is Arc:
+        frame = model.arc_frame(edge.id)
+        bound = float(frame.radius) * abs(float(frame.sweep))
+    else:
+        bound = abs(curve.sweep_angle) * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
+    return max(bound * (1.0 + 1.0e-9), float(np.finfo(float).tiny))
 
 
 def _bend_bound(model, edge) -> float:
