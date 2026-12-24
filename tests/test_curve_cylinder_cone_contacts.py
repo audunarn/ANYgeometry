@@ -630,3 +630,62 @@ def test_the_roots_are_those_of_the_kernel():
         expected = isolate_real_roots(polynomial, interval=(lower, upper), tolerance=Fraction(1, 2 ** 70))
         assert contacts._roots(polynomial, lower, upper) == pytest.approx(
             [(root.lower + root.upper) / 2 for root in expected], abs=1e-15)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("place", [0.0006, 0.003, 0.0038, 0.0045, 0.02])
+@pytest.mark.parametrize("angle", [math.pi / 6, 0.9])
+@pytest.mark.parametrize("kind, curve", ALL)
+def test_the_far_wall_of_a_pipe_is_a_contact_of_its_own(kind, curve, angle, place, reverse):
+    # A long member that starts on a thin pipe, also on a side of its face, and goes out through another wall.
+    panel = Panel(kind, radius=0.15)
+    first = panel.on(0.5, angle)
+    way = (panel.on(0.5, 2.2) - first) / place
+    bend = np.array((0.02 * np.linalg.norm(way), 0.0, 0.0))
+    edge = panel.curve(curve, lambda t: first + t * way + 4.0 * t * (1.0 - t) * bend, reverse)
+
+    def height(t):
+        x, y, z = panel.model.evaluate_edge_many(edge, [1.0 - t if reverse else t])[0]
+        return math.hypot(y, z) - panel.radius - panel.slope * x
+
+    inner, outer = 0.5 * place, 1.5 * place
+    assert height(inner) < -1.0e-3 and height(outer) > 1.0e-3
+    for _ in range(60):
+        middle = 0.5 * (inner + outer)
+        inner, outer = (middle, outer) if height(middle) < 0.0 else (inner, middle)
+    result = panel.ask(edge)
+    assert (result.kind.value, result.certificate.complete) == ("cross", True)
+    assert stations(result) == pytest.approx([1.0 - inner, 1.0] if reverse else [0.0, inner], abs=1e-9)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("rise, expected", [(1.0e3, 1), (1.0e4, 2)])
+def test_a_touch_near_an_end_is_its_own_only_if_the_curve_leaves_the_face_between(rise, expected, reverse):
+    # Along the ruling of a cone: height rise * t * (t - 0.003)^2, at most 4e-6 or 4e-5 before the touch at 0.003.
+    panel = Panel("cone")
+    powers = [(0.2, 0.0), (0.5, rise * 0.003 ** 2), (0.0, -0.006 * rise), (0.0, rise)]
+    controls = [sum(math.comb(row, k) / math.comb(3, k) * np.array(powers[k]) for k in range(row + 1)) for row in range(4)]
+    points = [panel.on(along, 1.5, height) for along, height in (controls[::-1] if reverse else controls)]
+    edge = panel.model.add_spline(panel.add(points[0]), [panel.add(point) for point in points[1:3]], panel.add(points[3]))
+    result = panel.ask(edge)
+    places = [0.0, 0.003][:expected]
+    assert result.kind.value == ("touch_point" if expected == 1 else "tangent")
+    assert stations(result) == pytest.approx(sorted(1.0 - at for at in places) if reverse else places, abs=1e-6)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("radius, bend, turn", [(0.1, 0.3, 1.1), (0.1, 0.5, 0.8), (0.1, 0.5, 1.9)])
+def test_a_rounded_arc_that_dips_through_the_pipe_at_its_end_has_one_contact(radius, bend, turn, reverse):
+    # It should run out of the pipe along the ring, but its other points are rounded to 1 mm.
+    panel = Panel("cylinder", radius=radius)
+    top = np.array((0.5, 0.0, radius))
+    points = [top] + [np.round(top + bend * np.array((0.0, math.sin(at), 1.0 - math.cos(at))), 3)
+                      for at in (turn / 2, turn)]
+    edge = panel.model.add_arc(*map(panel.add, points[::-1] if reverse else points))
+    near = np.linspace(0.0, 1.0 / 256.0, 400)
+    path = np.asarray(panel.model.evaluate_edge_many(edge, list(1.0 - near if reverse else near)))
+    height = np.hypot(path[:, 1], path[:, 2]) - radius
+    assert height.min() < -2.0 * TOLERANCE and height[-1] > 2.0 * TOLERANCE     # through the wall, and back
+    result = panel.ask(edge)
+    assert result.kind.value == "touch_point"
+    assert stations(result) == [1.0 if reverse else 0.0]

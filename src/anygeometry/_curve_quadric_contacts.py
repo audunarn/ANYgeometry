@@ -34,6 +34,7 @@ CURVE_QUADRIC_CONTACT_REFUSED = "curve_quadric_contact_refused"
 
 MAX_DEGREE = 20         # of a spline; the polynomials have twice the degree and their cost grows with it
 NARROW = 16             # a radius of fewer tolerances than this is no surface to speak of
+LEAVE = 1000              # an end has a contact of its own once the curve is this many tolerances off the face
 ROOT_BITS = 60          # a root is known to this fraction of the interval it is sought in
 _BITS = 100             # irrational circle data are carried as rationals this fine
 
@@ -596,8 +597,8 @@ class _Query:
         groups = [(stretch, *group) for stretch in stretches for group in self.groups(stretch)]
         if not groups:
             return QuadricContacts(())
-        ends = [end for end in (0.0, 1.0)
-                if any(lower <= end <= upper for _stretch, lower, upper, _inside in groups) and self.reaches(end)]
+        ends = {end: self.belongs(end, groups) for end in (0.0, 1.0)
+                if any(lower <= end <= upper for _stretch, lower, upper, _inside in groups) and self.reaches(end)}
         found = [QuadricContact(IntersectionKind.TOUCH_POINT, end, end, end) for end in ends]
         for stretch, lower, upper, inside in groups:
             found.extend(self.events(stretch, lower, upper, inside, ends))
@@ -606,7 +607,7 @@ class _Query:
                 and abs(self.height(item.parameter)) > self.tolerance - self.rounding for item in found):
             raise CurveQuadricRefusal("the curve's own rounding hides whether it comes within the tolerance")
         taken = [(lower, upper) for _stretch, lower, upper, _inside in groups]
-        taken += [(max(0.0, end - SAMPLE_STEP), min(1.0, end + SAMPLE_STEP)) for end in ends]
+        taken += [(max(0.0, end - far), min(1.0, end + far)) for end, far in ends.items()]
         return QuadricContacts(tuple(sorted(found, key=lambda item: item.parameter)), taken=tuple(taken))
 
     # ---- where the curve is within tolerance of the endless surface
@@ -738,6 +739,43 @@ class _Query:
             return self.sides.surround(point)
         raise CurveQuadricRefusal("a contact is too close to the tolerance from a side of the face")
 
+    def belongs(self, end: float, groups) -> float:
+        """How far from a touching end, in the curve's parameter, the contact of that end goes.
+
+        An arc with rounded coordinates that ends along the face dips through it and returns next to its end. That is
+        one contact: the curve stays within ``LEAVE`` tolerances of the face. Coordinates rounded to ``q`` give a dip of
+        about ``q^2 / (2 radius)``, 5e-6 for 1 mm and a radius of 0.1 m. A curve that goes further away, as through a
+        pipe to its far wall, meets the face again there.
+        """
+
+        leave = max(2.0 * self.band, min(LEAVE * self.tolerance, 0.01 * self.sides.least_radius()))
+        by, far = Fraction(leave) * self.support.lean, SAMPLE_STEP
+        window = (0.0, SAMPLE_STEP) if end == 0.0 else (1.0 - SAMPLE_STEP, 1.0)
+        for bound in self.bounds:
+            chart = bound.chart
+            lower, upper = max(window[0], chart.ends[0]), min(window[1], chart.ends[1])
+            if lower < upper:
+                for limit in (bound.shifted(by), bound.shifted(-by)):
+                    far = min(far, *(abs(chart.parameter(place) - end)
+                                     for place in _roots(limit, chart.place(lower), chart.place(upper))), SAMPLE_STEP)
+        # Beside a side, or over a hole, it leaves the face without leaving the surface.
+        parts = [(lower, upper) for _stretch, lower, upper, _inside in groups]
+        if end:
+            parts = [(1.0 - upper, 1.0 - lower) for lower, upper in reversed(parts)]
+        for (_, last), (first, _) in zip(parts, parts[1:]):
+            if first >= far:
+                break
+            if not self.stays(*(abs(end - place) for place in (last, first)), leave):
+                return 0.5 * (last + first)
+        return far
+
+    def stays(self, first: float, last: float, limit: float) -> bool:
+        """Whether a piece near the surface is known to stay within ``limit`` of the material."""
+
+        one, other = self.point(first), self.point(last)
+        low, high = self.sides.near(one, other, self.bend * (last - first) ** 2 / 8.0 + self.rounding, limit)
+        return high <= limit or low > self.band and self.sides.surround(one)
+
     # ---- what happens there
 
     def events(self, stretch, lower: float, upper: float, inside, ends) -> list[QuadricContact]:
@@ -745,9 +783,9 @@ class _Query:
 
         start, stop = lower, upper
         if 0.0 in ends:
-            start = max(start, SAMPLE_STEP)
+            start = max(start, ends[0.0])
         if 1.0 in ends:
-            stop = min(stop, 1.0 - SAMPLE_STEP)
+            stop = min(stop, 1.0 - ends[1.0])
         if start >= stop:
             return []
         turns, passages, by = [], [], Fraction(self.band) * self.support.lean

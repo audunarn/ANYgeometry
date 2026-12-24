@@ -12,8 +12,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   `curve_quadric_roots`. A dip that stays within tolerance is one `TANGENT`, a deeper one both crossings. A curve
   that ends on the face is one `TOUCH_POINT` at its end, in both directions, also where it leaves the face
   tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. That one contact
-  also stands for any other contact within 1/256 of the curve's parameter range from the end, so a second crossing
-  that close, 0.4 m or less from the end of a 100 m line, is not reported on its own. A curve that only
+  also stands for a crossing or touch near the end, as rounded coordinates cause it: within 1/256 of the curve's
+  parameter range, and only while the curve stays within 1000 tolerances of the face (0.01 mm at the default, and
+  never more than a hundredth of the face's least radius). A curve that goes further away in between, such as a
+  member that starts on a pipe and leaves through its far wall, has both contacts reported. A curve that only
   grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
   cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
   a curved edge. That is a contact that only the very edge of the face comes within tolerance of; one at the tolerance
