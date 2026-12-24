@@ -16,6 +16,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   Two kinds of contact past a hole or notch are still missed, as before: one on a curve that has not left the
   tolerance of the plane when it gets there, and one of a curve that goes through the plane just beside the face and
   only grazes its edge.
+- The side of an edge on which the material of a trimmed `Cylinder` face lies is proved faster on faces with many
+  boundary edges. An edge certainly apart from the whole step to the test point, in height or in angle, is told by
+  comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such
+  faces. Cells are unchanged. **Changed result:** where the exact walk gave up on an edge that is in fact apart, the step
+  is now accepted, so a refusal ("probe step crosses or cannot clear another boundary") can become a proved answer.
+  An arrangement with an explicit `max_predicates` works as before.
 - **Changed result:** a straight member or edge is no longer certified `disjoint` from a flat plate that it touches
   within tolerance (owner decision 279). The exact clip decides without a tolerance, so a member through a point on a
   plate's side was outside it whenever rounding said so: 30 of 60 such members. Now found: members through a side or a
@@ -69,11 +75,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   it is also a contact whose kind or number that rounding could change, such as a touch next to a side, or one that
   rounding could put beyond the tolerance; and where it exceeds an eighth, everything but a clean crossing and an
   end that is certainly within the tolerance.
-  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, that side
-  is known here by boxes alone. A curve that runs along it closer than they tell apart, such as a member that ends on
-  the weld line and leaves within about 3 degrees of it, is not decided. If the samples find contacts there, they are
-  answered as before, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason (owner decision
-  281): such an answer can count one contact as two. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
+  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, the side is
+  followed by chords with a proved margin, from how strongly the two surfaces bend and the angle between them. So a
+  member that ends on the weld line and leaves along it is decided like any other. Only where that gives no margin, as
+  on the intersection curve with a Bezier wall or an extruded ellipse, or right where two pipes of equal radius touch,
+  is the side known by boxes alone. A curve that runs along such a side is then answered from samples if they find
+  contacts, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason: such an answer can count
+  one contact as two or miss one. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
   A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
   a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
   refuses. A spline against a cylinder has a route of its own and is unchanged.
