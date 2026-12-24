@@ -21,7 +21,6 @@ from anygeometry.exact_curves import EllipticArc
 from anygeometry.r4_angular_loop import Box
 from anygeometry.r4_trim_membership import experimental_trim_membership
 from anygeometry.runtime_diagnostics import collect_runtime_diagnostics, collect_runtime_records
-from anygeometry.surfaces import Cylinder
 
 try:
     from tests import test_r4_loop_cover as base
@@ -242,12 +241,11 @@ def test_a_query_level_with_a_corner_of_the_counted_polygon(name):
     assert asked > 300
 
 
-def test_a_station_is_formed_once_and_a_frame_measured_once(monkeypatch):
+def test_a_station_is_formed_once(monkeypatch):
     """Its enclosure serves its lift and its published distance; both are what separate calls give."""
     domain, world = _domain(base.SHAPES["two and two arcs"])
     chart, formed, enclose = domain._stored_angular_chart(), [], al._Span._enclose
     monkeypatch.setattr(al._Span, "_enclose", lambda self, engine, t: formed.append(t) or enclose(self, engine, t))
-    support = chart.support
     for curve in (_through(world(.9, 1.)), LinePath(world(.5, .4), world(1.2, 1.5)), EllipticArc((0., 0., 1.), (1., 0., .2), (0., 1., 0.), .4, .8)):
         for t in (Fraction(1, 4), Fraction(1), Fraction(0)):
             kept, engine = [], al.Canonical(1)
@@ -260,11 +258,6 @@ def test_a_station_is_formed_once_and_a_frame_measured_once(monkeypatch):
     monkeypatch.setattr(al, "_publication_error", lambda *a: spans.append(a[4:]) or error(*a))
     assert _ask(domain, _through(world(.9, 1.))) is True
     assert [type(span) for given in spans for span in given] == [al._Span]
-    frame = support.radial_direction, support.circumferential_direction, support.axis
-    assert al._metric_error(support) == max(sum(abs(al.exact_dot(a, b)-(i == j)) for j, b in enumerate(frame)) for i, a in enumerate(frame))
-    before = al._frame_error.cache_info().misses
-    assert al._metric_error(support) == al._metric_error(Cylinder((3., 0., 0.), support.axis, support.radial_direction, 9., 1.))
-    assert al._frame_error.cache_info().misses == before
 
 
 def test_a_station_far_off_the_chart_is_walked(monkeypatch):

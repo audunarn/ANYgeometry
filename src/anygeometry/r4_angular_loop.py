@@ -1,7 +1,6 @@
 """Certified membership of closed angular paths without an authored trim certificate."""
 from __future__ import annotations
 
-import functools
 import math
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -192,13 +191,7 @@ def _radii(support):
 
 
 def _metric_error(support):
-    return _frame_error(*(tuple(vector) for vector in (
-        support.radial_direction, support.circumferential_direction, support.axis)))
-
-
-@functools.lru_cache(maxsize=256)
-def _frame_error(*frame):
-    """``_metric_error`` of the stored numbers of a frame (every station question on a support asks for the same)."""
+    frame = support.radial_direction, support.circumferential_direction, support.axis
     return max(sum(abs(exact_dot(a, b)-(i == j)) for j, b in enumerate(frame))
                for i, a in enumerate(frame))
 

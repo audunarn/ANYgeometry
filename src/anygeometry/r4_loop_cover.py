@@ -411,7 +411,10 @@ def _contexts_idle(domain):
     inside an exact series of this thread.
 
     Unlike ``CoverUse`` it serves while the planner collects: runtime counters only observe the operations done, a walk
-    makes no runtime record, and the list of ``_MAIN_ANSWERS`` names answers of main's route, which this is not."""
+    makes no runtime record, and the list of ``_MAIN_ANSWERS`` names answers of main's route, which this is not.
+
+    The store of open series is looked up by name when asked, as in ``_setup_idle``: the planner admits no function to its
+    worker processes whose definition holds a registered store."""
     from . import material_arrangement as ma
     from .model import _default_r4_ambient
     frame = ma._CONTEXTS_OFF_ROUTE.get()
@@ -424,7 +427,7 @@ def _contexts_idle(domain):
         ma._MAIN_ANSWERS.reset(answers)
         ma._CONTEXTS_OFF_ROUTE.reset(route)
     return (plain and _loop._CLOSURE.get() is None and _loop._STATION_ERROR.get() is None and not _predicates._TRACE.get()
-            and not _predicates._FUNCTION_RECORDS.get(threading.get_ident()) and _setup_native()
+            and not getattr(_predicates, "_FUNCTION_RECORDS").get(threading.get_ident()) and _setup_native()
             and (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) == _LIMITS)
 
 
