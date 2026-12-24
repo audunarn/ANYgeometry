@@ -3945,8 +3945,15 @@ def _refused_face_contacts(geometry, face_id, start, end, refused: IntersectionR
     found = straight_face_contacts(geometry, face_id, start, end, tolerance)
     if found is None:
         return None
+    return _straight_contact_result(geometry, face_id, start, end, found, tolerance, refused.tolerance_used)
+
+
+def _straight_contact_result(geometry, face_id, start, end, found, tolerance, tolerance_used, kept=()):
+    """Items of ``_straight_face_contacts`` in the form of ``clip_line_to_face``, with components it gave itself."""
+
+    length = float(np.linalg.norm(end - start))
     face_handle = geometry.handle("face", face_id)
-    components = []
+    components = list(kept)
     for item in found:
         parameters = item[1:3] if item[0] == "range" else item[1:2]
         witnesses = tuple(tuple(float(value) for value in start + parameter * (end - start))
@@ -3957,12 +3964,114 @@ def _refused_face_contacts(geometry, face_id, start, end, refused: IntersectionR
         components.append(IntersectionComponent(
             witnesses, IntersectionQuality.VERIFIED_APPROXIMATE, max_residual=tolerance,
             second_subparent=face_handle, **where))
-    kind = (IntersectionKind.DISJOINT if not found
-            else IntersectionKind.OVERLAP_CURVE if any(item[0] == "range" for item in found)
+    kind = (IntersectionKind.DISJOINT if not components
+            else IntersectionKind.OVERLAP_CURVE if any(item.first_parameter_range is not None for item in components)
             else IntersectionKind.TOUCH_POINT if all(item[2] == "on" for item in found)
             else IntersectionKind.CROSS)
-    return IntersectionResult(kind, tuple(components), second_parent=face_handle,
-                              tolerance_used=refused.tolerance_used)
+    return IntersectionResult(kind, tuple(components), second_parent=face_handle, tolerance_used=tolerance_used)
+
+
+PLATE_CONTACT_UNDECIDED = "plate_contact_within_tolerance_undecided"
+PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
+
+
+def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, length: float, beyond
+                          ) -> tuple[IntersectionResult, tuple[IntersectionComponent, ...]]:
+    """``clip_line_to_face`` for a segment, with the contacts within tolerance that the exact clip leaves out.
+
+    The clip decides without a tolerance (R1a), so a member through a point on a side of the plate is outside it
+    whenever rounding says so. A contact it does report on the segment stays as it is; ``beyond(tolerance)`` is
+    how far past the segment's ends the caller still accepts one, given the clip's tolerance.
+    The second value holds the components that the clip did not give.
+    """
+
+    clipped = clip_line_to_face(geometry, face_id, start, (end - start) / length)
+    if clipped.kind not in (IntersectionKind.DISJOINT, IntersectionKind.CROSS, IntersectionKind.TOUCH_POINT,
+                            IntersectionKind.OVERLAP_CURVE):
+        return clipped, ()
+    past = beyond(clipped.tolerance_used)
+    kept = []
+    for component in clipped.components:
+        place = component.first_parameter_range
+        low, high = (place.lower, place.upper) if place is not None else component.first_parameter * 2
+        if high >= -past and low <= length + past:
+            kept.append((component, max(0.0, low / length), min(1.0, high / length)))
+    if kept and clipped.kind is IntersectionKind.CROSS:
+        return clipped, ()
+
+    face = geometry.faces[face_id]
+    loops = [[geometry.vertices[geometry.oriented_start_vertex(item)].position for item in loop]
+             for loop in (face.loop,) + face.holes]
+    first, second = start.tolist(), end.tolist()
+    tolerance = max(clipped.tolerance_used, geometry.tolerance.effective_length(length))
+    # Half a unit in the last place for each coordinate of two points, one on either side.
+    rounding = 2.0 * float(np.finfo(float).eps) * max(map(abs, (*first, *second)))
+    spans = [[corner[k] for loop in loops for corner in loop] for k in range(3)]
+    extent = sum(max(span) - min(span) for span in spans)
+    margin = tolerance + rounding + geometry.tolerance.effective_surface_residual(extent)
+    for k, values in enumerate(spans):
+        if (min(first[k], second[k]) > max(values) + margin
+                or max(first[k], second[k]) < min(values) - margin):
+            return clipped, ()
+
+    from ._straight_face_contacts import UndecidedPlateContact, contacts_the_clip_misses
+
+    plane = _qualified_face_plane(geometry, face_id)
+    support = (tuple(map(float, plane.origin)), tuple(map(float, plane.normal)))
+    warp = 0.0 if isinstance(face.surface, Plane) else max(
+        abs(sum(n * (p - o) for n, p, o in zip(support[1], corner, support[0]))) for loop in loops for corner in loop)
+    exact_plane, _report = _exact_face_support(geometry, face_id, plane)
+
+    def region():
+        made = _exact_face_region(geometry, face, exact_plane)
+        if not region_is_simple(made):
+            raise UndecidedPlateContact
+        return made
+
+    def holds(point) -> bool:
+        return point_in_region(exact_plane.uv(point), region()) is not Outcome.BELOW
+
+    def clip():
+        line = ExactLine.from_floats(first, _exact_sub(exact_vector(second), exact_vector(first)))
+        ranges, points = clip_line_to_region(exact_plane.uv(line.anchor), exact_plane.uv_direction(line.direction),
+                                             region())
+        return ([(float(max(low, 0)), float(min(high, 1))) for low, high in ranges if low <= 1 and high >= 0],
+                [float(item) for item in points if 0 <= item <= 1])
+
+    try:
+        missed = contacts_the_clip_misses(
+            loops, support, warp, first, second, tolerance, rounding, [item[1:] for item in kept],
+            "line_parallel_to_plane" in clipped.diagnostics, holds, clip)
+    except UndecidedPlateContact:
+        refused = IntersectionResult(IntersectionKind.UNCLASSIFIED, diagnostics=(PLATE_CONTACT_UNDECIDED,),
+                                     second_parent=clipped.second_parent, tolerance_used=clipped.tolerance_used)
+        if warp > tolerance:                                    # a warped quad's own surface may settle it
+            refused = _refused_face_contacts(geometry, face_id, start, end, refused) or refused
+        return refused, ()
+    if not missed:
+        return clipped, ()
+    result = _straight_contact_result(geometry, face_id, start, end, missed, tolerance, clipped.tolerance_used,
+                                      [item[0] for item in kept])
+    return result, result.components[len(kept):]
+
+
+def _reported_elsewhere(item: IntersectionComponent, reported, reach: float) -> bool:
+    """Whether a contact within tolerance lies where the clip already gives one with another plate or edge."""
+
+    ranges = sorted((other.first_parameter_range.lower, other.first_parameter_range.upper)
+                    for other in reported if other.first_parameter_range is not None)
+    place = item.first_parameter_range
+    if place is None:
+        station = item.first_parameter[0]
+        return (any(low <= station <= high for low, high in ranges)
+                or any(math.dist(item.witnesses[0], witness) <= reach
+                       for other in reported for witness in other.witnesses))
+    slack = reach * (place.upper - place.lower) / math.dist(*item.witnesses)
+    covered = place.lower
+    for low, high in ranges:
+        if low <= covered + slack:
+            covered = max(covered, high)
+    return covered >= place.upper - slack
 
 
 def _query_member_material(
@@ -3989,6 +4098,7 @@ def _query_member_material(
     refused: list[tuple[int, int | None]] = []   # (edge, face) pairs that gave no answer
     face_without_inverse = False
     touch: tuple[str, ...] = ()
+    added: list[tuple[IntersectionComponent, IntersectionKind | None]] = []     # contacts the exact clip missed
     from_refused_face = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
@@ -4029,7 +4139,7 @@ def _query_member_material(
                         face_without_inverse = True
                     continue
                 if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
-                    touch = (CURVE_TOUCHES_FLAT_FACE,)
+                    touch = tuple(dict.fromkeys((*touch, CURVE_TOUCHES_FLAT_FACE)))
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
                         keys = tuple(_member_endpoint_key(use,use_index,edge,face_id,end)
@@ -4042,8 +4152,8 @@ def _query_member_material(
                     if component.first_parameter_range is None:
                         point_kinds.append(local.kind)
                 continue
-            clipped = clip_line_to_face(
-                geometry, face_id, edge_start, direction
+            clipped, beside = _clip_segment_to_face(
+                geometry, face_id, edge_start, edge_end, length, lambda own: max(tolerance, own)  # noqa: B023
             )
             if (clipped.kind is IntersectionKind.UNSUPPORTED
                     and not isinstance(geometry.faces[face_id].surface, NurbsSurface)):
@@ -4065,6 +4175,7 @@ def _query_member_material(
                 refused.append((edge.id, face_id))
                 continue
             for component in clipped.components:
+                new = any(component is item for item in beside)
                 if component.first_parameter_range is not None:
                     lower = max(0.0, component.first_parameter_range.lower)
                     upper = min(length, component.first_parameter_range.upper)
@@ -4115,6 +4226,8 @@ def _query_member_material(
                             second_subparent=face_handle,
                         )
                     )
+                    if new:
+                        added.append((components[-1], None))
                     continue
                 if component.first_parameter is None:
                     continue
@@ -4146,7 +4259,10 @@ def _query_member_material(
                         second_subparent=face_handle,
                     )
                 )
-                point_kinds.append(clipped.kind)
+                if new:
+                    added.append((components[-1], clipped.kind))
+                else:
+                    point_kinds.append(clipped.kind)
     if face_without_inverse:
         return _qualified_result(geometry,member,target,IntersectionKind.UNCLASSIFIED,
                                  diagnostics=tuple(sorted(set(unsupported))),tolerance_used=tolerance)
@@ -4197,6 +4313,16 @@ def _query_member_material(
                 if source is not None:
                     covered_endpoints.add(source)
         components = retained
+    if added:
+        reported = [item for item in components if not any(item is other for other, _kind in added)]
+        for item, kind in added:
+            if _reported_elsewhere(item, reported, 4.0 * tolerance):
+                # On a seam: the member meets the sheet there with the plate the clip chose.
+                components = [other for other in components if other is not item]
+                continue
+            touch = tuple(dict.fromkeys((*touch, PLATE_CONTACT_WITHIN_TOLERANCE)))
+            if kind is not None:
+                point_kinds.append(kind)
     components.sort(
         key=lambda item: (
             item.first_parameter_range.lower
@@ -4288,6 +4414,15 @@ def _query_edge_edge(
     )
 
 
+def _edge_contact_uv(geometry: GeometryModel, face_id: int, point) -> tuple[float, ...]:
+    """The face's own coordinates of a point; a plate that takes its shape from its edges is inverted by the model."""
+
+    surface = geometry.faces[face_id].surface
+    if isinstance(surface, CoonsSurface) and not surface.has_boundaries:
+        return geometry.face_local_uv(face_id, point)
+    return tuple(float(item) for item in surface.local_uv(point))
+
+
 def _query_edge_face(
     geometry: GeometryModel,
     edge: EntityHandle,
@@ -4317,7 +4452,10 @@ def _query_edge_face(
         from .r4_trim_membership import trim_membership_enabled
         if trim_membership_enabled():
             return qualified_curve_face(geometry, edge, face, qualification, exact_endpoints=exact_endpoints)
-    clipped = clip_line_to_face(geometry, face.id, start, vector / length)
+    clipped, _added = _clip_segment_to_face(geometry, face.id, start, end, length, lambda _own: tolerance)
+    if PLATE_CONTACT_UNDECIDED in clipped.diagnostics:
+        return _qualified_result(geometry, edge, face, clipped.kind, diagnostics=clipped.diagnostics,
+                                 tolerance_used=clipped.tolerance_used)
     if clipped.kind in (
         IntersectionKind.UNSUPPORTED,
         IntersectionKind.CAPABILITY_MISSING,
@@ -4360,7 +4498,7 @@ def _query_edge_face(
                     first_parameter_range=IntersectionParameterRange(*parameters),
                     first_parameter_path=tuple((value,) for value in parameters),
                     second_parameter_path=tuple(
-                        tuple(float(item) for item in surface.local_uv(point))
+                        _edge_contact_uv(geometry, face.id, point)
                         for point in witnesses
                     ),
                     direction=tuple(float(item) for item in vector / length),
@@ -4387,7 +4525,7 @@ def _query_edge_face(
                 diagnostics=("face_missing_support",),
                 tolerance_used=tolerance,
             )
-        uv = tuple(float(item) for item in surface.local_uv(witness))
+        uv = _edge_contact_uv(geometry, face.id, witness)
         components.append(
             IntersectionComponent(
                 (tuple(float(item) for item in witness),),
@@ -5090,6 +5228,14 @@ def plan_imprint(
             batch_plan = None
             result = _unsupported_imprint_result(
                 result, "member touches a flat face and the connection planner does not place that touch once")
+        if (batch_plan is not None and PLATE_CONTACT_WITHIN_TOLERANCE in result.diagnostics
+                and result.dimension is IntersectionDimension.POINT
+                and not all(any(math.dist(contact.position, component.witnesses[0]) <= geometry.tolerance.merge_length
+                                for contact in batch_plan.contacts) for component in result.components)):
+            # The planner has no contact there: applying would leave the member loose without a word.
+            batch_plan = None
+            result = _unsupported_imprint_result(
+                result, "member meets a plate within tolerance and the connection planner does not place that contact")
         classification_limitation = (
             _member_sheet_preflight_supported(
                 geometry, first_parent, second_parent, result

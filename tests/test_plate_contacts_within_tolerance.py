@@ -1,0 +1,399 @@
+"""Straight members that touch a flat plate where the exact clip, which has no tolerance, sees none (decision 279).
+
+The expected answers come from ``stations``: rational arithmetic on the stored coordinates, written apart from the
+product code. Model tolerance 1e-9.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from fractions import Fraction
+from math import isqrt
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, SheetTopologyPolicy
+from anygeometry.entities import OrientedEdge
+from anygeometry.errors import GeometryError
+from anygeometry.intersections import (IntersectionKind, apply_imprint, clip_line_to_face, plan_imprint,
+                                       query_intersection)
+from anygeometry.surfaces import Plane
+
+T = 1e-9
+SQUARE = [[(0, 0), (1, 0), (1, 1), (0, 1)]]
+HOLED = [[(0, 0), (4, 0), (4, 4), (0, 4)], [(1, 1), (1, 3), (3, 3), (3, 1)]]
+COMB = [[(0, 0), (5, 0), (5, 2), (4, 2), (4, 1), (3, 1), (3, 2), (2, 2), (2, 1), (1, 1), (1, 2), (0, 2)]]
+SHAPES = {"square": SQUARE, "holed": HOLED, "comb": COMB}
+
+
+# --- the independent calculation ------------------------------------------------------------------------------
+
+def _vec(point):
+    return tuple(Fraction(float(item)) for item in point)
+
+
+def _sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def _root(value):
+    if value <= 0:
+        return Fraction(0)
+    shift = max(0, 200 + value.denominator.bit_length() - value.numerator.bit_length())
+    return Fraction(isqrt((value.numerator << (2 * shift)) // value.denominator), 1 << shift)
+
+
+def _not_above_zero(a, b, c):
+    """The s with a s^2 + 2 b s + c <= 0, a > 0."""
+    if b * b < a * c:
+        return None
+    root = _root(b * b - a * c)
+    return (-b - root) / a, (-b + root) / a
+
+
+def _between(value, slope, low, high):
+    if slope == 0:
+        return (Fraction(-10**9), Fraction(10**9)) if low <= value <= high else None
+    return tuple(sorted(((low - value) / slope, (high - value) / slope)))
+
+
+def _meet(first, second):
+    if first is None or second is None or max(first[0], second[0]) > min(first[1], second[1]):
+        return None
+    return max(first[0], second[0]), min(first[1], second[1])
+
+
+def _near_side(start, vector, low, high):
+    parts = [_not_above_zero(_dot(vector, vector), _dot(vector, _sub(start, end)),
+                             _dot(_sub(start, end), _sub(start, end)) - Fraction(T)**2) for end in (low, high)]
+    side, offset = _sub(high, low), _sub(start, low)
+    size, first, slope = _dot(side, side), _dot(offset, side), _dot(vector, side)
+    a, b, c = (_dot(vector, vector) - slope * slope / size, _dot(vector, offset) - first * slope / size,
+               _dot(offset, offset) - first * first / size - Fraction(T)**2)
+    tube = _not_above_zero(a, b, c) if a else ((Fraction(-10**9), Fraction(10**9)) if c <= 0 else None)
+    parts = [item for item in (*parts, _meet(tube, _between(first, slope, 0, size))) if item is not None]
+    return (min(item[0] for item in parts), max(item[1] for item in parts)) if parts else None
+
+
+def _over(point, loops, normal):
+    drop = max(range(3), key=lambda k: abs(normal[k]))
+    i, j = [k for k in range(3) if k != drop]
+    height = _dot(_sub(point, loops[0][0]), normal) / _dot(normal, normal)
+    x, y = point[i] - height * normal[i], point[j] - height * normal[j]
+    inside = False
+    for loop in loops:
+        for a, b in zip(loop, loop[1:] + loop[:1]):
+            if (a[j] > y) != (b[j] > y) and x < (b[i] - a[i]) * (y - a[j]) / (b[j] - a[j]) + a[i]:
+                inside = not inside
+    return inside
+
+
+def stations(start, end, loops):
+    """The parts of the segment within T of the closed plate, as sorted parameter intervals."""
+    start, end = _vec(start), _vec(end)
+    vector, loops = _sub(end, start), [[_vec(point) for point in loop] for loop in loops]
+    outer, normal = loops[0], (0, 0, 0)
+    for a, b in zip(outer, outer[1:] + outer[:1]):
+        normal = tuple(x + y for x, y in zip(normal, _cross(_sub(a, outer[0]), _sub(b, outer[0]))))
+    sides = [side for loop in loops for side in zip(loop, loop[1:] + loop[:1])]
+    whole = (Fraction(0), Fraction(1))
+    found = [item for item in (_meet(_near_side(start, vector, *side), whole) for side in sides) if item is not None]
+    size = _root(_dot(normal, normal))
+    slab = _meet(_between(_dot(_sub(start, outer[0]), normal) / size, _dot(vector, normal) / size,
+                          -Fraction(T), Fraction(T)), whole)
+    if slab is not None:
+        cuts = {*slab}
+        for a, b in sides:
+            across = _cross(normal, _sub(b, a))
+            slope = _dot(vector, across)
+            if slope:
+                cut = -_dot(_sub(start, a), across) / slope
+                cuts |= {cut} if slab[0] <= cut <= slab[1] else set()
+        cuts = sorted(cuts)
+        for low, high in [*zip(cuts, cuts[1:])] or [(cuts[0], cuts[0])]:
+            if _over(tuple(p + (low + high) / 2 * v for p, v in zip(start, vector)), loops, normal):
+                found.append((low, high))
+    merged = []
+    for low, high in sorted(found):
+        if merged and low <= merged[-1][1]:
+            merged[-1][1] = max(high, merged[-1][1])
+        else:
+            merged.append([low, high])
+    return [(float(low), float(high)) for low, high in merged]
+
+
+# --- models ---------------------------------------------------------------------------------------------------
+
+def _place(name):
+    """A map from the plate's own axes to space."""
+    if name == "flat":
+        return lambda point: tuple(map(float, point))
+    turn, _r = np.linalg.qr(np.random.default_rng(11).normal(size=(3, 3)))
+    origin = np.array((1.0, -2.0, 0.5)) * {"tilted": 0.0, "far": 1.0e4}[name]
+    return lambda point: tuple(map(float, turn @ np.asarray(point, dtype=float) + origin))
+
+
+def _plate(model, shape, place, stored=True):
+    loops = [[place((x, y, 0)) for x, y in loop] for loop in shape]
+    rings = []
+    for loop in loops:
+        corners = [model.add_point(*point) for point in loop]
+        rings.append([model.add_line(corners[k], corners[(k + 1) % len(corners)]) for k in range(len(corners))])
+    origin = np.array(place((0, 0, 0)))
+    axes = [tuple(map(float, np.array(place(axis)) - origin)) for axis in ((1, 0, 0), (0, 1, 0))]
+    face = (model.add_face(rings[0], surface=Plane(tuple(origin), *axes)) if stored else model.add_face(rings[0]))
+    if len(rings) > 1:
+        with model.transaction():
+            model._put_entity("face", replace(model.faces[face], holes=tuple(
+                tuple(OrientedEdge(edge, True) for edge in ring) for ring in rings[1:])))
+    return face, loops
+
+
+def _line(model, start, end):
+    return model.add_line(model.add_point(*start), model.add_point(*end))
+
+
+def _ask(shape, start, end, place=None, stored=True):
+    """Kinds and stations of edge x face and member x sheet, in both directions, the second read backwards."""
+    place = place or _place("flat")
+    answers = []
+    for backwards in (False, True):
+        model = GeometryModel()
+        face, loops = _plate(model, shape, place, stored)
+        ends = [place(start), place(end)]
+        edge = _line(model, *(ends[::-1] if backwards else ends))
+        member = model.add_member([edge])
+        sheet = model.add_sheet([face], policy=SheetTopologyPolicy(connectivity="allow_disconnected"))
+        for pair in ((("edge", edge), ("face", face)), (("member", member), ("sheet", sheet))):
+            result = query_intersection(model, *pair)
+            spans = []
+            for item in result.components:
+                span = item.first_parameter_range
+                low, high = (span.lower, span.upper) if span is not None else item.first_parameter * 2
+                spans.append((1 - high, 1 - low) if backwards else (low, high))
+            answers.append((result, sorted(spans)))
+    return answers, stations(*ends, loops), float(np.linalg.norm(np.subtract(*ends)))
+
+
+def _check(shape, start, end, place=None, stored=True):
+    """Every answer names each place where the segment is within tolerance, and no other. Returns the kinds."""
+    answers, truth, length = _ask(shape, start, end, place, stored)
+    slack = 4 * T / length
+    for result, spans in answers:
+        assert result.classified, result.diagnostics
+        assert bool(spans) == (result.kind is not IntersectionKind.DISJOINT)
+        for low, high in truth:
+            here = [span for span in spans if span[0] <= high + slack and span[1] >= low - slack]
+            assert here, (result.kind, spans, truth)
+            if (high - low) * length > 1e-2:                    # runs along: all of it, not a part
+                assert min(span[0] for span in here) <= low + 1e-3 and max(span[1] for span in here) >= high - 1e-3
+        for low, high in spans:
+            assert any(low <= b + slack and high >= a - slack for a, b in truth), (result.kind, spans, truth)
+    return [result.kind for result, _spans in answers]
+
+
+# --- tests ----------------------------------------------------------------------------------------------------
+
+DIRECTIONS = ((.3, .1, .7), (-.2, .3, .9), (.11, -.07, .5), (.9, .4, .3), (-.6, -.2, .4), (.45, .33, 1.1))
+
+
+@pytest.mark.parametrize("place", ("flat", "tilted", "far"))
+def test_member_through_a_point_on_a_side_is_never_clear(place):
+    """The reported fault: 30 of these 60 members were certified DISJOINT."""
+    for y in (.1, .2, .3, .35, .4, .55, .7, .85, .9, .95):
+        for direction in DIRECTIONS[:: 1 if place == "flat" else 3]:
+            point, step = np.array((1.0, y, 0.0)), np.array(direction)
+            assert IntersectionKind.DISJOINT not in _check(SQUARE, point - step, point + step, _place(place))
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_corners_and_sides_of_holes_and_teeth(shape):
+    for place in ("flat", "tilted"):
+        for loop in SHAPES[shape]:
+            for k, corner in enumerate(loop[:6]):
+                step, following = np.array(DIRECTIONS[k % 6]), loop[(k + 1) % len(loop)]
+                for share in (0.0, 0.37):
+                    point = np.array([*(np.array(corner) * (1 - share) + np.array(following) * share), 0.0])
+                    kinds = _check(SHAPES[shape], point - step, point + .6 * step, _place(place))
+                    assert IntersectionKind.DISJOINT not in kinds
+
+
+@pytest.mark.parametrize("beside, contact", ((-3.0, True), (-.9, True), (.5, True), (.9, True), (1.1, False), (3.0, False)))
+def test_tolerance_counts_from_the_side(beside, contact):
+    """``beside`` tolerances outside a side of the plate, and of its hole."""
+    for shape, x in ((SQUARE, 1 + beside * T), (HOLED, 1 + beside * T)):
+        for place in ("flat", "tilted", "far"):
+            kinds = _check(shape, (x, 1.7 if shape is HOLED else .4, -.5), (x, 1.7 if shape is HOLED else .4, .8),
+                           _place(place))
+            assert (IntersectionKind.DISJOINT not in kinds) is contact
+
+
+@pytest.mark.parametrize("slope", (1e-1, 1e-3, 1e-5))
+def test_member_that_ends_on_the_plate_at_a_flat_angle(slope):
+    """Tolerance is a distance from the plate, not a length along the member."""
+    for height in (0.0, .5 * T, -.5 * T):
+        for place in ("flat", "tilted", "far"):
+            kinds = _check(SQUARE, (.4, .5, height), (1.7, .8, height + slope), _place(place))
+            assert IntersectionKind.DISJOINT not in kinds
+    assert set(_check(SQUARE, (.4, .5, 1.5 * T), (1.7, .8, slope))) == {IntersectionKind.DISJOINT}
+
+
+def test_member_along_a_side():
+    """Along a side the answer covers all of it, however rounding has moved the two."""
+    for place in ("flat", "tilted", "far"):
+        for beside in (0.0, .5 * T, -.5 * T):
+            for start, end in ((-.3, 1.4), (.2, .7)):
+                kinds = _check(SQUARE, (1 + beside, start, 0), (1 + beside, end, 0), _place(place))
+                assert set(kinds) <= {IntersectionKind.OVERLAP_CURVE, IntersectionKind.CONTAINED}
+        _check(COMB, (-1, 2 + .5 * T, 0), (6, 2 + .5 * T, 0), _place(place))
+        assert set(_check(SQUARE, (1 + 3 * T, -.3, 0), (1 + 3 * T, 1.4, 0), _place(place))) == {IntersectionKind.DISJOINT}
+
+
+def test_member_in_the_plane_that_passes_a_corner():
+    for place in ("flat", "tilted"):
+        for step in ((1, -.3), (1, -1), (.2, -1)):
+            step = np.array((*step, 0.0))
+            corner = np.array((1.0, 1.0, 0.0))
+            assert IntersectionKind.DISJOINT not in _check(SQUARE, corner - step, corner + .7 * step, _place(place))
+
+
+def test_long_member_that_is_parallel_by_angle_only():
+    """2e-9 over 30 m is parallel to the clip, which then looks at the first end alone."""
+    for heights in ((1.5 * T, -.5 * T), (-.5 * T, 1.5 * T)):
+        answers, truth, _length = _ask(SQUARE, (-14, .5, heights[0]), (16, .5, heights[1]))
+        assert truth and all(result.kind is not IntersectionKind.DISJOINT for result, _spans in answers)
+    # Through the plane, too flat to name a point: refused, not clear.
+    answers, truth, _length = _ask(SQUARE, (-14, .5, 1.4 * T), (16, .5, -1.4 * T))
+    assert truth and not any(result.classified for result, _spans in answers)
+
+
+def test_what_storing_the_coordinates_cannot_decide_is_refused():
+    """7e6 m from the origin a coordinate is stored to 1e-9: beside the side nothing is certified."""
+    model = GeometryModel()
+    origin = 7.0e6
+    corners = [model.add_point(origin + x, y, 0) for x, y in SQUARE[0]]
+    face = model.add_plate(corners)
+    step = float(np.spacing(origin + 1))
+    for count, expected in ((0, True), (1, True), (2, None), (3, None), (8, False)):
+        x = origin + 1 + count * step
+        result = query_intersection(model, ("edge", _line(model, (x, .4, -.5), (x, .4, .8))), ("face", face))
+        if expected is None:
+            assert not result.classified and result.diagnostics == ("plate_contact_within_tolerance_undecided",)
+        else:
+            assert (result.kind is not IntersectionKind.DISJOINT) is expected and result.classified
+
+
+def test_quad_that_is_not_quite_flat():
+    """A quad with one corner lifted by 1e-8 goes to the planar clip, on a plane fitted to it; never certified clear."""
+    corners = np.array(((0, 0, 0), (1, 0, 0), (1, 1, 1e-8), (0, 1, 0)))
+    for u, v in ((.3, .4), (.8, .15), (1.0, .4), (.35, 0.0)):
+        weights = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
+        point = sum(weight * corner for weight, corner in zip(weights, corners))
+        for slope in (1.0, 1e-2, 1e-4):
+            for backwards in (False, True):
+                model = GeometryModel()
+                ids = [model.add_point(*map(float, corner)) for corner in corners]
+                face = model.add_face([model.add_line(ids[k], ids[(k + 1) % 4]) for k in range(4)])
+                ends = [tuple(map(float, point)), tuple(map(float, point + (1.1, .3, slope)))]
+                member = model.add_member([_line(model, *(ends[::-1] if backwards else ends))])
+                result = query_intersection(model, ("member", member), ("face", face))
+                assert result.kind is not IntersectionKind.DISJOINT
+    lifted = [(.4, .5, 5e-8), (1.5, .7, 1e-2)]
+    assert query_intersection(model, ("member", model.add_member([_line(model, *lifted)])),
+                              ("face", face)).kind is IntersectionKind.DISJOINT
+
+
+def test_plate_that_takes_its_shape_from_its_edges():
+    """``edge`` x ``face`` raised a GeometryError for every contact with such a plate."""
+    for x in (.4, 1.0):
+        kinds = _check(SQUARE, (x - .3, .3, -.7), (x + .3, .5, .7), _place("tilted"), stored=False)
+        assert IntersectionKind.DISJOINT not in kinds
+
+
+def test_what_the_clip_reports_is_kept():
+    """A contact inside the plate, along it or clear of it comes from the clip alone, bit for bit."""
+    model = GeometryModel()
+    face, _loops = _plate(model, SQUARE, _place("tilted"))
+    place = _place("tilted")
+    for start, end in (((.2, .3, -.4), (.5, .6, .9)), ((-.5, .4, 0), (1.5, .5, 0)), ((.2, .2, 0), (.6, .7, 0))):
+        start, end = np.array(place(start)), np.array(place(end))
+        length = float(np.linalg.norm(end - start))
+        clipped = clip_line_to_face(model, face, start, (end - start) / length)
+        member = model.add_member([_line(model, tuple(start), tuple(end))])
+        result = query_intersection(model, ("member", member), ("face", face))
+        assert "plate_contact_within_tolerance" not in result.diagnostics
+        for item, raw in zip(result.components, clipped.components, strict=True):
+            if raw.first_parameter is not None:
+                assert item.witnesses[0] == tuple(start + raw.first_parameter[0] / length * (end - start))
+            else:
+                assert item.first_parameter_range.lower == max(0.0, raw.first_parameter_range.lower) / length
+
+
+def _seam():
+    model = GeometryModel()
+    grid = {(x, y): model.add_point(x, y, 0) for x in range(3) for y in range(2)}
+    shared = model.add_line(grid[1, 0], grid[1, 1])
+    faces = []
+    for x in (0, 1):
+        sides = [model.add_line(grid[x, 0], grid[x + 1, 0]), shared, model.add_line(grid[x + 1, 1], grid[x, 1]), shared]
+        if x == 0:
+            sides[3] = model.add_line(grid[0, 1], grid[0, 0])
+        else:
+            sides[1] = model.add_line(grid[2, 0], grid[2, 1])
+        faces.append(model.add_face(sides, surface=Plane((x, 0, 0), (1, 0, 0), (0, 1, 0))))
+    return model, model.add_sheet(faces)
+
+
+def test_member_through_a_seam_is_reported_once():
+    """The clip gives the point to the plate that rounding picks; the other plate does not add it again."""
+    for direction in DIRECTIONS:
+        model, sheet = _seam()
+        point, step = np.array((1.0, .35, 0.0)), np.array(direction)
+        member = model.add_member([_line(model, tuple(point - step), tuple(point + step))])
+        result = query_intersection(model, ("member", member), ("sheet", sheet))
+        assert result.kind is IntersectionKind.CROSS and len(result.components) == 1
+        assert "plate_contact_within_tolerance" not in result.diagnostics
+
+
+def test_connecting_one_pair():
+    """A member through a side is attached; a contact that the planner leaves out stops with an error."""
+    for y in (.1, .2, .3, .4):
+        for direction in DIRECTIONS[:3]:
+            model = GeometryModel()
+            face, _loops = _plate(model, SQUARE, _place("flat"))
+            sheet = model.add_sheet([face])
+            point, step = np.array((1.0, y, 0.0)), np.array(direction)
+            member = model.add_member([_line(model, tuple(point - step), tuple(point + step))])
+            plan = plan_imprint(model, ("member", member), ("sheet", sheet), policy="connect")
+            apply_imprint(model, plan, policy="connect")
+            assert len(model.attachments) == 1
+    model = GeometryModel()
+    face, _loops = _plate(model, SQUARE, _place("flat"))
+    sheet = model.add_sheet([face])
+    member = model.add_member([_line(model, (.4, .5, .5 * T), (1.2, .6, .1))])
+    plan = plan_imprint(model, ("member", member), ("sheet", sheet), policy="connect")
+    with pytest.raises(GeometryError, match="does not place that contact"):
+        apply_imprint(model, plan, policy="connect")
+
+
+def test_random_members_against_the_exact_calculation():
+    rng = np.random.default_rng(20261224)
+    for index in range(160):
+        shape = list(SHAPES.values())[index % 3]
+        loop = shape[rng.integers(len(shape))]
+        k = rng.integers(len(loop))
+        a, b = np.array(loop[k], dtype=float), np.array(loop[(k + 1) % len(loop)], dtype=float)
+        side = (b - a) / np.linalg.norm(b - a)
+        point = np.array((*(a + rng.choice((0.0, rng.random())) * (b - a)), 0.0))
+        point += np.array((side[1], -side[0], 0.0)) * T * rng.choice((-3, -.5, 0, 0, .5, .9, 1.1, 3))
+        step = rng.normal(size=3) * (1, 1, rng.choice((0.0, 1.0, 1e-3)))
+        start = point if rng.random() < .3 else point - step
+        _check(shape, start, point + rng.uniform(.3, 2) * step, _place(("flat", "tilted", "far")[rng.integers(3)]))
