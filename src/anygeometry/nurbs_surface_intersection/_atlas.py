@@ -46,7 +46,8 @@ __all__ = ["run_atlas"]
 _SAMPLE = 16
 _SEPARATION_AT = 64
 # Cells visited after the first point where an edge meets a knot line. A query without curve ends on knot lines is refused
-# there, so this limit takes no answer away. Certified pairs needed up to 434, and 750 are about 7 seconds.
+# there, so this limit takes no answer away. 750 cells are about 7 seconds. Pipes, bows and surfaces of 16 x 16 spans needed
+# up to 562 to be certified; surfaces of 32 x 32 spans can need more and are refused.
 _PAST_KNOT_LINE = 750
 
 

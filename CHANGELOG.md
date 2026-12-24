@@ -13,8 +13,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14 of
   1,500 queries with random partial pipes needed 2.1 to 6.6 s instead of 0.05 to 2.6 s. The search goes on for at most 750
   cells past the first such point; then the pair is refused with `the search was stopped 750 cells after a point where an
-  edge meets a knot line`. Pairs that were certified or disjoint give the same result bit for bit (compared: 1,200 random queries, of which 715
-  had an answer before).
+  edge meets a knot line`. Fine surfaces can reach this limit: pairs with a surface of 16 x 16 spans were certified, some
+  with 32 x 32 spans are refused. Pairs that were certified or disjoint give the same result bit for bit (compared:
+  1,200 random queries, of which 715 had an answer before).
 - **Changed result:** some certified intersection curves of NURBS surfaces could not be evaluated, saved or loaded, and
   `query_intersection` answered `UNCLASSIFIED` for them. This happened when a surface with a cropped parameter range ended
   the curve inside a knot span ("the box of segment ... passes a knot line"), and when the box of an end point was wide

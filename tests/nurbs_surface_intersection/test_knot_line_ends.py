@@ -285,6 +285,14 @@ def test_the_limit_counts_from_the_first_point_on_the_knot_line(name, monkeypatc
         assert ask(first, second).status is status
 
 
+@pytest.mark.parametrize('order', [0, 1])
+def test_a_single_point_on_the_knot_line_starts_the_limit(order, monkeypatch):
+    monkeypatch.setattr(_atlas, '_PAST_KNOT_LINE', 0)
+    pair = (roof(), above()) if order else (above(), roof())
+    result = ask(*pair)
+    assert result.status is IntersectionStatus.UNCLASSIFIED and LIMIT in result.reason and not result.atlas.covered
+
+
 def test_the_limit_never_starts_without_a_point_on_a_knot_line(monkeypatch):
     monkeypatch.setattr(_atlas, '_PAST_KNOT_LINE', 0)
     for make in (lambda: (bow(), half_deck()), cropped_corner):          # both end in a corner
