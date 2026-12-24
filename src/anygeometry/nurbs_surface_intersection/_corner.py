@@ -33,6 +33,8 @@ ON_KNOT_LINE = ("an edge meets a knot line in a point of both surfaces, and whet
                 "is not decided")
 _FINE = Fraction(1, 1 << 70)            # two edges closer than this are not ordered
 _NARROWEST = Fraction(1, 1 << 30)       # least padding of the free interval: a cell may be a mere point
+_TRIES = 16                             # undecided proofs in one query before the proof is tried less often
+_STEEPEST = 1 << 100                    # another coordinate is a better choice for the free one
 
 
 class Face(NamedTuple):
@@ -99,7 +101,10 @@ def _proof_box(pair, cell, clips, edges, free):
         if k == free:
             region.append(phi)
             continue
-        slope = Fraction(abs(float(tangent[k].lo/tangent[free].lo)))    # a proposal: short numbers are enough
+        slope = abs(tangent[k].lo/tangent[free].lo)
+        if slope > _STEEPEST:
+            return None
+        slope = Fraction(float(slope))          # a proposal: short numbers are enough
         reach = slope*(phi[1]-phi[0])*Fraction(3, 2)+max(high-low, tube/4)/2
         region.append((low-reach if (k, 0) in edges else max(clips[k][0], low-reach),
                        high+reach if (k, 1) in edges else min(clips[k][1], high+reach)))
@@ -305,12 +310,16 @@ class Corners:
     proof is tried on a cell that touches faces in two coordinates, and is
     used from the moment it finds an end on two faces. No box that is cut at
     the edges can hold that point, so the query could only refuse without it.
+    Where many proofs decide nothing, a point that nothing can prove is near:
+    then only every fourth cell is tried, with one free coordinate, and the
+    cells that cannot be split.
     """
 
     def __init__(self, first, second, mode, tick):
         self.surfaces, self.mode, self.tick = (first, second), mode, tick
         self.active = False
         self.settled = {}               # spans: cells whose curve has no such end
+        self.undecided = self.passed = 0
 
     def edges(self, spans, clips):
         """The bounds of a span that are edges of a surface."""
@@ -335,9 +344,15 @@ class Corners:
                              or not self.may_end(pair, cell, touched, edges)):
                 return None
             order = order if last else order[:1]
+        if not last and self.undecided >= _TRIES:
+            self.passed += 1
+            if self.passed % 4:
+                return None
+            order = order[:1]
         for free in order:
             proof = prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
             if proof.kind == "undecided":
+                self.undecided += 1
                 continue
             if self.active or last or self.certain(proof):
                 self.active = True

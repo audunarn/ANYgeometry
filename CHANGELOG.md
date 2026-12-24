@@ -16,7 +16,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   refusals:** four reasons are new: `the surfaces touch in a single point where edges meet`, `the surfaces meet in a
   single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
   knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of
-  both surfaces, and whether a curve ends there is not decided`. A refusal can take up to 0.5 s longer than before.
+  both surfaces, and whether a curve ends there is not decided`. A refusal can take longer than before, because the
+  query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, and 2.1 s for two pipes of equal
+  radius, whose two curves cross each other.
 - **Changed result:** a member query now answers a straight edge against faces that straight-line clipping
   refused, and no longer leaves them out of a complete answer. Answered: a `Plane` face with arc, spline or
   elliptic arc trim; a `Cylinder` face bounded by rulings and circles about its axis; a ruled or Coons face with

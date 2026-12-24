@@ -323,6 +323,23 @@ def test_a_pair_that_needs_no_corner_proof_is_answered_without_it(monkeypatch, n
     assert (with_proof.atlas, with_proof.descriptor_digest) == (without.atlas, without.descriptor_digest)
 
 
+def test_a_pair_that_stays_undecided_does_not_try_the_proof_in_every_cell(monkeypatch):
+    """An edge that lies on the other surface: no cell along it can be decided."""
+    tried, prove = [], _corner.prove
+    monkeypatch.setattr(_corner, 'prove', lambda *args, **options: tried.append(None) or prove(*args, **options))
+    result = ask(*REFUSED['an edge lies on the other surface'][0]())
+    assert result.status is IntersectionStatus.UNCLASSIFIED and 0 < len(tried) <= 25
+
+
+def test_the_surfaces_are_only_evaluated_inside_their_edges(monkeypatch):
+    """The proof boxes pass the edges, but the bounds of the curve come from the surfaces themselves."""
+    boxes, hull = [], _atlas._Surface.hull
+    monkeypatch.setattr(_atlas._Surface, 'hull', lambda self, box: boxes.append(box) or hull(self, box))
+    result = ask(bow(), deck())
+    assert any(low < 0 or high > 1 for w in result.atlas.witnesses for low, high in w.region)
+    assert all(0 <= low <= high <= 1 for box in boxes for low, high in box)
+
+
 def test_the_witness_limit_and_cancellation_hold_with_the_corner_proof():
     from types import SimpleNamespace
     first, second = bow(), deck()
@@ -536,3 +553,12 @@ def test_the_route_changes_only_for_an_end_on_two_edges(start, used, monkeypatch
     assert bool(corners.settled) != used
     corners.active = True
     assert corners.at_cell(pair, spans, cell, clips, (2, 0, 1), False).kind == 'graph'
+
+
+def test_surfaces_of_very_different_size_leave_the_cell_undecided():
+    """The slope of the curve in local coordinates is beyond the largest float."""
+    size = 2.**500
+    wide = NurbsSurface(1, 2, knots(1), knots(2), tuple(((x, 0., 0.), (x, .5, .125), (x, 1., 0.)) for x in (0., size)))
+    narrow = plane(tuple(((x, y, -1.), (x, y, 1.)) for x, y in ((1/size, .25), ((1+2.**-52)/size, .75))))
+    cell = ((Q(0), 2/Q(size)**2), (Q(1, 4), Q(3, 4)), (Q(0), Q(1)), (Q(1, 2), Q(5, 8)))
+    assert prove_cell(wide, narrow, cell, 0).kind == 'undecided'
