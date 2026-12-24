@@ -2407,7 +2407,7 @@ def qualified_curve_face(
 
 
 def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, extent):
-    """The answer for a spline and a cylinder face, or ``None`` where samples must be asked as for other curves.
+    """The answer for a spline and a cylinder face; samples do not answer for it.
 
     ``certified`` is the answer from the exact places where the curve passes through the cylinder, ``kinds`` names each.
     It stands if it has the proved contacts, each once and rightly named. A contact at a side of the face is a
@@ -2416,10 +2416,6 @@ def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, exte
 
     try:
         exact, reason = quadric_contacts(model, edge.id, face.id, tolerance), None
-    except CurveQuadricBoxRefusal as error:
-        if not _follows_cylinder(model, edge, face, tolerance):
-            return None
-        exact, reason = None, str(error)
     except CurveQuadricRefusal as error:
         exact, reason = None, str(error)
     if exact is None and reason is None:

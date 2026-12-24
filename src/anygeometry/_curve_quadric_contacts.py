@@ -666,7 +666,8 @@ def _between(one, other, starts, ends):
 class QuadricContact:
     """One contact, between ``lower`` and ``upper`` where a sample of it can lie.
 
-    ``at_side`` says that it is within tolerance of a side of the face; it is known for a spline on a cylinder only.
+    ``at_side`` says that its foot on the surface is within tolerance of a side of the face; it is known for a spline
+    on a cylinder only.
     """
 
     kind: IntersectionKind
@@ -886,8 +887,12 @@ class _Query:
         raise CurveQuadricRefusal("a contact is too close to the tolerance from a side of the face")
 
     def at_side(self, parameter: float) -> bool:
-        point = self.point(parameter)
-        return self.sides.near(point, point, self.rounding, self.band)[1] <= self.band
+        """Whether the foot on the cylinder of a contact is within tolerance of a side."""
+
+        away = self.point(parameter) - self.support.base
+        out = away - (away @ self.support.unit) * self.support.unit
+        foot = self.support.base + (away - out) + out * (float(self.support.radius) / float(np.linalg.norm(out)))
+        return self.sides.near(foot, foot, self.rounding, self.band)[1] <= self.band
 
     def belongs(self, end: float, groups) -> float:
         """How far from a touching end, in the curve's parameter, the contact of that end goes.

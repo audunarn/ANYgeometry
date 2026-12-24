@@ -125,6 +125,20 @@ def test_a_passage_at_a_side_has_one_name_whatever_the_degree_or_frame(degree, r
     assert sorted(found) == ["cross", "disjoint"]
 
 
+@pytest.mark.parametrize("height", [0.0, 0.5, 0.9])
+@pytest.mark.parametrize("off, kind", [(0.0, "touch_point"), (0.6, "touch_point"), (0.9, "touch_point"), (1.2, "tangent")])
+def test_a_touch_at_a_side_is_named_by_its_foot_on_the_pipe(off, kind, height):
+    # The curve crosses the ring z = 0 slantwise; its lowest point is ``off`` tolerances past it, ``height`` off the pipe.
+    model, face = pipe()
+    foot = on_pipe(0.8, off * TOLERANCE, 1.0 + height * TOLERANCE)
+    normal, along = on_pipe(0.8, 0.0), np.array((-0.8 * math.sin(0.8), 0.8 * math.cos(0.8), 0.6))
+    ends = [foot + side * 0.5 * along + 0.2 * normal for side in (-1.0, 1.0)]
+    points = (ends[0], 2.0 * foot - 0.5 * (ends[0] + ends[1]), ends[1])
+    for degree in (2, 5):
+        result, places = ask(model, face, raised(points, degree))
+        assert result.kind.value == kind and places == [pytest.approx(0.5, abs=1e-3)]
+
+
 def test_a_spline_in_the_pipe_is_left_to_the_exact_route(monkeypatch):
     model, face = pipe(5.0)
     monkeypatch.setattr(curved_intersections, "quadric_contacts", lambda *args: pytest.fail("the curve is in the face"))
@@ -216,6 +230,19 @@ def test_splines_at_a_weld_line_are_answered(joint, degree, reverse):
         assert result.kind.value == "touch_point" and places == [pytest.approx(0.0, abs=1e-15)]
         above = [point + 0.01 * normal for point in points]
         assert ask(model, face, above, reverse)[0].kind.value == "disjoint"
+
+
+def test_a_side_with_only_bounds_refuses_a_spline_and_is_not_sampled(joint, monkeypatch):
+    def refuse(*args):
+        raise contacts.CurveQuadricBoxRefusal("only bounds")
+
+    monkeypatch.setattr(curved_intersections, "quadric_contacts", refuse)
+    monkeypatch.setattr(curved_intersections, "_curve_surface_samples", lambda *args, **kwargs: pytest.fail("sampled"))
+    model, ((face, side), *_rest) = joint
+    foot = np.asarray(model.evaluate_edge_many(side, [0.4]))[0]
+    result, places = ask(model, face, (0.5 * foot, foot, 1.5 * foot))
+    assert result.kind.value == "unclassified" and not places
+    assert result.diagnostics == (contacts.CURVE_QUADRIC_CONTACT_REFUSED, "only bounds")
 
 
 def test_a_spline_fitted_to_a_weld_line_does_not_take_long(joint, monkeypatch):

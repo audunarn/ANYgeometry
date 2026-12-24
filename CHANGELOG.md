@@ -80,7 +80,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   `TANGENT`. A curve that stays within tolerance of the pipe over its whole length and meets the face is `UNCLASSIFIED`,
   unless the one place where it passes through is its only contact. Splines of degree 4 to 20, and splines against a face
   with a weld line, were always refused and are now answered; a higher degree is still refused. The reasons to refuse are
-  those above, reached sooner for a spline that runs along a weld line. An answer that already had these contacts,
+  those above, reached sooner for a spline that runs along a weld line, and samples never answer for it. An answer that already had these contacts,
   rightly named, is unchanged. A spline that meets a cylinder face at one of its sides is a `TOUCH_POINT` there, as
   before, now for every degree and position of the pipe; other curves, and splines on a cone, are `CROSS` there.
   A proved contact of a spline with a cylinder or cone is no longer refused where the spline has no direction, as at a
