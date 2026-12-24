@@ -222,6 +222,36 @@ def test_counting_copies():
     assert two.count(.4, .5, .3, .4) == 2 and two.count(.21, .29, .3, .4) == 1
 
 
+@pytest.mark.parametrize("name", ("plain", "two and two arcs", "across the seam, tilted, negative", "nearly a full turn"))
+def test_a_query_level_with_a_corner_of_the_counted_polygon(name):
+    """The corners are rounded heights: at, just below and just above each, the count is that a little further away."""
+    domain, world = _domain(base.SHAPES[name])
+    shape = base.SHAPES[name]
+    cover = _warm(domain, world, (shape.get("first", .3)+shape.get("last", 1.4))/2)
+    rows, asked = [row for copy in cover.copies for row in copy], 0
+    for height in {height for row in rows for height in row[4:]}:
+        for v in (height, math.nextafter(height, math.inf), math.nextafter(height, -math.inf)):
+            for k in range(0, 101):
+                found, near = cover.count(k/100, k/100, v, v), [cover.count(k/100, k/100, v+d, v+d) for d in (1e-9, -1e-9)]
+                if found is not None and None not in near:
+                    assert [found]*2 == near, (height, v, k)
+                    asked += 1
+    assert asked > 300
+
+
+def test_a_station_far_off_the_chart_is_walked(monkeypatch):
+    """Its height in the chart is no binary64 number."""
+    model, face, world = base.panel(radius=.4, height=.5, levels=(.1, .4), slopes=(0., 0.))
+    domain = ma.MaterialDomain.from_model(model, face)
+    curve = LinePath((.2, .1, 1.7e308), (.2, .2, 1.7e308))
+    expected = _walked(monkeypatch, domain, curve)
+    assert [_ask(domain, curve) for _ in range(3)] == [expected]*3
+    use = lc.StationCover.of(domain, Fraction(TOLERANCE))
+    far = Box(Fraction(1, 4), Fraction(1, 4)), Box(Fraction(10)**309, Fraction(10)**309)
+    use.walked(far, far, Fraction(0), True, False)
+    assert use.answer(far, far, Fraction(0), True) is None
+
+
 def test_a_point_in_two_copies_is_left_to_the_walk(monkeypatch):
     domain, world = _domain({})
     _warm(domain, world)

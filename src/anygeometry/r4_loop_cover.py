@@ -86,7 +86,9 @@ answers are served, once one walk on the loop has given an answer that the boxes
 
 - The query's box meets no row in any chart copy. All its points are then off the band and in one component of the complement of
   the chain, so the count at one of them is the count at all: one copy holds it, Interior; none does, Exterior (the copies left
-  out do not reach ``0 <= u <= 1``, where the query must lie); more, the walk is asked.
+  out do not reach ``0 <= u <= 1``, where the query must lie); more, the walk is asked. The polygon counted has the rounded
+  heights as its corners: two neighbouring rows share a corner and its one rounded height, and both hold it (the pads), so
+  it is a closed polygon in the rows, and a query level with a corner meets both or neither of the two crossings there.
 - A span has an exact point within ``tolerance/2`` of a point of the box, and ``error`` and the box's size add at most
   ``tolerance/4``: the whole query is within ``tolerance`` of the trim, Boundary.
 
@@ -127,6 +129,8 @@ _VISITS = 4096
 #: The work limits at import: under other limits a walk may refuse, so nothing is served. (The walk's own visit limit is a
 #: literal; ``_CLEARANCE_VISITS`` is the clearance walk's, watched with it.)
 _LIMITS = _predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS
+#: Chart numbers of a station from this size on are left to the walk (they may not be binary64 numbers at all).
+_FAR = 1 << 20
 _VECTORS = ("origin", "axis", "radial_direction", "circumferential_direction")
 _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
 
@@ -458,8 +462,8 @@ class StationCover:
 
     def answer(self, uv, published, error, boundary):
         """The proved answer for every point of both boxes within ``error``; None: not decided here (ask the walk)."""
-        kept = self.bound._memo.get(("stations", self.tolerance))
-        if not kept:
+        kept, query = self.bound._memo.get(("stations", self.tolerance)), _query(uv, published)
+        if not kept or query is None:
             return None
         if type(kept[0]) is not LoopCover:
             parts = loop_parts(self.domain, self.tolerance, False)
@@ -469,15 +473,17 @@ class StationCover:
                 return None
             kept = self._confirm(cover, *kept)
         cover, confirmed = kept or (None, False)
-        return self._decide(cover, _query(uv, published), error, boundary) if confirmed else None
+        return self._decide(cover, query, error, boundary) if confirmed else None
 
     def walked(self, uv, published, error, boundary, answer):
         """A walk has given ``answer``."""
-        kept = self.bound._memo.get(("stations", self.tolerance))
+        kept, query = self.bound._memo.get(("stations", self.tolerance)), _query(uv, published)
+        if query is None:
+            return
         if kept is None:
-            self._keep((_query(uv, published), (error, boundary), answer))
+            self._keep((query, (error, boundary), answer))
         elif kept and type(kept[0]) is LoopCover and not kept[1]:
-            self._confirm(kept[0], _query(uv, published), (error, boundary), answer)
+            self._confirm(kept[0], query, (error, boundary), answer)
 
     def _confirm(self, cover, query, asked, answer):
         made = self._decide(cover, query, *asked)
@@ -498,8 +504,10 @@ class StationCover:
 
 
 def _query(uv, published):
-    """The binary64 box ``(u low, u high, v low, v high)`` around the two lifts of a station."""
+    """The binary64 box ``(u low, u high, v low, v high)`` around the two lifts of a station, or None far off the chart."""
     u, v = uv if published is None or published is uv else _hull(uv, published)
+    if not -_FAR < u.lo <= u.hi < _FAR or not -_FAR < v.lo <= v.hi < _FAR:
+        return None
     return _outward(u.lo, False), _outward(u.hi, True), _outward(v.lo, False), _outward(v.hi, True)
 
 
