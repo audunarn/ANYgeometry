@@ -347,8 +347,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   NURBS-curve edges are refused before it and are aggregated as before. The audits still block such face pairs and attachments and now name
   this refusal instead of the captured `AttributeError`. `face_local_uv`, `face_support_local_uv`, `face_local_uv_many` and
   `project_to_face` raise `GeometryError`. No call that returned a geometric answer before changes.
-- New `anygeometry.mcp_provider`: the `geometry` domain for the `anymcp` host, registered as an
-  `anymcp.providers` entry point. It wraps the automation protocol.
+- New `anygeometry.mcp_provider`: the `geometry` domain for the `anyxmcp` host, registered as an
+  `anyxmcp.providers` entry point. It wraps the automation protocol.
 - `select_entities` compares a requested cardinality with the number of entities found, not with the number
   left after the cut at 1000.
 - Plane faces trimmed by lines and curves of NURBS surfaces that lie in the plane (`CurveOnSurface` edges, e.g. a bulkhead along
