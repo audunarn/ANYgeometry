@@ -4958,7 +4958,7 @@ def _touches_placed_once(geometry, result: IntersectionResult, batch_plan) -> bo
     return not placed
 
 
-def _left_loose(geometry, member_id: int, material, components) -> bool:
+def _left_loose(geometry, member_id: int, material, components, *, member_first: bool) -> bool:
     """Whether some contact of a member with a plate has no attachment to that plate, or a stretch only in part."""
 
     resolved = geometry.resolve_handle(material).resolved
@@ -4980,8 +4980,8 @@ def _left_loose(geometry, member_id: int, material, components) -> bool:
     attached = sorted((item.member_range.start, item.member_range.end) for item in geometry.attachments.values()
                       if item.source_kind == "member" and item.source_id == member_id and on_plate(item))
     for component in components:
-        place = component.first_parameter_range
-        low, high = (place.lower, place.upper) if place is not None else component.first_parameter * 2
+        place = _range_from_component(component, first=member_first)
+        low, high = place.start, place.end
         reached = low if any(start <= low + slack and end >= low - slack for start, end in attached) else -math.inf
         for start, end in attached:
             if start <= reached + slack:
@@ -7278,10 +7278,8 @@ def apply_imprint(
             def accept(candidate):
                 # The planner has its own tolerant decisions and may not connect such a contact: never leave the
                 # member loose without a word.
-                member, plate = plan.first_parent, plan.second_parent
-                if member.kind != "member":
-                    member, plate = plate, member
-                if _left_loose(candidate, member.id, plate, plan.result.components):
+                member, plate, member_first = _member_and_target(plan)
+                if _left_loose(candidate, member.id, plate, plan.result.components, member_first=member_first):
                     raise GeometryError("member meets a plate within tolerance and the connection planner does not "
                                         "place that contact")
         application = apply_intersections(geometry,plan.batch_plan,policy=normalized_policy,_accept=accept)

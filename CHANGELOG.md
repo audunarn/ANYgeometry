@@ -9,13 +9,17 @@ All notable user-visible changes to ANYgeometry are documented here.
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage
   through its plane, the distance in space to the closed face now decides. Also found: a curve that ends beside a side
   and comes within tolerance of it further on, and a curve that goes through the plane beside a side and grazes it.
-  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. Such a
-  contact carries the diagnostic `plate_contact_within_tolerance`: connecting the member attaches it there or stops with
-  an error. Refused (`curve_plane_contact_refused`) instead of certified clear is a curve that rounding does not
-  separate from the tolerance itself, as happens from coordinates of about 1e5, and one that keeps within some
-  tolerances beside a curved side for a long way. Only for sides that are lines, `LineRange`s, splines, arcs or
+  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. On a plate
+  with a round outer side it also finds the contacts just inside that side, in the strip that the chords of the trim cut
+  off (up to about 0.2 % of the radius). Such a contact carries the diagnostic `plate_contact_within_tolerance`:
+  connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
+  instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
+  of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
+  long way. Only for sides that are lines, `LineRange`s, splines, arcs or
   elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside
   the face, and ends on its side is still answered `disjoint`.
+- Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
+  within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.

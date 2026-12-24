@@ -351,6 +351,9 @@ class _Material:
         self.axes = np.vstack((first, np.cross(unit, first)))
         face = model.faces[face_id]
         self.loops = [self._chords(loop) for loop in (face.loop, *face.holes)]
+        # The arithmetic from a stored point to a distance in the plane: it goes by the size of the plate.
+        self.rounding = 8.0 * float(np.finfo(float).eps) * (
+            tolerance + max(float(np.abs(rows[:, :4]).max()) for rows in self.loops))
 
     @staticmethod
     def covers(model, face_id: int) -> bool:
@@ -424,6 +427,7 @@ class _Material:
 
         here = self.axes @ (point - self.origin)
         self._refine(here, within)
+        rounding += self.rounding
         low, high = 0.0, 0.0
         for index, rows in enumerate(self.loops):
             distance = _to_segments(here, rows[:, :2], rows[:, 2:4])
@@ -445,6 +449,7 @@ class _Material:
         start, end = self.axes @ (first - self.origin), self.axes @ (last - self.origin)
         self._refine(start)
         self._refine(end)
+        off, rounding = off + self.rounding, rounding + self.rounding
         low, run = 0.0, end - start
         for index, rows in enumerate(self.loops):
             if _surrounds(rows, start) == (index == 0):
@@ -482,8 +487,11 @@ class _Material:
         run, side, gap = end - start, other - one, start - one
         a, b, c = float(run @ run), side @ run, np.sum(side * side, axis=1)
         d, e = gap @ run, np.sum(side * gap, axis=1)
-        flat, full = a * c - b * b, np.where(c > 0.0, c, 1.0)
-        choices = [np.clip(np.where(flat > 0.0, (b * e - c * d) / np.where(flat > 0.0, flat, 1.0), 0.0), 0.0, 1.0),
+        full = np.where(c > 0.0, c, 1.0)
+        # Where the lines are nearest, seen along the side: a curve can run almost beside it.
+        over, off_side = run - (b / full)[:, None] * side, gap - (e / full)[:, None] * side
+        square = np.sum(over * over, axis=1)
+        choices = [np.clip(-np.sum(off_side * over, axis=1) / np.where(square > 0.0, square, 1.0), 0.0, 1.0),
                    np.zeros(len(rows)), np.ones(len(rows))]
         choices += [np.clip((there * b - d) / (a or 1.0), 0.0, 1.0) for there in (0.0, 1.0)]
         least, where = np.full(len(rows), -np.inf), np.zeros(len(rows))
@@ -501,7 +509,7 @@ class _Material:
             better = bound > least
             least, where = np.where(better, bound, least), np.where(better, along, where)
         nearest = int(np.argmin(least - rows[:, 4]))
-        return float(least[nearest] - rows[nearest, 4]) - off, float(where[nearest])
+        return float(least[nearest] - rows[nearest, 4]) - off - self.rounding, float(where[nearest])
 
 
 def _rounding(model, edge) -> float:
@@ -827,7 +835,7 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
     stretch is searched piece by piece: a piece is dropped only when its chord,
     less the most the curve can leave a chord, stays out of reach. ``slack`` is
     how far the face itself can leave the plane. A stretch that comes too near
-    the tolerance itself is searched once more, ``sharp``, with the distance in
+    the tolerance itself, or takes too many pieces, is searched once more, ``sharp``, with the distance in
     space of each piece instead of its height and its distance in the plane.
     """
 
@@ -835,9 +843,6 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
 
     edge, band = model.edges[edge_id], tolerance + slack
     rounding = _rounding(model, edge)
-    if sharp:                                   # the arithmetic of the distances counts here too
-        rounding += 8.0 * float(np.finfo(float).eps) * max(
-            float(np.abs(rows[:, :4]).max()) for rows in material.loops)
 
     def reached(parameter):
         _low, high = material.beside(_edge_points(model, edge_id, (parameter,))[0], rounding)
@@ -875,10 +880,9 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
         clear = max(material.beside_piece(first, last, off, bends * share, rounding), 0.0)
         if np.hypot(clear, max(above, 0.0)) > tolerance:
             continue
-        middle, enough = 0.5 * (lower + upper), max(1.0e-3 * tolerance, 4.0 * rounding)
-        done = np.linalg.norm(last - first) + off <= enough
+        middle, least = 0.5 * (lower + upper), 4.0 * (rounding + material.rounding)
+        done = np.linalg.norm(last - first) + off <= (least if sharp else max(1.0e-3 * tolerance, least))
         if sharp:
-            done = np.linalg.norm(last - first) + off <= 4.0 * rounding
             if clear > 0.0:                     # beside the material all along, so a side is what is nearest
                 distance, along = material.apart(first, last, (one, other), off)
                 if distance - slack > tolerance:
@@ -886,7 +890,7 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
                 nearest = lower + along * (upper - lower)
                 if reached(nearest):
                     return nearest
-                done = done or bend * share <= rounding
+                done = done or bend * share <= rounding + material.rounding
         if reached(middle):
             return middle
         if not lower < middle < upper or done:
@@ -894,7 +898,7 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
             continue
         for piece in ((lower, middle), (middle, upper)):
             heappush(pending, (max(piece[0] - touch, touch - piece[1], 0.0), *piece))
-    if undecided and not pending and not sharp:
+    if (undecided or pending) and not sharp:
         return _touch_in_material(model, edge_id, touch, contact, material.sharper(), height, candidate, tolerance,
                                   slack, sharp=True)
     if pending or undecided:

@@ -341,3 +341,73 @@ def test_distance_close_to_the_tolerance_is_decided_beside_a_round_side(off):
     points = [model.add_point(*point) for point in _rising((away * math.cos(at), away * math.sin(at), 0), at, 1.2)]
     result = query_intersection(model, ("edge", model.add_arc(*points)), ("face", face))
     assert result.classified and len(result.components) == (off < 1)
+
+
+@pytest.mark.parametrize("sheet", (False, True))
+@pytest.mark.parametrize("straight", (False, True))
+def test_connect_takes_the_operands_in_either_order(straight, sheet):
+    for tolerances in (0, 0.5, 0.9):
+        outcomes = []
+        for member_first in (True, False):
+            model, face, place = _plate()
+            target = ("sheet", model.add_sheet((face,))) if sheet else ("face", face)
+            tolerance = 1e-9 if straight else TOLERANCE          # a straight member has the model's own
+            points = _rising((2 + tolerances * tolerance, 1.1, 0), 0.4, 1)
+            points = [place(point) for point in points]
+            member = ("member", model.add_member([
+                model.add_line(points[0], points[2]) if straight else model.add_arc(*points)]))
+            plan = plan_imprint(model, *((member, target) if member_first else (target, member)), policy="connect")
+            assert len(plan.result.components) == 1
+            assert "plate_contact_within_tolerance" in plan.result.diagnostics or tolerances == 0
+            try:
+                applied = apply_imprint(model, plan, policy="connect")
+                outcomes.append((len(model.attachments), len(applied.relations)))
+            except GeometryError as error:
+                outcomes.append(str(error))
+        assert outcomes[0] == outcomes[1]
+        assert outcomes[0] != (0, 0)
+
+
+@pytest.mark.parametrize("sheet", (False, True))
+def test_stretch_beside_the_plate_connects_in_either_order(sheet):
+    for member_first in (True, False):
+        model, face, place = _plate()
+        target = ("sheet", model.add_sheet((face,))) if sheet else ("face", face)
+        ends = [model.add_point(2 + 0.5e-9, y, 0) for y in (0.3, 1.2)]
+        member = ("member", model.add_member([model.add_line(*ends)]))
+        plan = plan_imprint(model, *((member, target) if member_first else (target, member)), policy="connect")
+        assert "plate_contact_within_tolerance" in plan.result.diagnostics
+        try:
+            apply_imprint(model, plan, policy="connect")
+        except GeometryError as error:
+            assert "does not place that contact" in str(error) or "no applicable" in str(error)
+        else:
+            assert model.attachments
+
+
+@pytest.mark.parametrize("length", (3, 30, 300, 3000))
+@pytest.mark.parametrize("off", (0.99, 0.9999998, 1.0000002, 1.000002, 1.01))
+def test_rounding_of_a_large_plate_is_allowed_for(length, off):
+    """The curve leaves the side at once, so its start is what is nearest: ``off`` tolerances, as stored."""
+
+    model = GeometryModel()
+    corners = [model.add_point(x, y, 0) for x, y in ((-length, 0), (0, 0), (0, 2), (-length, 2))]
+    face = model.add_face([model.add_line(one, other) for one, other in zip(corners, corners[1:] + corners[:1])],
+                          surface=Plane((-length, 0, 0), (length, 0, 0), (0, 2, 0)))
+    x = off * TOLERANCE
+    points = [model.add_point(x - int(z), y, z) for y, z in ((1, 0), (1.1, 0.5), (1, 1))]
+    result = query_intersection(model, ("edge", model.add_spline(points[0], points[1:2], points[2])), ("face", face))
+    if result.classified:
+        assert len(result.components) == (off < 1)
+    assert result.classified or length * 1e-15 > abs(off - 1) * TOLERANCE
+
+
+@pytest.mark.parametrize("rate", (0.1, 1 / 16, 0.01, 0.001, 0.0001))
+@pytest.mark.parametrize("off", (0.99999, 1.00001))
+def test_slow_passage_close_to_the_tolerance_is_decided(rate, off):
+    """A straight run up and in over the right side at 45 degrees: nearest is the offset over the root of two."""
+
+    x = 2 + off * TOLERANCE * math.sqrt(2)
+    result, found = _ask([(x - rate * t, 1 + t, rate * t) for t in (0, 0.5, 1)], spline=True)
+    excess = (Fraction(x) - 2) ** 2 / 2 - Fraction(TOLERANCE) ** 2
+    assert result.classified and len(found) == (excess <= 0)
