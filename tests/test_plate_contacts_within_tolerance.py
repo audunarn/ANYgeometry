@@ -295,6 +295,24 @@ def test_member_within_tolerance_over_two_teeth():
         assert result.classified and spans == [pytest.approx(item, abs=1e-9) for item in truth]
 
 
+def test_member_that_starts_over_the_plate_and_leaves_within_tolerance():
+    plate = [[(.01 * x, .01 * y) for x, y in SQUARE[0]]]
+    answers, truth, _length = _ask(plate, (.002, .004, .1 * T), (1, .004, .1 * T + .998 * 3e-8))
+    assert len(truth) == 1
+    for result, spans in answers[1::2]:
+        assert result.classified and spans == [pytest.approx(truth[0], abs=1e-7)]
+
+
+def test_tooth_that_begins_where_the_member_leaves_the_tolerance():
+    """Two contacts, one, or undecided where the last digit of the coordinates decides it."""
+    comb = [[(.01 * x, .01 * y) for x, y in COMB[0]]]
+    slope = T / .015                                            # crosses at .005, 1 tolerance off the plane at .02
+    for shift, contacts in ((-1e-7, 1), (0.0, None), (1e-7, 2)):
+        ends = [(x, .015, slope * (x - .005 - shift)) for x in (-1.0, 2.0)]
+        for result, spans in _ask(comb, *ends)[0][1::2]:
+            assert result.classified and len(spans) == contacts if contacts else result.components or not result.classified
+
+
 @pytest.mark.parametrize("start", (-1.0, .022, .032))
 @pytest.mark.parametrize("crossing", (.005, .025, .045))
 def test_flat_crossing_of_one_tooth_does_not_hide_the_others(crossing, start):

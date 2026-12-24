@@ -1144,9 +1144,13 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
     for group in groups:
         if any(item[4] is None for item in group):
             continue                                            # the clip reported this contact
+        places = [item[0] for item in group if item[4] != "over"]
+        if not places:                                          # reaches the tolerance just where the material begins
+            if group[-1][1] - group[0][0] > slack:
+                raise UndecidedPlateContact
+            continue
         best = min(group, key=lambda spot: spot[2])
-        sides = [item[0] for item in group if item[4] == "on"]
-        if not found and any(item[4] == "over" for item in group) and max(sides) - min(sides) > far:
+        if not found and len(places) < len(group) and max(places) - min(places) > far:
             ranges.append((min(item[0] for item in group), max(item[1] for item in group)))
         else:                                                   # ranges would displace the points of the clip
             answer.append(("point", best[3], "on" if any(item[4] == "on" for item in group) else "in"))
