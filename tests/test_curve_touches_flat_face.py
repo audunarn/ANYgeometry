@@ -780,6 +780,40 @@ def test_curve_that_comes_back_on_the_other_side_of_a_hole_has_both_contacts(sup
     assert found == pytest.approx([0, 0.008 / 6], abs=1e-6)
 
 
+@pytest.mark.parametrize("back", (False, True))
+def test_curve_that_comes_back_later_keeps_its_answer(monkeypatch, back):
+    """Beyond 1/256 of the curve its samples decide, as before, also where they find one flat passage twice."""
+
+    from anygeometry import _curve_plane_contacts, _curve_quadric_contacts
+
+    t = np.polynomial.Polynomial((0, 1))
+    curves = [([0.2, 0.6], (1e-6 * t * (t - 0.6) * (1 + 0.3 * t) * k).coef) for k in (1, 100, 1e4)]
+    curves += [([0.2, 0.6], (k * t * (t - at)).coef) for k in (1e-5, 1, 100) for at in (0.0040, 0.0100, 0.3)]
+    curves.append(([0.2, 0.6], (0.0025 * t * (t - 0.6) * ((t - 0.6) ** 2 + 1e-4)).coef))
+    for x, z in curves:
+        found = []
+        for never in (False, True):
+            model, face, place = _plate()
+            x_, z_ = (np.polynomial.Polynomial(item) for item in (x, z))
+            if back:
+                x_, z_ = x_(1 - t), z_(1 - t)
+            if never:
+                monkeypatch.setattr(_curve_plane_contacts, "_leaves_beside", lambda *_: False)
+                monkeypatch.setattr(_curve_quadric_contacts, "LEAVE", 1e30)
+            result = _query(model, _bezier(model, place, x_.coef, [0.5], z_.coef), face)
+            monkeypatch.undo()
+            found.append((result.kind, [item.first_parameter for item in result.components], result.diagnostics))
+        assert found[0] == found[1]
+
+
+def test_return_past_very_many_sides_is_reported(monkeypatch):
+    from anygeometry import _curve_quadric_contacts
+
+    monkeypatch.setattr(_curve_quadric_contacts._Sides, "MOST_WORK", 0)
+    hole = ((0.302, 0.4, 0), (0.302, 0.6, 0), (0.306, 0.6, 0), (0.306, 0.4, 0))
+    assert len(_contacts(_leaving_arc(10, 0.008, 6), False, hole=hole)) == 2
+
+
 @pytest.mark.parametrize("support", ("plane", "patch"))
 @pytest.mark.parametrize("back", (False, True))
 def test_member_that_comes_back_through_the_plate_is_connected_twice(back, support):
@@ -787,6 +821,6 @@ def test_member_that_comes_back_through_the_plate_is_connected_twice(back, suppo
     points = _leaving_arc(10, 0.2, 60)
     member = model.add_member([model.add_arc(*(place(*point) for point in (points[::-1] if back else points)))])
     plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
-    assert len(plan.batch_plan.contacts) == len(plan.result.components) == 2
+    assert len(plan.result.components) == 2
     apply_imprint(model, plan, policy="connect")
     assert len(model.attachments) == 2

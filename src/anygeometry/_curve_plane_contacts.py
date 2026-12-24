@@ -555,17 +555,18 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             model.tolerance.merge_length)
 
     def leaves(end, passage):
-        """Whether the curve goes away from the face between an end and the passage next to it."""
+        """Whether the curve goes away from the face before a passage within one sample step of an end."""
 
         from ._curve_quadric_contacts import LEAVE
 
         limit = LEAVE * tolerance
         # There is one turning point between them, and the curve is farthest from the plane there.
-        if abs(height(passage.upper if end else passage.lower)) > limit:
-            return True
-        back = _passage(height, passage.lower, passage.upper)
-        return abs(back - end) < SAMPLE_STEP and bounded and _leaves_beside(model, edge_id, face_id, unit, end, back,
-                                                                            tolerance, limit)
+        turn, beyond, step = (passage.upper, passage.lower, 1.0 - SAMPLE_STEP) if end else (
+            passage.lower, passage.upper, SAMPLE_STEP)
+        if abs(turn - end) >= SAMPLE_STEP or (abs(beyond - end) > SAMPLE_STEP and height(step) * height(turn) >= 0.0):
+            return False                        # it comes back later than that
+        return abs(height(turn)) > limit or bounded and _leaves_beside(
+            model, edge_id, face_id, unit, end, _passage(height, passage.lower, passage.upper), tolerance, limit)
 
     # The passage next to a curve's end: with rounded coordinates, a tangential end dips a
     # little through the plane and comes back close by. A curve that goes farther away, or
@@ -649,7 +650,7 @@ def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -
     next contact is reported.
     """
 
-    from ._curve_quadric_contacts import _Sides
+    from ._curve_quadric_contacts import CurveQuadricRefusal, _Sides
     from .curved_intersections import _edge_points
 
     edge = model.edges[edge_id]
@@ -663,7 +664,10 @@ def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -
     points = np.asarray(_edge_points(model, edge_id, places))
     off = bend * (abs(back - end) / pieces) ** 2 / 8.0 + rounding
     for one, other in zip(points, points[1:]):
-        parts = sides.clear(one, other, off, limit)
+        try:
+            parts = sides.clear(one, other, off, limit)
+        except CurveQuadricRefusal:             # too many sides to look at
+            return True
         # The chords are fine enough by now to tell on which side of them such a part lies.
         chords = np.hstack((sides.rows[:, :3] @ axes, sides.rows[:, 3:6] @ axes))
         if parts is None or any(not _surrounds(chords, (one + 0.5 * (first + last) * (other - one)) @ axes)

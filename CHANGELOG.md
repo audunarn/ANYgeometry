@@ -10,8 +10,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   The rule is the one for cylinders and cones below: the second contact is left out only while the curve stays within
   1000 tolerances of the face (0.01 mm at the default; up to twice that beside a side or over a hole). Within that,
   as rounded coordinates of a bilge arc cause it, the answers are unchanged: the second crossing can be reported in
-  one direction and not in the other. Beside a hole or a side the distance to the material counts only when all
-  sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does.
+  one direction and not in the other, and so are those of a curve that comes back later. Beside a hole or a side the distance to the material counts only when all
+  sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does. Where
+  that distance would take too long to find, the second contact is reported.
 - **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
   a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
   or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
