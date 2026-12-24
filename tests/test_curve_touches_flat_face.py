@@ -728,3 +728,99 @@ def test_arc_that_starts_just_inside_a_round_hole_and_grazes_over_its_edge(suppo
     result = _query(model, model.add_arc(*points), face)
     assert result.classified and len(result.components) == 1
     assert result.components[0].witnesses[0] == pytest.approx((0.5, 0.7, 0), abs=2e-4)
+
+
+def _leaving_arc(radius, chord, length, x=0.3, z=0.0):
+    """An arc that starts at height ``z``, dips through the plane beyond it and is back at ``z`` after ``chord``."""
+
+    first, up = -math.pi / 2 - math.asin(chord / 2 / radius), math.sqrt(radius ** 2 - chord ** 2 / 4)
+    at = [first + share * length / radius for share in (0, 0.5, 1)]
+    return [(x + chord / 2 + radius * math.cos(angle), 0.5, z + up + radius * math.sin(angle)) for angle in at]
+
+
+def _contacts(points, back, support="plane", turn=0.0, hole=None, spline=False):
+    model, face, place = _plate(support, turn, hole)
+    at = [place(*point) for point in (points[::-1] if back else points)]
+    edge = model.add_spline(at[0], at[1:-1], at[-1]) if spline else model.add_arc(*at)
+    result = _query(model, edge, face)
+    assert result.classified
+    return sorted(1 - item.first_parameter[0] if back else item.first_parameter[0] for item in result.components)
+
+
+@pytest.mark.parametrize("turn", (0.0, 0.7))
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("back", (False, True))
+def test_curve_that_comes_back_through_the_plate_near_its_end_has_both_contacts(back, support, turn):
+    """The second contact is within 1/256 of the curve from the end, but the curve leaves the plate in between."""
+
+    for radius, chord, length in ((10, 0.2, 60), (10, 0.03, 20), (100, 0.2, 200), (2.5, 0.05, 15)):
+        found = _contacts(_leaving_arc(radius, chord, length), back, support, turn)
+        assert found == pytest.approx([0, 2 * radius * math.asin(chord / 2 / radius) / length], abs=1e-7)
+    # 100 m of spline: z = 100 t (t - 0.003).
+    found = _contacts([(0.3, 0.5, 0), (50.3, 0.5, -0.15), (100.3, 0.5, 99.7)], back, support, turn, spline=True)
+    assert found == pytest.approx([0, 0.003], abs=1e-7)
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+def test_dip_of_rounding_size_stays_one_contact_with_its_end(support):
+    """Up to 0.01 mm (1000 tolerances) off the plate, as rounded coordinates cause it; beyond that, two."""
+
+    for depth, count in ((1e-7, 1), (0.9e-5, 1), (1.1e-5, 2), (1e-4, 2)):
+        chord = 2 * math.sqrt(2 * 10 * depth)
+        assert len(_contacts(_leaving_arc(10, chord, 60), False, support)) == count, depth
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("support", ("plane", "patch"))
+def test_curve_that_comes_back_on_the_other_side_of_a_hole_has_both_contacts(support, back):
+    """It stays within 1e-6 of the plane, but 2 mm from the plate."""
+
+    hole = ((0.302, 0.4, 0), (0.302, 0.6, 0), (0.306, 0.6, 0), (0.306, 0.4, 0))
+    found = _contacts(_leaving_arc(10, 0.008, 6), back, support, hole=hole)
+    assert found == pytest.approx([0, 0.008 / 6], abs=1e-6)
+
+
+@pytest.mark.parametrize("back", (False, True))
+def test_curve_that_comes_back_later_keeps_its_answer(monkeypatch, back):
+    """Beyond 1/256 of the curve its samples decide, as before, also where they find one flat passage twice."""
+
+    from anygeometry import _curve_plane_contacts, _curve_quadric_contacts
+
+    t = np.polynomial.Polynomial((0, 1))
+    curves = [([0.2, 0.6], (1e-6 * t * (t - 0.6) * (1 + 0.3 * t) * k).coef) for k in (1, 100, 1e4)]
+    curves += [([0.2, 0.6], (k * t * (t - at)).coef) for k in (1e-5, 1, 100) for at in (0.0040, 0.0100, 0.3)]
+    curves.append(([0.2, 0.6], (0.0025 * t * (t - 0.6) * ((t - 0.6) ** 2 + 1e-4)).coef))
+    for x, z in curves:
+        found = []
+        for never in (False, True):
+            model, face, place = _plate()
+            x_, z_ = (np.polynomial.Polynomial(item) for item in (x, z))
+            if back:
+                x_, z_ = x_(1 - t), z_(1 - t)
+            if never:
+                monkeypatch.setattr(_curve_plane_contacts, "_leaves_beside", lambda *_: False)
+                monkeypatch.setattr(_curve_quadric_contacts, "LEAVE", 1e30)
+            result = _query(model, _bezier(model, place, x_.coef, [0.5], z_.coef), face)
+            monkeypatch.undo()
+            found.append((result.kind, [item.first_parameter for item in result.components], result.diagnostics))
+        assert found[0] == found[1]
+
+
+def test_return_past_very_many_sides_is_reported(monkeypatch):
+    from anygeometry import _curve_quadric_contacts
+
+    monkeypatch.setattr(_curve_quadric_contacts._Sides, "MOST_WORK", 0)
+    hole = ((0.302, 0.4, 0), (0.302, 0.6, 0), (0.306, 0.6, 0), (0.306, 0.4, 0))
+    assert len(_contacts(_leaving_arc(10, 0.008, 6), False, hole=hole)) == 2
+
+
+@pytest.mark.parametrize("support", ("plane", "patch"))
+@pytest.mark.parametrize("back", (False, True))
+def test_member_that_comes_back_through_the_plate_is_connected_twice(back, support):
+    model, face, place = _plate(support)
+    points = _leaving_arc(10, 0.2, 60)
+    member = model.add_member([model.add_arc(*(place(*point) for point in (points[::-1] if back else points)))])
+    plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+    assert len(plan.result.components) == 2
+    apply_imprint(model, plan, policy="connect")
+    assert len(model.attachments) == 2

@@ -554,11 +554,27 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         return min(float(_to_segments(point, chain[:-1], chain[1:]).min()) for chain in chains) <= (
             model.tolerance.merge_length)
 
+    def leaves(end, passage):
+        """Whether the curve goes away from the face before a passage within one sample step of an end."""
+
+        from ._curve_quadric_contacts import LEAVE
+
+        limit = LEAVE * tolerance
+        # There is one turning point between them, and the curve is farthest from the plane there.
+        turn, beyond, step = (passage.upper, passage.lower, 1.0 - SAMPLE_STEP) if end else (
+            passage.lower, passage.upper, SAMPLE_STEP)
+        if abs(turn - end) >= SAMPLE_STEP or (abs(beyond - end) > SAMPLE_STEP and height(step) * height(turn) >= 0.0):
+            return False                        # it comes back later than that
+        return abs(height(turn)) > limit or bounded and _leaves_beside(
+            model, edge_id, face_id, unit, end, _passage(height, passage.lower, passage.upper), tolerance, limit)
+
     # The passage next to a curve's end: with rounded coordinates, a tangential end dips a
-    # little through the plane and comes back close by.
+    # little through the plane and comes back close by. A curve that goes farther away, or
+    # over a hole, meets the face again there: that is a contact of its own.
     passages = [(contacts[inner], contacts[outer], end) for end, outer, inner in ((0.0, 0, 1), (1.0, -1, -2))
                 if len(contacts) > 1 and contacts[outer].at_end and contacts[inner].crossing and not contacts[inner].alone
-                and contacts[outer].lower <= contacts[inner].upper and contacts[inner].lower <= contacts[outer].upper]
+                and contacts[outer].lower <= contacts[inner].upper and contacts[inner].lower <= contacts[outer].upper
+                and not leaves(end, contacts[inner])]
     for contact in contacts:
         # Contacts that share a stretch are counted by the turning points, not by the samples on their bounds.
         here = [] if contact.alone and contact.crossing else [
@@ -625,6 +641,39 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         placed.update(item[0] for item in found)
     kept.sort(key=lambda item: item[0])
     return SettledContacts(kept, frozenset(touches), frozenset(placed), np.inf)
+
+
+def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -> bool:
+    """Whether a curve that keeps to the plane gets farther than about ``limit`` from the material before ``back``.
+
+    Up to ``limit`` it stays, beyond twice that it leaves. What would need too many chords is taken to leave: then its
+    next contact is reported.
+    """
+
+    from ._curve_quadric_contacts import CurveQuadricRefusal, _Sides
+    from .curved_intersections import _edge_points
+
+    edge = model.edges[edge_id]
+    bend, rounding = _bend_bound(model, edge), _rounding(model, edge)
+    pieces = 1 + ceil((bend / limit) ** 0.5 * abs(back - end))
+    if rounding > 0.075 * limit or pieces > 500:
+        return True
+    sides = _Sides(model, face_id, None, tolerance)
+    axes = np.linalg.svd(unit[None])[2][1:].T
+    places = np.linspace(end, back, pieces + 1)
+    points = np.asarray(_edge_points(model, edge_id, places))
+    off = bend * (abs(back - end) / pieces) ** 2 / 8.0 + rounding
+    for one, other in zip(points, points[1:]):
+        try:
+            parts = sides.clear(one, other, off, limit)
+        except CurveQuadricRefusal:             # too many sides to look at
+            return True
+        # The chords are fine enough by now to tell on which side of them such a part lies.
+        chords = np.hstack((sides.rows[:, :3] @ axes, sides.rows[:, 3:6] @ axes))
+        if parts is None or any(not _surrounds(chords, (one + 0.5 * (first + last) * (other - one)) @ axes)
+                                for first, last in parts):
+            return True
+    return False
 
 
 def _left_after_merging(items, parameter_tolerance: float):
