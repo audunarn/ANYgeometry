@@ -2410,31 +2410,33 @@ def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, exte
     """The answer for a spline and a cylinder face, or ``None`` where samples must be asked as for other curves.
 
     ``certified`` is the answer from the exact places where the curve passes through the cylinder, ``kinds`` names each.
-    It stands if it has the proved contacts, each once and rightly named. A passage at a side of the face is a
-    ``TOUCH_POINT`` there and stays one.
+    It stands if it has the proved contacts, each once and rightly named. A contact at a side of the face is a
+    ``TOUCH_POINT`` for a spline, as that route has it.
     """
 
     try:
         exact, reason = quadric_contacts(model, edge.id, face.id, tolerance), None
-    except CurveQuadricBoxRefusal:
-        return None
+    except CurveQuadricBoxRefusal as error:
+        if not _follows_cylinder(model, edge, face, tolerance):
+            return None
+        exact, reason = None, str(error)
     except CurveQuadricRefusal as error:
         exact, reason = None, str(error)
     if exact is None and reason is None:
         return certified                    # its degree is too high for the exact rule
-    if exact is None or exact.contacts:
-        surface = model.faces[face.id].surface
-        away = _edge_points(model, edge.id, np.linspace(0.0, 1.0, 9)) - surface.origin
-        along = away @ surface.axis
-        if np.all(np.abs(np.linalg.norm(away - along[:, None] * surface.axis, axis=1) - surface.radius) <= tolerance):
-            return None                     # it may follow the face
-    if exact is None:
+    if exact is not None and not exact.contacts and certified.components:
+        exact, reason = None, "the curve passes through the face where no contact was proved"
+
+    def refused(reason):
         return _result(
             edge, face, IntersectionKind.UNCLASSIFIED,
             tolerance=tolerance,
             algorithm="curve_quadric_roots",
             diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, reason),
         )
+
+    if exact is None:
+        return refused(reason)
     if not exact.contacts:
         return certified if certified.kind is IntersectionKind.DISJOINT else _result(
             edge, face, IntersectionKind.DISJOINT,
@@ -2450,12 +2452,14 @@ def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, exte
     for contact in exact.contacts:
         reach = parameter_tolerance if contact.kind is IntersectionKind.TOUCH_POINT else 0.0
         here = [name for at, name, _item in found if contact.lower - reach <= at <= contact.upper + reach]
-        if here == [IntersectionKind.TOUCH_POINT]:
+        if here == [IntersectionKind.TOUCH_POINT] if len(here) == 1 else contact.at_side:
             contact = replace(contact, kind=IntersectionKind.TOUCH_POINT)
         stands = stands and here == [contact.kind]
         contacts.append(contact)
     if stands:
         return certified
+    if _follows_cylinder(model, edge, face, tolerance):
+        return refused("the curve runs along the cylinder within tolerance")
     exact = replace(exact, contacts=tuple(contacts))
     try:
         chart = _plane_chart(model, face.id)
@@ -2466,16 +2470,21 @@ def _spline_cylinder_result(model, edge, face, certified, kinds, tolerance, exte
     except TrimMembershipRefusal as error:
         return _query_trim_refused(edge, face, tolerance, "curve_quadric_roots", error)
     except (GeometryError, ValueError, np.linalg.LinAlgError) as error:
-        return _result(
-            edge, face, IntersectionKind.UNCLASSIFIED,
-            tolerance=tolerance,
-            algorithm="curve_quadric_roots",
-            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, f"the sides of the face could not be read: {error}"),
-        )
+        return refused(f"the sides of the face could not be read: {error}")
     candidates = [(at, np.asarray(item.witnesses[0]), np.asarray(item.second_parameter), item.max_residual)
                   for at, _name, item in found]
     return _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,
                            parameter_tolerance, len(candidates) + 1, {at: name for at, name, _item in found})
+
+
+def _follows_cylinder(model, edge, face, tolerance) -> bool:
+    """Whether a whole spline is within tolerance of the endless cylinder, as far as more points tell than its distance
+    can have zeros."""
+
+    surface = model.faces[face.id].surface
+    away = _edge_points(model, edge.id, np.linspace(0.0, 1.0, 65)) - surface.origin
+    away = away - (away @ surface.axis)[:, None] * surface.axis
+    return bool(np.all(np.abs(np.linalg.norm(away, axis=1) - surface.radius) <= tolerance))
 
 
 def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,
@@ -2566,7 +2575,9 @@ def _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tol
     components = []
     kinds = []
     for index, (parameter, point, uv, residual) in enumerate(unique):
-        kind = _contact_kind(model, edge, face, unique[index], parameter_tolerance, touches)
+        # A proved kind also holds where the curve has no direction, as at a cusp.
+        kind = _contact_kind(model, edge, face, unique[index], parameter_tolerance,
+                             touches) if proved is None else proved[index]
         if kind is None:
             return _result(
                 edge,
@@ -2578,7 +2589,7 @@ def _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tol
                 boxes=count,
                 subdivisions=count - 1,
             )
-        kinds.append(kind if proved is None else proved[index])
+        kinds.append(kind)
         certificate = _certificate(
             "curve_surface_subdivision",
             tolerance,

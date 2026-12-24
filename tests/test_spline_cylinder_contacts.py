@@ -106,6 +106,25 @@ def test_a_passage_at_a_side_stays_a_touch_when_an_end_is_added(reverse):
     assert places[1] == pytest.approx(0.5, abs=1e-9)
 
 
+@pytest.mark.parametrize("radial", [(1.0, 0.0, 0.0), (0.6, 0.8, 0.0), (0.0, 1.0, 0.0)])
+@pytest.mark.parametrize("degree", [2, 3, 4, 8])
+def test_a_passage_at_a_side_has_one_name_whatever_the_degree_or_frame(degree, radial):
+    # The exact route answers only the first frame, up to degree three; it calls such a passage a touch.
+    along, across = np.array(radial), np.array((-radial[1], radial[0], 0.0))
+    model = cylinder(1.0, 4.0, origin=(0, 0, 0), axis=(0, 0, 1.0), radial_direction=radial, circumferential_segments=4)
+    points = [x * along + (0.0, 0.0, z) for x, z in ((0.5, 1.0), (1.0, 1.5), (1.5, 2.0))]
+    beside = [point + 0.01 * across for point in points]
+    found = []
+    for face in model.faces:
+        result, places = ask(model, face, raised(points, degree))
+        if places:
+            assert result.kind.value == "touch_point" and places == [pytest.approx(0.5, abs=1e-12)]
+            found.append(ask(model, face, raised(beside, degree))[0].kind.value)
+        else:
+            assert result.kind.value == "disjoint"
+    assert sorted(found) == ["cross", "disjoint"]
+
+
 def test_a_spline_in_the_pipe_is_left_to_the_exact_route(monkeypatch):
     model, face = pipe(5.0)
     monkeypatch.setattr(curved_intersections, "quadric_contacts", lambda *args: pytest.fail("the curve is in the face"))
@@ -117,8 +136,31 @@ def test_a_spline_in_the_pipe_is_left_to_the_exact_route(monkeypatch):
 @pytest.mark.parametrize("off, clear", [(0.0, False), (0.4, False), (-0.4, False), (2.0, True), (-2.0, True)])
 def test_a_spline_that_follows_the_pipe_within_tolerance_is_not_called_clear(off, clear):
     model, face = pipe()
-    points = [on_pipe(0.8, height, 1.0 + off * TOLERANCE) for height in (1.0, 2.0, 3.0)]
-    assert (ask(model, face, points)[0].kind.value == "disjoint") is clear
+    for heights in ((1.0, 2.0, 3.0), (-1.0, 2.0, 5.0), (-1.0, 0.5, 2.0)):       # also past one end, and past both
+        for degree in (2, 5):
+            result, _places = ask(model, face, raised([on_pipe(0.8, height, 1.0 + off * TOLERANCE) for height in heights],
+                                                      degree))
+            assert result.kind.value == ("disjoint" if clear else "unclassified")
+            assert clear or "runs along the cylinder" in result.diagnostics[1]
+
+
+def test_one_proved_passage_of_a_spline_that_runs_along_the_pipe_keeps_the_exact_answer():
+    model, face = pipe()
+    points = [on_pipe(0.8, height, 1.0 + off * TOLERANCE) for height, off in ((-1.0, -0.5), (2.0, 0.0), (5.0, 0.5))]
+    result, places = ask(model, face, points)
+    assert result.kind.value == "cross" and result.certificate.algorithm == EXACT_ROUTE
+    assert places == [pytest.approx(0.5, abs=1e-6)]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_contact_where_the_spline_has_no_direction(reverse):
+    model, face = pipe()
+    start = on_pipe(0.7, 1.7)
+    result, places = ask(model, face, (start, start, 1.5 * start), reverse)
+    assert result.kind.value == "touch_point" and places == [0.0]
+    cusp = [start + step for step in ((0.4, 0.3, 0.2), (-0.4 / 3, -0.1, -0.2 / 3), (-0.4 / 3, -0.1, 0.2 / 3), (0.4, 0.3, -0.2))]
+    result, places = ask(model, face, cusp, reverse)
+    assert len(places) == 1 and places == [pytest.approx(0.5, abs=1e-3)] and result.kind.value in ("tangent", "cross")
 
 
 def test_a_contact_that_is_not_settled_is_refused(monkeypatch):
@@ -131,6 +173,16 @@ def test_a_contact_that_is_not_settled_is_refused(monkeypatch):
     result, places = ask(model, face, [(0.1, 0.2, 1.0), (0.6, 0.9, 1.5), (0.9, 1.6, 2.5)])
     assert result.kind.value == "unclassified" and not places
     assert result.diagnostics == (contacts.CURVE_QUADRIC_CONTACT_REFUSED, "because")
+
+
+def test_a_passage_where_no_contact_is_proved_is_refused_not_dropped(monkeypatch):
+    model, face = pipe()
+    points = [(0.1, 0.2, 1.0), (0.6, 0.9, 1.5), (0.9, 1.6, 2.5)]
+    monkeypatch.setattr(curved_intersections, "quadric_contacts", lambda *args: contacts.QuadricContacts(()))
+    result, places = ask(model, face, points)
+    assert result.kind.value == "unclassified" and not places
+    assert result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED and "no contact was proved" in result.diagnostics[1]
+    assert ask(model, face, [(0.1, 0.2, 1.0), (0.2, 0.3, 1.5), (0.3, 0.2, 2.0)])[0].kind.value == "disjoint"
 
 
 @pytest.fixture(scope="module")
@@ -164,6 +216,24 @@ def test_splines_at_a_weld_line_are_answered(joint, degree, reverse):
         assert result.kind.value == "touch_point" and places == [pytest.approx(0.0, abs=1e-15)]
         above = [point + 0.01 * normal for point in points]
         assert ask(model, face, above, reverse)[0].kind.value == "disjoint"
+
+
+def test_a_spline_fitted_to_a_weld_line_does_not_take_long(joint, monkeypatch):
+    # Counted in chords looked at, not in seconds.
+    model, ((face, side), *_rest) = joint
+    spent, near = [], contacts._Sides.near
+
+    def counted(self, *args):
+        spent.append(self)
+        return near(self, *args)
+
+    monkeypatch.setattr(contacts._Sides, "near", counted)
+    at = (1.0 - np.cos(np.pi * np.arange(9) / 8)) / 2.0
+    basis = np.array([[math.comb(8, k) * u ** k * (1.0 - u) ** (8 - k) for k in range(9)] for u in at])
+    controls = np.linalg.solve(basis, np.asarray(model.evaluate_edge_many(side, 0.05 + 0.9 * at)))
+    result, _places = ask(model, face, controls)
+    assert result.kind.value == "unclassified" and result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
+    assert len({id(item) for item in spent}) == 1 and spent[0].work < 1.01 * contacts.SPLINE_WORK
 
 
 def test_the_sides_of_a_face_are_certified_for_a_contact_the_exact_route_cannot_give(joint, monkeypatch):
