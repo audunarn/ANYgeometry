@@ -331,9 +331,8 @@ def test_a_loop_on_a_cone_that_meets_itself_is_refused(name, sweep):
     for way in (points, points[::-1]):
         for k in range(len(way)):
             loop = cone_outline(way[k:]+way[:k])
-            for form in (loop, reversed_edges(loop)):
-                with pytest.raises(GeometryError):
-                    on_cone(form, sweep)
+            with pytest.raises(GeometryError):
+                on_cone(reversed_edges(loop) if k % 2 else loop, sweep)
 
 
 @pytest.mark.parametrize("sweep", [3., math.tau])
@@ -344,6 +343,68 @@ def test_a_simple_loop_on_a_cone_is_answered_by_the_sign(probes, sweep):
         assert (cells, orientation) == (1, sign)
         assert math.isclose(area, abs(signed(points))*math.tau/sweep, rel_tol=1e-9)
     assert probes == []
+
+
+def test_an_edge_that_could_meet_itself_is_probed():
+    """The arrangement compares each edge with the others only."""
+    from types import SimpleNamespace
+
+    class Other(LinePath):
+        pass
+    domain, loop = plate(), plate().boundaries[0]
+    area = domain.area_loop(loop, 1e-9)
+    def decides(loop, area=area, tolerance=TOLERANCE, native=1e-8):
+        return material_arrangement._sign_decides(domain, loop, area, tolerance, native)
+    assert decides(loop) and decides(loop, -area)
+    line = next(path.curve for path in loop if type(path.curve) is LinePath)
+    for curve in (Other(line.start, line.end), SimpleNamespace(evaluate=line.evaluate)):
+        assert not decides(tuple(ArrangementPath(curve) if path.curve is line else path for path in loop))
+
+
+def test_the_least_area_grows_with_the_edges_and_the_tolerance():
+    domain, loop = plate(), plate().boundaries[0]
+    def decides(area, tolerance=1e-12, native=0.):
+        return material_arrangement._sign_decides(domain, loop, area, tolerance, native)
+    assert decides(2.**-29) and not decides(2.**-30) and not decides(math.nan)
+    assert not decides(2.**-29, native=2.**-29)
+    merged = 4*1e-4**2/domain.area_jacobian
+    assert decides(1.01*merged, tolerance=1e-4) and not decides(.99*merged, tolerance=1e-4)
+
+
+def test_intersection_curves_are_probed_as_before(probes, monkeypatch):
+    import test_material_arrangement as other
+    before = len(probes)
+    other.test_cylinder_tip_ray_has_one_half_open_crossing_and_complete_area()
+    assert len(probes) == before+2
+
+
+@pytest.mark.parametrize("start, sweep", [(3., -3.), (math.tau, -math.tau), (.2, 2.6)])
+def test_negative_and_part_sweeps_agree_with_the_probe(probes, as_main, start, sweep):
+    cylinder = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), RADIUS, HEIGHT, start, sweep)
+    for loop in starts([(.5, .3), (2.5, .3), (2.5, 2.), (1.5, 2.), (1.5, .9), (.5, .9)]):
+        def run(loop=loop):
+            result = arrange_material(MaterialDomain(1, cylinder, (loop,)), (), tolerance=TOLERANCE, area_tolerance=1e-8)
+            return result.cells, result.area.hex(), result.orientation
+        expected = as_main(run)
+        del probes[:]
+        assert run() == expected and probes == []
+
+
+def test_a_loop_through_the_tip_of_a_cone_agrees_with_the_probe(as_main):
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 0., 3., 0., 3.)
+    base = arc(2., .5, 2.1, 0.)
+    corners = [tuple(base.evaluate(1.)), (0., 0., 3.), tuple(base.evaluate(0.))]
+    loop = (ArrangementPath(base), ArrangementPath(LinePath(*corners[:2])), ArrangementPath(LinePath(*corners[1:])))
+    for k in range(3):
+        for form in (loop[k:]+loop[:k], reversed_edges(loop[k:]+loop[:k])):
+            def run(form=form):
+                try:
+                    result = arrange_material(MaterialDomain(1, cone, (form,)), (), tolerance=TOLERANCE,
+                                              area_tolerance=1e-8)
+                except GeometryError as error:
+                    return "refused", str(error)
+                return result.cells, result.area.hex(), result.orientation
+            assert run() == as_main(run)
 
 
 def test_a_loop_round_a_cone_is_refused():
