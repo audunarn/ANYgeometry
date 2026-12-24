@@ -11,11 +11,9 @@ import pytest
 
 import _planning_platform_contract as contract
 from anygeometry import _planning_executor as executor
-from anygeometry import _planning_session as session
 from anygeometry._planning_qualification import QualificationDecline
 from test_planning_memory_process import _controlled_terminal512
 
-LIMIT = 4_000_000
 ENDED = 'session child ended before reply'
 SYNTAX = 'SyntaxError: invalid syntax (batch_intersections.py, line 85)'
 PACKAGE = executor.Path(executor.__file__).resolve().parent

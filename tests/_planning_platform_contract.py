@@ -78,7 +78,7 @@ _MEMORY_REASON = 'QualificationDecline: MemoryError: '
 
 def _strict_memory_failure(error, cleanup, admission, *, reuse=False, reason=_MEMORY_REASON):
     """Validate a measured cap breach, never an arbitrary cleanup exception. ``reason``: the tree's own one, which
-    ``_memory_stop`` has proved when it is not the signed ``MemoryError``."""
+    the caller also proves (``_memory_stop``) when it is not the signed ``MemoryError``."""
     from anygeometry._planning_executor import PlannerCleanupError
     from anygeometry._planning_qualification import QualificationDecline
     assert type(reuse) is bool
@@ -167,7 +167,7 @@ def _compiles_here(sources, name):
 
 
 def _memory_stop(folder, reason, setup, session, command, *, reuse):
-    """The name of a stop without the stopped worker's own signed note, or an AssertionError.
+    """The name of a stop without the stopped worker's own signed note; whatever is not proved raises.
 
     A log or a message alone proves nothing. Both stops need the signed note of the other worker of the same session, the
     sources as they were captured, and what is particular to them:
