@@ -705,3 +705,39 @@ def test_a_flat_secant_from_an_end_has_a_second_contact_if_a_hole_lies_between(k
     places = [0.0, 0.003] if holed else [0.0]
     assert (result.kind.value, result.certificate.complete) == ("cross" if holed else "touch_point", True)
     assert stations(result) == pytest.approx(sorted(1.0 - at for at in places) if reverse else places, abs=1e-9)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_part_of_a_chord_within_reach_of_a_segment(seed):
+    random = np.random.default_rng(seed)
+    one, run = random.normal(size=3), random.normal(size=3) * 10.0 ** random.uniform(-4, 1)
+    starts = one + random.uniform(0, 1, (40, 1)) * run + random.normal(size=(40, 3)) * 0.1
+    ends = starts + random.normal(size=(40, 3)) * 10.0 ** random.uniform(-6, 0, (40, 1))
+    ends[:8] = starts[:8] + 0.3 * run       # parallel
+    reach = random.uniform(-0.02, 0.4, 40)
+    first, last = contacts._along(one, run, starts, ends, reach)
+    for share in np.linspace(-0.5, 1.5, 201):
+        point = one + share * run
+        distance = contacts._between(point, point, starts, ends)
+        within = (first <= share) & (share <= last)
+        sure = np.abs(distance - reach) > 1.0e-9
+        assert np.array_equal(within[sure], (distance <= reach)[sure])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("bend", [6.0, 7.0])
+def test_a_long_flat_dip_along_a_ring_side_is_one_contact(bend, reverse):
+    # An arc in the plane of the ring side that starts 0.0015 too steep into a pipe of radius 4 m, and comes out again.
+    panel = Panel("cylinder", radius=4.0)
+    along, up = np.array((0.0, 1.0, -0.0015)), np.array((0.0, 0.0015, 1.0))
+    path = lambda at: np.array((0.0, 0.0, 4.0)) + bend * (math.sin(at) * along + (1.0 - math.cos(at)) * up)
+    points = [path(at) for at in (0.0, 0.2, 0.4)]
+    edge = panel.model.add_arc(*map(panel.add, points[::-1] if reverse else points))
+    near = np.linspace(0.0, 1.0 / 256.0, 2000)
+    places = np.asarray(panel.model.evaluate_edge_many(edge, list(1.0 - near if reverse else near)))
+    height = np.hypot(places[:, 1], places[:, 2]) - panel.radius
+    back = np.flatnonzero(height < 0.0)[-1]
+    assert -0.9e-5 < height.min() < -1.0e-6 and height[-1] > TOLERANCE
+    assert np.linalg.norm(places[back] - places[0]) > 5.0e-3
+    result = panel.ask(edge)
+    assert (result.kind.value, stations(result)) == ("touch_point", [1.0 if reverse else 0.0])

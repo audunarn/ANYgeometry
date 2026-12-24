@@ -444,19 +444,66 @@ class _Sides:
             if attempt == 12 or not len(coarse) or (
                     np.any(blocking & (rows[:, 6] <= enough)) and not np.array_equal(one, other)):
                 break
-            parts, start = [], 0
-            for row, margin in zip(within[coarse], enough[coarse]):
-                edge_id, first, last = int(self.rows[row, 7]), self.rows[row, 8], self.rows[row, 9]
-                pieces = 8 if self.pieces(edge_id) == self.BOXES else (
-                    min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / margin) ** 0.5)))
-                parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
-                start = row + 1
-            self.replace(np.vstack((*parts, self.rows[start:])))
-            self.work += 1000 * len(coarse) + len(self.rows)
+            self.divide(within[coarse], enough[coarse])
         low = float(np.min(distance - rows[:, 6])) - off
         if low <= limit and not np.array_equal(one, other):
             distance = np.maximum(*(_between(end, end, rows[:, :3], rows[:, 3:6]) for end in (one, other)))
         return low, float(np.min(distance + rows[:, 6])) + off
+
+    def divide(self, coarse, aims) -> None:
+        """Divide the chords ``coarse`` until the boundary leaves them by about ``aims``."""
+
+        parts, start = [], 0
+        for row, margin in zip(coarse, aims):
+            edge_id, first, last = int(self.rows[row, 7]), self.rows[row, 8], self.rows[row, 9]
+            pieces = 8 if self.pieces(edge_id) == self.BOXES else (
+                min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / margin) ** 0.5)))
+            parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
+            start = row + 1
+        self.replace(np.vstack((*parts, self.rows[start:])))
+        self.work += 1000 * len(coarse) + len(self.rows)
+
+    def clear(self, one, other, off: float, limit: float):
+        """The parts of a piece of curve that are further than ``limit`` from every side, as shares of its chord.
+
+        What lies between them is within ``2 * limit`` of a side. The piece leaves its chord by at most ``off``, no more
+        than a fifth of ``limit``. ``None`` when a side is not known well enough.
+        """
+
+        centre, run, off, aim = 0.5 * (one + other), other - one, off + self.slack, 0.04 * limit
+        length = float(np.linalg.norm(run))
+        if not length or off > 0.21 * limit:
+            return None
+        around = 0.5 * length + off + 2.0 * limit
+        for _attempt in range(13):
+            within = np.flatnonzero(np.sum((self.middle - centre) ** 2, axis=1)
+                                    <= ((self.reach + around) * (1.0 + 1.0e-9) + self.slack) ** 2)
+            rows = self.rows[within]
+            if not len(rows):
+                return [(0.0, 1.0)]
+            self.work += 2000 + len(self.rows) // 4 + len(rows)
+            if self.work > self.MOST_WORK:
+                raise CurveQuadricRefusal("finding the curve's distance to the sides of the face takes too long")
+            close = _between(one, other, rows[:, :3], rows[:, 3:6]) - rows[:, 6] - off <= 2.0 * limit
+            coarse = np.flatnonzero(close & (rows[:, 6] > aim))
+            if not len(coarse):
+                break
+            self.divide(within[coarse], np.full(len(coarse), aim))
+        else:
+            return None
+        rows = rows[close]
+        # Within this of a chord the curve is within twice the limit of the side; further away, beyond the limit.
+        first, last = _along(one, run, rows[:, :3], rows[:, 3:6], 2.0 * limit - rows[:, 6] - off)
+        parts, reached = [], 0.0
+        for index in np.argsort(first):
+            if first[index] > last[index]:
+                continue
+            if first[index] > reached + 1.0e-9:
+                parts.append((reached, min(1.0, float(first[index]))))
+            reached = max(reached, float(last[index]))
+            if reached >= 1.0:
+                return parts
+        return parts + [(reached, 1.0)]
 
     def surround(self, point) -> bool:
         """Whether the foot on the surface of a point within the band lies in the material.
@@ -497,6 +544,46 @@ class _Sides:
         slope = float(self.support.slope)
         return float(self.support.radius) + min(slope * (float(heights.min()) - margin),
                                                 slope * (float(heights.max()) + margin))
+
+
+def _along(one, run, starts, ends, reach):
+    """From where to where ``one + share * run`` is within ``reach`` of each segment: one interval, as they are convex."""
+
+    def within(square, half, rest):
+        # square * s^2 + 2 * half * s + rest <= 0
+        under = half * half - square * rest
+        root = np.sqrt(np.maximum(under, 0.0))
+        lone = square <= 1.0e-30 * float(run @ run)
+        safe = np.where(lone, 1.0, square)
+        none = np.where(lone, rest > 0.0, under < 0.0)
+        first = np.where(none, np.inf, np.where(lone, -np.inf, (-half - root) / safe))
+        return first, np.where(none, -np.inf, np.where(lone, np.inf, (-half + root) / safe))
+
+    side = ends - starts
+    length = np.linalg.norm(side, axis=1)
+    axis = side / np.where(length > 0.0, length, 1.0)[:, None]
+    first, last = np.full(len(starts), np.inf), np.full(len(starts), -np.inf)
+    for corner in (starts, ends):
+        away = one - corner
+        low, high = within(np.full(len(starts), float(run @ run)), away @ run,
+                           np.sum(away * away, axis=1) - reach * reach)
+        first, last = np.minimum(first, low), np.maximum(last, high)
+    # Between the corners: within reach of the endless line, and not past either end of the segment.
+    away = one - starts
+    at, step = np.sum(away * axis, axis=1), axis @ run
+    across, turn = away - at[:, None] * axis, run - step[:, None] * axis
+    low, high = within(np.sum(turn * turn, axis=1), np.sum(across * turn, axis=1),
+                       np.sum(across * across, axis=1) - reach * reach)
+    level = np.abs(step) <= 1.0e-15 * float(np.linalg.norm(run))
+    safe = np.where(level, 1.0, step)
+    enter, leave = -at / safe, (length - at) / safe
+    enter, leave = np.minimum(enter, leave), np.maximum(enter, leave)
+    beside = (at >= 0.0) & (at <= length)
+    low = np.maximum(low, np.where(level, np.where(beside, -np.inf, np.inf), enter))
+    high = np.minimum(high, np.where(level, np.where(beside, np.inf, -np.inf), leave))
+    found = (low <= high) & (reach > 0.0) & (length > 0.0)
+    first, last = np.where(found, np.minimum(first, low), first), np.where(found, np.maximum(last, high), last)
+    return np.where(reach > 0.0, first, np.inf), np.where(reach > 0.0, last, -np.inf)
 
 
 def _between(one, other, starts, ends):
@@ -772,28 +859,26 @@ class _Query:
     def stays(self, first: float, last: float, limit: float) -> bool:
         """Whether a piece within ``limit`` of the surface is known to stay that close to the material too.
 
-        Over the material it does. Beside it, or over a hole, its distance to the nearest side counts, to an eighth of
-        ``limit``. A piece that takes too long to tell is taken to leave: then its next contact is reported.
+        Over the material it does. Beside it, or over a hole, its distance to the nearest side counts: up to ``limit``
+        it stays, beyond twice that it leaves. A piece that takes too long to tell is taken to leave: then its next
+        contact is reported.
         """
 
-        pending = [(first, last)]
-        for _ in range(500):
-            if not pending:
-                return True
-            lower, upper = pending.pop()
-            one, other = self.point(lower), self.point(upper)
+        # The curve leaves its chords by no more than this; the sides may lie off the surface by the tolerance.
+        pieces = 1 + ceil(sqrt(self.bend / limit) * (last - first))
+        if self.rounding > 0.075 * limit or pieces > 500:
+            return False
+        places = [first + (last - first) * index / pieces for index in range(pieces)] + [last]
+        for lower, upper in zip(places, places[1:]):
             off = self.bend * (upper - lower) ** 2 / 8.0 + self.rounding
-            low, high = self.sides.near(one, other, off, limit)
-            if low > limit:
-                # No side is as close as the surface, so the foot of the whole piece is on one side of them all.
-                if not self.sides.surround(one):
-                    return False
-            elif high > limit and float(np.linalg.norm(other - one)) + off > 0.125 * limit:
-                middle = 0.5 * (lower + upper)
-                if not lower < middle < upper:
-                    return False
-                pending += [(middle, upper), (lower, middle)]
-        return not pending
+            parts = self.sides.clear(self.point(lower), self.point(upper), off, limit)
+            if parts is None:
+                return False
+            # No side is as close to such a part as the surface is, so its whole foot is on one side of them all.
+            if not all(self.sides.surround(self.point(lower + 0.5 * (one + other) * (upper - lower)))
+                       for one, other in parts):
+                return False
+        return True
 
     # ---- what happens there
 
