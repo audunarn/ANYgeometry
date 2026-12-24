@@ -13,6 +13,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   one direction and not in the other, and so are those of a curve that comes back later. Beside a hole or a side the distance to the material counts only when all
   sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does. Where
   that distance would take too long to find, the second contact is reported.
+  Two kinds of contact past a hole or notch are still missed, as before: one on a curve that has not left the
+  tolerance of the plane when it gets there, and one of a curve that goes through the plane just beside the face and
+  only grazes its edge.
 - **Changed result:** a straight member or edge is no longer certified `disjoint` from a flat plate that it touches
   within tolerance (owner decision 279). The exact clip decides without a tolerance, so a member through a point on a
   plate's side was outside it whenever rounding said so: 30 of 60 such members. Now found: members through a side or a
