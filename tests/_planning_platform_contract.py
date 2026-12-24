@@ -73,8 +73,12 @@ def observe_plan_calls(*, enabled):
         sys.setprofile(previous)
 
 
-def _strict_memory_failure(error, cleanup, admission, *, reuse=False):
-    """Validate a measured cap breach, never an arbitrary cleanup exception."""
+_MEMORY_REASON = 'QualificationDecline: MemoryError: '
+
+
+def _strict_memory_failure(error, cleanup, admission, *, reuse=False, reason=_MEMORY_REASON):
+    """Validate a measured cap breach, never an arbitrary cleanup exception. ``reason``: the tree's own one, which
+    ``_memory_stop`` has proved when it is not the signed ``MemoryError``."""
     from anygeometry._planning_executor import PlannerCleanupError
     from anygeometry._planning_qualification import QualificationDecline
     assert type(reuse) is bool
@@ -102,7 +106,7 @@ def _strict_memory_failure(error, cleanup, admission, *, reuse=False):
     assert cap < cause_observation['peak_job_bytes'] <= observed['peak_job_bytes']
     assert cleanup['memory_error'] == 'QualificationDecline: ' + str(cause)
     pending, seen = [error], set()
-    allowed = {str(cause), 'QualificationDecline: MemoryError: ', 'MemoryError: '}
+    allowed = {str(cause), reason} | ({'MemoryError: '} if reason == _MEMORY_REASON else set())
     while pending:
         current = pending.pop()
         if id(current) in seen:
@@ -112,6 +116,103 @@ def _strict_memory_failure(error, cleanup, admission, *, reuse=False):
                 type(current) is QualificationDecline and str(current) in allowed)
         pending.extend(value for value in (current.__cause__, current.__context__) if value is not None)
     return observed
+
+
+def _signed_memory_note(folder, setup, session, index, command):
+    """Whether worker ``index`` published its bound ``MemoryError`` note; the production check decides about the binding."""
+    from anygeometry._planning_executor import read_packet
+    from anygeometry._planning_session import _check_worker_memory_failure
+    worker = folder/f'worker-{index}'
+    _, digest = _worker_setup(folder, setup, session, index)
+    if not (worker/'result.json').exists():
+        return False
+    note = read_packet(worker/'result.json', 'worker-result')
+    if note.get('memory_failure') not in ('armed-command-v1', 'armed-setup-v1'):
+        return False
+    request = _worker_command(folder, session, index, digest, command) if (worker/'command-0.json').exists() else None
+    _check_worker_memory_failure(note, session, request, index, digest, 0, (worker/'admitted-0.json').exists())
+    assert note['status'] == 'declined' and note['reason'] == 'MemoryError: '
+    return True
+
+
+def _worker_setup(folder, setup, session, index):
+    from anygeometry._planning_executor import read_packet
+    own, digest = read_packet(folder/f'worker-{index}'/'session.json', 'session-worker', with_digest=True)
+    assert own['session_sha256'] == session and type(own['worker']) is int and own['worker'] == index
+    assert own['sources'] == setup['sources'] and own['model'] == setup['model']
+    return own, digest
+
+
+def _worker_command(folder, session, index, setup_digest, command):
+    from anygeometry._planning_executor import read_packet
+    from anygeometry._planning_session import validate_command
+    body, digest = read_packet(folder/f'worker-{index}'/'command-0.json', 'session-worker-command', with_digest=True)
+    validate_command(body, session=session, sequence=0, previous=setup_digest, seen=(), worker=index)
+    assert body['parent_request'] == command
+    return digest
+
+
+def _compiles_here(sources, name):
+    """The one captured source ``name`` is unchanged and valid Python: a worker that calls it a syntax error is wrong."""
+    import hashlib
+    from pathlib import Path
+    paths = [path for path in sources if Path(path).name == name]
+    assert len(paths) == 1
+    raw = Path(paths[0]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == sources[paths[0]]
+    try:
+        compile(raw, paths[0], 'exec', dont_inherit=True)
+    except SyntaxError as error:
+        raise AssertionError('the source is not valid Python') from error
+
+
+def _memory_stop(folder, reason, setup, session, command, *, reuse):
+    """The name of a stop without the stopped worker's own signed note, or an AssertionError.
+
+    A log or a message alone proves nothing. Both stops need the signed note of the other worker of the same session, the
+    sources as they were captured, and what is particular to them:
+
+    - ``out-of-memory-in-source-check`` (seen with reused workers): the worker had prepared its note, read its first command,
+      and ended without a result inside ``verify_sources``, where the note is withdrawn on purpose.
+    - ``out-of-memory-in-compile`` (seen without reuse): the worker's bound result is a syntax error in a captured source that
+      compiles here, unchanged. Python reports that when it runs out of memory while compiling.
+
+    The measured breach of the cap and the verified cleanup are the caller's (``_strict_memory_failure``)."""
+    import re
+    from anygeometry._planning_executor import read_packet, verify_sources
+    ended = reason == 'QualificationDecline: session child ended before reply'
+    syntax = re.fullmatch(r'QualificationDecline: (SyntaxError: invalid syntax \((\w+\.py), line (\d+)\))', reason)
+    assert ended if reuse else syntax, 'unknown reason: '+reason
+    verify_sources(setup['sources'])
+    signed = [_signed_memory_note(folder, setup, session, index, command) for index in range(2)]
+    assert sorted(signed) == [False, True], 'one worker needs its signed note'
+    index = signed.index(False)
+    worker = folder/f'worker-{index}'
+    _, digest = _worker_setup(folder, setup, session, index)
+    bound = dict(session_sha256=session, worker=index, worker_setup_sha256=digest)
+    assert not (worker/'admitted-0.json').exists()
+    prepared = read_packet(worker/'memory-error.pending.json', 'worker-result')
+    assert prepared == dict(bound, status='declined', reason='MemoryError: ', memory_failure='armed-setup-v1')
+    log = (worker/'stderr.txt').read_text(encoding='utf-8', errors='replace')
+    last = log.splitlines()[-1:]
+    package = {path.replace('\\', '/').rpartition('/')[0] for path in setup['sources'] if path.endswith('_planning_session.py')}
+    frames = [(name, function) for path, name, function in
+              re.findall(r'^  File "(.+)[\\/]([^\\/"]+)", line \d+, in (\S+)$', log, re.M) if path.replace('\\', '/') in package]
+    if ended:
+        assert not (worker/'result.json').exists()
+        _worker_command(folder, session, index, digest, command)
+        assert frames[-3:] == [('_planning_session.py', 'session_worker'), ('_planning_executor.py', 'verify_sources'),
+                               ('_planning_executor.py', 'source_files')]
+        assert last == ['MemoryError']
+        return 'out-of-memory-in-source-check'
+    text, name, line = syntax.groups()
+    result = read_packet(worker/'result.json', 'worker-result')
+    assert {key: result.get(key) for key in (*bound, 'status', 'reason')} == dict(bound, status='declined', reason=text)
+    assert frames[-1:] == [('_planning_manifest.py', 'source')]
+    assert last == ['SyntaxError: invalid syntax']
+    assert re.search(r'^  File ".+[\\/]'+re.escape(name)+'", line '+line+'$', log, re.M)
+    _compiles_here(setup['sources'], name)
+    return 'out-of-memory-in-compile'
 
 
 def _retain_unsupported512_evidence(summary, folders, request):
@@ -324,17 +425,21 @@ def _assert_unsupported512_terminal(error, *, reuse, control, source, document, 
             assert cleanup['memory']['peak_job_bytes']<=cap
             continue
         admission=json.loads((folder/'memory-limit.json').read_text())
-        observed=_strict_memory_failure(error,cleanup,admission,reuse=reuse)
         result,result_digest=read_packet(folder/'result.json','result',with_digest=True)
+        observed=_strict_memory_failure(error,cleanup,admission,reuse=reuse,reason=result['reason'])
         setup,session=read_packet(folder/'session.json','session',with_digest=True)
         command_body,command,chain=_unsupported512_command_chain(folder,session=session,reuse=reuse)
         assert type(setup) is dict and type(setup.get('workers')) is int and setup['workers']==control.workers
         expected_stage='pair' if reuse else folder.name
         assert validate_command(command_body,session=session,sequence=0,previous=session,seen=())==expected_stage
         assert command_body['tasks']
-        assert result['status']=='declined' and result['reason']=='QualificationDecline: MemoryError: '
+        assert result['status']=='declined'
         assert result['session_sha256']==session and result['request_sha256']==command
-        failures.append(dict(stage=folder.name,observation=observed,session_sha256=session,
+        stop={}
+        if result['reason']!=_MEMORY_REASON:
+            assert len(chain)==1, 'a named stop belongs to the first command'
+            stop=dict(stop=_memory_stop(folder,result['reason'],setup,session,command,reuse=reuse))
+        failures.append(dict(stop,stage=folder.name,observation=observed,session_sha256=session,
                              command_sha256=command,result_sha256=result_digest,command_chain=chain))
     assert len(failures)==1
     request.node.user_properties[:]=[(key,value) for key,value in request.node.user_properties if key!='execution_scope']
