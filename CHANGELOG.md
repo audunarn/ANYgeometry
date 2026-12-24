@@ -8,21 +8,21 @@ All notable user-visible changes to ANYgeometry are documented here.
   within tolerance (owner decision 279). The exact clip decides without a tolerance, so a member through a point on a
   plate's side was outside it whenever rounding said so: 30 of 60 such members. Now found: members through a side or a
   corner, also those up to a tolerance outside it; members that end within tolerance of the plate at a flat angle,
-  also on a quad whose corners are 1e-8 out of plane; members that run along a side, which were missed or reported in
-  pieces; and the other teeth of a notched plate where a member that crosses one tooth stays within tolerance of the
-  plane. Such a contact has the kind `TOUCH_POINT`, or that of an overlap, a member query carries the diagnostic
-  `plate_contact_within_tolerance`, and `tolerance_used` is the plate's own where that is larger (plates of more than
-  1000 m). Contacts that were reported before keep their place, and every answer for a member that clearly crosses or
-  clearly misses the plate is the same bit for bit. Two things remain: a stretch in the plate's plane still ends where
-  the member crosses the side, although what follows may be within tolerance too, and a touch in a single point is not
-  reported beside a stretch. An edge query against a plate that carries its own boundary map answers with the contact,
-  where it raised `GeometryError`. **Changed refusals:** a member just outside the tolerance is refused
-  (`plate_contact_within_tolerance_undecided`) where the rounding of the coordinates decides it, a band of 1 % of the
-  tolerance 1e4 m from the origin and all of it at 2e6 m, or where the corners of the plate lie off its plane by more
-  than the member's distance beyond the tolerance. `connect` and `imprint` of one member and one sheet stop with an
-  error at such a contact when the connection planner does not place it, or not all of a stretch: often for a member
-  that ends within tolerance at a flat angle or runs just outside an oblique side. Queries of ordinary members take 0
-  to 9 % longer.
+  also on a quad whose corners are 1e-8 out of plane; members that run along a side, which were missed or reported for
+  a part only (the rest may be a component of its own); and the other teeth of a notched plate where a member that
+  crosses one tooth stays within tolerance of the plane. Such a contact has the kind `TOUCH_POINT`, or that of an
+  overlap, a member query carries the diagnostic `plate_contact_within_tolerance`, and `tolerance_used` is the plate's
+  own where that is larger (plates of more than 1000 m). Contacts that were reported before keep their place, and
+  every answer for a member that clearly crosses or clearly misses the plate is the same bit for bit. Two things
+  remain: a stretch in the plate's plane still ends where the member crosses the side, although what follows may be
+  within tolerance too, and a touch in a single point is not reported beside a stretch. An edge query against a plate
+  that carries its own boundary map answers with the contact, where it raised `GeometryError`. **Changed refusals:** a
+  member just outside the tolerance is refused (`plate_contact_within_tolerance_undecided`) where the rounding of the
+  coordinates decides it, a band of 1 % of the tolerance 1e4 m from the origin and all of it at 2e6 m, or where the
+  corners of the plate lie off its plane by more than the member's distance beyond the tolerance. `connect` and
+  `imprint` of one member and one sheet stop with an error and leave the model as it was when such a contact is not
+  attached, or a stretch not in full: often for a member that ends within tolerance at a flat angle or runs just
+  outside an oblique side. Queries of ordinary members take 0 to 9 % longer.
 - **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
   the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
   `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck

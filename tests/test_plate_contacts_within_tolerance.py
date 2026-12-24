@@ -427,6 +427,21 @@ def test_member_through_a_seam_is_reported_once():
         assert "plate_contact_within_tolerance" not in result.diagnostics
 
 
+@pytest.mark.parametrize("start, end", (((.4, .35, -5.4e-4 - .5 * T), (1.8, .27, 7.2e-4 - .5 * T)),
+                                        ((1 + .9 * T, .3, .9 * T), (.568, 1.198, -.078)),
+                                        ((.2, .3, -1e-5), (1.8, .31, 1e-5 - 1e-9))))
+def test_flat_member_across_a_seam_is_one_contact(start, end):
+    """It is within tolerance of both plates for much longer than a tolerance; it is attached once."""
+    for ends in ((start, end), (end, start)):
+        model, sheet = _seam()
+        member = model.add_member([_line(model, *ends)])
+        pair = ("member", member), ("sheet", sheet)
+        result = query_intersection(model, *pair)
+        assert result.classified and len(result.components) == 1
+        apply_imprint(model, plan_imprint(model, *pair, policy="connect"), policy="connect")
+        assert len(model.attachments) == 1
+
+
 def test_connecting_one_pair():
     """A member through a side is attached; a contact that the planner leaves out stops with an error."""
     for y in (.1, .2, .3, .4):
@@ -448,6 +463,22 @@ def test_connecting_one_pair():
         apply_imprint(model, plan, policy="connect")
 
 
+@pytest.mark.parametrize("tip", ((1 + .5 * T, .3, .5 * T), (1 + .5 * T, 0, .8 * T), (1 - .5 * T, .3, .9 * T), (.5, .3, .5 * T)))
+def test_connecting_a_member_whose_own_joint_touches_the_plate(tip):
+    """The planner lists the joint of the two edges as a contact, but of no plate: that attaches nothing."""
+    model = GeometryModel()
+    face, _loops = _plate(model, SQUARE, _place("flat"))
+    points = [model.add_point(*point) for point in ((.5, .2, .5), tip, (1.5, .3, .5))]
+    member = model.add_member([model.add_line(*points[:2]), model.add_line(*points[1:])])
+    pair = ("member", member), ("sheet", model.add_sheet([face]))
+    assert query_intersection(model, *pair).components
+    try:
+        apply_imprint(model, plan_imprint(model, *pair, policy="connect"), policy="connect")
+    except GeometryError:
+        return
+    assert model.attachments
+
+
 @pytest.mark.parametrize("outside", (.5, 0.0, -.5))
 def test_connecting_a_member_along_an_oblique_side(outside):
     """It is attached over the whole stretch, or refused; it never stays loose without a word."""
@@ -462,8 +493,10 @@ def test_connecting_a_member_along_an_oblique_side(outside):
     result = query_intersection(model, member, sheet)
     assert result.classified and result.kind is IntersectionKind.OVERLAP_CURVE
     if outside > 0:
-        with pytest.raises(GeometryError):
+        before = model.revision, set(model.vertices), set(model.edges)
+        with pytest.raises(GeometryError, match="does not place that contact"):
             apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
+        assert before == (model.revision, set(model.vertices), set(model.edges))
     else:
         apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
     assert len(model.attachments) == (0 if outside > 0 else 1)

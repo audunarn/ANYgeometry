@@ -4071,17 +4071,49 @@ def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, len
     return result, result.components[len(kept):]
 
 
-def _reported_elsewhere(item: IntersectionComponent, reported, reach: float) -> bool:
+def _near_plate(geometry: GeometryModel, face_id: int, point, tolerance: float) -> bool:
+    """Whether a point is within tolerance of a flat plate with straight sides; False for any other face."""
+
+    from ._straight_face_contacts import _off_side
+
+    face = geometry.faces[face_id]
+    loops = (face.loop,) + face.holes
+    if any(not isinstance(geometry.edges[item.edge].curve, Straight) for loop in loops for item in loop):
+        return False
+    try:
+        plane = _qualified_face_plane(geometry, face_id)
+    except GeometryError:
+        return False
+    for loop in loops:
+        corners = [geometry.vertices[geometry.oriented_start_vertex(item)].position for item in loop]
+        if any(_off_side(point, point, 0.0, side) <= tolerance for side in zip(corners, corners[1:] + corners[:1])):
+            return True
+    if abs(float((np.asarray(point) - plane.origin) @ plane.normal)) > tolerance:
+        return False
+    exact_plane = _exact_face_support(geometry, face_id, plane)[0]
+    region = _exact_face_region(geometry, face, exact_plane)
+    return region_is_simple(region) and point_in_region(exact_plane.uv(point), region) is not Outcome.BELOW
+
+
+def _reported_elsewhere(geometry: GeometryModel, item: IntersectionComponent, reported, tolerance: float) -> bool:
     """Whether a contact within tolerance lies where the clip already gives one with another plate or edge."""
 
+    reach = 4.0 * tolerance
     ranges = sorted((other.first_parameter_range.lower, other.first_parameter_range.upper)
                     for other in reported if other.first_parameter_range is not None)
     place = item.first_parameter_range
     if place is None:
         station = item.first_parameter[0]
-        return (any(low <= station <= high for low, high in ranges)
-                or any(math.dist(item.witnesses[0], witness) <= reach
-                       for other in reported for witness in other.witnesses))
+        here = item.witnesses[0]
+        if (any(low <= station <= high for low, high in ranges)
+                or any(math.dist(here, witness) <= reach for other in reported for witness in other.witnesses)):
+            return True
+        # A flat member stays within tolerance for longer. It is one contact when it does so with the other plate.
+        return any(_near_plate(geometry, other.second_subparent.id, place, tolerance)
+                   for other in reported if other.first_parameter_range is None
+                   and (other.first_subparent, other.second_subparent) != (item.first_subparent, item.second_subparent)
+                   for place in [[0.5 * (a + b) for a, b in zip(here, other.witnesses[0])]]
+                   if _near_plate(geometry, other.second_subparent.id, here, tolerance))
     slack = reach * (place.upper - place.lower) / math.dist(*item.witnesses)
     covered = place.lower
     for low, high in ranges:
@@ -4332,7 +4364,7 @@ def _query_member_material(
     if added:
         reported = [item for item in components if not any(item is other for other, _kind in added)]
         for item, kind in added:
-            if _reported_elsewhere(item, reported, 4.0 * tolerance):
+            if _reported_elsewhere(geometry, item, reported, max(tolerance, item.max_residual)):
                 # On a seam: the member meets the sheet there with the plate the clip chose.
                 components = [other for other in components if other is not item]
                 continue
@@ -4905,34 +4937,24 @@ def _touches_placed_once(geometry, result: IntersectionResult, batch_plan) -> bo
     return not placed
 
 
-def _planner_places(geometry, component: IntersectionComponent, batch_plan) -> bool:
-    """Whether the batch plan has this point, or this whole stretch, of a member on a plate."""
+def _left_loose(geometry, member_id: int, components) -> bool:
+    """Whether some contact of a member with a plate has no attachment, or a stretch has them for a part only."""
 
-    from .arrangement_geometry import LinePath
-
-    near = geometry.tolerance.merge_length
-    if component.first_parameter_range is None:
-        return any(math.dist(contact.position, component.witnesses[0]) <= near for contact in batch_plan.contacts)
-    start, end = (np.asarray(point, dtype=float) for point in component.witnesses)
-    length = float(np.linalg.norm(end - start))
-    if length <= near:
-        return True
-    faces = {part.id for part in (component.first_subparent, component.second_subparent)
-             if part is not None and part.kind == "face"}
-    covered = []
-    for arrangement in batch_plan.arrangements:
-        for path in arrangement.paths if arrangement.face_id in faces else ():
-            if path.member_ids and isinstance(path.curve, LinePath):
-                points = [np.asarray(point, dtype=float) for point in (path.curve.start, path.curve.end)]
-                along = [float((point - start) @ (end - start)) / length for point in points]
-                if all(float(np.linalg.norm(point - start - at * (end - start) / length)) <= 2.0 * near
-                       for point, at in zip(points, along)):
-                    covered.append(sorted(along))
-    reached = 0.0
-    for low, high in sorted(covered):
-        if low <= reached + 2.0 * near:
-            reached = max(reached, high)
-    return reached >= length - 2.0 * near
+    length = sum(geometry.edge_length(geometry.member_edge_uses[use].edge_id)
+                 for use in geometry.members[member_id].edge_use_ids)
+    slack = 4.0 * geometry.tolerance.merge_length / length
+    attached = sorted((item.member_range.start, item.member_range.end) for item in geometry.attachments.values()
+                      if item.source_kind == "member" and item.source_id == member_id)
+    for component in components:
+        place = component.first_parameter_range
+        low, high = (place.lower, place.upper) if place is not None else component.first_parameter * 2
+        reached = low if any(start <= low + slack and end >= low - slack for start, end in attached) else -math.inf
+        for start, end in attached:
+            if start <= reached + slack:
+                reached = max(reached, end)
+        if reached < high - slack:
+            return True
+    return False
 
 
 def _unsupported_imprint_result(
@@ -5277,12 +5299,6 @@ def plan_imprint(
             batch_plan = None
             result = _unsupported_imprint_result(
                 result, "member touches a flat face and the connection planner does not place that touch once")
-        if (batch_plan is not None and PLATE_CONTACT_WITHIN_TOLERANCE in result.diagnostics
-                and not all(_planner_places(geometry, component, batch_plan) for component in result.components)):
-            # The planner has no contact there: applying would leave the member loose without a word.
-            batch_plan = None
-            result = _unsupported_imprint_result(
-                result, "member meets a plate within tolerance and the connection planner does not place that contact")
         classification_limitation = (
             _member_sheet_preflight_supported(
                 geometry, first_parent, second_parent, result
@@ -7222,7 +7238,18 @@ def apply_imprint(
         if geometry.revision == plan.revision and set(plan.batch_plan.operands) != set(
                 pair_plan_operands(geometry,plan.first_parent,plan.second_parent)):
             raise GeometryError("imprint batch operand binding changed")
-        application = apply_intersections(geometry,plan.batch_plan,policy=normalized_policy)
+        if (plan.operation is ImprintOperation.MEMBER_SHEET_RELATION
+                and PLATE_CONTACT_WITHIN_TOLERANCE in plan.result.diagnostics):
+            # The planner has its own tolerant decisions and may not connect such a contact: never leave the member
+            # loose without a word.
+            member = plan.first_parent if plan.first_parent.kind == "member" else plan.second_parent
+            with geometry.transaction():
+                application = apply_intersections(geometry, plan.batch_plan, policy=normalized_policy)
+                if _left_loose(geometry, member.id, plan.result.components):
+                    raise GeometryError("member meets a plate within tolerance and the connection planner does not "
+                                        "place that contact")
+        else:
+            application = apply_intersections(geometry,plan.batch_plan,policy=normalized_policy)
         if plan.operation is ImprintOperation.MEMBER_SHEET_RELATION:
             member=plan.first_parent if plan.first_parent.kind=='member' else plan.second_parent
             material=plan.second_parent if plan.first_parent.kind=='member' else plan.first_parent
