@@ -4039,7 +4039,7 @@ def _face_contact_residual(model, face, point, uv):
             float(support_uv[0]),float(support_uv[1]))-point)))
 
 
-def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=None):
+def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=None, _accept=None):
     """Atomically apply a model/revision-bound material arrangement."""
     from .intersections import _merge_vertex
     from .attachment_remapping import capture_face_attachments, remap_face_attachments
@@ -4836,6 +4836,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         # cancellation and spends none of the predicate budget.
         if checked_supports:
             require_new_edges_on_supports(model, earlier_quadric_edges, check_cancelled)
+        if _accept is not None:
+            _accept(model)
         check()
     change_set=model.last_change_set
     reused=model.revision == plan.revision
@@ -4850,15 +4852,16 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         tuple(model.handle("edge", identifier) for identifier in sorted(joint_ids)), reused)
 
 
-def apply_intersections(model, plan, *, policy):
+def apply_intersections(model, plan, *, policy, _accept=None):
     """Apply on a detached candidate, then publish one complete owner change.
 
     Failed or cancelled candidates never consume live allocator IDs. This is
     stronger than the normal edit transaction's monotonic allocation rule.
+    ``_accept(candidate)`` raises when the caller cannot use the outcome of a plan with members.
     """
     junction_policy = _junction_bounds_policy(False) if _policy(policy).max_predicates is not None else nullcontext()
     with root_isolation_memo(), _timed_phase('intersection_application'), junction_policy:
-        result = _apply_intersections(model, plan, policy=policy)
+        result = _apply_intersections(model, plan, policy=policy, _accept=_accept)
     if isinstance(plan, TopologyCertifiedPlan) and type(result) is IntersectionApplication:
         # Only reached after _validate_policy accepted the state-T plan (matrix row 3). A committed
         # publication already carries a TopologyCertifiedChangeSet; an unchanged or cached one gets it here.
@@ -4869,7 +4872,7 @@ def apply_intersections(model, plan, *, policy):
     return result
 
 
-def _apply_intersections(model, plan, *, policy):
+def _apply_intersections(model, plan, *, policy, _accept=None):
     if not isinstance(plan, IntersectionPlan):
         raise TypeError("apply_intersections needs an IntersectionPlan")
     effective = _policy(policy)
@@ -4946,13 +4949,13 @@ def _apply_intersections(model, plan, *, policy):
         # journal and its complete rollback instead.
         if effective.intent is ConnectionIntent.REUSE_EXISTING:
             candidate=model.clone(preserve_identity=True)
-            outcome=_apply_intersections_in_place(candidate,plan,policy=effective)
+            outcome=_apply_intersections_in_place(candidate,plan,policy=effective,_accept=_accept)
             if candidate.revision != plan.revision:
                 raise GeometryError("REUSE_EXISTING requires compatible existing topology")
             return IntersectionApplication(plan,ChangeSet(model.revision,model.revision),
                                            outcome.joint_edges,True)
         model._transaction_journal.exact_allocator_rollback=True
-        return _apply_intersections_in_place(model,plan,policy=effective)
+        return _apply_intersections_in_place(model,plan,policy=effective,_accept=_accept)
     from .prepared_face_preimages import (_capture_application_preimages,
         _compose_application_preimages, _publish_application_preimages)
     from .edge_subcurve_preimages import (_capture_edge_subcurve_preimages,
@@ -4973,7 +4976,7 @@ def _apply_intersections(model, plan, *, policy):
     _begin_attachment_draft(candidate,authored_preimages)
     try:
         outcome = _apply_intersections_in_place(candidate, plan, policy=policy,
-            _edge_preimage_draft=edge_draft)
+            _edge_preimage_draft=edge_draft, _accept=_accept)
         recorded = isinstance(plan, TopologyCertifiedPlan) and candidate.revision != plan.revision
         if recorded:
             # Row 3: the route record is part of the sealed candidate document; _publish_topology

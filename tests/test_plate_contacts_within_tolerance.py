@@ -355,6 +355,56 @@ def test_what_storing_the_coordinates_cannot_decide_is_refused():
             assert (result.kind is not IntersectionKind.DISJOINT) is expected and result.classified
 
 
+def test_side_in_the_rounding_band_beside_a_plain_crossing():
+    """The hole's side is 1.0072e-9 away, but the member crosses the material in the same stretch either way."""
+    loops = [[(10000.0, -20000.0, 5000.0), (9999.821358551068, -19997.333880732054, 4997.023442377205),
+              (9995.896971197393, -19996.889346662352, 4997.6571405381555),
+              (9996.075612646326, -19999.555465930298, 5000.63369816095)],
+             [(9998.974242799348, -19999.22233666559, 4999.414285134539),
+              (9997.012049122512, -19999.000069630736, 4999.731134215013),
+              (9996.922728398044, -19997.667009996763, 4998.242855403616),
+              (9998.884922074882, -19997.889277031616, 4997.926006323141)]]
+    ends = ((9998.35682140699, -19997.460465020205, 4997.592151769812),
+            (9998.249631444736, -19998.415429094162, 4998.707978271822))
+    model = GeometryModel()
+    rings = []
+    for loop in loops:
+        corners = [model.add_point(*point) for point in loop]
+        rings.append([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)])
+    axes = ((-0.04466036223311676, 0.66652981698644, -0.744139405698661),
+            (-0.9810968384190346, 0.11113351742460509, 0.1584245402373199))
+    face = model.add_face(rings[0], surface=Plane(loops[0][0], *axes))
+    hole = tuple(OrientedEdge(edge, True) for edge in rings[1])
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=(hole,)))
+    for start, end in (ends, ends[::-1]):
+        edge = _line(model, start, end)
+        result = query_intersection(model, ("edge", edge), ("face", face))
+        assert result.kind is IntersectionKind.CROSS and len(result.components) == 1
+
+
+def test_side_in_the_rounding_band_where_another_plate_is_crossed():
+    """Whether one plate is within tolerance (1.006e-9) cannot be decided, but the sheet is met there either way."""
+    x, y, z = 10000.0, -20000.0, 5000.0
+    model = GeometryModel()
+    grid = {(i, j): model.add_point(x + i, y + j, z) for i in range(3) for j in (1, 2)}
+    shared, faces = model.add_line(grid[1, 1], grid[1, 2]), []
+    for i in (0, 1):
+        sides = [model.add_line(grid[i, 1], grid[i + 1, 1]),
+                 shared if i == 0 else model.add_line(grid[2, 1], grid[2, 2]),
+                 model.add_line(grid[i + 1, 2], grid[i, 2]), shared if i else model.add_line(grid[0, 2], grid[0, 1])]
+        faces.append(model.add_face(sides, surface=Plane((x + i, y + 1, z), (1, 0, 0), (0, 1, 0))))
+    ends = ((10001.732391172296, -19999.15777153456, 5000.662352863527),
+            (10000.267608830703, -19998.84222846544, 4999.337647136473))
+    edge = _line(model, *ends)
+    pair = ("member", model.add_member([edge])), ("sheet", model.add_sheet(faces))
+    alone = query_intersection(model, ("edge", edge), ("face", faces[0]))
+    assert alone.diagnostics == ("plate_contact_within_tolerance_undecided",)
+    result = query_intersection(model, *pair)
+    assert result.classified and len(result.components) == 1
+    assert result.components[0].second_subparent.id == faces[1]
+
+
 def test_quad_that_is_not_quite_flat():
     """A quad with one corner lifted by 1e-8 goes to the planar clip, on a plane fitted to it; never certified clear."""
     corners = np.array(((0, 0, 0), (1, 0, 0), (1, 1, 1e-8), (0, 1, 0)))
@@ -401,7 +451,7 @@ def test_what_the_clip_reports_is_kept():
                 assert item.first_parameter_range.lower == max(0.0, raw.first_parameter_range.lower) / length
 
 
-def _seam():
+def _seam(stored=True):
     model = GeometryModel()
     grid = {(x, y): model.add_point(x, y, 0) for x in range(3) for y in range(2)}
     shared = model.add_line(grid[1, 0], grid[1, 1])
@@ -412,7 +462,7 @@ def _seam():
             sides[3] = model.add_line(grid[0, 1], grid[0, 0])
         else:
             sides[1] = model.add_line(grid[2, 0], grid[2, 1])
-        faces.append(model.add_face(sides, surface=Plane((x, 0, 0), (1, 0, 0), (0, 1, 0))))
+        faces.append(model.add_face(sides, **({"surface": Plane((x, 0, 0), (1, 0, 0), (0, 1, 0))} if stored else {})))
     return model, model.add_sheet(faces)
 
 
@@ -463,8 +513,52 @@ def test_connecting_one_pair():
         apply_imprint(model, plan, policy="connect")
 
 
-@pytest.mark.parametrize("tip", ((1 + .5 * T, .3, .5 * T), (1 + .5 * T, 0, .8 * T), (1 - .5 * T, .3, .9 * T), (.5, .3, .5 * T)))
-def test_connecting_a_member_whose_own_joint_touches_the_plate(tip):
+def test_applying_the_same_plan_twice_changes_nothing():
+    """Also when the contacts are within tolerance only, and the attachments are checked."""
+    model = GeometryModel()
+    grid = {(x, y): model.add_point(x, y, 0) for x in range(3) for y in range(3)}
+    lines = {}
+
+    def line(a, b):
+        key = tuple(sorted((a, b)))
+        if key not in lines:
+            lines[key] = model.add_line(grid[key[0]], grid[key[1]])
+        return lines[key]
+
+    faces = []
+    for x, y in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        ring = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)]
+        faces.append(model.add_face([line(a, b) for a, b in zip(ring, ring[1:] + ring[:1])],
+                                    surface=Plane((x, y, 0), (1, 0, 0), (0, 1, 0))))
+    points = [model.add_point(*point) for point in ((.4, -.5 * T, .5 * T), (1.2, T, .5 * T), (1.7, .1, .5 * T))]
+    member = model.add_member([model.add_line(*points[:2]), model.add_line(*points[1:])])
+    plan = plan_imprint(model, ("member", member), ("sheet", model.add_sheet(faces)), policy="connect")
+    assert "plate_contact_within_tolerance" in plan.result.diagnostics
+    assert not apply_imprint(model, plan, policy="connect").reused
+    before = model.revision, dict(model.attachments)
+    assert before[1] and apply_imprint(model, plan, policy="connect").reused
+    assert before == (model.revision, dict(model.attachments))
+
+
+def _state(model):
+    return (model.revision, model.last_change_set, dict(model._next_id), dict(model._next_structural_id),
+            set(model.vertices), set(model.edges), set(model.faces), set(model.attachments), set(model.junctions))
+
+
+def test_failed_connection_leaves_the_model_as_it_was():
+    model, sheet = _seam(stored=False)                          # such plates are not connected by the batch planner
+    member = model.add_member([_line(model, (1 + .5 * T, .3, -.5 * T), (.733, 1.259, -.0968))])
+    plan = plan_imprint(model, ("member", member), ("sheet", sheet), policy="connect")
+    assert "plate_contact_within_tolerance" in plan.result.diagnostics and plan.batch_plan is None
+    before = _state(model)
+    with pytest.raises(GeometryError):
+        apply_imprint(model, plan, policy="connect")
+    assert _state(model) == before
+
+
+@pytest.mark.parametrize("tip, attached", (((1 + .5 * T, .3, .5 * T), True), ((1 + .5 * T, 0, .8 * T), False),
+                                           ((1 - .5 * T, .3, .9 * T), False), ((.5, .3, .5 * T), True)))
+def test_connecting_a_member_whose_own_joint_touches_the_plate(tip, attached):
     """The planner lists the joint of the two edges as a contact, but of no plate: that attaches nothing."""
     model = GeometryModel()
     face, _loops = _plate(model, SQUARE, _place("flat"))
@@ -472,11 +566,14 @@ def test_connecting_a_member_whose_own_joint_touches_the_plate(tip):
     member = model.add_member([model.add_line(*points[:2]), model.add_line(*points[1:])])
     pair = ("member", member), ("sheet", model.add_sheet([face]))
     assert query_intersection(model, *pair).components
-    try:
+    if attached:
         apply_imprint(model, plan_imprint(model, *pair, policy="connect"), policy="connect")
-    except GeometryError:
+        assert len(model.attachments) == 1
         return
-    assert model.attachments
+    before = _state(model)
+    with pytest.raises(GeometryError, match="does not place that contact"):
+        apply_imprint(model, plan_imprint(model, *pair, policy="connect"), policy="connect")
+    assert _state(model) == before
 
 
 @pytest.mark.parametrize("outside", (.5, 0.0, -.5))
@@ -493,10 +590,10 @@ def test_connecting_a_member_along_an_oblique_side(outside):
     result = query_intersection(model, member, sheet)
     assert result.classified and result.kind is IntersectionKind.OVERLAP_CURVE
     if outside > 0:
-        before = model.revision, set(model.vertices), set(model.edges)
+        before = _state(model)
         with pytest.raises(GeometryError, match="does not place that contact"):
             apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
-        assert before == (model.revision, set(model.vertices), set(model.edges))
+        assert before == _state(model)
     else:
         apply_imprint(model, plan_imprint(model, member, sheet, policy="connect"), policy="connect")
     assert len(model.attachments) == (0 if outside > 0 else 1)

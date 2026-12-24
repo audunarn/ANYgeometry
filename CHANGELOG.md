@@ -19,7 +19,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   that carries its own boundary map answers with the contact, where it raised `GeometryError`. **Changed refusals:** a
   member just outside the tolerance is refused (`plate_contact_within_tolerance_undecided`) where the rounding of the
   coordinates decides it, a band of 1 % of the tolerance 1e4 m from the origin and all of it at 2e6 m, or where the
-  corners of the plate lie off its plane by more than the member's distance beyond the tolerance. `connect` and
+  corners of the plate lie off its plane by more than the member's distance beyond the tolerance. It is answered all
+  the same where the contact would be part of one that is reported, with this plate or another. `connect` and
   `imprint` of one member and one sheet stop with an error and leave the model as it was when such a contact is not
   attached, or a stretch not in full: often for a member that ends within tolerance at a flat angle or runs just
   outside an oblique side. Queries of ordinary members take 0 to 9 % longer.

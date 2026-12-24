@@ -911,7 +911,14 @@ def straight_face_contacts(geometry, face_id: int, start, end, tolerance: float)
 # --- plates that clipping takes -------------------------------------------------------------------------------
 
 class UndecidedPlateContact(Exception):
-    """The segment is so close to the plate that contact can neither be proved nor excluded."""
+    """The segment is so close to the plate that contact can neither be proved nor excluded.
+
+    ``places`` holds every contact there can be, in the form of the answer, or nothing when that is not known.
+    """
+
+    def __init__(self, places=()):
+        super().__init__()
+        self.places = places
 
 
 def _nearest(vector, low, high) -> tuple[float, float]:
@@ -1059,7 +1066,13 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
             return answer
         reported = [*found, *(item[1:3] if item[0] == "range" else item[1:2] * 2 for item in answer)]
         if any(not any(low - slack <= station <= high + slack for low, high in reported) for station in unsure):
-            raise UndecidedPlateContact
+            # As if storing the coordinates had hidden the contact: it matters only when that is another answer.
+            other = contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance + rounding, 0.0, found,
+                                             verdict, holds, clip)
+            if len(other) != len(answer) or any(
+                    here[0] != there[0] or abs(here[1] - there[1]) > slack
+                    or here[0] == "range" and abs(here[2] - there[2]) > slack for here, there in zip(answer, other)):
+                raise UndecidedPlateContact([*answer, *other])
         return answer
 
     ranges, spots = [], []                                      # spots: (low, high, distance, station, state)
