@@ -47,7 +47,8 @@ from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
     CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
 from ._curve_quadric_contacts import (
-    CURVE_QUADRIC_CONTACT_REFUSED, MAX_DEGREE, CurveQuadricRefusal, quadric_contacts)
+    CURVE_QUADRIC_CONTACT_REFUSED, CURVE_QUADRIC_CONTACT_SAMPLED, MAX_DEGREE, CurveQuadricBoxRefusal,
+    CurveQuadricRefusal, quadric_contacts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2284,14 +2285,17 @@ def qualified_curve_face(
             boxes=1 if exact_on_support else count,
         )
 
-    if exact_refusal is not None:
-        return _result(
-            edge, face, IntersectionKind.UNCLASSIFIED,
-            tolerance=tolerance,
-            algorithm="curve_quadric_roots",
-            diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, str(exact_refusal)),
-            boxes=count,
-        )
+    # Next to an intersection curve, known to the exact rule by boxes alone, a sampled contact is better than none.
+    sampled_only = isinstance(exact_refusal, CurveQuadricBoxRefusal)
+    refused = None if exact_refusal is None else _result(
+        edge, face, IntersectionKind.UNCLASSIFIED,
+        tolerance=tolerance,
+        algorithm="curve_quadric_roots",
+        diagnostics=(CURVE_QUADRIC_CONTACT_REFUSED, str(exact_refusal)),
+        boxes=count,
+    )
+    if refused is not None and not sampled_only:
+        return refused
     candidates: list[tuple[float, np.ndarray, np.ndarray, float]] = []
     for previous, current in zip(samples, samples[1:]):
         sign_change = previous[4] == 0.0 or current[4] == 0.0 or previous[4] * current[4] < 0.0
@@ -2340,7 +2344,8 @@ def qualified_curve_face(
                 model, face.id, candidate[2], trim_loops, query_trim, candidate[1], tolerance
             )
         except TrimMembershipRefusal as error:
-            return _query_trim_refused(edge, face, tolerance, "curve_surface_subdivision", error)
+            return refused if sampled_only else _query_trim_refused(
+                edge, face, tolerance, "curve_surface_subdivision", error)
         if not inside and query_trim is None and candidate[0] in (0.0, 1.0):
             # Ray parity is half-open at the upper and right sides. The
             # topology Coons outer loop is exactly the closed unit square
@@ -2359,6 +2364,8 @@ def qualified_curve_face(
             continue
         unique.append(candidate)
     if not unique:
+        if sampled_only:
+            return refused
         if isinstance(curve, Spline) and type(model.faces[face.id].surface) in (Cylinder, Cone):
             # Too high a degree for the exact rule, and samples alone do not show that a curve is clear.
             return _result(
@@ -2379,7 +2386,12 @@ def qualified_curve_face(
             boxes=count,
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
-    return _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
+    result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
+    if not sampled_only:
+        return result
+    if not result.classified:
+        return refused
+    return replace(result, diagnostics=(*result.diagnostics, CURVE_QUADRIC_CONTACT_SAMPLED, str(exact_refusal)))
 
 
 def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim, chart, tolerance,

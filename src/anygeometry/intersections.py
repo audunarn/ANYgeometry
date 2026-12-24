@@ -3973,7 +3973,7 @@ def _query_member_material(
     qualification: IntersectionQualificationPolicy = DEFAULT_INTERSECTION_QUALIFICATION_POLICY,
 ) -> IntersectionResult:
     from ._curve_plane_contacts import CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE
-    from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED
+    from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED, CURVE_QUADRIC_CONTACT_SAMPLED
     from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE, edge_clear_of_face
     from .nurbs import NurbsSurface
     from .r4_trim_membership import trim_membership_enabled
@@ -3990,6 +3990,7 @@ def _query_member_material(
     refused: list[tuple[int, int | None]] = []   # (edge, face) pairs that gave no answer
     face_without_inverse = False
     touch: tuple[str, ...] = ()
+    sampled: tuple[str, ...] = ()
     from_refused_face = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
@@ -4031,6 +4032,8 @@ def _query_member_material(
                     continue
                 if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
                     touch = (CURVE_TOUCHES_FLAT_FACE,)
+                if CURVE_QUADRIC_CONTACT_SAMPLED in local.diagnostics:
+                    sampled = (CURVE_QUADRIC_CONTACT_SAMPLED,)
                 for index,component in enumerate(local.components):
                     if exact_endpoints:
                         keys = tuple(_member_endpoint_key(use,use_index,edge,face_id,end)
@@ -4233,7 +4236,7 @@ def _query_member_material(
             IntersectionKind.CONTAINED if complete else IntersectionKind.OVERLAP_CURVE,
             # An interval on a face that clipping refused does not replace the contacts with other faces.
             components if angular_faces or from_refused_face else interval_components,
-            diagnostics=("member_material_intervals", *touch),
+            diagnostics=("member_material_intervals", *touch, *sampled),
             dimension=IntersectionDimension.CURVE,
             tolerance_used=tolerance,
         ))
@@ -4250,7 +4253,7 @@ def _query_member_material(
         target,
         kind,
         components,
-        diagnostics=("member_material_points", *touch),
+        diagnostics=("member_material_points", *touch, *sampled),
         tolerance_used=tolerance,
     ))
 

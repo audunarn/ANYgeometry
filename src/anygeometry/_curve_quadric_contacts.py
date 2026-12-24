@@ -31,6 +31,7 @@ from .surfaces import Cone, Cylinder
 
 # Diagnostic of a contact left undecided.
 CURVE_QUADRIC_CONTACT_REFUSED = "curve_quadric_contact_refused"
+CURVE_QUADRIC_CONTACT_SAMPLED = "curve_quadric_contact_sampled_not_proved"
 
 MAX_DEGREE = 20         # of a spline; the polynomials have twice the degree and their cost grows with it
 NARROW = 16             # a radius of fewer tolerances than this is no surface to speak of
@@ -41,6 +42,13 @@ _BITS = 100             # irrational circle data are carried as rationals this f
 
 class CurveQuadricRefusal(GeometryError):
     """A contact of a curve and a cylinder or cone face that could not be settled."""
+
+
+class CurveQuadricBoxRefusal(CurveQuadricRefusal):
+    """The same, only because a side of the face is an intersection curve, which is known here by boxes alone.
+
+    Contacts that the samples find next to such a side may be answered, but not as proved, and never "clear".
+    """
 
 
 # ---------------------------------------------------------------- polynomials, coefficients by ascending power
@@ -348,6 +356,16 @@ class _Bound:
 
 # ---------------------------------------------------------------- the sides and holes
 
+def _intersection_curves() -> tuple[type, ...]:
+    """The curves in which a cylinder or cone face can meet another face, other than lines, arcs and ellipses."""
+
+    from .branch_curves import BezierQuadricCurve
+    from .exact_curves import CylinderIntersectionCurve
+    from .quadric_curves import QuadricIntersectionCurve
+
+    return CylinderIntersectionCurve, QuadricIntersectionCurve, BezierQuadricCurve
+
+
 class _Sides:
     """The boundary of a face as chords in space that know how far the boundary leaves them.
 
@@ -361,7 +379,7 @@ class _Sides:
 
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
         self.model, self.support, self.tolerance = model, support, tolerance
-        self.boxes = self.work = 0
+        self.boxes = self.others = self.work = 0
         face = model.faces[face_id]
         rows = []
         for loop in (face.loop, *face.holes):
@@ -375,7 +393,7 @@ class _Sides:
             for before, after in zip(sides, sides[1:] + sides[:1]):
                 if tuple(before[-1, 3:6]) != tuple(after[0, :3]):
                     rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
-        self.boxes = 0          # what every face needs does not count
+        self.boxes = self.others = 0    # what every face needs does not count
         self.replace(np.vstack(rows))
         self.slack = 8.0 * float(np.finfo(float).eps) * float(np.abs(self.rows[:, :6]).max())
 
@@ -404,14 +422,16 @@ class _Sides:
         else:
             # Any other curve is somewhere in its box.
             self.boxes += pieces
+            self.others += 0 if type(edge.curve) in _intersection_curves() else pieces
+            refusal = CurveQuadricRefusal if self.others else CurveQuadricBoxRefusal
             if self.boxes > self.MOST_BOXES:
-                raise CurveQuadricRefusal("the curve runs too close along a side of the face that only has bounds")
+                raise refusal("the curve runs too close along a side of the face that only has bounds")
             boxes = [_curve_bounds(self.model, edge_id, *sorted(pair)) for pair in zip(parameters, parameters[1:])]
             margin = np.asarray([np.linalg.norm(np.maximum(box.upper, np.maximum(one, other))
                                                 - np.minimum(box.lower, np.minimum(one, other)))
                                  for box, one, other in zip(boxes, points, points[1:])])
             if not np.all(np.isfinite(margin)):
-                raise CurveQuadricRefusal("a side of the face has no finite bounds")
+                raise refusal("a side of the face has no finite bounds")
             aim = 0.05 * self.tolerance
         return np.column_stack((points[:-1], points[1:], margin, np.full(pieces, float(edge_id)),
                                 parameters[:-1], parameters[1:], np.full(pieces, aim)))
@@ -860,8 +880,8 @@ class _Query:
         """Whether a piece within ``limit`` of the surface is known to stay that close to the material too.
 
         Over the material it does. Beside it, or over a hole, its distance to the nearest side counts: up to ``limit``
-        it stays, beyond twice that it leaves. A piece that takes too long to tell is taken to leave: then its next
-        contact is reported.
+        it stays, beyond twice that it leaves. A piece that would need too many chords is taken to leave: then its next
+        contact is reported. When the sides themselves take too long, there is no answer for the curve at all.
         """
 
         # The curve leaves its chords by no more than this; the sides may lie off the surface by the tolerance.
