@@ -3101,7 +3101,8 @@ def _beyond_apex(engine, chart, uv):
     return interval._add(u, interval._scale(turn, 1/chart.sweep)), v
 
 
-def station_uv(chart, curve, parameter):
+def station_uv(chart, curve, parameter, *, _kept=None):
+    """The chart box of the exact station. ``_kept``: a list that gets the span it is formed on (``_station_point``)."""
     engine = Canonical(1)
     parameter = exact(parameter)
     if not 0 <= parameter <= 1:
@@ -3109,7 +3110,10 @@ def station_uv(chart, curve, parameter):
     try:
         if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, CylinderIntersectionCurve, BezierQuadricCurve):
             # The exact station; its published point enters as an error (``contains_station``).
-            uv = replace(_Span.bind(chart, curve), source=None).uv(engine, engine.box(parameter))
+            span = replace(_Span.bind(chart, curve), source=None)
+            if _kept is not None:
+                _kept.append(span)
+            uv = span.uv(engine, engine.box(parameter))
         else:
             point, _ = _curve_station(engine, chart, curve, parameter)
             uv = _lift(engine, chart, _local_point(chart, point))
@@ -3126,8 +3130,9 @@ def station_uv(chart, curve, parameter):
         chart.refuse("angular_loop_station", "station has no unique angular lift")
 
 
-def _station_point(engine, chart, curve, parameter):
-    """Chart-local box of the exact station of ``curve`` at ``parameter``."""
+def _station_point(engine, chart, curve, parameter, span=None):
+    """Chart-local box of the exact station of ``curve`` at ``parameter``. ``span``: the one ``station_uv`` bound for this very
+    question; it still holds the enclosure of the station, which is not formed again."""
     t = engine.box(parameter)
     if type(curve) is CylinderIntersectionCurve:
         from .r4_cylinder_branch import world_range
@@ -3140,12 +3145,12 @@ def _station_point(engine, chart, curve, parameter):
         theta = interval._add(engine.box(angle), interval._scale(t, sweep))
         return _local_point(chart, world_range(engine, bound, branch, theta))
     if type(curve) in (LinePath, LineRange, BezierPath, EllipticArc, BezierQuadricCurve):
-        return replace(_Span.bind(chart, curve), source=None)._points(engine, t)[1]
+        return (replace(_Span.bind(chart, curve), source=None) if span is None else span)._points(engine, t)[1]
     point, _ = _curve_station(engine, chart, curve, parameter)
     return _local_point(chart, point)
 
 
-def _publication_error(engine, chart, curve, parameter):
+def _publication_error(engine, chart, curve, parameter, span=None):
     """World distance bound between the published ``curve.evaluate(t)`` and the exact station.
 
     A query station's certificate covers its published point too (owner decision 13); a
@@ -3171,7 +3176,7 @@ def _publication_error(engine, chart, curve, parameter):
             raise _BudgetExhausted()
         points.append(tuple(engine.box(v) for v in _coordinates(published, chart.origin, chart.frame)))
     local = _hull(*points)
-    distance = _squared(engine, local, _station_point(engine, chart, curve, parameter)).hi
+    distance = _squared(engine, local, _station_point(engine, chart, curve, parameter, span)).hi
     error = _metric_error(chart.support)
     if error >= 1:
         raise _BudgetExhausted()
@@ -3195,9 +3200,10 @@ def contains_station(domain, curve, parameter, tolerance, *, boundary):
     parameter, tolerance = exact(parameter), exact(tolerance)
     if not 0 <= parameter <= 1 or tolerance < 0:
         chart.refuse("angular_loop_station", "invalid finite station or membership band")
-    uv = station_uv(chart, curve, parameter)
+    kept = []
+    uv = station_uv(chart, curve, parameter, _kept=kept)
     try:
-        error, published = _publication_error(engine, chart, curve, parameter)
+        error, published = _publication_error(engine, chart, curve, parameter, *kept)
     except _BudgetExhausted:
         chart.refuse("angular_loop_station", "published station cannot be bounded")
     return _within_error(domain, chart, uv, error, tolerance, boundary, banded=True,
@@ -3239,6 +3245,22 @@ def _within_error(domain, chart, uv, error, tolerance, boundary, what="station e
                                  banded=banded, published=hull)
         except TrimMembershipRefusal:
             pass
+    cover = None
+    if _angular_only(domain):
+        # A station that the kept boxes of a full-turn cylinder face decide is not walked (``StationCover``).
+        from .r4_loop_cover import StationCover
+        cover = StationCover.of(domain, tolerance)
+        answer = None if cover is None else cover.answer(uv, published, error, boundary)
+        if answer is not None:
+            return answer
+    inner = _walk_within_error(domain, chart, uv, error, tolerance, boundary, what, banded, published)
+    if cover is not None:
+        cover.walked(uv, published, error, boundary, inner)
+    return inner
+
+
+def _walk_within_error(domain, chart, uv, error, tolerance, boundary, what, banded, published):
+    """``_within_error`` by walks of the trim."""
     if banded and error and _angular_only(domain):
         # One walk per lift decides for the whole band (``_STATION_ERROR``).
         token = _STATION_ERROR.set(error)

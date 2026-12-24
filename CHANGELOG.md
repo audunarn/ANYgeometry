@@ -25,6 +25,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   attached, or a stretch not in full: often for a member that ends within tolerance at a flat angle or runs just
   outside an oblique side. Queries of members that cross or miss the plate take 0 to 5 % longer, of members in or
   almost in its plane up to 10 %, and of members along a side 20 to 40 %, where the answer used to be incomplete.
+- Planning intersections with trimmed full-turn `Cylinder` faces is faster: whether a point of a curve lies in the face
+  is answered from kept boxes about the face's boundary (as `project_to_face` already does for its points), and the
+  exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in
+  exact arithmetic, now also for a point outside the face and for a point on its edge, and for every point within the
+  rounding error of the curve's own point. They are used after one exact walk of the face has given an answer they agree
+  with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is formed once per question instead of
+  twice. Answers are unchanged. **Changed result:** a point that the walk refused at its work limit can now be answered,
+  when the boxes prove it.
 - **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
   a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
   or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
