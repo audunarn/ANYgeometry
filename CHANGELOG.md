@@ -72,7 +72,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   one contact as two or miss one. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
   A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
   a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
-  refuses. A spline against a cylinder has a route of its own and is unchanged.
+  refuses.
+- **Changed result:** a `Spline` edge against a `Cylinder` face now follows the same rule. It was answered only from the
+  exact places where the curve passes through the endless cylinder. So an end on the pipe was found only if rounding
+  put it on the right side, a touch within tolerance was `DISJOINT` or two crossings, and a spline that runs along the
+  pipe within tolerance was `DISJOINT`. Such an end is now one `TOUCH_POINT`, in both directions, such a touch one
+  `TANGENT`, and a curve that stays within tolerance of the pipe over its whole length is never `DISJOINT` (mostly it is
+  `UNCLASSIFIED`). Splines of degree 4 to 20, and splines against a face with a weld line, were always refused and are
+  now answered; a higher degree is still refused. The reasons to refuse are those above. An answer that already had
+  these contacts, rightly named, is unchanged, and a passage exactly at a side of the face is still a `TOUCH_POINT`.
 - **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
   the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
   plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
