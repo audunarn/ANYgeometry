@@ -1,0 +1,264 @@
+"""An uncut stored loop of a cylinder or cone face: the sign of its area tells the material side, no probe is made.
+
+The probe could only confirm the sign or not decide. These tests pin which faces only the probe refused (valid ones with a
+part a few tolerances wide), that every faulty loop is still refused by a check that is not the probe, and that a loop
+across the seam of its chart, whose area ``area_loop`` can get wrong in size and sign, is left to the probe."""
+import math
+import random
+
+import pytest
+
+from anygeometry import material_arrangement, r4_angular_loop
+from anygeometry.arrangement_geometry import LinePath
+from anygeometry.errors import GeometryError
+from anygeometry.material_arrangement import ArrangementPath, MaterialDomain, arrange_material
+from anygeometry.surfaces import Cone, Cylinder
+from test_probe_long_step import FACES, arc, box, counted, holed, plate, sector
+
+RADIUS, HEIGHT, TOLERANCE = 2., 3., 1e-6
+
+
+def outline(points):
+    """Closed loop of rulings and circular arcs through chart points ``(angle, height)``."""
+    edges = []
+    for (a, z), (b, w) in zip(points, [*points[1:], points[0]], strict=True):
+        edges.append(arc(RADIUS, a, b, z) if z == w else
+                     LinePath((RADIUS*math.cos(a), RADIUS*math.sin(a), z), (RADIUS*math.cos(b), RADIUS*math.sin(b), w)))
+    return tuple(ArrangementPath(edge) for edge in edges)
+
+
+def starts(points):
+    """The outline from every edge, in both directions."""
+    for way in (points, points[::-1]):
+        for k in range(len(way)):
+            yield outline(way[k:]+way[:k])
+
+
+def answer(loop, *, tolerance=TOLERANCE, start=0., **options):
+    domain = MaterialDomain(1, Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), RADIUS, HEIGHT, start, math.tau), (loop,))
+    try:
+        result = arrange_material(domain, (), tolerance=tolerance, area_tolerance=1e-8, **options)
+    except GeometryError as error:
+        return "refused", str(error)
+    return "cells", len(result.cells), result.area, result.orientation
+
+
+@pytest.fixture
+def as_main(monkeypatch):
+    def run(function, *arguments, **options):
+        with monkeypatch.context() as patch:
+            patch.setattr(material_arrangement, "_SIGN_AREA", math.inf)
+            return function(*arguments, **options)
+    return run
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    """Every probe asked for, also one that refuses."""
+    calls, original = [], r4_angular_loop.certified_left_probe
+    monkeypatch.setattr(r4_angular_loop, "certified_left_probe",
+                        lambda *arguments, **options: calls.append(arguments) or original(*arguments, **options))
+    return calls
+
+
+@pytest.mark.parametrize("name", ["plate", "oblique", "clockwise", "cone", "full turn", "wide sector"])
+def test_an_uncut_loop_is_answered_without_a_probe(name, probes, monkeypatch, as_main):
+    def run():
+        domain, traces = FACES[name]()
+        result = arrange_material(domain, traces, tolerance=1e-8, area_tolerance=1e-8)
+        return result.cells, result.area.hex(), result.orientation
+    expected = as_main(run)
+    assert len(probes) == 2
+    del probes[:]
+    questions = counted(monkeypatch, r4_angular_loop.AngularLoop, "classify")
+    assert run() == expected
+    assert probes == questions == []
+
+
+@pytest.mark.parametrize("name", ["holes", "cuts"])
+def test_faces_with_holes_or_cuts_are_probed(name, probes):
+    domain, traces = FACES[name]()
+    arrange_material(domain, traces, tolerance=1e-8, area_tolerance=1e-8)
+    assert len(probes) >= 4
+
+
+D = 1e-3
+FAULTY = {
+    "eight": ([(.5, .4), (1.5, .4), (1.5, 1.4), (.8, 1.4), (.8, .1), (.5, .1)], "material conservation"),
+    "eight, tiny lobe": ([(.5, .4), (1.5, .4), (1.5, 1.4), (.8, 1.4), (.8, .4-D), (.5, .4-D)], "material conservation"),
+    "tiny lobe at a corner": ([(.5, .4), (1.5, .4), (1.5, 1.4), (.5-D, 1.4), (.5-D, .4+D), (.7, .4+D), (.7, .2), (.5, .2)],
+                              "material conservation"),
+    "touches a corner": ([(.5, .4), (1.5, .4), (1.5, 1.), (1., 1.), (1., 1.6), (2., 1.6), (2., 1.), (1.5, 1.), (1.5, 2.),
+                          (.5, 2.)], "material conservation"),
+    "doubles back": ([(.5, .4), (1.5, .4), (1.5, 1.4), (2., 1.4), (1.5, 1.4), (.5, 1.4)], "unresolved bridge"),
+    "touches along an edge": ([(.5, .3), (2.5, .3), (2.5, 1.), (1., 1.), (2.5, 1.), (2.5, 2.), (.5, 2.)],
+                              "unresolved bridge"),
+    "nearer to itself than the tolerance": ([(.5, .3), (2.5, .3), (2.5, 1.), (1., 1.), (1., 1.+.5*TOLERANCE),
+                                             (2.5, 1.+.5*TOLERANCE), (2.5, 2.), (.5, 2.)], "degenerate arrangement line"),
+}
+
+
+@pytest.mark.parametrize("name", FAULTY)
+def test_a_loop_that_meets_itself_is_refused_from_every_start(name):
+    points, reason = FAULTY[name]
+    for loop in starts(points):
+        kind, message, *_ = answer(loop)
+        assert kind == "refused" and reason in message
+
+
+def test_a_loop_round_the_axis_is_refused_as_before(probes, as_main):
+    for first, height in ((.3, .5), (2., 1.7), (5., 1.)):
+        loop = tuple(ArrangementPath(edge) for edge in (arc(RADIUS, first, first+3., height),
+                                                        arc(RADIUS, first+3., first+math.tau, height)))
+        now = answer(loop)
+        assert now[0] == "refused" and "winds around the full-turn chart" in now[1]
+        assert answer(loop) == as_main(answer, loop)
+
+
+def test_an_open_loop_is_refused_as_before(as_main):
+    for gap in (3*TOLERANCE, 1e-3):
+        edges = list(outline([(.5, .4), (1.5, .4), (1.5, 1.4), (.5, 1.4)]))
+        edges[3] = ArrangementPath(LinePath(edges[3].curve.start, (*edges[3].curve.end[:2], .4+gap)))
+        now = answer(tuple(edges))
+        assert now[0] == "refused" and now == as_main(answer, tuple(edges))
+
+
+THIN = {
+    "strip": lambda g: ([(.5, .4), (1.8, .4), (1.8, .4+g), (.5, .4+g)], 1.3*g),
+    "narrow": lambda g: ([(.5, .4), (.5+g/RADIUS, .4), (.5+g/RADIUS, 2.), (.5, 2.)], 1.6*g/RADIUS),
+    "neck": lambda g: ([(.5, .3), (2.5, .3), (2.5, 1.), (1., 1.), (1., 1.+g), (2.5, 1.+g), (2.5, 2.), (.5, 2.)],
+                       2.*1.7-1.5*g),
+    "notch": lambda g: ([(.5, .3), (2.5, .3), (2.5, 2.), (1.5+g/RADIUS, 2.), (1.5+g/RADIUS, .9), (1.5, .9), (1.5, 2.),
+                         (.5, 2.)], 2.*1.7-1.1*g/RADIUS),
+}
+
+
+@pytest.mark.parametrize("name", THIN)
+def test_a_valid_face_with_a_thin_part_is_answered(name, as_main):
+    """CHANGED RESULT: some of these the probe refused; the area is that of the outline, in either direction."""
+    before = set()
+    for width in (1.5, 4.):
+        points, area = THIN[name](width*TOLERANCE)
+        for loop in starts(points):
+            kind, cells, found, _ = answer(loop)
+            assert (kind, cells) == ("cells", 1)
+            assert math.isclose(found, area/(math.tau*HEIGHT), rel_tol=1e-6, abs_tol=1e-12)
+            before.add(as_main(answer, loop)[0])
+    assert "refused" in before
+
+
+def signed(points):
+    """The outline's area in the unit chart, from its corners alone."""
+    pairs = zip(points, [*points[1:], points[0]], strict=True)
+    return .5*sum(a*w-b*z for (a, z), (b, w) in pairs)/(math.tau*HEIGHT)
+
+
+def test_a_loop_across_the_seam_is_probed_as_before(probes, monkeypatch, as_main):
+    """The seam of the full turn anywhere: the sign is used only for an area that is right; the rest is main's answer.
+
+    ``area_loop`` is off by a multiple of the height where neighbouring edges are lifted to different copies of the
+    chart. The probe refuses the wrong sign; a wrong size with the right sign is main's answer too (known fault)."""
+    r, seen = random.Random(1), {"sign": 0, "probe": 0, "refused": 0}
+    lifts = counted(monkeypatch, material_arrangement, "_one_lift")
+    for _ in range(40):
+        a, w, n = r.uniform(-3., 3.), r.uniform(.2, 1.), r.randint(1, 5)
+        points = [(a+w*(k+side), z) for k in range(n) for z in (r.uniform(.1, 1.2),) for side in (0, 1)]
+        points += [(a+w*n, 2.), (a, 2.)]
+        if r.random() < .5:
+            points.reverse()
+        k, seam = r.randrange(len(points)), r.uniform(0., math.tau)
+        points = points[k:]+points[:k]
+        loop = outline(points)
+        expected = as_main(answer, loop, start=seam)
+        del probes[:], lifts[:]
+        found = answer(loop, start=seam)
+        assert found == expected
+        if probes:
+            assert not any(result for _, _, result in lifts)
+            seen["probe" if found[0] == "cells" else "refused"] += 1
+        else:
+            seen["sign"] += 1
+            assert found[0] == "cells" and math.isclose(found[2], abs(signed(points)), rel_tol=1e-9)
+            assert (found[3] > 0) == (signed(points) > 0)
+    assert min(seen.values()) >= 3
+
+
+def test_an_end_half_a_turn_from_the_middle_of_its_edge_is_not_placed():
+    """Which copy of a full turn it is on is then a matter of rounding."""
+    def lift(sweep):
+        points = [(.5, .4), (.5+sweep, .4), (.5+sweep, 2.), (.5, 2.)]
+        loop = outline(points)
+        support = Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), RADIUS, HEIGHT, .4, math.tau)
+        return material_arrangement._one_lift(MaterialDomain(1, support, (loop,)), loop)
+    assert lift(1.5) and lift(.95*math.tau) and not lift(.985*math.tau)
+
+
+def test_a_very_small_face_is_probed(probes):
+    side = 20*TOLERANCE
+    answer(outline([(.5, .4), (.5+side, .4), (.5+side, .4+side), (.5, .4+side)]))
+    assert len(probes) == 2
+
+
+def test_an_area_within_the_area_tolerance_is_probed(probes):
+    domain = plate()
+    arrange_material(domain, (), tolerance=1e-8, area_tolerance=.9*domain.area_jacobian)
+    assert len(probes) == 2
+
+
+def test_an_explicit_predicate_budget_works_as_before(probes, as_main):
+    loop = plate().boundaries[0]
+    for budget in (1, 5, 10**6):
+        expected = as_main(answer, loop, max_predicates=budget)
+        count = len(probes)
+        assert answer(loop, max_predicates=budget) == expected
+        assert len(probes) == 2*count
+        del probes[:]
+
+
+def test_the_closure_check_can_be_cancelled(monkeypatch):
+    class Stop(Exception):
+        pass
+
+    def stop(self, tolerance, check=None, **options):
+        assert check is not None
+        raise Stop
+    monkeypatch.setattr(r4_angular_loop.AngularLoop, "require_closed", stop)
+    with pytest.raises(Stop):
+        answer(plate().boundaries[0])
+
+
+def test_random_outlines_are_answered_as_before_or_were_refused(as_main):
+    r, kinds = random.Random(3), {}
+    for _ in range(24):
+        a, low = r.uniform(.1, 6.), r.uniform(.1, 1.)
+        steps, points, top = r.randint(1, 4), [], []
+        for k in range(steps):
+            left, right, base = a+.5*k, a+.5*(k+1), low+r.uniform(0., .6)
+            points += [(left, base), (right, base)]
+            top += [(left, base+r.choice((.2, .7, 3*TOLERANCE))+.6), (right, 0.)]
+        points = [p for k, p in enumerate(points) if k == 0 or p != points[k-1]]
+        points += [(points[-1][0], 2.5), (points[0][0], 2.5)]
+        if r.random() < .5:
+            points.reverse()
+        k = r.randrange(len(points))
+        loop = outline(points[k:]+points[:k])
+        now, main = answer(loop), as_main(answer, loop)
+        assert now == main or (main[0], now[0]) == ("refused", "cells")
+        kinds[now[0]] = kinds.get(now[0], 0)+1
+    assert kinds["cells"] >= 15
+
+
+def test_holed_and_part_faces_still_agree_with_main(as_main):
+    for domain in (holed(), sector(box(0., 2., 0., 3.)), sector(box(.2, 1.7, .3, 2.6, clockwise=True))):
+        def run(domain=domain):
+            result = arrange_material(domain, (), tolerance=1e-8, area_tolerance=1e-8)
+            return result.cells, result.area.hex(), result.orientation
+        assert run() == as_main(run)
+
+
+def test_cones_that_meet_themselves_are_refused():
+    cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1.4, 3., 0., 2.)
+    good = box(.2, 1.7, 0., 3., top=1.4)
+    bow = (good[0], ArrangementPath(LinePath(tuple(good[0].curve.evaluate(1.)), tuple(good[2].curve.evaluate(1.)))),)
+    with pytest.raises(GeometryError):
+        arrange_material(MaterialDomain(1, cone, (bow,)), (), tolerance=1e-8, area_tolerance=1e-8)

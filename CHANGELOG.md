@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
+  `arrange_material`) is found faster: 432 faces of a tripod in about 11 s instead of 30 s. The stored loop is one simple
+  loop there, so the sign of its area tells the material side and no test point is needed. Areas and cells are
+  unchanged, and loops that cross or touch themselves, are open or run round the axis are refused as before.
+  **Changed result:** a valid face with a part only a few tolerances wide, beside which no test point could be placed,
+  is now answered; it was refused ("probe step crosses or cannot clear another boundary", "hole probe has no unique
+  certified material owner" or a walk that gave up). Faces of very small area, loops across the seam of their chart and arrangements with an explicit
+  `max_predicates` work as before.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
