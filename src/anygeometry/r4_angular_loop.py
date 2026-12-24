@@ -3478,7 +3478,8 @@ def _long_probe(chart, boundaries, cycle, tolerance):
         if not step >= _LONG_STEP_LEAST*tolerance:
             return None
         # The room at the station, and at the station of the usual steps: beside another edge there they refuse,
-        # and a long step from elsewhere is not to answer instead.
+        # and a long step from elsewhere is mostly not to answer instead (measured to chords, so beside a long
+        # curved edge it may: a proven answer all the same).
         room = min(_chord_distance(np.delete(points, rows[cycle[row][0]], axis=0), mine[row, len(_CHORDS)//2])
                    for row in {0, longest})
         steps = float(min(step, room/_LONG_STEP_ROOM))/float(tolerance)
