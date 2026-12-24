@@ -275,6 +275,26 @@ def test_long_member_that_is_parallel_by_angle_only():
     assert truth and not any(result.classified for result, _spans in answers)
 
 
+@pytest.mark.parametrize("size, slope, crossing", ((.01, 5e-8, .015), (.01, 9e-8, -.0005), (.02, 3e-8, .03)))
+def test_member_within_tolerance_from_side_to_side(size, slope, crossing):
+    """The member passes through the plane beside the plate, but over the plate it is within tolerance all the way."""
+    plate = [[(size * x, size * y) for x, y in SQUARE[0]]]
+    start, end = ((x, .4 * size, slope * (x - crossing)) for x in (-14.0, 16.0))
+    answers, truth, _length = _ask(plate, start, end)
+    assert len(truth) == 1
+    for result, spans in answers[1::2]:                         # the member; the edge has the curve engine's answer
+        assert result.classified and result.kind is IntersectionKind.OVERLAP_CURVE
+        assert spans == [pytest.approx(truth[0], abs=1e-9)]
+
+
+def test_member_within_tolerance_over_two_teeth():
+    comb = [[(.01 * x, .01 * y) for x, y in COMB[0]]]
+    answers, truth, _length = _ask(comb, (-1, .015, 1.8e-8 * -1.055), (2, .015, 1.8e-8 * 1.945))
+    assert len(truth) == 3
+    for result, spans in answers[1::2]:
+        assert result.classified and spans == [pytest.approx(item, abs=1e-9) for item in truth]
+
+
 def test_what_storing_the_coordinates_cannot_decide_is_refused():
     """7e6 m from the origin a coordinate is stored to 1e-9: beside the side nothing is certified."""
     model = GeometryModel()

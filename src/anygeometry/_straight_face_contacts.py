@@ -1125,4 +1125,14 @@ def contacts_the_clip_misses(loops, plane, fitted, start, end, tolerance, roundi
             continue                                            # the clip reported this contact
         best = min(group, key=lambda spot: spot[2])
         answer.append(("point", best[3], "on" if any(item[4] == "on" for item in group) else "in"))
-    return settled(answer)
+    if len(answer) > 1 and not found and crossing is not None:
+        # Almost parallel: within tolerance from one side of the plate to the next, that is a range and no two points.
+        reach = tolerance / abs(heights[1] - heights[0])
+        if any(after[1] - before[1] <= 2.0 * reach for before, after in zip(answer, answer[1:])):
+            for low, high in clip()[0]:
+                low, high = max(low, crossing - reach), min(high, crossing + reach)
+                if sum(low - slack <= item[1] <= high + slack for item in answer) > 1:
+                    ranges.append((low, high))
+        if any(not any(low - slack <= item[1] <= high + slack for low, high in ranges) for item in answer if ranges):
+            raise UndecidedPlateContact                         # a range is reported without the points beside it
+    return settled([("range", low, high) for low, high in sorted(ranges)] or answer)

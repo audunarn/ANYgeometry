@@ -14,7 +14,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   does every answer for a member that clearly crosses or clearly misses the plate. An edge query against a plate that
   carries its own boundary map answers with the contact, where it raised `GeometryError`. **Changed refusals:** a
   member just outside the tolerance is refused (`plate_contact_within_tolerance_undecided`) where the rounding of the
-  coordinates decides it, which matters from about 1e6 m from the origin, or where the corners of the plate lie off
+  coordinates decides it, a band of 1 % of the tolerance 1e4 m from the origin and all of it at 2e6 m, or where the corners of the plate lie off
   its plane by more than the member's distance beyond the tolerance. `connect` and `imprint` of one member and one
   sheet stop with an error at a member that ends within tolerance at a flat angle, because the connection planner does
   not place that contact yet. Queries of ordinary members take 0 to 9 % longer.
