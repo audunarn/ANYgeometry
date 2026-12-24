@@ -1,4 +1,4 @@
-"""The ``geometry`` domain of the ``anymcp`` provider contract (version 1).
+"""The ``geometry`` domain of the ``anyxmcp`` provider contract (version 1).
 
 It exposes one geometry document: create or open it, inspect and select
 entities, measure, plan and apply command batches, and save it.  Everything is
@@ -6,7 +6,7 @@ delegated to :mod:`anygeometry.automation` and the document reader and writer.
 
 The module is transport-neutral data: operation records (name, summary, effect,
 JSON Schema) and a session with ``call(name, arguments)``.  It imports no MCP,
-``anymcp`` or LLM package, and runs no supplied code.
+``anyxmcp`` or LLM package, and runs no supplied code.
 
 The session fills the protocol header (``protocol_version``, ``request_id``,
 ``model_id``, ``expected_revision``) and the ``model_id`` of a handle written as
