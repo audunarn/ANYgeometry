@@ -4,6 +4,14 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
+  through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
+  could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
+  The rule is the one for cylinders and cones below: the second contact is left out only while the curve stays within
+  1000 tolerances of the face (0.01 mm at the default; up to twice that beside a side or over a hole). Within that,
+  as rounded coordinates of a bilge arc cause it, the answers are unchanged: the second crossing can be reported in
+  one direction and not in the other. Beside a hole or a side the distance to the material counts only when all
+  sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does.
 - **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
   a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
   or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
