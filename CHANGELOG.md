@@ -19,6 +19,11 @@ All notable user-visible changes to ANYgeometry are documented here.
   both surfaces, and whether a curve ends there is not decided`. A refusal can take longer than before, because the
   query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, except two pipes of equal
   radius whose curves cross each other (2.8 s instead of 0.6 s in one order).
+- Planning the intersections of flat plates with cylinders is faster. Whether the cut of a flat plate lies in a given
+  plane is now first proved once for the whole cut, by an exact bound from the plate's own straight lines (2,452 such
+  questions of a tripod model: 0.3 ms each instead of 49 ms). Where that does not prove it, the stepwise proof decides
+  as before. Answers are unchanged. **Changed result:** a cut for which the stepwise proof reached its work limit
+  ("not proved within the tolerance band") can now be proved to lie in the plane.
 - Trimmed `Cylinder` and `Cone` faces are qualified faster (`query_trimmed_surface_charts`: 432 cylinder faces of a
   tripod model take less than a third of the time). The side of an edge on which the material lies is first proved
   with a point far from the edge, which needs far fewer halvings than one 32 tolerances away; it starts at the longest
