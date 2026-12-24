@@ -1,4 +1,4 @@
-"""The ``geometry`` provider of the ``anymcp`` contract."""
+"""The ``geometry`` provider of the ``anyxmcp`` contract."""
 
 from __future__ import annotations
 
@@ -220,8 +220,8 @@ def test_every_documented_selector_and_query(session):
 
 
 def test_conforms_to_the_host_contract():
-    pytest.importorskip("anymcp")
-    from anymcp.check import check_target
+    pytest.importorskip("anyxmcp")
+    from anyxmcp.check import check_target
 
     assert check_target("geometry", TARGET) == []
 
