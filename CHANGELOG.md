@@ -23,7 +23,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   the same where the contact would be part of one that is reported, with this plate or another. `connect` and
   `imprint` of one member and one sheet stop with an error and leave the model as it was when such a contact is not
   attached, or a stretch not in full: often for a member that ends within tolerance at a flat angle or runs just
-  outside an oblique side. Queries of ordinary members take 0 to 9 % longer.
+  outside an oblique side. Queries of members that cross or miss the plate take 0 to 5 % longer, of members in or
+  almost in its plane up to 10 %, and of members along a side 20 to 40 %, where the answer used to be incomplete.
 - Planning intersections with trimmed `Cylinder` faces is faster: that a plate's cut of the cylinder lies within a thin
   band about a plane is now proved once for the whole curve, from the rulings of the plate, instead of by many halvings.
   Where the short proof does not decide, the halvings run as before. Results are unchanged. **Changed result:** a cut
