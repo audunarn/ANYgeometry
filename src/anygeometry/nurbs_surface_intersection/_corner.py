@@ -324,17 +324,17 @@ class Corners:
 
     def at_cell(self, pair, spans, cell, clips, order, last):
         """The proof for a cell that the engine's own test left open, or None. ``last``: it cannot be split."""
-        touched = sum(low == a or high == b for (low, high), (a, b) in zip(cell, clips))
-        if not self.active:
-            if touched < 2 and not last:
-                return None
-            if not last and any(all(a <= low and high <= b for (low, high), (a, b) in zip(cell, known))
-                                for known in self.settled.get(spans, ())):
-                return None
-            order = order if last else order[:1]
-        elif touched < 2 and not last:
+        touched = [Face(k, side, at) for k, clip in enumerate(clips) for side, at in enumerate(clip)
+                   if cell[k][side] == at]
+        if not last and len({face.coordinate for face in touched}) < 2:
             return None
         edges = self.edges(spans, clips)
+        if not self.active:
+            if not last and (any(all(a <= low and high <= b for (low, high), (a, b) in zip(cell, known))
+                                 for known in self.settled.get(spans, ()))
+                             or not self.may_end(pair, cell, touched, edges)):
+                return None
+            order = order if last else order[:1]
         for free in order:
             proof = prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
             if proof.kind == "undecided":
@@ -345,6 +345,19 @@ class Corners:
             if proof.kind != "refused":
                 self.settled.setdefault(spans, []).append(tuple(cell))
         return None
+
+    @staticmethod
+    def may_end(pair, cell, touched, edges):
+        """The surfaces can meet on two of the touched faces of the cell, at least one of them an edge."""
+        for i, one in enumerate(touched):
+            for other in touched[:i]:
+                if one.coordinate == other.coordinate or one not in edges and other not in edges:
+                    continue
+                a, b = pair.enclose_values(_exactly_on(cell, (one, other)))
+                if not (a[3].lo > 0 and b[3].lo > 0
+                        and any((a[k]*b[3]-b[k]*a[3]).excludes_zero() for k in range(3))):
+                    return True
+        return False
 
     @staticmethod
     def certain(proof):

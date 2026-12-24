@@ -472,7 +472,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         from ._source import NurbsSurfaceIntersectionRefused
         began = time.perf_counter()
         try:
-            roots, components = stitch(first,second,report.witnesses,limits,stats,tick,curve_ends)
+            roots, components = stitch(first,second,report.witnesses,limits,stats,tick,
+                                       curve_ends if corners.active else None)
         except NurbsSurfaceIntersectionRefused as error:
             report = replace(report,stitching_implemented=True,reason=f"generic continuation refused: {error}")
         else:

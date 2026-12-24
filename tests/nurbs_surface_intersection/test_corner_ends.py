@@ -193,6 +193,24 @@ def test_a_curve_from_a_corner_of_one_surface_on_an_edge_of_the_other(order):
     assert frozenset({(0, 0, 0), (0, 1, 0), (1, 0, 0)}) in on_edges(result, order)
 
 
+@pytest.mark.parametrize('order', [0, 1])
+@pytest.mark.parametrize('heights, foot, start, end', [
+    (((-.375, -.5, -.25), (-.375, .5, .25), (-.25, .25, .125)), ((1., 1.), (.5, .25), (0., -.5)), 0., .5051958553831272)])
+def test_pieces_that_begin_on_the_same_edge_are_one_curve(heights, foot, start, end, order):
+    """Overlapping proof boxes, of which only some come from the corner proof, end on one edge.
+
+    Found among random pairs. The ends are the roots of polynomials in the wall's own parameter.
+    """
+    grid = (0., .5, 1.)
+    curved = NurbsSurface(2, 2, knots(2), knots(2), tuple(
+        tuple((x, y, z) for y, z in zip(grid, row)) for x, row in zip(grid, heights)))
+    cut = NurbsSurface(2, 1, knots(2), knots(1), tuple(((x, y, -.125), (x, y, .5)) for x, y in foot))
+    result = ask(*((curved, cut), (cut, curved))[order])
+    assert result.status is IntersectionStatus.CERTIFIED and len(result.components) == 1, result.reason
+    along = sorted(native[2-2*order] for native, _ in end_values(result))
+    assert all(low-Q(1, 10**9) <= Q(value) <= high+Q(1, 10**9) for (low, high), value in zip(along, (start, end)))
+
+
 # ---- what stays refused -----------------------------------------------------------------------------------------
 
 
@@ -342,10 +360,13 @@ def cell_at(start, half):
     return ((max(Q(0), x-half), x+half), (Q(1, 4)+x/2-half, Q(1, 4)+x/2+half), (Q(0), half), (Q(1, 2)-half, Q(1, 2)+half))
 
 
-@pytest.mark.parametrize('free', [0, 2])
+@pytest.mark.parametrize('free', [0, 1, 2])
 @pytest.mark.parametrize('start, faces', [(0., {(0, 0), (2, 0)}), (2.**-50, {(2, 0)}), (-2.**-50, {(0, 0)})])
 def test_an_edge_at_the_end_of_the_free_interval(start, faces, free):
-    """The curve meets the other edge exactly at that end, or misses it by 1e-15 on either side."""
+    """The curve meets the other edge exactly at that end, or misses it by 1e-15 on either side.
+
+    With the third choice neither edge bounds the free interval.
+    """
     proof = prove_cell(*crossing_planes(start), cell_at(start, Q(1, 16)), free)
     assert proof.kind == 'graph', proof
     ended, box = proof.ends[0]
@@ -375,3 +396,48 @@ def test_an_end_on_a_knot_line_is_not_an_end():
     edges = [(k, s) for k in range(4) for s in (0, 1) if (k, s) != (2, 0)]
     proof = prove_cell(*crossing_planes(0.), cell_at(0., Q(1, 16)), 2, edges=edges)
     assert proof.kind == 'refused' and KNOT in proof.reason
+
+
+@pytest.mark.parametrize('coordinate, free', [(0, 2), (2, 0), (0, 1), (2, 1)])
+def test_a_proof_box_stops_at_a_knot_line(coordinate, free):
+    """Beyond a knot line the surface is another polynomial, so nothing about it is proved here."""
+    edges = [(k, s) for k in range(4) for s in (0, 1) if (k, s) != (coordinate, 0)]
+    assert prove_cell(*crossing_planes(0.), cell_at(0., Q(1, 16)), free, edges=edges).kind != 'graph'
+
+
+def corner_cutter(offset):
+    """The floor over the unit square and a wall along x + y = offset, across the corner at the origin."""
+    ends = (offset/2-.5, offset/2+.5), (offset/2+.5, offset/2-.5)
+    return crossing_planes(0.)[0], plane(tuple(((x, y, -1.), (x, y, 1.)) for x, y in ends))
+
+
+@pytest.mark.parametrize('free', [0, 1, 2])
+@pytest.mark.parametrize('offset, kind', [(0., 'refused'), (2.**-50, 'graph'), (-2.**-50, 'empty')])
+def test_a_curve_across_a_corner(offset, kind, free):
+    """It cuts the corner off, touches it in one point, or passes outside, 1e-15 from it."""
+    half = Q(1, 16)
+    cell = ((Q(0), half), (Q(0), half), (Q(1, 2)-half, Q(1, 2)+half), (Q(1, 2)-half, Q(1, 2)+half))
+    proof = prove_cell(*corner_cutter(offset), cell, free)
+    assert proof.kind == kind and (kind != 'refused' or proof.reason == SINGLE), proof
+    if kind == 'graph':
+        assert sorted(tuple(face[:2] for face in end[0]) for end in proof.ends) == [((0, 0),), ((1, 0),)]
+
+
+def test_a_curve_beside_an_edge_is_outside():
+    """It runs parallel to the edge, so it has no direction through it."""
+    floor, _ = crossing_planes(0.)
+    beside = plane(tuple(((x, -2.**-20, -1.), (x, -2.**-20, 1.)) for x in (0., 1.)))
+    half = Q(1, 16)
+    cell = ((Q(1, 4), Q(1, 4)+half), (Q(0), half), (Q(1, 4), Q(1, 4)+half), (Q(1, 2)-half, Q(1, 2)+half))
+    assert prove_cell(floor, beside, cell, 0).kind == 'empty'
+
+
+@pytest.mark.parametrize('free', [0, 1, 2])
+@pytest.mark.parametrize('height, kind', [(0., 'refused'), (2.**-50, 'refused'), (-2.**-50, 'empty')])
+def test_a_single_point_counts_only_inside_all_edges(height, kind, free):
+    """The wall ends on the edge x = 0 at y = height; the floor begins at y = 0."""
+    away = plane(tuple(((x, y, -1.), (x, y, 1.)) for x, y in ((-1., height-.5), (0., height))))
+    half = Q(1, 16)
+    cell = ((Q(0), half), (Q(0), half), (1-half, Q(1)), (Q(1, 2)-half, Q(1, 2)+half))
+    proof = prove_cell(crossing_planes(0.)[0], away, cell, free)
+    assert proof.kind == kind and (kind != 'refused' or proof.reason == SINGLE), proof

@@ -32,7 +32,7 @@ def _snap(x):
 
 
 class Graphs:
-    curve_ends = {}             # witness index: ends proved by ``_corner``, None where the curve goes on
+    curve_ends = None           # witness index: the ends proved by ``_corner``; None: that proof was not used
     corners = frozenset()       # the stations at those ends
 
     def __init__(self, first, second, witnesses, limits, stats, tick, curve_ends=None):
@@ -41,8 +41,8 @@ class Graphs:
         self.pairs, self.knots, self.views = {}, [], []
         self.native_regions,self.edge_cache=[],{}
         self.attempts = 0
-        self.curve_ends = curve_ends or {}
-        self.corners = frozenset((wi,)+end[0][0][::2] for wi,ends in self.curve_ends.items()
+        self.curve_ends = curve_ends
+        self.corners = frozenset((wi,)+end[0][0][::2] for wi,ends in (curve_ends or {}).items()
                                  for end in ends if end is not None)
         for w in witnesses:
             self.charge()
@@ -127,7 +127,7 @@ class Graphs:
         return tuple(out)
 
     def endpoint(self, wi, side):
-        end = self.curve_ends.get(wi,(None,None))[side]
+        end = (self.curve_ends or {}).get(wi,(None,None))[side]
         if end is not None:
             (face,*_),box = end
             return SectionRoot(wi,face.coordinate,face.at,box)
@@ -165,12 +165,11 @@ class Graphs:
                 return local  # its own whole-interval graph proves the endpoint
             if self.seam_incidence(root,wi):
                 return local
-            if self.ends_curve(root) and self.witnesses[root.witness].spans==self.witnesses[wi].spans:
-                return local  # the closed interval has one graph; it holds this corner too
+            # Its graph covers the closed interval, so it holds this zero of the same pieces too. A pair that does
+            # not use the corner proof is joined exactly as before that proof existed.
+            if self.curve_ends is not None and self.witnesses[root.witness].spans==self.witnesses[wi].spans:
+                return local
         return None
-
-    def ends_curve(self, root):
-        return (root.witness,root.free_coordinate,root.value) in self.corners
 
     def seam_incidence(self,root,wi):
         """Exactly one adjacent original span face, with identical homogeneous edge."""
@@ -229,7 +228,7 @@ class Graphs:
         return direction if product.lo > 0 else -direction
 
     def physical(self, root):
-        if self.corners and self.ends_curve(root):
+        if (root.witness,root.free_coordinate,root.value) in self.corners:
             return True
         native = self.native(root)
         ranges = self.first.ranges + self.second.ranges
