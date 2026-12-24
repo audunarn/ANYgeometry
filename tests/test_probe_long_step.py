@@ -211,7 +211,13 @@ def heights(points):
     return [float(v.lo) for _, v in points]
 
 
-def test_a_long_step_that_does_not_decide_is_forgotten(monkeypatch, as_before):
+@pytest.fixture
+def walk_every_piece(monkeypatch):
+    """The walk itself is watched here: no piece is cleared by its kept box instead (``_FarPieces``)."""
+    monkeypatch.setattr(r4_angular_loop._FarPieces, "at", lambda self, segment: None)
+
+
+def test_a_long_step_that_does_not_decide_is_forgotten(monkeypatch, as_before, walk_every_piece):
     chart = plate()._stored_angular_chart()
 
     def refusing(seen):
@@ -467,7 +473,7 @@ def test_an_error_of_the_long_walk_is_forgotten_but_not_one_of_the_caller(monkey
     assert raised.value is error and polls[0] == 12
 
 
-def test_the_work_of_a_failed_long_step_is_bounded(monkeypatch):
+def test_the_work_of_a_failed_long_step_is_bounded(monkeypatch, walk_every_piece):
     calls = counted(monkeypatch, r4_angular_loop, "_piece_clear")
     polls = [0]
 
