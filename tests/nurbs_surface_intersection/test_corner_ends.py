@@ -334,7 +334,7 @@ def test_a_pair_that_stays_undecided_does_not_try_the_proof_in_every_cell(monkey
 @pytest.mark.parametrize('order', [0, 1])
 def test_edges_that_meet_at_an_irrational_point_are_refused_without_repeating_the_proof(order, monkeypatch):
     """The wall begins on the curve x = 3/8 (t*t - 1/2)(1 + t), z = 3/4 (t*t - 1/2), which meets the sheet's edge x = 0
-    where t = sqrt(1/2). No plane holds both edges, so nothing proves that they meet; smaller cells do not help."""
+    where t = sqrt(1/2). No plane holds both edges, so nothing proves that they meet, and each try costs the same."""
     foot = ((-3/16, -3/8), (-1/4, -3/8), (-3/16, -1/8), (3/8, 3/8))     # Bernstein coefficients in t, all exact
     slanted = NurbsSurface(1, 3, knots(1), knots(3), tuple(tuple((x+s, .375+s/8, z) for x, z in foot) for s in (0., 1.5)))
     tried, prove = [], _corner.prove

@@ -318,7 +318,7 @@ class Corners:
     def __init__(self, first, second, mode, tick):
         self.surfaces, self.mode, self.tick = (first, second), mode, tick
         self.active = False
-        self.settled = {}               # spans: cells without such an end, or whose edges no smaller cell can order
+        self.settled = {}               # spans: cells without such an end, or whose edges are closer than _FINE
         self.undecided = self.passed = 0
 
     def edges(self, spans, clips):
@@ -358,7 +358,6 @@ class Corners:
                 self.active = True
                 return proof
             self.settled.setdefault(spans, []).append(tuple(cell))
-            break
         return None
 
     @staticmethod
