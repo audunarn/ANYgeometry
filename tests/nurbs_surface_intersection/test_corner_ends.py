@@ -16,7 +16,6 @@ from anygeometry.tolerance import TolerancePolicy
 
 W = math.sqrt(.5)
 SINGLE = 'the surfaces touch in a single point where edges meet'
-KNOT = 'an edge meets a knot line in a point of both surfaces'
 
 
 def knots(degree, spans=1, multiplicity=1):
@@ -78,11 +77,6 @@ def wall(x, y, dx, dy, bend=.1, bulge=.05):
     foot = ((x, y), (x+dx/2+bend*dy, y+dy/2-bend*dx), (x+dx, y+dy))
     return NurbsSurface(2, 1, knots(2), knots(1), tuple(
         ((px, py, -1.), (px+bulge*(i == 1), py, 1.)) for i, (px, py) in enumerate(foot)))
-
-
-def roof(spans=2):
-    return NurbsSurface(1, 1, knots(1, spans), knots(1), tuple(
-        ((x, -.875, z), (x, 1.25, z)) for x, z in ((-1., -1.), (0., 0.), (1., -1.))))
 
 
 def ask(first, second, **options):
@@ -221,14 +215,6 @@ REFUSED = {
     'an edge lies on the other surface': (lambda: (sheet(), wall(0., -.5, 0., 2., 0., 0.)), ''),
     'the curve touches an edge from inside': (lambda: (sheet(), NurbsSurface(2, 1, knots(2), knots(1), tuple(
         ((x, y, -1.), (x, y, 1.)) for x, y in ((.2, -.2), (-.2, .5), (.2, 1.2))))), ''),
-    'a quarter pipe ends on a knot line of a half pipe': (lambda: (
-        pipe((0., 0., 0.), 1., 'x', -3., 3., 2), pipe((0., 0., 0.), .5, 'z', 0., 3., 1)), KNOT),
-    'a full bulkhead with a knot on the bow\'s edge': (lambda: (bow(), NurbsSurface(2, 1, knots(2, 2), knots(1), tuple(
-        ((x, y, -1.), (x, y, 3.)) for x, y in zip((16.5, 17.5, 17.5, 16.5), (-7., -3., 3., 7.))))), KNOT),
-    'an edge touches a ridge from below': (lambda: (NurbsSurface(1, 1, knots(1), knots(1), (
-        ((-.75, 0., -1.), (-.75, 0., 0.)), ((1.125, 0., -1.), (1.125, 0., 0.)))), roof()), KNOT),
-    'an edge touches a ridge from above': (lambda: (NurbsSurface(1, 1, knots(1), knots(1), (
-        ((-.75, 0., 0.), (-.75, 0., 1.)), ((1.125, 0., 0.), (1.125, 0., 1.)))), roof()), KNOT),
 }
 
 
@@ -314,9 +300,9 @@ CERTIFIED_BEFORE = {
 @pytest.mark.parametrize('name', CERTIFIED_BEFORE)
 def test_a_pair_that_needs_no_corner_proof_is_answered_without_it(monkeypatch, name):
     used, stitch = [], _continuation.stitch
-    monkeypatch.setattr(_continuation, 'stitch', lambda *args: used.append(args[-1]) or stitch(*args))
+    monkeypatch.setattr(_continuation, 'stitch', lambda *args: used.append(args[6:]) or stitch(*args))
     with_proof = ask(*CERTIFIED_BEFORE[name]())
-    assert used == [None]                       # the pieces are joined by the rules that held before
+    assert used == [(None, [])]                 # the pieces are joined by the rules that held before
     monkeypatch.setattr(_corner, 'prove', lambda *args, **options: _corner.UNDECIDED)
     without = ask(*CERTIFIED_BEFORE[name]())
     assert without.status is IntersectionStatus.CERTIFIED
@@ -458,11 +444,11 @@ def test_a_curve_outside_one_surface_is_excluded_and_a_single_point_is_refused()
     assert prove_cell(floor, short, cell, 2).kind == 'empty'
 
 
-def test_an_end_on_a_knot_line_is_not_an_end():
-    """The same corner, with the wall's first edge read as a knot line: only the floor's edge ends the curve."""
+def test_an_end_on_a_knot_line_names_the_line():
+    """The same corner, with the wall's first edge read as a knot line: the next span decides if the curve ends."""
     edges = [(k, s) for k in range(4) for s in (0, 1) if (k, s) != (2, 0)]
     proof = prove_cell(*crossing_planes(0.), cell_at(0., Q(1, 16)), 2, edges=edges)
-    assert proof.kind == 'refused' and KNOT in proof.reason
+    assert proof.kind == 'graph' and {face[:2] for face in proof.ends[0][0]} == {(0, 0), (2, 0)}
 
 
 @pytest.mark.parametrize('coordinate, free', [(0, 2), (2, 0), (0, 1), (2, 1)])
@@ -564,6 +550,7 @@ def test_only_a_proved_common_point_on_two_faces_changes_the_route():
     refused = _corner._refused
     assert all(_corner.Corners.certain(refused(text)) for text in (
         _corner.SINGLE_POINT, _corner.SINGLE_POINT_OPEN, _corner.ON_KNOT_LINE))
+    assert _corner.Corners.certain(_corner.CornerProof('contact'))
     assert not _corner.Corners.certain(refused(_corner.UNORDERED)) and not _corner.Corners.certain(_corner.EMPTY)
 
 
