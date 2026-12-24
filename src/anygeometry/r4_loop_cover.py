@@ -96,6 +96,7 @@ from __future__ import annotations
 
 import math
 import struct
+import threading
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import tau
@@ -401,22 +402,25 @@ class CoverUse:
 
 
 def _contexts_idle(domain):
-    """Whether a station question on ``domain`` is a plain one: no R4/R3 context, opt-in, recorder, predicate count or closure
-    distance, unchanged helpers and work limits, and no route but the default one of ``domain`` itself."""
+    """Whether a station question on ``domain`` is a plain one: no R4/R3 context, opt-in, decision trace, predicate count or
+    closure distance, unchanged helpers and work limits, no route but the default one of ``domain`` itself, and not asked from
+    inside an exact series of this thread.
+
+    Unlike ``CoverUse`` it serves while the planner collects: runtime counters only observe the operations done, a walk
+    makes no runtime record, and the list of ``_MAIN_ANSWERS`` names answers of main's route, which this is not."""
     from . import material_arrangement as ma
     from .model import _default_r4_ambient
     frame = ma._CONTEXTS_OFF_ROUTE.get()
-    if frame is None:
-        plain = _default_r4_ambient()
-    elif type(frame) is not ma._RouteFrame or frame.route != "r4" or frame.domain is not domain:
+    if frame is not None and (type(frame) is not ma._RouteFrame or frame.route != "r4" or frame.domain is not domain):
         return False
-    else:
-        token = ma._CONTEXTS_OFF_ROUTE.set(None)
-        try:
-            plain = _default_r4_ambient()
-        finally:
-            ma._CONTEXTS_OFF_ROUTE.reset(token)
-    return (plain and _loop._CLOSURE.get() is None and _setup_idle() and _setup_native()
+    route, answers = ma._CONTEXTS_OFF_ROUTE.set(None), ma._MAIN_ANSWERS.set(None)
+    try:
+        plain = _default_r4_ambient()
+    finally:
+        ma._MAIN_ANSWERS.reset(answers)
+        ma._CONTEXTS_OFF_ROUTE.reset(route)
+    return (plain and _loop._CLOSURE.get() is None and _loop._STATION_ERROR.get() is None and not _predicates._TRACE.get()
+            and not _predicates._FUNCTION_RECORDS.get(threading.get_ident()) and _setup_native()
             and (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) == _LIMITS)
 
 

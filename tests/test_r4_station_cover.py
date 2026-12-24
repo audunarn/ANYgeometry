@@ -4,6 +4,7 @@ The reference is the exact walk on the same question with the boxes set aside: w
 where it refuses, the kept answer is checked against the panel's own formula."""
 import math
 import random
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import numpy as np
@@ -19,7 +20,7 @@ from anygeometry.arrangement_geometry import LinePath
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.r4_angular_loop import Box
 from anygeometry.r4_trim_membership import experimental_trim_membership
-from anygeometry.runtime_diagnostics import collect_runtime_diagnostics
+from anygeometry.runtime_diagnostics import collect_runtime_diagnostics, collect_runtime_records
 
 try:
     from tests import test_r4_loop_cover as base
@@ -252,10 +253,18 @@ def test_contexts_recorders_and_limits_send_every_question_to_the_walk(monkeypat
     assert served()
     with experimental_trim_membership():
         assert not served()
-    with collect_runtime_diagnostics():
+    with ep.collect_decisions():
         assert not served()
+    # Inside an exact series of this thread, whose operations are being counted; not one of another thread.
+    record = ep._begin_record(al.Canonical(1))
+    try:
+        assert not served()
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(served).result()
+    finally:
+        ep._end_record(record)
     other, _ = _domain({})
-    for variable, value in ((al._CLOSURE, 0.), (al._STATION_ERROR, 0.), (ma._PREDICATE_LEDGER, []), (ma._MAIN_ANSWERS, []),
+    for variable, value in ((al._CLOSURE, 0.), (al._STATION_ERROR, 0.), (ma._PREDICATE_LEDGER, []),
                             (ma._CONTEXTS_OFF_ROUTE, True), (tm._persisting, True), (tm._coverage, []),
                             (ma._CONTEXTS_OFF_ROUTE, ma._RouteFrame(domain, "main", None)),
                             (ma._CONTEXTS_OFF_ROUTE, ma._RouteFrame(domain, "callback", None)),
@@ -284,6 +293,31 @@ def test_contexts_recorders_and_limits_send_every_question_to_the_walk(monkeypat
     with monkeypatch.context() as patch:
         patch.setattr(al, "_hull", lambda *points: None)
         assert not served()
+
+
+def test_the_planners_own_collectors_do_not_stop_the_boxes():
+    """The planner always counts and records, and lists the stations that main's route answered."""
+    domain, world = _domain({})
+    _warm(domain, world)
+    curve, answers = _through(world(.7, 1.)), []
+    token = ma._MAIN_ANSWERS.set(answers)
+    try:
+        with collect_runtime_diagnostics() as counters, collect_runtime_records() as records, base.counting() as walks:
+            assert _ask(domain, curve) is True
+        assert walks == [] and answers == [] and records == {}
+        assert ma._MAIN_ANSWERS.get() is answers
+    finally:
+        ma._MAIN_ANSWERS.reset(token)
+    assert set(counters.values()) == {0}
+
+
+def test_a_walk_makes_no_runtime_record(monkeypatch):
+    """So a kept answer hides none."""
+    domain, world = _domain({})
+    with collect_runtime_records() as records:
+        for point in (world(.7, 1.), world(2.5, 1.), world(.3, 1.)):
+            assert type(_walked(monkeypatch, domain, _through(point))) is bool
+    assert records == {}
 
 
 def test_other_domains_and_tolerances_are_walked():
