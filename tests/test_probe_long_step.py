@@ -373,7 +373,7 @@ def test_the_long_step_needs_room_where_the_usual_steps_start():
 
 
 def test_the_box_of_a_straight_edge_holds_its_points():
-    r, engine = random.Random(3), r4_angular_loop.Canonical(4)
+    r = random.Random(3)
     for k in range(40):
         radius, height, start = 10**r.uniform(-2, 2), 10**r.uniform(-1, 2), r.uniform(-3, 3)
         sweep = math.tau if k % 2 else r.uniform(.5, 6)
@@ -387,12 +387,21 @@ def test_the_box_of_a_straight_edge_holds_its_points():
                 assert r4_angular_loop._line_box(span) is None
                 continue
             for copy in (0, 1):
+                engine = r4_angular_loop.Canonical(4)
                 span = r4_angular_loop.replace(span, copy=copy)
                 found = r4_angular_loop._line_box(span)
                 for t in (0, 1, *(r4_angular_loop.Fraction(r.random()) for _ in range(6))):
                     for part, whole in zip(span.uv(engine, engine.box(t)), found, strict=True):
                         assert whole.lo <= part.hi and part.lo <= whole.hi and part.hi-part.lo < 1e-12
                         assert part.lo > whole.lo-1e-12 and part.hi < whole.hi+1e-12
+                for t in (0., 1., *(r.random() for _ in range(6))):                     # and every published point
+                    local = r4_angular_loop._coordinates(tuple(map(float, line.evaluate(t))), chart.origin, chart.frame)
+                    published = r4_angular_loop.replace(span, copy=0)._lifted(engine, tuple(map(engine.box, local)))
+                    if copy:
+                        published = (r4_angular_loop.interval._add(published[0], r4_angular_loop._period(engine, chart)),
+                                     published[1])
+                    for part, whole in zip(published, found, strict=True):
+                        assert whole.lo <= part.lo and part.hi <= whole.hi
                 if first == last:
                     assert (found[0].hi-found[0].lo)*sweep < 1e-13                      # a ruling: no width to split
 
@@ -406,6 +415,33 @@ def test_a_line_across_more_than_a_sector_and_a_curve_have_no_box():
     assert all(r4_angular_loop._line_box(span) is None for span in spans(across(3.1)))
     assert all(r4_angular_loop._line_box(span) is not None for span in spans(across(2.9)))
     assert all(r4_angular_loop._line_box(span) is None for span in spans(arc(2., .1, .5, 1.)))
+
+
+def test_only_the_probed_edge_may_touch_the_segment_near_the_station():
+    domain = plate()
+    chart, curve, steps = domain._stored_angular_chart(), domain.boundaries[0][0].curve, 1 << 20
+    station, end = r4_angular_loop._left_probe_segment(chart, curve, TOLERANCE, steps, short_turn=True)
+    clearance = r4_angular_loop.AngularLoop(chart, (), r4_angular_loop._metric_error(chart.support))
+    for far, answers in ((1., (True, False, False)), (3., (False, False, False))):
+        level = r4_angular_loop.Fraction(station[1].lo)+r4_angular_loop.exact(far*TOLERANCE)/chart.height
+        piece = station[0], r4_angular_loop.Box(level, level)                           # crosses the segment there
+        assert answers == tuple(r4_angular_loop._long_step_clear(clearance, station, end, steps, [(owner, piece)], 0, None)
+                                for owner in (0, 1, None))
+
+
+def test_a_straight_edge_of_an_inclined_cylinder_is_cleared_at_once():
+    """Its world coordinates all vary along the line, so a walk that splits it needs hundreds of boxes."""
+    support = Cylinder((0, 0, 0), (.36, .48, .8), (.8, -.6, 0.), 6., 40., 0., 5.)
+    chart, polls = MaterialDomain(1, support, ((),))._stored_angular_chart(), [0]
+    line = LinePath(*(tuple(map(float, support.evaluate(.4, v))) for v in (.1, .9)))
+
+    def check():
+        polls[0] += 1
+    clearance = r4_angular_loop.AngularLoop(chart, (), r4_angular_loop._metric_error(support))
+    segment = r4_angular_loop._left_probe_segment(chart, line, TOLERANCE, 1 << 24, short_turn=True)
+    pieces = [(0, r4_angular_loop._Span.bind(chart, line))]
+    assert r4_angular_loop._long_step_clear(clearance, *segment, 1 << 24, pieces, 0, check)
+    assert polls[0] <= 4
 
 
 def test_an_error_of_the_long_walk_is_forgotten_but_not_one_of_the_caller(monkeypatch):
