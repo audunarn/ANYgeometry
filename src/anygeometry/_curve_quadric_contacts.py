@@ -774,6 +774,9 @@ class _Query:
         path = _simple(heights, zero)
         found = _events(path, sorted(passages), zero)
         if shift:
+            if any(abs(value) > self.tolerance - shift for _place, value in path[1:-1]):
+                # Whether it leaves the tolerance at this turn decides how much of the curve is one contact.
+                raise CurveQuadricRefusal("the curve's own rounding hides whether it comes within the tolerance")
             clean = len(path) == 2 and path[0][1] * path[1][1] < 0.0
             others = [[(at, value + by) for at, value in path] for by in (-shift, shift)] + [_simple(heights, 2.0 * shift)]
             if shift > 0.125 * self.tolerance and not clean or any(

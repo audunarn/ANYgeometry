@@ -511,6 +511,27 @@ def test_an_end_near_the_tolerance_far_from_the_origin(height, kind):
     assert (result.kind.value, len(result.components)) == (kind, int(kind == "touch_point"))
 
 
+@pytest.mark.parametrize("far, kind", [(0.0, "cross"), (3.0e5, "cross"), (1.0e6, "unclassified")])
+def test_a_turn_at_the_tolerance_far_from_the_origin(far, kind):
+    # A shallow dip through a cone, a turn 1.037 tolerances above it, and a passage. Rounding is 0.027 tolerances at
+    # 300 km and 0.09 at 1,000 km. Whether the curve leaves the
+    # tolerance at the turn decides between a dip and two crossings.
+    model, low, high = GeometryModel(), math.pi / 6, 5 * math.pi / 6
+    at = lambda x, angle, up=0.0: (far + x, (1.0 - 0.2 * x + up) * math.cos(angle), (1.0 - 0.2 * x + up) * math.sin(angle))
+    corner = [model.add_point(*at(*place)) for place in ((0.0, low), (1.0, low), (1.0, high), (0.0, high))]
+    loop = (model.add_line(corner[0], corner[1]), model.add_arc(corner[1], model.add_point(*at(1.0, 1.5)), corner[2]),
+            model.add_line(corner[2], corner[3]), model.add_arc(corner[3], model.add_point(*at(0.0, 1.5)), corner[0]))
+    face = model.add_face_from_loop([OrientedEdge(edge, True) for edge in loop], surface=Cone(
+        (far, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 0.8, 1.0, low, high - low))
+    # Heights in tolerances, through 3, -0.3, 1.02, 0 and -3 at t = 0, 0.27, 0.5, 0.7 and 1.
+    places, wanted = (0.0, 0.27, 0.5, 0.7, 1.0), (3.0, -0.3, 1.02, 0.0, -3.0)
+    basis = [[math.comb(4, k) * t ** k * (1 - t) ** (4 - k) for k in range(5)] for t in places]
+    heights = np.linalg.solve(np.array(basis), np.array(wanted)) * math.hypot(1.0, 0.2) * 1e-8
+    first, *middle, last = (model.add_point(*at(0.05 + 0.9 * index / 4, 1.4, value)) for index, value in enumerate(heights))
+    result = query_intersection(model, ("edge", model.add_spline(first, middle, last)), ("face", face))
+    assert result.kind.value == kind
+
+
 def test_samples_that_belong_to_a_proved_contact_need_no_other_inside_test(monkeypatch):
     from anygeometry import curved_intersections as module
 

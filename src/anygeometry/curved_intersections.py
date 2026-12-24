@@ -2415,7 +2415,8 @@ def _quadric_result(model, edge, face, exact, candidates, trim_loops, query_trim
             except (GeometryError, ValueError, np.linalg.LinAlgError):
                 return refused("a proved contact could not be projected on the face")
             if residual > tolerance:
-                return refused("a proved contact could not be projected on the face")
+                return refused("a contact is at the tolerance itself, within rounding" if residual <= 1.02 * tolerance
+                               else "a proved contact could not be projected on the face")
             here = [(contact.parameter, point, uv, residual)]
         unique.append(here[0])
         kinds.append(contact.kind)

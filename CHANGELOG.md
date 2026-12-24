@@ -16,7 +16,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   that close, 0.4 m or less from the end of a 100 m line, is not reported on its own. A curve that only
   grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
   cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
-  a curved edge. That is a contact that only the very edge of the face comes within tolerance of; a curve that runs
+  a curved edge. That is a contact that only the very edge of the face comes within tolerance of; one at the tolerance
+  itself, within rounding; a curve that runs
   close along a side for a long way, or next to very many or very complex sides; one that comes too close to the tip
   of a cone; a radius below 16 tolerances; one that meets a face whose sides reach beyond the height range of its
   cylinder or cone, out there; and a spline of degree above 20 for which the samples find no contact. Far
