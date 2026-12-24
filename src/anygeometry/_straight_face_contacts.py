@@ -945,8 +945,12 @@ def _nearest(vector, low, high) -> tuple[float, float]:
 def _off_side(first, second, station, side) -> float:
     """How far the point at ``station`` of the segment is from a side."""
 
-    return _segment_distance(np.asarray([a + station * (b - a) for a, b in zip(first, second)]),
-                             np.asarray(side[0]), np.asarray(side[1]))
+    (ax, ay, az), (bx, by, bz), ((px, py, pz), (qx, qy, qz)) = first, second, side
+    x, y, z = ax + station * (bx - ax) - px, ay + station * (by - ay) - py, az + station * (bz - az) - pz
+    ex, ey, ez = qx - px, qy - py, qz - pz
+    squared = ex * ex + ey * ey + ez * ez
+    along = 0.0 if squared == 0.0 else min(1.0, max(0.0, (x * ex + y * ey + z * ez) / squared))
+    return hypot(x - along * ex, y - along * ey, z - along * ez)
 
 
 def _stretch(first, second, side, station, tolerance) -> tuple[float, float]:
