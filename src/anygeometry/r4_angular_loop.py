@@ -3239,6 +3239,22 @@ def _within_error(domain, chart, uv, error, tolerance, boundary, what="station e
                                  banded=banded, published=hull)
         except TrimMembershipRefusal:
             pass
+    cover = None
+    if _angular_only(domain):
+        # A station that the kept boxes of a full-turn cylinder face decide is not walked (``StationCover``).
+        from .r4_loop_cover import StationCover
+        cover = StationCover.of(domain, tolerance)
+        answer = None if cover is None else cover.answer(uv, published, error, boundary)
+        if answer is not None:
+            return answer
+    inner = _walk_within_error(domain, chart, uv, error, tolerance, boundary, what, banded, published)
+    if cover is not None:
+        cover.walked(uv, published, error, boundary, inner)
+    return inner
+
+
+def _walk_within_error(domain, chart, uv, error, tolerance, boundary, what, banded, published):
+    """``_within_error`` by walks of the trim."""
     if banded and error and _angular_only(domain):
         # One walk per lift decides for the whole band (``_STATION_ERROR``).
         token = _STATION_ERROR.set(error)

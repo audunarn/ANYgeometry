@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Planning intersections with trimmed full-turn `Cylinder` faces is faster: whether a point of a curve lies in the face
+  is answered from kept boxes about the face's boundary (as `project_to_face` already does for its points), and the
+  exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in
+  exact arithmetic, now also for a point outside the face and for a point on its edge, and for every point within the
+  rounding error of the curve's own point. They are used after one exact walk of the face has given an answer they agree
+  with. Of 13,809 questions of a tripod model 91 % need no walk. Answers are unchanged. **Changed result:** a point that
+  the walk refused at its work limit can now be answered, when the boxes prove it.
 - **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
   the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
   `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck
