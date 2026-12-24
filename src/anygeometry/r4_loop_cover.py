@@ -78,17 +78,34 @@ rounding here and there), and is at most ``tolerance/64``.
   depth or of ``_VISITS`` visits (the accepted difference above: the proved answer is then "not Interior"). The walk's clear
   test bounds a sine from below, which takes about ``D^5/(1920 R^4)`` off its distance: at the edge of the band, where
   ``D <= tolerance+shell``, and with ``R >= 128 tolerance`` that is less than a fifth of the ``size/2**45`` in ``shell``.
+
+Stations of a curve (``StationCover``). The planner asks about a box of the chart (the exact and the published lift of a station)
+and an ``error``: the verdict must hold for every point within ``error`` of it, so the walk's band is wider by ``error``. With
+``error <= _PAD/1024`` of the radius and of the height the rounding up of the pads (``_PAD``) holds it many times over. All three
+answers are served, once one walk on the loop has given an answer that the boxes give too:
+
+- The query's box meets no row in any chart copy. All its points are then off the band and in one component of the complement of
+  the chain, so the count at one of them is the count at all: one copy holds it, Interior; none does, Exterior (the copies left
+  out do not reach ``0 <= u <= 1``, where the query must lie); more, the walk is asked. The polygon counted has the rounded
+  heights as its corners: two neighbouring rows share a corner and its one rounded height, and both hold it (the pads), so
+  it is a closed polygon in the rows, and a query level with a corner meets both or neither of the two crossings there.
+- A span has an exact point within ``tolerance/2`` of a point of the box, and ``error`` and the box's size add at most
+  ``tolerance/4``: the whole query is within ``tolerance`` of the trim, Boundary.
+
+They are proved from the geometry, not from the walk's course, so they may be given where the walk refuses (owner decision 280).
 """
 from __future__ import annotations
 
 import math
 import struct
+import threading
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import tau
 
 import numpy as np
 
+from .arrangement_geometry import LinePath
 from .curves import Straight
 from .entities import Edge, Face, OrientedEdge
 from .exact_curves import EllipticArc
@@ -112,6 +129,8 @@ _VISITS = 4096
 #: The work limits at import: under other limits a walk may refuse, so nothing is served. (The walk's own visit limit is a
 #: literal; ``_CLEARANCE_VISITS`` is the clearance walk's, watched with it.)
 _LIMITS = _predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS
+#: Chart numbers of a station from this size on are left to the walk (they may not be binary64 numbers at all).
+_FAR = 1 << 20
 _VECTORS = ("origin", "axis", "radial_direction", "circumferential_direction")
 _SCALARS = ("radius", "height", "start_angle", "sweep_angle")
 
@@ -141,6 +160,33 @@ class LoopCover:
                     return False
             holding += odd
         return holding == 1
+
+    def count(self, low_u, high_u, low_v, high_v):
+        """How many chart copies hold the box of queries, or None when it meets a row."""
+        holding = 0
+        for rows in self.copies:
+            odd = False
+            for left, right, low, high, first, last in rows:
+                if high_v < low or low_v > high:
+                    continue
+                if high_u < left:
+                    odd ^= (first > low_v) != (last > low_v)
+                elif not low_u > right:
+                    return None
+            holding += odd
+        return holding
+
+    def touches(self, u, v):
+        """Whether an exact point of the trim is proved within half the tolerance of the query."""
+        for owner in {owner for rows in self.copies for row, owner in zip(rows, self.owners)
+                      if owner >= 0 and row[0] <= u <= row[1] and row[2] <= v <= row[3]}:
+            edge = self.edges[owner]
+            if edge is not None:
+                point = edge.local(u, v)
+                t = edge.nearest(point)
+                if edge.distance(point, t) <= self.tolerance/2 and edge.within(u, v, t):
+                    return True
+        return False
 
     def on_edge(self, u, v):
         """Whether the walk's verdict is proved not to be Interior, by a point of the trim within half the tolerance;
@@ -357,6 +403,117 @@ class CoverUse:
         if (model._transaction_journal is None and model._faces.get(self.key[1]) is self.face
                 and face_content(model, self.face) == self.content):
             model._material_domain_cache[self.key] = self.content, state
+
+
+def _contexts_idle(domain):
+    """Whether a station question on ``domain`` is a plain one: no R4/R3 context, opt-in, decision trace, predicate count or
+    closure distance, unchanged helpers and work limits, no route but the default one of ``domain`` itself, and not asked from
+    inside an exact series of this thread.
+
+    Unlike ``CoverUse`` it serves while the planner collects: runtime counters only observe the operations done, a walk
+    makes no runtime record, and the list of ``_MAIN_ANSWERS`` names answers of main's route, which this is not.
+
+    The store of open series is looked up by name when asked, as in ``_setup_idle``: the planner admits no function to its
+    worker processes whose definition holds a registered store."""
+    from . import material_arrangement as ma
+    from .model import _default_r4_ambient
+    frame = ma._CONTEXTS_OFF_ROUTE.get()
+    if frame is not None and (type(frame) is not ma._RouteFrame or frame.route != "r4" or frame.domain is not domain):
+        return False
+    route, answers = ma._CONTEXTS_OFF_ROUTE.set(None), ma._MAIN_ANSWERS.set(None)
+    try:
+        plain = _default_r4_ambient()
+    finally:
+        ma._MAIN_ANSWERS.reset(answers)
+        ma._CONTEXTS_OFF_ROUTE.reset(route)
+    return (plain and _loop._CLOSURE.get() is None and _loop._STATION_ERROR.get() is None and not _predicates._TRACE.get()
+            and not getattr(_predicates, "_FUNCTION_RECORDS").get(threading.get_ident()) and _setup_native()
+            and (_predicates._MAX_OPERATIONS, _loop._RENEW_OPERATIONS, _loop._CLEARANCE_VISITS) == _LIMITS)
+
+
+@dataclass(frozen=True, slots=True)
+class StationCover:
+    """The kept boxes of a one-loop full-turn cylinder ``domain`` for one station question (module docstring, last section).
+
+    They are kept with the bound loop (``AngularLoop._memo``), which compares the stored bits of the loop and the chart at
+    every bind and drops them when any has changed. What is kept: the first walk's ``(box, reach, answer)``, then at the next
+    question ``(cover, confirmed)``, or False (no cover can be formed)."""
+    domain: object
+    bound: object
+    tolerance: float
+
+    @classmethod
+    def of(cls, domain, tolerance):
+        support = domain.support
+        if (type(support) is not Cylinder or len(domain.boundaries) != 1 or abs(support.sweep_angle) != tau
+                or getattr(domain, "_r4_binding", None) is not None or not _contexts_idle(domain)):
+            return None
+        length = float(tolerance)
+        if length != tolerance:
+            return None
+        for path in domain.boundaries[0]:
+            if type(path.curve) is not EllipticArc and type(path.curve) is not LinePath:
+                return None
+        try:
+            bound = AngularLoop.bind(domain._stored_angular_chart(), domain.boundaries[0])
+        except (_BudgetExhausted, TrimMembershipRefusal):
+            return None
+        return cls(domain, bound, length) if bound._memo["snapshot"][1] is not None else None
+
+    def _keep(self, state):
+        self.bound._memo["stations", self.tolerance] = state
+
+    def answer(self, uv, published, error, boundary):
+        """The proved answer for every point of both boxes within ``error``; None: not decided here (ask the walk)."""
+        kept, query = self.bound._memo.get(("stations", self.tolerance)), _query(uv, published)
+        if not kept or query is None:
+            return None
+        if type(kept[0]) is not LoopCover:
+            parts = loop_parts(self.domain, self.tolerance, False)
+            cover = None if parts is None else loop_cover(parts)
+            if cover is None:
+                self._keep(False)
+                return None
+            kept = self._confirm(cover, *kept)
+        cover, confirmed = kept or (None, False)
+        return self._decide(cover, query, error, boundary) if confirmed else None
+
+    def walked(self, uv, published, error, boundary, answer):
+        """A walk has given ``answer``."""
+        kept, query = self.bound._memo.get(("stations", self.tolerance)), _query(uv, published)
+        if query is None:
+            return
+        if kept is None:
+            self._keep((query, (error, boundary), answer))
+        elif kept and type(kept[0]) is LoopCover and not kept[1]:
+            self._confirm(kept[0], query, (error, boundary), answer)
+
+    def _confirm(self, cover, query, asked, answer):
+        made = self._decide(cover, query, *asked)
+        state = False if made is not None and made != answer else (cover, made is not None)
+        self._keep(state)
+        return state
+
+    def _decide(self, cover, query, error, boundary):
+        support, (low_u, high_u, low_v, high_v) = self.domain.support, query
+        radius, height = exact(support.radius), abs(exact(support.height))
+        if not 0 <= low_u <= high_u <= 1 or error*1024 > _PAD*min(radius, height):
+            return None
+        held = cover.count(low_u, high_u, low_v, high_v)
+        if held is not None:
+            return bool(held) if held < 2 else None
+        reach = error+(exact(high_u)-exact(low_u))*7*radius+(exact(high_v)-exact(low_v))*height      # a turn is less than 7
+        if 4*reach > exact(self.tolerance) or not cover.touches(low_u, low_v):
+            return None
+        return True if boundary else boundary       # as ``MaterialDomain.contains_uv`` answers
+
+
+def _query(uv, published):
+    """The binary64 box ``(u low, u high, v low, v high)`` around the two lifts of a station, or None far off the chart."""
+    u, v = uv if published is None or published is uv else _hull(uv, published)
+    if not -_FAR < u.lo <= u.hi < _FAR or not -_FAR < v.lo <= v.hi < _FAR:
+        return None
+    return _outward(u.lo, False), _outward(u.hi, True), _outward(v.lo, False), _outward(v.hi, True)
 
 
 def _outward(value, up):

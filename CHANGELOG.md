@@ -4,6 +4,35 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a straight member or edge is no longer certified `disjoint` from a flat plate that it touches
+  within tolerance (owner decision 279). The exact clip decides without a tolerance, so a member through a point on a
+  plate's side was outside it whenever rounding said so: 30 of 60 such members. Now found: members through a side or a
+  corner, also those up to a tolerance outside it; members that end within tolerance of the plate at a flat angle,
+  also on a quad whose corners are 1e-8 out of plane; members that run along a side, which were missed or reported for
+  a part only (the rest may be a component of its own); and the other teeth of a notched plate where a member that
+  crosses one tooth stays within tolerance of the plane. Such a contact has the kind `TOUCH_POINT`, or that of an
+  overlap, a member query carries the diagnostic `plate_contact_within_tolerance`, and `tolerance_used` is the plate's
+  own where that is larger (plates of more than 1000 m). Contacts that were reported before keep their place, and
+  every answer for a member that clearly crosses or clearly misses the plate is the same bit for bit. Two things
+  remain: a stretch in the plate's plane still ends where the member crosses the side, although what follows may be
+  within tolerance too, and a touch in a single point is not reported beside a stretch. An edge query against a plate
+  that carries its own boundary map answers with the contact, where it raised `GeometryError`. **Changed refusals:** a
+  member just outside the tolerance is refused (`plate_contact_within_tolerance_undecided`) where the rounding of the
+  coordinates decides it, a band of 1 % of the tolerance 1e4 m from the origin and all of it at 2e6 m, or where the
+  corners of the plate lie off its plane by more than the member's distance beyond the tolerance. It is answered all
+  the same where the contact would be part of one that is reported, with this plate or another. `connect` and
+  `imprint` of one member and one sheet stop with an error and leave the model as it was when such a contact is not
+  attached, or a stretch not in full: often for a member that ends within tolerance at a flat angle or runs just
+  outside an oblique side. Queries of members that cross or miss the plate take 0 to 5 % longer, of members in or
+  almost in its plane up to 10 %, and of members along a side 20 to 40 %, where the answer used to be incomplete.
+- Planning intersections with trimmed full-turn `Cylinder` faces is faster: whether a point of a curve lies in the face
+  is answered from kept boxes about the face's boundary (as `project_to_face` already does for its points), and the
+  exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in
+  exact arithmetic, now also for a point outside the face and for a point on its edge, and for every point within the
+  rounding error of the curve's own point. They are used after one exact walk of the face has given an answer they agree
+  with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is formed once per question instead of
+  twice. Answers are unchanged. **Changed result:** a point that the walk refused at its work limit can now be answered,
+  when the boxes prove it.
 - **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
   a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
   or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
