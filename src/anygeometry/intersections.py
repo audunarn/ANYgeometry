@@ -11,6 +11,7 @@ from uuid import UUID
 
 import numpy as np
 
+from ._curve_plane_contacts import PLATE_CONTACT_WITHIN_TOLERANCE
 from .curves import Arc, Spline, Straight, arc_frame
 from .curved_intersections import (
     qualified_curve_curve,
@@ -3982,7 +3983,6 @@ def _straight_contact_result(geometry, face_id, start, end, found, tolerance, to
 
 _BINARY64_EPSILON = float(np.finfo(float).eps)
 PLATE_CONTACT_UNDECIDED = "plate_contact_within_tolerance_undecided"
-PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
 
 
 def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, length: float, beyond
@@ -4193,8 +4193,9 @@ def _query_member_material(
                             CURVE_QUADRIC_CONTACT_REFUSED}.isdisjoint(local.diagnostics):
                         face_without_inverse = True
                     continue
-                if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
-                    touch = tuple(dict.fromkeys((*touch, CURVE_TOUCHES_FLAT_FACE)))
+                for item in (CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE):
+                    if item in local.diagnostics:
+                        touch = tuple(dict.fromkeys((*touch, item)))
                 if CURVE_QUADRIC_CONTACT_SAMPLED in local.diagnostics:
                     sampled = (CURVE_QUADRIC_CONTACT_SAMPLED,)
                 for index,component in enumerate(local.components):

@@ -29,6 +29,8 @@ from .surfaces import CoonsSurface, Plane
 # Diagnostics of a curve/face or member/material answer: a proved touch of a flat face; a contact left undecided.
 CURVE_TOUCHES_FLAT_FACE = "curve_touches_flat_face"
 CURVE_PLANE_CONTACT_REFUSED = "curve_plane_contact_refused"
+# A contact with a flat face that exact predicates do not see: the planner may not place it, so connecting checks that.
+PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
 
 # The curve/face query samples a curve at 257 even parameters.
 SAMPLE_STEP = 1.0 / 256.0
@@ -278,14 +280,16 @@ class SettledContacts:
     ``touches`` holds the parameters that are proved touches inside the closed
     face material. ``separation`` is a proved distance beyond the tolerance,
     infinite when the curve reaches the plane beside the face and the plane
-    therefore says nothing about the distance to it. ``placed`` are the touches
-    already shown to lie in the closed face material.
+    therefore says nothing about the distance to it. ``placed`` are the contacts
+    already shown to lie in the closed face material, ``sides`` those of them
+    that the trim of the face leaves out.
     """
 
     candidates: list
     touches: frozenset
     placed: frozenset
     separation: float
+    sides: frozenset = frozenset()
 
 
 def flat_support(model, face_id: int, tolerance: float):
@@ -534,7 +538,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
 
     sampled = [item for item in candidates if item[3] <= tolerance]
     kept = [item for item in sampled if not any(entry.lower <= item[0] <= entry.upper for entry in contacts)]
-    touches, placed, searched = set(), set(), set()
+    touches, placed, sides, searched = set(), set(), set(), set()
 
     def at_plate(end):
         """Whether a curve end in the plane lies at the face, so that the sampled answer stands around it."""
@@ -672,10 +676,10 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             if found[3] > tolerance:
                 raise CurveTouchRefusal("a contact at a side of the face could not be projected on it")
             kept.append(found)
-            placed.add(parameter)
+            sides.add(parameter)
             break
     kept.sort(key=lambda item: item[0])
-    return SettledContacts(kept, frozenset(touches), frozenset(placed), np.inf)
+    return SettledContacts(kept, frozenset(touches), frozenset(placed | sides), np.inf, frozenset(sides))
 
 
 def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -> bool:

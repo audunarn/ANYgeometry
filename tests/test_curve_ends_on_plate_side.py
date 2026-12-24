@@ -12,6 +12,7 @@ import pytest
 
 from anygeometry import GeometryModel, Plane
 from anygeometry.entities import OrientedEdge
+from anygeometry.errors import GeometryError
 from anygeometry.intersections import IntersectionKind, apply_imprint, plan_imprint, query_intersection
 
 TOLERANCE = 1e-8                        # the default surface residual
@@ -197,3 +198,35 @@ def test_member_that_ends_on_the_rim_is_connected(where, back):
     plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
     apply_imprint(model, plan, policy="connect")
     assert len(model.attachments) == 1
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("where", (*SIDES, *CORNERS))
+def test_new_contact_is_never_left_loose_without_an_error(where, back):
+    """The planner decides by exact predicates: what it does not place stops the connection, and leaves no trace."""
+
+    for tolerances in (0, 0.5, 0.9):
+        for heading in (0.4, 2.0, 3.5):
+            model, face, place = _plate(0.7)
+            points = _rising(_beside({**SIDES, **CORNERS}[where], tolerances), heading, 0.9)
+            member = model.add_member([model.add_arc(*(place(point) for point in (points[::-1] if back else points)))])
+            plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+            assert len(plan.result.components) == 1
+            if "plate_contact_within_tolerance" not in plan.result.diagnostics:
+                continue                                        # the trim has this one itself, as before
+            before = model.revision, dict(model._next_id), dict(model.edges), dict(model.vertices)
+            try:
+                apply_imprint(model, plan, policy="connect")
+            except GeometryError as error:
+                assert "does not place that contact" in str(error)
+                assert (model.revision, dict(model._next_id), dict(model.edges), dict(model.vertices)) == before
+                assert not model.attachments
+            else:
+                assert len(model.attachments) == 1
+
+
+def test_contact_that_only_the_distance_shows_is_named():
+    result, _found = _ask(_rising(_beside(SIDES["right side"], 0.5), 0.0, 1.0))
+    assert result.diagnostics == ("plate_contact_within_tolerance",)
+    result, _found = _ask(_rising((0.3, 0.3, 0), 0.0, 1.0))
+    assert result.diagnostics == ()

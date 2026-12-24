@@ -45,7 +45,7 @@ from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, Rule
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
-    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
+    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE, CurveTouchRefusal, settle)
 from ._curve_quadric_contacts import (
     CURVE_QUADRIC_CONTACT_REFUSED, CURVE_QUADRIC_CONTACT_SAMPLED, MAX_DEGREE, CurveQuadricBoxRefusal,
     CurveQuadricRefusal, quadric_contacts)
@@ -2387,6 +2387,8 @@ def qualified_curve_face(
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
     result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
+    if settled is not None and any(item[0] in settled.sides for item in unique):
+        result = replace(result, diagnostics=(*result.diagnostics, PLATE_CONTACT_WITHIN_TOLERANCE))
     if not sampled_only:
         return result
     if not result.classified:

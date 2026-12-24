@@ -9,10 +9,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage
   through its plane, the distance in space to the closed face now decides. Also found: a curve that ends beside a side
   and comes within tolerance of it further on, and a curve that goes through the plane beside a side and grazes it.
-  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. Where
-  rounding hides whether the curve is within tolerance, which takes coordinates of about 1e5 or more, the query is
-  refused (`curve_plane_contact_refused`) instead of certified clear. Only for sides that are lines, `LineRange`s,
-  splines, arcs or elliptic arcs.
+  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. Such a
+  contact carries the diagnostic `plate_contact_within_tolerance`: connecting the member attaches it there or stops with
+  an error. Refused (`curve_plane_contact_refused`) instead of certified clear is a curve that rounding does not
+  separate from the tolerance itself, as happens from coordinates of about 1e5, and one that keeps within some
+  tolerances beside a curved side for a long way. Only for sides that are lines, `LineRange`s, splines, arcs or
+  elliptic arcs. A curve that lies wholly in the plane of the face, outside it, and ends on its side is still answered
+  `disjoint`.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
