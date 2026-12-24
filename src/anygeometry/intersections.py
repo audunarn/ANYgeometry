@@ -3934,6 +3934,37 @@ def _member_endpoint_key(use, use_index, edge, face_id, edge_endpoint):
     return face_id,vertex,member_endpoint_visit(use,use_index,edge_endpoint)
 
 
+def _refused_face_contacts(geometry, face_id, start, end, refused: IntersectionResult) -> IntersectionResult | None:
+    """Contacts of a straight segment with a face that ``clip_line_to_face`` refused, in its form, or ``None``."""
+
+    from ._straight_face_contacts import straight_face_contacts
+
+    length = float(np.linalg.norm(end - start))
+    # The clip's tolerance is the face's; a longer member widens it.
+    tolerance = max(refused.tolerance_used or 0.0, geometry.tolerance.effective_length(length))
+    found = straight_face_contacts(geometry, face_id, start, end, tolerance)
+    if found is None:
+        return None
+    face_handle = geometry.handle("face", face_id)
+    components = []
+    for item in found:
+        parameters = item[1:3] if item[0] == "range" else item[1:2]
+        witnesses = tuple(tuple(float(value) for value in start + parameter * (end - start))
+                          for parameter in parameters)
+        stations = tuple(float(parameter) * length for parameter in parameters)
+        where = ({"first_parameter_range": IntersectionParameterRange(*stations)} if item[0] == "range"
+                 else {"first_parameter": stations})
+        components.append(IntersectionComponent(
+            witnesses, IntersectionQuality.VERIFIED_APPROXIMATE, max_residual=tolerance,
+            second_subparent=face_handle, **where))
+    kind = (IntersectionKind.DISJOINT if not found
+            else IntersectionKind.OVERLAP_CURVE if any(item[0] == "range" for item in found)
+            else IntersectionKind.TOUCH_POINT if all(item[2] == "on" for item in found)
+            else IntersectionKind.CROSS)
+    return IntersectionResult(kind, tuple(components), second_parent=face_handle,
+                              tolerance_used=refused.tolerance_used)
+
+
 def _query_member_material(
     geometry: GeometryModel,
     member: EntityHandle,
@@ -3944,6 +3975,7 @@ def _query_member_material(
     from ._curve_plane_contacts import CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE
     from ._curve_quadric_contacts import CURVE_QUADRIC_CONTACT_REFUSED
     from .curved_intersections import CURVE_FACE_WITHOUT_INVERSE, edge_clear_of_face
+    from .nurbs import NurbsSurface
     from .r4_trim_membership import trim_membership_enabled
 
     member_record = geometry.members[member.id]
@@ -3958,6 +3990,7 @@ def _query_member_material(
     refused: list[tuple[int, int | None]] = []   # (edge, face) pairs that gave no answer
     face_without_inverse = False
     touch: tuple[str, ...] = ()
+    from_refused_face = False
     tolerance = geometry.tolerance.length
     for use_index,use_id in enumerate(member_record.edge_use_ids):
         use = geometry.member_edge_uses[use_id]
@@ -4013,6 +4046,16 @@ def _query_member_material(
             clipped = clip_line_to_face(
                 geometry, face_id, edge_start, direction
             )
+            if (clipped.kind is IntersectionKind.UNSUPPORTED
+                    and not isinstance(geometry.faces[face_id].surface, NurbsSurface)):
+                # Curved trim, or a support that is not a plane (decision 243): answer what can be proved.
+                answer = _refused_face_contacts(geometry, face_id, edge_start, edge_end, clipped)
+                if answer is not None:
+                    clipped = answer
+                    from_refused_face = from_refused_face or any(
+                        item.first_parameter_range is not None for item in answer.components)
+                elif edge_clear_of_face(geometry, edge.id, face_id):
+                    continue
             tolerance = max(tolerance, clipped.tolerance_used or 0.0)
             if clipped.kind in (
                 IntersectionKind.UNSUPPORTED,
@@ -4117,11 +4160,7 @@ def _query_member_material(
             kind = IntersectionKind.UNSUPPORTED
         return _qualified_result(geometry,member,target,kind,diagnostics=tuple(sorted(set(unsupported))),
                                  tolerance_used=tolerance)
-    from .nurbs import NurbsSurface
-
-    # Only sheets with a NURBS face: the same loss on other sheets is left as it is until the owner decides.
     incomplete = (bool(refused) and bool(components)
-                  and any(isinstance(geometry.faces[face_id].surface, NurbsSurface) for face_id in face_ids)
                   and any(face_id is None or not edge_clear_of_face(geometry, edge_id, face_id)
                           for edge_id, face_id in refused))
 
@@ -4192,7 +4231,8 @@ def _query_member_material(
             member,
             target,
             IntersectionKind.CONTAINED if complete else IntersectionKind.OVERLAP_CURVE,
-            components if angular_faces else interval_components,
+            # An interval on a face that clipping refused does not replace the contacts with other faces.
+            components if angular_faces or from_refused_face else interval_components,
             diagnostics=("member_material_intervals", *touch),
             dimension=IntersectionDimension.CURVE,
             tolerance_used=tolerance,
