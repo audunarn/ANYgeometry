@@ -9,9 +9,27 @@ All notable user-visible changes to ANYgeometry are documented here.
   exact walk along the boundary runs only for points close to it that the boxes do not decide. The boxes are proved in
   exact arithmetic, now also for a point outside the face and for a point on its edge, and for every point within the
   rounding error of the curve's own point. They are used after one exact walk of the face has given an answer they agree
-  with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is
-  formed once per question instead of twice. Answers are unchanged. **Changed result:** a point that
-  the walk refused at its work limit can now be answered, when the boxes prove it.
+  with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is formed once per question instead of
+  twice. Answers are unchanged. **Changed result:** a point that the walk refused at its work limit can now be answered,
+  when the boxes prove it.
+- **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
+  the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
+  plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
+  `query_intersection` answers `CROSS`, when the surfaces have only that one point in common across the knot line. It
+  stays refused when a second piece starts there (`two curve pieces end in the same point where an edge meets a knot
+  line`) or when no curve ends there (`an edge meets a knot line in a point that no certified curve contains`). A pair
+  that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14
+  of 1,500 queries with random partial pipes needed 2.0 to 7.1 s instead of 0.06 to 2.3 s. Of the 252 that are now
+  certified, 48 needed 2.0 to 6.2 s. All 1,500 together: median 0.63 s instead of 0.41 s, total 1,274 s instead of 928
+  s. The search goes on for at most 750 cells past the first such point; then the pair is refused with `the search was
+  stopped 750 cells after a point where an edge meets a knot line`. Fine surfaces can reach this limit: pairs with a
+  surface of 16 x 16 spans were certified, some with 32 x 32 spans are refused. Pairs that were certified or disjoint
+  give the same result bit for bit (compared: 1,200 random queries, of which 715 had an answer before).
+- **Changed result:** some certified intersection curves of NURBS surfaces could not be evaluated, saved or loaded, and
+  `query_intersection` answered `UNCLASSIFIED` for them. This happened when a surface with a cropped parameter range
+  ended the curve inside a knot span ("the box of segment ... passes a knot line"), and when the box of an end point was
+  wide ("station ... is not proved to be one point"). Both now work. Example: a curve that ends on the edge 0.5 of a
+  surface with the range 0 to 0.5 and its inner knot at 0.875. Curves that could be used before are unchanged.
 - Planning intersections with trimmed `Cylinder` faces is faster: that a plate's cut of the cylinder lies within a thin
   band about a plane is now proved once for the whole curve, from the rulings of the plate, instead of by many halvings.
   Where the short proof does not decide, the halvings run as before. Results are unchanged. **Changed result:** a cut
@@ -24,7 +42,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   curve. Pairs that were certified or disjoint before give the same result bit for bit (compared: 24 certified results
   of the design's case list, every query of the existing tests and random pairs), and saved files keep their format.
   Imprints and connections still refuse such curves. Still refused: a curve that touches an edge without crossing it,
-  an edge that lies on the other surface, and an end on two edges that also lies on a knot line. **Changed
+  an edge that lies on the other surface, and an end that also lies on two knot lines. **Changed
   refusals:** four reasons are new: `the surfaces touch in a single point where edges meet`, `the surfaces meet in a
   single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
   knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of

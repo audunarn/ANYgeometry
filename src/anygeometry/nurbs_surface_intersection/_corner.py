@@ -10,9 +10,10 @@ the part inside is one interval. An end is the edge entered last, or two edges
 that are proved to be met in the same exact point; overlapping boxes never
 prove that.
 
-The box is still cut at knot lines, where other polynomials begin. An end that
-also lies on a knot line is refused: what happens across the line decides
-whether the curve ends there.
+The box is still cut at knot lines, where other polynomials begin. An end may
+also lie on one knot line, in the free coordinate. What happens across the line
+decides whether the curve ends there: the cells of the next span must find that
+point alone, a ``contact``. ``_continuation`` matches the two.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ UNORDERED = ("the curve ends where two edges or knot lines meet or almost meet, 
 ON_KNOT_LINE = ("an edge meets a knot line in a point of both surfaces, and whether a curve ends there "
                 "is not decided")
 _FINE = Fraction(1, 1 << 70)            # two edges closer than this are not ordered
+_CONTACT = Fraction(1, 1 << 60)         # box of a point that is compared with a curve in the next span
 _NARROWEST = Fraction(1, 1 << 30)       # least padding of the free interval: a cell may be a mere point
 _TRIES = 16                             # undecided proofs in one query before the proof is tried less often
 _STEEPEST = 1 << 100                    # another coordinate is a better choice for the free one
@@ -66,6 +68,7 @@ class CornerProof:
 
     An end is None where the curve goes on, else ``(faces, box of the point)``.
     ``empty``: the cell has no common point. ``refused``: decided, for ``reason``.
+    ``contact``: the cell has one common point, ``ends[0]``, on an edge and on one knot line.
     ``undecided``: nothing is proved here.
     """
     kind: str
@@ -210,7 +213,11 @@ def _single_point(pair, tube, faces, box, clips, physical, tick):
                 break
         else:
             return _refused(SINGLE_POINT_OPEN)
-    return _refused(SINGLE_POINT if all(face[:2] in physical for face in faces) else ON_KNOT_LINE)
+    lines = sum(face[:2] not in physical for face in faces)
+    if lines != 1:
+        return _refused(ON_KNOT_LINE if lines else SINGLE_POINT)
+    box = _sharpen(pair, known.coordinate, known.at, box, lambda b: _width(b) < _CONTACT, tick)
+    return CornerProof("contact", ends=((tuple(faces), _exactly_on(box, faces)),))
 
 
 def prove(pair, cell, clips, edges, free, *, mode="filtered", tick=lambda: None):
@@ -314,8 +321,7 @@ def prove(pair, cell, clips, edges, free, *, mode="filtered", tick=lambda: None)
         if apart(a, b) < 0:
             return EMPTY
     # With one end only, that end lies before the other end of the free interval: the curve is strictly inside there.
-    if any(face[:2] not in physical for end in made if end is not None for face in end[0]):
-        return _refused(ON_KNOT_LINE)
+    # Only the wall of the free interval can be a knot line here, so an end lies on one at most.
     return CornerProof("graph", "", free, region, tuple(made))
 
 
@@ -329,13 +335,20 @@ class Corners:
     Where many proofs decide nothing, a point that nothing can prove is near:
     then only every fourth cell is tried, with one free coordinate, and the
     cells that cannot be split.
+
+    A point on a knot line lies on the wall of every box in which that line's
+    coordinate is not free. So this coordinate is tried first where an edge may
+    meet a knot line, and counts only when it finds such a point: the pairs in
+    which there is one could only be refused without this proof.
     """
 
     def __init__(self, first, second, mode, tick):
         self.surfaces, self.mode, self.tick = (first, second), mode, tick
         self.active = False
+        self.past_knot_line = False     # such a point was found; before these ends were accepted the search stopped there
         self.settled = {}               # spans: cells without such an end, or whose edges are closer than _FINE
         self.undecided = self.passed = 0
+        self.beside, self.vain = {}, 0  # spans: cells without a point on a knot line; tries that decided nothing
 
     def edges(self, spans, clips):
         """The bounds of a span that are edges of a surface."""
@@ -354,9 +367,18 @@ class Corners:
         if not last and len({face.coordinate for face in touched}) < 2:
             return None
         edges = self.edges(spans, clips)
+        tried = {}
+        for free in self.knot_lines(pair, spans, cell, touched, edges, last):
+            tried[free] = proof = prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
+            if self.on_knot_line(proof, edges):
+                self.active = self.past_knot_line = True
+                return proof
+            if proof.kind == "undecided":
+                self.vain += 1
+            else:
+                self.beside.setdefault(spans, []).append(tuple(cell))
         if not self.active:
-            if not last and (any(all(a <= low and high <= b for (low, high), (a, b) in zip(cell, known))
-                                 for known in self.settled.get(spans, ()))
+            if not last and (self.inside(cell, self.settled.get(spans, ()))
                              or not self.may_end(pair, cell, touched, edges)):
                 return None
             order = order if last else order[:1]
@@ -366,15 +388,34 @@ class Corners:
                 return None
             order = order[:1]
         for free in order:
-            proof = prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
+            proof = tried.get(free) or prove(pair, cell, clips, edges, free, mode=self.mode, tick=self.tick)
             if proof.kind == "undecided":
                 self.undecided += 1
                 continue
             if self.active or last or self.certain(proof):
                 self.active = True
+                self.past_knot_line |= self.on_knot_line(proof, edges)
                 return proof
             self.settled.setdefault(spans, []).append(tuple(cell))
         return None
+
+    @staticmethod
+    def on_knot_line(proof, edges):
+        """The cell has a point in common that lies on an edge and on a knot line."""
+        return proof.kind == "contact" or proof.kind == "graph" and any(
+            face not in edges for end in proof.ends if end is not None for face in end[0])
+
+    @staticmethod
+    def inside(cell, known):
+        return any(all(a <= low and high <= b for (low, high), (a, b) in zip(cell, box)) for box in known)
+
+    def knot_lines(self, pair, spans, cell, touched, edges, last):
+        """The coordinates of the touched knot lines on which an edge may end a curve in this cell."""
+        lines = [face for face in touched if face not in edges]
+        if not lines or self.inside(cell, self.beside.get(spans, ())) or not last and self.vain >= _TRIES:
+            return ()
+        ends = [face for face in touched if face in edges]
+        return tuple(sorted({line.coordinate for line in lines if self.may_end(pair, cell, [line, *ends], ends)}))
 
     @staticmethod
     def may_end(pair, cell, touched, edges):
@@ -394,4 +435,4 @@ class Corners:
         """A common point on two faces is proved: without this proof the query can only refuse."""
         if proof.kind == "graph":
             return any(end is not None and len(end[0]) > 1 for end in proof.ends)
-        return proof.kind == "refused" and proof.reason != UNORDERED
+        return proof.kind == "contact" or proof.kind == "refused" and proof.reason != UNORDERED
