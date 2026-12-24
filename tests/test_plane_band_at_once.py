@@ -270,6 +270,15 @@ def _straight_cut():
     return BezierQuadricCurve(first, second, .1, .7, 1), axis
 
 
+def test_the_root_is_bounded_from_above_too():
+    """The points lie at ``x = sqrt(3)/2``, a little beyond the plane at the lower bound of that root."""
+    unit_cylinder = ((F(1), F(0), F(0)), (F(0), F(1), F(0)), ZERO), ZERO, F(-1)
+    data = _data(unit_cylinder, power=((0, F(1, 2), 0), (0, 0, 1)), start=0)
+    plane = _plane((1, 0, 0), walk._sqrt_below(F(3, 4)))
+    assert not _proved(data, plane, 0)
+    assert _proved(data, plane, F(1, 1 << 60))
+
+
 def test_a_straight_cut_of_a_plate_lies_in_any_plane_through_it(monkeypatch):
     """Through the public root search: the planner's repeated question, with rounded planes about the straight cut."""
     curve, axis = _straight_cut()
