@@ -8,6 +8,8 @@ preferred) is exactly one of:
   inclusion on a PADDED neighborhood (clipped to the span and to the selected support, never extrapolated)
   proves every zero of the cell lies on one regular graph. Alternate free coordinates are tried
   on strongly anisotropic candidates or at the depth limit after the first proposal fails;
+* a contact - its one common point lies on an edge and on a knot line (``_corner``). A curve in the next span must end
+  there, which ``_continuation`` checks; without one the pair is refused, never apart. Counted with the excluded cells;
 * unresolved - counted and sampled (resolution floor, depth, uncertified). One such cell rules out every answer
   but a refusal, so the cover STOPS there; like a budget stop it leaves the remaining stack counted as frontier.
 After ``_SEPARATION_AT`` cells without a single graph the whole pair is tried once with separating planes
@@ -33,6 +35,7 @@ from fractions import Fraction
 from ..errors import GeometryError
 from ._bernstein import bezier_piece, derivative_grid, subbox
 from ._certificate import _Pair, certify_prepared
+from ._continuation import UNMATCHED_POINT
 from ._corner import Corners
 from ._intervals import Interval, float_up, sqrt_up
 from ._records import AtlasReport, CoverWitness, CellReduction, CoverageUse
@@ -263,6 +266,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
     pairs = {}
     corners = Corners(first, second, limits.interval_mode, tick)
     curve_ends = {}                 # witness index: the two ends that the corner proof found
+    contacts = []                   # (spans, (faces, box)): cells with one common point, on an edge and a knot line
     separated = 0
     stopped = False
     reason = refusal = ""
@@ -418,6 +422,11 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
                 excluded_k += 1
                 stats.excluded_by_k += 1
                 continue
+            if proof is not None and proof.kind == "contact":
+                contacts.append(((ia, ib), proof.ends[0]))
+                excluded_k += 1
+                stats.excluded_by_k += 1
+                continue
             if proof is not None and proof.kind == "graph":
                 if len(witnesses) >= limits.max_trace_segments:
                     stopped, reason = True, "witness limit exhausted"
@@ -451,6 +460,8 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
             stack.append((child, box_b, depth + 1) if split_first else (box_a, child, depth + 1))
     frontier = len(stack) if stopped else 0
     complete = not stopped and unresolved == 0
+    if complete and contacts and not covered:
+        complete, reason = False, UNMATCHED_POINT
     if not reason:
         if unresolved:
             reason = (f"{unresolved} cells unresolved at the length resolution or depth limit; "
@@ -473,7 +484,7 @@ def run_atlas(source_a, source_b, tolerances, limits, stats, tick) -> AtlasRepor
         began = time.perf_counter()
         try:
             roots, components = stitch(first,second,report.witnesses,limits,stats,tick,
-                                       curve_ends if corners.active else None)
+                                       curve_ends if corners.active else None, contacts)
         except NurbsSurfaceIntersectionRefused as error:
             report = replace(report,stitching_implemented=True,reason=f"generic continuation refused: {error}")
         else:

@@ -4,6 +4,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
+  the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
+  plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
+  `query_intersection` answers `CROSS`, when the surfaces have only that one point in common across the knot line. It
+  stays refused when a second piece starts there (`two curve pieces end in the same point where an edge meets a knot
+  line`) or when no curve ends there (`an edge meets a knot line in a point that no certified curve contains`). A pair
+  that stays refused for another reason can take longer than before, because the query goes on where it used to stop: 14 of
+  1,500 queries with random partial pipes needed 2.1 to 6.6 s instead of 0.05 to 2.6 s. Pairs that were certified or disjoint give the same result bit for bit (compared:
+  1,200 random queries, of which 715 had an answer before).
 - **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
   the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
   `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck
