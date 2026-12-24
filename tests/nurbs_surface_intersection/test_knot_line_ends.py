@@ -3,13 +3,15 @@
 Such a point ends the curve only when the surfaces meet in nothing else across
 the knot line. A second piece there, or a point without any curve, is refused.
 """
+import json
 from dataclasses import replace
 from fractions import Fraction as Q
 
 import pytest
 
 from anygeometry.nurbs import NurbsSurface
-from anygeometry.nurbs_surface_intersection import IntersectionStatus, NurbsIntersectionCurve, _atlas, _corner
+from anygeometry.nurbs_surface_intersection import (
+    IntersectionStatus, NurbsIntersectionCurve, _atlas, _corner, decode_curve, encode_curve)
 from anygeometry.nurbs_surface_intersection._certificate import _Pair
 from anygeometry.nurbs_surface_intersection._continuation import Graphs
 from anygeometry.nurbs_surface_intersection._records import CoverWitness, SectionRoot
@@ -139,6 +141,43 @@ def test_such_a_curve_can_be_used_and_saved(name, order):
     assert_loads(first, second, result)
 
 
+def smooth():
+    """The wall's upper edge passes exactly through the knot line of a smooth roof, and cuts it once more further on."""
+    profile = NurbsSurface(2, 1, knots(2, 2, 1), knots(1), tuple(
+        ((x, -1., z), (x, 1., z)) for x, z in ((-1., -1.), (-.5, 0.), (.5, .5), (1., -1.))))
+    return profile, upright((-.75, 0.), (1.125, 0.), ((-4., .625), (-4., -.3125)))
+
+
+def cropped():
+    """The edge of the roof's reversed range 0.75 .. 0.25 meets the fold of the wall."""
+    wall = NurbsSurface(1, 1, knots(1, 2), knots(1), tuple(
+        ((x, y, .25), (x, y, 1.25)) for x, y in ((.75, .5), (-.125, -.25), (-1., -1.))))
+    ridge = tuple(((x, -.75, z), (x, 0., z)) for x, z in ((-.75, -1.), (-.5, .5), (.25, 1.)))
+    return wall, NurbsSurface(1, 1, knots(1, 2), knots(1), ridge, None, (.75, .25), None)
+
+
+def cropped_corner():
+    """No knot line: a corner end on an edge inside the knot span."""
+    wall = NurbsSurface(1, 1, knots(1), knots(1), (
+        ((.25, -.5, -.5), (-.75, 1.25, -1.2500000000000002)), ((.25, -.5, .5), (-.75, 1.25, -.5))), None, None, (1., 0.))
+    return wall, NurbsSurface(1, 1, (0., 0., .875, 1., 1.), knots(1), tuple(((x, .25, z), (x, 1.25, z)) for x, z in (
+        (-.75, -.7499999999990905), (.25, .75), (1., .5))), None, (0., .5), None)
+
+
+@pytest.mark.parametrize('order', [0, 1])
+@pytest.mark.parametrize('make, count', [(smooth, 2), (cropped, 1), (cropped_corner, 1)])
+def test_every_curve_of_a_certified_pair_can_be_used_and_saved(make, count, order):
+    """The file's own proof failed for a wide end box, and for a box past a knot line outside the cropped surface."""
+    first, second = make()[::-1] if order else make()
+    result = ask(first, second)
+    assert result.status is IntersectionStatus.CERTIFIED and len(result.components) == count, result.reason
+    for i in range(count):
+        curve = NurbsIntersectionCurve.from_result(result, i)
+        before, after = (values(c.prepare(first=first, second=second, tolerances=TolerancePolicy()), len(c.segments))
+                         for c in (curve, decode_curve(json.loads(json.dumps(encode_curve(curve))))))
+        assert before == after
+
+
 REFUSED = {
     'an edge touches the ridge from above': (lambda: (above(), roof()), ALONE),
     'an edge touches a double knot from above': (lambda: (above(), roof(2)), ALONE),
@@ -243,6 +282,17 @@ def test_an_end_and_a_point_across_the_line_belong_together(ridge_end):
     knot = next(face for face in faces if face.coordinate == 2)
     turned = tuple(_corner.Face(2, 1-knot.side, 1-knot.at) if face is knot else face for face in faces)
     refused([(own, (turned, box[:2]+((1-knot.at,)*2, box[3])))], curve_ends, TWO)
+    # A point on the wall of the curve's box, or just inside it.
+    wi, = curve_ends
+    for low, fits in ((box[3][0], False), (box[3][0]-Q(1, 1 << 70), True)):
+        region = tuple((low, high[1]) if k == 3 else high for k, high in enumerate(result.atlas.witnesses[wi].region))
+        moved = replace(result, atlas=replace(result.atlas, witnesses=tuple(
+            replace(w, region=region) if i == wi else w for i, w in enumerate(result.atlas.witnesses))))
+        if fits:
+            matched(moved, first, second, contacts, curve_ends)
+        else:
+            with pytest.raises(_atlas.GeometryError, match=TWO):
+                matched(moved, first, second, contacts, curve_ends)
     # Without its knot line it is another kind of point.
     refused([(spans, (tuple(face for face in faces if face is not knot), box))], curve_ends, TWO)
     # Another free coordinate does not single out one point of the knot line.

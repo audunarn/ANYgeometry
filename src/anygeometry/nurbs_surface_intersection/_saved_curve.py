@@ -203,7 +203,8 @@ class _Chain:
         free, native = witness.free_coordinate, self.graphs.native_regions[i]
         for k, ((low, high), (k0, k1), (d0, d1)) in enumerate(zip(native, knots, self.domain)):
             _need(k != free or d0 <= low and high <= d1, f"segment {i} leaves a surface along its free coordinate")
-            _need((low >= k0 or k0 == d0) and (high <= k1 or k1 == d1), f"the box of segment {i} passes a knot line")
+            # Past the surface's own edge a knot line does not matter, also when that edge is inside the span.
+            _need((low >= k0 or k0 <= d0) and (high <= k1 or d1 <= k1), f"the box of segment {i} passes a knot line")
         unknown = [Interval(*witness.region[k]) for k in range(4) if k != free]
         # Two halves meet in one section, which holds one zero: together they are one graph too.
         pending = [(*witness.region[free], 0)]
@@ -226,10 +227,15 @@ class _Chain:
         _need(_within(box, self.witnesses[i].region), f"station {j} is outside its segment")
         rest = [k for k in range(4) if k != coordinate]
         section = Interval(box[coordinate][0])
-        for power in (20, 30, 44):
+        start = box
+        for attempt, power in enumerate((20, 30, 44, 20, 30, 44)):
+            if attempt == 3:                    # a wide box may be too wide to prove: every zero in it is in this one
+                self.graphs.charge()
+                start = contract(pair, coordinate, section, box, 4, self.limits.interval_mode)
+                _need(start is not None, f"station {j} is lost")
             self.graphs.charge()
             wide = tuple((a, b) if k == coordinate else (a-(b-a)-Fraction(1, 1 << power), b+(b-a)+Fraction(1, 1 << power))
-                         for k, (a, b) in enumerate(box))
+                         for k, (a, b) in enumerate(start))
             proof = certify_prepared(pair, self.graphs.knots[i], coordinate, [Interval(*wide[k]) for k in rest],
                                      section, interval_mode=self.limits.interval_mode)
             if proof.certified:
