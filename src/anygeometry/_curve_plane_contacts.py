@@ -672,7 +672,8 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         if starts:
             material = material or _Material(model, face_id, origin, unit, tolerance)
         for start, one in starts:
-            if not one.dips and _goes_by(model, edge_id, start, one, material, height, tolerance, slack):
+            if not (one.alone or one.dips) and _goes_by(
+                    model, edge_id, start, one, material, height, tolerance, slack):
                 continue
             parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance, slack)
             if parameter is None:
@@ -756,8 +757,8 @@ def _passage(height, lower: float, upper: float) -> float:
 def _goes_by(model, edge_id, start, contact, material, height, tolerance, slack) -> bool:
     """Whether the curve is out of the tolerance of the plane before it can get from ``start`` to the material.
 
-    Quick to see for a curve that goes through the plane well beside the face. The height is monotone either side of
-    ``start`` within the stretch.
+    Quick to see for a curve that goes through the plane well beside the face. The height must be monotone either side
+    of ``start`` within the stretch, so not for one of several passages in a stretch, nor for an end with dips.
     """
 
     from .curved_intersections import _edge_points

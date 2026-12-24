@@ -14,8 +14,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   an error. Refused (`curve_plane_contact_refused`) instead of certified clear is a curve that rounding does not
   separate from the tolerance itself, as happens from coordinates of about 1e5, and one that keeps within some
   tolerances beside a curved side for a long way. Only for sides that are lines, `LineRange`s, splines, arcs or
-  elliptic arcs. A curve that lies wholly in the plane of the face, outside it, and ends on its side is still answered
-  `disjoint`.
+  elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside
+  the face, and ends on its side is still answered `disjoint`.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
