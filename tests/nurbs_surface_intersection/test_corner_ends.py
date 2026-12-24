@@ -8,8 +8,8 @@ import pytest
 from anygeometry.bow_example import bow_two_patch
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.nurbs_surface_intersection import (
-    IntersectionStatus, NurbsIntersectionCurve, NurbsSurfaceIntersectionCancelled, _atlas, _corner, decode_curve,
-    encode_curve, query_nurbs_surface_intersection)
+    IntersectionStatus, NurbsIntersectionCurve, NurbsSurfaceIntersectionCancelled, _atlas, _continuation, _corner,
+    decode_curve, encode_curve, query_nurbs_surface_intersection)
 from anygeometry.nurbs_surface_intersection._certificate import _Pair
 from anygeometry.nurbs_surface_intersection._source import SourceDefinition, WorkCounters
 from anygeometry.tolerance import TolerancePolicy
@@ -253,7 +253,8 @@ def values(context, n):
     stations = [Q(i, 2) for i in range(2*n+1)]
     points = [(p.witness, p.first_parameters, p.second_parameters, p.world_lo, p.world_hi)
               for p in context.evaluate_many(stations)]
-    bounds = [(b.world_lo, b.world_hi, b.first_chart, b.second_chart, tuple((x.lo, x.hi) for x in b.world_derivative))
+    bounds = [(b.world_lo, b.world_hi, b.first_chart, b.second_chart, tuple((x.lo, x.hi) for x in b.world_derivative),
+               b.first_native, b.second_native)
               for a, b in zip(stations, stations[1:]) for b in context.enclose(a, b)]
     return points, bounds
 
@@ -281,7 +282,7 @@ def test_every_point_derivative_and_bound_is_available_and_survives_saving(name,
     assert before == after
     points, bounds = before
     # The boxes of parameters are cut at the edges, though the proof boxes may pass them.
-    assert all(0. <= low <= high <= 1. for b in bounds for chart in b[2:4] for low, high in chart)
+    assert all(0. <= low <= high <= 1. for b in bounds for chart in b[2:4]+b[5:] for low, high in chart)
     shape = curve.prepare(first=first, second=second, tolerances=TolerancePolicy()).shape()
     n = len(curve.segments)
     for i in range(2*n+1):
@@ -312,7 +313,10 @@ CERTIFIED_BEFORE = {
 
 @pytest.mark.parametrize('name', CERTIFIED_BEFORE)
 def test_a_pair_that_needs_no_corner_proof_is_answered_without_it(monkeypatch, name):
+    used, stitch = [], _continuation.stitch
+    monkeypatch.setattr(_continuation, 'stitch', lambda *args: used.append(args[-1]) or stitch(*args))
     with_proof = ask(*CERTIFIED_BEFORE[name]())
+    assert used == [None]                       # the pieces are joined by the rules that held before
     monkeypatch.setattr(_corner, 'prove', lambda *args, **options: _corner.UNDECIDED)
     without = ask(*CERTIFIED_BEFORE[name]())
     assert without.status is IntersectionStatus.CERTIFIED
@@ -324,6 +328,15 @@ def test_the_witness_limit_and_cancellation_hold_with_the_corner_proof():
     first, second = bow(), deck()
     result = ask(first, second, qualification=SimpleNamespace(max_trace_segments=2))
     assert result.status is IntersectionStatus.UNCLASSIFIED and len(result.atlas.witnesses) <= 2
+    # Also when the piece that is one too many comes from the corner proof: here it is found first or last.
+    for start in (0., 1.):
+        pair = sheet(), wall(start, .4, 1.2-2.4*start, .1)
+        needed = len(ask(*pair).atlas.witnesses)
+        for allowed in range(1, needed+1):
+            result = ask(*pair, qualification=SimpleNamespace(max_trace_segments=allowed))
+            assert len(result.atlas.witnesses) <= allowed
+            assert (result.status is IntersectionStatus.CERTIFIED) == (allowed == needed)
+            assert allowed == needed or 'witness limit exhausted' in result.reason
     calls = []
 
     def stop():
@@ -340,9 +353,13 @@ def plane(points):
     return NurbsSurface(1, 1, knots(1), knots(1), points)
 
 
-def prove_cell(first, second, cell, free, clips=((Q(0), Q(1)),)*4, edges=None):
+def pair_of(first, second, cell):
     a, b = (_atlas._Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
-    pair = _Pair.from_pieces(a.piece(0, 0), b.piece(0, 0)).anchored(cell)
+    return _Pair.from_pieces(a.piece(0, 0), b.piece(0, 0)).anchored(cell)
+
+
+def prove_cell(first, second, cell, free, clips=((Q(0), Q(1)),)*4, edges=None):
+    pair = pair_of(first, second, cell)
     edges = [(k, s) for k in range(4) for s in (0, 1)] if edges is None else edges
     return _corner.prove(pair, cell, clips, [_corner.Face(k, s, clips[k][s]) for k, s in edges], free)
 
@@ -375,8 +392,13 @@ def test_an_edge_at_the_end_of_the_free_interval(start, faces, free):
 
 
 @pytest.mark.parametrize('power', [8, 40, 53, 60])
-def test_the_size_of_the_cell_does_not_decide(power):
-    proof = prove_cell(*crossing_planes(0.), cell_at(0., Q(1, 1 << power)), 2)
+@pytest.mark.parametrize('point', [False, True])
+def test_the_size_of_the_cell_does_not_decide(power, point):
+    """Narrowing may leave a cell that has only one value of the free coordinate."""
+    cell = list(cell_at(0., Q(1, 1 << power)))
+    if point:
+        cell[2] = (Q(0), Q(0))
+    proof = prove_cell(*crossing_planes(0.), tuple(cell), 2)
     assert proof.kind == 'graph' and {face[:2] for face in proof.ends[0][0]} == {(0, 0), (2, 0)}
 
 
@@ -441,3 +463,76 @@ def test_a_single_point_counts_only_inside_all_edges(height, kind, free):
     cell = ((Q(0), half), (Q(0), half), (1-half, Q(1)), (Q(1, 2)-half, Q(1, 2)+half))
     proof = prove_cell(crossing_planes(0.)[0], away, cell, free)
     assert proof.kind == kind and (kind != 'refused' or proof.reason == SINGLE), proof
+
+
+ROOT_HALF = Q(math.isqrt(1 << 299), 1 << 150)      # sqrt(1/2), an irrational number, to 150 binary places
+
+
+def beyond_square_root(length, slope):
+    """The floor z = 0 and a wall over x in [-1/2, length] whose curve passes x = 0 at t = sqrt(1/2) exactly.
+
+    There z = t*t - 1/2 - slope*x, so t grows with x.
+    """
+    def row(x):
+        low = -.5-slope*x
+        return (x, .5+x/4, low), (x, .5+x/4, low), (x, .5+x/4, low+1.)
+    return crossing_planes(0.)[0], NurbsSurface(1, 2, knots(1), knots(2), (row(-.5), row(length)))
+
+
+def near_square_root(offset, side, length=.5, slope=.125):
+    """A cell around that point; the wall has a bound on t at sqrt(1/2) + offset, on the given side."""
+    s, half = Q(1, 2)/(Q(1, 2)+Q(length)), Q(1, 64)
+    at = ROOT_HALF+offset
+    clips = ((Q(0), Q(1)),)*3+(((at, Q(1)), (Q(0), at))[side],)
+    cell = ((Q(0), half), (Q(1, 2)-half, Q(1, 2)+half), (s-half, min(Q(1), s+half)),
+            ((at, at+half), (at-half, at))[side])
+    return (*beyond_square_root(length, slope), cell), clips
+
+
+@pytest.mark.parametrize('free', [0, 1, 2])
+@pytest.mark.parametrize('side, offset, kind, faces', [
+    (0, Q(0), 'refused', ()), (0, Q(1, 1 << 60), 'graph', {(3, 0)}), (0, -Q(1, 1 << 60), 'graph', {(0, 0)}),
+    (1, Q(0), 'refused', ()), (1, Q(1, 1 << 60), 'graph', {(0, 0), (3, 1)}), (1, -Q(1, 1 << 60), 'empty', ())])
+def test_edges_that_cannot_be_ordered_are_refused(side, offset, kind, faces, free):
+    """The curve meets x = 0 at an irrational t. A bound on t lies there to 45 places, or 1e-18 off."""
+    pair, clips = near_square_root(offset, side)
+    proof = prove_cell(*pair, free, clips=clips)
+    assert proof.kind == kind, proof
+    if kind == 'refused':
+        assert proof.reason == _corner.UNORDERED
+    assert {face[:2] for end in proof.ends if end is not None for face in end[0]} == set(faces)
+
+
+@pytest.mark.parametrize('offset, kind, reason', [
+    (Q(0), 'refused', _corner.SINGLE_POINT_OPEN), (Q(1, 1 << 60), 'refused', _corner.SINGLE_POINT),
+    (-Q(1, 1 << 60), 'empty', '')])
+def test_a_single_point_that_may_lie_outside_a_bound_is_not_called_a_touch(offset, kind, reason):
+    """The wall ends on the edge x = 0, at an irrational t. A bound on t lies there to 45 places, or 1e-18 off."""
+    (first, second, cell), clips = near_square_root(offset, 1, length=0., slope=0.)
+    cell = (*cell[:3], (cell[3][0], clips[3][1]+Q(1, 64)))      # it holds the point, also outside the bound
+    proof = _corner._single_point(pair_of(first, second, cell), cell, (_corner.Face(0, 0, Q(0)), _corner.Face(2, 1, Q(1))),
+                                  cell, clips, {(k, side) for k in range(4) for side in (0, 1)}, lambda: None)
+    assert (proof.kind, proof.reason) == (kind, reason)
+
+
+def test_only_a_proved_common_point_on_two_faces_changes_the_route():
+    refused = _corner._refused
+    assert all(_corner.Corners.certain(refused(text)) for text in (
+        _corner.SINGLE_POINT, _corner.SINGLE_POINT_OPEN, _corner.ON_KNOT_LINE))
+    assert not _corner.Corners.certain(refused(_corner.UNORDERED)) and not _corner.Corners.certain(_corner.EMPTY)
+
+
+@pytest.mark.parametrize('start, used', [(0., True), (2.**-10, False)])
+def test_the_route_changes_only_for_an_end_on_two_edges(start, used, monkeypatch):
+    """Else a pair that is certified without the corner proof could get other proof boxes."""
+    first, second = crossing_planes(start)
+    a, b = (_atlas._Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
+    cell, clips, spans = cell_at(start, Q(1, 16)), ((Q(0), Q(1)),)*4, ((0, 0), (0, 0))
+    pair = pair_of(first, second, cell)
+    corners = _corner.Corners(a, b, 'filtered', lambda: None)
+    monkeypatch.setattr(_corner.Corners, 'may_end', staticmethod(lambda *args: True))     # the cheap test in front
+    proof = corners.at_cell(pair, spans, cell, clips, (2, 0, 1), False)
+    assert (proof is not None) == used == corners.active
+    assert bool(corners.settled) != used
+    corners.active = True
+    assert corners.at_cell(pair, spans, cell, clips, (2, 0, 1), False).kind == 'graph'
