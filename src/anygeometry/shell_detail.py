@@ -208,8 +208,9 @@ def derive_shell_detail_box(model, face_id, footprint, *, director, thickness, r
 
     _domain, tolerance = _material(model, face_id)
     angular = max(float(model.tolerance.angular), 256 * float(np.finfo(float).eps))
-    # face_normal is a forward difference (step 1e-6): its rounding error floor is eps/step ~ 1.1e-10..1.7e-10,
-    # above the default angular tolerance 1e-10, so the director comparison needs a looser floor.
+    # face_normal is a one-sided difference (step 1e-6) over most of a face: its rounding error floor is
+    # eps/step ~ 1.1e-10..1.7e-10, above the default angular tolerance 1e-10, so the director comparison needs a
+    # looser floor.
     director_tol = max(angular, 1.0e-8)
 
     # Authoritative normal of the source face at the footprint.
