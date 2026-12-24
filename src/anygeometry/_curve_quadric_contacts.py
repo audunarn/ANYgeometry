@@ -18,6 +18,7 @@ from math import atan, atan2, ceil, comb, cos, hypot, isqrt, lcm, pi, sin, sqrt,
 
 import numpy as np
 
+from . import _quadric_side_margin
 from ._curve_plane_contacts import SAMPLE_STEP, _bend_bound, _rounding
 from .analytic_roots import isolate_real_roots
 from .curves import Arc, Spline, Straight
@@ -369,7 +370,8 @@ def _intersection_curves() -> tuple[type, ...]:
 class _Sides:
     """The boundary of a face as chords in space that know how far the boundary leaves them.
 
-    Rows: start (3), end (3), margin, edge, its two parameters, the margin aimed at.
+    Rows: start (3), end (3), margin, edge, its two parameters, the margin aimed at, whether the piece of an
+    intersection curve is known to be one short arc.
     """
 
     PIECES = 256
@@ -380,6 +382,7 @@ class _Sides:
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
         self.model, self.support, self.tolerance = model, support, tolerance
         self.boxes = self.others = self.work = 0
+        self.forms = {}
         face = model.faces[face_id]
         rows = []
         for loop in (face.loop, *face.holes):
@@ -392,7 +395,7 @@ class _Sides:
             sides = rows[first:]
             for before, after in zip(sides, sides[1:] + sides[:1]):
                 if tuple(before[-1, 3:6]) != tuple(after[0, :3]):
-                    rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0]]))
+                    rows.append(np.asarray([[*before[-1, 3:6], *after[0, :3], 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]]))
         self.boxes = self.others = 0    # what every face needs does not count
         self.replace(np.vstack(rows))
         self.slack = 8.0 * float(np.finfo(float).eps) * float(np.abs(self.rows[:, :6]).max())
@@ -406,19 +409,33 @@ class _Sides:
         curve = type(self.model.edges[edge_id].curve)
         return 1 if curve in (Straight, LineRange) else self.PIECES if curve in (Spline, Arc, EllipticArc) else self.BOXES
 
-    def _divided(self, edge_id: int, first: float, last: float, pieces: int):
+    def quadrics(self, edge_id: int):
+        """The two quadrics an intersection curve lies on, or ``None``."""
+
+        if edge_id not in self.forms:
+            curve = self.model.edges[edge_id].curve
+            self.forms[edge_id] = _quadric_side_margin.forms(curve) if type(curve) in _intersection_curves() else None
+        return self.forms[edge_id]
+
+    def _divided(self, edge_id: int, first: float, last: float, pieces: int, arc: bool = False):
         from .curved_intersections import _curve_bounds, _edge_points
 
         edge = self.model.edges[edge_id]
         parameters = np.linspace(first, last, pieces + 1)
         points = np.asarray(_edge_points(self.model, edge_id, parameters))
         aim = 1.0e-3 * self.tolerance
+        # Pieces of one short arc of an intersection curve are such arcs themselves.
+        arcs, found = np.zeros(pieces), _quadric_side_margin.margins(self.quadrics(edge_id), points) if arc else None
         if type(edge.curve) in (Straight, LineRange):
             margin = np.zeros(pieces)
         elif type(edge.curve) in (Spline, Arc, EllipticArc):
             rounding = _rounding(self.model, edge)
             margin = np.full(pieces, _bend_bound(self.model, edge) * ((last - first) / pieces) ** 2 / 8.0 + rounding)
             aim = rounding + max(aim, rounding)
+        elif found is not None and np.all(np.isfinite(found[0])):
+            margin, ends = found
+            arcs[:] = 1.0
+            aim = ends + np.maximum(aim, ends)
         else:
             # Any other curve is somewhere in its box.
             self.boxes += pieces
@@ -432,9 +449,18 @@ class _Sides:
                                  for box, one, other in zip(boxes, points, points[1:])])
             if not np.all(np.isfinite(margin)):
                 raise refusal("a side of the face has no finite bounds")
-            aim = 0.05 * self.tolerance
+            aim = np.full(pieces, 0.05 * self.tolerance)
+            quadrics = self.quadrics(edge_id)
+            if quadrics is not None:
+                # Its box shows that a piece goes nowhere else; how the quadrics bend says how far it leaves its chord.
+                balls = np.asarray([np.linalg.norm(np.maximum(np.abs(box.upper - one), np.abs(box.lower - one)))
+                                    for box, one in zip(boxes, points)])
+                sharp, ends = _quadric_side_margin.margins(quadrics, points, balls)
+                known = np.isfinite(sharp)
+                arcs[known], margin[known] = 1.0, sharp[known]
+                aim[known] = (ends + np.maximum(1.0e-3 * self.tolerance, ends))[known]
         return np.column_stack((points[:-1], points[1:], margin, np.full(pieces, float(edge_id)),
-                                parameters[:-1], parameters[1:], np.full(pieces, aim)))
+                                parameters[:-1], parameters[1:], np.broadcast_to(aim, pieces), arcs))
 
     def near(self, one, other, off: float, limit: float) -> tuple[float, float]:
         """Bounds of the least and the greatest distance from a piece of curve to the boundary.
@@ -476,9 +502,10 @@ class _Sides:
         parts, start = [], 0
         for row, margin in zip(coarse, aims):
             edge_id, first, last = int(self.rows[row, 7]), self.rows[row, 8], self.rows[row, 9]
-            pieces = 8 if self.pieces(edge_id) == self.BOXES else (
+            arc = bool(self.rows[row, 11])
+            pieces = 8 if self.pieces(edge_id) == self.BOXES and not arc else (
                 min(self.PIECES, 1 + ceil((2.0 * self.rows[row, 6] / margin) ** 0.5)))
-            parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces)]
+            parts += [self.rows[start:row], self._divided(edge_id, first, last, pieces, arc)]
             start = row + 1
         self.replace(np.vstack((*parts, self.rows[start:])))
         self.work += 1000 * len(coarse) + len(self.rows)

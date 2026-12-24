@@ -16,6 +16,7 @@ import pytest
 
 from anygeometry import GeometryModel
 from anygeometry import _curve_quadric_contacts as contacts
+from anygeometry import _quadric_side_margin
 from anygeometry import curved_intersections
 from anygeometry.entities import OrientedEdge
 from anygeometry.exact_curves import EllipticArc
@@ -760,23 +761,30 @@ def test_a_long_flat_dip_along_a_ring_side_is_one_contact(bend, reverse):
     assert (result.kind.value, stations(result)) == ("touch_point", [1.0 if reverse else 0.0])
 
 
+def pipe_joint(radius, brace, degrees):
+    from anygeometry import IntersectionBatchPolicy, apply_intersections, plan_intersections
+    from anygeometry.generators import cylinder
+
+    model = cylinder(radius, 8.0, origin=(-4.0, 0, 0), axis=(1.0, 0, 0), radial_direction=(0, 1.0, 0),
+                     circumferential_segments=4)
+    axis = (0, 0, 1.0) if degrees == 90 else (math.cos(math.radians(degrees)), 0, math.sin(math.radians(degrees)))
+    model.insert_model(cylinder(brace, 5.0, origin=(0, 0, 0), axis=axis, radial_direction=(0, 1.0, 0),
+                                circumferential_segments=4))
+    policy = IntersectionBatchPolicy()
+    apply_intersections(model, plan_intersections(model, tuple(model.faces), policy=policy), policy=policy)
+    return model
+
+
 @pytest.fixture(scope="module")
 def joint():
     """A pipe of radius 1 along x and a brace of radius 0.5 along z, joined; the outer face of the pipe in y, z > 0.
 
-    Its side at the brace is an intersection curve, of which the exact rule knows only boxes. ``along(t)`` gives a
-    place on it, its direction, the way into the material and the normal of the pipe.
+    Its side at the brace is an intersection curve. ``along(t)`` gives a place on it, its direction, the way into the
+    material and the normal of the pipe.
     """
-    from anygeometry import IntersectionBatchPolicy, apply_intersections, plan_intersections
     from anygeometry.exact_curves import CylinderIntersectionCurve
-    from anygeometry.generators import cylinder
 
-    model = cylinder(1.0, 8.0, origin=(-4.0, 0, 0), axis=(1.0, 0, 0), radial_direction=(0, 1.0, 0),
-                     circumferential_segments=4)
-    model.insert_model(cylinder(0.5, 5.0, origin=(0, 0, 0), axis=(0, 0, 1.0), radial_direction=(0, 1.0, 0),
-                                circumferential_segments=4))
-    policy = IntersectionBatchPolicy()
-    apply_intersections(model, plan_intersections(model, tuple(model.faces), policy=policy), policy=policy)
+    model = pipe_joint(1.0, 0.5, 90)
     found = []
     for identifier, face in model.faces.items():
         sides = [side.edge for side in face.loop if type(model.edges[side.edge].curve) is CylinderIntersectionCurve]
@@ -797,6 +805,15 @@ def joint():
     return model, face, along
 
 
+@pytest.fixture(params=["bound", "boxes"])
+def proved(request, monkeypatch):
+    """Whether the weld line is known by how its quadrics bend, or by boxes alone, as a side without a finite bound."""
+
+    if request.param == "boxes":
+        monkeypatch.setattr(_quadric_side_margin, "forms", lambda curve: None)
+    return request.param == "bound"
+
+
 def ask_joint(joint, edge):
     return query_intersection(joint[0], ("edge", edge), ("face", joint[1]))
 
@@ -813,17 +830,17 @@ def is_sampled(result):
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("aside", [-0.01, 0.0, 0.01])
 @pytest.mark.parametrize("place", [0.3, 0.6])
-def test_a_member_that_leaves_along_a_weld_line_keeps_its_sampled_contact(joint, place, aside, reverse):
+def test_a_member_that_leaves_along_a_weld_line_has_one_contact(joint, proved, place, aside, reverse):
     model, face, along = joint
     foot, way, inward, normal = along(place)
     result = ask_joint(joint, line_or_arc(model, [foot, foot + 2.0 * (way + aside * inward + 0.03 * normal)], reverse))
-    assert result.kind.value == "touch_point" and is_sampled(result)
+    assert result.kind.value == "touch_point" and is_sampled(result) is not proved
     assert stations(result) == [1.0 if reverse else 0.0]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("beside", [1e-6, 1e-5])
-def test_an_end_that_dips_along_a_weld_line_keeps_its_sampled_contacts(joint, beside, reverse):
+def test_an_end_that_dips_along_a_weld_line(joint, proved, beside, reverse):
     model, face, along = joint
     place, way, inward, normal = along(0.3)
     foot = place + beside * inward
@@ -833,40 +850,102 @@ def test_an_end_that_dips_along_a_weld_line_keeps_its_sampled_contacts(joint, be
     ahead, up = way - 1.0e-3 * normal, normal + 1.0e-3 * way
     path = lambda at: foot + 2.0 * (math.sin(at) * ahead + (1.0 - math.cos(at)) * up)
     result = ask_joint(joint, line_or_arc(model, [path(at) for at in (0.0, 0.25, 0.5)], reverse))
-    assert result.classified and result.components and is_sampled(result)
-    assert min(abs(at - (1.0 if reverse else 0.0)) for at in stations(result)) == 0.0
+    end = 1.0 if reverse else 0.0
+    assert result.classified and is_sampled(result) is not proved
+    if proved:
+        assert result.kind.value == "touch_point" and stations(result) == [end]
+    else:
+        assert end in stations(result)      # and perhaps the same contact a second time
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_a_clear_member_along_a_weld_line_is_not_called_clear_from_samples(joint, reverse):
-    # It ends two tolerances outside the material and leaves along the weld line: no contact, but none is proved.
+def test_a_clear_member_along_a_weld_line_is_called_clear_only_when_proved(joint, proved, reverse):
+    # It ends two tolerances outside the material and leaves along the weld line.
     model, face, along = joint
     place, way, inward, normal = along(0.3)
     foot = place - 2.0e-8 * inward
     foot[1:] /= np.hypot(*foot[1:])
-    edge = line_or_arc(model, [foot, foot + 0.5 * (way + 1.0e-3 * normal)], reverse)
-    result = ask_joint(joint, edge)
-    assert result.kind.value == "unclassified" and not result.components and not is_sampled(result)
-    assert result.diagnostics[0] == contacts.CURVE_QUADRIC_CONTACT_REFUSED
+    result = ask_joint(joint, line_or_arc(model, [foot, foot + 0.5 * (way + 1.0e-3 * normal)], reverse))
+    assert not result.components and not is_sampled(result)
+    assert result.kind.value == ("disjoint" if proved else "unclassified")
+    assert (contacts.CURVE_QUADRIC_CONTACT_REFUSED in result.diagnostics) is not proved
 
 
-@pytest.mark.parametrize("outside, kind", [(0.0, "touch_point"), (2.0e-8, None)])
-def test_a_member_query_says_that_its_contact_at_a_weld_line_was_sampled(joint, outside, kind):
-    # The second one has no contact, and that is not proved. (A straight member has a route of its own.)
+@pytest.mark.parametrize("outside, kind", [(0.0, "touch_point"), (2.0e-8, "disjoint")])
+def test_a_member_query_says_when_its_contact_at_a_weld_line_was_sampled(joint, proved, outside, kind):
+    # (A straight member has a route of its own.)
     model, face, along = joint
     place, way, inward, normal = along(0.3)
     foot = place - outside * inward
     foot[1:] /= np.hypot(*foot[1:])
     edge = line_or_arc(model, [foot + t * way + (1.0e-3 * t + 0.02 * t * t) * normal for t in (0.0, 0.25, 0.5)], False)
     result = query_intersection(model, ("member", model.add_member([edge])), ("face", face))
-    if kind:
-        assert result.kind.value == kind and is_sampled(result) and stations(result) == [0.0]
+    if proved or not outside:
+        assert result.kind.value == kind and stations(result) == ([] if outside else [0.0])
+        assert is_sampled(result) is not proved
     else:
         assert not result.classified and not result.components and not is_sampled(result)
         assert contacts.CURVE_QUADRIC_CONTACT_REFUSED in result.diagnostics
 
 
-def test_steep_members_at_a_weld_line_are_still_proved(joint):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_dip_that_leaves_through_the_pipe_beside_a_weld_line_is_not_missed(reverse):
+    # It ends on the weld line, dips 0.016 mm into the pipe and leaves it 14 mm inside the material. The samples
+    # found only the end, in this direction, and that was certified as complete.
+    model = pipe_joint(1.0, 0.4, 45)
+    path = [(0.5233830244050788, 0.24620179539180825, 0.9692185903839495),
+            (-1.12045324756332, 1.3487561094374398, 0.6825545090266874)]
+    edge = line_or_arc(model, path, reverse)
+    leaves = 0.009846345869191869
+    results = [query_intersection(model, ("edge", edge), ("face", face)) for face in model.faces
+               if getattr(model.faces[face].surface, "radius", 0.0) == 1.0]
+    found = [result for result in results if len(result.components) == 2]
+    assert len(found) == 1 and found[0].kind.value == "cross" and not is_sampled(found[0])
+    assert stations(found[0]) == pytest.approx([1.0 - leaves, 1.0] if reverse else [0.0, leaves], abs=1e-9)
+    assert not any(is_sampled(result) or not result.classified for result in results)
+
+
+def test_a_piece_of_an_intersection_curve_stays_within_its_margin():
+    from anygeometry.quadric_curves import QuadricIntersectionCurve
+    from anygeometry.surfaces import Plane
+
+    def largest_share(curve, count, balls_known=True):
+        ends = np.linspace(0.0, 1.0, count + 1)
+        points = np.asarray(curve.evaluate(ends))
+        boxes = [curve.bounds(*pair) for pair in zip(ends, ends[1:])]
+        balls = [float(np.linalg.norm(np.maximum(high - one, one - low))) for (low, high), one in zip(boxes, points)]
+        margins, _ = _quadric_side_margin.margins(_quadric_side_margin.forms(curve), points, np.asarray(balls))
+        if not balls_known:     # each piece as a part of one proved arc
+            assert np.all(np.isfinite(margins))
+            margins, _ = _quadric_side_margin.margins(_quadric_side_margin.forms(curve), points)
+        shares = []
+        for index in np.flatnonzero(np.isfinite(margins)):
+            run = points[index + 1] - points[index]
+            inner = np.asarray(curve.evaluate(np.linspace(ends[index], ends[index + 1], 33)))
+            place = np.clip((inner - points[index]) @ run / (run @ run), 0.0, 1.0)
+            shares.append(np.linalg.norm(inner - points[index] - place[:, None] * run, axis=1).max() / margins[index])
+        return len(shares), max(shares)
+
+    pipe = Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 4.0, 0.0, 2.0)
+    ring = QuadricIntersectionCurve(pipe, Plane((1, 0, 0), (0, 1, 0), (0, 0, 1)), 0.0, 1.5)
+    proved, share = largest_share(ring, 64)
+    assert proved == 64 and 0.7 < share < 1.0       # a circle: with half the margin this fails
+    proved, share = largest_share(ring, 64, balls_known=False)
+    assert proved == 64 and 0.7 < share < 1.0
+    curves = {type(edge.curve): edge.curve for edge in pipe_joint(1.0, 0.4, 45).edges.values()
+              if type(edge.curve) in contacts._intersection_curves()}
+    assert curves
+    for curve in curves.values():
+        proved, share = largest_share(curve, 512)
+        assert proved == 512 and share < 1.0
+        # A lopsided change of coordinates is left to the boxes, a turned and moved curve is not.
+        turned = [(0.0, -1.0, 0.0, 3.0), (1.0, 0.0, 0.0, -2.0), (0.0, 0.0, 1.0, 5.0), (0.0, 0.0, 0.0, 1.0)]
+        assert largest_share(curve.transformed(turned), 512) == (512, pytest.approx(share, rel=1e-3))
+        flat = [(1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.01, 0.0), (0.0, 0.0, 0.0, 1.0)]
+        assert _quadric_side_margin.forms(curve.transformed(flat)) is None
+
+
+def test_steep_members_at_a_weld_line_are_proved(joint, proved):
     model, face, along = joint
     foot, way, inward, normal = along(0.4)
     for points, kind in (([foot, foot + normal + 0.3 * inward], "touch_point"),
