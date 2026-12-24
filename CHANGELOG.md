@@ -17,8 +17,20 @@ All notable user-visible changes to ANYgeometry are documented here.
   single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
   knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of
   both surfaces, and whether a curve ends there is not decided`. A refusal can take longer than before, because the
-  query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, and 2.1 s for two pipes of equal
-  radius, whose two curves cross each other.
+  query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, except two pipes of equal
+  radius whose curves cross each other (2.8 s instead of 0.6 s in one order).
+- **Changed result:** `GeometryModel.face_normal` is right just before the upper end of `u` or `v`, between 1 - 1e-8
+  and 1 (owner decision 270). Points on a face's edge that are projected with `project_to_face` often come back
+  there. The forward step shrank to rounding noise, so 7 % of 7,040 edge points on 160 random four-sided panels gave a
+  normal more than 0.1 degree wrong, up to 180 degrees, or raised "degenerate normal". The exact derivatives of
+  `face_normal_many` are taken there now, and the largest error on those points is 4.3e-5 degrees. A NURBS face, a
+  surface type of your own and a derivative that is only rounding take the full backward step used at exactly 1.
+  Normals at every other `u` and `v`, exactly 1 included, are unchanged bit for bit. What remains: next to a collapsed
+  side (a cone's tip, a NURBS sphere's pole) a normal can still be wrong or refused. A single point there that was right may
+  now be wrong; none was found in 27,000. Next to a corner where a side stops with zero speed, the normal now follows
+  the surface at that very point; before, it could be that of the surface about 1e-6 further in. With coordinates far
+  larger than the face it may be refused there, where it was 10 degrees or more wrong. Less than 1e-6 before a joint of
+  a folded side, the normal is that of the plate the point lies on, not of the next one.
 - **Changed result:** a member query now answers a straight edge against faces that straight-line clipping
   refused, and no longer leaves them out of a complete answer. Answered: a `Plane` face with arc, spline or
   elliptic arc trim; a `Cylinder` face bounded by rulings and circles about its axis; a ruled or Coons face with
