@@ -136,7 +136,7 @@ selection explicitly.
 
 ## Use from an LLM (MCP)
 
-The `anymcp` host (distributed from the ANYgeometry-mcp repository) serves this
+The `anyxmcp` host (distributed from the ANYgeometry-mcp repository) serves this
 package as the domain `geometry`; `anygeometry.mcp_provider` imports neither MCP
 nor an LLM SDK. It offers `new`, `open`, `summary`, `reference`, `select`,
 `query` (measure, intersection), `plan`, `apply` and `write` on one document.
