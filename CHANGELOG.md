@@ -28,11 +28,13 @@ All notable user-visible changes to ANYgeometry are documented here.
   it is also a contact whose kind or number that rounding could change, such as a touch next to a side, or one that
   rounding could put beyond the tolerance; and where it exceeds an eighth, everything but a clean crossing and an
   end that is certainly within the tolerance.
-  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, that side
-  is known here by boxes alone. A curve that runs along it closer than they tell apart, such as a member that ends on
-  the weld line and leaves within about 3 degrees of it, is not decided. If the samples find contacts there, they are
-  answered as before, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason (owner decision
-  281): such an answer can count one contact as two. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
+  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, the side is
+  followed by chords with a proved margin, from how strongly the two surfaces bend and the angle between them. So a
+  member that ends on the weld line and leaves along it is decided like any other. Only where that gives no margin, as
+  on the intersection curve with a Bezier wall or an extruded ellipse, or right where two pipes of equal radius touch,
+  is the side known by boxes alone. A curve that runs along such a side is then answered from samples if they find
+  contacts, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason: such an answer can count
+  one contact as two or miss one. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
   A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
   a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
   refuses. A spline against a cylinder has a route of its own and is unchanged.
