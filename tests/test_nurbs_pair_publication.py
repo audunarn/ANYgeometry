@@ -67,6 +67,12 @@ def bow_bulkhead():
         ((16.5, -1., -1.), (16.5, -1., 4.)), ((17.5, 3., -1.), (17.5, 3., 4.)), ((16.5, 7., -1.), (16.5, 7., 4.))))
 
 
+def bow_half_deck():
+    """Its aft edge and its centre edge meet the bow's own edges: the curve ends on two edges at both ends."""
+    return bow_two_patch()[0], NurbsSurface(1, 2, knots(1), knots(2), tuple(
+        ((x, 0., 2.6), (x, 3.5, 2.6), (x, 7., 2.4)) for x in (15., 21.)))
+
+
 def dome():
     return (sheet(lambda s, t: 32*s*(1-s)*t*(1-t)),
             ruled((-1., -1., .45), (-1., 5., .55), (5., -1., .6), (5., 5., .4)))
@@ -153,14 +159,14 @@ def assert_published(result, first, second, count=1):
     assert result.certificate.max_residual == max(c.max_residual for c in result.components)
 
 
-@pytest.mark.parametrize('pair', [bow_through_deck, bow_bulkhead, bow_deck_ending_inside, dome,
+@pytest.mark.parametrize('pair', [bow_through_deck, bow_bulkhead, bow_deck_ending_inside, bow_half_deck, dome,
                                   sheet_quarter_pipe, paraboloids, irrational_circle])
 def test_public_query_publishes_points_and_parameters_within_tolerance(pair):
     first, second = pair()
     assert_published(public(first, second), first, second)
 
 
-@pytest.mark.parametrize('pair', [bow_bulkhead, sheet_quarter_pipe, irrational_circle])
+@pytest.mark.parametrize('pair', [bow_bulkhead, bow_half_deck, sheet_quarter_pipe, irrational_circle])
 def test_swapped_operands_publish_correct_numbers(pair):
     second, first = pair()
     assert_published(public(first, second), first, second)

@@ -4,6 +4,21 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** the intersection of two NURBS surfaces may now end where an edge of one surface meets an edge of
+  the other, or in a corner of a surface. Such a pair was `UNCLASSIFIED`; now it can be `CERTIFIED`, and
+  `query_intersection` on two such faces answers `CROSS` with the curve. Examples: a bow against a cambered half deck
+  or a half bulkhead whose centre edge lies on the bow's own centre edge, or a pipe that begins on another pipe's
+  edge. An end lies on two edges only when that is proved exactly; of two edges 1e-16 m apart, the inner one ends the
+  curve. Pairs that were certified or disjoint before give the same result bit for bit (compared: 24 certified results
+  of the design's case list, every query of the existing tests and random pairs), and saved files keep their format.
+  Imprints and connections still refuse such curves. Still refused: a curve that touches an edge without crossing it,
+  an edge that lies on the other surface, and an end on two edges that also lies on a knot line. **Changed
+  refusals:** four reasons are new: `the surfaces touch in a single point where edges meet`, `the surfaces meet in a
+  single point, and which edges and knot lines pass through it is not decided`, `the curve ends where two edges or
+  knot lines meet or almost meet, and which one ends it is not decided`, and `an edge meets a knot line in a point of
+  both surfaces, and whether a curve ends there is not decided`. A refusal can take longer than before, because the
+  query goes on where it used to stop at such an end: up to 0.5 s in the measured cases, except two pipes of equal
+  radius whose curves cross each other (2.8 s instead of 0.6 s in one order).
 - Trimmed `Cylinder` and `Cone` faces are qualified faster (`query_trimmed_surface_charts`: 432 cylinder faces of a
   tripod model take less than a third of the time). The side of an edge on which the material lies is first proved
   with a point far from the edge, which needs far fewer halvings than one 32 tolerances away; it starts at the longest
