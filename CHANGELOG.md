@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- The side of an edge on which the material of a trimmed `Cylinder` face lies is proved faster on faces with many
+  boundary edges. An edge certainly apart from the whole step to the test point, in height or in angle, is told by
+  comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such
+  faces. Cells are unchanged. **Changed result:** where the exact walk gave up on an edge that is in fact apart, the step
+  is now accepted, so a refusal ("probe step crosses or cannot clear another boundary") can become a proved answer.
+  An arrangement with an explicit `max_predicates` works as before.
 - **Changed result:** a straight member or edge is no longer certified `disjoint` from a flat plate that it touches
   within tolerance (owner decision 279). The exact clip decides without a tolerance, so a member through a point on a
   plate's side was outside it whenever rounding said so: 30 of 60 such members. Now found: members through a side or a

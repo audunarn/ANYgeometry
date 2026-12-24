@@ -23,6 +23,12 @@ from test_r4_rectangular_cylinder import _rectangle
 TOLERANCE = 1e-3
 
 
+@pytest.fixture(autouse=True)
+def walk_every_piece(monkeypatch):
+    """The walk itself is watched here: no piece is cleared by its kept box instead (``_FarPieces``)."""
+    monkeypatch.setattr(walk._FarPieces, "at", lambda self, segment: None)
+
+
 def _reference_piece_clear(clearance, start, end, piece, check):
     """``_piece_clear`` before the reuse of lifts and segment boxes."""
     if check is not None:
