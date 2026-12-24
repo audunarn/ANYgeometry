@@ -331,6 +331,34 @@ def test_a_pair_that_stays_undecided_does_not_try_the_proof_in_every_cell(monkey
     assert result.status is IntersectionStatus.UNCLASSIFIED and 0 < len(tried) <= 25
 
 
+@pytest.mark.parametrize('order', [0, 1])
+def test_edges_that_meet_at_an_irrational_point_are_refused_without_repeating_the_proof(order, monkeypatch):
+    """The wall begins on the curve x = 3/8 (t*t - 1/2)(1 + t), z = 3/4 (t*t - 1/2), which meets the sheet's edge x = 0
+    where t = sqrt(1/2). No plane holds both edges, so nothing proves that they meet; smaller cells do not help."""
+    foot = ((-3/16, -3/8), (-1/4, -3/8), (-3/16, -1/8), (3/8, 3/8))     # Bernstein coefficients in t, all exact
+    slanted = NurbsSurface(1, 3, knots(1), knots(3), tuple(tuple((x+s, .375+s/8, z) for x, z in foot) for s in (0., 1.5)))
+    tried, prove = [], _corner.prove
+    monkeypatch.setattr(_corner, 'prove', lambda *args, **options: tried.append(None) or prove(*args, **options))
+    result = ask(*both_orders(lambda: (sheet(), slanted))[order])
+    assert result.status is IntersectionStatus.UNCLASSIFIED and _corner.UNORDERED in result.reason, result.reason
+    assert len(tried) <= 10
+
+
+def test_where_many_proofs_decide_nothing_one_cell_in_four_is_tried_once(monkeypatch):
+    tried = []
+    monkeypatch.setattr(_corner, 'prove', lambda *args, **options: tried.append(args[-1]) or _corner.UNDECIDED)
+    first, second = crossing_planes(0.)
+    a, b = (_atlas._Surface(SourceDefinition.capture(s), WorkCounters()) for s in (first, second))
+    cell, clips = cell_at(0., Q(1, 16)), ((Q(0), Q(1)),)*4
+    corners, pair = _corner.Corners(a, b, 'filtered', lambda: None), pair_of(first, second, cell)
+    corners.active, corners.undecided = True, _corner._TRIES
+    for _ in range(8):
+        assert corners.at_cell(pair, ((0, 0), (0, 0)), cell, clips, (2, 0, 1), False) is None
+    assert tried == [2, 2]
+    corners.at_cell(pair, ((0, 0), (0, 0)), cell, clips, (2, 0, 1), True)
+    assert tried == [2, 2, 2, 0, 1]             # a cell that cannot be split
+
+
 def test_the_surfaces_are_only_evaluated_inside_their_edges(monkeypatch):
     """The proof boxes pass the edges, but the bounds of the curve come from the surfaces themselves."""
     boxes, hull = [], _atlas._Surface.hull
