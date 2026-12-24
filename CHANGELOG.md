@@ -12,6 +12,38 @@ All notable user-visible changes to ANYgeometry are documented here.
   with. Of 13,809 questions of a tripod model 91 % need no walk. The point itself is formed once per question instead of
   twice. Answers are unchanged. **Changed result:** a point that the walk refused at its work limit can now be answered,
   when the boxes prove it.
+- **Changed result:** a straight line, `LineRange`, arc or `EllipticArc` edge against a `Cylinder` or `Cone` face, and
+  a `Spline` edge against a `Cone` face, no longer answers `DISJOINT` when it passes through the face, dips into it
+  or touches it between two samples (owner decision 267). A long line through a narrow tube was often missed. The
+  places where the curve is within tolerance of the surface are now found as roots of a polynomial, and cut by the
+  real sides and holes of the face, so `DISJOINT` is proved. It is answered without sampling, with the algorithm
+  `curve_quadric_roots`. A dip that stays within tolerance is one `TANGENT`, a deeper one both crossings. A curve
+  that ends on the face is one `TOUCH_POINT` at its end, in both directions, also where it leaves the face
+  tangentially; such an end was reported as `CROSS`, as `TANGENT`, several times or not at all. That one contact
+  also stands for a crossing or touch near the end, as rounded coordinates cause it: within 1/256 of the curve's
+  parameter range, and only while the curve stays within 1000 tolerances of the face (0.01 mm at the default, but no
+  more than a hundredth of the face's least radius, and no less than two tolerances; up to twice that where it passes
+  beside a side or over a hole). A curve that goes further away in between, such as a member that starts on a pipe and
+  leaves through its far wall, or one that passes a hole, has both contacts reported. A curve that only
+  grazes the face and goes through the surface beside it is `TANGENT`; on a flat face it is still `CROSS`. What
+  cannot be settled is `UNCLASSIFIED` with `curve_quadric_contact_refused` and a reason, and so is a member with such
+  a curved edge. That is a contact that only the very edge of the face comes within tolerance of; one at the tolerance
+  itself, within rounding; a curve that runs
+  close along a side for a long way, or next to very many or very complex sides; one that comes too close to the tip
+  of a cone; a radius below 16 tolerances; one that meets a face whose sides reach beyond the height range of its
+  cylinder or cone, out there; and a spline of degree above 20 for which the samples find no contact. Far
+  from the origin, where rounding exceeds a hundredth of the tolerance (beyond about 1e5 units at the default 1e-8),
+  it is also a contact whose kind or number that rounding could change, such as a touch next to a side, or one that
+  rounding could put beyond the tolerance; and where it exceeds an eighth, everything but a clean crossing and an
+  end that is certainly within the tolerance.
+  At a weld line, where a side of the face is the intersection curve of two pipes or of a pipe and a cone, that side
+  is known here by boxes alone. A curve that runs along it closer than they tell apart, such as a member that ends on
+  the weld line and leaves within about 3 degrees of it, is not decided. If the samples find contacts there, they are
+  answered as before, with the diagnostic `curve_quadric_contact_sampled_not_proved` and the reason (owner decision
+  281): such an answer can count one contact as two. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
+  A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
+  a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
+  refuses. A spline against a cylinder has a route of its own and is unchanged.
 - **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
   the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
   plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
