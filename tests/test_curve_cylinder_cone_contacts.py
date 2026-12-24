@@ -514,8 +514,8 @@ def test_an_end_near_the_tolerance_far_from_the_origin(height, kind):
 @pytest.mark.parametrize("far, kind", [(0.0, "cross"), (3.0e5, "cross"), (1.0e6, "unclassified")])
 def test_a_turn_at_the_tolerance_far_from_the_origin(far, kind):
     # A shallow dip through a cone, a turn 1.037 tolerances above it, and a passage. Rounding is 0.027 tolerances at
-    # 300 km and 0.09 at 1,000 km. Whether the curve leaves the
-    # tolerance at the turn decides between a dip and two crossings.
+    # 300 km and 0.09 at 1,000 km. Whether the curve leaves the tolerance at the turn decides between a dip and two
+    # crossings.
     model, low, high = GeometryModel(), math.pi / 6, 5 * math.pi / 6
     at = lambda x, angle, up=0.0: (far + x, (1.0 - 0.2 * x + up) * math.cos(angle), (1.0 - 0.2 * x + up) * math.sin(angle))
     corner = [model.add_point(*at(*place)) for place in ((0.0, low), (1.0, low), (1.0, high), (0.0, high))]

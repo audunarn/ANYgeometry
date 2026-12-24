@@ -598,6 +598,10 @@ def _evaluate_surface_many(surface: SurfaceProtocol, uv: np.ndarray) -> np.ndarr
     ).reshape((-1, 3))
 
 
+# The types ``_surface_derivatives_many`` answers with exact derivatives. For any other it takes finite differences.
+_EXACT_DERIVATIVE_SURFACES = (Plane, Cylinder, Cone, ExtrudedSurface, RuledSurface, CoonsSurface)
+
+
 def _surface_derivatives_many(
     surface: SurfaceProtocol, uv: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
