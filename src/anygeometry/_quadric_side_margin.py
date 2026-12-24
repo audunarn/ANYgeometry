@@ -52,6 +52,8 @@ def forms(curve):
     """The two quadrics of a curve, or ``None`` when one of them has no simple form here."""
 
     found = []
+    if np.linalg.cond(np.asarray(curve.transform)[:3, :3]) > 10.0:
+        return None             # the rounding of the changed coordinates is not counted
     for support in (curve.first, curve.second):
         if type(support) is RuledSupport:
             support = support.quadric()
@@ -78,7 +80,8 @@ def margins(pair, points, balls=None):
       ``sqrt(2) / sine``, the first step at most ``step``).
     - In a ball with ``turn * ball <= sine / 4`` the two quadrics and the place along the tangent are coordinates: the
       least singular value of the unit gradients is at least ``sine / sqrt(2)``. So the common zeros are one arc.
-    - Its curvature there is at most ``bend``, and ``bend * ball < 1/2``: it leaves the ball before it could turn back.
+    - Its curvature there is at most ``bend``. The bound on ``ball`` makes ``bend * ball`` less than 1/2: the arc leaves
+      the ball before it could turn back.
     - Then a piece with a chord ``c``, ``x = bend c / 2 <= 1/2``, has a length of at most ``2 asin(x) / bend``. It leaves
       its chord by at most half the root of the difference of the squares of the two: ``asin(x) - x <= 0.189 x^3``
       makes that ``0.156 c^2 bend``.

@@ -909,12 +909,15 @@ def test_a_piece_of_an_intersection_curve_stays_within_its_margin():
     from anygeometry.quadric_curves import QuadricIntersectionCurve
     from anygeometry.surfaces import Plane
 
-    def largest_share(curve, count):
+    def largest_share(curve, count, balls_known=True):
         ends = np.linspace(0.0, 1.0, count + 1)
         points = np.asarray(curve.evaluate(ends))
         boxes = [curve.bounds(*pair) for pair in zip(ends, ends[1:])]
         balls = [float(np.linalg.norm(np.maximum(high - one, one - low))) for (low, high), one in zip(boxes, points)]
         margins, _ = _quadric_side_margin.margins(_quadric_side_margin.forms(curve), points, np.asarray(balls))
+        if not balls_known:     # each piece as a part of one proved arc
+            assert np.all(np.isfinite(margins))
+            margins, _ = _quadric_side_margin.margins(_quadric_side_margin.forms(curve), points)
         shares = []
         for index in np.flatnonzero(np.isfinite(margins)):
             run = points[index + 1] - points[index]
@@ -927,12 +930,19 @@ def test_a_piece_of_an_intersection_curve_stays_within_its_margin():
     ring = QuadricIntersectionCurve(pipe, Plane((1, 0, 0), (0, 1, 0), (0, 0, 1)), 0.0, 1.5)
     proved, share = largest_share(ring, 64)
     assert proved == 64 and 0.7 < share < 1.0       # a circle: with half the margin this fails
+    proved, share = largest_share(ring, 64, balls_known=False)
+    assert proved == 64 and 0.7 < share < 1.0
     curves = {type(edge.curve): edge.curve for edge in pipe_joint(1.0, 0.4, 45).edges.values()
               if type(edge.curve) in contacts._intersection_curves()}
     assert curves
     for curve in curves.values():
         proved, share = largest_share(curve, 512)
         assert proved == 512 and share < 1.0
+        # A lopsided change of coordinates is left to the boxes, a turned and moved curve is not.
+        turned = [(0.0, -1.0, 0.0, 3.0), (1.0, 0.0, 0.0, -2.0), (0.0, 0.0, 1.0, 5.0), (0.0, 0.0, 0.0, 1.0)]
+        assert largest_share(curve.transformed(turned), 512) == (512, pytest.approx(share, rel=1e-3))
+        flat = [(1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.01, 0.0), (0.0, 0.0, 0.0, 1.0)]
+        assert _quadric_side_margin.forms(curve.transformed(flat)) is None
 
 
 def test_steep_members_at_a_weld_line_are_proved(joint, proved):
