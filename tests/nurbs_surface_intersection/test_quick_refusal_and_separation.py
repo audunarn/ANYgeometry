@@ -101,11 +101,12 @@ def test_undecidable_pairs_stop_at_the_first_cell_that_cannot_be_split(a, b, swa
 
 
 def test_a_mix_of_certified_and_undecided_cells_publishes_no_curve():
-    """The bow crossed by a cambered deck, deck first. (Once this order certifies, use another mixed pair.)"""
-    from anygeometry.bow_example import bow_two_patch
-    deck = NurbsSurface(1, 2, knots(1), knots(2), tuple(
-        ((x, -7., 2.4), (x, 0., 2.8000000000000003), (x, 7., 2.4)) for x in (14., 21.)))
-    result = ask(deck, bow_two_patch()[0])
+    """A curved wall that touches an edge of a sheet from inside. (Once this pair is decided, use another mixed pair.)"""
+    grid = (0., .5, 1.)
+    curved = NurbsSurface(2, 2, knots(2), knots(2), tuple(tuple((x, y, .3*x*y+.1*x*x) for y in grid) for x in grid))
+    wall = NurbsSurface(2, 1, knots(2), knots(1), tuple(
+        ((x, y, -1.), (x, y, 1.)) for x, y in ((.2, -.2), (-.2, .5), (.2, 1.2))))
+    result = ask(curved, wall)
     assert result.atlas.covered > 0 and result.atlas.unresolved == 1
     assert result.status is IntersectionStatus.UNCLASSIFIED
     assert not result.components and not result.atlas.components and not result.atlas.complete_local_cover

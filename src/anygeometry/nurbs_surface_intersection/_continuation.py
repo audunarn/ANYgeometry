@@ -32,12 +32,18 @@ def _snap(x):
 
 
 class Graphs:
-    def __init__(self, first, second, witnesses, limits, stats, tick):
+    curve_ends = None           # witness index: the ends proved by ``_corner``; None: that proof was not used
+    corners = frozenset()       # the stations at those ends
+
+    def __init__(self, first, second, witnesses, limits, stats, tick, curve_ends=None):
         self.first, self.second, self.witnesses = first, second, witnesses
         self.limits, self.stats, self.tick = limits, stats, tick
         self.pairs, self.knots, self.views = {}, [], []
         self.native_regions,self.edge_cache=[],{}
         self.attempts = 0
+        self.curve_ends = curve_ends
+        self.corners = frozenset((wi,)+end[0][0][::2] for wi,ends in (curve_ends or {}).items()
+                                 for end in ends if end is not None)
         for w in witnesses:
             self.charge()
             ia, ib = w.spans
@@ -121,6 +127,10 @@ class Graphs:
         return tuple(out)
 
     def endpoint(self, wi, side):
+        end = (self.curve_ends or {}).get(wi,(None,None))[side]
+        if end is not None:
+            (face,*_),box = end
+            return SectionRoot(wi,face.coordinate,face.at,box)
         w = self.witnesses[wi]
         value = w.region[w.free_coordinate][side]
         region = w.region
@@ -154,6 +164,10 @@ class Graphs:
             if root.witness==wi:
                 return local  # its own whole-interval graph proves the endpoint
             if self.seam_incidence(root,wi):
+                return local
+            # Its graph covers the closed interval, so it holds this zero of the same pieces too. A pair that does
+            # not use the corner proof is joined exactly as before that proof existed.
+            if self.curve_ends is not None and self.witnesses[root.witness].spans==self.witnesses[wi].spans:
                 return local
         return None
 
@@ -214,6 +228,8 @@ class Graphs:
         return direction if product.lo > 0 else -direction
 
     def physical(self, root):
+        if (root.witness,root.free_coordinate,root.value) in self.corners:
+            return True
         native = self.native(root)
         ranges = self.first.ranges + self.second.ranges
         f = root.free_coordinate
@@ -261,6 +277,8 @@ class Graphs:
         w = self.witnesses[wi]
         native = tuple((k0+lo*(k1-k0), k0+hi*(k1-k0))
                        for (lo,hi),(k0,k1) in zip(w.region,self.knots[wi]))
+        # A proof box may pass the edges, the curve does not.
+        native = tuple((max(lo,a),min(hi,b)) for (lo,hi),(a,b) in zip(native,self.first.ranges+self.second.ranges))
         ca = chart_box(native[:2], self.first.surface.u_range, self.first.surface.v_range)
         cb = chart_box(native[2:], self.second.surface.u_range, self.second.surface.v_range)
         a, b = self.first.hull(native[:2]), self.second.hull(native[2:])
@@ -272,9 +290,9 @@ class Graphs:
         return ca, cb, tuple(float_down(x) for x in low), tuple(float_up(x) for x in high)
 
 
-def stitch(first, second, witnesses, limits, stats, tick):
+def stitch(first, second, witnesses, limits, stats, tick, curve_ends=None):
     """Return immutable section roots and ordered components, or a typed refusal."""
-    g = Graphs(first, second, witnesses, limits, stats, tick)
+    g = Graphs(first, second, witnesses, limits, stats, tick, curve_ends)
     roots, components, endpoints = [], [], {}
     assigned = {}  # whole connected graphs already joined to maximal components
 
