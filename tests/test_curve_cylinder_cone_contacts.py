@@ -29,10 +29,10 @@ TOLERANCE = 1.0e-8
 class Panel:
     """A 120 degree panel of a tube, 1 m long, its middle on top; a cone narrows to 0.8 of the radius."""
 
-    def __init__(self, kind, radius=1.0, hole=None):
+    def __init__(self, kind, radius=1.0, hole=None, high=None):
         self.model = model = GeometryModel()
         self.radius, self.slope = radius, -0.2 * radius if kind == "cone" else 0.0
-        self.low, self.high = math.pi / 6, 5 * math.pi / 6
+        self.low, self.high = math.pi / 6, high or 5 * math.pi / 6
         frame = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)
         sweep = self.high - self.low
         support = (Cylinder(*frame, radius, 1.0, self.low, sweep) if kind == "cylinder"
@@ -674,11 +674,12 @@ def test_a_touch_near_an_end_is_its_own_only_if_the_curve_leaves_the_face_betwee
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("where", ["middle", "ring side", "straight side", "corner"])
 @pytest.mark.parametrize("radius, bend, turn", [(0.1, 0.3, 1.1), (0.1, 0.5, 0.8), (0.1, 0.5, 1.9)])
-def test_a_rounded_arc_that_dips_through_the_pipe_at_its_end_has_one_contact(radius, bend, turn, reverse):
+def test_a_rounded_arc_that_dips_through_the_pipe_at_its_end_has_one_contact(radius, bend, turn, where, reverse):
     # It should run out of the pipe along the ring, but its other points are rounded to 1 mm.
-    panel = Panel("cylinder", radius=radius)
-    top = np.array((0.5, 0.0, radius))
+    panel = Panel("cylinder", radius=radius, high=math.pi / 2 if where in ("straight side", "corner") else None)
+    top = np.array((0.0 if where in ("ring side", "corner") else 0.5, 0.0, radius))
     points = [top] + [np.round(top + bend * np.array((0.0, math.sin(at), 1.0 - math.cos(at))), 3)
                       for at in (turn / 2, turn)]
     edge = panel.model.add_arc(*map(panel.add, points[::-1] if reverse else points))
@@ -689,3 +690,18 @@ def test_a_rounded_arc_that_dips_through_the_pipe_at_its_end_has_one_contact(rad
     result = panel.ask(edge)
     assert result.kind.value == "touch_point"
     assert stations(result) == [1.0 if reverse else 0.0]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("holed", [False, True])
+@pytest.mark.parametrize("kind", ["cylinder", "cone"])
+def test_a_flat_secant_from_an_end_has_a_second_contact_if_a_hole_lies_between(kind, holed, reverse):
+    # 8 mm along a shell of radius 1 m is never more than 0.009 mm below it, but the hole is 3.2 mm wide.
+    wide, start = 0.008 / (0.9 if kind == "cone" else 1.0), 1.2
+    panel = Panel(kind, hole=(0.4, 0.6, start + 0.3 * wide, start + 0.7 * wide) if holed else None)
+    first = panel.on(0.5, start)
+    way = (panel.on(0.5, start + wide) - first) / 0.003
+    result = panel.ask(panel.curve("straight", lambda t: first + t * way, reverse))
+    places = [0.0, 0.003] if holed else [0.0]
+    assert (result.kind.value, result.certificate.complete) == ("cross" if holed else "touch_point", True)
+    assert stations(result) == pytest.approx(sorted(1.0 - at for at in places) if reverse else places, abs=1e-9)

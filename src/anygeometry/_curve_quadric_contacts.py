@@ -541,7 +541,7 @@ class QuadricContacts:
     """``contacts`` in parameter order; ``separation`` is a proved distance beyond the tolerance when there is none.
 
     ``taken`` are the parameter ranges these contacts account for: every part of the curve within tolerance of the
-    face, and one sample step from an end that touches it.
+    face, and from an end that touches it as far as what it meets belongs to that end, at most one sample step.
     """
 
     contacts: tuple[QuadricContact, ...]
@@ -765,16 +765,35 @@ class _Query:
         for (_, last), (first, _) in zip(parts, parts[1:]):
             if first >= far:
                 break
-            if not self.stays(*(abs(end - place) for place in (last, first)), leave):
+            if not self.stays(*sorted(abs(end - place) for place in (last, first)), leave):
                 return 0.5 * (last + first)
         return far
 
     def stays(self, first: float, last: float, limit: float) -> bool:
-        """Whether a piece near the surface is known to stay within ``limit`` of the material."""
+        """Whether a piece within ``limit`` of the surface is known to stay that close to the material too.
 
-        one, other = self.point(first), self.point(last)
-        low, high = self.sides.near(one, other, self.bend * (last - first) ** 2 / 8.0 + self.rounding, limit)
-        return high <= limit or low > self.band and self.sides.surround(one)
+        Over the material it does. Beside it, or over a hole, its distance to the nearest side counts, to an eighth of
+        ``limit``. A piece that takes too long to tell is taken to leave: then its next contact is reported.
+        """
+
+        pending = [(first, last)]
+        for _ in range(500):
+            if not pending:
+                return True
+            lower, upper = pending.pop()
+            one, other = self.point(lower), self.point(upper)
+            off = self.bend * (upper - lower) ** 2 / 8.0 + self.rounding
+            low, high = self.sides.near(one, other, off, limit)
+            if low > limit:
+                # No side is as close as the surface, so the foot of the whole piece is on one side of them all.
+                if not self.sides.surround(one):
+                    return False
+            elif high > limit and float(np.linalg.norm(other - one)) + off > 0.125 * limit:
+                middle = 0.5 * (lower + upper)
+                if not lower < middle < upper:
+                    return False
+                pending += [(middle, upper), (lower, middle)]
+        return not pending
 
     # ---- what happens there
 
