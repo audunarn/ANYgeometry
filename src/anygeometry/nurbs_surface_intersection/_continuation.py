@@ -19,6 +19,10 @@ from ._source import NurbsSurfaceIntersectionRefused, NurbsSurfaceIntersectionIn
 from ._topology import chart_box
 
 
+UNMATCHED_POINT = "an edge meets a knot line in a point that no certified curve contains"
+UNMATCHED_END = "two curve pieces end in the same point where an edge meets a knot line"
+
+
 def _det(m):
     return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -174,28 +178,33 @@ class Graphs:
     def seam_incidence(self,root,wi):
         """Exactly one adjacent original span face, with identical homogeneous edge."""
         old,new=self.witnesses[root.witness],self.witnesses[wi]
-        a=old.spans[0]+old.spans[1]
-        b=new.spans[0]+new.spans[1]
-        changed=[k for k in range(4) if a[k]!=b[k]]
-        if len(changed)!=1:
+        f=root.free_coordinate
+        if old.free_coordinate!=f or new.free_coordinate!=f:
             return False
-        f=changed[0]
-        if root.free_coordinate!=f or old.free_coordinate!=f or new.free_coordinate!=f:
+        seam=self.native(root)[f]
+        return seam[0]==seam[1] and self.shared_line(old.spans,new.spans,f,seam[0])
+
+    def span_lines(self,spans):
+        (iu,iv),(js,jt)=spans
+        return (self.first.spans[0][iu],self.first.spans[1][iv],self.second.spans[0][js],self.second.spans[1][jt])
+
+    def shared_line(self,old,new,f,seam):
+        """The spans differ in ``f`` only, meet at ``seam``, and both pieces have the same homogeneous edge there."""
+        a,b=old[0]+old[1],new[0]+new[1]
+        if [k for k in range(4) if a[k]!=b[k]]!=[f]:
             return False
-        old_span,new_span=self.knots[root.witness][f],self.knots[wi][f]
-        if old_span[1]==new_span[0]:
-            seam,old_side,new_side=old_span[1],1,0
-        elif new_span[1]==old_span[0]:
-            seam,old_side,new_side=old_span[0],0,1
+        old_span,new_span=self.span_lines(old)[f],self.span_lines(new)[f]
+        if old_span[1]==new_span[0]==seam:
+            old_side,new_side=1,0
+        elif new_span[1]==old_span[0]==seam:
+            old_side,new_side=0,1
         else:
             return False
-        if self.native(root)[f]!=(seam,seam):
-            return False
-        key=old.spans,new.spans
+        key=old,new
         if key not in self.edge_cache:
             surface=self.first if f<2 else self.second
-            old_indices=old.spans[0 if f<2 else 1]
-            new_indices=new.spans[0 if f<2 else 1]
+            old_indices=old[0 if f<2 else 1]
+            new_indices=new[0 if f<2 else 1]
             ga,gb=surface.piece(*old_indices)[0],surface.piece(*new_indices)[0]
             axis=f%2
             def edge(grid,side):
@@ -203,6 +212,42 @@ class Graphs:
                 return grid[j] if axis==0 else tuple(row[j] for row in grid)
             self.edge_cache[key]=edge(ga,old_side)==edge(gb,new_side)
         return self.edge_cache[key]
+
+    def match_knot_line_ends(self, contacts):
+        """Every end on a knot line has nothing but its point across the line, and every such point ends a curve.
+
+        ``contacts`` are ``(spans, (faces, box))``. The pieces share the knot line, so the point is a common point of
+        the curve's own pieces too. The proof box of the curve holds one point with that value of the free coordinate.
+        """
+        domain = self.first.ranges+self.second.ranges
+
+        def line_of(spans, faces):
+            """The coordinate and native value of the one knot line among the faces, or None."""
+            lines = self.span_lines(spans)
+            native = [(k, lines[k][0]+at*(lines[k][1]-lines[k][0])) for k, _, at in faces]
+            return next(((k, at) for k, at in native if at not in domain[k]), None)
+        points = []
+        for spans, (faces, box) in contacts:
+            native = tuple((k0+low*(k1-k0), k0+high*(k1-k0)) for (low, high), (k0, k1) in zip(box, self.span_lines(spans)))
+            points.append((spans, line_of(spans, faces), native))
+        met = set()
+        for wi, ends in (self.curve_ends or {}).items():
+            w = self.witnesses[wi]
+            for end in ends:
+                line = end and line_of(w.spans, end[0])
+                if not line:
+                    continue
+                self.charge()
+                f, seam = line
+                found = {i for i, (spans, other, native) in enumerate(points) if other == line and w.free_coordinate == f
+                         and self.shared_line(spans, w.spans, f, seam)
+                         and all(k == f or low < a and b < high for k, ((a, b), (low, high)) in enumerate(
+                             zip(native, self.native_regions[wi])))}
+                if not found:
+                    raise NurbsSurfaceIntersectionRefused(UNMATCHED_END)
+                met |= found
+        if len(met) < len(points):
+            raise NurbsSurfaceIntersectionRefused(UNMATCHED_POINT)
 
     def orientation(self, root, old, new, direction):
         local = self.in_graph(root, new)
@@ -290,9 +335,10 @@ class Graphs:
         return ca, cb, tuple(float_down(x) for x in low), tuple(float_up(x) for x in high)
 
 
-def stitch(first, second, witnesses, limits, stats, tick, curve_ends=None):
+def stitch(first, second, witnesses, limits, stats, tick, curve_ends=None, contacts=()):
     """Return immutable section roots and ordered components, or a typed refusal."""
     g = Graphs(first, second, witnesses, limits, stats, tick, curve_ends)
+    g.match_knot_line_ends(contacts)
     roots, components, endpoints = [], [], {}
     assigned = {}  # whole connected graphs already joined to maximal components
 
