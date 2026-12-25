@@ -178,8 +178,8 @@ def test_curve_in_the_plane_across_a_round_hole_stops_at_the_rim():
         assert np.allclose(spans, [(-1, -rim), (rim, 1)], atol=1e-7)
 
 
-def _notched(corners, place=lambda *at: at):
-    """A plate without a stored plane, with a round notch of radius 1. With these corners its patch folds over the notch.
+def _notched(corners, place=lambda *at: at, surface=None):
+    """A plate with a round notch of radius 1. Without a stored plane, and with these corners, its patch folds over the notch.
 
     The kernel takes the four sharpest turns for corners. Here six are equal, so that rounding chooses.
     """
@@ -188,15 +188,16 @@ def _notched(corners, place=lambda *at: at):
     places = [(-1, 0), (0, 1), (1, 0), (3, 0), (3, 3), (-3, 3), (-3, 0)]
     points = [model.add_point(*place(*at, 0)) for at in places]
     lines = [model.add_line(one, other) for one, other in zip(points[2:], points[3:] + points[:1])]
-    return model, model.add_face([model.add_arc(*points[:3]), *lines], corners=corners)
+    return model, model.add_face([model.add_arc(*points[:3]), *lines], corners=corners, surface=surface)
 
 
-@pytest.mark.parametrize("corners", ((0, 1, 4, 5), (0, 3, 4, 5), (1, 2, 3, 4)))
-def test_member_through_an_open_notch_does_not_meet_the_plate(corners):
+@pytest.mark.parametrize("corners, surface", (((0, 1, 4, 5), None), ((0, 3, 4, 5), None), ((1, 2, 3, 4), None),
+                                              (None, Plane((-3, 0, 0), (6, 0, 0), (0, 3, 0)))))
+def test_member_through_an_open_notch_does_not_meet_the_plate(corners, surface):
     wrong = []
     for angle in (0.6, 1.2, 1.9, 2.6):
         for out, there in ((-1e-6, True), (1e-6, False), (1e-3, False), (0.1, False)):
-            model, face = _notched(corners)
+            model, face = _notched(corners, surface=surface)
             at = (1 - out) * math.cos(angle), (1 - out) * math.sin(angle)
             edge = model.add_line(model.add_point(*at, -1), model.add_point(*at, 1))
             result = query_intersection(model, ("edge", edge), ("face", face))
