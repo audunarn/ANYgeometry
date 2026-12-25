@@ -17,7 +17,7 @@ from copy import deepcopy
 from fractions import Fraction
 import math
 from dataclasses import dataclass, fields, is_dataclass, replace
-from functools import wraps
+from functools import lru_cache, wraps
 from types import MappingProxyType
 from typing import Any, Dict, Hashable, Iterable, Iterator, List, Mapping, Sequence, Set, Tuple
 from uuid import UUID, uuid4
@@ -248,6 +248,40 @@ def _arc_arithmetic_is_silent(frame, target: np.ndarray) -> bool:
         return False
     values = (*frame.center, *frame.e1, *frame.e2, frame.radius, frame.sweep, *target)
     return all(abs(float(value)) < 1e100 for value in values)
+
+
+@lru_cache(maxsize=16384)
+def _ellipse_box(center, u_vector, v_vector, start_angle, sweep_angle):
+    """``(low, high, reach)`` of an elliptical arc on Python floats, or ``None`` where its box is not to be trusted.
+
+    ``EllipticArc.bounds`` holds every point the arc is evaluated to, up to the rounding of the angle: at most about
+    ``1e6 x 2e-16`` of the axes with the angles admitted here."""
+
+    if not (all(abs(value) < 1e100 for value in (*center, *u_vector, *v_vector))
+            and abs(start_angle) <= 1e6 and abs(sweep_angle) <= 1e6):
+        return None
+    low, high = EllipticArc(center, u_vector, v_vector, start_angle, sweep_angle).bounds()
+    reach = sum(math.hypot(*vector) for vector in (center, u_vector, v_vector))
+    return tuple(map(float, low)), tuple(map(float, high)), reach
+
+
+def _ellipse_distance_bound(curve: EllipticArc, target: np.ndarray) -> float | None:
+    """A rigorous lower bound of the distance from ``target`` to the elliptical arc, or ``None``.
+
+    The distance to the arc's box, reduced by a margin of 1e-6 of the geometry's scale (rounding is below 1e-9 of it).
+    The arithmetic is on Python floats: it neither warns nor raises whatever the caller's ``np.errstate`` is."""
+
+    if np.geterr()["under"] != "ignore":
+        return None                                   # as for an arc: the caller sees every operation
+    place = tuple(map(float, target))
+    if not all(abs(value) < 1e100 for value in place):
+        return None                                   # also for a value that is not a number
+    box = _ellipse_box(curve.center, curve.u_vector, curve.v_vector, curve.start_angle, curve.sweep_angle)
+    if box is None:
+        return None
+    low, high, reach = box
+    gap = math.hypot(*(max(0.0, a - value, value - b) for a, value, b in zip(low, place, high)))
+    return max(gap - 1e-6 * (1.0 + math.hypot(*place) + reach), 0.0)
 
 
 def _array_fingerprint(value) -> Any:
@@ -8904,14 +8938,20 @@ class GeometryModel:
         # strictly nearest.  An arc is searched only if the distance from the
         # point to its full circle (a lower bound of every distance the arc
         # search can return, less a margin far above rounding) does not exceed
-        # the best distance found so far; the other edges are cheap and go first.
+        # the best distance found so far, an elliptical arc (searched exactly,
+        # the slowest) only if the distance to its box does not; the other edges
+        # go first.
         items = [item for loop in (face.loop,) + face.holes for item in loop]
         best = None                                   # (distance, order, point)
         deferred = []
         for order, item in enumerate(items):
             edge = self._require_edge(item.edge)
-            if isinstance(edge.curve, Arc) and isinstance(target, np.ndarray) and target.shape == (3,):
-                bound = self._arc_circle_distance_bound(edge, target)
+            if isinstance(target, np.ndarray) and target.shape == (3,):
+                bound = None
+                if isinstance(edge.curve, Arc):
+                    bound = self._arc_circle_distance_bound(edge, target)
+                elif type(edge.curve) is EllipticArc:
+                    bound = _ellipse_distance_bound(edge.curve, target)
                 if bound is not None:
                     deferred.append((bound, order, item))
                     continue
