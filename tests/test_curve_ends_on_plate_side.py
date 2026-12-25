@@ -495,3 +495,64 @@ def test_proved_contact_replaces_the_sample_at_the_same_end():
     away = math.hypot(1.4 - points[2][0], points[2][1] - 3, points[2][2])           # beside the corner of the tooth
     assert away <= TOLERANCE and len(result.components) == 1
     assert result.components[0].max_residual == pytest.approx(away, rel=1e-6)
+
+
+def _certified(result, points_away):
+    """Every witness is within tolerance of the plate, and no certificate gives less than its real distance."""
+
+    for item in result.components:
+        away = points_away(item.witnesses[0])
+        assert away <= TOLERANCE * (1 + 1e-6)
+        for stated in (item.max_residual, item.certificate.max_residual, result.certificate.max_residual):
+            assert away <= stated * (1 + 1e-6) + 1e-14 and stated <= TOLERANCE
+
+
+def _off_the_hole(point):
+    """Distance to the plate from beside the left side of the hole (x = 0.8), between its corners."""
+
+    x, _y, z = map(Fraction, point)
+    return math.hypot(max(Fraction(0.8) - x, 0), z)
+
+
+def _off_the_right_side(point):
+    x, _y, z = map(Fraction, point)
+    return math.hypot(max(x - 2, 0), z)
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("points, away", (
+    ([(-99.20000000900001, 0.65, 1000), (0.7973139186075362, 0.65, 0.0018929330713888246), (0.799999991, 0.65, 0)],
+     _off_the_hole),
+    ([(102.000000009, 1, 1000), (2.0098365933663267, 1, 0.014842940642426626), (2.000000009, 1, 0)],
+     _off_the_right_side)))
+def test_end_of_a_close_set_arc_is_read_on_its_exact_circle(points, away, back):
+    """The kernel's circle ends 1.1e-8 and 1.5e-8 from the plane here, the stored end lies in it."""
+
+    result, found = _ask(points, back)
+    if back and "curve_outside_face_bounds" in result.diagnostics:
+        return                                                  # the box of the evaluated arc, as before
+    assert found == [1.0]
+    assert result.kind is IntersectionKind.TOUCH_POINT          # it comes down at more than 30 degrees
+    _certified(result, away)
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("spline", (False, True))
+@pytest.mark.parametrize("z", (0, 4e-9))
+@pytest.mark.parametrize("x", (0.799999994, 0.799999991))
+def test_certificate_gives_the_distance_to_the_plate_not_to_its_plane(x, z, spline, back):
+    middle = (0.75, 0.65, 0.5) if spline else (0.76, 0.65, 0.5)
+    result, found = _ask([(x, 0.65, z), middle, (0.7, 0.65, 1)], back, spline=spline)
+    assert len(found) == 1
+    _certified(result, _off_the_hole)
+    assert result.certificate.max_residual == pytest.approx(_off_the_hole((x, 0.65, z)), rel=1e-6)
+
+
+def test_touch_beside_a_side_gives_the_distance_to_the_plate():
+    """It turns 3e-9 above the plane, 6e-9 off the side: a touch found by the search in the material."""
+
+    result, found = _ask([(0.799999994, 0.62, 0.25), (0.799999994, 0.65, -0.25 + 6e-9), (0.799999994, 0.68, 0.25)],
+                         spline=True)
+    assert found == [pytest.approx(0.5, abs=1e-6)] and result.kind is IntersectionKind.TANGENT
+    _certified(result, _off_the_hole)
+    assert result.certificate.max_residual == pytest.approx(math.hypot(3e-9, 6e-9), rel=1e-3)
