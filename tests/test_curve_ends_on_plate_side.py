@@ -11,7 +11,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from anygeometry import GeometryModel, Plane
+from anygeometry import Cylinder, GeometryModel, Plane
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.intersections import IntersectionKind, apply_imprint, plan_imprint, query_intersection
@@ -556,3 +556,19 @@ def test_touch_beside_a_side_gives_the_distance_to_the_plate():
     assert found == [pytest.approx(0.5, abs=1e-6)] and result.kind is IntersectionKind.TANGENT
     _certified(result, _off_the_hole)
     assert result.certificate.max_residual == pytest.approx(math.hypot(3e-9, 6e-9), rel=1e-3)
+
+
+def test_cylinder_rule_keeps_the_allowance_for_the_evaluated_arc():
+    """Its points come from the kernel, off by the rounding of the whole circle (radius 125 km)."""
+
+    model = GeometryModel()
+    points = [model.add_point(*point) for point in ((0, 1, 0), (0, 0, 1), (0, -1, 0), (10, 1, 0), (10, 0, 1), (10, -1, 0))]
+    lines = [model.add_arc(*points[:3]), model.add_line(points[2], points[5]),
+             model.add_arc(*points[:2:-1]), model.add_line(points[3], points[0])]
+    face = model.add_face(lines, corners=[0, 1, 2, 3],
+                          surface=Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), 1.0, 10.0, 0.0, math.pi))
+    low = 1 + TOLERANCE - 1e-11
+    arc = model.add_arc(*(model.add_point(x, 0, z) for x, z in ((4, low + 1e-6), (4.5, low), (5, low + 1e-6))))
+    result = query_intersection(model, ("edge", arc), ("face", face))
+    assert result.kind is IntersectionKind.UNCLASSIFIED
+    assert "the curve's own rounding hides whether it comes within the tolerance" in result.diagnostics

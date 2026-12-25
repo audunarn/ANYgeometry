@@ -409,8 +409,8 @@ class _Material:
         points = (_points(self.model, edge_id, parameters) - self.origin) @ self.axes.T
         margin = rounding = 0.0
         if type(edge.curve) not in (Straight, LineRange):
-            rounding = _rounding(self.model, edge)
-            margin = _bend_bound(self.model, edge) * ((last - first) / pieces) ** 2 / 8.0 + rounding
+            rounding = _rounding(self.model, edge, own=True)
+            margin = _bend_bound(self.model, edge, own=True) * ((last - first) / pieces) ** 2 / 8.0 + rounding
         return np.column_stack((points[:-1], points[1:], np.full(pieces, margin), np.full(pieces, float(edge_id)),
                                 parameters[:-1], parameters[1:],
                                 np.full(pieces, rounding + max(self.share * self.near, rounding))))
@@ -590,8 +590,11 @@ def _exact_arc(start, via, end):
             sweep if sweep > 0.0 else sweep + 2.0 * pi)
 
 
-def _rounding(model, edge) -> float:
-    """How far a point of ``_points`` can be from the one its stored numbers define."""
+def _rounding(model, edge, *, own: bool = False) -> float:
+    """How far an evaluated point of a curve can be from the one its stored numbers define.
+
+    ``own`` is for a point of ``_points``, which is sharper for an arc; the cylinder rule uses the kernel's points.
+    """
 
     curve, eps = edge.curve, float(np.finfo(float).eps)
     if type(curve) is Spline:
@@ -599,8 +602,8 @@ def _rounding(model, edge) -> float:
         return max(4.0, 0.5 * len(controls) + 1.0) * eps * float(np.abs(controls).max())
     if type(curve) is Arc:
         # Counted from the start, a short arc of a large circle has only its own length to round.
-        arc = _close_arc(model, edge)
-        size = 2.0 * _radius(model, edge) if arc is None else 3.0 * _radius(model, edge) * min(1.0, arc[3])
+        arc = _close_arc(model, edge) if own else None
+        size = 2.0 * float(model.arc_frame(edge.id).radius) if arc is None else 3.0 * _radius(model, edge) * min(1.0, arc[3])
         points = [model.vertex_position(vertex) for vertex in (edge.start, curve.via_vertex, edge.end)]
     else:
         points = [curve.center]
@@ -670,7 +673,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     own_height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin), own=True)
     height = own_height if own_circle else _distance_along(
         model, model.edges[edge_id], normal, exact_vector(plane_origin))
-    rounding = _rounding(model, model.edges[edge_id])
+    rounding = _rounding(model, model.edges[edge_id], own=True)
     evaluate = _points if own_circle else _edge_points
 
     def candidate(parameter):
@@ -858,7 +861,7 @@ def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -
 
     from ._curve_quadric_contacts import CurveQuadricRefusal, _Sides
     edge = model.edges[edge_id]
-    bend, rounding = _bend_bound(model, edge), _rounding(model, edge)
+    bend, rounding = _bend_bound(model, edge, own=True), _rounding(model, edge, own=True)
     pieces = 1 + ceil((bend / limit) ** 0.5 * abs(back - end))
     if rounding > 0.075 * limit or pieces > 500:
         return True
@@ -919,12 +922,12 @@ def _goes_by(model, edge_id, start, contact, material, height, tolerance, slack)
     """
 
     edge = model.edges[edge_id]
-    near = material.beside(_points(model, edge_id, (start,))[0], _rounding(model, edge))[0]
+    near = material.beside(_points(model, edge_id, (start,))[0], _rounding(model, edge, own=True))[0]
     reach = (near - tolerance) / _speed_bound(model, edge)
     if reach <= 0.0:
         return False
     ends = [end for end in (max(start - reach, contact.lower), min(start + reach, contact.upper)) if end != start]
-    spread = slack if type(edge.curve) is Spline else slack + _rounding(model, edge)
+    spread = slack if type(edge.curve) is Spline else slack + _rounding(model, edge, own=True)
     return all(abs(height(end)) > tolerance + spread for end in ends)
 
 
@@ -941,7 +944,7 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
     """
 
     edge, band = model.edges[edge_id], tolerance + slack
-    rounding = _rounding(model, edge)
+    rounding = _rounding(model, edge, own=True)
 
     def reached(parameter):
         _low, high = material.beside(_points(model, edge_id, (parameter,))[0], rounding)
@@ -963,7 +966,7 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
             else:
                 far = middle
         ends.append(far)
-    bend, bends = _bend_bound(model, edge), _bends(model, edge)
+    bend, bends = _bend_bound(model, edge, own=True), _bends(model, edge)
     pending, undecided = [(0.0, *ends)], False
     for _ in range(1000):
         if not pending:
@@ -1021,7 +1024,7 @@ def _bends(model, edge):
             edge.start, edge.curve.via_vertex, edge.end))) if type(edge.curve) is Arc else (
                 edge.curve.u_vector, edge.curve.v_vector, edge.curve.sweep_angle)
         if arc is None:
-            return _bend_bound(model, edge) * 3.0 ** 0.5 * np.eye(3)
+            return _bend_bound(model, edge, own=True) * 3.0 ** 0.5 * np.eye(3)
         return 2.0 ** 0.5 * (1.0 + 1.0e-9) * arc[2] ** 2 * np.asarray(arc[:2], dtype=float)
     controls = np.asarray(model._spline_points(edge))  # noqa: SLF001
     degree = len(controls) - 1
@@ -1044,7 +1047,7 @@ def _speed_bound(model, edge) -> float:
     return max(bound * (1.0 + 1.0e-9), float(np.finfo(float).tiny))
 
 
-def _bend_bound(model, edge) -> float:
+def _bend_bound(model, edge, *, own: bool = False) -> float:
     """At least the length of the second derivative with respect to the edge parameter, everywhere."""
 
     curve = edge.curve
@@ -1054,7 +1057,9 @@ def _bend_bound(model, edge) -> float:
         bound = 0.0 if degree < 2 else degree * (degree - 1) * float(
             np.linalg.norm(np.diff(controls, 2, axis=0), axis=1).max())
     elif type(curve) is Arc:
-        bound = _radius(model, edge) * _sweep(model, edge) ** 2
+        frame = model.arc_frame(edge.id)
+        bound = _radius(model, edge) * _sweep(model, edge) ** 2 if own else (
+            float(frame.radius) * float(frame.sweep) ** 2)
     else:
         bound = curve.sweep_angle ** 2 * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
     return bound * (1.0 + 1.0e-9)
