@@ -627,7 +627,13 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         return None
     contacts, clearance = result
     drift = _drift(model, model.edges[edge_id], tolerance)
-    if drift and any(item[3] <= tolerance and not any(entry.lower <= item[0] <= entry.upper for entry in contacts)
+
+    def in_trim(item):
+        return item[3] <= tolerance and (_inside_face(model, face_id, item[2], loops) or item[0] in (
+            0.0, 1.0) and _on_patch_side(model, face_id, item[2], loops))
+
+    # The heights say that the curve is clear of the plane there, the evaluated arc touches the face.
+    if drift and any(in_trim(item) and not any(entry.lower <= item[0] <= entry.upper for entry in contacts)
                      for item in candidates):
         raise CurveTouchRefusal(_OFF_CIRCLE)
     if not contacts:
@@ -804,8 +810,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             if not (one.alone or one.dips) and _goes_by(
                     model, edge_id, start, one, material, height, rounding, tolerance, slack):
                 continue
-            parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance,
-                                           slack)
+            parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance, slack)
             if parameter is None:
                 continue
             found = next((item for item in here if item[0] == parameter), None) or candidate(parameter)
@@ -814,12 +819,12 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             break
     kept.sort(key=lambda item: item[0])
     if drift:
-        accepted = [item for item in kept if item[3] <= tolerance and (item[0] in placed | sides or _inside_face(
-            model, face_id, item[2], loops) or item[0] in (0.0, 1.0) and _on_patch_side(model, face_id, item[2], loops))]
         ends = [end for end in (0.0, 1.0) if any(end in (one.lower, one.upper) and one.at_end for one in contacts)]
         if not bounded and (rounding > tolerance or any(candidate(end)[3] > tolerance for end in ends)):
             raise CurveTouchRefusal(_OFF_CIRCLE)
-        for item in accepted:
+        for item in kept:
+            if item[0] not in placed | sides and not in_trim(item):
+                continue
             if bounded and item[0] not in placed | sides:
                 material = material or _Material(model, face_id, origin, unit, tolerance)
                 if np.hypot(item[3], material.beside(item[1], rounding, tolerance)[1]) > tolerance:

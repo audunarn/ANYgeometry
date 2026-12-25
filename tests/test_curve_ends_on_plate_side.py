@@ -576,3 +576,13 @@ def test_clean_crossing_of_an_arc_off_its_circle_stays(rise, off):
     assert (_drift(model, model.edges[edge], TOLERANCE) > 1e-2 * TOLERANCE) == off
     result = query_intersection(model, ("edge", edge), ("face", face))
     assert result.kind is IntersectionKind.CROSS and len(result.components) == 1
+
+
+@pytest.mark.parametrize("x", (2.5, -40.0))
+def test_arc_off_its_circle_that_grazes_the_plane_beside_the_plate_is_clear(x):
+    """Whether it touches the plane cannot be told, and does not matter."""
+
+    model, face, place = _plate()
+    for height in (0.9e-8, 1e-8, 1.1e-8):
+        edge = model.add_arc(*map(place, ((x, -30, height + 2e-4), (x, 1, height), (x, 40, height + 3e-4))))
+        assert query_intersection(model, ("edge", edge), ("face", face)).kind is IntersectionKind.DISJOINT
