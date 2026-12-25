@@ -257,8 +257,8 @@ def test_quick_check_beside_the_face_agrees_with_the_search(monkeypatch):
 
     quick, search, used = _curve_plane_contacts._goes_by, _curve_plane_contacts._touch_in_material, []
 
-    def checked(model, edge_id, start, contact, material, height, tolerance, slack):
-        by = quick(model, edge_id, start, contact, material, height, tolerance, slack)
+    def checked(model, edge_id, start, contact, material, height, rounding, tolerance, slack):
+        by = quick(model, edge_id, start, contact, material, height, rounding, tolerance, slack)
         if by:
             assert search(model, edge_id, start, contact, material, height, None, tolerance, slack) is None
         used.append(by)
@@ -413,18 +413,6 @@ def test_slow_passage_close_to_the_tolerance_is_decided(rate, off):
     assert result.classified and len(found) == (excess <= 0)
 
 
-@pytest.mark.parametrize("back", (False, True))
-def test_arc_whose_middle_point_is_almost_its_end(back):
-    """Three points this close fix the circle, but the evaluated one misses the end by a tolerance."""
-
-    for x, touching in ((2.0000000102, False), (2.0000000098, True)):
-        points = [(x + 10, 1, 65.0), (x + 1e-4, 1, 4.933333333333333e-05), (x, 1, 0)]      # leaves the side at once
-        result, found = _ask(points, back)
-        assert result.classified
-        # Read backwards, the box of the evaluated arc can already exclude the face, as before.
-        assert len(found) == touching or back and touching and result.diagnostics == ("curve_outside_face_bounds",)
-
-
 @pytest.mark.parametrize("bend", (0.0, 0.3, -0.3, 3.0))
 @pytest.mark.parametrize("off", (0.99999, 1.00001))
 def test_bend_along_a_side_does_not_count_towards_it(off, bend):
@@ -436,65 +424,6 @@ def test_bend_along_a_side_does_not_count_towards_it(off, bend):
     result, found = _ask(points, spline=True)
     assert result.classified and len(found) == (off < 1)
     assert off < 1 or least ** 2 > 2 * Fraction(TOLERANCE) ** 2
-
-
-def _exact_away(points):
-    """Exact squared distance to the plate of each stored point beside the right side."""
-
-    return [max(Fraction(x) - 2, 0) ** 2 + Fraction(z) ** 2 for x, _y, z in points]
-
-
-def test_quick_check_starts_where_the_close_set_arc_passes():
-    points = [(102.000000009, 1, 1000), (2.000000009, 1, 0), (1.9984000089999998, 1, -0.0031999999999999997)]
-    assert _exact_away(points)[1] < Fraction(TOLERANCE) ** 2
-    result, _found = _ask(points)
-    assert result.components
-
-
-@pytest.mark.parametrize("back", (False, True))
-@pytest.mark.parametrize("size, far", ((300, 3000), (100, 1000), (30, 300)))
-def test_contact_of_a_close_set_arc_has_a_witness_within_tolerance(size, far, back):
-    """Two points close together beside the side and one far off: the kernel's circle misses the near ones."""
-
-    for share in (0.0016, 0.0032):
-        points = [(2.000000009 + size, 1, far), (2.000000009, 1, 0), (2.000000009 - 3 * share, 1, -share)]
-        assert _exact_away(points)[1] < Fraction(TOLERANCE) ** 2
-        result, _found = _ask(points, back)
-        if back and "curve_outside_face_bounds" in result.diagnostics:
-            continue                                            # the box of the evaluated arc, as before
-        assert not result.classified or result.components
-        for item in result.components:
-            away = math.sqrt(_exact_away(item.witnesses)[0])
-            assert away <= item.max_residual * (1 + 1e-6) + 1e-14 and item.max_residual <= TOLERANCE
-
-
-@pytest.mark.parametrize("bulge", (2.5e-6, 1e-5, 1e-4, 1e-3))
-@pytest.mark.parametrize("off", (1.0001, 1.00623, 0.9999))
-def test_shallow_arc_is_decided_as_sharply_as_a_straight_line(off, bulge):
-    """The chord sets out in and up at a slope of two, the arc on its far side: its start is what is nearest."""
-
-    x = 2 + off * TOLERANCE * math.sqrt(5) / 2
-    points = [(x, 1, 0), (x - 0.25 + bulge, 1, 0.5), (x - 0.5, 1, 1)]
-    assert Fraction(points[1][0]) > (Fraction(points[0][0]) + Fraction(points[2][0])) / 2
-    for back in (False, True):
-        result, found = _ask(points, back)
-        least = 4 * (Fraction(x) - 2) ** 2 / 5                  # to the chord's line; the arc stays beyond it
-        if off > 1:
-            assert least > Fraction(TOLERANCE) ** 2 and result.classified and not found
-        elif bulge <= 1e-5:                                     # so flat that it is still on the line where that is nearest
-            assert result.classified and len(found) == 1
-
-
-def test_proved_contact_replaces_the_sample_at_the_same_end():
-    """The sample is the kernel's point, here just outside the tolerance, with the smaller residual."""
-
-    points = [(1.4981079286687735, 2.478306787646705, 1.0675528119906874),
-              (1.4002716583763044, 2.998448715179077, 0.0031676387167873777),
-              (1.3999999984627938, 3.000000008780027, 4.532946022872553e-09)]
-    result, _found = _ask(points, turn=0.7, origin=(0.47364018494860166, -0.2883105088139163, -0.2694175180141411))
-    away = math.hypot(1.4 - points[2][0], points[2][1] - 3, points[2][2])           # beside the corner of the tooth
-    assert away <= TOLERANCE and len(result.components) == 1
-    assert result.components[0].max_residual == pytest.approx(away, rel=1e-6)
 
 
 def _certified(result, points_away):
@@ -517,23 +446,6 @@ def _off_the_hole(point):
 def _off_the_right_side(point):
     x, _y, z = map(Fraction, point)
     return math.hypot(max(x - 2, 0), z)
-
-
-@pytest.mark.parametrize("back", (False, True))
-@pytest.mark.parametrize("points, away", (
-    ([(-99.20000000900001, 0.65, 1000), (0.7973139186075362, 0.65, 0.0018929330713888246), (0.799999991, 0.65, 0)],
-     _off_the_hole),
-    ([(102.000000009, 1, 1000), (2.0098365933663267, 1, 0.014842940642426626), (2.000000009, 1, 0)],
-     _off_the_right_side)))
-def test_end_of_a_close_set_arc_is_read_on_its_exact_circle(points, away, back):
-    """The kernel's circle ends 1.1e-8 and 1.5e-8 from the plane here, the stored end lies in it."""
-
-    result, found = _ask(points, back)
-    if back and "curve_outside_face_bounds" in result.diagnostics:
-        return                                                  # the box of the evaluated arc, as before
-    assert found == [1.0]
-    assert result.kind is IntersectionKind.TOUCH_POINT          # it comes down at more than 30 degrees
-    _certified(result, away)
 
 
 @pytest.mark.parametrize("back", (False, True))
@@ -572,3 +484,95 @@ def test_cylinder_rule_keeps_the_allowance_for_the_evaluated_arc():
     result = query_intersection(model, ("edge", arc), ("face", face))
     assert result.kind is IntersectionKind.UNCLASSIFIED
     assert "the curve's own rounding hides whether it comes within the tolerance" in result.diagnostics
+
+
+# Arcs that the kernel draws off the circle through their points: two of these are close together, or all three almost
+# on a line. The distance function, the points, and whether the arc has a contact, from the stored points.
+OFF_CIRCLE = {
+    "ends just off the side": (_off_the_right_side, [
+        (12.0000000102, 1, 65.0), (2.0001000102, 1, 4.933333333333333e-05), (2.0000000102, 1, 0)], False),
+    "ends on the side": (_off_the_right_side, [
+        (12.0000000098, 1, 65.0), (2.0001000098, 1, 4.933333333333333e-05), (2.0000000098, 1, 0)], True),
+    "passes the side, 3 km": (_off_the_right_side, [
+        (302.000000009, 1, 3000), (2.000000009, 1, 0), (1.995200009, 1, -0.0014399999999999999)], True),
+    "passes the side, 1 km": (_off_the_right_side, [
+        (102.000000009, 1, 1000), (2.000000009, 1, 0), (1.9984000089999998, 1, -0.0031999999999999997)], True),
+    "passes the side, 13 cm": (_off_the_right_side, [
+        (102.000000009, 1, 1000), (2.000000009, 1, 0), (2.000000009 - 0.014, 1, -0.126)], True),
+    "almost straight": (_off_the_right_side, [
+        (2.00000001125, 1, 0), (1.75000251125, 1, 0.5), (1.50000001125, 1, 1)], False),
+    "ends on the hole": (_off_the_hole, [
+        (-99.20000000900001, 0.65, 1000), (0.7973139186075362, 0.65, 0.0018929330713888246), (0.799999991, 0.65, 0)],
+        True),
+    "ends on the side, steep": (_off_the_right_side, [
+        (102.000000009, 1, 1000), (2.0098365933663267, 1, 0.014842940642426626), (2.000000009, 1, 0)], True),
+    "ends above the plate": (_off_the_right_side, [
+        (101.999999999, 1, 1000), (1.999999999 + 0.0032, 1, 0.0032 * 1.5), (1.999999999, 1, 5e-9)], True),
+}
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("name", OFF_CIRCLE)
+def test_arc_off_its_circle_is_answered_rightly_or_refused(name, back):
+    away, points, touches = OFF_CIRCLE[name]
+    assert not touches or min(map(away, points)) < TOLERANCE    # a stored point is on the arc
+    model, face, place = _plate()
+    edge = model.add_arc(*(place(point) for point in (points[::-1] if back else points)))
+    for pair in ((("edge", edge), ("face", face)), (("face", face), ("edge", edge))):
+        result = query_intersection(model, *pair)
+        if back and "curve_outside_face_bounds" in result.diagnostics:
+            continue                                            # the box of the evaluated arc, as before
+        assert not result.classified or len(result.components) == touches
+        _certified(result, away)
+
+
+@pytest.mark.parametrize("member_first", (True, False))
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("name", [name for name, case in OFF_CIRCLE.items() if case[2]])
+def test_member_on_an_arc_off_its_circle_is_never_left_loose_without_an_error(name, back, member_first):
+    points = OFF_CIRCLE[name][1]
+    model, face, place = _plate()
+    member = model.add_member([model.add_arc(*(place(point) for point in (points[::-1] if back else points)))])
+    pair = (("member", member), ("face", face))
+    before = model.revision, dict(model.edges), dict(model.vertices)
+    try:
+        plan = plan_imprint(model, *(pair if member_first else pair[::-1]), policy="connect")
+        apply_imprint(model, plan, policy="connect")
+    except GeometryError:
+        assert not model.attachments and before == (model.revision, dict(model.edges), dict(model.vertices))
+    else:
+        # Read backwards this end is no new contact. The planner drops an end above the inside of a plate, as before.
+        assert model.attachments or back and name == "ends above the plate"
+
+
+@pytest.mark.parametrize("bulge", (2.5e-6, 1e-5, 1e-4, 1e-3))
+@pytest.mark.parametrize("off", (1.0001, 1.00623, 0.9999, 1.1, 0.9))
+def test_shallow_arc_beside_a_side(off, bulge):
+    """The chord sets out in and up at a slope of two, the arc on its far side: its start is what is nearest."""
+
+    x = 2 + off * TOLERANCE * math.sqrt(5) / 2
+    points = [(x, 1, 0), (x - 0.25 + bulge, 1, 0.5), (x - 0.5, 1, 1)]
+    assert Fraction(points[1][0]) > (Fraction(points[0][0]) + Fraction(points[2][0])) / 2
+    for back in (False, True):
+        result, found = _ask(points, back)
+        if off in (1.1, 0.9):                                   # well clear of what its rounding hides
+            assert result.classified
+        if off > 1:
+            assert 4 * (Fraction(x) - 2) ** 2 / 5 > Fraction(TOLERANCE) ** 2        # to the chord's line
+            assert not found
+        elif bulge <= 1e-5:                                     # so flat that it is still on the line where that is nearest
+            assert not result.classified or len(found) == 1
+
+
+@pytest.mark.parametrize("rise, off", ((0.1, False), (1e-3, False), (1e-5, True), (5e-6, True)))
+def test_clean_crossing_of_an_arc_off_its_circle_stays(rise, off):
+    """It crosses the plate far from every side, so how far it is off the circle cannot change the answer."""
+
+    from anygeometry._curve_plane_contacts import _drift
+
+    model, face, place = _plate(0.7, (20.1, -13.3, 7.7))
+    middle = (1.1, 1.6)                                         # beside the hole and the notch
+    edge = model.add_arc(*(place((middle[0] - 20 * rise * share ** 2, middle[1], 20 * share)) for share in (-1, 0.1, 1)))
+    assert (_drift(model, model.edges[edge], TOLERANCE) > 1e-2 * TOLERANCE) == off
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert result.kind is IntersectionKind.CROSS and len(result.components) == 1

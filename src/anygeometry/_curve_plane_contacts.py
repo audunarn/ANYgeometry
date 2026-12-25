@@ -32,6 +32,7 @@ CURVE_TOUCHES_FLAT_FACE = "curve_touches_flat_face"
 CURVE_PLANE_CONTACT_REFUSED = "curve_plane_contact_refused"
 # A contact with a flat face that exact predicates do not see: the planner may not place it, so connecting checks that.
 PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
+_OFF_CIRCLE = "the evaluated arc is too far off the circle through its points to tell"
 
 # The curve/face query samples a curve at 257 even parameters.
 SAMPLE_STEP = 1.0 / 256.0
@@ -123,17 +124,7 @@ def _harmonic_heights(constant, cosine, sine_factor, sine_square, start, sweep, 
     return [(0.0, first, rounding), *sorted(turning), (1.0, last, rounding)]
 
 
-def _sweep(model, edge) -> float:
-    arc = _close_arc(model, edge)
-    return float(model.arc_frame(edge.id).sweep) if arc is None else arc[3]
-
-
-def _radius(model, edge) -> float:
-    arc = _close_arc(model, edge)
-    return float(model.arc_frame(edge.id).radius) if arc is None else float(np.linalg.norm(arc[1]))
-
-
-def _harmonic(model, edge, normal, origin, own=False):
+def _harmonic(model, edge, normal, origin):
     """The arguments of ``_harmonic_heights`` for an arc or elliptic arc, ``None`` for a straight one."""
 
     def height(point):
@@ -149,8 +140,7 @@ def _harmonic(model, edge, normal, origin, own=False):
             return None
         centre, radial, _radius_square, axis, axis_square = circle
         return (height(centre), exact_dot(normal, radial), exact_dot(normal, exact_cross(axis, radial)),
-                1 / axis_square, 0.0, _sweep(model, edge) if own else float(model.arc_frame(edge.id).sweep),
-                height(points[0]), height(points[2]))
+                1 / axis_square, 0.0, float(model.arc_frame(edge.id).sweep), height(points[0]), height(points[2]))
     # Evaluation reads the stored angles, so a reversed copy needs nothing more.
     first, last = curve.evaluate((0.0, 1.0))
     return (height(curve.center), exact_dot(normal, exact_vector(curve.u_vector)),
@@ -158,19 +148,18 @@ def _harmonic(model, edge, normal, origin, own=False):
             float(curve.start_angle), float(curve.sweep_angle), height(first), height(last))
 
 
-def _heights(model, edge, normal, origin, own=False):
+def _heights(model, edge, normal, origin):
     if type(edge.curve) is Spline:
         return _spline_heights(model._spline_points(edge), normal, origin)  # noqa: SLF001
     if type(edge.curve) in (Arc, EllipticArc):
-        terms = _harmonic(model, edge, normal, origin, own)
+        terms = _harmonic(model, edge, normal, origin)
         return None if terms is None else _harmonic_heights(*terms)
     return None
 
 
-def _distance_along(model, edge, normal, origin, *, own: bool = False):
+def _distance_along(model, edge, normal, origin):
     """The signed distance to the plane as a function of the parameter, from the stored numbers.
 
-    ``own`` takes the parameter of ``_points``, which the kernel's differs from where an arc's points are close.
     Exact but for the last rounding for a spline; for an arc within its
     ``_rounding``. An evaluated point far from the origin is much coarser.
     """
@@ -188,12 +177,6 @@ def _distance_along(model, edge, normal, origin, *, own: bool = False):
             return float(level[0])
 
         return distance
-    arc = _close_arc(model, edge) if own else None
-    if arc is not None:                         # from the start, as in ``_points``: the centre can be far away
-        first = float((exact_dot(normal, exact_vector(arc[0])) - exact_dot(normal, origin)) / length)
-        radial, across = (float(exact_dot(normal, exact_vector(vector)) / length) for vector in arc[1:3])
-        return lambda parameter: first - 2.0 * sin(0.5 * arc[3] * parameter) ** 2 * radial + (
-            sin(arc[3] * parameter) * across)
     constant, cosine, sine_factor, sine_square, start, sweep, _first, _last = _harmonic(model, edge, normal, origin)
     constant, cosine, sine = constant / length, cosine / length, sine_factor * _root(sine_square)[1] / length
 
@@ -204,17 +187,16 @@ def _distance_along(model, edge, normal, origin, *, own: bool = False):
     return distance
 
 
-def plane_contacts(model, edge, normal, origin, tolerance: float, own: bool = False):
+def plane_contacts(model, edge, normal, origin, tolerance: float):
     """``(contacts, clearance)`` of a curve and the plane through ``origin``, or ``None`` for another curve.
 
     The contacts are in parameter order, one for every stretch within
     ``tolerance`` and one for every passage from side to side. ``clearance`` is
     a lower bound of the distance to the plane, zero when there is a contact.
-    ``own`` gives the parameters on the arc of ``_points``.
     """
 
     normal, origin = exact_vector(normal), exact_vector(origin)
-    heights = _heights(model, edge, normal, origin, own)
+    heights = _heights(model, edge, normal, origin)
     if heights is None:
         return None
     length_low, length_high = _root(exact_dot(normal, normal))
@@ -404,13 +386,15 @@ class _Material:
         return np.asarray([[*before[-1, 2:4], *after[0, :2], 0.0, -1.0, 0.0, 0.0, 0.0]])
 
     def _divided(self, edge_id: int, first: float, last: float, pieces: int):
+        from .curved_intersections import _edge_points
+
         edge = self.model.edges[edge_id]
         parameters = np.linspace(first, last, pieces + 1)
-        points = (_points(self.model, edge_id, parameters) - self.origin) @ self.axes.T
+        points = (np.asarray(_edge_points(self.model, edge_id, parameters)) - self.origin) @ self.axes.T
         margin = rounding = 0.0
         if type(edge.curve) not in (Straight, LineRange):
-            rounding = _rounding(self.model, edge, own=True)
-            margin = _bend_bound(self.model, edge, own=True) * ((last - first) / pieces) ** 2 / 8.0 + rounding
+            rounding = _rounding(self.model, edge) + _drift(self.model, edge, self.near)
+            margin = _bend_bound(self.model, edge) * ((last - first) / pieces) ** 2 / 8.0 + rounding
         return np.column_stack((points[:-1], points[1:], np.full(pieces, margin), np.full(pieces, float(edge_id)),
                                 parameters[:-1], parameters[1:],
                                 np.full(pieces, rounding + max(self.share * self.near, rounding))))
@@ -532,47 +516,6 @@ class _Material:
         return float(least[nearest] - rows[nearest, 4]) - rounding - self.rounding, float(where[nearest])
 
 
-def _points(model, edge_id: int, parameters) -> np.ndarray:
-    """Points of a curve within its ``_rounding``, also where an arc's three points lie close together.
-
-    The kernel's own circle through such points is off by far more than that (``_off_circle``).
-    """
-
-    from .curved_intersections import _edge_points
-
-    arc = _close_arc(model, model.edges[edge_id])
-    if arc is None:
-        return _edge_points(model, edge_id, parameters)
-    start, radial, across, sweep = arc
-    angles = sweep * np.asarray(parameters, dtype=float)[:, None]
-    return start - 2.0 * np.sin(0.5 * angles) ** 2 * radial + np.sin(angles) * across
-
-
-def _close_arc(model, edge):
-    """Start, radial, across and sweep of an arc with two of its points within half a radius, else ``None``."""
-
-    if type(edge.curve) is not Arc:
-        return None
-    places = [model.vertex_position(vertex) for vertex in (edge.start, edge.curve.via_vertex, edge.end)]
-    if min(np.linalg.norm(one - other) for one, other in zip(places, (places[1], places[2], places[0]))) >= (
-            0.5 * float(model.arc_frame(edge.id).radius)):
-        return None
-    arc = _exact_arc(*(tuple(map(float, place)) for place in places))
-    return None if arc is None else (places[0], *arc)
-
-
-def _off_circle(model, edge_id: int, tolerance: float) -> bool:
-    """Whether the kernel's circle leaves the one through an arc's three points by over a hundredth of the tolerance."""
-
-    from .curved_intersections import _edge_points
-
-    if _close_arc(model, model.edges[edge_id]) is None:
-        return False
-    places = np.linspace(0.0, 1.0, 9)
-    apart = _edge_points(model, edge_id, places) - _points(model, edge_id, places)
-    return not float(np.linalg.norm(apart, axis=1).max()) <= 0.01 * tolerance
-
-
 @lru_cache(maxsize=1024)
 def _exact_arc(start, via, end):
     """From the centre to the start, the same turned by a right angle, and the sweep: each rounded once."""
@@ -590,20 +533,44 @@ def _exact_arc(start, via, end):
             sweep if sweep > 0.0 else sweep + 2.0 * pi)
 
 
-def _rounding(model, edge, *, own: bool = False) -> float:
-    """How far an evaluated point of a curve can be from the one its stored numbers define.
+def _drift(model, edge, tolerance: float) -> float:
+    """How far an evaluated arc can be from the circle through its three points; zero where that is negligible.
 
-    ``own`` is for a point of ``_points``, which is sharper for an arc; the cylinder rule uses the kernel's points.
+    Points close together, or an arc almost straight, leave the evaluated radius and sweep uncertain. The heights take
+    the exact circle and the evaluated sweep, so their distance from the evaluated points counts too. Negligible is
+    what ``_rounding`` allows for, and is besides a thousandth of the tolerance or the rounding of the coordinates.
     """
+
+    if type(edge.curve) is not Arc:
+        return 0.0
+    arc = _exact_arc(*(tuple(map(float, model.vertex_position(vertex))) for vertex in (
+        edge.start, edge.curve.via_vertex, edge.end)))
+    if arc is None:
+        return 0.0
+    from .curved_intersections import _edge_points
+
+    radial, across, sweep = arc
+    places = np.linspace(0.0, 1.0, 9)
+    points = _edge_points(model, edge.id, places)
+    drawn, apart = points - model.vertex_position(edge.start), 0.0
+    for turn in (sweep, float(model.arc_frame(edge.id).sweep)):
+        angles = turn * places[:, None]
+        exact = np.sin(angles) * across - 2.0 * np.sin(0.5 * angles) ** 2 * radial
+        apart = max(apart, float(np.linalg.norm(drawn - exact, axis=1).max()))
+    # Both curves are harmonic, so between the places they are not much farther apart than at them.
+    small = max(1.0e-3 * tolerance, 4.0 * float(np.finfo(float).eps) * float(np.abs(points).max()))
+    return 0.0 if apart <= min(small, _rounding(model, edge)) else 3.0 * apart
+
+
+def _rounding(model, edge) -> float:
+    """How far an evaluated point of a curve can be from the one its stored numbers define."""
 
     curve, eps = edge.curve, float(np.finfo(float).eps)
     if type(curve) is Spline:
         controls = model._spline_points(edge)  # noqa: SLF001
         return max(4.0, 0.5 * len(controls) + 1.0) * eps * float(np.abs(controls).max())
     if type(curve) is Arc:
-        # Counted from the start, a short arc of a large circle has only its own length to round.
-        arc = _close_arc(model, edge) if own else None
-        size = 2.0 * float(model.arc_frame(edge.id).radius) if arc is None else 3.0 * _radius(model, edge) * min(1.0, arc[3])
+        size = 2.0 * float(model.arc_frame(edge.id).radius)
         points = [model.vertex_position(vertex) for vertex in (edge.start, curve.via_vertex, edge.end)]
     else:
         points = [curve.center]
@@ -640,8 +607,9 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     point, and several samples of one such contact become one. Contacts at the
     curve's own ends are left as sampled.
 
-    An arc that the kernel evaluates off its circle (``_off_circle``) is taken
-    on the exact circle throughout, its samples and the reported points too.
+    How far the evaluated arc can be off the circle through its points
+    (``_drift``) counts as rounding: where it could change the answer, that is
+    refused.
     A contact found by the search in the material has its distance to the
     material as residual, not the one to the plane. Its face parameter names
     the foot of the point on the plane, or the nearest place of a chart that
@@ -650,18 +618,20 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
 
     from .curved_intersections import _curve_derivative, _edge_points, _inside_face, _on_patch_side, _support_projection
 
-    own_circle = _off_circle(model, edge_id, tolerance)
     flat = flat_support(model, face_id, tolerance)
     if flat is None:
         return None
     normal, origin, slack = flat
-    result = plane_contacts(model, model.edges[edge_id], normal, origin, tolerance + slack, own_circle)
+    result = plane_contacts(model, model.edges[edge_id], normal, origin, tolerance + slack)
     if result is None:
         return None
     contacts, clearance = result
+    drift = _drift(model, model.edges[edge_id], tolerance)
+    if drift and any(item[3] <= tolerance and not any(entry.lower <= item[0] <= entry.upper for entry in contacts)
+                     for item in candidates):
+        raise CurveTouchRefusal(_OFF_CIRCLE)
     if not contacts:
-        return SettledContacts([] if own_circle else list(candidates), frozenset(), frozenset(),
-                               max(0.0, clearance - slack - tolerance))
+        return SettledContacts(list(candidates), frozenset(), frozenset(), max(0.0, clearance - slack - tolerance))
     plane_origin, origin = origin, np.asarray([float(value) for value in origin])
     scale = max(abs(value) for value in normal)
     unit = np.asarray([float(value / scale) for value in normal])
@@ -670,36 +640,30 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     bounded = _Material.covers(model, face_id)
     material = None
 
-    own_height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin), own=True)
-    height = own_height if own_circle else _distance_along(
-        model, model.edges[edge_id], normal, exact_vector(plane_origin))
-    rounding = _rounding(model, model.edges[edge_id], own=True)
-    evaluate = _points if own_circle else _edge_points
+    height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin))
+    rounding = _rounding(model, model.edges[edge_id]) + drift
 
     def candidate(parameter):
-        point = evaluate(model, edge_id, (parameter,))[0]
+        point = _edge_points(model, edge_id, (parameter,))[0]
         _projected, uv, residual, _normal = _support_projection(model, face_id, point, (), chart)
         return parameter, point, uv, residual
 
     def proved(found):
         """A contact that the search in the material found, with its distance to the material for residual."""
 
-        parameter, _point, uv, residual = found
-        point = _points(model, edge_id, (parameter,))[0]
+        parameter, point, uv, residual = found
         away = material.beside(point, rounding, tolerance)[1]
-        if away == 0.0:
+        if away == 0.0 and not drift:
             if residual > tolerance:            # by rounding only
                 raise CurveTouchRefusal("a proved touch could not be projected on the face")
             return found
         # The search has shown it within tolerance; the distance is an upper bound, which rounding can put above that.
-        return parameter, point, uv, min(float(np.hypot(abs(own_height(parameter)) + slack, away)), tolerance)
+        return parameter, point, uv, min(float(np.hypot(abs(height(parameter)) + slack + drift, away)), tolerance)
 
     def parallel(parameter):
-        tangent = _direction(model, edge_id, parameter) if own_circle else _curve_derivative(model, edge_id, parameter)
+        tangent = _curve_derivative(model, edge_id, parameter)
         return abs(float(tangent @ unit)) <= model.tolerance.angular * float(np.linalg.norm(tangent))
 
-    if own_circle:
-        candidates = [candidate(item[0]) for item in candidates]
     sampled = [item for item in candidates if item[3] <= tolerance]
     kept = [item for item in sampled if not any(entry.lower <= item[0] <= entry.upper for entry in contacts)]
     touches, placed, sides, searched, passed = set(), set(), set(), set(), {}
@@ -710,7 +674,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         nonlocal material
         if abs(height(end)) > tolerance + slack:
             return False
-        point = _points(model, edge_id, (end,))[0]
+        point = _edge_points(model, edge_id, (end,))[0]
         if bounded:
             material = material or _Material(model, face_id, origin, unit, tolerance)
             merge = model.tolerance.merge_length
@@ -765,7 +729,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
                 continue
             # An end off the plate can still be followed by a touch on it: at a turn, or where it comes over the edge.
             farther = [dip for dip in contact.dips if np.linalg.norm(
-                evaluate(model, edge_id, (0.0, 1.0)) - evaluate(model, edge_id, (dip,)), axis=1
+                _edge_points(model, edge_id, (0.0, 1.0)) - _edge_points(model, edge_id, (dip,)), axis=1
             ).min() > model.tolerance.merge_length]
             if not (farther or bounded) or any(
                     at_plate(end) for end in (0.0, 1.0) if end in (contact.lower, contact.upper)):
@@ -799,14 +763,14 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             if not here and any(abs(located[0] - end) < SAMPLE_STEP and at_plate(end) for end in own):
                 continue
             if located[3] > tolerance and (
-                    material.beside(_points(model, edge_id, located[:1])[0], rounding)[0] <= tolerance if bounded
+                    material.beside(_edge_points(model, edge_id, located[:1])[0], rounding)[0] <= tolerance if bounded
                     else _inside_face(model, face_id, located[2], loops)):
                 raise CurveTouchRefusal("a proved crossing could not be projected on the face")
             kept.append(located)
             continue
         sample = single[0] if single and parallel(single[0]) else None
         parameter = _touch_in_material(model, edge_id, contact.parameter if sample is None else sample,
-                                       contact, material, own_height, candidate, tolerance, slack)
+                                       contact, material, height, candidate, tolerance, slack)
         if parameter is None:
             searched.add((contact.lower, contact.upper))
             continue
@@ -831,16 +795,16 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             continue
         group = [one for one in group if (one.lower, one.upper) not in searched]
         starts = [(end, one) for one in group if one.at_end for end in (0.0, 1.0)
-                  if end in (one.lower, one.upper) and abs(height(end)) <= tolerance + slack]
+                  if end in (one.lower, one.upper) and abs(height(end)) <= tolerance + slack + drift]
         starts += [(passed[id(one)] if id(one) in passed else _passage(height, one.lower, one.upper), one)
                    for one in group if one.crossing]
         if starts:
             material = material or _Material(model, face_id, origin, unit, tolerance)
         for start, one in starts:
             if not (one.alone or one.dips) and _goes_by(
-                    model, edge_id, start, one, material, own_height, tolerance, slack):
+                    model, edge_id, start, one, material, height, rounding, tolerance, slack):
                 continue
-            parameter = _touch_in_material(model, edge_id, start, one, material, own_height, candidate, tolerance,
+            parameter = _touch_in_material(model, edge_id, start, one, material, height, candidate, tolerance,
                                            slack)
             if parameter is None:
                 continue
@@ -849,6 +813,25 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             sides.add(parameter)
             break
     kept.sort(key=lambda item: item[0])
+    if drift:
+        accepted = [item for item in kept if item[3] <= tolerance and (item[0] in placed | sides or _inside_face(
+            model, face_id, item[2], loops) or item[0] in (0.0, 1.0) and _on_patch_side(model, face_id, item[2], loops))]
+        ends = [end for end in (0.0, 1.0) if any(end in (one.lower, one.upper) and one.at_end for one in contacts)]
+        if not bounded and (rounding > tolerance or any(candidate(end)[3] > tolerance for end in ends)):
+            raise CurveTouchRefusal(_OFF_CIRCLE)
+        for item in accepted:
+            if bounded and item[0] not in placed | sides:
+                material = material or _Material(model, face_id, origin, unit, tolerance)
+                if np.hypot(item[3], material.beside(item[1], rounding, tolerance)[1]) > tolerance:
+                    raise CurveTouchRefusal(_OFF_CIRCLE)
+            if item[0] in touches or item[0] in (0.0, 1.0):
+                continue
+            # Its kind goes by the direction there and by whether it is the curve's end.
+            tangent = _curve_derivative(model, edge_id, item[0])
+            speed = float(np.linalg.norm(tangent))
+            if abs(abs(float(tangent @ unit)) - model.tolerance.angular * speed) <= 20.0 * drift or abs(
+                    min(item[0], 1.0 - item[0]) - parameter_tolerance) * speed <= drift:
+                raise CurveTouchRefusal(_OFF_CIRCLE)
     return SettledContacts(kept, frozenset(touches), frozenset(placed | sides), np.inf, frozenset(sides))
 
 
@@ -860,15 +843,16 @@ def _leaves_beside(model, edge_id, face_id, unit, end, back, tolerance, limit) -
     """
 
     from ._curve_quadric_contacts import CurveQuadricRefusal, _Sides
+    from .curved_intersections import _edge_points
     edge = model.edges[edge_id]
-    bend, rounding = _bend_bound(model, edge, own=True), _rounding(model, edge, own=True)
+    bend, rounding = _bend_bound(model, edge), _rounding(model, edge) + _drift(model, edge, tolerance)
     pieces = 1 + ceil((bend / limit) ** 0.5 * abs(back - end))
     if rounding > 0.075 * limit or pieces > 500:
         return True
     sides = _Sides(model, face_id, None, tolerance)
     axes = np.linalg.svd(unit[None])[2][1:].T
     places = np.linspace(end, back, pieces + 1)
-    points = _points(model, edge_id, places)
+    points = _edge_points(model, edge_id, places)
     off = bend * (abs(back - end) / pieces) ** 2 / 8.0 + rounding
     for one, other in zip(points, points[1:]):
         try:
@@ -914,20 +898,22 @@ def _passage(height, lower: float, upper: float) -> float:
             upper = middle
 
 
-def _goes_by(model, edge_id, start, contact, material, height, tolerance, slack) -> bool:
+def _goes_by(model, edge_id, start, contact, material, height, rounding, tolerance, slack) -> bool:
     """Whether the curve is out of the tolerance of the plane before it can get from ``start`` to the material.
 
     Quick to see for a curve that goes through the plane well beside the face. The height must be monotone either side
     of ``start`` within the stretch, so not for one of several passages in a stretch, nor for an end with dips.
     """
 
+    from .curved_intersections import _edge_points
+
     edge = model.edges[edge_id]
-    near = material.beside(_points(model, edge_id, (start,))[0], _rounding(model, edge, own=True))[0]
+    near = material.beside(_edge_points(model, edge_id, (start,))[0], rounding)[0]
     reach = (near - tolerance) / _speed_bound(model, edge)
     if reach <= 0.0:
         return False
     ends = [end for end in (max(start - reach, contact.lower), min(start + reach, contact.upper)) if end != start]
-    spread = slack if type(edge.curve) is Spline else slack + _rounding(model, edge, own=True)
+    spread = slack if type(edge.curve) is Spline else slack + rounding
     return all(abs(height(end)) > tolerance + spread for end in ends)
 
 
@@ -943,14 +929,17 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
     space of each piece instead of its height and its distance in the plane.
     """
 
-    edge, band = model.edges[edge_id], tolerance + slack
-    rounding = _rounding(model, edge, own=True)
+    from .curved_intersections import _edge_points
+
+    edge = model.edges[edge_id]
+    drift = _drift(model, edge, tolerance)
+    band, rounding = tolerance + slack + drift, _rounding(model, edge) + drift
 
     def reached(parameter):
-        _low, high = material.beside(_points(model, edge_id, (parameter,))[0], rounding)
+        _low, high = material.beside(_edge_points(model, edge_id, (parameter,))[0], rounding)
         away = abs(height(parameter))
-        return float(np.hypot(away + slack, high)) <= tolerance or (
-            high == 0.0 and away <= band and candidate(parameter)[3] <= tolerance)
+        return float(np.hypot(away + slack + drift, high)) <= tolerance or (
+            high == 0.0 and not drift and away <= band and candidate(parameter)[3] <= tolerance)
 
     if reached(touch):
         return touch
@@ -966,13 +955,13 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
             else:
                 far = middle
         ends.append(far)
-    bend, bends = _bend_bound(model, edge, own=True), _bends(model, edge)
+    bend, bends = _bend_bound(model, edge), _bends(model, edge)
     pending, undecided = [(0.0, *ends)], False
     for _ in range(1000):
         if not pending:
             break
         _order, lower, upper = heappop(pending)
-        first, last = _points(model, edge_id, (lower, upper))
+        first, last = _edge_points(model, edge_id, (lower, upper))
         share = (upper - lower) ** 2 / 8.0
         off = bend * share + rounding
         one, other = height(lower), height(upper)
@@ -1008,24 +997,15 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
     return None
 
 
-def _direction(model, edge_id: int, parameter: float):
-    """The derivative of an arc of ``_points`` with two points close together."""
-
-    _start, radial, across, sweep = _close_arc(model, model.edges[edge_id])
-    return sweep * (np.cos(sweep * parameter) * across - np.sin(sweep * parameter) * radial)
-
-
 def _bends(model, edge):
     """Vectors of which one, in every direction, reaches as far as the second derivative anywhere."""
 
     if type(edge.curve) is not Spline:
         # It is sweep^2 (cos(x) u + sin(x) v), and no direction sees more of that than root 2 of u or of v.
-        arc = _exact_arc(*(tuple(map(float, model.vertex_position(vertex))) for vertex in (
-            edge.start, edge.curve.via_vertex, edge.end))) if type(edge.curve) is Arc else (
-                edge.curve.u_vector, edge.curve.v_vector, edge.curve.sweep_angle)
-        if arc is None:
-            return _bend_bound(model, edge, own=True) * 3.0 ** 0.5 * np.eye(3)
-        return 2.0 ** 0.5 * (1.0 + 1.0e-9) * arc[2] ** 2 * np.asarray(arc[:2], dtype=float)
+        frame = model.arc_frame(edge.id) if type(edge.curve) is Arc else None
+        one, other, sweep = (edge.curve.u_vector, edge.curve.v_vector, edge.curve.sweep_angle) if frame is None else (
+            frame.radius * frame.e1, frame.radius * frame.e2, frame.sweep)
+        return 2.0 ** 0.5 * (1.0 + 1.0e-9) * sweep ** 2 * np.asarray((one, other), dtype=float)
     controls = np.asarray(model._spline_points(edge))  # noqa: SLF001
     degree = len(controls) - 1
     if degree < 2:
@@ -1041,13 +1021,13 @@ def _speed_bound(model, edge) -> float:
         controls = model._spline_points(edge)  # noqa: SLF001
         bound = (len(controls) - 1) * float(np.linalg.norm(np.diff(controls, axis=0), axis=1).max())
     elif type(curve) is Arc:
-        bound = _radius(model, edge) * abs(_sweep(model, edge))
+        bound = float(model.arc_frame(edge.id).radius) * abs(float(model.arc_frame(edge.id).sweep))
     else:
         bound = abs(curve.sweep_angle) * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
     return max(bound * (1.0 + 1.0e-9), float(np.finfo(float).tiny))
 
 
-def _bend_bound(model, edge, *, own: bool = False) -> float:
+def _bend_bound(model, edge) -> float:
     """At least the length of the second derivative with respect to the edge parameter, everywhere."""
 
     curve = edge.curve
@@ -1058,8 +1038,7 @@ def _bend_bound(model, edge, *, own: bool = False) -> float:
             np.linalg.norm(np.diff(controls, 2, axis=0), axis=1).max())
     elif type(curve) is Arc:
         frame = model.arc_frame(edge.id)
-        bound = _radius(model, edge) * _sweep(model, edge) ** 2 if own else (
-            float(frame.radius) * float(frame.sweep) ** 2)
+        bound = float(frame.radius) * float(frame.sweep) ** 2
     else:
         bound = curve.sweep_angle ** 2 * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
     return bound * (1.0 + 1.0e-9)
