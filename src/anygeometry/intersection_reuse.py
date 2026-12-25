@@ -22,8 +22,8 @@ Hidden inputs, one by one:
 
 * Context variables of the package (R4 trims and angular patches, R3 stations, stored ruling join, junction bounds,
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
-  added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch or a
-  warning filter, nothing is reused or stored from there on.
+  added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
+  warning filter or the NumPy error state, nothing is reused or stored from there on.
 * Tolerance policy, the seam-retry switch and the NumPy error state are part of every key.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
@@ -319,6 +319,12 @@ def _warnings_raise():
     return any(item[0] == "error" and item[2].__module__.partition(".")[0] in issuers for item in filters)
 
 
+def _callback_settings():
+    """What a cancellation callback could change besides context variables. NumPy before 2 keeps its error state in the
+    thread, not in the context."""
+    return _switches(), _warnings_raise(), np.geterr()
+
+
 def _ineligible(model, policy, mode, native):
     """Why this call calculates everything, or None."""
     from .tolerance import TolerancePolicy
@@ -329,8 +335,9 @@ def _ineligible(model, policy, mode, native):
     if native is not None:
         return "planning in a preparation epoch"
     if type(model.tolerance) is not TolerancePolicy or any(
-            type(getattr(model.tolerance, item.name)) is not float for item in fields(TolerancePolicy)):
-        return "a tolerance policy of another type"
+            type(value) is not float or not math.isfinite(value)
+            for value in (getattr(model.tolerance, item.name) for item in fields(TolerancePolicy))):
+        return "a tolerance policy of another type or with a value that is not finite"
     active = _active_context()
     if active is not None:
         return f"the context variable {active}"
@@ -538,7 +545,7 @@ class _Session:
         self.interrupted = None
         self.counts = {kind: [0, 0, 0] for kind in KINDS}
         self.switches = _switches()
-        self.settings = self.switches, _warnings_raise()
+        self.settings = _callback_settings()
         self.environment = self._environment()
         self.domains = {}                        # face id -> (domain, digest or None, ids of its objects)
         self.curves = {}                         # id of a curve -> (curve, digest or None)
@@ -553,7 +560,7 @@ class _Session:
         before = contextvars.copy_context()
         cancelled = bool(callback())
         if self.interrupted is None and (
-                contextvars.copy_context() != before or (_switches(), _warnings_raise()) != self.settings):
+                contextvars.copy_context() != before or _callback_settings() != self.settings):
             self.interrupted = "the cancellation callback changed a planning setting"
         return cancelled
 

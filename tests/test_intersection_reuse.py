@@ -620,6 +620,29 @@ def test_another_object_is_refused(bad):
         plan_intersections(GeometryModel(), (), policy="connect", reuse=bad)
 
 
+def test_a_callback_that_changes_the_numpy_error_state_ends_reuse(monkeypatch):
+    """NumPy before 2 keeps that state in the thread, where comparing contexts does not see the change."""
+    monkeypatch.setattr(reuse.contextvars, "copy_context", lambda: None)
+    model, _ = _panel()
+    store = IntersectionReuse()
+
+    def check():
+        np.seterr(divide="raise")
+        return False
+    with np.errstate(divide="ignore"):
+        plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check), reuse=store)
+    assert "callback" in store.report.declined and len(store) == 0
+
+
+def test_a_tolerance_that_is_no_finite_number_is_left_to_the_planner():
+    model, _ = _panel()
+    tolerance = TolerancePolicy()
+    object.__setattr__(tolerance, "length", float("nan"))
+    assert reuse._ineligible(model, IntersectionBatchPolicy(), "exact", None) is None
+    model._tolerance = tolerance
+    assert "tolerance" in reuse._ineligible(model, IntersectionBatchPolicy(), "exact", None)
+
+
 def test_cancellation_is_polled_with_a_full_store():
     model, _ = _panel()
     store = IntersectionReuse()
