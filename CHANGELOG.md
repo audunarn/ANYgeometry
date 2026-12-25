@@ -11,9 +11,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   a contact as close to the rim was missed. This concerned straight members, arcs and splines alike. A plate without a
   stored plane, whose chart can fold out over a round notch, no longer counts a place in the notch as plate.
   A `Straight` edge at such a face is now settled like a curve: contacts within tolerance of a side are found, with the
-  diagnostic `plate_contact_within_tolerance`. So are those of an arc that ends there and is drawn off its circle (see
-  below), which has no search at the sides. Contacts between a round outer side and its chords carry that diagnostic too:
-  the connection planner still goes by the chords, and connecting such a member attaches it or stops with an error.
+  diagnostic `plate_contact_within_tolerance`. A `LineRange` edge and an arc that is drawn off its circle (see below)
+  have no search at the sides: their samples there go by the tolerance, with the same diagnostic. Contacts between a
+  round outer side and its chords carry it too: the connection planner still goes by the chords, and connecting such a
+  member attaches it or stops with an error.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
   certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage

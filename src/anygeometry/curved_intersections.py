@@ -2360,6 +2360,9 @@ def qualified_curve_face(
             diagnostics=(CURVE_PLANE_CONTACT_REFUSED, str(error)),
             boxes=count,
         )
+    if settled is None and isinstance(trim_loops, FlatTrim):
+        # A curve of another kind, a `LineRange` or NURBS edge for one, has no search at the sides: its samples decide.
+        trim_loops.within = tolerance
     touches, placed = (frozenset(), frozenset()) if settled is None else (settled.touches, settled.placed)
     if settled is not None:
         candidates = settled.candidates

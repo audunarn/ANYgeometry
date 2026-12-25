@@ -18,6 +18,7 @@ from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
+from anygeometry.line_ranges import LineRange
 
 KINDS = ("line end", "line through", "arc end", "arc through", "bilge end", "spline end", "spline through")
 
@@ -252,3 +253,19 @@ def test_plate_with_a_spline_side():
             edge = model.add_line(model.add_point(*map(float, at)), model.add_point(*map(float, at + along)))
             result = query_intersection(model, ("edge", edge), ("face", face))
             assert result.classified and bool(result.components) == (out < 1e-8), out
+
+
+@pytest.mark.parametrize("shape", ("hole", "round plate"))
+def test_line_range_edge_has_the_contacts_of_a_straight_one(shape):
+    """Its contacts are not proved against the plane, so that its samples go by the tolerance."""
+
+    for angle in np.linspace(0.1, 6.1, 5):
+        for out in (0.0, 3e-10, 5e-9, -5e-9, 3e-8, 1e-6):
+            model, face = _plate(shape, 1.0, 4)
+            distance = 1 - out if shape == "hole" else 1 + out
+            ends = [(distance * math.cos(angle), distance * math.sin(angle), 0.0)]
+            ends.append((ends[0][0] + 0.1, ends[0][1], 1.0))
+            edge = model.add_curve(*(model.add_point(*end) for end in ends), LineRange(*ends))
+            result = query_intersection(model, ("edge", edge), ("face", face))
+            assert result.classified and bool(result.components) == (out <= 1e-8), (angle, out)
+            assert out <= 0 or not result.components or "plate_contact_within_tolerance" in result.diagnostics

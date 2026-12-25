@@ -549,8 +549,8 @@ class FlatTrim(tuple):
     The polygons cut the corners of such a side, by up to 0.5 % of its radius for a half circle. ``material`` divides
     its chords near the point instead. That holds for a topology patch too: its chart folds out over a notch, so that
     a place in the unit square need not be on the face. A side itself is material, however its points are rounded.
-    ``within`` is the tolerance for a pair that has no search at the sides (``_drawn_off``), else zero: ``settle``
-    decides there.
+    ``within`` is the tolerance for a pair that has no search at the sides (``_drawn_off``, or a curve that ``settle``
+    does not take), else zero: ``settle`` decides there.
     """
 
     material: _Material
