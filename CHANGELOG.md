@@ -4,6 +4,35 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
+  certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
+  about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage
+  through its plane, the distance in space to the closed face now decides. Also found: a curve that ends beside a side
+  and comes within tolerance of it further on, and a curve that goes through the plane beside a side and grazes it.
+  This holds for rounded bilge arcs that end on a side too; what already had a contact there keeps its answer. On a plate
+  with a round outer side it also finds the contacts just inside that side, in the strip that the chords of the trim cut
+  off (up to about 0.2 % of the radius). Such a contact carries the diagnostic `plate_contact_within_tolerance`:
+  connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
+  instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
+  of its coordinates, of the radius of an arc or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
+  long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
+  tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
+  `disjoint`.
+- **Changed result:** a contact of a curve beside a flat face, within tolerance of its material, now has the distance to
+  the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
+  holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
+  which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
+- **Known fault, not changed:** some arcs are drawn a little off the circle through their three points: very flat ones,
+  and some with two points very close together. Near the origin that is counted from about 2.3e-13 on: some arcs with a
+  radius over 500 units and all over about 1000 (a rise of 1/500 of a span of 20), not ordinary camber. Farther than 64
+  units out it starts at a radius of about 16 times the largest coordinate. Such an arc
+  keeps the answers it had against a flat face: at a side of the plate it can still be certified `disjoint` though it
+  is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
+  plate with a side that is drawn off its circle by more than the margin of that side. Both are judged at nine places
+  along the arc and by its radius, not by a proven bound: an arc or side that is slightly over the limit only between
+  those places is treated as any other, and gets the new answer.
+- Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
+  within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - **Changed result:** the area of a loop across the seam of a full-turn `Cylinder` or `Cone` chart is right. Neighbouring
   edges could be read on different copies of the chart; `MaterialDomain.area_loop` was then off by a multiple of the
   height, at times with the wrong sign, and `arrange_material` answered with a wrong area or refused the face ("hole
@@ -28,9 +57,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   one direction and not in the other, and so are those of a curve that comes back later. Beside a hole or a side the distance to the material counts only when all
   sides of the face are lines, `LineRange`s, splines, arcs or elliptic arcs; otherwise only the height does. Where
   that distance would take too long to find, the second contact is reported.
-  Two kinds of contact past a hole or notch are still missed, as before: one on a curve that has not left the
-  tolerance of the plane when it gets there, and one of a curve that goes through the plane just beside the face and
-  only grazes its edge.
+  One kind of contact past a hole or notch is still missed, as before: that of a curve that has not left the tolerance
+  of the plane when it gets there.
 - The side of an edge on which the material of a trimmed `Cylinder` face lies is proved faster on faces with many
   boundary edges. An edge certainly apart from the whole step to the test point, in height or in angle, is told by
   comparing kept boxes of the edges instead of by an exact walk each time, so the long first step is also used on such

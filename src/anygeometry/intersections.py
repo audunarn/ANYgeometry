@@ -11,6 +11,7 @@ from uuid import UUID
 
 import numpy as np
 
+from ._curve_plane_contacts import PLATE_CONTACT_WITHIN_TOLERANCE
 from .curves import Arc, Spline, Straight, arc_frame
 from .curved_intersections import (
     qualified_curve_curve,
@@ -3982,7 +3983,6 @@ def _straight_contact_result(geometry, face_id, start, end, found, tolerance, to
 
 _BINARY64_EPSILON = float(np.finfo(float).eps)
 PLATE_CONTACT_UNDECIDED = "plate_contact_within_tolerance_undecided"
-PLATE_CONTACT_WITHIN_TOLERANCE = "plate_contact_within_tolerance"
 
 
 def _clip_segment_to_face(geometry: GeometryModel, face_id: int, start, end, length: float, beyond
@@ -4193,8 +4193,9 @@ def _query_member_material(
                             CURVE_QUADRIC_CONTACT_REFUSED}.isdisjoint(local.diagnostics):
                         face_without_inverse = True
                     continue
-                if CURVE_TOUCHES_FLAT_FACE in local.diagnostics:
-                    touch = tuple(dict.fromkeys((*touch, CURVE_TOUCHES_FLAT_FACE)))
+                for item in (CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE):
+                    if item in local.diagnostics:
+                        touch = tuple(dict.fromkeys((*touch, item)))
                 if CURVE_QUADRIC_CONTACT_SAMPLED in local.diagnostics:
                     sampled = (CURVE_QUADRIC_CONTACT_SAMPLED,)
                 for index,component in enumerate(local.components):
@@ -4957,17 +4958,30 @@ def _touches_placed_once(geometry, result: IntersectionResult, batch_plan) -> bo
     return not placed
 
 
-def _left_loose(geometry, member_id: int, components) -> bool:
-    """Whether some contact of a member with a plate has no attachment, or a stretch has them for a part only."""
+def _left_loose(geometry, member_id: int, material, components, *, member_first: bool) -> bool:
+    """Whether some contact of a member with a plate has no attachment to that plate, or a stretch only in part."""
+
+    resolved = geometry.resolve_handle(material).resolved
+    faces = {item.id for item in resolved if item.kind == "face"}
+    sheets = {item.id for item in resolved if item.kind == "sheet"}
+    faces.update(geometry.face_uses[use].face_id for sheet in sheets for use in geometry.sheets[sheet].face_use_ids)
+
+    def on_plate(item):
+        kind, target = item.target_kind.value, item.target_id
+        return (kind == "face" and target in faces or kind == "sheet" and target in sheets
+                or kind == "edge" and not faces.isdisjoint(geometry.faces_using_edge(target))
+                or kind == "vertex" and any(target in (geometry.edges[side.edge].start, geometry.edges[side.edge].end)
+                                            for face in faces for loop in (geometry.faces[face].loop,
+                                                                           *geometry.faces[face].holes) for side in loop))
 
     length = sum(geometry.edge_length(geometry.member_edge_uses[use].edge_id)
                  for use in geometry.members[member_id].edge_use_ids)
     slack = 4.0 * geometry.tolerance.merge_length / length
     attached = sorted((item.member_range.start, item.member_range.end) for item in geometry.attachments.values()
-                      if item.source_kind == "member" and item.source_id == member_id)
+                      if item.source_kind == "member" and item.source_id == member_id and on_plate(item))
     for component in components:
-        place = component.first_parameter_range
-        low, high = (place.lower, place.upper) if place is not None else component.first_parameter * 2
+        place = _range_from_component(component, first=member_first)
+        low, high = place.start, place.end
         reached = low if any(start <= low + slack and end >= low - slack for start, end in attached) else -math.inf
         for start, end in attached:
             if start <= reached + slack:
@@ -7264,8 +7278,8 @@ def apply_imprint(
             def accept(candidate):
                 # The planner has its own tolerant decisions and may not connect such a contact: never leave the
                 # member loose without a word.
-                member = plan.first_parent if plan.first_parent.kind == "member" else plan.second_parent
-                if _left_loose(candidate, member.id, plan.result.components):
+                member, plate, member_first = _member_and_target(plan)
+                if _left_loose(candidate, member.id, plate, plan.result.components, member_first=member_first):
                     raise GeometryError("member meets a plate within tolerance and the connection planner does not "
                                         "place that contact")
         application = apply_intersections(geometry,plan.batch_plan,policy=normalized_policy,_accept=accept)

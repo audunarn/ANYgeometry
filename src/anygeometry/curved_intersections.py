@@ -45,7 +45,7 @@ from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, Rule
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
-    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, CurveTouchRefusal, settle)
+    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE, CurveTouchRefusal, settle)
 from ._curve_quadric_contacts import (
     CURVE_QUADRIC_CONTACT_REFUSED, CURVE_QUADRIC_CONTACT_SAMPLED, MAX_DEGREE, CurveQuadricBoxRefusal,
     CurveQuadricRefusal, quadric_contacts)
@@ -1513,6 +1513,19 @@ def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, .
     return not any(_point_in_polygon(uv, hole) for hole in polygons[1:])
 
 
+def _on_patch_side(model, face_id: int, uv, loops) -> bool:
+    """Whether ``uv`` is on the upper or right side of a topology patch, which ray parity leaves out.
+
+    Its outer loop is exactly the closed unit square (see _support_trim_loops). Keeps the usual hole exclusions.
+    """
+
+    target = model.faces[face_id]
+    return (isinstance(target.surface, CoonsSurface) and not target.surface.has_boundaries
+            and len(target.corners) == 4 and 0.0 <= uv[0] <= 1.0 and 0.0 <= uv[1] <= 1.0
+            and (uv[0] == 1.0 or uv[1] == 1.0)
+            and not any(_point_in_polygon(uv, hole) for hole in loops[1:]))
+
+
 def _query_trim(model, face_id: int):
     """Certified membership binding for a Cylinder/Cone face (R4 E4), else None."""
     from .r4_query_trim import QueryTrim, applies
@@ -2359,15 +2372,7 @@ def qualified_curve_face(
             return refused if sampled_only else _query_trim_refused(
                 edge, face, tolerance, "curve_surface_subdivision", error)
         if not inside and query_trim is None and candidate[0] in (0.0, 1.0):
-            # Ray parity is half-open at the upper and right sides. The
-            # topology Coons outer loop is exactly the closed unit square
-            # (see _support_trim_loops). Keep the usual hole exclusions.
-            target = model.faces[face.id]
-            uv = candidate[2]
-            if (isinstance(target.surface, CoonsSurface) and not target.surface.has_boundaries
-                    and len(target.corners) == 4 and 0.0 <= uv[0] <= 1.0 and 0.0 <= uv[1] <= 1.0
-                    and (uv[0] == 1.0 or uv[1] == 1.0)):
-                inside = not any(_point_in_polygon(uv, hole) for hole in trim_loops[1:])
+            inside = _on_patch_side(model, face.id, candidate[2], trim_loops)
         if not inside:
             continue
         if unique and abs(candidate[0] - unique[-1][0]) <= parameter_tolerance:
@@ -2399,6 +2404,8 @@ def qualified_curve_face(
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
     result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
+    if settled is not None and any(item[0] in settled.sides for item in unique):
+        result = replace(result, diagnostics=(*result.diagnostics, PLATE_CONTACT_WITHIN_TOLERANCE))
     if not sampled_only:
         return result
     if not result.classified:
