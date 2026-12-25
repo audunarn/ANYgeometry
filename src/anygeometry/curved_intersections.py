@@ -1509,7 +1509,7 @@ def _support_trim_loops(model, face_id: int) -> tuple[np.ndarray, ...]:
 
 def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, ...] | None = None, point=None) -> bool:
     if point is not None and isinstance(loops, FlatTrim):
-        return loops.holds(uv, point)
+        return loops.holds(point)
     polygons = _support_trim_loops(model, face_id) if loops is None else loops
     if not polygons or not _point_in_polygon(uv, polygons[0]):
         return False

@@ -7,10 +7,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius
-  inside the opening, was certified as touching the plate; on a plate with a round outer side a contact as close to the
+  inside the opening (for a half circle a side), was certified as touching the plate; on a plate with a round outer side a contact as close to the
   rim was missed. This concerned straight members, arcs and splines alike. A straight edge at such a face is now settled
   like a curve: contacts within tolerance of a side are found, with the diagnostic `plate_contact_within_tolerance`.
-  So do contacts between a round outer side and its chords carry it: the connection planner still goes by the chords, and
+  A plate without a stored plane whose chart folds out over a round notch no longer counts a place in the notch as plate.
+  Contacts between a round outer side and its chords carry that diagnostic too: the connection planner still goes by the chords, and
   connecting such a member attaches it or stops with an error.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
   certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:

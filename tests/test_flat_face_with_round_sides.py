@@ -1,6 +1,7 @@
 """A flat face ends at its round sides, not at the chords of the sampled trim polygon (owner decision 290).
 
-The polygon has 16 chords a side, so it lies up to 0.5 % of the radius inside a round hole's rim or a round plate's.
+The polygon has 16 chords a side, so it lies up to 0.5 % of the radius (for a half circle a side) inside a round hole's
+rim or a round plate's.
 The expected answers come from the distance to the circle or ellipse itself.
 """
 from __future__ import annotations
@@ -174,3 +175,46 @@ def test_curve_in_the_plane_across_a_round_hole_stops_at_the_rim():
         spans = [(-1 + 2 * item.first_parameter_range.lower, -1 + 2 * item.first_parameter_range.upper)
                  for item in result.components]
         assert np.allclose(spans, [(-1, -rim), (rim, 1)], atol=1e-7)
+
+
+def _notched(corners, place=lambda *at: at):
+    """A plate without a stored plane, with a round notch of radius 1. With these corners its patch folds over the notch.
+
+    The kernel takes the four sharpest turns for corners. Here six are equal, so that rounding chooses.
+    """
+
+    model = GeometryModel()
+    places = [(-1, 0), (0, 1), (1, 0), (3, 0), (3, 3), (-3, 3), (-3, 0)]
+    points = [model.add_point(*place(*at, 0)) for at in places]
+    lines = [model.add_line(one, other) for one, other in zip(points[2:], points[3:] + points[:1])]
+    return model, model.add_face([model.add_arc(*points[:3]), *lines], corners=corners)
+
+
+@pytest.mark.parametrize("corners", ((0, 1, 4, 5), (0, 3, 4, 5), (1, 2, 3, 4)))
+def test_member_through_an_open_notch_does_not_meet_the_plate(corners):
+    wrong = []
+    for angle in (0.6, 1.2, 1.9, 2.6):
+        for out, there in ((-1e-6, True), (1e-6, False), (1e-3, False), (0.1, False)):
+            model, face = _notched(corners)
+            at = (1 - out) * math.cos(angle), (1 - out) * math.sin(angle)
+            edge = model.add_line(model.add_point(*at, -1), model.add_point(*at, 1))
+            result = query_intersection(model, ("edge", edge), ("face", face))
+            if result.classified and bool(result.components) != there:
+                wrong.append((angle, out))
+    assert not wrong
+
+
+@pytest.mark.parametrize("shift, turn, at", (
+    ((0, 0, 0), (-1, 1), (-3, 0.7)), ((0, 0, 0), (-1, -1), (-3, 0.7)), ((1.37, -2.6, 0.9), (-1, 1), (-3, 0.7)),
+    ((1.37, -2.6, 0.9), (1, -1), (0.7, 3)), ((1.37, -2.6, 0.9), (1, 1), (math.cos(1), math.sin(1)))))
+def test_arc_that_ends_on_a_side_of_a_notched_plate_is_attached(shift, turn, at):
+    """Rounding must not decide on which side of the side the end is: a side is material."""
+
+    def place(x, y, z):
+        return shift[0] + turn[0] * x, shift[1] + turn[1] * y, shift[2] + z
+
+    model, face = _notched((1, 2, 3, 4), place)
+    member = model.add_member([model.add_arc(*(model.add_point(*place(at[0] + x, at[1] + y, z)) for x, y, z in (
+        (0, 0, 0), (0.12, -0.03, 0.35), (0.14, 0.07, 0.7))))])
+    apply_imprint(model, plan_imprint(model, ("member", member), ("face", face), policy="connect"), policy="connect")
+    assert len(model.attachments) == 1

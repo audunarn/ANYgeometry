@@ -431,13 +431,6 @@ class _Material:
                     start = row + 1
                 self.loops[index] = np.vstack((*parts, rows[start:]))
 
-    def holds(self, point, index: int) -> bool:
-        """Whether a point's foot in the plane is inside a loop, as nearly as its chords are divided."""
-
-        here = self.axes @ (point - self.origin)
-        self._refine(here)
-        return _surrounds(self.loops[index], here)
-
     def beside(self, point, rounding: float, within: float = 0.0) -> tuple[float, float]:
         """Lower and upper bound of the distance from a point's foot in the plane to the material.
 
@@ -553,18 +546,15 @@ def _exact_arc(start, via, end):
 class FlatTrim(tuple):
     """The trim polygons of a flat face with a curved side, asked by the point in space.
 
-    The polygons cut the corners of such a side by up to 0.5 % of its radius. ``material`` divides its chords near the
-    point instead. The outer loop of a topology patch is its unit square and stays.
+    The polygons cut the corners of such a side, by up to 0.5 % of its radius for a half circle. ``material`` divides
+    its chords near the point instead. That holds for a topology patch too: its chart folds out over a notch, so that
+    a place in the unit square need not be on the face. A side itself is material, however its points are rounded.
     """
 
     material: _Material
-    patch: bool
 
-    def holds(self, uv, point) -> bool:
-        from .curved_intersections import _point_in_polygon
-
-        outer = _point_in_polygon(uv, self[0]) if self.patch else self.material.holds(point, 0)
-        return outer and not any(self.material.holds(point, index) for index in range(1, len(self)))
+    def holds(self, point) -> bool:
+        return self.material.beside(point, 0.0)[0] <= 0.0
 
 
 def flat_trim(model, face_id: int, loops, tolerance: float):
@@ -579,7 +569,6 @@ def flat_trim(model, face_id: int, loops, tolerance: float):
     if flat is None:
         return loops
     trim = FlatTrim(loops)
-    trim.patch = type(face.surface) is CoonsSurface
     trim.material = _Material(model, face_id, *_float_plane(flat), tolerance)
     return trim
 
