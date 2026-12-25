@@ -4,6 +4,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `extract_model_closure(..., model_id=...)` names the working model's UUID, so that two processes extracting
+  the same source state get the same working document and one can adopt the intersection plan the other made. Without it
+  every extraction still gets a random UUID.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
   certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage

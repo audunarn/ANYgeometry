@@ -1,4 +1,8 @@
 """A named working model: equal documents in two processes, so a plan can be handed over."""
+import json
+import os
+import subprocess
+import sys
 from uuid import UUID, uuid4
 
 import pytest
@@ -48,6 +52,18 @@ def test_named_extractions_are_the_same_document_also_from_a_reloaded_source(nam
     assert to_dict(source) == before
 
 
+def test_named_extractions_agree_between_processes_with_different_hash_seeds():
+    source = crossing(); document = json.dumps(to_dict(source))
+    script = ("import json, sys; from anygeometry import extract_model_closure, from_dict, to_dict\n"
+              "m = from_dict(json.load(sys.stdin)); h = [m.handle(k, i) for k, s in (('face', m.faces), ('member', m.members))"
+              " for i in sorted(s)]\n"
+              "print(to_dict(extract_model_closure(m, h, model_id=sys.argv[1]).working_model)['checksum']['value'])")
+    found = {subprocess.run([sys.executable, "-c", script, str(NAME)], input=document, text=True, capture_output=True, check=True,
+                            env={**os.environ, "PYTHONHASHSEED": seed,
+                                 "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}).stdout.strip() for seed in ("1", "2")}
+    assert found == {checksum(extract_model_closure(source, handles(source), model_id=NAME).working_model)}
+
+
 def test_without_a_name_every_extraction_is_its_own_document():
     source = crossing()
     ids = {extract_model_closure(source, handles(source)).working_model.model_id for _ in range(2)}
@@ -65,6 +81,8 @@ def test_the_source_name_is_refused():
     source = crossing()
     with pytest.raises(GeometryError, match="source model's own"):
         extract_model_closure(source, handles(source), model_id=str(source.model_id))
+    with pytest.raises(GeometryError, match="source model's own"):
+        extract_model_closure(source, handles(source), model_id=source.model_id)
 
 
 def handover(source, target, target_name):
