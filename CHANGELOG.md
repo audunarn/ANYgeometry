@@ -12,9 +12,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   stored plane, whose chart can fold out over a round notch, no longer counts a place in the notch as plate.
   A `Straight` edge at such a face is now settled like a curve: contacts within tolerance of a side are found, with the
   diagnostic `plate_contact_within_tolerance`. A `LineRange` edge and an arc that is drawn off its circle (see below)
-  have no search at the sides: their samples there go by the tolerance, with the same diagnostic. Contacts between a
-  round outer side and its chords carry it too: the connection planner still goes by the chords, and connecting such a
-  member attaches it or stops with an error.
+  have no search at the sides: their samples there go by the tolerance, with the same diagnostic. That is no promise of
+  every such contact: at a plate without a stored plane one just beside a side can still be missed, or be reported twice.
+  Contacts between a round outer side and its chords carry the diagnostic too: the connection planner still goes by the
+  chords, and connecting such a member attaches it or stops with an error.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
   certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage

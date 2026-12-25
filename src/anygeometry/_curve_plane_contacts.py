@@ -550,7 +550,8 @@ class FlatTrim(tuple):
     its chords near the point instead. That holds for a topology patch too: its chart folds out over a notch, so that
     a place in the unit square need not be on the face. A side itself is material, however its points are rounded.
     ``within`` is the tolerance for a pair that has no search at the sides (``_drawn_off``, or a curve that ``settle``
-    does not take), else zero: ``settle`` decides there.
+    does not take), else zero: ``settle`` decides there. Only the samples are asked, so that such a pair can still miss a
+    contact just beside a side, or have it twice.
     """
 
     material: _Material
