@@ -14,7 +14,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   off (up to about 0.2 % of the radius). Such a contact carries the diagnostic `plate_contact_within_tolerance`:
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
-  of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
+  of its coordinates, of the radius of an arc or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
   long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
   tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
   `disjoint`.
