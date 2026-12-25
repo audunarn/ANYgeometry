@@ -684,7 +684,9 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         parameter, _point, uv, residual = found
         point = _points(model, edge_id, (parameter,))[0]
         away = material.beside(point, rounding, tolerance)[1]
-        if away == 0.0 and residual <= tolerance:
+        if away == 0.0:
+            if residual > tolerance:            # by rounding only
+                raise CurveTouchRefusal("a proved touch could not be projected on the face")
             return found
         # The search has shown it within tolerance; the distance is an upper bound, which rounding can put above that.
         return parameter, point, uv, min(float(np.hypot(abs(own_height(parameter)) + slack, away)), tolerance)

@@ -15,10 +15,16 @@ All notable user-visible changes to ANYgeometry are documented here.
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
   of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
-  long way. On an arc with two of its three points close together the contact is given on the exact circle, which the
-  evaluated arc can miss by more than the tolerance. Only for sides that are lines, `LineRange`s, splines, arcs or
-  elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside the face,
-  and ends on its side is still answered `disjoint`.
+  long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
+  tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
+  `disjoint`.
+- **Changed result:** a contact of a curve beside a flat face, within tolerance of its material, now has the distance to
+  the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
+  holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
+  which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
+- **Changed result:** an arc with two of its three points so close together that the evaluated arc leaves the circle
+  through them by more than a hundredth of the tolerance is taken on that exact circle against a flat face: all its
+  contacts, their parameters and points. Contacts were missed, or reported at a point that was not within tolerance.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
