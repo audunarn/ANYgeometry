@@ -22,10 +22,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
   holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
   which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
-- **Changed result:** an arc with two of its three points very close together, or with all three almost on a line, is
-  evaluated a little off the circle through them. Against a flat face that distance now counts as uncertainty: such an
-  arc is refused (`curve_plane_contact_refused`) where it could change the answer, which is within about that distance
-  or the tolerance of a side, of an end or of a tangent. Answers well inside or well clear of the face are unchanged.
+- **Known fault, not changed:** some arcs are drawn a little off the circle through their three points: those with two
+  points very close together, and flat ones. By more than rounding that happens for some arcs that rise less than 1/20
+  of their span, and for nearly all below 1/100, near the origin; farther out it starts at flatter arcs. Such an arc
+  keeps the answers it had against a flat face: at a side of the plate it can still be certified `disjoint` though it
+  is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
+  plate with a side that is drawn off its circle by more than the margin of that side.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
