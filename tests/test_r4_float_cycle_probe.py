@@ -84,10 +84,11 @@ def test_the_probe_clearance_polls_cancellation(monkeypatch, kept_boxes):
     """Codex task-4 round 1: the clearance walk of the certified left probe ran without the arrangement's
     cancellation and predicate check; cancellation made pending at the first clearance piece was never polled. ``kept_boxes``: pending at the first
     box that tells a piece apart without a walk (``_FarPieces``), else at the first walk, with no piece told so."""
-    from anygeometry import r4_angular_loop
+    from anygeometry import material_arrangement, r4_angular_loop
     from anygeometry.material_arrangement import arrange_material
     from anygeometry.errors import GeometryError
 
+    monkeypatch.setattr(material_arrangement, "_SIGN_AREA", math.inf)      # an uncut loop is probed too
     pending = [False]
     original = r4_angular_loop._piece_clear
 
@@ -217,10 +218,11 @@ def test_the_final_side_predicate_polls_cancellation(monkeypatch):
     """Codex task-4 round 2: cancellation made pending in the classifier's last side predicate was not polled;
     the arrangement returned a cell. Asked at every side predicate of the arrangement, the last included (their
     number depends on how many loops are asked)."""
-    from anygeometry import exact_predicates
+    from anygeometry import exact_predicates, material_arrangement
     from anygeometry.errors import GeometryError
     from anygeometry.material_arrangement import arrange_material
 
+    monkeypatch.setattr(material_arrangement, "_SIGN_AREA", math.inf)      # an uncut loop is probed too
     calls, last, original = [0], [math.inf], exact_predicates.point_in_polygon
 
     def point_in_polygon(*args):

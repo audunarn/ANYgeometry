@@ -411,3 +411,28 @@ def test_slow_passage_close_to_the_tolerance_is_decided(rate, off):
     result, found = _ask([(x - rate * t, 1 + t, rate * t) for t in (0, 0.5, 1)], spline=True)
     excess = (Fraction(x) - 2) ** 2 / 2 - Fraction(TOLERANCE) ** 2
     assert result.classified and len(found) == (excess <= 0)
+
+
+@pytest.mark.parametrize("back", (False, True))
+def test_arc_whose_middle_point_is_almost_its_end(back):
+    """Three points this close fix the circle, but the evaluated one misses the end by a tolerance."""
+
+    for x, touching in ((2.0000000102, False), (2.0000000098, True)):
+        points = [(x + 10, 1, 65.0), (x + 1e-4, 1, 4.933333333333333e-05), (x, 1, 0)]      # leaves the side at once
+        result, found = _ask(points, back)
+        assert result.classified
+        # Read backwards, the box of the evaluated arc can already exclude the face, as before.
+        assert len(found) == touching or back and touching and result.diagnostics == ("curve_outside_face_bounds",)
+
+
+@pytest.mark.parametrize("bend", (0.0, 0.3, -0.3, 3.0))
+@pytest.mark.parametrize("off", (0.99999, 1.00001))
+def test_bend_along_a_side_does_not_count_towards_it(off, bend):
+    """All control points are on one line seen along the side, at 45 degrees to the plate."""
+
+    x = 2 + off * TOLERANCE * math.sqrt(2)
+    points = [(x - 2 * TOLERANCE * t, y, 2 * TOLERANCE * t) for t, y in ((0, 1), (0.5, 1.5 + bend / 2), (1, 2))]
+    least = min(Fraction(u) - 2 + Fraction(w) for u, _v, w in points)
+    result, found = _ask(points, spline=True)
+    assert result.classified and len(found) == (off < 1)
+    assert off < 1 or least ** 2 > 2 * Fraction(TOLERANCE) ** 2

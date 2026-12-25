@@ -15,11 +15,20 @@ All notable user-visible changes to ANYgeometry are documented here.
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
   of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
-  long way. Only for sides that are lines, `LineRange`s, splines, arcs or
-  elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside
-  the face, and ends on its side is still answered `disjoint`.
+  long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
+  tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
+  `disjoint`.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
+- The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
+  `arrange_material`) is found faster: 432 faces of a tripod in about 13 s instead of 36 s. The stored loop is one simple
+  loop there, so the sign of its area tells the material side and no test point is needed. Areas and cells are
+  unchanged, and loops that cross or touch themselves, are open or run round the axis are refused as before.
+  Only loops of straight and elliptic edges are answered so.
+  **Changed result:** a valid face with a part only a few tolerances wide, beside which no test point could be placed,
+  is now answered; it was refused ("probe step crosses or cannot clear another boundary", "hole probe has no unique
+  certified material owner" or a walk that gave up). Faces of very small area, loops across the seam of their chart and arrangements with an explicit
+  `max_predicates` work as before.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
   could be answered with the contact at its end alone, for example an arc of radius 10 m that is back after 0.2 m.
