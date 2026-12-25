@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
+  that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
+  and `from_bytes` carry the store to another process of the same installation. See
+  [General intersection contract](docs/general_intersections.md#planning-again-after-an-edit).
+- **Faster, same results:** the beam step of `plan_intersections` selects its candidate pairs by arrays.
 - **Added:** `extract_model_closure(..., model_id=...)` names the working model's UUID, so that two processes extracting
   the same source state get the same working document and one can adopt the intersection plan the other made. Without it
   every extraction still gets a random UUID.
