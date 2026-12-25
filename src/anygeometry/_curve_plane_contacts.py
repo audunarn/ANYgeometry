@@ -549,16 +549,26 @@ class FlatTrim(tuple):
     The polygons cut the corners of such a side, by up to 0.5 % of its radius for a half circle. ``material`` divides
     its chords near the point instead. That holds for a topology patch too: its chart folds out over a notch, so that
     a place in the unit square need not be on the face. A side itself is material, however its points are rounded.
+    ``within`` is the tolerance for a pair that has no search at the sides (``_drawn_off``), else zero: ``settle``
+    decides there.
     """
 
     material: _Material
+    within: float
 
     def holds(self, point) -> bool:
-        return self.material.beside(point, 0.0)[0] <= 0.0
+        low, high = self.material.beside(point, 0.0)
+        height = float((point - self.material.origin) @ self.material.normal)
+        return low <= 0.0 or float(np.hypot(high, height)) <= self.within
+
+    def is_beside(self, point) -> bool:
+        """Whether a point is off the material itself."""
+
+        return self.material.beside(point, 0.0)[0] > 0.0
 
 
-def flat_trim(model, face_id: int, loops, tolerance: float):
-    """``loops``, as a ``FlatTrim`` where the polygons do not follow the sides of a flat face."""
+def flat_trim(model, edge_id: int, face_id: int, loops, tolerance: float):
+    """``loops``, as a ``FlatTrim`` for this edge where the polygons do not follow the sides of a flat face."""
 
     face = model.faces[face_id]
     straight = all(type(model.edges[side.edge].curve) in (Straight, LineRange)
@@ -570,6 +580,7 @@ def flat_trim(model, face_id: int, loops, tolerance: float):
         return loops
     trim = FlatTrim(loops)
     trim.material = _Material(model, face_id, *_float_plane(flat), tolerance)
+    trim.within = tolerance if _drawn_off(model, edge_id, face_id) else 0.0
     return trim
 
 
@@ -611,6 +622,20 @@ def _off_circle(model, edge) -> tuple[float, bool]:
     # Near the origin the coordinates alone are no measure: ordinary camber is drawn 1e-14 to 1e-13 off its circle.
     limit = 16.0 * float(np.finfo(float).eps) * max(64.0, float(np.abs(points).max()))
     return apart, apart > min(limit, _rounding(model, edge))
+
+
+def _drawn_off(model, edge_id: int, face_id: int) -> bool:
+    """Whether a pair has no search at the sides, for an arc that is drawn off its circle.
+
+    A known fault: a contact at a side can be missed there. The same holds at a plate with a side that is drawn farther
+    off than the margin of that side, judged in the same way.
+    """
+
+    face = model.faces[face_id]
+    return _off_circle(model, model.edges[edge_id])[1] or _Material.covers(model, face_id) and any(
+        _off_circle(model, edge)[0] > _rounding(model, edge)
+        for loop in (face.loop, *face.holes) for edge in (model.edges[side.edge] for side in loop)
+        if type(edge.curve) is Arc)
 
 
 def _rounding(model, edge) -> float:
@@ -681,12 +706,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     origin, unit = _float_plane(flat)
     # Beside a side of another kind the caller's own trim rule decides.
     bounded = _Material.covers(model, face_id)
-    # A known fault: an arc drawn off its circle has no search at the sides, so a contact there can be missed. The
-    # same holds at a plate with a side that is drawn farther off than the margin of that side, judged in the same way.
-    as_before = _off_circle(model, model.edges[edge_id])[1] or bounded and any(
-        _off_circle(model, edge)[0] > _rounding(model, edge)
-        for loop in (model.faces[face_id].loop, *model.faces[face_id].holes)
-        for edge in (model.edges[side.edge] for side in loop) if type(edge.curve) is Arc)
+    as_before = _drawn_off(model, edge_id, face_id)
     material = loops.material if isinstance(loops, FlatTrim) and not as_before else None
 
     height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin))

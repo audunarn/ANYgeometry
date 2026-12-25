@@ -218,3 +218,37 @@ def test_arc_that_ends_on_a_side_of_a_notched_plate_is_attached(shift, turn, at)
         (0, 0, 0), (0.12, -0.03, 0.35), (0.14, 0.07, 0.7))))])
     apply_imprint(model, plan_imprint(model, ("member", member), ("face", face), policy="connect"), policy="connect")
     assert len(model.attachments) == 1
+
+
+@pytest.mark.parametrize("out", (0.0, 3e-10, 5e-9, -5e-9, 3e-8, 1e-6))
+@pytest.mark.parametrize("shape", ("hole", "round plate"))
+def test_almost_straight_arc_that_ends_at_the_rim(shape, out):
+    """The kernel draws such an arc off its circle, so it has no search at the sides: its samples go by the tolerance."""
+
+    for angle in np.linspace(0.1, 6.1, 7):
+        model, face = _plate(shape, 1.0, 4)
+        radial = np.array((math.cos(angle), math.sin(angle), 0))
+        end = radial * (1 - out if shape == "hole" else 1 + out)
+        arc = model.add_arc(*(model.add_point(*map(float, end + at)) for at in (
+            np.zeros(3), np.array((0, 0, 0.5)) + np.cross(radial, (0, 0, 1)) / 8 / 3000, np.array((0, 0, 1)))))
+        assert model.arc_frame(arc).radius > 2000
+        result = query_intersection(model, ("edge", arc), ("face", face))
+        assert result.classified and bool(result.components) == (out <= 1e-8), angle
+        assert out <= 0 or not result.components or "plate_contact_within_tolerance" in result.diagnostics
+
+
+def test_plate_with_a_spline_side():
+    """The side bulges out by up to 0.002 more than its chords."""
+
+    for out in (-1e-3, -1e-6, 5e-9, 1e-6, 1e-3):
+        model = GeometryModel()
+        points = [model.add_point(x, y, 0) for x, y in ((1, -1), (1.6, -0.3), (1.6, 0.3), (1, 1), (-1, 1), (-1, -1))]
+        side = model.add_spline(points[0], points[1:3], points[3])
+        lines = [model.add_line(points[k], points[(k + 1) % 6]) for k in (3, 4, 5)]
+        face = model.add_face([side, *lines], surface=Plane((-1, -1, 0), (3, 0, 0), (0, 2, 0)))
+        tangent = model.edge_tangent(side, 7.5 / 16)
+        at = model.evaluate_edge_many(side, (7.5 / 16,))[0] + out * np.cross(tangent, (0, 0, 1)) / np.linalg.norm(tangent)
+        for along in ((0, 0, 1), (0.2, 0.1, 1)):
+            edge = model.add_line(model.add_point(*map(float, at)), model.add_point(*map(float, at + along)))
+            result = query_intersection(model, ("edge", edge), ("face", face))
+            assert result.classified and bool(result.components) == (out < 1e-8), out

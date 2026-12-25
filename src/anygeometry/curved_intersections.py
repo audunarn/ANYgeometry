@@ -2119,7 +2119,7 @@ def qualified_curve_face(
             )
     try:
         chart = _plane_chart(model, face.id)
-        trim_loops = flat_trim(model, face.id, _support_trim_loops(model, face.id), tolerance)
+        trim_loops = flat_trim(model, edge.id, face.id, _support_trim_loops(model, face.id), tolerance)
         query_trim = _query_trim(model, face.id)
         samples = (
             []
@@ -2408,7 +2408,7 @@ def qualified_curve_face(
         )
     result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
     if settled is not None and any(item[0] in settled.sides for item in unique) or isinstance(trim_loops, FlatTrim) and any(
-            not _inside_face(model, face.id, item[2], trim_loops) for item in unique):
+            trim_loops.is_beside(item[1]) or not _inside_face(model, face.id, item[2], trim_loops) for item in unique):
         # Between a side and its sampled chords the planner may not place a contact either: it still goes by the chords.
         result = replace(result, diagnostics=(*result.diagnostics, PLATE_CONTACT_WITHIN_TOLERANCE))
     if not sampled_only:
