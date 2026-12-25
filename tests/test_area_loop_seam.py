@@ -203,9 +203,8 @@ def test_a_loop_round_the_axis_has_no_area(kind):
         for k in range(len(loop)):
             turned = loop[k:]+loop[:k]
             domain = MaterialDomain(1, support(kind, .2), (turned,))
-            for area in (domain.area_loop, domain.world_area_loop):
-                with pytest.raises(TrimMembershipRefusal, match="winds around the full-turn chart"):
-                    area(turned, 1e-9)
+            with pytest.raises(TrimMembershipRefusal, match="winds around the full-turn chart"):
+                domain.area_loop(turned, 1e-9)
             with pytest.raises(GeometryError):
                 arrange_material(domain, (), tolerance=1e-7, area_tolerance=1e-8)
     circle = (ArrangementPath(arc(radius(kind, 1.), .3, .3+TURN, 1.)),)
@@ -252,6 +251,34 @@ def test_the_tip_of_a_cone_takes_up_the_turns(radii):
                 assert area(-.7) == pytest.approx(-width/TURN, abs=1e-12)
             for seam in (0., .3, -.6+.5*width-.01, -.6+.5*width+.01, width-.7):
                 assert area(seam) == pytest.approx(area(-.7), abs=1e-12)
+
+
+def test_a_loop_through_the_tip_runs_at_most_once_round():
+    """The tip does not hide a loop that goes round the axis and on; the whole slit cone is still one face."""
+    def area(first, *angles):
+        rim = [arc(2., a, b, 3.) for a, b in zip((first, *angles), angles)]
+        ends = [tuple(edge.evaluate(t)) for edge, t in ((rim[0], 0.), (rim[-1], 1.))]
+        loop = [LinePath((0., 0., 0.), ends[0]), *rim, LinePath(ends[1], (0., 0., 0.))]
+        results = []
+        for k in range(len(loop)):
+            turned = tuple(ArrangementPath(edge) for edge in loop[k:]+loop[:k])
+            cone = Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 0., 2., HEIGHT, 0., TURN)
+            results.append(MaterialDomain(1, cone, (turned,)).area_loop(turned, 1e-10))
+        return results
+    for first in (0., .3):
+        assert area(first, first+4., first+TURN) == pytest.approx([-1.]*4, abs=1e-12)
+        assert area(first, first+4., first+6.) == pytest.approx([-6./TURN]*4, abs=1e-12)
+        for more in (.01, 1., 3.):
+            with pytest.raises(TrimMembershipRefusal, match="winds around the full-turn chart"):
+                area(first, first+4., first+TURN+more)
+
+
+def test_the_physical_area_of_a_cone_reads_no_chart_point(monkeypatch):
+    """It needs no lift, so an edge that has none on a full turn does not take its answer away."""
+    monkeypatch.setattr(MaterialDomain, "uv", lambda *a: pytest.fail("a chart point was read"))
+    loop = loop_of("cone", NOTCHED)
+    assert MaterialDomain(1, support("cone", 0.), (loop,)).world_area_loop(loop, 1e-9) == pytest.approx(
+        world("cone", NOTCHED), abs=1e-10)
 
 
 def plain_area(domain, loop, tolerance):

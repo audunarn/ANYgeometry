@@ -2385,7 +2385,8 @@ class MaterialDomain:
         A Cylinder or Plane has a constant area element, so this is the native area times
         :attr:`area_jacobian`. A Cone's element ``|sweep|*slant*r(v)`` grows with the
         radius, so ``-integral(F(v) du)`` with ``F`` the antiderivative of ``r`` is used; it
-        reads no chart angle, so the seam does not change it.
+        reads no chart angle, so the seam does not change it, and a loop round the axis is
+        not refused here (``area_loop`` and the arrangement refuse it).
         """
         if isinstance(self.support, NurbsSurface):        # oint G dv, G = int J du (A1e-lite)
             return nurbs_domain.world_area_loop(self, loop, tolerance)
@@ -2393,7 +2394,6 @@ class MaterialDomain:
             return self._extruded_world_area(loop, tolerance)
         if not isinstance(self.support, Cone):
             return self.area_loop(loop, tolerance/self.area_jacobian)*self.area_jacobian
-        self._seam_area(loop, lambda curve: (self.uv(curve, 0.), self.uv(curve, 1.)), {})      # refuses a loop round the axis
         support = self.support
         slant = math.hypot(support.height, support.radius_end-support.radius_start)
         delta_radius = support.radius_end-support.radius_start
@@ -3253,7 +3253,7 @@ class MaterialDomain:
         end of this one. The boundary terms ``.5*[uv]`` of a loop lifted continuously cancel at its joints; a joint at
         height ``v`` that is ``n`` turns out leaves ``-.5*n*turn*v`` instead. The loop closes on one lift only when the
         turns sum to zero; it winds round the axis otherwise. At the tip of a cone the angle is free, so a joint there
-        takes up the turns of the others. The refusals are worded as those of ``AngularLoop``."""
+        takes up the turns of the others, unless the edges together run more than once round. The refusals are worded as those of ``AngularLoop``."""
         edges = []
         for path in loop:
             curve, negated = authored_reading(path.curve)
@@ -3278,7 +3278,8 @@ class MaterialDomain:
             raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_closure",
                                                  "declared consecutive endpoints cannot close within the band")
         if sum(turns):
-            if free is None:
+            around = abs(math.fsum(float(last[0]-first[0]) for _, first, last, _ in edges))
+            if free is None or not around <= (1.+2.**-20)*turn:
                 raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_closure",
                                                      "authored loop winds around the full-turn chart")
             turns[free] = -sum(turns)

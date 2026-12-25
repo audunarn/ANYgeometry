@@ -8,7 +8,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   edges could be read on different copies of the chart; `MaterialDomain.area_loop` was then off by a multiple of the
   height, at times with the wrong sign, and `arrange_material` answered with a wrong area or refused the face ("hole
   probe has no unique certified material owner"). Such faces are now answered with their area. A loop round the axis,
-  for which there is no area, is refused by `area_loop` and `world_area_loop` themselves. Loops off the seam keep their
+  for which there is no area, is refused by `area_loop` itself. Loops off the seam keep their
   areas bit for bit. A `GeometryModel` never accepted a face across the seam ("self-intersects") and still does not.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
   `arrange_material`) is found faster: 432 faces of a tripod in about 13 s instead of 36 s. The stored loop is one simple
