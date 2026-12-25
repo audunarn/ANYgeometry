@@ -21,6 +21,7 @@ extract_model_closure(
     handles,
     include_structural_closure=True,
     include_features=False,
+    model_id=None,
 )
 evaluate_edge_many(edge_id, parameters)
 edge_tangent_many(edge_id, parameters)

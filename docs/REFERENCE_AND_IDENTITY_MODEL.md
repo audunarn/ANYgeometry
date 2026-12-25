@@ -42,6 +42,11 @@ returns model-bound source-to-working and working-to-source handle maps plus
 the source UUID, revision, and canonical selected source handles. Downstream
 packages must use those maps; matching integer IDs are never provenance.
 
+A caller may name the working model's UUID with `model_id`, so that two
+processes extracting the same source state get the same working document and
+can hand an intersection plan over (`plan_adoption`). Use a new UUID for every
+source state. The source model's own UUID is refused.
+
 Only complete structural parents are copied. A partial member or sheet is not
 invented. Attachments and junctions are copied only when all participating
 parents belong to the extracted closure.
