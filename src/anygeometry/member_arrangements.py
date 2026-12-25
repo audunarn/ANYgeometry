@@ -302,6 +302,12 @@ def _face_hits(curve, domain, tolerance, check, *, arc_vertices=None):
             if domain.contains(curve, parameter, tolerance))
 
 
+def _axis_face_step(curve, domain, tolerance, check, arc_vertices):
+    """The contacts of one axis with one face, or None and its clipped parts when it lies on the support."""
+    hits = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices)
+    return (None, _clip(domain, curve, tolerance, check)) if hits is None else (tuple(hits), None)
+
+
 def _member_parameters(model, edge_id, parameter, selected):
     values = []
     for use_id in model._edge_member_uses.get(edge_id, ()):
@@ -390,13 +396,15 @@ def _selected(rows, keep, start, skipped):
 
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None, paired_endpoint_roots=None, skipped=None):
+                             domain_bounds=None, paired_endpoint_roots=None, skipped=None, reuse=None):
     """Collect all original axis/axis and axis/material events before editing.
 
     ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
     cancellation in bounded chunks). With it the box tests are pre-selected by arrays (:class:`_BoxTable`): the
     remaining pairs come in the same order and pass the same predicate below. Without it - also for a policy with a
-    budget, whose refusal point is one box test - every pair is tested one by one."""
+    budget, whose refusal point is one box test - every pair is tested one by one.
+
+    ``reuse`` is the planner's session on an ``IntersectionReuse``, which may answer the two predicates."""
     from .r4_angular_patch import angular_patch_enabled
 
     bind_arcs = include_axis_face and angular_patch_enabled() and trim_membership_enabled()
@@ -444,9 +452,13 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             # Exact shared axis topology is already an explicit connection.
             if any(path.source_edge == edge_id for loop in domain.boundaries for path in loop):
                 continue
-            hits = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices)
+            if reuse is None:
+                hits, parts = _face_hits(curve, domain, tolerance, check, arc_vertices=arc_vertices), None
+            else:
+                hits, parts = reuse.axis_face(curve, domain, tolerance, check, lambda: _axis_face_step(
+                    curve, domain, tolerance, check, arc_vertices))
             if hits is None:
-                for part in _clip(domain, curve, tolerance, check):
+                for part in _clip(domain, curve, tolerance, check) if parts is None else parts:
                     traces[face_id].append(ArrangementPath(part, edge_id, (face_id,), False, members))
                     for t in (0.,1.):
                         split[edge_id].update(point_parameters(curve,part.evaluate(t),tolerance=tolerance))
@@ -511,8 +523,10 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                 continue
             if check_pair is not None:
                 check_pair()
-            for a,b in curve_junctions(first,second,tolerance=tolerance,
-                                     cancellation_check=lambda: (check() or False)):
+            def junctions():
+                return curve_junctions(first,second,tolerance=tolerance,
+                                       cancellation_check=lambda: (check() or False))
+            for a,b in junctions() if reuse is None else reuse.axis_axis(first,second,tolerance,check,junctions):
                 parameters = (*_member_parameters(model,first_id,a,selected),
                               *_member_parameters(model,second_id,b,selected))
                 first_edge, second_edge = model.edges[first_id], model.edges[second_id]

@@ -26,6 +26,7 @@ from .batch_intersections import (
     plan_intersections, apply_intersections, has_current_intersection_preparation, clone_prepared_geometry,
     set_prepared_face_corners,
 )
+from .intersection_reuse import IntersectionReuse, IntersectionReuseRefused
 from .source_tensor_chart import source_tensor_chart
 from .trimmed_charts import (
     TrimmedSurfaceChart, TrimmedSurfaceCharts, query_trimmed_surface_charts,
@@ -383,6 +384,8 @@ __all__ = [
     "Arc",
     "EllipticArc",
     "IntersectionBatchPolicy",
+    "IntersectionReuse",
+    "IntersectionReuseRefused",
     "IntersectionPlan",
     "IntersectionApplication",
     "plan_intersections",

@@ -3176,11 +3176,17 @@ def _thread_route(name):
                                   "unset the switch to plan on the serial route") from exc
 
 
-def plan_intersections(model, operands, *, policy, _parallel_control=None):
-    """Plan intersections between the complete original operand set, read-only."""
+def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control=None):
+    """Plan intersections between the complete original operand set, read-only.
+
+    ``reuse`` (opt-in): an :class:`~anygeometry.intersection_reuse.IntersectionReuse` that remembers finished steps
+    from call to call. The plan, or the refusal, is the one of a call without it."""
     from .preparation_epochs import _epoch_plan_required,_issue_native_plan
     from .native_support_snapshots import capture_native_supports
     operands = tuple(operands)
+    if reuse is not None:
+        from .intersection_reuse import _open
+        reuse = _open(reuse)
     if _thread_switch_set():
         # The thread switch is validated here, before any route is chosen, so an unsupported value or both
         # parallel switches refuse identically on the existing-material, bounded and general routes.
@@ -3199,6 +3205,8 @@ def plan_intersections(model, operands, *, policy, _parallel_control=None):
     from .existing_material_preparation import try_plan_existing
     existing = try_plan_existing(model, handles, effective, stored_policy=stored)
     if existing is not None:
+        if reuse is not None:
+            reuse._decline("the existing-material route")
         return existing
     native=capture_native_supports(model) if _epoch_plan_required(model) else None
     if effective.face_connections and handles_bounded(model, handles):
@@ -3206,13 +3214,19 @@ def plan_intersections(model, operands, *, policy, _parallel_control=None):
         if native is not None:
             if capture_native_supports(model) != native:
                 raise GeometryError('bounded epoch source native geometry changed during planning')
+        if reuse is not None:
+            reuse._decline("the bounded NURBS route")
         return plan
     if native is not None and any(kind not in ('plane','cylinder') for _,kind,_ in native):
         raise GeometryError('epoch planning native support binding is unavailable')
     junction_policy = _junction_bounds_policy(False) if effective.max_predicates is not None else nullcontext()
+    parallel = os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') == '1'
+    if reuse is not None and (parallel or _thread_switch_set()):
+        reuse._decline("a parallel planning route")     # they transport their own stages; the store stays as it is
+        reuse = None
     with root_isolation_memo(), _timed_phase('intersection_planning'), junction_policy:
         # Parallel remains experimental and explicitly opt-in.
-        if os.environ.get('ANYGEOMETRY_EXPERIMENTAL_PARALLEL_PLANNING') == '1':
+        if parallel:
             from ._planning_document_scope import _plan_intersections as scoped_plan
             from ._planning_host import qualified_plan
             plan=qualified_plan(model,_parallel_control,
@@ -3232,6 +3246,10 @@ def plan_intersections(model, operands, *, policy, _parallel_control=None):
             plan=_thread_route('route')(model,effective,mode,native,
                 lambda stages:_plan_intersections(model, operands, policy=policy, _planning_mode=mode,
                                                   _seam_policy=seam, _stages=stages))
+        elif reuse is not None:
+            plan=reuse._plan(model,effective,mode,native,
+                lambda session:_plan_intersections(model, operands, policy=policy, _planning_mode=mode,
+                                                   _seam_policy=seam, _reuse=session))
         else:
             plan=_plan_intersections(model, operands, policy=policy, _planning_mode=mode, _seam_policy=seam)
     if native is not None:
@@ -3253,7 +3271,7 @@ def _preparation_policy(policy, seam_policy):
 
 
 def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _certificate_policy=None,
-                        _seam_policy="baseline", _stages=None, _replay_poll=None):
+                        _seam_policy="baseline", _stages=None, _replay_poll=None, _reuse=None):
     policy = _preparation_policy(policy, _seam_policy)
     route = None
     if _planning_mode == "topology_certified":
@@ -3262,7 +3280,8 @@ def _plan_intersections(model, operands, *, policy, _planning_mode="exact", _cer
     elif _planning_mode != "exact":
         raise GeometryError(f"intersection planning mode {_planning_mode!r} is not supported")
     return _prepare_intersections(model, operands, policy=policy, route=route,
-                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll)
+                                  _seam_policy=_seam_policy, _stages=_stages, _replay_poll=_replay_poll,
+                                  _reuse=_reuse)
 
 
 def _plan_exact_intersections(model, operands, *, policy, _seam_policy, _stages):
@@ -3278,7 +3297,7 @@ def _r4_routes_active():
 
 
 def _prepare_intersections(model, operands, *, policy, route,
-                           _seam_policy, _stages, _replay_poll):
+                           _seam_policy, _stages, _replay_poll, _reuse=None):
     from .intersections import _normalize_operand
 
     if route is None and policy.planning_mode is not None:
@@ -3330,7 +3349,7 @@ def _prepare_intersections(model, operands, *, policy, route,
             # signal; numerical counters and the caller policy are unchanged.
             _replay_poll()
         elif policy.cancellation_check is not None:
-            if policy.cancellation_check():
+            if (policy.cancellation_check() if _reuse is None else _reuse.poll(policy.cancellation_check)):
                 raise GeometryError("intersection planning cancelled")
             if r4_faces is not None and (model.revision != revision or any(
                     face_id not in model.faces or model.faces[face_id] is not face
@@ -3518,12 +3537,18 @@ def _prepare_intersections(model, operands, *, policy, route,
                 cost=float(1+sum(map(len,first.boundaries))*sum(map(len,second.boundaries)))))
             continue
         try:
-            pair_points=[]
+            face_tolerances=(model.tolerance.effective_length(lengths[first_id]),
+                             model.tolerance.effective_length(lengths[second_id]))
+            pair_step=lambda source,found: _pair_paths(first, second, source, tolerance, check, point_contacts=found,
+                                                       face_tolerances=face_tolerances, route=route,
+                                                       corner_witness=True, cap_events=cap_events_enabled)
             with _timed_phase('intersection_support_and_clipping'):
-                pair_paths = _pair_paths(first, second, model, tolerance, check,point_contacts=pair_points,
-                                         face_tolerances=(model.tolerance.effective_length(lengths[first_id]),
-                                                          model.tolerance.effective_length(lengths[second_id])),
-                                         route=route, corner_witness=True, cap_events=cap_events_enabled)
+                if _reuse is None:
+                    pair_points=[]
+                    pair_paths = pair_step(model,pair_points)
+                else:
+                    pair_paths, pair_points = _reuse.face_pair(first, second, model, tolerance, face_tolerances,
+                                                               check, pair_step)
         except GeometryError as exc:
             raise GeometryError(f"intersection batch face:{first_id}/face:{second_id}: {exc}") from exc
         for curve in pair_paths:
@@ -3559,7 +3584,8 @@ def _prepare_intersections(model, operands, *, policy, route,
         include_axis_axis=policy.member_connections, include_axis_face=policy.member_face_connections,
         check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
         # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
-        skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None)
+        skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None,
+        reuse=_reuse)
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:
@@ -3597,11 +3623,15 @@ def _prepare_intersections(model, operands, *, policy, route,
             continue
         try:
             with _timed_phase('intersection_arrangements'):
-                arrangement = arrange_material(domain, traces[face_id],
-                    tolerance=model.tolerance.effective_length(lengths[face_id]),
-                    area_tolerance=model.tolerance.effective_area(lengths[face_id]),
-                    points=points[face_id],
-                    cancellation_check=lambda: (check() or False), **seam_options)
+                face_tolerance = model.tolerance.effective_length(lengths[face_id])
+                area_tolerance = model.tolerance.effective_area(lengths[face_id])
+                def face_step():
+                    return arrange_material(domain, traces[face_id], tolerance=face_tolerance,
+                                            area_tolerance=area_tolerance, points=points[face_id],
+                                            cancellation_check=lambda: (check() or False), **seam_options)
+                arrangement = face_step() if _reuse is None else _reuse.arrangement(
+                    domain, traces[face_id], points[face_id], face_tolerance, area_tolerance, _seam_policy, check,
+                    face_step)
         except r3_source_stations.StationRefusal:
             raise
         except GeometryError as exc:
