@@ -2384,7 +2384,9 @@ class MaterialDomain:
 
         A Cylinder or Plane has a constant area element, so this is the native area times
         :attr:`area_jacobian`. A Cone's element ``|sweep|*slant*r(v)`` grows with the
-        radius, so ``-integral(F(v) du)`` with ``F`` the antiderivative of ``r`` is used.
+        radius, so ``-integral(F(v) du)`` with ``F`` the antiderivative of ``r`` is used; it
+        reads no chart angle, so the seam does not change it, and a loop round the axis is
+        not refused here (``area_loop`` and the arrangement refuse it).
         """
         if isinstance(self.support, NurbsSurface):        # oint G dv, G = int J du (A1e-lite)
             return nurbs_domain.world_area_loop(self, loop, tolerance)
@@ -3214,16 +3216,22 @@ class MaterialDomain:
                 # Avoid that unnecessary division in the area integral.
                 return -v*((x*dy-y*dx)/(x*x+y*y)/support.sweep_angle)
 
-            def boundary(curve):
+            def ends(curve):
                 if hole_ordering is None:
-                    first, last = self.uv(curve, 0.), self.uv(curve, 1.)
-                else:
-                    first, last = (
-                        tuple(float((box.lo+box.hi)/2)
-                              for box in _r4_order.lifted_coordinates(hole_ordering, curve, t))
-                        for t in (0, 1)
-                    )
+                    return self.uv(curve, 0.), self.uv(curve, 1.)
+                return tuple(tuple(float((box.lo+box.hi)/2)
+                                   for box in _r4_order.lifted_coordinates(hole_ordering, curve, t)) for t in (0, 1))
+
+            lifted = {}
+            seam = self._seam_area(loop, ends, lifted)
+
+            def boundary(curve):
+                first, last = lifted[id(curve)]
                 return .5*(last[0]*last[1]-first[0]*first[1])
+            # Design section 13 (F3): on an angular support a reversed path contributes the negated integral of its
+            # authored curve.
+            area = _integrate_loop(loop, boundary, integrand, tolerance, orient=authored_reading)
+            return area+seam if seam else area
         else:
             def integrand(curve, parameters):
                 world = curve.evaluate(parameters)
@@ -3235,10 +3243,47 @@ class MaterialDomain:
 
             def boundary(curve):
                 return 0.
-        # Design section 13 (F3): on an angular support a reversed path contributes the negated integral of its
-        # authored curve.
-        return _integrate_loop(loop, boundary, integrand, tolerance,
-                               orient=authored_reading if type(self.support) in (Cylinder, Cone) else None)
+        return _integrate_loop(loop, boundary, integrand, tolerance)
+
+    def _seam_area(self, loop, ends, lifted):
+        """What ``area_loop`` must add for a loop across the seam of its chart: 0. when no joint changes chart copy.
+
+        ``ends(curve)``: the chart points of a curve's two ends, kept in ``lifted`` by the curve's identity. Every
+        edge is lifted to the copy of its own middle, so at a joint the next edge can start whole turns away from the
+        end of this one. The boundary terms ``.5*[uv]`` of a loop lifted continuously cancel at its joints; a joint at
+        height ``v`` that is ``n`` turns out leaves ``-.5*n*turn*v`` instead. The loop closes on one lift only when the
+        turns sum to zero; it winds round the axis otherwise. At the tip of a cone the angle is free, so a joint there
+        takes up the turns of the others, unless the edges together run more than once round. The refusals are worded as those of ``AngularLoop``."""
+        edges = []
+        for path in loop:
+            curve, negated = authored_reading(path.curve)
+            if id(curve) not in lifted:
+                lifted[id(curve)] = ends(curve)
+            first, last = lifted[id(curve)]
+            edges.append((curve, last, first, negated) if negated else (curve, first, last, negated))
+        turn = math.tau/abs(self.support.sweep_angle)
+        turns, heights = [], []
+        for (_, _, last, _), (_, first, _, _) in zip(edges, edges[1:]+edges[:1], strict=True):
+            gap = float(first[0]-last[0])
+            count = round(gap/turn) if math.isfinite(gap) else math.nan
+            turns.append(count if abs(gap-count*turn) < .25*turn else None)
+            heights.append(float(last[1]))
+        if not any(count != 0 for count in turns):
+            return 0.
+        free = None
+        for index, (curve, _, _, negated) in enumerate(edges):
+            if self.at_apex(curve.evaluate(0. if negated else 1.)):
+                turns[index], free = 0, index
+        if None in turns:
+            raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_closure",
+                                                 "declared consecutive endpoints cannot close within the band")
+        if sum(turns):
+            around = abs(math.fsum(float(last[0]-first[0]) for _, first, last, _ in edges))
+            if free is None or not around <= (1.+2.**-20)*turn:
+                raise _r4_trim.TrimMembershipRefusal(self.face_id, "angular_loop_closure",
+                                                     "authored loop winds around the full-turn chart")
+            turns[free] = -sum(turns)
+        return .5*turn*math.fsum(count*height for count, height in zip(turns, heights, strict=True))
 
 
 def _integrate_loop(loop, boundary, integrand, tolerance, *, orient=None):
@@ -6003,9 +6048,9 @@ def _sign_decides(domain, loop, area, tolerance, native_area_tolerance):
 
 
 def _one_lift(domain, loop):
-    """Whether ``area_loop`` reads the closed ``loop`` on one copy of the chart: every edge starts at the angle where the
-    one before it ends. Across the seam of a full turn each edge is lifted to the copy of its own middle; where two
-    neighbours are on different copies the integral is off by a multiple of their height, and so may be its sign."""
+    """Whether every edge of the closed ``loop``, lifted to the chart copy of its own middle, starts at the angle where the
+    one before it ends. Only then is the sign taken without a probe; a loop across the seam of a full turn, whose area
+    ``area_loop`` corrects (``_seam_area``), is probed."""
     period = math.tau/abs(domain.support.sweep_angle)
     ends = []
     for path in loop:

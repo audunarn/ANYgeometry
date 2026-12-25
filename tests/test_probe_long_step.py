@@ -365,12 +365,23 @@ def test_a_long_step_does_not_cross_its_own_edge(monkeypatch):
 
 
 def test_no_cycle_of_a_notched_block_is_kept_for_the_wrong_side(monkeypatch, as_before):
+    """CHANGED RESULT: the seam is inside the block; it was refused for its area, which was wrong in size and sign."""
     expected = as_before(outcome, notched(), (), 3.1668961660529615e-07)
     walks = counted(monkeypatch, material_arrangement, "_float_cycle")
     for choose in (r4_angular_loop._long_probe, long(1 << 19)):
         monkeypatch.setattr(r4_angular_loop, "_long_probe", choose)
         assert outcome(notched(), (), 3.1668961660529615e-07) == expected
-    assert expected[0] == "refused" and all(result is None for _, _, result in walks)
+    kept = [result for _, _, result in walks if result is not None]
+    assert len(walks) == 4 and len(kept) == 2 and all(area > 0 for _, _, area in kept)      # one of the two ways round
+    turned, heights = [], []                        # the area of the outline itself, unrolled in small steps
+    for path in notched().boundaries[0]:
+        points = path.curve.evaluate(np.linspace(0., 1., 20001))
+        turned.append(np.arctan2(points[:, 1], points[:, 0]))
+        heights.append(points[:, 2])
+    turned, heights = np.unwrap(np.concatenate(turned)), np.concatenate(heights)
+    true = .5*np.sum(turned*np.roll(heights, -1)-np.roll(turned, -1)*heights)/(math.tau*notched().support.height)
+    assert expected[0] == "cells" and len(expected[1]) == 1 and expected[3] == -1
+    assert true < 0 and float.fromhex(expected[2]) == pytest.approx(-true, abs=1e-7)
 
 
 def test_the_long_step_needs_room_where_the_usual_steps_start():

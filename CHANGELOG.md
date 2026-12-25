@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** the area of a loop across the seam of a full-turn `Cylinder` or `Cone` chart is right. Neighbouring
+  edges could be read on different copies of the chart; `MaterialDomain.area_loop` was then off by a multiple of the
+  height, at times with the wrong sign, and `arrange_material` answered with a wrong area or refused the face ("hole
+  probe has no unique certified material owner"). Such faces are now answered with their area. A loop round the axis,
+  for which there is no area, is refused by `area_loop` itself. Loops off the seam keep their
+  areas bit for bit. A `GeometryModel` never accepted a face across the seam ("self-intersects") and still does not.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
   `arrange_material`) is found faster: 432 faces of a tripod in about 13 s instead of 36 s. The stored loop is one simple
   loop there, so the sign of its area tells the material side and no test point is needed. Areas and cells are
@@ -11,7 +17,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   Only loops of straight and elliptic edges are answered so.
   **Changed result:** a valid face with a part only a few tolerances wide, beside which no test point could be placed,
   is now answered; it was refused ("probe step crosses or cannot clear another boundary", "hole probe has no unique
-  certified material owner" or a walk that gave up). Faces of very small area, loops across the seam of their chart and arrangements with an explicit
+  certified material owner" or a walk that gave up). Faces of very small area and arrangements with an explicit
   `max_predicates` work as before.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It
