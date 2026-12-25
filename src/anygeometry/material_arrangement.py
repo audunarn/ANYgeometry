@@ -5711,7 +5711,8 @@ def _arrange_material_once(domain, traces, *, tolerance, cancellation_check=None
             exact_chains.append(chain)
             return
         item = evaluated[chain] = _float_cycle(domain, edges, chain, tolerance, native_area_tolerance,
-                                               boundaries=probe_bounds, check=check, uncut=uncut)
+                                               boundaries=probe_bounds, check=check, uncut=uncut,
+                                               by_sign=max_predicates is None)
         if item is not None:
             cycles.append(item)
     # Every half-edge cycle is walked before any is classified: the certified left probe of a stored-chart cycle
@@ -5987,15 +5988,49 @@ def _uncut_boundary(domain, edges, chains, tolerance):
                                         for edge, path in zip(edges, loop, strict=True))
 
 
+def _sign_decides(domain, loop, area, tolerance, native_area_tolerance):
+    """Whether the sign of ``area`` (``area_loop`` of the uncut ``loop``) tells the material side, once the loop is closed.
+
+    - No two edges of an uncut loop meet except in the shared ends, else they were split there. An edge is not compared
+      with itself, so only edges that cannot meet themselves are taken: lines and elliptic arcs (at most one turn).
+    - The area is that of the loop (``_one_lift``) and too large for its sign to come from the integral's error (a
+      twentieth of the native tolerance, or 2**-36 of each edge's integrated height in ``_adaptive_gauss``) or from
+      crossings merged into a shared end, at most a square of the tolerance each."""
+    if not all(type(path.curve) in (LinePath, EllipticArc) for path in loop):
+        return False
+    least = len(loop)*max(_SIGN_AREA, tolerance*tolerance/domain.area_jacobian)
+    return abs(area) > max(native_area_tolerance, least) and _one_lift(domain, loop)
+
+
+def _one_lift(domain, loop):
+    """Whether ``area_loop`` reads the closed ``loop`` on one copy of the chart: every edge starts at the angle where the
+    one before it ends. Across the seam of a full turn each edge is lifted to the copy of its own middle; where two
+    neighbours are on different copies the integral is off by a multiple of their height, and so may be its sign."""
+    period = math.tau/abs(domain.support.sweep_angle)
+    ends = []
+    for path in loop:
+        first, last = (float(domain.uv(path.curve, t)[0]) for t in (0., 1.))
+        middle = float(domain.support.local_uv(path.curve.evaluate(.5))[0])
+        if not max(abs(first-middle), abs(last-middle)) < .49*period:      # the copy of an end is not certain
+            return False
+        ends.append((first, last))
+    return all(abs(last-first) < .25*period for (_, last), (first, _) in zip(ends, ends[1:]+ends[:1], strict=True))
+
+
+# Least chart area (of the unit chart) per edge whose sign alone tells the material side of an uncut loop.
+_SIGN_AREA = 2.**-32
+
+
 def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boundaries=None, check=None,
-                 uncut=None):
+                 uncut=None, by_sign=True):
     """``(chain, loop, area)`` of a material cycle on the float route, or None (negligible or not material).
 
     ``boundaries`` (``_ArrangementProbeBounds``) are the clearance pieces of every arrangement edge; without them
     only this cycle's pieces and the other edges' spans are used. ``check`` (cancellation and predicate budget) is
     polled by the probe's clearance walk and classifiers. ``uncut``: a list when the arrangement is the stored loop
-    itself (``_uncut_boundary``), else None. The probe then asks the stored loop once, and the positive forward walk
-    leaves its area in the list for the backward one."""
+    itself (``_uncut_boundary``), else None. The sign of its area then decides without a probe (``by_sign``; off under
+    an explicit predicate budget), see below. The positive forward walk leaves its area in the list for the backward
+    one, and True behind it once the sign was shown to decide."""
     loop = _chain_loop(edges, chain, domain._stored_angular_chart()
                        if type(domain.support) in (Cylinder, Cone) and domain._reversals else None)
     if uncut:
@@ -6033,6 +6068,18 @@ def _float_cycle(domain, edges, chain, tolerance, native_area_tolerance, *, boun
         own = None if uncut is not None else bind(chart, loop)
         outer, holes = bind(chart, domain.boundaries[0]), [bind(chart, hole) for hole in domain.boundaries[1:]]
         own_side = "Interior" if area > 0 else "Exterior"
+        shown = uncut is not None and len(uncut) == 2                      # by the forward walk of the same loop
+        if shown or (uncut is not None and by_sign
+                     and _sign_decides(domain, domain.boundaries[0], area, tolerance, native_area_tolerance)):
+            # The stored loop uncut: closed and not round the axis (``require_closed``, as every walk of the probe requires
+            # it) it is one simple loop (``_sign_decides``), whose left side is its inside exactly when its area is
+            # positive. ``decide`` below could only say the same or not decide: True needs a positive area, False a
+            # negative one.
+            if not shown:
+                outer.require_closed(tolerance, check)
+                if uncut:
+                    uncut.append(True)
+            return (chain, loop, area) if area > 0 else None
 
         def decide(point):
             if own is None:                  # the cycle's own loop is the domain's only one: one question, not two

@@ -117,7 +117,13 @@ def test_random_faces_are_arranged_as_before(as_before):
     assert kinds == {"cells", "refused"}
 
 
-def test_an_uncut_loop_is_asked_once_per_direction_and_integrated_once(monkeypatch):
+@pytest.fixture
+def by_probe(monkeypatch):
+    """Uncut loops are asked by the probe, as those of very small area are."""
+    monkeypatch.setattr(material_arrangement, "_SIGN_AREA", math.inf)
+
+
+def test_an_uncut_loop_is_asked_once_per_direction_and_integrated_once(monkeypatch, by_probe):
     steps = counted(monkeypatch, r4_angular_loop, "_left_probe_segment")
     questions = counted(monkeypatch, r4_angular_loop.AngularLoop, "classify")
     areas = counted(monkeypatch, MaterialDomain, "area_loop")
@@ -524,7 +530,7 @@ def test_only_the_other_steps_say_whether_a_probe_was_formed(monkeypatch):
 
 
 @pytest.mark.parametrize("wrong", ["Exterior", "Boundary", "Interior"])
-def test_a_probe_on_the_wrong_side_of_its_own_loop_does_not_decide(monkeypatch, wrong):
+def test_a_probe_on_the_wrong_side_of_its_own_loop_does_not_decide(monkeypatch, by_probe, wrong):
     """Whatever the clearance proves, a probe off the own side is not decisive: the next step is asked."""
     expected, answers = outcome(plate()), []
     classify = r4_angular_loop.AngularLoop.classify
