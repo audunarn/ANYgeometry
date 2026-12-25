@@ -9,7 +9,7 @@ import pytest
 from anygeometry import EntityRef, GeometryError, GeometryModel
 from anygeometry import model as model_module
 from anygeometry.editing import translate_entities
-from anygeometry.exact_curves import EllipticArc
+from anygeometry.exact_curves import EllipticArc, project_analytic_curve
 
 
 def _reference(model, face_id, point):
@@ -125,39 +125,60 @@ def test_the_far_elliptical_edges_of_a_hole_are_not_searched(monkeypatch):
     assert len([edge for edge in seen if edge in hole]) <= 1
 
 
-@pytest.mark.parametrize("first", [0, 1, 2, 3])
-def test_edges_that_are_equally_near_go_to_the_first_in_the_loop(first):
-    """Half an ellipse over a rectangle: the top of the one and the bottom of the other are 1 away from the origin."""
+def _half_ellipse_on_a_rectangle(first):
+    """The top of the ellipse and the bottom of the rectangle are both 1 away from the origin."""
     model = GeometryModel()
     a, b, c, d = (model.add_point(x, y, 0.) for x, y in ((2., 0.), (-2., 0.), (-2., -1.), (2., -1.)))
     edges = [model.add_curve(a, b, EllipticArc((0., 0., 0.), (2., 0., 0.), (0., 1., 0.), 0., math.pi)),
              model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)]
+    return model, model.add_face(edges[first:]+edges[:first]), edges
+
+
+@pytest.mark.parametrize("first", [0, 1, 2, 3])
+def test_edges_that_are_equally_near_go_to_the_first_in_the_loop(first):
+    model, face_id, edges = _half_ellipse_on_a_rectangle(first)
     distances = [model.closest_edge_point(edge, (0., 0., 0.))[2] for edge in edges]
     assert distances[0] == distances[2] == 1.
-    face_id = model.add_face(edges[first:]+edges[:first])
     order = [item.edge for item in model.faces[face_id].loop]
     found = model._closest_face_boundary_point(face_id, (0., 0., 0.))
     assert found.tobytes() == _reference(model, face_id, (0., 0., 0.)).tobytes()
     assert found[1] == (1. if order.index(edges[0]) < order.index(edges[2]) else -1.)
 
 
+@pytest.mark.parametrize("first", [0, 1, 2, 3])
+@pytest.mark.parametrize("lost", [0, 1, 2, 3])
+def test_a_distance_that_is_not_a_number_leaves_the_loop_order_winner(monkeypatch, first, lost):
+    model, face_id, edges = _half_ellipse_on_a_rectangle(first)
+    original = GeometryModel.closest_edge_point
+
+    def losing(self, edge_id, target):
+        found = original(self, edge_id, target)
+        return (found[0], found[1], math.nan) if edge_id == edges[lost] else found
+
+    monkeypatch.setattr(GeometryModel, "closest_edge_point", losing)
+    found = model._closest_face_boundary_point(face_id, (0., 0., 0.))
+    assert found.tobytes() == _reference(model, face_id, (0., 0., 0.)).tobytes()
+
+
 def test_the_bound_never_exceeds_the_distance_of_the_search():
     rng = np.random.default_rng(29)
     kept = 0
-    for _ in range(400):
+    for trial in range(400):
         size = 10.**rng.uniform(-4, 5)
         u, v = rng.normal(size=(2, 3))*size
         v *= 10.**rng.uniform(-3, 0)
         centre = rng.normal(size=3)*10.**rng.uniform(-3, 6)
         sweep = rng.choice((-1., 1.))*rng.uniform(1e-3, math.tau)
-        curve = EllipticArc(tuple(centre), tuple(u), tuple(v), rng.uniform(-50., 50.), sweep)
+        start = rng.uniform(-50., 50.) if trial % 2 else rng.choice((-1., 1.))*10.**rng.uniform(1.5, 6)
+        curve = EllipticArc(tuple(centre), tuple(u), tuple(v), start, sweep)
         points = curve.evaluate(np.linspace(0., 1., 400))
         for target in (centre + rng.normal(size=3)*size*3., points[rng.integers(400)],
                        points[0] + rng.normal(size=3)*size*1e-8):
             bound = model_module._ellipse_distance_bound(curve, target)
             assert bound is not None
             margin = 5e-7*(np.linalg.norm(centre) + np.linalg.norm(u) + np.linalg.norm(v))
-            assert bound <= max(np.linalg.norm(points-target, axis=1).min() - margin, 0.)
+            nearest = min(np.linalg.norm(points-target, axis=1).min(), project_analytic_curve(curve, target, 1e-9*size)[2])
+            assert bound <= max(nearest - margin, 0.)
             kept += bound > 0.
     assert kept > 200
 

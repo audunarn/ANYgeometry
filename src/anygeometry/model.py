@@ -266,7 +266,7 @@ def _ellipse_box(center, u_vector, v_vector, start_angle, sweep_angle):
 
 
 def _ellipse_distance_bound(curve: EllipticArc, target: np.ndarray) -> float | None:
-    """A rigorous lower bound of the distance from ``target`` to the elliptical arc, or ``None``.
+    """A rigorous lower bound of the distance from ``target`` to the elliptical arc, or ``None``: search this arc.
 
     The distance to the arc's box, reduced by a margin of 1e-6 of the geometry's scale (rounding is below 1e-9 of it).
     The arithmetic is on Python floats: it neither warns nor raises whatever the caller's ``np.errstate`` is."""
@@ -8940,7 +8940,8 @@ class GeometryModel:
         # search can return, less a margin far above rounding) does not exceed
         # the best distance found so far, an elliptical arc (searched exactly,
         # the slowest) only if the distance to its box does not; the other edges
-        # go first.
+        # go first.  A distance that is not a number has no order: then every edge
+        # is visited in loop order.
         items = [item for loop in (face.loop,) + face.holes for item in loop]
         best = None                                   # (distance, order, point)
         deferred = []
@@ -8956,17 +8957,31 @@ class GeometryModel:
                     deferred.append((bound, order, item))
                     continue
             candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if distance != distance:
+                return self._first_nearest_boundary_point(items, target)
             if best is None or (distance, order) < best[:2]:
                 best = (distance, order, candidate)
         for bound, order, item in sorted(deferred, key=lambda entry: (entry[0], entry[1])):
             if best is not None and bound > best[0]:
                 break                                 # sorted: no later arc can win either
             candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if distance != distance:
+                return self._first_nearest_boundary_point(items, target)
             if best is None or (distance, order) < best[:2]:
                 best = (distance, order, candidate)
         if best is None:
             raise GeometryError(f"face {face_id} has no boundary")
         return best[2]
+
+    def _first_nearest_boundary_point(self, items: Sequence[OrientedEdge], target: np.ndarray) -> np.ndarray:
+        """The point of the first strictly nearest edge, every edge searched in the given order."""
+
+        best = None
+        for item in items:
+            candidate, _parameter, distance = self.closest_edge_point(item.edge, target)
+            if best is None or distance < best[0]:
+                best = (distance, candidate)
+        return best[1]
 
     def _arc_circle_distance_bound(self, edge: Edge, target: np.ndarray) -> float | None:
         """A rigorous lower bound of the distance from ``target`` to the arc, or ``None``.
