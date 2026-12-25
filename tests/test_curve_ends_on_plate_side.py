@@ -488,8 +488,9 @@ def test_cylinder_rule_keeps_the_allowance_for_the_evaluated_arc():
 
 # Arcs that the kernel draws off the circle through their points: two of these are close together, or the arc is flat.
 # The distance function, the points, and whether the arc has a contact, from the stored points.
-# KNOWN FAULT: these have no search at the sides, so those with a contact are certified disjoint all the same. Most are
-# drawn accurately when their points are read backwards, and are answered rightly then.
+# KNOWN FAULT: these have no search at the sides, so those with a contact are certified disjoint all the same. Which arcs
+# are drawn off is judged at nine places and by the radius: one slightly over the limit in between is not among them.
+# Most are drawn accurately when their points are read backwards, and are answered rightly then.
 OFF_CIRCLE = {
     "ends just off the side": (_off_the_right_side, [
         (12.0000000102, 1, 65.0), (2.0001000102, 1, 4.933333333333333e-05), (2.0000000102, 1, 0)], False),
@@ -568,7 +569,11 @@ def test_member_on_an_arc_off_its_circle_is_never_left_loose_without_an_error(na
 @pytest.mark.parametrize("bulge", (2.5e-6, 1e-5, 1e-4, 1e-3))
 @pytest.mark.parametrize("off", (1.0001, 1.00623, 0.9999, 1.1, 0.9))
 def test_shallow_arc_beside_a_side(off, bulge):
-    """The chord sets out in and up at a slope of two, the arc on its far side: its start is what is nearest."""
+    """The chord sets out in and up at a slope of two, the arc on its far side.
+
+    The start is some 1.12 * ``off`` tolerances away. Nearest is a place some 5e-9 farther on, where the chord's line
+    is ``off`` tolerances away and the arc a little more.
+    """
 
     x = 2 + off * TOLERANCE * math.sqrt(5) / 2
     points = [(x, 1, 0), (x - 0.25 + bulge, 1, 0.5), (x - 0.5, 1, 1)]
@@ -586,7 +591,7 @@ def test_shallow_arc_beside_a_side(off, bulge):
         elif bulge <= 1e-5:                                     # so flat that it is still on the line where that is nearest
             assert result.kind is IntersectionKind.DISJOINT     # KNOWN FAULT: it has a contact, as OFF_CIRCLE
         elif not drawn_off and off == 0.9:
-            assert len(found) == 1                              # 9e-9 away where the chord's line is nearest
+            assert len(found) == 1                              # 9.014e-9 away at the nearest place of the arc
 
 
 # Rise 1 : n, span, slope of the chord, distance of the end from the side, place of the via point, side, turn of the plate.
@@ -640,7 +645,10 @@ def test_arc_drawn_farther_off_than_its_rounding_keeps_its_answer():
 
 
 def test_flat_arc_that_is_exact_only_where_it_was_looked_at_keeps_its_answer():
-    """Round binary numbers: at every eighth of its range it is drawn on its circle, in between it is off."""
+    """Round binary numbers: at every eighth of its range the comparison sees no deviation, in between it is off.
+
+    There it is off by a few 1e-18, which rounding hides. Its radius is what tells.
+    """
 
     bend, up, x = 2.0 ** -22, 2.0 ** -29, 0.5 + 9.85e-9         # beside the hole, inside the plate
     model, face, place = _plate()

@@ -538,6 +538,8 @@ def _off_circle(model, edge) -> tuple[float, bool]:
 
     That is farther than ``_rounding`` counts on, as with points very close together, or than 16 rounding units of its
     coordinates, but at least 2.3e-13, as an almost straight arc is (a radius over some 1000 units near the origin).
+    It is judged at nine places and by the radius, which is no bound: an arc that is over the limit only between the
+    places is taken for one on its circle.
     """
 
     if type(edge.curve) is not Arc:
@@ -633,7 +635,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     # Beside a side of another kind the caller's own trim rule decides.
     bounded = _Material.covers(model, face_id)
     # A known fault: an arc drawn off its circle has no search at the sides, so a contact there can be missed. The
-    # same holds at a plate with a side that is drawn farther off than the margin of that side.
+    # same holds at a plate with a side that is drawn farther off than the margin of that side, judged in the same way.
     as_before = _off_circle(model, model.edges[edge_id])[1] or bounded and any(
         _off_circle(model, edge)[0] > _rounding(model, edge)
         for loop in (model.faces[face_id].loop, *model.faces[face_id].holes)
