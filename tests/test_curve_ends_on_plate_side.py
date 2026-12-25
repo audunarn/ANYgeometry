@@ -720,8 +720,8 @@ def test_turn_beside_a_side_of_an_arc_off_its_circle_keeps_its_answer():
 
 
 @pytest.mark.parametrize("share, drawn_off", ((0.5, False), (1 - 1e-5, True)))
-def test_plate_with_a_side_that_is_drawn_off_its_circle_keeps_its_answer(share, drawn_off):
-    """KNOWN FAULT: the curve ends 9e-9 beside the round side, which is not found where that side is drawn off."""
+def test_curve_that_ends_beside_a_side_that_is_drawn_off_its_circle_has_a_contact(share, drawn_off):
+    """It ends 9e-9 beside the round side. Where that side is drawn off there is no search: the samples decide."""
 
     from anygeometry._curve_plane_contacts import _off_circle, _rounding
 
@@ -737,4 +737,5 @@ def test_plate_with_a_side_that_is_drawn_off_its_circle_keeps_its_answer(share, 
     assert (_off_circle(model, round_side)[0] > _rounding(model, round_side)) == drawn_off
     edge = model.add_arc(*(model.add_point(*point) for point in ((2.3 + 9e-9, 1, 0), (2.4, 1, 0.6), (2.9, 1, 1))))
     result = query_intersection(model, ("edge", edge), ("face", face))
-    assert result.kind is (IntersectionKind.DISJOINT if drawn_off else IntersectionKind.TOUCH_POINT)
+    assert len(result.components) == 1 and result.diagnostics == ("plate_contact_within_tolerance",)
+    assert result.kind is (IntersectionKind.CROSS if drawn_off else IntersectionKind.TOUCH_POINT)

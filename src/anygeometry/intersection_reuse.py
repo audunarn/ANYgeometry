@@ -8,8 +8,8 @@ an :class:`IntersectionReuse` remembers four steps by their COMPLETE input conte
 * ``axis_axis``: two beam axes,
 * ``arrangement``: the material arrangement of one face.
 
-Contract. The plan is the plan of a call without the store (the same :func:`encode_intersection_plan` bytes), or the
-same refusal. Everything around these steps always runs: candidate search, member stations, synchronisation of
+Contract. The plan is the plan of a call without the store (the same :func:`encode_intersection_plan` bytes, but for the
+shared objects of one rare case below), or the same refusal. Everything around these steps always runs: candidate search, member stations, synchronisation of
 boundaries and members, contact checks, checksums, seals and the check that the model did not change.
 Runtime diagnostics (counters, records, clocks) are not part of it: a reused step counts nothing.
 
@@ -31,7 +31,8 @@ Hidden inputs, one by one:
 * Partial cylinders: the certificate of the boundary (``_default_partial_trim``) depends on vertex positions, loop
   incidence, holes and the parameterization of the face, and the records of reversed edges (``_reversals``) are found by
   object identity. Both are encoded together with the support and the boundaries, every field and every shared object.
-  Their caches are not: they hold answers that follow from the encoded fields.
+  Their caches are not: they hold answers that follow from the encoded fields. ``AngularLoop._reader`` is the exception,
+  a mark of who has read the loop; it only decides whether a setup proof is kept, and a domain with one is not audited.
 * A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are cones,
   NURBS and extruded supports.
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
@@ -40,8 +41,10 @@ Hidden inputs, one by one:
 * The kernel's plan cache (``branch_algebra._cached_poly_plan``, 512 entries of the process): cuts of one plate with
   the patches of a pipe hold ONE quadric object from it, and the bytes of a plan show that. A reused cut takes the
   object from the same cache in the same order (:func:`_planned`), so it is shared as in a fresh plan, also when the
-  cache is full. One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other plate
-  and pipe pairs lie between two patches of one pipe, such pairs among them, the sharing can differ (not the geometry).
+  cache is full. One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other pairs
+  of a pipe and a plate almost parallel to it lie between two patches of one pipe, such pairs among them, two cuts may
+  hold two equal objects instead of one or the reverse. The bytes of the plan then differ from a full calculation; its
+  values and the applied model do not (nothing reads that identity).
 * A predicate or pair budget, topology-certified mode, a preparation epoch and warning filters that raise decline the
   whole call.
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.

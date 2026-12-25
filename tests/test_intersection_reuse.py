@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import UUID
 import warnings
 
 import numpy as np
@@ -320,6 +321,31 @@ def test_crossing_pipes_are_reused():
     assert "CylinderIntersectionCurve" in _curve_kinds(plan)
     assert store.report.face_pair.reused >= 10 and store.report.arrangement.calculated == 0
     _same(model, store)
+
+
+def test_the_sharing_that_can_differ_changes_no_value_and_no_applied_model(monkeypatch):
+    """The documented case: plates beside a pipe that do not cut it, between two of its patches, and a full cache."""
+    from anygeometry import apply_intersections, branch_algebra
+    calculate = branch_algebra._cached_poly_plan.__wrapped__
+
+    def plan_and_apply(size, store):
+        model = cylinder(1., 6., circumferential_segments=4)
+        _plate(model, (-3, .2, -4.5), (3, .2, -4.5), (3, .2 + 1e-5, 13), (-3, .2 + 1e-5, 13))
+        for y in (.3, .35):
+            _plate(model, (-.3, y, 1), (.3, y, 1), (.3, y + 3e-6, 4), (-.3, y + 3e-6, 4))
+        model._model_id = UUID("12345678-1234-5678-1234-567812345678")
+        monkeypatch.setattr(branch_algebra, "_cached_poly_plan", lru_cache(maxsize=size)(calculate))
+        plan = plan_intersections(model, _operands(model), policy="connect", reuse=store)
+        packet = encode_intersection_plan(plan, job_id="reuse")
+        apply_intersections(model, plan, policy="connect")
+        return packet, exact_projection(plan), json.dumps(to_dict(model), sort_keys=True)
+    store = IntersectionReuse()
+    plan_and_apply(512, store)
+    full, reused = plan_and_apply(2, None), plan_and_apply(2, store)
+    assert store.report.face_pair.reused
+    assert full[0] != reused[0]                 # should this ever be equal, the documented limit is gone
+    assert full[1:] == reused[1:]
+    assert plan_and_apply(512, None) == plan_and_apply(512, store)
 
 
 def test_the_support_that_pairs_share_through_the_plan_cache(monkeypatch):

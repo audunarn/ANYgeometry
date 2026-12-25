@@ -45,7 +45,8 @@ from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane, Rule
 from .tolerance import feature_extent
 from .r4_trim_membership import TrimMembershipRefusal
 from ._curve_plane_contacts import (
-    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE, CurveTouchRefusal, settle)
+    CURVE_PLANE_CONTACT_REFUSED, CURVE_TOUCHES_FLAT_FACE, PLATE_CONTACT_WITHIN_TOLERANCE, CurveTouchRefusal, FlatTrim,
+    flat_trim, settle)
 from ._curve_quadric_contacts import (
     CURVE_QUADRIC_CONTACT_REFUSED, CURVE_QUADRIC_CONTACT_SAMPLED, MAX_DEGREE, CurveQuadricBoxRefusal,
     CurveQuadricRefusal, quadric_contacts)
@@ -1506,7 +1507,9 @@ def _support_trim_loops(model, face_id: int) -> tuple[np.ndarray, ...]:
     return tuple(loops)
 
 
-def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, ...] | None = None) -> bool:
+def _inside_face(model, face_id: int, uv: np.ndarray, loops: tuple[np.ndarray, ...] | None = None, point=None) -> bool:
+    if point is not None and isinstance(loops, FlatTrim):
+        return loops.holds(point)
     polygons = _support_trim_loops(model, face_id) if loops is None else loops
     if not polygons or not _point_in_polygon(uv, polygons[0]):
         return False
@@ -1544,7 +1547,7 @@ def _inside_material_face(model, face_id, uv, loops, query_trim, world_point, to
     propagates to the caller, which reports it.
     """
     if query_trim is None:
-        return _inside_face(model, face_id, uv, loops)
+        return _inside_face(model, face_id, uv, loops, world_point)
     if project:
         return query_trim.contains_trace(world_point, tolerance)
     return query_trim.contains(world_point, tolerance)
@@ -2116,7 +2119,7 @@ def qualified_curve_face(
             )
     try:
         chart = _plane_chart(model, face.id)
-        trim_loops = _support_trim_loops(model, face.id)
+        trim_loops = flat_trim(model, edge.id, face.id, _support_trim_loops(model, face.id), tolerance)
         query_trim = _query_trim(model, face.id)
         samples = (
             []
@@ -2225,7 +2228,7 @@ def qualified_curve_face(
                 )
             try:
                 if query_trim is None:
-                    inside = _inside_face(model, face.id, middle_uv, trim_loops)
+                    inside = _inside_face(model, face.id, middle_uv, trim_loops, middle_point)
                 else:
                     state, decided = query_trim.verdict(middle_point, band)
                     inside = state != "Exterior"
@@ -2357,6 +2360,9 @@ def qualified_curve_face(
             diagnostics=(CURVE_PLANE_CONTACT_REFUSED, str(error)),
             boxes=count,
         )
+    if settled is None and isinstance(trim_loops, FlatTrim):
+        # A curve of another kind, a `LineRange` or NURBS edge for one, has no search at the sides: its samples decide.
+        trim_loops.within = tolerance
     touches, placed = (frozenset(), frozenset()) if settled is None else (settled.touches, settled.placed)
     if settled is not None:
         candidates = settled.candidates
@@ -2404,7 +2410,9 @@ def qualified_curve_face(
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
     result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
-    if settled is not None and any(item[0] in settled.sides for item in unique):
+    if settled is not None and any(item[0] in settled.sides for item in unique) or isinstance(trim_loops, FlatTrim) and any(
+            trim_loops.is_beside(item[1]) or not _inside_face(model, face.id, item[2], trim_loops) for item in unique):
+        # Between a side and its sampled chords the planner may not place a contact either: it still goes by the chords.
         result = replace(result, diagnostics=(*result.diagnostics, PLATE_CONTACT_WITHIN_TOLERANCE))
     if not sampled_only:
         return result
