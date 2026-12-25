@@ -14,9 +14,9 @@ boundaries and members, contact checks, checksums, seals and the check that the 
 Runtime diagnostics (counters, records, clocks) are not part of it: a reused step counts nothing.
 
 Keys. A key is the SHA-256 of the exact encoding of everything the step reads: identifiers, float bits and types, array
-bytes and flags, shared objects, tolerances and seam policy, plus the state of :func:`_environment`. The encoder is the
-closed one of ``_planning_values``. An input outside the audited exact types below is calculated on every call and never
-stored; so is a step that raises or is cancelled.
+bytes and flags, which places hold one object, tolerances and seam policy, plus the state of :func:`_environment`. The
+encoder (:class:`_Encoder`) knows a closed list of exact types and all their fields (:func:`_record_types`). An input
+outside it is calculated on every call and never stored; so is a step that raises or is cancelled.
 
 Hidden inputs, one by one:
 
@@ -28,11 +28,20 @@ Hidden inputs, one by one:
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
   station is not audited: its step is calculated.
-* Domain slots that do not follow from support and boundaries (``_r4_binding``, ``_default_partial_trim``,
-  ``_reversals``, ``_angular_setup_proof``): a domain with one is not audited. So every step on a partial cylinder is
-  calculated. Cones, NURBS and extruded supports are not audited types.
+* Partial cylinders: the certificate of the boundary (``_default_partial_trim``) depends on vertex positions, loop
+  incidence, holes and the parameterization of the face, and the records of reversed edges (``_reversals``) are found by
+  object identity. Both are encoded together with the support and the boundaries, every field and every shared object.
+  Their caches are not: they hold answers that follow from the encoded fields.
+* A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are cones,
+  NURBS and extruded supports.
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
-  (coplanar faces) is calculated with the model and not stored. The other three steps get no model.
+  (coplanar faces, neighbouring patches of one cylinder) is calculated with the model and not stored. The other three
+  steps get no model.
+* The kernel's plan cache (``branch_algebra._cached_poly_plan``, 512 entries of the process): cuts of one plate with
+  the patches of a pipe hold ONE quadric object from it, and the bytes of a plan show that. A reused cut takes the
+  object from the same cache in the same order (:func:`_planned`), so it is shared as in a fresh plan, also when the
+  cache is full. One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other plate
+  and pipe pairs lie between two patches of one pipe, such pairs among them, the sharing can differ (not the geometry).
 * A predicate or pair budget, topology-certified mode, a preparation epoch and warning filters that raise decline the
   whole call.
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
@@ -863,8 +872,6 @@ class _Session:
         from .material_arrangement import MaterialArrangement
         key = inputs = None
         try:
-            if domain._default_partial_trim is not None:
-                raise _Unaudited                 # a partial cylinder
             # Encoded together, so that the key also holds which operands are one object.
             digest, encoder = _digest((_domain_content(domain), tuple(traces), tuple(points)))
             key = self._key("arrangement", inputs=digest, tolerance=_number(tolerance),
