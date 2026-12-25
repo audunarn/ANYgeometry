@@ -170,7 +170,6 @@ def _distance_along(model, edge, normal, origin, *, own: bool = False):
     """The signed distance to the plane as a function of the parameter, from the stored numbers.
 
     ``own`` takes the parameter of ``_points``, which the kernel's differs from where an arc's points are close.
-
     Exact but for the last rounding for a spline; for an arc within its
     ``_rounding``. An evaluated point far from the origin is much coarser.
     """
@@ -188,8 +187,13 @@ def _distance_along(model, edge, normal, origin, *, own: bool = False):
             return float(level[0])
 
         return distance
+    arc = _close_arc(model, edge) if own else None
+    if arc is not None:                         # from the start, as in ``_points``: the centre can be far away
+        first = float((exact_dot(normal, exact_vector(arc[0])) - exact_dot(normal, origin)) / length)
+        radial, across = (float(exact_dot(normal, exact_vector(vector)) / length) for vector in arc[1:3])
+        return lambda parameter: first - 2.0 * sin(0.5 * arc[3] * parameter) ** 2 * radial + (
+            sin(arc[3] * parameter) * across)
     constant, cosine, sine_factor, sine_square, start, sweep, _first, _last = _harmonic(model, edge, normal, origin)
-    sweep = _sweep(model, edge) if own else sweep
     constant, cosine, sine = constant / length, cosine / length, sine_factor * _root(sine_square)[1] / length
 
     def distance(parameter):
@@ -579,7 +583,9 @@ def _rounding(model, edge) -> float:
         controls = model._spline_points(edge)  # noqa: SLF001
         return max(4.0, 0.5 * len(controls) + 1.0) * eps * float(np.abs(controls).max())
     if type(curve) is Arc:
-        size = 2.0 * _radius(model, edge)
+        # Counted from the start, a short arc of a large circle has only its own length to round.
+        arc = _close_arc(model, edge)
+        size = 2.0 * _radius(model, edge) if arc is None else 3.0 * _radius(model, edge) * min(1.0, arc[3])
         points = [model.vertex_position(vertex) for vertex in (edge.start, curve.via_vertex, edge.end)]
     else:
         points = [curve.center]
@@ -640,6 +646,7 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
     height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin))
     own_height = _distance_along(model, model.edges[edge_id], normal, exact_vector(plane_origin), own=True)
     rounding = _rounding(model, model.edges[edge_id])
+    close = _close_arc(model, model.edges[edge_id]) is not None
 
     def candidate(parameter):
         point = _edge_points(model, edge_id, (parameter,))[0]
@@ -748,8 +755,9 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             # The samples step over a return this close to an end; there their answer stands.
             if not here and any(abs(located[0] - end) < SAMPLE_STEP and at_plate(end) for end in own):
                 continue
-            if located[3] > tolerance and (material.beside(_points(model, edge_id, located[:1])[0], rounding)[0] <= tolerance if bounded
-                                           else _inside_face(model, face_id, located[2], loops)):
+            if located[3] > tolerance and (
+                    material.beside(_points(model, edge_id, located[:1])[0], rounding)[0] <= tolerance if bounded
+                    else _inside_face(model, face_id, located[2], loops)):
                 raise CurveTouchRefusal("a proved crossing could not be projected on the face")
             kept.append(located)
             continue
@@ -782,7 +790,8 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
         group = [one for one in group if (one.lower, one.upper) not in searched]
         starts = [(end, one) for one in group if one.at_end for end in (0.0, 1.0)
                   if end in (one.lower, one.upper) and abs(height(end)) <= tolerance + slack]
-        starts += [(passed.get(id(one)) or _passage(height, one.lower, one.upper), one) for one in group if one.crossing]
+        starts += [(_passage(own_height, one.lower, one.upper) if close or id(one) not in passed else passed[id(one)],
+                    one) for one in group if one.crossing]
         if starts:
             material = material or _Material(model, face_id, origin, unit, tolerance)
         for start, one in starts:
@@ -793,11 +802,14 @@ def settle(model, edge_id: int, face_id: int, candidates, loops, chart, toleranc
             if parameter is None:
                 continue
             found = next((item for item in here if item[0] == parameter), None) or candidate(parameter)
-            if found[3] > tolerance:
+            if close or found[3] > tolerance:
                 # A chart that ends at a side is not left at a right angle to it; the distance is known.
-                away = material.beside(_points(model, edge_id, (parameter,))[0], rounding, tolerance)[1]
+                point = _points(model, edge_id, (parameter,))[0]
+                away = material.beside(point, rounding, tolerance)[1]
+                if close:                       # the kernel's own point need not be within tolerance
+                    found = parameter, point, _support_projection(model, face_id, point, (), chart)[1], np.inf
                 found = (*found[:3], min(float(np.hypot(abs(own_height(parameter)) + slack, away)), tolerance))
-            kept.append(found)
+            kept = [item for item in kept if item[0] != parameter] + [found]
             sides.add(parameter)
             break
     kept.sort(key=lambda item: item[0])

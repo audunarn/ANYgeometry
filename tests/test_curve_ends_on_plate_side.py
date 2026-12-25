@@ -436,3 +436,62 @@ def test_bend_along_a_side_does_not_count_towards_it(off, bend):
     result, found = _ask(points, spline=True)
     assert result.classified and len(found) == (off < 1)
     assert off < 1 or least ** 2 > 2 * Fraction(TOLERANCE) ** 2
+
+
+def _exact_away(points):
+    """Exact squared distance to the plate of each stored point beside the right side."""
+
+    return [max(Fraction(x) - 2, 0) ** 2 + Fraction(z) ** 2 for x, _y, z in points]
+
+
+def test_quick_check_starts_where_the_close_set_arc_passes():
+    points = [(102.000000009, 1, 1000), (2.000000009, 1, 0), (1.9984000089999998, 1, -0.0031999999999999997)]
+    assert _exact_away(points)[1] < Fraction(TOLERANCE) ** 2
+    result, _found = _ask(points)
+    assert result.components
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("size, far", ((300, 3000), (100, 1000), (30, 300)))
+def test_contact_of_a_close_set_arc_has_a_witness_within_tolerance(size, far, back):
+    """Two points close together beside the side and one far off: the kernel's circle misses the near ones."""
+
+    for share in (0.0016, 0.0032):
+        points = [(2.000000009 + size, 1, far), (2.000000009, 1, 0), (2.000000009 - 3 * share, 1, -share)]
+        assert _exact_away(points)[1] < Fraction(TOLERANCE) ** 2
+        result, _found = _ask(points, back)
+        if back and "curve_outside_face_bounds" in result.diagnostics:
+            continue                                            # the box of the evaluated arc, as before
+        assert not result.classified or result.components
+        for item in result.components:
+            away = math.sqrt(_exact_away(item.witnesses)[0])
+            assert away <= item.max_residual * (1 + 1e-6) + 1e-14 and item.max_residual <= TOLERANCE
+
+
+@pytest.mark.parametrize("bulge", (2.5e-6, 1e-5, 1e-4, 1e-3))
+@pytest.mark.parametrize("off", (1.0001, 1.00623, 0.9999))
+def test_shallow_arc_is_decided_as_sharply_as_a_straight_line(off, bulge):
+    """The chord sets out in and up at a slope of two, the arc on its far side: its start is what is nearest."""
+
+    x = 2 + off * TOLERANCE * math.sqrt(5) / 2
+    points = [(x, 1, 0), (x - 0.25 + bulge, 1, 0.5), (x - 0.5, 1, 1)]
+    assert Fraction(points[1][0]) > (Fraction(points[0][0]) + Fraction(points[2][0])) / 2
+    for back in (False, True):
+        result, found = _ask(points, back)
+        least = 4 * (Fraction(x) - 2) ** 2 / 5                  # to the chord's line; the arc stays beyond it
+        if off > 1:
+            assert least > Fraction(TOLERANCE) ** 2 and result.classified and not found
+        elif bulge <= 1e-5:                                     # so flat that it is still on the line where that is nearest
+            assert result.classified and len(found) == 1
+
+
+def test_proved_contact_replaces_the_sample_at_the_same_end():
+    """The sample is the kernel's point, here just outside the tolerance, with the smaller residual."""
+
+    points = [(1.4981079286687735, 2.478306787646705, 1.0675528119906874),
+              (1.4002716583763044, 2.998448715179077, 0.0031676387167873777),
+              (1.3999999984627938, 3.000000008780027, 4.532946022872553e-09)]
+    result, _found = _ask(points, turn=0.7, origin=(0.47364018494860166, -0.2883105088139163, -0.2694175180141411))
+    away = math.hypot(1.4 - points[2][0], points[2][1] - 3, points[2][2])           # beside the corner of the tooth
+    assert away <= TOLERANCE and len(result.components) == 1
+    assert result.components[0].max_residual == pytest.approx(away, rel=1e-6)
