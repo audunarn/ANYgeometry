@@ -3557,7 +3557,9 @@ def _prepare_intersections(model, operands, *, policy, route,
     paired_endpoint_roots = []
     axes, contacts = plan_member_arrangements(model, members, domains, traces, points, check,
         include_axis_axis=policy.member_connections, include_axis_face=policy.member_face_connections,
-        check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots)
+        check_pair=check_pair, domain_bounds=domain_bounds, paired_endpoint_roots=paired_endpoint_roots,
+        # As for the face pairs: explicit ceilings keep the one-by-one traversal and its refusal point.
+        skipped=account_skipped if policy.max_predicates is None and policy.max_candidate_pairs is None else None)
     interior_contacts = cone_interior_contacts = ()
     if cap_events_enabled:
         for face_id in domains:

@@ -313,10 +313,90 @@ def _member_parameters(model, edge_id, parameter, selected):
     return tuple(sorted(values))
 
 
+#: Rows per array box test of :class:`_BoxTable` (bounds its temporary arrays).
+_BOX_CHUNK = 4096
+
+
+class _BoxTable:
+    """The boxes of one operand list, for the pre-selection of the box tests in :func:`plan_member_arrangements`.
+
+    ``passing`` applies the pair predicate of the loop (the same float64 subtractions and comparisons, with a padding
+    that is at least the pair tolerance) to many rows at once, so it never drops a pair the loop's own predicate
+    keeps; a NaN compares false and keeps the pair, as in the loop. The loop still decides every row returned."""
+
+    def __init__(self, bounds):
+        self.lows = np.array([lo for lo, _ in bounds], dtype=np.float64).reshape(len(bounds), 3)
+        self.highs = np.array([hi for _, hi in bounds], dtype=np.float64).reshape(len(bounds), 3)
+
+    @classmethod
+    def of(cls, bounds):
+        """The table, or None (the plain loop) unless every box is a pair of float64 3-vectors."""
+        bounds = list(bounds)
+        if not all(type(end) is np.ndarray and end.dtype == np.float64 and end.shape == (3,)
+                   for box in bounds for end in box):
+            return None
+        return cls(bounds)
+
+    def passing(self, lo, hi, padding, start=0):
+        """Row numbers from ``start`` on, ascending; ``padding`` is a scalar or one value per row of the table."""
+        rows = np.ndim(padding) == 1
+        for first in range(start, len(self.lows), _BOX_CHUNK):
+            part = slice(first, first + _BOX_CHUNK)
+            pad = padding[part, None] if rows else padding
+            apart = (np.any(hi < self.lows[part] - pad, axis=1) | np.any(self.highs[part] < lo - pad, axis=1))
+            yield from (first + np.flatnonzero(~apart)).tolist()
+
+
+def _face_table(model, face_items, domain_bounds):
+    """(table, always, extents) of the faces for :func:`_faces_in_reach`, or None for the plain loop.
+
+    ``always`` marks a face with a NURBS surface: the loop decides it by the query's own reach, not by this box."""
+    bounds = [domain_bounds[face_id] for face_id, _ in face_items]
+    table = _BoxTable.of(bounds)
+    if table is None or not (np.all(np.isfinite(table.lows)) and np.all(np.isfinite(table.highs))):
+        return None
+    always = {row for row, (face_id, _) in enumerate(face_items)
+              if isinstance(model.faces[face_id].surface, NurbsSurface)}
+    return table, always, [np.linalg.norm(hi-lo) for lo, hi in bounds]
+
+
+def _faces_in_reach(model, face_items, face_table, lo, hi, skipped):
+    """The faces the loop's own test has to decide for one axis box, in the loop's order.
+
+    The padding is the tolerance of the longest extent: ``effective_length`` does not decrease with the extent, so it
+    is at least every pair tolerance of this axis."""
+    table, always, extents = face_table
+    longest = max((np.linalg.norm(hi-lo), *extents))
+    if not np.isfinite(longest):
+        return face_items                 # the loop refuses such an extent where it meets it
+    keep = table.passing(lo, hi, model.tolerance.effective_length(longest))
+    if always:
+        keep = sorted(always.union(keep))
+    return _selected(face_items, keep, 0, skipped)
+
+
+def _selected(rows, keep, start, skipped):
+    """The entries ``keep`` (ascending row numbers) of ``rows[start:]``; each run left out is charged to ``skipped``
+    where the loop would have charged it, so the logical predicate count of a complete pass is unchanged."""
+    following = start
+    for row in keep:
+        if row > following:
+            skipped(row - following)
+        following = row + 1
+        yield rows[row]
+    if len(rows) > following:
+        skipped(len(rows) - following)
+
+
 def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                              include_axis_axis=True, include_axis_face=True, check_pair=None,
-                             domain_bounds=None, paired_endpoint_roots=None):
-    """Collect all original axis/axis and axis/material events before editing."""
+                             domain_bounds=None, paired_endpoint_roots=None, skipped=None):
+    """Collect all original axis/axis and axis/material events before editing.
+
+    ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
+    cancellation in bounded chunks). With it the box tests are pre-selected by arrays (:class:`_BoxTable`): the
+    remaining pairs come in the same order and pass the same predicate below. Without it - also for a policy with a
+    budget, whose refusal point is one box test - every pair is tested one by one."""
     from .r4_angular_patch import angular_patch_enabled
 
     bind_arcs = include_axis_face and angular_patch_enabled() and trim_membership_enabled()
@@ -338,12 +418,15 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
             boxes = [path.curve.bounds() for loop in domain.boundaries for path in loop]
             domain_bounds[face_id] = (np.min([box[0] for box in boxes], axis=0),
                                       np.max([box[1] for box in boxes], axis=0))
+    face_items = list(domains.items())
+    face_table = _face_table(model, face_items, domain_bounds) if skipped is not None and include_axis_face else None
     for edge_id, curve in curves.items():
         members = tuple(sorted(set(member for member, _value in _member_parameters(model, edge_id, 0., selected))))
         lo1, hi1 = bounds[edge_id]
         arc_vertices = (_authored_member_arc_vertices(model, edge_id)
                         if bind_arcs and type(curve) is EllipticArc else None)
-        for face_id, domain in domains.items():
+        faces = face_items if face_table is None else _faces_in_reach(model, face_items, face_table, lo1, hi1, skipped)
+        for face_id, domain in faces:
             if not include_axis_face:
                 break
             check()
@@ -409,11 +492,18 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
                         shared_endpoint_contacts[key] = len(contacts),len(points[face_id])
                     contacts.append(contact)
                     points[face_id].append(point)
+    axis_table = (_BoxTable.of(bounds[edge_id] for edge_id in edge_ids)
+                  if skipped is not None and include_axis_axis else None)
+    if axis_table is not None:
+        axis_tolerances = np.array([tolerances[edge_id] for edge_id in edge_ids], dtype=np.float64)
     for index, first_id in enumerate(edge_ids):
         if not include_axis_axis:
             break
         first = curves[first_id]; lo1, hi1 = bounds[first_id]
-        for second_id in edge_ids[index+1:]:
+        others = edge_ids[index+1:] if axis_table is None else _selected(
+            edge_ids, axis_table.passing(lo1, hi1, np.maximum(axis_tolerances[index], axis_tolerances), index+1),
+            index+1, skipped)
+        for second_id in others:
             check()
             second = curves[second_id]; lo2, hi2 = bounds[second_id]
             tolerance = max(tolerances[first_id],tolerances[second_id])
