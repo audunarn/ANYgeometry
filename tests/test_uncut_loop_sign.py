@@ -2,7 +2,7 @@
 
 The probe could only confirm the sign or not decide. These tests pin which faces only the probe refused (valid ones with a
 part a few tolerances wide), that every faulty loop is still refused by a check that is not the probe, and that a loop
-across the seam of its chart, whose area ``area_loop`` can get wrong in size and sign, is left to the probe."""
+across the seam of its chart is left to the probe."""
 import math
 import random
 
@@ -160,12 +160,12 @@ def signed(points):
     return .5*sum(a*w-b*z for (a, z), (b, w) in pairs)/(math.tau*HEIGHT)
 
 
-def test_a_loop_across_the_seam_is_probed_as_before(probes, monkeypatch, as_main):
-    """The seam of the full turn anywhere: the sign is used only for an area that is right; the rest is main's answer.
+def test_a_loop_across_the_seam_is_probed_and_right(probes, monkeypatch, as_main):
+    """CHANGED RESULT: the seam of the full turn anywhere, the area and the side are those of the outline.
 
-    ``area_loop`` is off by a multiple of the height where neighbouring edges are lifted to different copies of the
-    chart. The probe refuses the wrong sign; a wrong size with the right sign is main's answer too (known fault)."""
-    r, seen = random.Random(1), {"sign": 0, "probe": 0, "refused": 0}
+    ``area_loop`` was off by a multiple of the height where neighbouring edges are lifted to different copies of the
+    chart; the probe then refused the wrong sign, and a wrong size with the right sign was the answer."""
+    r, seen = random.Random(1), {"sign": 0, "probe": 0}
     lifts = counted(monkeypatch, material_arrangement, "_one_lift")
     for _ in range(40):
         a, w, n = r.uniform(-3., 3.), r.uniform(.2, 1.), r.randint(1, 5)
@@ -182,11 +182,11 @@ def test_a_loop_across_the_seam_is_probed_as_before(probes, monkeypatch, as_main
         assert found == expected
         if probes:
             assert not any(result for _, _, result in lifts)
-            seen["probe" if found[0] == "cells" else "refused"] += 1
+            seen["probe"] += 1
         else:
             seen["sign"] += 1
-            assert found[0] == "cells" and math.isclose(found[2], abs(signed(points)), rel_tol=1e-9)
-            assert (found[3] > 0) == (signed(points) > 0)
+        assert found[:2] == ("cells", 1) and math.isclose(found[2], abs(signed(points)), rel_tol=1e-9)
+        assert (found[3] > 0) == (signed(points) > 0)
     assert min(seen.values()) >= 3
 
 
