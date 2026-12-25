@@ -74,6 +74,20 @@ class QueryTrim:
         if self._loops is None:
             self._refusal = TrimMembershipRefusal(self.face_id, "query_trim", "; ".join(reasons) or "no binding")
 
+    def certify(self, tolerance):
+        """Refuse a face whose sides cannot be bound, or do not close at ``tolerance``; no point is asked."""
+        self._bind()
+        if self._refusal is not None:
+            raise self._refusal
+        if self._certificate is None:
+            _chart, outer, holes = self._loops
+            try:
+                _require_closed((outer, holes), exact(tolerance))
+            except TrimMembershipRefusal:
+                raise
+            except (GeometryError, ValueError, TypeError, OverflowError, ZeroDivisionError) as error:
+                raise TrimMembershipRefusal(self.face_id, "query_trim", str(error)) from error
+
     def state(self, point, tolerance):
         """Certified state of the world ``point`` (three floats) or a TrimMembershipRefusal.
 

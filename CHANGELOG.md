@@ -21,10 +21,16 @@ All notable user-visible changes to ANYgeometry are documented here.
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
   of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
-  long way. On an arc with two of its three points close together the contact is given on the exact circle, which the
-  evaluated arc can miss by more than the tolerance. Only for sides that are lines, `LineRange`s, splines, arcs or
-  elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside the face,
-  and ends on its side is still answered `disjoint`.
+  long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
+  tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
+  `disjoint`.
+- **Changed result:** a contact of a curve beside a flat face, within tolerance of its material, now has the distance to
+  the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
+  holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
+  which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
+- **Changed result:** an arc with two of its three points so close together that the evaluated arc leaves the circle
+  through them by more than a hundredth of the tolerance is taken on that exact circle against a flat face: all its
+  contacts, their parameters and points. Contacts were missed, or reported at a point that was not within tolerance.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
@@ -115,7 +121,19 @@ All notable user-visible changes to ANYgeometry are documented here.
   one contact as two or miss one. If they find none, the curve is `UNCLASSIFIED`, never `DISJOINT`.
   A crossing that was reported once and rightly named keeps its numbers. A member with a curved edge that touches such
   a face is still answered `CROSS`, now also where the touch was missed; `connect` then attaches it at that point or
-  refuses. A spline against a cylinder has a route of its own and is unchanged.
+  refuses.
+- **Changed result:** a `Spline` edge against a `Cylinder` face now follows the same rule. It was answered only from the
+  exact places where the curve passes through the endless cylinder. So an end on the pipe was found only if rounding
+  put it on the right side, a touch within tolerance was `DISJOINT` or two crossings, and a spline that runs along the
+  pipe within tolerance was `DISJOINT`. Such an end is now one `TOUCH_POINT`, in both directions, such a touch one
+  `TANGENT`. A curve that stays within tolerance of the pipe over its whole length and meets the face is `UNCLASSIFIED`,
+  unless the one place where it passes through is its only contact. Splines of degree 4 to 20, and splines against a face
+  with a weld line, were always refused and are now answered; a higher degree is still refused. The reasons to refuse are
+  those above, reached sooner for a spline that runs along a weld line, and samples never answer for it. An answer that already had these contacts,
+  rightly named, is unchanged. A spline that meets a cylinder face at one of its sides is a `TOUCH_POINT` there, as
+  before, now for every degree and position of the pipe; other curves, and splines on a cone, are `CROSS` there.
+  A proved contact of a spline with a cylinder or cone is no longer refused where the spline has no direction, as at a
+  cusp or an end with a repeated control point.
 - **Changed result:** the intersection of two NURBS surfaces may now also end where an edge meets an inner knot line, of
   the other surface or of its own: half a bow against a deck or bulkhead over the full width with a knot in the centre
   plane, or a quarter pipe against a half pipe. Such a pair was `UNCLASSIFIED`; now it is `CERTIFIED`, and
