@@ -1086,9 +1086,28 @@ def test_a_stored_value_that_does_not_decode_is_calculated():
     assert all(reused == 0 for reused, _ in _counts(store).values())
 
 
+def test_the_parallel_planner_accepts_the_loaded_module(tmp_path):
+    """The planner takes stock of every loaded module and follows the imports of ``plan_intersections``. A list or an
+    object as field default in this module, or an import of it there, sent every parallel plan to the serial route."""
+    import inspect
+    from anygeometry import batch_intersections
+    assert "intersection_reuse import" not in inspect.getsource(batch_intersections.plan_intersections)
+    probe = ("import json, anygeometry\n"
+             "from anygeometry._planning_ledger import loaded_geometry_ledger\n"
+             "rows = loaded_geometry_ledger().rows\n"
+             "print(json.dumps({path: row['action'] for path, row in rows.items() if '.intersection_reuse.' in path}))\n")
+    environment = {**os.environ, "PYTHONPATH": str(Path(anygeometry.__file__).resolve().parents[1])}
+    environment.pop("PYTHONOPTIMIZE", None)
+    found = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=environment,
+                           cwd=tmp_path, timeout=300)
+    assert found.returncode == 0, found.stderr[-2000:]
+    actions = json.loads(found.stdout.splitlines()[-1])
+    assert actions and "decline" not in actions.values(), actions
+
+
 def test_the_fingerprint_covers_source_and_runtime(monkeypatch, tmp_path):
     base = reuse._fingerprint()
-    monkeypatch.setattr(reuse, "_SOURCES", ["other"])
+    monkeypatch.setattr(reuse, "_package_digest", lambda: "other")
     assert reuse._fingerprint() != base
     monkeypatch.undo()
     for name, value in (("OPENBLAS_CORETYPE", "Haswell"), ("NPY_DISABLE_CPU_FEATURES", "AVX2")):

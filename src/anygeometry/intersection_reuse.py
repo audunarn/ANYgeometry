@@ -104,11 +104,17 @@ class ReuseCount:
 @dataclass(frozen=True, slots=True)
 class IntersectionReuseReport:
     """What the last planning call did with the store. ``declined`` is None, or why it did not use it."""
-    declined: str | None = None
-    face_pair: ReuseCount = ReuseCount()
-    axis_face: ReuseCount = ReuseCount()
-    axis_axis: ReuseCount = ReuseCount()
-    arrangement: ReuseCount = ReuseCount()
+    declined: str | None
+    face_pair: ReuseCount
+    axis_face: ReuseCount
+    axis_axis: ReuseCount
+    arrangement: ReuseCount
+
+
+def _report(declined=None, counts=None):
+    """A report of what is given; a kind without counts has none (no field defaults: see ``_package_digest``)."""
+    counts = {} if counts is None else counts
+    return IntersectionReuseReport(declined, *(ReuseCount(*counts.get(kind, ())) for kind in KINDS))
 
 
 class IntersectionReuse:
@@ -127,7 +133,7 @@ class IntersectionReuse:
         self._size = 0
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
-        self._report = IntersectionReuseReport()
+        self._report = _report()
 
     max_bytes = property(lambda self: self._max_bytes)
     size_bytes = property(lambda self: self._size)
@@ -210,9 +216,19 @@ class IntersectionReuse:
         _, packet = self._entries.pop(key)
         self._size -= len(packet) + _ENTRY_OVERHEAD
 
+    def _opened(self):
+        """The planner's entry: only the exact public class; the report of an earlier call is taken away.
+
+        A method, so that ``plan_intersections`` needs no import of this module: the parallel planner follows the
+        imports of that function to all code a worker can run, and a worker never runs this."""
+        if type(self) is not IntersectionReuse:
+            raise GeometryError("reuse must be an IntersectionReuse or None")
+        self._decline("planning ended before its steps")
+        return self
+
     def _decline(self, reason):
         if not self._lock.locked():              # else the report belongs to the call that uses the store
-            self._report = IntersectionReuseReport(declined=reason)
+            self._report = _report(reason)
 
     def _plan(self, model, policy, mode, native, plan):
         """``plan(session)`` with a session on this store, or ``plan(None)``, the call without a store."""
@@ -227,8 +243,7 @@ class IntersectionReuse:
             try:
                 return plan(session)
             finally:
-                self._report = IntersectionReuseReport(session.interrupted, **{
-                    kind: ReuseCount(*counts) for kind, counts in session.counts.items()})
+                self._report = _report(session.interrupted, session.counts)
         finally:
             self._lock.release()
 
@@ -245,18 +260,7 @@ class _Exclusive:
         self.lock.release()
 
 
-def _open(store):
-    """The planner's entry: only the exact public class; the report of an earlier call is taken away."""
-    if type(store) is not IntersectionReuse:
-        raise GeometryError("reuse must be an IntersectionReuse or None")
-    store._decline("planning ended before its steps")
-    return store
-
-
 # ------------------------------------------------------------------------------------------- fingerprint
-
-_SOURCES = []                     # the digest of the package files, once per process
-
 
 def _package_files():
     root = Path(__file__).resolve().parent
@@ -264,20 +268,28 @@ def _package_files():
                         if path.suffix in (".py", ".pyd", ".so", ".dll", ".dylib") and path.is_file())
 
 
+@lru_cache(maxsize=1)
+def _package_digest():
+    """The digest of the package files, once per process.
+
+    The parallel planner takes stock of the state of every loaded module and refuses what it does not know. It knows an
+    ``lru_cache``, not a list, and not a dataclass field whose default is an object."""
+    root, files = _package_files()
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0"
+                      + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def _fingerprint():
     """What must be equal for bytes of one process to be valid in another one."""
-    root, files = _package_files()
+    _, files = _package_files()
     now = time.time()
     if any(_LOADED < path.stat().st_mtime <= now for path in files):
         raise IntersectionReuseRefused("an ANYgeometry source file changed after this process loaded the package")
-    if not _SOURCES:
-        digest = hashlib.sha256()
-        for path in files:
-            digest.update(path.relative_to(root).as_posix().encode() + b"\0"
-                          + hashlib.sha256(path.read_bytes()).digest())
-        _SOURCES.append(digest.hexdigest())
     from .backend import backend_info
-    values = (SCHEMA, _SOURCES[0], np.__version__, json.dumps(np.__config__.CONFIG, sort_keys=True, default=str),
+    values = (SCHEMA, _package_digest(), np.__version__, json.dumps(np.__config__.CONFIG, sort_keys=True, default=str),
               sys.version, sys.implementation.cache_tag, sys.flags.optimize, sys.maxsize, sys.byteorder, sys.platform,
               platform.machine(), platform.node(), backend_info()["backend"],
               *(os.environ.get(name) for name in (
