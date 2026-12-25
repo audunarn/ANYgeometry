@@ -1,0 +1,151 @@
+"""A flat face ends at its round sides, not at the chords of the sampled trim polygon (owner decision 290).
+
+The polygon has 16 chords a side, so it lies up to 0.5 % of the radius inside a round hole's rim or a round plate's.
+The expected answers come from the distance to the circle or ellipse itself.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from anygeometry import GeometryModel, Plane
+from anygeometry.entities import OrientedEdge
+from anygeometry.errors import GeometryError
+from anygeometry.exact_curves import EllipticArc
+from anygeometry.intersections import apply_imprint, plan_imprint, query_intersection
+
+KINDS = ("line end", "line through", "arc end", "arc through", "bilge end", "spline end", "spline through")
+
+
+def _ring(model, radius, sides, flat=1.0):
+    corners = [(radius * math.cos(math.pi * k / sides), flat * radius * math.sin(math.pi * k / sides), 0)
+               for k in range(2 * sides)]
+    points = [model.add_point(*corner) for corner in corners]
+    if flat == 1.0:
+        return [model.add_arc(points[k], points[k + 1], points[(k + 2) % (2 * sides)]) for k in range(0, 2 * sides, 2)]
+    return [model.add_curve(points[k], points[(k + 2) % (2 * sides)], EllipticArc(
+        (0, 0, 0), (radius, 0, 0), (0, flat * radius, 0), math.pi * k / sides, 2 * math.pi / sides))
+        for k in range(0, 2 * sides, 2)]
+
+
+def _plate(shape, radius, sides, support="plane", flat=1.0):
+    model, wide = GeometryModel(), 4 * radius
+    surface = Plane((-wide, -wide, 0), (2 * wide, 0, 0), (0, 2 * wide, 0)) if support == "plane" else None
+    if shape == "round plate":
+        return model, model.add_face(_ring(model, radius, sides, flat), surface=surface)
+    points = [model.add_point(x * wide, y * wide, 0) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+    face = model.add_face([model.add_line(one, other) for one, other in zip(points, points[1:] + points[:1])],
+                          surface=surface)
+    hole = tuple(OrientedEdge(edge, True) for edge in _ring(model, radius, sides, flat))
+    model._put_entity("face", replace(model.faces[face], holes=(hole,)))
+    return model, face
+
+
+def _edge(model, kind, at, heading, size, back=False):
+    def place(along, up):
+        return model.add_point(at[0] + size * along * math.cos(heading), at[1] + size * along * math.sin(heading),
+                               size * up)
+
+    points = {
+        "line end": ((0, 0), (0.2, 1)), "line through": ((-0.2, -1), (0.2, 1)),
+        "arc end": ((0, 0), (1 - math.cos(0.5), math.sin(0.5)), (1 - math.cos(1), math.sin(1))),
+        "arc through": ((1 - math.cos(0.5), -math.sin(0.5)), (0, 0), (1 - math.cos(0.6), math.sin(0.6))),
+        "bilge end": ((0, 0), (math.sin(0.7), 1 - math.cos(0.7)), (math.sin(1.4), 1 - math.cos(1.4))),
+        "spline end": ((0, 0), (0.1, 0.5), (0.3, 1)), "spline through": ((-0.2, -1), (0, 0), (0.2, 1)),
+    }[kind]
+    points = [place(*point) for point in (points[::-1] if back else points)]
+    if kind.startswith("line"):
+        return model.add_line(*points)
+    return model.add_spline(points[0], points[1:-1], points[-1]) if kind.startswith("spline") else model.add_arc(*points)
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("shape, sides", (("hole", 2), ("hole", 4), ("round plate", 3), ("round plate", 4)))
+def test_contact_ends_at_the_rim(shape, sides, kind, back):
+    """In the middle of a chord, at shares of the chord's distance from the rim, on both sides of it."""
+
+    for radius in (0.05, 5.0):
+        chord = radius * (1 - math.cos(math.pi / sides / 16))
+        angle = math.pi / sides / 8 * 2.5
+        for share in (-0.9, -0.05, 0.05, 0.5, 0.9, 1.1):
+            away = radius - share * chord
+            model, face = _plate(shape, radius, sides)
+            # A bilge runs over the opening or off the plate, so that its flat start has no other contact.
+            heading = angle + (math.pi if shape == "hole" else 0.0) if kind == "bilge end" else angle + math.pi / 2
+            edge = _edge(model, kind, (away * math.cos(angle), away * math.sin(angle)), heading, radius, back)
+            result = query_intersection(model, ("edge", edge), ("face", face))
+            on_plate = (share < 0) == (shape == "hole")
+            # Rounding can let a bilge dip through the plane beside its end: two contacts at one place, as elsewhere.
+            most = 2 if kind == "bilge end" else 1
+            assert result.classified and on_plate <= len(result.components) <= most * on_plate, (radius, share)
+
+
+@pytest.mark.parametrize("kind", ("line end", "line through", "arc end", "spline through"))
+@pytest.mark.parametrize("shape", ("hole", "round plate"))
+def test_rim_is_followed_to_the_tolerance(shape, kind):
+    for off, touching in ((-5, True), (0.5, True), (30, False)):
+        model, face = _plate(shape, 0.5, 4)
+        angle = math.pi / 4 / 8 * 2.5
+        away = 0.5 + off * (1e-9 if kind.startswith("line") else 1e-8) * (-1 if shape == "hole" else 1)
+        edge = _edge(model, kind, (away * math.cos(angle), away * math.sin(angle)), angle + math.pi / 2, 0.5)
+        result = query_intersection(model, ("edge", edge), ("face", face))
+        assert result.classified and len(result.components) == touching, off
+
+
+@pytest.mark.parametrize("kind", ("line end", "line through", "arc end", "spline through"))
+def test_elliptic_hole(kind):
+    parameter = math.pi / 4 / 8 * 2.5
+    for share, touching in ((-0.5, True), (0.5, False)):
+        model, face = _plate("hole", 1.0, 4, flat=0.6)
+        scale = 1 - share * (1 - math.cos(math.pi / 4 / 16))
+        at = scale * math.cos(parameter), 0.6 * scale * math.sin(parameter)
+        result = query_intersection(model, ("edge", _edge(model, kind, at, 1.0, 1.0)), ("face", face))
+        assert result.classified and len(result.components) == touching
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_plate_that_takes_its_shape_from_its_edges(kind):
+    angle = math.pi / 4 / 8 * 2.5
+    for share, touching in ((-0.5, True), (0.5, False)):
+        model, face = _plate("hole", 0.5, 4, support="patch")
+        away = 0.5 - share * 0.5 * (1 - math.cos(math.pi / 4 / 16))
+        heading = angle + (math.pi if kind == "bilge end" else math.pi / 2)
+        edge = _edge(model, kind, (away * math.cos(angle), away * math.sin(angle)), heading, 0.5)
+        result = query_intersection(model, ("edge", edge), ("face", face))
+        assert result.classified and len(result.components) == touching
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("shape", ("hole", "round plate"))
+def test_connect_goes_by_the_rim(shape, kind):
+    angle = math.pi / 4 / 8 * 2.5
+    for share in (-0.5, 0.5):
+        model, face = _plate(shape, 0.5, 4)
+        away = 0.5 - share * 0.5 * (1 - math.cos(math.pi / 4 / 16))
+        heading = angle + (math.pi if shape == "hole" else 0.0) if kind == "bilge end" else angle + math.pi / 2
+        edge = _edge(model, kind, (away * math.cos(angle), away * math.sin(angle)), heading, 0.5)
+        member = model.add_member([edge])
+        plan = plan_imprint(model, ("member", member), ("face", face), policy="connect")
+        if (share < 0) == (shape == "hole"):
+            apply_imprint(model, plan, policy="connect")
+            assert len(model.attachments) == 1
+        else:
+            assert not plan.result.components
+            with pytest.raises(GeometryError):
+                apply_imprint(model, plan, policy="connect")
+
+
+def test_curve_in_the_plane_across_a_round_hole_stops_at_the_rim():
+    for spline in (False, True):
+        model, face = _plate("hole", 0.5, 4)
+        ends = [model.add_point(x, 0.02, 0) for x in (-1.0, 1.0)]
+        edge = model.add_spline(ends[0], [model.add_point(0, 0.02, 0)], ends[1]) if spline else model.add_line(*ends)
+        result = query_intersection(model, ("edge", edge), ("face", face))
+        rim = math.sqrt(0.25 - 0.02 ** 2)
+        spans = [(-1 + 2 * item.first_parameter_range.lower, -1 + 2 * item.first_parameter_range.upper)
+                 for item in result.components]
+        assert np.allclose(spans, [(-1, -rim), (rim, 1)], atol=1e-7)
