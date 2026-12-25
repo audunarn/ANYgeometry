@@ -260,6 +260,31 @@ def test_arcs_in_plates_and_beams_are_reused():
     assert all(calculated == 0 for _, calculated in _counts(store).values())
 
 
+def _curve_kinds(plan):
+    return {type(path.curve).__name__ for arrangement in plan.arrangements for path in arrangement.paths}
+
+
+def _pipe_and_plates():
+    """A pipe of four patches; two plates nearly along it, whose cuts are Bezier-quadric charts; one across it."""
+    model = cylinder(1., 6., circumferential_segments=4)
+    plates = [_plate(model, (-3, y, -4.5), (3, y, -4.5), (3, y + lean, 13), (-3, y + lean, 13))
+              for y, lean in ((.2, 1e-5), (.35, 1e-9))]
+    plates.append(_plate(model, (-3, -3, 2), (3, -3, 2), (3, 3, 2), (-3, 3, 2)))
+    loose = _plate(model, (5, 5, 0), (6, 5, 0), (6, 6, 0), (5, 6, 0))
+    return model, plates, loose
+
+
+def test_plates_cut_by_a_pipe_are_reused():
+    model, plates, loose = _pipe_and_plates()
+    store = IntersectionReuse()
+    _same(model, store)
+    _move(model, _face_vertices(model, loose), (0., 0., .1))
+    plan = plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    assert store.report.arrangement.reused >= len(plates)
+    assert {"BezierQuadricCurve", "EllipticArc"} <= _curve_kinds(plan)
+    _same(model, store)
+
+
 def test_a_plate_that_touches_at_a_point():
     model, _ = _panel()
     store = IntersectionReuse()
@@ -381,7 +406,7 @@ def test_float_types_signs_and_shared_objects_are_part_of_the_key():
     line = LinePath((.5, -1., 0.), (.5, 2., 0.))
     one = ArrangementPath(line, owners=(1, 2))
     twin = ArrangementPath(LinePath(line.start, line.end), owners=(1, 2))
-    shared = [reuse._ArrangementSource(domain, traces, []).digest() for traces in ([one, one], [one, twin])]
+    shared = [reuse._digest((reuse._domain_content(domain), traces, ()))[0] for traces in ((one, one), (one, twin))]
     assert shared[0] != shared[1]
 
 
@@ -520,22 +545,22 @@ def test_a_filled_hidden_domain_slot_is_not_audited(slot):
     model = GeometryModel()
     domain = material_arrangement.MaterialDomain.from_model(
         model, _plate(model, (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
-    reuse._admit_domain(domain)
+    reuse._domain_content(domain)
     object.__setattr__(domain, slot, ())
     with pytest.raises(reuse._Unaudited):
-        reuse._admit_domain(domain)
+        reuse._domain_content(domain)
 
 
 def test_unaudited_paths_and_curves_are_calculated():
     from anygeometry.arrangement_geometry import BezierPath, LinePath
     from anygeometry.material_arrangement import ArrangementPath, SourceStationPath
     line = LinePath((0., 0., 0.), (1., 0., 0.))
-    list(reuse._path_objects((), ArrangementPath(line)))
+    reuse._digest(ArrangementPath(line))
     for path in (ArrangementPath(line, event=object()),
                  SourceStationPath(line, identity_curve=line, endpoint_stations=()),
                  ArrangementPath(BezierPath((line.start, line.end)))):
         with pytest.raises(reuse._Unaudited):
-            list(reuse._path_objects((), path))
+            reuse._digest(path)
 
 
 def test_curve_provenance_is_in_the_key():
