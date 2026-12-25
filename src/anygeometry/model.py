@@ -260,7 +260,8 @@ def _ellipse_box(center, u_vector, v_vector, start_angle, sweep_angle):
     if not (all(abs(value) < 1e100 for value in (*center, *u_vector, *v_vector))
             and abs(start_angle) <= 1e6 and abs(sweep_angle) <= 1e6):
         return None
-    low, high = EllipticArc(center, u_vector, v_vector, start_angle, sweep_angle).bounds()
+    with np.errstate(all="ignore"):                   # the caller did not ask for this arithmetic
+        low, high = EllipticArc(center, u_vector, v_vector, start_angle, sweep_angle).bounds()
     reach = sum(math.hypot(*vector) for vector in (center, u_vector, v_vector))
     return tuple(map(float, low)), tuple(map(float, high)), reach
 
@@ -269,7 +270,7 @@ def _ellipse_distance_bound(curve: EllipticArc, target: np.ndarray) -> float | N
     """A rigorous lower bound of the distance from ``target`` to the elliptical arc, or ``None``: search this arc.
 
     The distance to the arc's box, reduced by a margin of 1e-6 of the geometry's scale (rounding is below 1e-9 of it).
-    The arithmetic is on Python floats: it neither warns nor raises whatever the caller's ``np.errstate`` is."""
+    It neither warns nor raises whatever the caller's ``np.errstate`` is."""
 
     if np.geterr()["under"] != "ignore":
         return None                                   # as for an arc: the caller sees every operation
@@ -8941,7 +8942,8 @@ class GeometryModel:
         # the best distance found so far, an elliptical arc (searched exactly,
         # the slowest) only if the distance to its box does not; the other edges
         # go first.  A distance that is not a number has no order: then every edge
-        # is visited in loop order.
+        # is visited in loop order.  The search of an arc with a bound never gives
+        # one (its numbers are below 1e100), so none is missed on an arc left out.
         items = [item for loop in (face.loop,) + face.holes for item in loop]
         best = None                                   # (distance, order, point)
         deferred = []

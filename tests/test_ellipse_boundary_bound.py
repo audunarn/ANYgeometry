@@ -2,6 +2,7 @@
 one of searching every edge in loop order."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -236,3 +237,15 @@ def test_a_moved_face_gets_new_boxes():
         found = model._closest_face_boundary_point(face_id, point)
         assert found.tobytes() == _reference(model, face_id, point).tobytes()
         assert found[0] > 2.9
+
+
+@pytest.mark.parametrize("size", [1e80, 1e99])
+def test_the_bound_neither_raises_nor_warns_whatever_the_caller_watches_for(size):
+    with np.errstate(all="ignore"):
+        curve = EllipticArc((0., 0., 0.), (size, 0., 0.), (0., size, 0.), 0., math.pi/2)
+    for state in (dict(), dict(over="raise", invalid="raise", divide="raise")):
+        model_module._ellipse_box.cache_clear()
+        with np.errstate(**state), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert model_module._ellipse_distance_bound(curve, np.zeros(3)) == 0.
+            assert model_module._ellipse_distance_bound(curve, np.array((-size, 0., 0.))) > .9*size
