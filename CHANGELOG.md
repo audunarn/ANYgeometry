@@ -15,9 +15,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
   of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
-  long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
-  tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
-  `disjoint`.
+  long way. On an arc with two of its three points close together the contact is given on the exact circle, which the
+  evaluated arc can miss by more than the tolerance. Only for sides that are lines, `LineRange`s, splines, arcs or
+  elliptic arcs. A curve that keeps within tolerance of the plane of the face for its whole length, outside the face,
+  and ends on its side is still answered `disjoint`.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,

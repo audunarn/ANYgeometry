@@ -7,6 +7,7 @@ a touch between two samples was certified as clearance.
 import math
 import random
 from dataclasses import replace
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -500,17 +501,29 @@ def test_touch_found_once_by_the_samples_keeps_its_values():
     assert result.components[0].first_parameter == (0.5,) and result.certificate.max_residual == 0.0
 
 
-def test_shallow_arc_side_is_not_read_finer_than_its_circle():
-    """The side's circle has a radius of 4464 km, and its evaluated points are 0.6 nm off."""
+@pytest.mark.parametrize("gap", (9.4e-9, 9.999e-9, 10.001e-9, 10.6e-9))
+def test_shallow_arc_side_is_read_on_its_exact_circle(gap):
+    """The side's circle has a radius of 4464 km, and the kernel's evaluated points are 0.6 nm off it.
 
-    sag, gap = 16.128e-6, 10.6e-9
+    The curve turns over the arc's middle point. Both bulge the same way, the arc far less, so there it is nearest;
+    outside the plate, whose lowest point that is.
+    """
+
+    sag = 16.128e-6
     model = GeometryModel()
     points = model.add_points(((0, 0, 0), (24, 0, 0), (24, 4, 0), (0, 4, 0)))
     lines = [model.add_arc(points[0], model.add_point(12, -sag, 0), points[1]),
              *(model.add_line(points[i], points[(i + 1) % 4]) for i in (1, 2, 3))]
     face = model.add_face(lines, surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
     edge = _bezier(model, model.add_point, [11.75, 0.5], [-sag - gap], [0.25, -1, 1])
-    assert _query(model, edge, face).kind is IntersectionKind.UNCLASSIFIED
+    controls = [[Fraction(float(value)) for value in point] for point in model._spline_points(model.edges[edge])]
+    assert len({point[1] for point in controls}) == 1           # it runs level, at one distance below the arc's middle
+    away = Fraction(-sag) - controls[0][1]
+    middle = sum(point[0] for point in controls[:1] + 2 * controls[1:2] + controls[2:]) / 4
+    height = sum(point[2] for point in controls[:1] + 2 * controls[1:2] + controls[2:]) / 4
+    assert (middle, height) == (12, 0)
+    result = _query(model, edge, face)
+    assert result.classified and bool(result.components) == (away <= Fraction(1e-8))
 
 
 @pytest.mark.parametrize("a, off, wrong", ((61 / 128, 39.8e-6, "tangent"), (44 / 128, 35.8e-6, "disjoint")))
