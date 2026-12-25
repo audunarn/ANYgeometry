@@ -10,6 +10,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   inside the opening, was certified as touching the plate; on a plate with a round outer side a contact as close to the
   rim was missed. This concerned straight members, arcs and splines alike. A straight edge at such a face is now settled
   like a curve: contacts within tolerance of a side are found, with the diagnostic `plate_contact_within_tolerance`.
+  So do contacts between a round outer side and its chords carry it: the connection planner still goes by the chords, and
+  connecting such a member attaches it or stops with an error.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that ends on a side or a corner of a flat face is no longer
   certified `disjoint` from it (owner decision 287). The trim of the face knows no tolerance, so rounding decided:
   about a third of such ends had no contact. Where the curve has no contact with the face at an end or at a passage
@@ -20,7 +22,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   off (up to about 0.2 % of the radius). Such a contact carries the diagnostic `plate_contact_within_tolerance`:
   connecting the member attaches it to that plate or stops with an error. Refused (`curve_plane_contact_refused`)
   instead of certified clear is a curve whose distance differs from the tolerance by no more than rounding, about 1e-14
-  of its coordinates or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
+  of its coordinates, of the radius of an arc or of the size of the plate, and one that keeps within some tolerances beside a curved side for a
   long way. Only for sides that are lines, `LineRange`s, splines, arcs or elliptic arcs. A curve that keeps within
   tolerance of the plane of the face for its whole length, outside the face, and ends on its side is still answered
   `disjoint`.
@@ -28,11 +30,23 @@ All notable user-visible changes to ANYgeometry are documented here.
   the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
   holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
   which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
-- **Changed result:** an arc with two of its three points so close together that the evaluated arc leaves the circle
-  through them by more than a hundredth of the tolerance is taken on that exact circle against a flat face: all its
-  contacts, their parameters and points. Contacts were missed, or reported at a point that was not within tolerance.
+- **Known fault, not changed:** some arcs are drawn a little off the circle through their three points: very flat ones,
+  and some with two points very close together. Near the origin that is counted from about 2.3e-13 on: some arcs with a
+  radius over 500 units and all over about 1000 (a rise of 1/500 of a span of 20), not ordinary camber. Farther than 64
+  units out it starts at a radius of about 16 times the largest coordinate. Such an arc
+  keeps the answers it had against a flat face: at a side of the plate it can still be certified `disjoint` though it
+  is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
+  plate with a side that is drawn off its circle by more than the margin of that side. Both are judged at nine places
+  along the arc and by its radius, not by a proven bound: an arc or side that is slightly over the limit only between
+  those places is treated as any other, and gets the new answer.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
+- **Changed result:** the area of a loop across the seam of a full-turn `Cylinder` or `Cone` chart is right. Neighbouring
+  edges could be read on different copies of the chart; `MaterialDomain.area_loop` was then off by a multiple of the
+  height, at times with the wrong sign, and `arrange_material` answered with a wrong area or refused the face ("hole
+  probe has no unique certified material owner"). Such faces are now answered with their area. A loop round the axis,
+  for which there is no area, is refused by `area_loop` itself. Loops off the seam keep their
+  areas bit for bit. A `GeometryModel` never accepted a face across the seam ("self-intersects") and still does not.
 - The material area of a trimmed `Cylinder` or `Cone` face that nothing cuts (`query_trimmed_surface_charts`,
   `arrange_material`) is found faster: 432 faces of a tripod in about 13 s instead of 36 s. The stored loop is one simple
   loop there, so the sign of its area tells the material side and no test point is needed. Areas and cells are
@@ -40,7 +54,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   Only loops of straight and elliptic edges are answered so.
   **Changed result:** a valid face with a part only a few tolerances wide, beside which no test point could be placed,
   is now answered; it was refused ("probe step crosses or cannot clear another boundary", "hole probe has no unique
-  certified material owner" or a walk that gave up). Faces of very small area, loops across the seam of their chart and arrangements with an explicit
+  certified material owner" or a walk that gave up). Faces of very small area and arrangements with an explicit
   `max_predicates` work as before.
 - **Changed result:** a `Spline`, arc or `EllipticArc` edge that starts or ends on a flat face, leaves it and comes back
   through it within 1/256 of its parameter range now has both contacts, in both directions (owner decision 279). It

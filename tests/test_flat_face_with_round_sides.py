@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from anygeometry import GeometryModel, Plane
+from anygeometry.curves import DegenerateArcError
 from anygeometry.entities import OrientedEdge
 from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
@@ -137,6 +138,30 @@ def test_connect_goes_by_the_rim(shape, kind):
             assert not plan.result.components
             with pytest.raises(GeometryError):
                 apply_imprint(model, plan, policy="connect")
+
+
+@pytest.mark.parametrize("radius, sides, place, heading, size", (
+    (3.0, 3, (2.280270344766509, -1.9463330036159392), 0.4, 2.0), (3.0, 4, (2.706891067746404, 1.293342071341826), 2.0, 2.0),
+    (0.05, 3, (0.040258393109384644, -0.029648276210556653), 5.0, 0.05)))
+def test_member_that_ends_between_a_rim_and_its_chord_is_never_left_loose_without_an_error(
+        radius, sides, place, heading, size):
+    """The planner still goes by the sampled polygon, so it may not place such a contact."""
+
+    for step in range(8):
+        for back in (False, True):
+            model, face = _plate("round plate", radius, sides)
+            edge = _edge(model, "bilge end", place, heading + step * math.pi / 4, size, back)
+            result = query_intersection(model, ("edge", edge), ("face", face))
+            assert result.classified and result.components
+            assert "plate_contact_within_tolerance" in result.diagnostics
+            member = model.add_member([edge])
+            try:
+                apply_imprint(model, plan_imprint(model, ("member", member), ("face", face), policy="connect"),
+                              policy="connect")
+            except (GeometryError, DegenerateArcError):         # the second: an end split off too close, as inside a plate
+                assert not model.attachments
+            else:
+                assert model.attachments
 
 
 def test_curve_in_the_plane_across_a_round_hole_stops_at_the_rim():

@@ -2407,7 +2407,9 @@ def qualified_curve_face(
             separation=max(0.0, min(minimum - tolerance, np.inf if settled is None else settled.separation)),
         )
     result = _point_contacts(model, edge, face, unique, touches, tolerance, parameter_tolerance, count)
-    if settled is not None and any(item[0] in settled.sides for item in unique):
+    if settled is not None and any(item[0] in settled.sides for item in unique) or isinstance(trim_loops, FlatTrim) and any(
+            not _inside_face(model, face.id, item[2], trim_loops) for item in unique):
+        # Between a side and its sampled chords the planner may not place a contact either: it still goes by the chords.
         result = replace(result, diagnostics=(*result.diagnostics, PLATE_CONTACT_WITHIN_TOLERANCE))
     if not sampled_only:
         return result
