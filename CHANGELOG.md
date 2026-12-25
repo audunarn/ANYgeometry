@@ -42,7 +42,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
   plate with a side that is drawn off its circle by more than the margin of that side. Both are judged at nine places
   along the arc and by its radius, not by a proven bound: an arc or side that is slightly over the limit only between
-  those places is treated as any other, and gets the new answer.
+  those places is treated as any other, and gets the new answer. At a plate with a round side both now have the contacts
+  of their samples to the tolerance (first entry); at a plate with straight sides only the fault stands.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - **Changed result:** the area of a loop across the seam of a full-turn `Cylinder` or `Cone` chart is right. Neighbouring
