@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- Finding the closest point on the boundary of a face with elliptical sides is faster (`project_to_face`, and meshing
+  of cylinders cut by plates): an `EllipticArc` whose box is farther away than the best point so far is not searched, as
+  an `Arc` already was not. The answers are the same bit for bit. A side that cannot hold the answer no longer refuses
+  the whole question when its own search refuses.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius
