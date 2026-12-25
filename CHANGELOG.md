@@ -4,6 +4,18 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
+  meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
+  a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius
+  inside the opening (for a half circle a side), was certified as touching the plate; on a plate with a round outer side
+  a contact as close to the rim was missed. This concerned straight members, arcs and splines alike. A plate without a
+  stored plane, whose chart can fold out over a round notch, no longer counts a place in the notch as plate.
+  A `Straight` edge at such a face is now settled like a curve: contacts within tolerance of a side are found, with the
+  diagnostic `plate_contact_within_tolerance`. A `LineRange` edge and an arc that is drawn off its circle (see below)
+  have no search at the sides: their samples there go by the tolerance, with the same diagnostic. That is no promise of
+  every such contact: at a plate without a stored plane one just beside a side can still be missed, or be reported twice.
+  Contacts between a round outer side and its chords carry the diagnostic too: the connection planner still goes by the
+  chords, and connecting such a member attaches it or stops with an error.
 - **Added:** `extract_model_closure(..., model_id=...)` names the working model's UUID, so that two processes extracting
   the same source state get the same working document and one can adopt the intersection plan the other made. Without it
   every extraction still gets a random UUID.
@@ -33,7 +45,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
   plate with a side that is drawn off its circle by more than the margin of that side. Both are judged at nine places
   along the arc and by its radius, not by a proven bound: an arc or side that is slightly over the limit only between
-  those places is treated as any other, and gets the new answer.
+  those places is treated as any other, and gets the new answer. At a plate with a round side both now have the contacts
+  of their samples to the tolerance (first entry); at a plate with straight sides only the fault stands.
 - Connecting a face or sheet to a member, in that order, no longer raises `ValueError` where the member meets the plate
   within tolerance only, and an attachment of the member to another plate there no longer hides that it is loose.
 - **Changed result:** the area of a loop across the seam of a full-turn `Cylinder` or `Cone` chart is right. Neighbouring
