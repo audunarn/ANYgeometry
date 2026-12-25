@@ -2954,6 +2954,7 @@ class GeometryModel:
         *,
         include_structural_closure: bool = True,
         include_features: bool = False,
+        model_id: UUID | str | None = None,
     ):
         """Extract a detached identity-mapped model dependency closure."""
 
@@ -2964,6 +2965,7 @@ class GeometryModel:
             handles,
             include_structural_closure=include_structural_closure,
             include_features=include_features,
+            model_id=model_id,
         )
 
     def regenerate_features(
