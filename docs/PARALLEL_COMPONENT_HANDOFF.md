@@ -77,7 +77,8 @@ sparse numbering. It is the worker transport contract; a live `GeometryModel`
 and its mapping proxies are not the transport representation. The current
 geometry schema/version is unchanged.
 
-`extract_model_closure` creates a distinct working UUID and dense local IDs.
+`extract_model_closure` creates a distinct working UUID (or takes the one the
+caller names with `model_id`) and dense local IDs.
 `ModelClosure.to_transport` / `ModelClosure.from_transport` (also exported as
 `model_closure_to_dict` / `model_closure_from_dict`) transport that validated
 geometry document, source UUID/revision/selection and a complete bidirectional

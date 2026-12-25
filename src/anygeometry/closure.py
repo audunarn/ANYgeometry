@@ -11,7 +11,7 @@ from .curves import Arc, Spline
 from .exact_curves import EXACT_CURVES
 from .entities import EntityRef, Face
 from .errors import GeometryError
-from .identity import EntityHandle, EntityKey, ResolutionStatus
+from .identity import EntityHandle, EntityKey, ResolutionStatus, canonical_model_id
 from .model import GeometryModel
 from .structural import (
     Attachment,
@@ -205,6 +205,7 @@ def extract_model_closure(
     *,
     include_structural_closure: bool = True,
     include_features: bool = False,
+    model_id: UUID | str | None = None,
 ) -> ModelClosure:
     """Extract selected definitions and an identity-safe dependency closure.
 
@@ -213,12 +214,22 @@ def extract_model_closure(
     lineage-selected Parts and Sheets are complete; owner/context parents list
     only copied children.  Attachments and junctions are included only when
     every referenced parent is present.
+
+    ``model_id`` names that UUID instead of a random one.  Two processes that
+    extract the same source state with the same handles and the same
+    ``model_id`` get the same working document, so a plan made in one can be
+    checked and adopted in the other (``plan_adoption``).  The caller chooses a
+    new one for every source state; the source model's own UUID is refused.
     """
 
     if include_features:
         raise GeometryError(
             "feature-history closure extraction is unsupported; select include_features=False"
         )
+    if model_id is not None:
+        model_id = canonical_model_id(model_id)
+        if model_id == geometry.model_id:
+            raise GeometryError("a closure cannot take the source model's own model_id")
     source_handles = _normalize_handles(geometry, handles)
     if not include_structural_closure and any(
         handle.kind not in ("vertex", "edge", "face")
@@ -473,7 +484,7 @@ def extract_model_closure(
             member_id
         )
 
-    work = GeometryModel(tolerance=geometry.tolerance)
+    work = GeometryModel(model_id=model_id, tolerance=geometry.tolerance)
     work._units = geometry.units  # noqa: SLF001
     work._local_origin = geometry.local_origin.copy()  # noqa: SLF001
     work._local_origin.flags.writeable = False  # noqa: SLF001
