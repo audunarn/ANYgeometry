@@ -687,13 +687,14 @@ def test_default_spline_cylinder_query_uses_certified_trim_in_both_orders(y, exp
     assert to_dict(model) == before
 
 
-def test_default_spline_cylinder_query_refuses_an_unbound_degree(monkeypatch):
+@pytest.mark.parametrize("degree, expected", [(4, "cross"), (8, "cross"), (20, "cross"), (21, "unclassified")])
+def test_default_spline_cylinder_query_refuses_an_unbound_degree(degree, expected, monkeypatch):
+    # Above degree three the exact roots refuse; up to degree 20 the proved contacts answer.
     from anygeometry import curved_intersections
 
     model, face_id = _sector()
-    a, b, c, d, e = model.add_points(((4., .125, 1.), (4.5, .125, 1.), (5., .125, 1.),
-                                    (5.5, .125, 1.), (6., .125, 1.)))
-    edge = model.handle("edge", model.add_spline(a, (b, c, d), e))
+    start, *controls, end = model.add_points((4. + 2. * at / degree, .125, 1.) for at in range(degree + 1))
+    edge = model.handle("edge", model.add_spline(start, controls, end))
     face = model.handle("face", face_id)
 
     def sampled(*args, **kwargs):
@@ -702,9 +703,15 @@ def test_default_spline_cylinder_query_refuses_an_unbound_degree(monkeypatch):
     monkeypatch.setattr(curved_intersections, "_curve_surface_samples", sampled)
     for operands in ((edge, face), (face, edge)):
         result = query_intersection(model, *operands)
-        assert result.kind.value == "unclassified"
-        assert not result.components
-        assert any("degree at most three" in value for value in result.diagnostics)
+        assert result.kind.value == expected
+        if expected == "cross":
+            component, = result.components
+            parameter = component.first_parameter if operands[0] is edge else component.second_parameter
+            # The curve is a straight line in x; it meets the radius 5 at y = 1/8.
+            assert 4. + 2. * parameter[0] == pytest.approx((25. - .125 ** 2) ** .5, abs=1e-9)
+        else:
+            assert not result.components
+            assert any("degree at most three" in value for value in result.diagnostics)
 
 
 def test_default_spline_cylinder_query_keeps_bounded_disjoint_shortcut(monkeypatch):

@@ -12,7 +12,7 @@ curve end. What cannot be decided is refused, never called clear.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import atan, atan2, ceil, comb, cos, hypot, isqrt, lcm, pi, sin, sqrt, tan
 
@@ -37,6 +37,7 @@ CURVE_QUADRIC_CONTACT_SAMPLED = "curve_quadric_contact_sampled_not_proved"
 MAX_DEGREE = 20         # of a spline; the polynomials have twice the degree and their cost grows with it
 NARROW = 16             # a radius of fewer tolerances than this is no surface to speak of
 LEAVE = 1000              # an end has a contact of its own once the curve is this many tolerances off the face
+SPLINE_WORK = 2500000    # ``_Sides.MOST_WORK`` for a spline on a cylinder, about 0.4 s
 ROOT_BITS = 60          # a root is known to this fraction of the interval it is sought in
 _BITS = 100             # irrational circle data are carried as rationals this fine
 
@@ -382,6 +383,7 @@ class _Sides:
     def __init__(self, model, face_id: int, support: _Support, tolerance: float) -> None:
         self.model, self.support, self.tolerance = model, support, tolerance
         self.boxes = self.others = self.work = 0
+        self.most_work = self.MOST_WORK
         self.forms = {}
         face = model.faces[face_id]
         rows = []
@@ -479,7 +481,7 @@ class _Sides:
             if not len(rows):
                 return np.inf, np.inf
             self.work += 2000 + len(self.rows) // 4 + len(rows)     # numpy's calls, the filter and the comparison
-            if self.work > self.MOST_WORK:
+            if self.work > self.most_work:
                 raise CurveQuadricRefusal("finding the curve's distance to the sides of the face takes too long")
             distance = _between(one, other, rows[:, :3], rows[:, 3:6])
             blocking = distance - rows[:, 6] - off <= limit
@@ -529,7 +531,7 @@ class _Sides:
             if not len(rows):
                 return [(0.0, 1.0)]
             self.work += 2000 + len(self.rows) // 4 + len(rows)
-            if self.work > self.MOST_WORK:
+            if self.work > self.most_work:
                 raise CurveQuadricRefusal("finding the curve's distance to the sides of the face takes too long")
             close = _between(one, other, rows[:, :3], rows[:, 3:6]) - rows[:, 6] - off <= 2.0 * limit
             coarse = np.flatnonzero(close & (rows[:, 6] > aim))
@@ -662,12 +664,17 @@ def _between(one, other, starts, ends):
 
 @dataclass(frozen=True, slots=True)
 class QuadricContact:
-    """One contact, between ``lower`` and ``upper`` where a sample of it can lie."""
+    """One contact, between ``lower`` and ``upper`` where a sample of it can lie.
+
+    ``at_side`` says that its foot on the surface is within tolerance of a side of the face; it is known for a spline
+    on a cylinder only.
+    """
 
     kind: IntersectionKind
     parameter: float
     lower: float
     upper: float
+    at_side: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -727,6 +734,9 @@ class _Query:
         if not stretches:
             return QuadricContacts((), max(0.0, self.clearance() - self.tolerance))
         self.sides = _Sides(self.model, self.face_id, self.support, self.tolerance)
+        spline_on_cylinder = type(self.edge.curve) is Spline and not self.support.slope
+        if spline_on_cylinder:
+            self.sides.most_work = SPLINE_WORK
         self.refuse_near_tip()
         groups = [(stretch, *group) for stretch in stretches for group in self.groups(stretch)]
         if not groups:
@@ -740,6 +750,9 @@ class _Query:
                 item.kind is not IntersectionKind.CROSS
                 and abs(self.height(item.parameter)) > self.tolerance - self.rounding for item in found):
             raise CurveQuadricRefusal("the curve's own rounding hides whether it comes within the tolerance")
+        if spline_on_cylinder:
+            found = [item if item.parameter in ends else replace(item, at_side=self.at_side(item.parameter))
+                     for item in found]
         taken = [(lower, upper) for _stretch, lower, upper, _inside in groups]
         taken += [(max(0.0, end - far), min(1.0, end + far)) for end, far in ends.items()]
         return QuadricContacts(tuple(sorted(found, key=lambda item: item.parameter)), taken=tuple(taken))
@@ -872,6 +885,14 @@ class _Query:
         if low > self.band:
             return self.sides.surround(point)
         raise CurveQuadricRefusal("a contact is too close to the tolerance from a side of the face")
+
+    def at_side(self, parameter: float) -> bool:
+        """Whether the foot on the cylinder of a contact is within tolerance of a side."""
+
+        away = self.point(parameter) - self.support.base
+        out = away - (away @ self.support.unit) * self.support.unit
+        foot = self.support.base + (away - out) + out * (float(self.support.radius) / float(np.linalg.norm(out)))
+        return self.sides.near(foot, foot, self.rounding, self.band)[1] <= self.band
 
     def belongs(self, end: float, groups) -> float:
         """How far from a touching end, in the curve's parameter, the contact of that end goes.
