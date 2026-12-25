@@ -1,7 +1,8 @@
 """``plan_intersections(..., reuse=store)``: the plan or refusal of a call without the store, never an older one."""
 import ast
 import contextvars
-from dataclasses import replace
+from dataclasses import fields, replace
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 
 import anygeometry
 from anygeometry import (GeometryError, GeometryModel, IntersectionReuse, IntersectionReuseRefused, OrientedEdge, Plane,
-                         TolerancePolicy, from_dict, plan_intersections, to_dict)
+                         TolerancePolicy, apply_intersections, from_dict, plan_intersections, to_dict)
 from anygeometry import intersection_reuse as reuse
 from anygeometry import material_arrangement
 from anygeometry.batch_intersections import IntersectionBatchPolicy
@@ -230,10 +231,8 @@ def _tube(shape):
     return model
 
 
-@pytest.mark.parametrize("shape", [lambda: cylinder(1., 3., circumferential_segments=4),
-                                   lambda: cone(1., 1.5, 3., circumferential_segments=4)], ids=["cylinder", "cone"])
-def test_curved_plates(shape):
-    model = _tube(shape)
+def test_curved_plates():
+    model = _tube(lambda: cone(1., 1.5, 3., circumferential_segments=4))
     store = IntersectionReuse()
     _same(model, store)
     _plate(model, (1, -4, 8.5), (1, 4, 8.5), (1, 4, 9.5), (1, -4, 9.5))
@@ -258,6 +257,248 @@ def test_arcs_in_plates_and_beams_are_reused():
     assert type(_same(model, store)) is bytes
     _same(model, store)
     assert all(calculated == 0 for _, calculated in _counts(store).values())
+
+
+def _curve_kinds(plan):
+    return {type(path.curve).__name__ for arrangement in plan.arrangements for path in arrangement.paths}
+
+
+def _pipe_and_plates():
+    """A pipe of four patches; two plates nearly along it, whose cuts are Bezier-quadric charts; one across it."""
+    model = cylinder(1., 6., circumferential_segments=4)
+    plates = [_plate(model, (-3, y, -4.5), (3, y, -4.5), (3, y + lean, 13), (-3, y + lean, 13))
+              for y, lean in ((.2, 1e-5), (.35, 1e-9))]
+    plates.append(_plate(model, (-3, -3, 2), (3, -3, 2), (3, 3, 2), (-3, 3, 2)))
+    loose = _plate(model, (5, 5, 0), (6, 5, 0), (6, 6, 0), (5, 6, 0))
+    return model, plates, loose
+
+
+def test_plates_cut_by_a_pipe_are_reused():
+    model, plates, loose = _pipe_and_plates()
+    store = IntersectionReuse()
+    _same(model, store)
+    _move(model, _face_vertices(model, loose), (0., 0., .1))
+    plan = plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    assert store.report.arrangement.reused >= len(plates)
+    assert {"BezierQuadricCurve", "EllipticArc"} <= _curve_kinds(plan)
+    _same(model, store)
+
+
+def _pipe_and_wall():
+    """A pipe of four patches with a plate across it, and a wall that meets another plate but not the pipe."""
+    model = cylinder(1., 6., circumferential_segments=4)
+    _plate(model, (-3, -3, 2), (3, -3, 2), (3, 3, 2), (-3, 3, 2))
+    _plate(model, (4, 4, 0), (6, 4, 0), (6, 6, 0), (4, 6, 0))
+    wall = _plate(model, (5, 3, -1), (5, 7, -1), (5, 7, 1), (5, 3, 1))
+    return model, wall
+
+
+def test_pairs_with_a_pipe_are_reused_after_an_edit_elsewhere():
+    model, wall = _pipe_and_wall()
+    store = IntersectionReuse()
+    _same(model, store)
+    _same(model, store)
+    unchanged = _counts(store)
+    # What is left are patches next to each other: their pairs read the sheets of the model.
+    assert unchanged["face_pair"][0] >= 5 and unchanged["arrangement"] == (7, 0)
+    _move(model, _face_vertices(model, wall), (.25, 0., 0.))
+    _same(model, store)
+    reused, calculated = _counts(store)["face_pair"]
+    assert calculated == unchanged["face_pair"][1] + 1 and reused == unchanged["face_pair"][0] - 1
+    assert _counts(store)["arrangement"] == (5, 2)
+
+
+def test_crossing_pipes_are_reused():
+    model = cylinder(1., 6., circumferential_segments=4)
+    model.insert_model(cylinder(.4, 6., origin=(-3, 0, 3.1), axis=(1, 0, 0), radial_direction=(0, 1, 0),
+                                circumferential_segments=3))
+    loose = _plate(model, (5, 5, 0), (6, 5, 0), (6, 6, 0), (5, 6, 0))
+    store = IntersectionReuse()
+    _same(model, store)
+    _move(model, _face_vertices(model, loose), (0., 0., .1))
+    plan = plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    assert "CylinderIntersectionCurve" in _curve_kinds(plan)
+    assert store.report.face_pair.reused >= 10 and store.report.arrangement.calculated == 0
+    _same(model, store)
+
+
+def test_the_support_that_pairs_share_through_the_plan_cache(monkeypatch):
+    """The cuts of one plate with the patches of a pipe hold one quadric object, and the bytes of a plan show it."""
+    from anygeometry import branch_algebra
+    model, _, _ = _pipe_and_plates()
+    store = IntersectionReuse()
+    expected = _same(model, store)
+    branch_algebra._cached_poly_plan.cache_clear()
+    assert _outcome(model, store=store) == expected
+    curves = {id(path.curve): path.curve for arrangement in plan_intersections(
+        model, _operands(model), policy="connect", reuse=store).arrangements for path in arrangement.paths
+        if type(path.curve).__name__ == "BezierQuadricCurve"}.values()
+    assert len({id(curve.second) for curve in curves}) < len({id(curve.first) for curve in curves})
+    lengths = {len(expected)}
+    for size in (1, 2):                          # a full cache: a reused cut enters it as a calculated one does
+        with monkeypatch.context() as patch:
+            patch.setattr(branch_algebra, "_cached_poly_plan", lru_cache(maxsize=size)(
+                branch_algebra._cached_poly_plan.__wrapped__))
+            filled = IntersectionReuse()
+            lengths.add(len(_same(model, filled)))
+            _same(model, filled)
+    assert len(lengths) > 1                      # the bytes do show the sharing
+    kept = {key: entry for key, entry in store._entries.items() if entry[0] == "face_pair"}
+    monkeypatch.setattr(reuse, "_planned", lambda first, second: replace(second))
+    store._entries.clear()
+    store._entries.update(kept)                  # so that the traces come from the store and the arrangements do not
+    monkeypatch.setattr(reuse, "_unpack", lambda packet, inputs=reuse._NOTHING: reuse._rebuild(
+        json.loads(packet), inputs.objects, [], reuse._result_types()))
+    assert _outcome(model, store=store) != expected
+
+
+_PIPES = (("across", (-2.5, 0., 3.1), (1., 0., 0.), (0., 1., 0.)), ("aside", (-2.5, .4, 2.2), (1., 0., 0.), (0., 1., 0.)),
+          ("into", (0., 0., 3.), (0., 1., 0.), (1., 0., 0.)), ("brace", (0., .1, 1.5), (.8, 0., .6), (0., 1., 0.)))
+
+
+def _pipe_plate(rng):
+    kind, z, y = rng.integers(5), rng.integers(1, 11)/2, rng.integers(-5, 6)/5
+    lean = float(rng.choice([1e-5, 1e-7, 1e-9]))
+    return [((-3, -3, z), (3, -3, z), (3, 3, z), (-3, 3, z)),                          # through the pipe
+            ((0, -.7, z), (3, -.7, z), (3, .7, z), (0, .7, z)),                        # into it
+            ((-3, -3, z-y), (3, -3, z-y), (3, 3, z+y), (-3, 3, z+y)),                  # inclined
+            ((-3, y, -4.5), (3, y, -4.5), (3, y+lean, 13), (-3, y+lean, 13)),          # nearly along it
+            ((5, y, z), (6, y, z), (6, y+1, z), (5, y+1, z))][kind]                    # clear of it
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_edits_of_models_with_pipes(seed):
+    """Pipes through and into plates, crossing pipes, a pipe that lost a patch, and the model after its plan was
+    applied (patches with holes and with cut boundaries)."""
+    rng = np.random.default_rng(seed)
+    parts = [_pipe_plate(rng), _pipe_plate(rng), ((-3, .2, 1), (3, .2, 1))]
+    other, segments, lost, applied = int(rng.integers(5)), 3 + seed % 2, seed % 3 == 0, seed % 2 == 0
+    store = IntersectionReuse()
+    plans = reused = 0
+    for step in range(4):
+        model = cylinder(1., 6., circumferential_segments=segments)
+        if lost:
+            model.remove_sheet(1)
+            model.remove_face(min(model.faces))
+        if other < 4:
+            _, origin, axis, radial = _PIPES[other]
+            model.insert_model(cylinder(.4, 5., origin=origin, axis=axis, radial_direction=radial,
+                                        circumferential_segments=3))
+        for points in parts:
+            (_plate if len(points) == 4 else _beam)(model, *points)
+        plan = _same(model, store)
+        reused += store.report.face_pair.reused + store.report.arrangement.reused
+        if step == 1:
+            store = IntersectionReuse.from_bytes(store.to_bytes())
+        if applied and step == 2 and type(plan) is bytes:
+            try:
+                apply_intersections(model, plan_intersections(model, _operands(model), policy="connect"),
+                                    policy="connect")
+            except anygeometry.GeometryError:
+                pass
+            else:
+                for height in (.7, .9):
+                    _plate(model, (-3, -3, height), (3, -3, height), (3, 3, height), (-3, 3, height))
+                    _same(model, store)
+        plans += type(plan) is bytes
+        parts[int(rng.integers(2))] = _pipe_plate(rng)
+    assert reused > 5
+
+
+def _partial_domains():
+    """Domains of partial cylinders with every ordinary kind of certificate."""
+    model = cylinder(1., 6., circumferential_segments=4)
+    found = {}
+    for step in range(2):
+        for face in model.faces:
+            domain = model._material_domain(face)
+            if domain._default_partial_trim is not None:
+                found.setdefault(type(domain._default_partial_trim[0]).__name__, (model, domain))
+        if step == 0:
+            _plate(model, (-3, -3, 2), (3, -3, 2), (3, 3, 2.5), (-3, 3, 2.5))
+            apply_intersections(model, plan_intersections(model, _operands(model), policy="connect"), policy="connect")
+    return found
+
+
+def test_every_slot_of_a_partial_cylinder_is_in_its_key():
+    from anygeometry.exact_curves import EllipticArc
+    from anygeometry.surfaces import Cylinder
+    found = _partial_domains()
+    assert len(found) >= 2
+
+    def digest(domain, **changes):
+        copy = object.__new__(type(domain))
+        for item in fields(domain):
+            object.__setattr__(copy, item.name, changes.get(item.name, getattr(domain, item.name)))
+        return reuse._digest(reuse._domain_content(copy))[0]
+    for model, domain in found.values():
+        certificate, boundaries = domain._default_partial_trim
+        (alias, authored), *others = domain._reversals
+        assert type(alias) is EllipticArc and type(domain.support) is Cylinder
+        changes = [
+            {}, {"face_id": domain.face_id + 1}, {"support": replace(domain.support)},
+            {"boundaries": (boundaries[0][1:] + boundaries[0][:1], *boundaries[1:])},
+            {"_default_partial_trim": None}, {"_default_partial_trim": (None, boundaries)},
+            # an equal loop that is another object: the certificate no longer binds the boundary
+            {"_default_partial_trim": (certificate, tuple([tuple([*loop]) for loop in map(list, boundaries)]))},
+            {"_reversals": None}, {"_reversals": ((alias, replace(authored)), *others)},
+            # an equal curve that is not the one in the boundary
+            {"_reversals": ((replace(alias), authored), *others)},
+            {"_reversals": ((alias, alias), *others)}]
+        assert len({digest(domain, **change) for change in changes}) == len(changes)
+        for slot in reuse._DOMAIN_EMPTY:
+            with pytest.raises(reuse._Unaudited):
+                digest(domain, **{slot: ()})
+
+
+def test_certificates_are_encoded_field_by_field():
+    """Every field of a certificate that is not a cache changes the key; a cache does not."""
+    for name, (_, domain) in _partial_domains().items():
+        certificate = domain._default_partial_trim[0]
+        before = reuse._digest(certificate)[0]
+        for item in fields(certificate):
+            kept = getattr(certificate, item.name)
+            object.__setattr__(certificate, item.name, "another value")
+            assert reuse._digest(certificate)[0] != before, (name, item.name)
+            object.__setattr__(certificate, item.name, kept)
+        chart = getattr(certificate, "chart", None)
+        if chart is not None:
+            chart._reversals[1] = 2
+            with pytest.raises(reuse._Unaudited):
+                reuse._digest(certificate)
+            chart._reversals.clear()
+            chart._binds["key"] = object()
+            assert reuse._digest(certificate)[0] == before
+            del chart._binds["key"]
+
+
+def test_the_objects_two_faces_share_are_in_the_key_of_their_pair():
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import ArrangementPath, MaterialDomain
+    support, corners = Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), ((0., 0., 0.), (1., 0., 0.), (1., 1., 0.))
+    lines = [LinePath(corners[i], corners[(i+1) % 3]) for i in range(3)]
+    one = MaterialDomain(1, support, (tuple(map(ArrangementPath, lines)),))
+    keys = set()
+    for curves in (lines, [lines[0], *map(replace, lines[1:])], list(map(replace, lines))):
+        store = IntersectionReuse()
+        session = reuse._Session(store, TolerancePolicy())
+        other = MaterialDomain(2, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), (tuple(map(ArrangementPath, curves)),))
+        session.face_pair(one, other, None, 1e-9, (1e-9, 1e-9), lambda: None, lambda model, points: ())
+        keys.update(store._entries)
+    assert len(keys) == 3
+
+
+def test_the_declarations_of_all_audited_types_are_the_reviewed_ones():
+    """A field added to one of them leaves the type out: its steps are calculated until the field is reviewed."""
+    assert len(reuse._record_types()) == 24
+    assert all(reuse._record_types.__wrapped__()[cls] == record for cls, record in reuse._record_types().items())
+
+
+def test_a_new_field_of_an_audited_type_is_not_audited(monkeypatch):
+    from anygeometry import intersection_reuse
+    real = intersection_reuse.fields
+    monkeypatch.setattr(reuse, "fields", lambda cls: (*real(cls), *real(IntersectionBatchPolicy)[:1]))
+    assert reuse._record_types.__wrapped__() == {}
 
 
 def test_a_plate_that_touches_at_a_point():
@@ -381,7 +622,7 @@ def test_float_types_signs_and_shared_objects_are_part_of_the_key():
     line = LinePath((.5, -1., 0.), (.5, 2., 0.))
     one = ArrangementPath(line, owners=(1, 2))
     twin = ArrangementPath(LinePath(line.start, line.end), owners=(1, 2))
-    shared = [reuse._ArrangementSource(domain, traces, []).digest() for traces in ([one, one], [one, twin])]
+    shared = [reuse._digest((reuse._domain_content(domain), traces, ()))[0] for traces in ((one, one), (one, twin))]
     assert shared[0] != shared[1]
 
 
@@ -520,22 +761,22 @@ def test_a_filled_hidden_domain_slot_is_not_audited(slot):
     model = GeometryModel()
     domain = material_arrangement.MaterialDomain.from_model(
         model, _plate(model, (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
-    reuse._admit_domain(domain)
+    reuse._domain_content(domain)
     object.__setattr__(domain, slot, ())
     with pytest.raises(reuse._Unaudited):
-        reuse._admit_domain(domain)
+        reuse._domain_content(domain)
 
 
 def test_unaudited_paths_and_curves_are_calculated():
     from anygeometry.arrangement_geometry import BezierPath, LinePath
     from anygeometry.material_arrangement import ArrangementPath, SourceStationPath
     line = LinePath((0., 0., 0.), (1., 0., 0.))
-    list(reuse._path_objects((), ArrangementPath(line)))
+    reuse._digest(ArrangementPath(line))
     for path in (ArrangementPath(line, event=object()),
                  SourceStationPath(line, identity_curve=line, endpoint_stations=()),
                  ArrangementPath(BezierPath((line.start, line.end)))):
         with pytest.raises(reuse._Unaudited):
-            list(reuse._path_objects((), path))
+            reuse._digest(path)
 
 
 def test_curve_provenance_is_in_the_key():
@@ -853,10 +1094,10 @@ print(json.dumps([fresh == reused, hashlib.sha256(reused if type(reused) is byte
 """
 
 
-def test_the_store_in_another_process_with_another_hash_seed(tmp_path):
+@pytest.mark.parametrize("build", [_panel, _pipe_and_plates], ids=["panel", "pipe"])
+def test_the_store_in_another_process_with_another_hash_seed(tmp_path, build):
     import hashlib
-    model, _ = _panel()
-    model = from_dict(to_dict(model))
+    model = from_dict(to_dict(build()[0]))
     store = IntersectionReuse()
     expected = _same(model, store)
     (tmp_path/"model.json").write_text(json.dumps(to_dict(model)))
@@ -869,6 +1110,7 @@ def test_the_store_in_another_process_with_another_hash_seed(tmp_path):
         assert done.returncode == 0, done.stderr
         same, digest, counts, marker = json.loads(done.stdout)
         assert same and digest == hashlib.sha256(expected).hexdigest()
-        assert all(calculated == 0 for _, calculated in counts.values())
+        calculated = {kind for kind, (_, number) in counts.items() if number}
+        assert calculated == (set() if build is _panel else {"face_pair"})     # patches next to each other
         seeds.add(marker)
     assert len(seeds) == 2

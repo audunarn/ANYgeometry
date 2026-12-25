@@ -14,9 +14,9 @@ boundaries and members, contact checks, checksums, seals and the check that the 
 Runtime diagnostics (counters, records, clocks) are not part of it: a reused step counts nothing.
 
 Keys. A key is the SHA-256 of the exact encoding of everything the step reads: identifiers, float bits and types, array
-bytes and flags, shared objects, tolerances and seam policy, plus the state of :func:`_environment`. The encoder is the
-closed one of ``_planning_values``. An input outside the audited exact types below is calculated on every call and never
-stored; so is a step that raises or is cancelled.
+bytes and flags, which places hold one object, tolerances and seam policy, plus the state of :func:`_environment`. The
+encoder (:class:`_Encoder`) knows a closed list of exact types and all their fields (:func:`_record_types`). An input
+outside it is calculated on every call and never stored; so is a step that raises or is cancelled.
 
 Hidden inputs, one by one:
 
@@ -28,11 +28,20 @@ Hidden inputs, one by one:
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
   station is not audited: its step is calculated.
-* Domain slots that do not follow from support and boundaries (``_r4_binding``, ``_default_partial_trim``,
-  ``_reversals``, ``_angular_setup_proof``): a domain with one is not audited. So every step on a partial cylinder is
-  calculated. Cones, NURBS and extruded supports are not audited types.
+* Partial cylinders: the certificate of the boundary (``_default_partial_trim``) depends on vertex positions, loop
+  incidence, holes and the parameterization of the face, and the records of reversed edges (``_reversals``) are found by
+  object identity. Both are encoded together with the support and the boundaries, every field and every shared object.
+  Their caches are not: they hold answers that follow from the encoded fields.
+* A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are cones,
+  NURBS and extruded supports.
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
-  (coplanar faces) is calculated with the model and not stored. The other three steps get no model.
+  (coplanar faces, neighbouring patches of one cylinder) is calculated with the model and not stored. The other three
+  steps get no model.
+* The kernel's plan cache (``branch_algebra._cached_poly_plan``, 512 entries of the process): cuts of one plate with
+  the patches of a pipe hold ONE quadric object from it, and the bytes of a plan show that. A reused cut takes the
+  object from the same cache in the same order (:func:`_planned`), so it is shared as in a fresh plan, also when the
+  cache is full. One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other plate
+  and pipe pairs lie between two patches of one pipe, such pairs among them, the sharing can differ (not the geometry).
 * A predicate or pair budget, topology-certified mode, a preparation epoch and warning filters that raise decline the
   whole call.
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
@@ -47,6 +56,8 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass, fields
+from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -353,8 +364,8 @@ def _ineligible(model, policy, mode, native):
 
 
 # MaterialDomain: what a key holds, what must be empty, and pure instance caches of the held fields.
-_DOMAIN_KEYED = ("face_id", "support", "boundaries")
-_DOMAIN_EMPTY = ("_r4_binding", "_default_partial_trim", "_reversals", "_angular_setup_proof")
+_DOMAIN_KEYED = ("face_id", "support", "boundaries", "_default_partial_trim", "_reversals")
+_DOMAIN_EMPTY = ("_r4_binding", "_angular_setup_proof")
 _DOMAIN_CACHES = ("_angular_chart_cache", "_exact_chart_cache", "_exact_boundary_cache", "_float_scale_cache")
 
 
@@ -387,17 +398,242 @@ class _Unaudited(Exception):
     """A value outside the audited exact types: the step is calculated and not stored."""
 
 
-def _tree(value):
-    from ._planning_qualification import QualificationDecline
-    from ._planning_values import _encode_value
-    try:
-        return _encode_value(value, limit=_NODE_LIMIT)
-    except QualificationDecline as error:
-        raise _Unaudited from error
+@dataclass(frozen=True, slots=True)
+class _Record:
+    """One audited record type: the fields that are encoded, the instance caches that are not, and whether a result
+    may hold a new object of the type."""
+    name: str
+    held: tuple
+    caches: tuple = ()
+    derived: tuple = ()                          # attributes outside the declaration, encoded where present
+    result: bool = True
+
+
+@lru_cache(maxsize=1)
+def _record_types():
+    """{exact class: :class:`_Record`}. A class whose declared fields are not the ones listed here is left out, so
+    a field added later makes its values unaudited until it is reviewed."""
+    from . import (arrangement_geometry, branch_curves, cylinder_angular_lifts, exact_curves, exact_predicates,
+                   material_arrangement, plane_ruled, quadric_algebra, r4_angular_loop, r4_default_ordering,
+                   r4_native_partial_trim, r4_trim_membership, surfaces)
+    trim = "face_id support origin frame sides heights radius boundary_error lower_cap_via holes"
+    listed = (
+        (surfaces.Plane, "origin u_vector v_vector", "", "normal", False),
+        (surfaces.Cylinder, "origin axis radial_direction radius height start_angle sweep_angle", "",
+         "_circumferential", False),
+        (arrangement_geometry.LinePath, "start end"),
+        (exact_curves.EllipticArc, "center u_vector v_vector start_angle sweep_angle reversal_of"),
+        (exact_curves._CylinderSupport, "origin axis radial_direction radius height start_angle sweep_angle"),
+        (exact_curves.CylinderIntersectionCurve,
+         "first second start_angle sweep_angle branch parameterization transform reversal_of"),
+        (plane_ruled.PlaneRuledSupport, "base directrix_vector ruling t0 length"),
+        (quadric_algebra.QuadricSupport,
+         "kind origin axis radius slope matrix linear constant u_vector v_vector"),
+        # _inversions: answers of ``inverse`` by point and tolerance
+        (branch_curves.BezierQuadricCurve, "first second start sweep branch parameterization transform",
+         "_inversions"),
+        (material_arrangement.ArrangementPath, "curve source_edge owners decomposition member_ids event"),
+        (material_arrangement.ArrangementPoint, "position member_ids"),
+        (material_arrangement.ArrangementCell, "outer holes"),
+        (material_arrangement.MaterialArrangement, "face_id paths cells area world_tolerance native_area_tolerance "
+         "support orientation certified"),
+        # The certificates of partial cylinders, only ever part of a key. Their caches hold enclosures and bound
+        # loops, each a function of the held fields and its own key.
+        (exact_predicates.Box, "lo hi", "", "", False),
+        (cylinder_angular_lifts.ExactRay, "x y", "", "", False),
+        (r4_default_ordering.StoredChart, "face_id support origin frame", "_binds _reversals", "", False),
+        (r4_native_partial_trim.NativePartialLoop,
+         "chart start radii corners metric_error boundary_error rulings_divisible", "", "", False),
+        (r4_trim_membership.CylinderTrim, trim, "", "", False),
+        (r4_trim_membership.AlgebraicChildTrim, trim, "", "", False),
+        (r4_trim_membership.OrthogonalCylinderTrim, trim + " projected_loops", "", "", False),
+        (r4_trim_membership.RationalChildTrim, trim + " caps rulings cap_definitions shortest_ruling_span", "", "",
+         False),
+        (r4_angular_loop.AuthoredAngularLoops, "chart boundaries classifiers", "", "", False),
+        (r4_angular_loop.AngularLoop, "chart spans metric_error", "_memo _trig_memo _reader", "", False),
+        (r4_angular_loop._Span, "chart coefficients kind fold_side reference copy source scale widths split reverse "
+         "alias alias_span", "_memo _lift_memo", "", False),
+    )
+    found = {}
+    for cls, held, *rest in listed:
+        caches, derived, result = (*rest, *("", "", True)[len(rest):])
+        record = _Record(cls.__name__, tuple(held.split()), tuple(caches.split()), tuple(derived.split()), result)
+        if {item.name for item in fields(cls)} == {*record.held, *record.caches}:
+            found[cls] = record
+    return found
+
+
+@lru_cache(maxsize=1)
+def _result_types():
+    return {record.name: (cls, record) for cls, record in _record_types().items() if record.result}
+
+
+class _Encoder:
+    """Values of the closed exact types as a JSON tree with exact bits.
+
+    Numbers, strings and tuples made only of them are values: they are written out wherever they occur. Records,
+    arrays, lists and tuples that hold one of these are objects: ``objects`` lists them in the order in which they are
+    finished, and a second occurrence refers to the first, so the tree also tells which places hold one object.
+    ``inputs`` (:class:`_Inputs`) are objects of the step's operands; a result refers to them as ``["in", number]``.
+    """
+
+    def __init__(self, inputs=None):
+        self.known = {} if inputs is None else inputs.places
+        self.packing = inputs is not None
+        self.objects = []                        # keeps every object of ``places`` alive, so an id stays its own
+        self.places = {}                         # id of an object -> its place in ``objects``
+        self.arrays = []
+        self.nodes = 0
+        self.records = _record_types()
+
+    def encode(self, value):
+        try:
+            return self._node(value)[0]
+        except RecursionError as error:          # a cycle, or a chain too long for this encoder
+            raise _Unaudited from error
+
+    def _node(self, value):
+        """(tree, whether it is a plain value)."""
+        self.nodes += 1
+        if self.nodes > _NODE_LIMIT:
+            raise _Unaudited
+        kind = type(value)
+        if value is None:
+            return ["none"], True
+        if kind is np.float64 or kind is float:
+            if not math.isfinite(value):
+                raise _Unaudited
+            return ["float" if kind is float else "float64", float.hex(value)], True
+        if kind is str or kind is bool or kind is int and -1 << 63 <= value < 1 << 63:
+            return [kind.__name__, value], True
+        if kind is np.int64 or kind is np.bool_:
+            return ["scalar", value.dtype.str, int(value)], True
+        if kind is Fraction:
+            return ["fraction", f"{value.numerator:x}", f"{value.denominator:x}"], True
+        for tag, places in (("in", self.known), ("ref", self.places)):
+            place = places.get(id(value))
+            if place is not None:
+                return [tag, place], False
+        if kind is tuple or kind is list:
+            parts = [self._node(item) for item in value]
+            if kind is tuple and all(plain for _, plain in parts):
+                return ["tuple", [tree for tree, _ in parts]], True
+            tree = ["row" if kind is tuple else "list", [tree for tree, _ in parts]]
+        elif kind is np.ndarray:
+            tree = self._array(value)
+        elif kind in self.records:
+            tree = self._record(value, self.records[kind])
+        else:
+            raise _Unaudited
+        self.places[id(value)] = len(self.objects)
+        self.objects.append(value)
+        return tree, False
+
+    def _array(self, value):
+        if (value.dtype != np.dtype(float) or not value.flags.c_contiguous or not np.all(np.isfinite(value))
+                or any(np.shares_memory(value, other, max_work=1000) for other in self.arrays)):
+            raise _Unaudited
+        self.arrays.append(value)
+        return ["array", value.dtype.str, list(value.shape), value.tobytes().hex(), bool(value.flags.writeable)]
+
+    def _record(self, value, record):
+        held = [self._node(getattr(value, name))[0] for name in record.held]
+        extra = vars(value).keys() - {*record.held, *record.caches} if hasattr(value, "__dict__") else ()
+        if (not set(extra) <= {*record.derived} or record.name == "ArrangementPath" and value.event is not None
+                or record.name == "StoredChart" and value._reversals):
+            raise _Unaudited
+        held += [[name, self._node(getattr(value, name))[0]] for name in sorted(extra)]
+        planned = (self.packing and record.name == "BezierQuadricCurve" and held[1][0] != "in"
+                   and _planned(value.first, value.second) is value.second)
+        return ["planned" if planned else "record", record.name, held]
+
+
+def _planned(first, second):
+    """The support object that every branch of a plane against one quadric takes from the kernel's plan cache. The
+    pairs of a plate with the patches of one pipe hold ONE object that way, and a plan's bytes show it."""
+    from .branch_algebra import get_poly_plan
+    return get_poly_plan(first, second).second
+
+
+class _Inputs:
+    """The objects of encoded operands, which a stored result refers to by number."""
+
+    def __init__(self, *encoders):
+        self.objects = [item for encoder in encoders for item in encoder.objects]
+        self.places = {}
+        for place, item in enumerate(self.objects):
+            self.places.setdefault(id(item), place)
+
+
+_NOTHING = _Inputs()
 
 
 def _text(tree):
     return json.dumps(tree, separators=(",", ":")).encode("ascii")
+
+
+def _digest(value):
+    """(SHA-256 of the exact content of ``value``, its encoder)."""
+    encoder = _Encoder()
+    return hashlib.sha256(_text(encoder.encode(value))).digest(), encoder
+
+
+def _pack(result, inputs=_NOTHING):
+    """``result`` as bytes; objects of ``inputs`` in it are written as references."""
+    return _text(_Encoder(inputs).encode(result))
+
+
+def _unpack(packet, inputs=_NOTHING):
+    """The result with the live input objects in the places they had, checked by encoding it again."""
+    try:
+        tree = json.loads(packet)
+        value = _rebuild(tree, inputs.objects, [], _result_types())
+    except _Unaudited:
+        raise
+    except Exception as error:
+        raise _Unaudited from error
+    if _Encoder(inputs).encode(value) != tree:
+        raise _Unaudited
+    return value
+
+
+def _rebuild(tree, inputs, memo, classes):
+    tag = tree[0]
+    if tag == "none":
+        return None
+    if tag == "float" or tag == "float64":
+        return float.fromhex(tree[1]) if tag == "float" else np.float64(float.fromhex(tree[1]))
+    if tag in ("str", "int", "bool"):
+        return tree[1]
+    if tag == "scalar":
+        return np.dtype(tree[1]).type(tree[2])
+    if tag == "in" or tag == "ref":
+        if tree[1] < 0:
+            raise _Unaudited
+        return (inputs if tag == "in" else memo)[tree[1]]
+    if tag == "tuple":
+        return tuple([_rebuild(part, inputs, memo, classes) for part in tree[1]])
+    if tag == "row" or tag == "list":
+        value = [_rebuild(part, inputs, memo, classes) for part in tree[1]]
+        value = tuple(value) if tag == "row" else value
+    elif tag == "record" or tag == "planned":
+        cls, record = classes[tree[1]]
+        held = dict(zip(record.held, [_rebuild(part, inputs, memo, classes) for part in tree[2]], strict=True))
+        if tag == "planned":
+            shared = _planned(held["first"], held["second"])
+            if tree[2][1][0] != "ref":
+                memo[-1] = shared                # the support is the object finished last: ``first`` comes before it
+            held["second"] = shared
+        # Not the constructor: the value was made and checked by the kernel, some of them without one.
+        value = object.__new__(cls)
+        for name, item in held.items():
+            object.__setattr__(value, name, item)
+        for name in record.caches:
+            object.__setattr__(value, name, {})
+    else:
+        raise _Unaudited
+    memo.append(value)
+    return value
 
 
 def _number(value):
@@ -439,20 +675,8 @@ def _curve_chain(curve):
         curve = getattr(curve, "reversal_of", None)
 
 
-def _path_objects(where, path):
-    """(access path, object) of an arrangement path, its curve and what that reverses."""
-    from .material_arrangement import ArrangementPath
-    if type(path) is not ArrangementPath or path.event is not None:
-        raise _Unaudited
-    yield where, path
-    where += ("curve",)
-    for curve in _curve_chain(path.curve):
-        yield where, curve
-        where += ("reversal_of",)
-
-
-def _admit_domain(domain):
-    """A domain whose content is ``_DOMAIN_KEYED``; everything else a step can read of it is derived from that."""
+def _domain_content(domain):
+    """Everything a step can read of an admitted domain, or what the rest is derived from."""
     from .material_arrangement import MaterialDomain
     from .surfaces import Cylinder, Plane
     if (type(domain) is not MaterialDomain or type(domain.support) not in (Plane, Cylinder)
@@ -460,78 +684,7 @@ def _admit_domain(domain):
         raise _Unaudited
     if type(domain.support) is Plane:
         domain.support.normal                   # a cached derived value: always there, so it cannot vary the key
-
-
-def _domain_objects(domain):
-    yield ("support",), domain.support
-    for i, loop in enumerate(domain.boundaries):
-        for j, path in enumerate(loop):
-            yield from _path_objects(("boundaries", i, j), path)
-
-
-def _bind(tree, live, memo):
-    """Append to ``memo`` the object of ``live`` for every ordinal of its encoding ``tree``."""
-    tag = tree[0]
-    if tag in ("tuple", "list"):
-        memo.append(live)
-        for part, item in zip(tree[2], live, strict=True):
-            _bind(part, item, memo)
-    elif tag == "record":
-        memo.append(live)
-        for name, part in tree[3]:
-            _bind(part, getattr(live, name), memo)
-    elif tag == "array":
-        memo.append(live)
-    elif tag == "dict":
-        raise _Unaudited
-
-
-def _rebuild(tree, memo, classes):
-    tag = tree[0]
-    if tag == "none":
-        return None
-    if tag in ("str", "int", "bool"):
-        return tree[1]
-    if tag == "float":
-        return struct.unpack("!d", bytes.fromhex(tree[1]))[0]
-    if tag == "scalar":
-        return np.frombuffer(bytes.fromhex(tree[2]), dtype=tree[1])[0]
-    if tag == "ref":
-        return memo[tree[1]]
-    ordinal = len(memo)
-    memo.append(None)
-    if tag in ("tuple", "list"):
-        value = [_rebuild(part, memo, classes) for part in tree[2]]
-        value = tuple(value) if tag == "tuple" else value
-    elif tag == "record":
-        value = classes[tree[2]](**{name: _rebuild(part, memo, classes) for name, part in tree[3]})
-    else:
-        raise _Unaudited
-    memo[ordinal] = value
-    return value
-
-
-def _pack(shared, result):
-    """``result`` as bytes; it refers to the input objects ``shared``: ((access path, object), ...)."""
-    return _text([[list(where) for where, _ in shared], _tree((tuple(item for _, item in shared), result))])
-
-
-def _unpack(packet, resolve):
-    """The result with the live input objects in the places they had, checked by encoding it again."""
-    from ._planning_values import registry
-    try:
-        places, tree = json.loads(packet)
-        live = tuple(resolve(where) for where in places)
-        memo = [None]
-        _bind(tree[2][0], live, memo)
-        value = _rebuild(tree[2][1], memo, {cls.__name__: cls for cls in registry()})
-    except _Unaudited:
-        raise
-    except Exception as error:
-        raise _Unaudited from error
-    if _tree((live, value)) != tree:
-        raise _Unaudited
-    return value
+    return tuple(getattr(domain, name) for name in _DOMAIN_KEYED)
 
 
 # ------------------------------------------------------------------------------------------- the session
@@ -547,7 +700,7 @@ class _Session:
         self.switches = _switches()
         self.settings = _callback_settings()
         self.environment = self._environment()
-        self.domains = {}                        # face id -> (domain, digest or None, ids of its objects)
+        self.domains = {}                        # face id -> (domain, digest or None, its encoder)
         self.curves = {}                         # id of a curve -> (curve, digest or None)
 
     def _environment(self):
@@ -601,13 +754,10 @@ class _Session:
         known = self.domains.get(domain.face_id)
         if known is None or known[0] is not domain:
             try:
-                _admit_domain(domain)
-                objects = {id(item) for _, item in _domain_objects(domain)}
-                digest = hashlib.sha256(_text(_tree(
-                    (domain.face_id, domain.support, domain.boundaries)))).digest()
+                digest, encoder = _digest(_domain_content(domain))
             except _Unaudited:
-                objects = digest = None
-            known = self.domains[domain.face_id] = domain, digest, objects
+                digest = encoder = None
+            known = self.domains[domain.face_id] = domain, digest, encoder
         return known[1:]
 
     def _curve(self, curve):
@@ -618,7 +768,7 @@ class _Session:
                 if digest is None:
                     for _ in _curve_chain(curve):
                         pass
-                    digest = hashlib.sha256(_text(_tree(curve))).digest()
+                    digest, _ = _digest(curve)
             except _Unaudited:
                 digest = None
             known = self.curves[id(curve)] = curve, digest          # the curve is kept, so its id stays its own
@@ -629,16 +779,19 @@ class _Session:
     def face_pair(self, first, second, model, tolerance, face_tolerances, check, calculate):
         """(curves, points) of two faces; ``calculate(source, points)`` returns the curves and appends the points."""
         from .runtime_diagnostics import _planning_transaction, _publish_planning
-        from .surfaces import Plane
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
-        if one is not None and two is not None and type(first.support) is type(second.support) is Plane:
+        if one is not None and two is not None:
+            shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
-                key = self._key("face_pair", first=one, second=two, tolerance=_number(tolerance),
+                key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
                                 face_tolerances=b"".join(map(_number, face_tolerances)))
             except _Unaudited:
                 pass
         audited = [False]
+
+        def inputs():
+            return _Inputs(own, other)
 
         def attempt():
             points = []
@@ -666,17 +819,14 @@ class _Session:
             curves, points = result
             if not audited[0] or type(curves) is not tuple or type(points) is not list:
                 raise _Unaudited
-            for curve in curves:
-                if any(id(item) in own or id(item) in other for item in _curve_chain(curve)):
-                    raise _Unaudited
-            return _pack((), (curves, points))
-        return self._step("face_pair", key, check, lambda packet: _unpack(packet, None), attempt, pack)
+            return _pack((curves, points), inputs())
+        return self._step("face_pair", key, check, lambda packet: _unpack(packet, inputs()), attempt, pack)
 
     def axis_face(self, curve, domain, tolerance, check, calculate):
         """``calculate()`` -> (contacts, None) or (None, clipped parts), both tuples, for one axis and one face.
 
         Packets: ``H`` with the four numbers of each contact, ``L`` with the six of each straight part, else ``G``."""
-        digest, objects = self._domain(domain)
+        digest, encoder = self._domain(domain)
         axis = self._curve(curve)
         key = None
         if digest is not None and axis is not None:
@@ -697,10 +847,10 @@ class _Session:
                 raise _Unaudited
             own = {id(item) for item in _curve_chain(curve)}
             for part in parts:
-                if any(id(item) in own or id(item) in objects for item in _curve_chain(part)):
+                if any(id(item) in own or id(item) in encoder.places for item in _curve_chain(part)):
                     raise _Unaudited
             lines = [_line(part) for part in parts]
-            return _pack((), parts) if None in lines else b"L" + b"".join(lines)
+            return b"G" + _pack(parts) if None in lines else b"L" + b"".join(lines)
 
         def unpack(packet):
             if packet[:1] == b"H":
@@ -708,7 +858,9 @@ class _Session:
             if packet[:1] == b"L":
                 from .arrangement_geometry import LinePath
                 return None, tuple(LinePath(row[:3], row[3:]) for row in _rows(packet[1:], 6))
-            return None, _unpack(packet, None)
+            if packet[:1] != b"G":
+                raise _Unaudited
+            return None, _unpack(packet[1:])
         return self._step("axis_face", key, check, unpack, calculate, pack)
 
     def axis_axis(self, first, second, tolerance, check, calculate):
@@ -724,15 +876,22 @@ class _Session:
 
     def arrangement(self, domain, traces, points, tolerance, area_tolerance, seam_policy, check, calculate):
         """``calculate()`` -> the normalised arrangement of one face."""
-        source = _ArrangementSource(domain, traces, points)
-        key = None
+        from .material_arrangement import MaterialArrangement
+        key = inputs = None
         try:
-            key = self._key("arrangement", inputs=source.digest(), tolerance=_number(tolerance),
+            # Encoded together, so that the key also holds which operands are one object.
+            digest, encoder = _digest((_domain_content(domain), tuple(traces), tuple(points)))
+            key = self._key("arrangement", inputs=digest, tolerance=_number(tolerance),
                             area_tolerance=_number(area_tolerance), seam_policy=seam_policy.encode())
+            inputs = _Inputs(encoder)
         except _Unaudited:
             pass
-        return self._step("arrangement", key, check, lambda packet: _unpack(packet, source.resolve), calculate,
-                          lambda result: _pack(source.shared(result), result))
+
+        def pack(result):
+            if type(result) is not MaterialArrangement:
+                raise _Unaudited
+            return _pack(result, inputs)
+        return self._step("arrangement", key, check, lambda packet: _unpack(packet, inputs), calculate, pack)
 
 
 def _pack_pairs(pairs):
@@ -754,49 +913,3 @@ def _rows(packet, width):
         return [tuple(values[start:start + width]) for start in range(0, len(values), width)]
     except Exception as error:
         raise _Unaudited from error
-
-
-class _ArrangementSource:
-    """The operands of one arrangement. They are encoded together, so that the key also holds which of them are one
-    object, and a stored arrangement refers to the live ones (its support, an unsplit curve) in the same places."""
-
-    def __init__(self, domain, traces, points):
-        self.domain, self.traces, self.points = domain, traces, points
-
-    def digest(self):
-        from .material_arrangement import ArrangementPoint
-        _admit_domain(self.domain)
-        if any(type(point) is not ArrangementPoint for point in self.points):
-            raise _Unaudited
-        for _ in self._objects():
-            pass
-        domain = self.domain
-        return hashlib.sha256(_text(_tree((domain.face_id, domain.support, domain.boundaries,
-                                           tuple(self.traces), tuple(self.points))))).digest()
-
-    def _objects(self):
-        for where, item in _domain_objects(self.domain):
-            yield ("domain", *where), item
-        for i, path in enumerate(self.traces):
-            yield from _path_objects(("traces", i), path)
-        for i, point in enumerate(self.points):
-            yield ("points", i), point
-
-    def shared(self, arrangement):
-        """The input objects that ``arrangement`` holds, each with its access path."""
-        from .material_arrangement import MaterialArrangement
-        if type(arrangement) is not MaterialArrangement or type(arrangement.paths) is not tuple:
-            raise _Unaudited
-        places = {}
-        for where, item in self._objects():
-            places.setdefault(id(item), (where, item))
-        held = [arrangement.support]
-        for path in arrangement.paths:
-            held.extend(item for _, item in _path_objects((), path))
-        return tuple({id(item): places[id(item)] for item in held if id(item) in places}.values())
-
-    def resolve(self, where):
-        value = self
-        for step in where:
-            value = value[step] if type(step) is int else getattr(value, step)
-        return value
