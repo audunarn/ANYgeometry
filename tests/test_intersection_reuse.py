@@ -1089,9 +1089,14 @@ def test_a_stored_value_that_does_not_decode_is_calculated():
 def test_the_parallel_planner_accepts_the_loaded_module(tmp_path):
     """The planner takes stock of every loaded module and follows the imports of ``plan_intersections``. A list or an
     object as field default in this module, or an import of it there, sent every parallel plan to the serial route."""
-    import inspect
+    import dis
     from anygeometry import batch_intersections
-    assert "intersection_reuse import" not in inspect.getsource(batch_intersections.plan_intersections)
+
+    def imported(code):
+        names = {str(step.argval) for step in dis.get_instructions(code) if step.opname in ("IMPORT_NAME", "IMPORT_FROM")}
+        return names.union(*(imported(part) for part in code.co_consts if hasattr(part, "co_code")))
+    names = imported(batch_intersections.plan_intersections.__code__)
+    assert "existing_material_preparation" in names and not [name for name in names if "intersection_reuse" in name]
     probe = ("import json, anygeometry\n"
              "from anygeometry._planning_ledger import loaded_geometry_ledger\n"
              "rows = loaded_geometry_ledger().rows\n"
@@ -1103,6 +1108,20 @@ def test_the_parallel_planner_accepts_the_loaded_module(tmp_path):
     assert found.returncode == 0, found.stderr[-2000:]
     actions = json.loads(found.stdout.splitlines()[-1])
     assert actions and "decline" not in actions.values(), actions
+
+
+def test_only_the_exact_store_class_is_accepted():
+    model, _ = _panel()
+
+    class Derived(IntersectionReuse):
+        def _opened(self):
+            raise AssertionError("code of the argument ran")
+
+    class Foreign:
+        _opened = Derived._opened
+    for wrong in (Derived(), Foreign(), Foreign, IntersectionReuse, {}, True, 0):
+        with pytest.raises(GeometryError, match="reuse must be an IntersectionReuse or None"):
+            plan_intersections(model, _operands(model), policy="connect", reuse=wrong)
 
 
 def test_the_fingerprint_covers_source_and_runtime(monkeypatch, tmp_path):

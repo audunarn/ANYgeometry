@@ -217,14 +217,8 @@ class IntersectionReuse:
         self._size -= len(packet) + _ENTRY_OVERHEAD
 
     def _opened(self):
-        """The planner's entry: only the exact public class; the report of an earlier call is taken away.
-
-        A method, so that ``plan_intersections`` needs no import of this module: the parallel planner follows the
-        imports of that function to all code a worker can run, and a worker never runs this."""
-        if type(self) is not IntersectionReuse:
-            raise GeometryError("reuse must be an IntersectionReuse or None")
+        """The planner's entry, after its check for exactly this class: the report of an earlier call is taken away."""
         self._decline("planning ended before its steps")
-        return self
 
     def _decline(self, reason):
         if not self._lock.locked():              # else the report belongs to the call that uses the store

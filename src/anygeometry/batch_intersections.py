@@ -3185,10 +3185,13 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
     from .native_support_snapshots import capture_native_supports
     operands = tuple(operands)
     if reuse is not None:
-        opened = getattr(type(reuse), '_opened', None)
-        if opened is None:
+        import sys
+        # Without an import of the module: the parallel planner follows the imports of this function to all code that
+        # a worker can run, and a worker never runs the store. Who has a store has loaded its module.
+        owner = sys.modules.get('anygeometry.intersection_reuse')
+        if owner is None or type(reuse) is not owner.IntersectionReuse:
             raise GeometryError("reuse must be an IntersectionReuse or None")
-        reuse = opened(reuse)
+        reuse._opened()
     if _thread_switch_set():
         # The thread switch is validated here, before any route is chosen, so an unsupported value or both
         # parallel switches refuse identically on the existing-material, bounded and general routes.
