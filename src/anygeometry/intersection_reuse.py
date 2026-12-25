@@ -47,6 +47,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass, fields
+from fractions import Fraction
 from functools import lru_cache
 import hashlib
 import json
@@ -347,8 +348,8 @@ def _ineligible(model, policy, mode, native):
 
 
 # MaterialDomain: what a key holds, what must be empty, and pure instance caches of the held fields.
-_DOMAIN_KEYED = ("face_id", "support", "boundaries")
-_DOMAIN_EMPTY = ("_r4_binding", "_default_partial_trim", "_reversals", "_angular_setup_proof")
+_DOMAIN_KEYED = ("face_id", "support", "boundaries", "_default_partial_trim", "_reversals")
+_DOMAIN_EMPTY = ("_r4_binding", "_angular_setup_proof")
 _DOMAIN_CACHES = ("_angular_chart_cache", "_exact_chart_cache", "_exact_boundary_cache", "_float_scale_cache")
 
 
@@ -396,8 +397,10 @@ class _Record:
 def _record_types():
     """{exact class: :class:`_Record`}. A class whose declared fields are not the ones listed here is left out, so
     a field added later makes its values unaudited until it is reviewed."""
-    from . import (arrangement_geometry, branch_curves, exact_curves, material_arrangement, plane_ruled,
-                   quadric_algebra, surfaces)
+    from . import (arrangement_geometry, branch_curves, cylinder_angular_lifts, exact_curves, exact_predicates,
+                   material_arrangement, plane_ruled, quadric_algebra, r4_angular_loop, r4_default_ordering,
+                   r4_native_partial_trim, r4_trim_membership, surfaces)
+    trim = "face_id support origin frame sides heights radius boundary_error lower_cap_via holes"
     listed = (
         (surfaces.Plane, "origin u_vector v_vector", "", "normal", False),
         (surfaces.Cylinder, "origin axis radial_direction radius height start_angle sweep_angle", "",
@@ -418,6 +421,22 @@ def _record_types():
         (material_arrangement.ArrangementCell, "outer holes"),
         (material_arrangement.MaterialArrangement, "face_id paths cells area world_tolerance native_area_tolerance "
          "support orientation certified"),
+        # The certificates of partial cylinders, only ever part of a key. Their caches hold enclosures and bound
+        # loops, each a function of the held fields and its own key.
+        (exact_predicates.Box, "lo hi", "", "", False),
+        (cylinder_angular_lifts.ExactRay, "x y", "", "", False),
+        (r4_default_ordering.StoredChart, "face_id support origin frame", "_binds _reversals", "", False),
+        (r4_native_partial_trim.NativePartialLoop,
+         "chart start radii corners metric_error boundary_error rulings_divisible", "", "", False),
+        (r4_trim_membership.CylinderTrim, trim, "", "", False),
+        (r4_trim_membership.AlgebraicChildTrim, trim, "", "", False),
+        (r4_trim_membership.OrthogonalCylinderTrim, trim + " projected_loops", "", "", False),
+        (r4_trim_membership.RationalChildTrim, trim + " caps rulings cap_definitions shortest_ruling_span", "", "",
+         False),
+        (r4_angular_loop.AuthoredAngularLoops, "chart boundaries classifiers", "", "", False),
+        (r4_angular_loop.AngularLoop, "chart spans metric_error", "_memo _trig_memo _reader", "", False),
+        (r4_angular_loop._Span, "chart coefficients kind fold_side reference copy source scale widths split reverse "
+         "alias alias_span", "_memo _lift_memo", "", False),
     )
     found = {}
     for cls, held, *rest in listed:
@@ -473,6 +492,8 @@ class _Encoder:
             return [kind.__name__, value], True
         if kind is np.int64 or kind is np.bool_:
             return ["scalar", value.dtype.str, int(value)], True
+        if kind is Fraction:
+            return ["fraction", f"{value.numerator:x}", f"{value.denominator:x}"], True
         for tag, places in (("in", self.known), ("ref", self.places)):
             place = places.get(id(value))
             if place is not None:
@@ -502,7 +523,8 @@ class _Encoder:
     def _record(self, value, record):
         held = [self._node(getattr(value, name))[0] for name in record.held]
         extra = vars(value).keys() - {*record.held, *record.caches} if hasattr(value, "__dict__") else ()
-        if not set(extra) <= {*record.derived} or record.name == "ArrangementPath" and value.event is not None:
+        if (not set(extra) <= {*record.derived} or record.name == "ArrangementPath" and value.event is not None
+                or record.name == "StoredChart" and value._reversals):
             raise _Unaudited
         held += [[name, self._node(getattr(value, name))[0]] for name in sorted(extra)]
         planned = (self.packing and record.name == "BezierQuadricCurve" and held[1][0] != "in"
@@ -741,12 +763,12 @@ class _Session:
     def face_pair(self, first, second, model, tolerance, face_tolerances, check, calculate):
         """(curves, points) of two faces; ``calculate(source, points)`` returns the curves and appends the points."""
         from .runtime_diagnostics import _planning_transaction, _publish_planning
-        from .surfaces import Plane
         (one, own), (two, other) = self._domain(first), self._domain(second)
         key = None
-        if one is not None and two is not None and type(first.support) is type(second.support) is Plane:
+        if one is not None and two is not None:
+            shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
-                key = self._key("face_pair", first=one, second=two, tolerance=_number(tolerance),
+                key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
                                 face_tolerances=b"".join(map(_number, face_tolerances)))
             except _Unaudited:
                 pass
@@ -841,6 +863,8 @@ class _Session:
         from .material_arrangement import MaterialArrangement
         key = inputs = None
         try:
+            if domain._default_partial_trim is not None:
+                raise _Unaudited                 # a partial cylinder
             # Encoded together, so that the key also holds which operands are one object.
             digest, encoder = _digest((_domain_content(domain), tuple(traces), tuple(points)))
             key = self._key("arrangement", inputs=digest, tolerance=_number(tolerance),
