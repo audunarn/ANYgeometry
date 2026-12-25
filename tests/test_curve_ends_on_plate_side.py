@@ -576,7 +576,7 @@ def test_shallow_arc_beside_a_side(off, bulge):
     for back in (False, True):
         model, _face, place = _plate()
         drawn_off = _drawn_off(model, model.add_arc(*map(place, points[::-1] if back else points)))
-        assert drawn_off                                        # by 1e-11 to 1e-13
+        assert drawn_off == (bulge < 1e-3)                      # by 1e-11 to 1e-13; at 1e-3 as little as ordinary camber
         result, found = _ask(points, back)
         if off in (1.1, 0.9):                                   # well clear of what its rounding hides
             assert result.classified
@@ -585,6 +585,81 @@ def test_shallow_arc_beside_a_side(off, bulge):
             assert not found
         elif bulge <= 1e-5:                                     # so flat that it is still on the line where that is nearest
             assert result.kind is IntersectionKind.DISJOINT     # KNOWN FAULT: it has a contact, as OFF_CIRCLE
+        elif not drawn_off and off == 0.9:
+            assert len(found) == 1                              # 9e-9 away where the chord's line is nearest
+
+
+# Rise 1 : n, span, slope of the chord, distance of the end from the side, place of the via point, side, turn of the plate.
+CAMBER = [(20, 0.59, 0.71, 9e-9, 0.6, 1, 0.18), (22, 0.52, 0.95, 9e-9, 0.65, 1, 0.11), (30, 0.45, 0.61, 5e-9, 0.65, 1, None),
+          (40, 1.74, 0.73, 9e-9, 0.4, -1, None), (50, 0.51, 0.67, 5e-9, 0.6, -1, None),
+          (70, 1.1, 1.0, 5e-9, 0.6, 1, None), (90, 0.5, 0.81, 0.0, 0.4, 1, None), (200, 2.0, 1.1, 0.0, 0.4, 1, None),
+          (500, 1.0, 1.1, 9e-9, 0.4, 1, None), (1000, 1.0, 1.1, 9e-9, 0.4, 1, None), (1000, 2.5, 0.5, 5e-9, 0.4, 1, None)]
+
+
+@pytest.mark.parametrize("back", (False, True))
+@pytest.mark.parametrize("case", CAMBER, ids=lambda case: f"1 to {case[0]}, span {case[1]}")
+def test_ordinary_camber_near_the_origin_has_its_contact(case, back):
+    """It ends beside a side: drawn some 1e-14 off its circle, which is much only for coordinates this small."""
+
+    flatness, span, slope, off, via, side, turn = case
+    radius, half = span * (0.5 / flatness + flatness / 8), 2 * math.atan(2 / flatness)
+    points = []
+    for share in (0, via, 1):
+        chord = 2 * radius * math.sin(share * half)
+        along, up = chord * math.cos((1 - share) * half), side * chord * math.sin((1 - share) * half)
+        points.append((2 + off + along * math.cos(slope) - up * math.sin(slope), 1,
+                       along * math.sin(slope) + up * math.cos(slope)))
+    assert abs(_off_the_right_side(points[0]) - off) < 1e-15
+    if turn is None:
+        turn, origin = 0.0, (-2.2, -0.9, 0.1) if flatness in (30, 40) else (-2.0, -1.0, 0.0)
+    else:                                                       # the plate turns about the end of the arc
+        c, s = math.cos(turn), math.sin(turn)
+        origin = tuple(map(float, np.array(((1, 0, 0), (0, c, -s), (0, s, c))) @ np.array(
+            ((c, -s, 0), (s, c, 0), (0, 0, 1))) @ np.array((-2.0, -1.0, 0.0))))
+    model, face, place = _plate(turn, origin)
+    edge = model.add_arc(*map(place, points[::-1] if back else points))
+    assert not _drawn_off(model, edge)
+    result = query_intersection(model, ("edge", edge), ("face", face))
+    assert result.classified and len(result.components) == 1
+    assert result.components[0].first_parameter[0] == pytest.approx(float(back), abs=1e-6)
+
+
+def test_arc_drawn_farther_off_than_its_rounding_keeps_its_answer():
+    """Two points 3e-5 apart: drawn some 1e-13 off its circle, far more than its radius and coordinates count on."""
+
+    model = GeometryModel()
+    corners = [model.add_point(*point) for point in ((0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0))]
+    face = model.add_face([model.add_line(one, other) for one, other in zip(corners, corners[1:] + corners[:1])],
+                          surface=Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    edge = model.add_arc(*(model.add_point(*point) for point in (       # passes the side 1e-8 + 2.9e-14 away
+        (-0.07115844704328048, 1.7679151622947968, 0.1229362497719525),
+        (-0.005232050859294596, 2.073040081861371, 0.009039105517108636),
+        (-0.005236147976242746, 2.0730680894576623, 0.0090461838642819))))
+    assert _drawn_off(model, edge)
+    assert query_intersection(model, ("edge", edge), ("face", face)).kind is IntersectionKind.DISJOINT
+
+
+def test_flat_arc_that_is_exact_only_where_it_was_looked_at_keeps_its_answer():
+    """Round binary numbers: at every eighth of its range it is drawn on its circle, in between it is off."""
+
+    bend, up, x = 2.0 ** -22, 2.0 ** -29, 0.5 + 9.85e-9         # beside the hole, inside the plate
+    model, face, place = _plate()
+    edge = model.add_arc(*map(place, ((x, 0.53125, up), (x, 0.65625, bend + up), (x, 0.78125, 4 * bend + up))))
+    assert _drawn_off(model, edge)
+    assert query_intersection(model, ("edge", edge), ("face", face)).kind is IntersectionKind.DISJOINT
+
+
+def test_spline_at_a_plate_with_a_side_drawn_off_its_circle_keeps_its_answer():
+    """It passes the straight left side; what is drawn off is the right one."""
+
+    model = GeometryModel()
+    one, two, three, four = (model.add_point(*point) for point in ((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)))
+    via = model.add_point(2.0000116581687095, 1.9999823182198444, 0)
+    right = model.add_arc(two, via, three)
+    face = model.add_face([model.add_line(one, two), right, model.add_line(three, four), model.add_line(four, one)])
+    start, middle, end = (model.add_point(-9e-9, y, z) for y, z in ((0.2, 26e-9), (1.6, -14e-9), (1.8, 26e-9)))
+    edge = model.add_spline(start, [middle], end)
+    assert query_intersection(model, ("edge", edge), ("face", face)).kind is IntersectionKind.DISJOINT
 
 
 @pytest.mark.parametrize("rise, off", ((0.1, False), (1e-3, True), (1e-5, True), (5e-6, True)))

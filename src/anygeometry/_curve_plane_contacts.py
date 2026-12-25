@@ -534,9 +534,10 @@ def _exact_arc(start, via, end):
 
 
 def _off_circle(model, edge) -> tuple[float, bool]:
-    """How far an arc is drawn off the circle through its points, and whether that is more than rounding.
+    """How far an arc is drawn off the circle through its points, and whether that is too far for a search at the sides.
 
-    Arcs with points close together, or almost straight, are. The rounding is that of its coordinates.
+    That is farther than ``_rounding`` counts on, as with points very close together, or than 16 rounding units of its
+    coordinates, but at least 2.3e-13, as an almost straight arc is (a radius over some 1000 units near the origin).
     """
 
     if type(edge.curve) is not Arc:
@@ -553,8 +554,12 @@ def _off_circle(model, edge) -> tuple[float, bool]:
     # The exact circle by the exact sweep, and by the sweep it is drawn with, which the heights use.
     turns = np.asarray((sweep, float(model.arc_frame(edge.id).sweep)))[:, None, None] * places[:, None]
     exact = model.vertex_position(edge.start) + np.sin(turns) * across - 2.0 * np.sin(0.5 * turns) ** 2 * radial
-    apart = float(np.linalg.norm(points - exact, axis=2).max())
-    return apart, apart > 16.0 * float(np.finfo(float).eps) * float(np.abs(points).max())
+    # Between the places the arithmetic of the centre and the radius counts, which goes by the radius.
+    apart = max(float(np.linalg.norm(points - exact, axis=2).max()),
+                float(np.finfo(float).eps) * float(model.arc_frame(edge.id).radius))
+    # Near the origin the coordinates alone are no measure: ordinary camber is drawn 1e-14 to 1e-13 off its circle.
+    limit = 16.0 * float(np.finfo(float).eps) * max(64.0, float(np.abs(points).max()))
+    return apart, apart > min(limit, _rounding(model, edge))
 
 
 def _rounding(model, edge) -> float:
@@ -931,7 +936,8 @@ def _touch_in_material(model, edge_id, touch, contact, material, height, candida
                 far = middle
         ends.append(far)
     bend = _bend_bound(model, edge)
-    bends = bend * 3.0 ** 0.5 * np.eye(3) if material.as_before else _bends(model, edge)
+    looser = material.as_before and type(edge.curve) is not Spline
+    bends = bend * 3.0 ** 0.5 * np.eye(3) if looser else _bends(model, edge)
     pending, undecided = [(0.0, *ends)], False
     for _ in range(1000):
         if not pending:

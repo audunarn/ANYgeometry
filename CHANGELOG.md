@@ -22,9 +22,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   the material as residual in the component and in both certificates, not the smaller distance to the plane. This also
   holds for the grazing touches that were found before. The face parameter names the foot of the contact on the plane,
   which there is up to the tolerance outside the material (or the nearest place of a chart that ends sooner).
-- **Known fault, not changed:** some arcs are drawn a little off the circle through their three points: those with two
-  points very close together, and flat ones. By more than rounding that happens for some arcs that rise less than 1/20
-  of their span, and for nearly all below 1/100, near the origin; farther out it starts at flatter arcs. Such an arc
+- **Known fault, not changed:** some arcs are drawn a little off the circle through their three points: very flat ones,
+  and some with two points very close together. Near the origin that is counted from about 2.3e-13 on: some arcs with a
+  radius over 500 units and all over about 1000 (a rise of 1/500 of a span of 20), not ordinary camber. Farther than 64
+  units out it starts at a radius of about 16 times the largest coordinate. Such an arc
   keeps the answers it had against a flat face: at a side of the plate it can still be certified `disjoint` though it
   is in contact, and a contact beside a side keeps the distance to the plane as residual. So does every curve at a
   plate with a side that is drawn off its circle by more than the margin of that side.
