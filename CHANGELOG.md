@@ -25,6 +25,16 @@ All notable user-visible changes to ANYgeometry are documented here.
   width is measured as warped even within the model's tolerance. Selection by `area` leaves a refused face out, and
   ordering by `area` puts it last. The values are refined quadrature, not certified bounds. The distance to a face and
   its normal still read the `(u, v)` square.
+- **Known limits of the new `measure`:** some constructed faces that measured about right before are now refused:
+  straight edges stored as NURBS curves on a sliver 0.1 mm wide or less some 8000 km from the origin (edges from
+  `add_line` measure); a flat trim on a stored ruled or Coons surface bent by about 1e-7 m that far out; a stored ruled
+  or Coons surface with several hundred unevenly spaced samples per side, or with a notch that the trim passes by; a
+  NURBS surface folded or steeply curved inside the trim's `(u, v)` box but outside the trim; and, with a model
+  tolerance set far looser than the default, a support that is inset from or off its trim by about that much. Two
+  constructed cases give a slightly wrong value without a refusal: a slightly perturbed display map on a slender stored
+  ruled surface some 8000 km out (area wrong by 5e-8 of its value, centroid by up to about 1e-6 m), and a peak of a few
+  nanometres inside a flat face without four corners (centroid off by 2e-9 m). A curved part of a stored ruled or Coons
+  surface, such as a half left by splitting a twisted one, has no route yet.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
