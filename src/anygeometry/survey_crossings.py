@@ -517,12 +517,16 @@ class _Lengths:
     def off(self, parts):
         """A bound of how far parts of a side are from their chords, and which parts reach no knot. Each part has its control points
         in the parameters, in a row: it is in their hull, so it is no farther away than they are, stretched as much as anywhere
-        that the hull reaches."""
+        that the hull reaches. Refused where the stretch makes the rounding of a parameter visible."""
+        rounding = 2. ** -52 * (parts.shape[1] + 8)
         away = np.max(np.abs(parts - _nearest(parts, parts[:, :1], parts[:, -1:])), axis=1)
-        low, high, total, smooth = np.min(parts, axis=1), np.max(parts, axis=1), 0., True
+        low, high, total, smooth = np.min(parts, axis=1) - rounding, np.max(parts, axis=1) + rounding, 0., True
         for axis, (breaks, places) in enumerate(self.scales):
             reached = (low[:, None, axis] <= breaks[1:]) & (high[:, None, axis] >= breaks[:-1])
-            total = total + (away[:, axis] * np.max(reached * np.abs(np.diff(places) / np.diff(breaks)), axis=1)) ** 2
+            stretch = np.max(reached * np.abs(np.diff(places) / np.diff(breaks)), axis=1)
+            if np.any(stretch * rounding > MARGIN * self.size):
+                raise GeometryError("knots of the NURBS face are too close together at a side")
+            total = total + (away[:, axis] * stretch) ** 2
             smooth = smooth & (np.sum(reached, axis=1) == 1)
         return np.sqrt(total), smooth
 
@@ -547,8 +551,9 @@ class _Lengths:
 
 def _bezier_parts(curve):
     """The homogeneous Bezier control points of a plane curve between its knots, in the direction of its domain."""
+    from .nurbs import _scaled_weights
     degree, knots, (low, high) = curve.degree, np.array(curve.knots), sorted(curve.domain)
-    weights = np.ones(len(curve.controls)) if curve.weights is None else np.array(curve.weights)
+    weights = np.ones(len(curve.controls)) if curve.weights is None else np.array(_scaled_weights(curve.weights))
     points = np.column_stack((np.array(curve.controls) * weights[:, None], weights))
     spans = np.arange(degree, len(points))
     spans = spans[(knots[spans] < knots[spans + 1]) & (knots[spans] < high) & (knots[spans + 1] > low)]

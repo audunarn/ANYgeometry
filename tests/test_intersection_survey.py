@@ -1539,7 +1539,9 @@ def test_the_bezier_parts_of_a_side_are_the_exact_ones(seed):
     curve = NurbsCurve(degree, knots, tuple(map(tuple, rng.uniform(0, 1, (count, 2)).tolist())),
                        tuple(rng.uniform(.1, 10, count).tolist()) if seed % 3 else None, domain)
     exact = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve)])
-    parts = _bezier_parts(curve)
+    parts = _bezier_parts(curve)                         # the weights are scaled by a power of two
+    if curve.weights is not None:
+        exact = exact * 2. ** -np.frexp(max(curve.weights))[1]
     assert parts.shape == exact.shape and np.allclose(parts, exact if domain[0] < domain[1] else exact[::-1, ::-1], rtol=1e-13, atol=1e-13)
 
 
@@ -1560,3 +1562,29 @@ def test_a_curved_side_on_a_patch_of_high_degree_is_not_taken_for_its_chord():
     plate(model, (.45, -.1, 0), (.1, 0, 0), (0, .2, 0))
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.loose == () and survey.refused == () and len(survey.approximate) == 1
+
+
+def under_a_deck(model, side, knots=(0., 0., 1., 1.), heights=(-.9, .1)):
+    """A vertical patch with one curved side, and a flat plate over the middle of that side."""
+    from anygeometry.nurbs import NurbsSurface
+    patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), knots, tuple(tuple((x, 0., z) for z in heights) for x in (0., 1.))), curved={2: side})
+    plate(model, (.4, -.1, 0), (.2, 0, 0), (0, .2, 0))
+    return survey_intersections(model, operands(model), policy=POLICY)
+
+
+@pytest.mark.parametrize("weight", [5e-324, 1e-310, 1e-200, 1., 1e200, 1e308])
+def test_the_scale_of_the_weights_of_a_side_does_not_matter(weight):
+    from anygeometry.nurbs import NurbsCurve
+    survey = under_a_deck(GeometryModel(), NurbsCurve(2, (0.,) * 3 + (1.,) * 3, ((1., 1.), (.5, .6), (0., 1.)), (weight,) * 3))
+    assert survey.loose == () and survey.refused == () and len(survey.approximate) == 1
+
+
+@pytest.mark.parametrize("weight", [1., 1.5, 1.1, 3.])
+@pytest.mark.parametrize("power", [30, 38, 42, 45])
+def test_a_side_on_a_strip_as_narrow_as_the_rounding_is_no_line_that_is_not_there(weight, power):
+    """In the middle the side is 2 mm under the deck, but a rounding of its parameter can lift it above."""
+    from anygeometry.nurbs import NurbsCurve
+    v, d = .8, 2. ** -power
+    side = NurbsCurve(1, (0., 0., .25, .75, 1., 1.), ((1., 1.), (.75, v), (.25, v), (0., 1.)), (1., weight, weight, 1.))
+    survey = under_a_deck(GeometryModel(), side, (0., 0., v - d, v + d, 1., 1.), tuple(z - 2 ** -9 for z in (-1., -.5, .5, 1.)))
+    assert survey.loose == () and len(survey.undecided) == 1
