@@ -428,7 +428,7 @@ def test_operands_are_read_before_the_settings_of_the_call():
     store = IntersectionReuse()
 
     def handles():
-        np.seterr(divide="ignore")
+        np.seterr(divide="raise")
         yield from operands(model)
     try:
         survey_intersections(model, handles(), policy=POLICY, reuse=store)

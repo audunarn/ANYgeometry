@@ -81,30 +81,35 @@ def _heave_plate():
 
 
 def _sharing(value):
-    """For each object of a plan, in the order of a walk through it: the place where this object was met first."""
+    """For each object of a plan, in the order of a walk through it: the place where this object was met first.
+
+    Objects are those of the store: records, arrays and the tuples that hold one of them, not tuples of numbers."""
     met, places = {}, []
 
     def walk(item):
-        if isinstance(item, tuple):
-            for part in item:
-                walk(part)
-        elif is_dataclass(item) or isinstance(item, np.ndarray):
-            first, _ = met.setdefault(id(item), (len(places), item))
-            places.append(first)
-            if first == len(places) - 1 and is_dataclass(item):
-                for field in fields(item):
-                    walk(getattr(item, field.name))
+        """Whether ``item`` is an object, or holds one."""
+        if not isinstance(item, (tuple, np.ndarray)) and not is_dataclass(item):
+            return False
+        if id(item) in met:
+            place, _, held = met[id(item)]
+            if held:
+                places.append(place)
+            return held
+        place = len(places)
+        places.append(place)
+        parts = (item if isinstance(item, tuple) else
+                 [getattr(item, field.name) for field in fields(item)] if is_dataclass(item) else ())
+        held = any([walk(part) for part in parts]) or not isinstance(item, tuple)
+        if not held:
+            places.pop()                         # nothing in it left a place
+        met[id(item)] = place, item, held
+        return held
     walk(value)
     return places
 
 
-@pytest.fixture(autouse=True)
-def _no_plans_from_other_tests():
-    """What a plan of cones is depends on the equal supports, with other signs of zero, that the process met before."""
-    _forget_plans()
-
-
 def _forget_plans():
+    """The kernel's memos of plans as in a fresh process."""
     from anygeometry import branch_algebra
     for cache in (quadric_algebra._cached_plan, branch_algebra._cached_poly_plan, branch_algebra.directrix_of):
         cache.cache_clear()
@@ -931,87 +936,9 @@ def test_a_store_is_right_whichever_plans_the_kernel_forgets():
         assert _outcome(own, store=reused) == clean
 
 
-def _curved_pairs():
-    """Two curved parts each, in both orders: the kernel's choice of the support that gives the angle depends on it."""
-    def wall(model):
-        model.extrude([_spline(model, (-1, 0, -1), (-.4, .6, -1), (.4, -.6, -1), (1, 0, -1))], (0, 0, 2))
-
-    def parabola(model):
-        model.extrude([_spline(model, (-1, 0, -1), (0, .8, -1), (1, 0, -1))], (0, 0, 2))
-
-    def flat_parabola(model):
-        model.extrude([_spline(model, (-.2, -1, .2), (0, -1, .9), (.4, -1, .2))], (0, 2, 0))
-
-    def ellipse(model):
-        half = np.sqrt(.5)
-        model.extrude([_arc(model, (.5, 0, -1), (.5*half, .5*half, -1), (0, .5, -1))], (.3, 0, 2))
-
-    def pipe(model):
-        model.insert_model(cylinder(.2, 4., origin=(.1, -2, .3), axis=(0, 1, 0), radial_direction=(1, 0, 0),
-                                    circumferential_segments=3))
-
-    def slim_cone(model):
-        model.insert_model(cone(.2, .3, 4., origin=(.1, -2, .3), axis=(0, 1, 0), radial_direction=(1, 0, 0),
-                                circumferential_segments=3))
-
-    def wide_cone(model):
-        model.insert_model(cone(.4, .8, 2., origin=(0, 0, -1), circumferential_segments=3))
-
-    def webs(model):
-        _plate(model, (-3, .2, .2), (3, .2, .2), (3, .2, 2), (-3, .2, 2))
-        _plate(model, (.15, -3, -.7), (.15, 3, -.7), (.15, 3, -.2), (.15, -3, -.2))
-        _plate(model, (-2, -2, -.7), (2, -2, -.7), (2, 2, -.4), (-2, 2, -.4))
-    for one, two in ((wall, pipe), (wall, slim_cone), (wall, flat_parabola), (parabola, pipe),
-                     (parabola, flat_parabola), (ellipse, pipe), (ellipse, slim_cone), (ellipse, flat_parabola),
-                     (wide_cone, pipe), (wide_cone, slim_cone), (wide_cone, webs)):
-        yield pytest.param(one, two, id=f"{one.__name__}-{two.__name__}")
-        yield pytest.param(two, one, id=f"{two.__name__}-{one.__name__}")
-
-
-@pytest.mark.parametrize("one, two", _curved_pairs())
-def test_a_store_asks_for_the_plans_of_a_call_without_one(monkeypatch, one, two):
-    """Each of the kernel's memos is asked for the same supports in the same order of last use, with an empty store and
-    with a full one, and every pair whose plan a step uses is checked."""
-    from anygeometry import arrangement_geometry, branch_algebra, branch_curves
-    asked, used, checked, own_plan = {}, set(), set(), reuse._own_plan
-
-    def check(first, second, what):
-        checked.add(repr((first, quadric_algebra.QuadricSupport.from_surface(second))))
-        own_plan(first, second, what)
-
-    def watched(calculate):
-        def ask(*supports):
-            name = repr((calculate.__name__, supports))
-            asked.pop(name, None)
-            asked[name] = None                                  # the order of last use
-            if name.startswith("('_cached") and sys._getframe(2).f_code.co_name != "_prefer_first":     # that only compares counts
-                used.add(repr(supports[:2]))
-            return calculate(*supports)
-        ask.cache_info, ask.cache_clear = calculate.cache_info, calculate.cache_clear
-        return ask
-    model = GeometryModel()
-    one(model)
-    two(model)
-    store, runs = IntersectionReuse(), []
-    monkeypatch.setattr(reuse, "_own_plan", check)
-    monkeypatch.setattr(quadric_algebra, "_cached_plan", watched(quadric_algebra._cached_plan))
-    monkeypatch.setattr(branch_algebra, "_cached_poly_plan", watched(branch_algebra._cached_poly_plan))
-    directrix_of = watched(branch_algebra.directrix_of)
-    for module in (branch_algebra, branch_curves, arrangement_geometry):
-        monkeypatch.setattr(module, "directrix_of", directrix_of)
-    for options in ({}, dict(store=store), dict(store=store)):
-        _forget_plans()
-        asked.clear()
-        checked.clear()
-        outcome = _outcome(model, operands=_operands(model), **options)
-        runs.append((outcome, sorted(asked, key=lambda name: name.split(",")[0])))        # by memo; the sort is stable
-    assert runs[0] == runs[1] == runs[2] and runs[0][1]
-    assert used and used <= checked and _counts(store)["face_pair"][0]
-
-
-def test_numpy_errors_that_raise_use_no_store():
-    """Found in review: the table that inverts a directrix raised in a call without a store, and a reused step did not
-    build it. Such tables are part of plans of pipes, too."""
+def test_a_table_that_a_reused_step_did_not_build_can_raise():
+    """The accepted difference where NumPy errors raise (found in review, documented): the table that inverts a
+    directrix underflows when it is first needed. It is no difference of a value, and none without such a setting."""
     from anygeometry.branch_algebra import BezierRuledSupport, directrix_of
     from anygeometry.extrusions import BezierDirectrix
     from anygeometry.quadric_algebra import number_bits
@@ -1039,27 +966,41 @@ def test_numpy_errors_that_raise_use_no_store():
             return type(error), str(error)
     store = IntersectionReuse()
     with np.errstate(under="raise"):
-        assert outcome(True) == outcome(True, store=store)
-        assert outcome(False) == outcome(False, store=store) != outcome(True)
-    assert "NumPy" in store.report.declined and len(store) == 0
+        plan = outcome(True)
+        assert plan[0] is not FloatingPointError and outcome(True, store=store) == plan
+        assert store.report.declined is None and len(store)
+        assert outcome(False)[0] is FloatingPointError and outcome(False, store=store) in (plan, outcome(False))
+    entries = len(store)
+    ordinary = outcome(False)
+    assert ordinary == plan == outcome(False, store=store)
+    assert len(store) > entries                  # the error state is part of the keys
 
 
-def test_a_packet_says_what_its_step_asked_for():
-    model = _cone_and_web(0.)
-    store = IntersectionReuse()
-    expected = _same(model, store)
-    kinds = {(kind, packet[:1]) for kind, packet in store._entries.values()}
-    assert {("face_pair", b"\1"), ("arrangement", b"\1")} <= kinds
-    for key, (kind, packet) in list(store._entries.items()):
-        store._entries[key] = kind, b"\4" + packet[1:]
-    assert _outcome(model, store=store) == expected
-    assert all(reused == 0 for reused, _ in _counts(store).values())
+def test_a_packet_holds_its_result_only():
+    """Found in review: a mark before each packet made a full store forget steps that it had kept."""
+    model, store = _panel()[0], IntersectionReuse()
+    _same(model, store)
+    for kind, packet in store._entries.values():
+        if kind in ("face_pair", "arrangement"):
+            assert json.dumps(json.loads(packet), separators=(",", ":")).encode() == packet
+        else:
+            assert packet[:1] in ((b"H", b"L", b"G") if kind == "axis_face" else (b"", b"f", b"n"))
+    exact = IntersectionReuse(max_bytes=store.size_bytes)
+    for _ in range(2):
+        _same(model, exact)
+    assert len(exact) == len(store) and all(not calculated for _, calculated in _counts(exact).values())
 
 
 def test_the_comparison_of_shared_objects_sees_where_they_are():
     from anygeometry.arrangement_geometry import BezierPath
     a, b = (BezierPath(((0., 0., 0.), (1., 0., 0.))) for _ in range(2))
     assert len({tuple(_sharing(value)) for value in ((a, a, b), (a, b, a), (a, b, b), (a, a, a), (a, b))}) == 5
+    row = (a,)
+    same, other = (row, row), (row, tuple([a]))
+    assert exact_projection(same) == exact_projection(other) and reuse._pack(same) != reuse._pack(other)
+    assert _sharing(same) != _sharing(other)
+    numbers = (1., 2.)                           # values, wherever they are held
+    assert _sharing((numbers, numbers, a)) == _sharing((numbers, tuple([1., 2.]), a))
 
 
 def test_the_objects_two_faces_share_are_in_the_key_of_their_pair():

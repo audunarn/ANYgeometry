@@ -61,20 +61,18 @@ arrangement of one face. The plan is the plan of a call without the store, or th
 same `content_checksum`, and the same `encode_intersection_plan` bytes where a plan can be encoded (one with cuts of
 cones, splines or oblique extrusions cannot). Candidate search, synchronisation, checks and checksums always run. The
 promise holds for a process that has only calculated with the usual processor settings (rounding to nearest, denormal
-numbers kept). There are three differences:
+numbers kept). There are three differences, none of them in a value:
 
 - A cancellation callback is asked less often (once for a reused step).
-- With hundreds of plates almost parallel to a pipe the plan can share other objects, with the same values.
-- The signs of zeros (`0.0`, `-0.0`) in the cuts of cones and extruded faces can come from an equal pair of supports that
-  the process met before, with a store or without one. The store follows that, but in a process that has met more than
-  512 pairs (or 256 splines) the two can differ in such a sign, and so in the checksum, or in the objects they share.
+- With hundreds of plates almost parallel to a pipe or cone the plan can share other objects, with the same values.
+- With a NumPy error set to "raise" (`np.seterr`), a table that is built when first needed can raise in one call and not
+  in another, depending on what was calculated or reused before.
 
 Plates, patches of cylinders and cones, and faces extruded from a line, an arc or a spline (also equal-arc lofts) are
 covered, also when they are cut or have holes, and so are beams on lines, arcs and splines. Steps on a pipe that is one
 closed face and on NURBS faces, and pairs of coplanar plates or of patches of one cylinder or cone are calculated on
-every call. So is a step on a cone or an extruded face that takes the signs of its zeros from an equal pair met before.
-A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch, a NumPy error
-state that raises and the experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
+every call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and
+the experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
 
 The identifiers of plates and of their edges and beams are part of most inputs, so an edit that renumbers them gives
 a nearly full calculation once. `max_bytes` (default 128 MiB) bounds the store; the results used longest ago go first. `store.to_bytes()` and

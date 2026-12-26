@@ -10,9 +10,9 @@ an :class:`IntersectionReuse` remembers four steps by their COMPLETE input conte
 
 Contract. The plan is the plan of a call without the store, or the same refusal: the same values, content checksum and
 shared objects, and the same :func:`encode_intersection_plan` bytes where a plan can be encoded (one with cuts of cones,
-splines or oblique extrusions cannot). The two rare cases in which shared objects or the signs of zeros can differ are
-described below ("One case is left"). Everything around these steps always runs: candidate search, member stations,
-synchronisation of boundaries and members, contact checks, checksums, seals and the check that the model did not change.
+splines or oblique extrusions cannot). Two rare exceptions, neither of them a value, are described below ("What remains").
+Everything around these steps always runs: candidate search, member stations, synchronisation of boundaries and members,
+contact checks, checksums, seals and the check that the model did not change.
 Runtime diagnostics (counters, records, clocks) are not part of it: a reused step counts nothing.
 
 Keys. A key is the SHA-256 of the exact encoding of everything the step reads: identifiers, float bits and types, array
@@ -26,9 +26,8 @@ Hidden inputs, one by one:
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
   added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
   warning filter or the NumPy error state, nothing is reused or stored from there on.
-* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key. An error state that raises
-  or calls back declines the whole call (:func:`_ineligible`), and so does a processor that does not round to nearest
-  or that drops denormal numbers (:func:`_standard_arithmetic`).
+* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key. A processor that does not
+  round to nearest or that drops denormal numbers declines the whole call (:func:`_standard_arithmetic`).
 * A cancellation callback that changes one of these, or the model's tolerance policy, ends reuse and storing.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
@@ -43,38 +42,29 @@ Hidden inputs, one by one:
   supports.
 * Cones, extruded supports and Bezier paths: all their attributes are encoded, but for the inversion tables of a Bezier
   directrix, which follow from its control points (:func:`_record_types`).
-* The plans of a cone with a plane, and of a cone or an extruded support with another curved support, come from caches
-  that take ``0.0`` and ``-0.0`` for one number. If such a cache holds the plan of an equal pair with other signs of
-  zero, a calculation uses that one; the step is then calculated and not stored (:func:`_guarded`). So a plan of cones
-  depends on what the process met before, with a store as without one, and both have the same dependence: a store asks
-  the caches only for pairs that the step asks for, too.
-  One case is left, when a process has made more than 512 plans (or 256 directrices), so that the caches drop some.
-  Whether a step asked for a plan is seen, but not for which one, nor in which order: if it did, the pair of its
-  supports and the pairs of the branch curves in its input are looked up. Another plan may then be the next to be
-  dropped. If that is one of an equal pair with other zeros, a later cut can have other signs of zero than without a
-  store; if it is one that later cuts share, they can hold two equal supports instead of one, or the reverse.
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
   (coplanar faces, patches of one cylinder or cone) is calculated with the model and not stored. The other three
   steps get no model.
-* The kernel's plan cache (``branch_algebra._cached_poly_plan``, 512 entries of the process): cuts of one plate with
-  the patches of a pipe hold ONE quadric object from it, and the bytes of a plan show that. A reused cut takes the
-  object from the same cache in the same order (:func:`_planned`), so it is shared as in a fresh plan, also when the
-  cache is full. Cuts of cones and curved extrusions are treated in the same way (``quadric_algebra._cached_plan``).
-  One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other pairs
-  of a pipe and a plate almost parallel to it lie between two patches of one pipe, such pairs among them, two cuts may
-  hold two equal objects instead of one or the reverse. The bytes of the plan then differ from a full calculation; its
-  values and the applied model do not (nothing reads that identity).
+* The kernel's plan caches (``quadric_algebra._cached_plan`` and ``branch_algebra._cached_poly_plan``, 512 entries of
+  the process each): their keys hold the bits of the supports, so a plan has no value of an equal pair met earlier. But
+  the cuts of one plate with the patches of a pipe or cone hold ONE quadric object from them, and the bytes of a plan
+  show that. A reused cut takes the object from the same cache in the same order (:func:`_planned`), so it is shared as
+  in a fresh plan, also when the cache is full.
 * A predicate or pair budget, topology-certified mode, a preparation epoch and warning filters that raise decline the
   whole call.
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
+
+What remains. Which equal objects of a plan are one object can depend on history: a reused pair without a cut does not
+enter the plan caches, so with more than 512 pairs between two patches of one pipe or cone two cuts may hold two equal
+quadrics instead of one, or the reverse. The bytes of the plan then differ, its values and the applied model do not. And
+when a NumPy error is set to "raise", a table that is built when first needed (such as the inversion of a directrix) can
+raise in one history and not in another, depending on whether an earlier or reused step had built it.
 
 Outside the contract: replacing functions or constants of the package at run time, and a calculation that fails for want
 of memory or stack (``MemoryError``, ``RecursionError``): a reused step needs less of both. Also a process that has
 calculated geometry with another rounding mode or without denormal numbers before, even if it has restored the setting:
 the memo tables of the package (quadrature rules, bounds, constants) keep such values, so there a plan depends on that
-history also without a store. A reused step then has the values of the process that calculated it. And a cancellation
-callback that makes NumPy errors raise in the middle of a call: a table that a reused step did not build is then built
-under that setting.
+history also without a store. A reused step then has the values of the process that calculated it.
 
 Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
 it less often, so a callback that counts its calls can cancel one of the two and not the other.
@@ -476,10 +466,8 @@ def _ineligible(model, policy, mode, native):
         return f"the context variable {active}"
     if any(type(value) is not bool for value in _switches()):
         return "a module switch of another type"
-    if not set(np.geterr().values()) <= {"ignore", "warn"}:
-        # With "raise" a refusal depends on the tables that supports and plans have built already (the inversion of a
-        # directrix, the floats of a plan): a reused step builds none, and a later step would meet the error instead.
-        return "a NumPy error state that raises or calls back"
+    if not set(np.geterr().values()) <= {"ignore", "warn", "raise"}:
+        return "a NumPy error state that calls back"
     if _warnings_raise():
         return "a warning filter that raises"
     if not _standard_arithmetic():
@@ -628,7 +616,6 @@ class _Encoder:
         self.objects = []                        # keeps every object of ``places`` alive, so an id stays its own
         self.places = {}                         # id of an object -> its place in ``objects``
         self.arrays = []
-        self.plans = {}                          # the supports (first, second) of the branch curves met, by content
         self.nodes = 0
         self.records = _record_types()
 
@@ -691,113 +678,17 @@ class _Encoder:
                 or record.name == "StoredChart" and value._reversals):
             raise _Unaudited
         held += [[name, self._node(getattr(value, name))[0]] for name in sorted(extra)]
-        branch = record.name in ("BezierQuadricCurve", "QuadricIntersectionCurve")
-        if branch and type(value.first).__name__ != "PlaneRuledSupport":     # else the cache's key holds the zeros
-            self.plans.setdefault(repr((value.first, value.second)), (value.first, value.second))
-        planned = (branch and self.packing and held[1][0] != "in"
-                   and _planned(value.first, value.second) is value.second)
+        planned = (self.packing and record.name in ("BezierQuadricCurve", "QuadricIntersectionCurve")
+                   and held[1][0] != "in" and _planned(value.first, value.second) is value.second)
         return ["planned" if planned else "record", record.name, held]
 
 
 def _planned(first, second):
-    """The support object that every branch of a plane against one quadric takes from the kernel's plan cache. The
-    pairs of a plate with the patches of one pipe hold ONE object that way, and a plan's bytes show it."""
-    return _kernel_plan(first, second).second
-
-
-def _kernel_plan(first, second):
-    """The cached plan of a ruled support against a quadric or a surface."""
+    """The support object that every branch of a ruled support against one quadric takes from the kernel's plan cache.
+    The pairs of a plate with the patches of one pipe hold ONE object that way, and a plan's bytes show it."""
     from . import branch_algebra, quadric_algebra
     angular = type(first) in (quadric_algebra.RuledSupport, quadric_algebra.EllipticRuledSupport)
-    return (quadric_algebra.get_plan if angular else branch_algebra.get_poly_plan)(first, second)
-
-
-def _lookups():
-    """How often the kernel's caches of plans, and of the directrices of their charts, have been asked."""
-    from . import branch_algebra, quadric_algebra
-    plans, polynomial, directrices = [sum(cache.cache_info()[:2]) for cache in (
-        quadric_algebra._cached_plan, branch_algebra._cached_poly_plan, branch_algebra.directrix_of)]
-    return plans + polynomial, directrices
-
-
-def _guarded(supports, unpack, calculate, pack):
-    """The last three functions of a step, for one that may ask the kernel's caches for the plans of ``supports()``.
-
-    The caches take ``0.0`` and ``-0.0`` for one number. A calculation that gets the plan of an equal pair with other
-    zeros has those, so its result does not follow from the key: it is not stored, and where it would get such a plan,
-    nothing is reused. To look is to ask the caches, which moves and drops plans. So a packet begins with what its
-    calculation asked for (1: plans, 2: directrices): nothing else is looked up, and only after the calculation or
-    instead of it."""
-    asked = [0]
-
-    def run():
-        before = _lookups()
-        result = calculate()
-        now = _lookups()
-        asked[0] = (now[0] != before[0]) + 2*(now[1] != before[1])
-        return result
-
-    def check(asked):
-        for first, second in supports() if asked else ():
-            _own_plan(first, second, asked)
-
-    def packed(result):
-        packet = pack(result)                    # first: a step that read the model asked for no plan of its supports
-        check(asked[0])
-        return bytes(asked) + packet
-
-    def unpacked(packet):
-        if packet[:1] not in (b"\0", b"\1", b"\2", b"\3"):
-            raise _Unaudited
-        check(packet[0])
-        return unpack(packet[1:])
-    return unpacked, run, packed
-
-
-def _own_plan(first, second, asked):
-    """Refuses a pair of supports for which the kernel's caches hold an equal pair with other signs of zero."""
-    from .branch_algebra import BezierRuledSupport, directrix_of
-    from .quadric_algebra import QuadricSupport, _aligned, number_bits
-    try:
-        second = QuadricSupport.from_surface(second)
-        held, own = [], []
-        if asked & 1:
-            plan = _kernel_plan(first, second)
-            held += plan.first, plan.second
-            own += first, second if type(first) is BezierRuledSupport else _aligned(first, second)
-        if asked & 2 and type(first) is BezierRuledSupport:
-            held.append(directrix_of(first, number_bits(first)).controls)
-            own.append(first.controls)
-    except Exception as error:                   # the step meets it itself
-        raise _Unaudited from error
-    if repr(held) != repr(own):
-        raise _Unaudited
-
-
-def _pair_supports(one, two):
-    """[(first, second)] of the plan that the kernel makes for two supports, looked up as the kernel does it.
-
-    The order of the two and the choice of the first are those of ``cone_support`` and ``extruded_pair_support``."""
-    from .branch_algebra import BezierRuledSupport
-    from .extruded_pair_supports import _bezier_wall, _parabolic
-    from .quadric_algebra import ruled_support
-    from .quadric_supports import _prefer_first
-    from .surfaces import Cone, ExtrudedSurface, Plane
-    kinds = {type(one), type(two)}
-    if not kinds & {Cone, ExtrudedSurface} or kinds == {Plane, ExtrudedSurface}:
-        return []                                # no such plan, or one whose key holds the signs of the zeros
-    if type(one) is not (ExtrudedSurface if ExtrudedSurface in kinds else Cone):
-        one, two = two, one
-    try:
-        if _bezier_wall(one) or _parabolic(one) and _parabolic(two) and not _bezier_wall(two):
-            return [(BezierRuledSupport.from_surface(one), two)]
-        if _bezier_wall(two):
-            return [(BezierRuledSupport.from_surface(two), one)]
-        if _parabolic(one) or type(two) is not Plane and not _parabolic(two) and not _prefer_first(one, two):
-            one, two = two, one
-        return [(ruled_support(one), two)]
-    except Exception as error:                   # the step meets it itself
-        raise _Unaudited from error
+    return (quadric_algebra.get_plan if angular else branch_algebra.get_poly_plan)(first, second).second
 
 
 class _Inputs:
@@ -1066,9 +957,6 @@ class _Session:
         def inputs():
             return _Inputs(own.objects, other.objects)
 
-        def supports():
-            return [*_pair_supports(first.support, second.support), *own.plans.values(), *other.plans.values()]
-
         def attempt():
             points = []
             if key is None:
@@ -1096,8 +984,7 @@ class _Session:
             if not audited[0] or type(curves) is not tuple or type(points) is not list:
                 raise _Unaudited
             return _pack((curves, points), inputs())
-        return self._step("face_pair", key, check,
-                          *_guarded(supports, lambda packet: _unpack(packet, inputs()), attempt, pack))
+        return self._step("face_pair", key, check, lambda packet: _unpack(packet, inputs()), attempt, pack)
 
     def axis_face(self, curve, domain, tolerance, check, calculate):
         """``calculate()`` -> (contacts, None) or (None, clipped parts), both tuples, for one axis and one face.
@@ -1141,7 +1028,7 @@ class _Session:
             if packet[:1] != b"G":
                 raise _Unaudited
             return None, _unpack(packet[1:], axis_objects())
-        return self._step("axis_face", key, check, *_guarded(lambda: encoder.plans.values(), unpack, calculate, pack))
+        return self._step("axis_face", key, check, unpack, calculate, pack)
 
     def axis_axis(self, first, second, tolerance, check, calculate):
         """``calculate()`` -> the junction parameters ((a, b), ...) of two axes."""
@@ -1171,8 +1058,7 @@ class _Session:
             if type(result) is not MaterialArrangement:
                 raise _Unaudited
             return _pack(result, inputs)
-        return self._step("arrangement", key, check, *_guarded(
-            lambda: encoder.plans.values(), lambda packet: _unpack(packet, inputs), calculate, pack))
+        return self._step("arrangement", key, check, lambda packet: _unpack(packet, inputs), calculate, pack)
 
 
 def _pack_pairs(pairs):
