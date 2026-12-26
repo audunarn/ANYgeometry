@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 from uuid import UUID
 import warnings
 
@@ -816,7 +817,7 @@ def test_curve_provenance_is_in_the_key():
 
 
 def test_the_pair_step_reads_nothing_of_the_model_but_its_tolerance():
-    view = reuse._ToleranceOnly(TolerancePolicy())
+    view = reuse._ToleranceOnly(GeometryModel())
     assert view.tolerance == TolerancePolicy() and not view.touched
     for read in (lambda: view.faces, lambda: getattr(view, "x", None), lambda: hasattr(view, "sheets")):
         view.touched = False
@@ -1203,16 +1204,15 @@ def test_another_rounding_mode_reuses_nothing():
     _beam(model, (.3, 1, 0), (1.7, -.9, 0))
     store = IntersectionReuse()
     nearest = _outcome(model, store=store)
-    arithmetic = reuse._arithmetic()
     restore = _round_upward()
     try:
-        assert reuse._arithmetic() != arithmetic
+        assert not reuse._standard_arithmetic()
         fresh = _outcome(model)
         warm = _outcome(model, store=store)
         report = store.report
     finally:
         restore()
-    assert warm == fresh and report.axis_axis.reused == 0
+    assert warm == fresh and report.axis_axis.reused == 0 and "processor" in report.declined
     assert _outcome(model, store=store) == nearest and store.report.axis_axis.reused == 1
 
 
@@ -1223,9 +1223,87 @@ def test_a_callback_that_changes_the_arithmetic_ends_reuse(monkeypatch):
     def check():
         polls[0] += 1
         if polls[0] == 60:
-            monkeypatch.setattr(reuse, "_arithmetic", lambda: "another")
+            monkeypatch.setattr(reuse, "_standard_arithmetic", lambda: False)
         return False
     plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check), reuse=store)
+    assert "callback" in store.report.declined
+
+
+def _denormals(setting):
+    """Drop denormal numbers as operands, results or both (Windows only); returns the function that restores it."""
+    import ctypes
+    if os.name != "nt" or not hasattr(ctypes.CDLL("ucrtbase"), "_controlfp_s"):
+        pytest.skip("no access to the setting")
+    library, old, mask = ctypes.CDLL("ucrtbase"), ctypes.c_uint(), 0x03000000
+    library._controlfp_s(ctypes.byref(old), 0, 0)
+    library._controlfp_s(ctypes.byref(ctypes.c_uint()), setting, mask)
+    return lambda: library._controlfp_s(ctypes.byref(ctypes.c_uint()), old.value & mask, mask)
+
+
+@pytest.mark.parametrize("setting", [0x01000000, 0x02000000, 0x03000000])
+def test_a_processor_that_drops_denormal_numbers_uses_no_store(setting):
+    """Found in review: the three ways to drop them had one key, and a contact differed between them."""
+    least = sys.float_info.min
+    model = GeometryModel()
+    _plate(model, (-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0))
+    _beam(model, (-least, 0, -1), (1.5*least, 0, 1))
+    store = IntersectionReuse()
+    plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    restore = _denormals(setting)
+    try:
+        standard = reuse._standard_arithmetic()
+        plan_intersections(model, _operands(model), policy="connect", reuse=store)
+        report = store.report
+    finally:
+        restore()
+    assert not standard and reuse._standard_arithmetic()
+    assert "processor" in report.declined and report.axis_face.reused == 0
+
+
+def test_the_decimal_settings_of_the_caller_are_part_of_the_key():
+    """Found in review: the exact area integral takes them over; a stored face hid the exception of a trap."""
+    import decimal
+    model = GeometryModel()
+    a, b, c, d, via = model.add_points(((0, 0, 0), (8, 0, 0), (8, 5, 0), (0, 5, 0), (9, 2.5, 0)))
+    model.add_face([model.add_line(a, b), model.add_arc(b, via, c), model.add_line(c, d), model.add_line(d, a)],
+                   surface=Plane((0, 0, 0), (8, 0, 0), (0, 5, 0)))
+    _beam(model, (1, 0, 0), (1, 5, 0))
+    store = IntersectionReuse()
+    _same(model, store)
+    with decimal.localcontext() as context:
+        context.traps[decimal.Inexact] = True
+        for options in ({}, {"reuse": store}):
+            with pytest.raises(decimal.Inexact):
+                plan_intersections(model, _operands(model), policy="connect", **options)
+    _same(model, store)
+    assert store.report.arrangement.reused
+
+    def check():
+        decimal.getcontext().prec += 1          # in place: the same object in the context variable
+        return False
+    with decimal.localcontext():
+        plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check),
+                           reuse=store)
+    assert "callback" in store.report.declined
+
+
+def test_a_callback_that_replaces_the_tolerance_gets_the_refusal_of_a_call_without_a_store():
+    def outcome(options):
+        model = GeometryModel()
+        _plate(model, (0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))
+        _plate(model, (0, 0, 0), (1, 0, 0), (1, 1, 1e-8), (0, 1, 1e-8))
+        polls = [0]
+
+        def check():
+            polls[0] += 1
+            if polls[0] == 1:
+                model.set_document_settings(tolerance=replace(model.tolerance, angular=1e-7))
+            return False
+        with pytest.raises(GeometryError) as refusal:
+            plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check), **options)
+        return str(refusal.value), polls
+    store = IntersectionReuse()
+    assert outcome({"reuse": store}) == outcome({})
     assert "callback" in store.report.declined
 
 
@@ -1260,3 +1338,20 @@ def test_only_what_can_be_read_back_is_packed():
         with pytest.raises(reuse._Unaudited):
             reuse._pack(value)
         reuse._digest(value)                     # as part of a key they are fine
+
+
+@pytest.mark.parametrize("place", ["_put", "_text", "_array"])
+def test_no_room_to_remember_a_step_does_not_cost_the_plan(monkeypatch, place):
+    model, _ = _panel()
+    fresh = _outcome(model)
+
+    def full(*args, **options):
+        raise MemoryError
+    if place == "_text":
+        monkeypatch.setattr(reuse, "json", SimpleNamespace(dumps=full, loads=json.loads))
+    else:
+        monkeypatch.setattr(IntersectionReuse if place == "_put" else reuse._Encoder, place, full)
+    store = IntersectionReuse()
+    plan = plan_intersections(model, _operands(model), policy="connect", reuse=store)
+    monkeypatch.undo()
+    assert encode_intersection_plan(plan, job_id="job") == fresh

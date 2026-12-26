@@ -24,8 +24,10 @@ Hidden inputs, one by one:
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
   added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
   warning filter or the NumPy error state, nothing is reused or stored from there on.
-* Tolerance policy, the seam-retry switch, the NumPy error state and the arithmetic of the processor (rounding mode,
-  treatment of denormal numbers: :func:`_arithmetic`) are part of every key.
+* Tolerance policy, the seam-retry switch, the NumPy error state and the settings of the ``decimal`` context are part of
+  every key. A processor that does not round to nearest or that drops denormal numbers declines the whole call
+  (:func:`_standard_arithmetic`).
+* A cancellation callback that changes one of these, or the model's tolerance policy, ends reuse and storing.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
   station is not audited: its step is calculated.
@@ -67,6 +69,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass, fields
+import decimal
 from fractions import Fraction
 from functools import lru_cache
 import hashlib
@@ -241,7 +244,7 @@ class IntersectionReuse:
         if not self._lock.acquire(blocking=False):
             return plan(None)
         try:
-            session = _Session(self, model.tolerance)
+            session = _Session(self, model.tolerance, model)
             try:
                 return plan(session)
             finally:
@@ -338,10 +341,19 @@ def _switches():
     return (material_arrangement._SEAM_RETRY_ENABLED,)
 
 
-def _arithmetic(one=1., tiny=2.**-60, least=5e-324, normal=2.**-1022):
-    """What the processor makes of sums and products that are not exact: rounding mode and denormal numbers. They are
-    settings of the thread that native code can change. The arguments keep the compiler from calculating them."""
-    return one+tiny > one, one-tiny < one, -one-tiny < -one, least*one > 0., normal*(one/2.) > 0.
+def _standard_arithmetic(one=1., tiny=2.**-60, half=.5, least=5e-324, normal=2.**-1022):
+    """Whether the processor rounds to nearest and keeps denormal numbers, as operands and as results. Native code can
+    set a thread otherwise. The arguments keep the compiler from calculating these."""
+    return (one+tiny == one and one-tiny == one and -one-tiny == -one
+            and least > 0. and least*one > 0. and normal*half > 0.)
+
+
+def _decimal_settings():
+    """The settings of the caller's ``decimal`` context, which the exact area integral takes over (planar_area.py). The
+    object can be changed in place, so its values are read."""
+    context = decimal.getcontext()
+    return (context.prec, context.rounding, context.Emin, context.Emax, context.capitals, context.clamp,
+            sorted(signal.__name__ for signal, trapped in context.traps.items() if trapped))
 
 
 def _same_context(first, second):
@@ -362,7 +374,7 @@ def _warnings_raise():
 def _callback_settings():
     """What a cancellation callback could change besides context variables. NumPy before 2 keeps its error state in the
     thread, not in the context."""
-    return _switches(), _warnings_raise(), np.geterr(), _arithmetic()
+    return _switches(), _warnings_raise(), np.geterr(), _standard_arithmetic(), _decimal_settings()
 
 
 def _ineligible(model, policy, mode, native):
@@ -387,6 +399,8 @@ def _ineligible(model, policy, mode, native):
         return "a NumPy error state that calls back"
     if _warnings_raise():
         return "a warning filter that raises"
+    if not _standard_arithmetic():
+        return "a processor setting for rounding or denormal numbers"
     if not _domain_declaration_known():
         return "a changed declaration of the material domain"
     return None
@@ -409,12 +423,14 @@ class _OutsideKey(BaseException):
 
 class _ToleranceOnly:
     """The model as the pair step's key knows it. Reading anything else ends the attempt; ``touched`` tells it even
-    if the exception is lost."""
-    __slots__ = ("tolerance", "touched")
+    if the exception is lost. The policy is read from the model each time: a callback can replace it."""
+    __slots__ = ("_model", "touched")
 
-    def __init__(self, tolerance):
-        self.tolerance = tolerance
+    def __init__(self, model):
+        self._model = model
         self.touched = False
+
+    tolerance = property(lambda self: self._model.tolerance)
 
     def __getattr__(self, name):
         self.touched = True
@@ -518,7 +534,7 @@ class _Encoder:
     def encode(self, value):
         try:
             return self._node(value)[0]
-        except RecursionError as error:          # a cycle, or a chain too long for this encoder
+        except (RecursionError, MemoryError) as error:       # a cycle, a chain too long for this encoder, no room
             raise _Unaudited from error
 
     def _node(self, value):
@@ -600,7 +616,10 @@ _NOTHING = _Inputs()
 
 
 def _text(tree):
-    return json.dumps(tree, separators=(",", ":")).encode("ascii")
+    try:
+        return json.dumps(tree, separators=(",", ":")).encode("ascii")
+    except MemoryError as error:                 # remembering a step must not cost its result
+        raise _Unaudited from error
 
 
 def _digest(value):
@@ -726,8 +745,9 @@ def _domain_content(domain):
 class _Session:
     """One planning call on a store."""
 
-    def __init__(self, store, tolerance):
+    def __init__(self, store, tolerance, model=None):
         self.store = store
+        self.model = model
         self.tolerance = tolerance
         self.interrupted = None
         self.counts = {kind: [0, 0, 0] for kind in KINDS}
@@ -741,14 +761,15 @@ class _Session:
         """Everything outside the operands that a step may read."""
         policy = b"".join(_number(getattr(self.tolerance, item.name)) for item in fields(self.tolerance))
         return hashlib.sha256(policy + repr((self.switches, sorted(np.geterr().items()),
-                                                _arithmetic())).encode()).digest()
+                                                _decimal_settings())).encode()).digest()
 
     def poll(self, callback):
         """The caller's cancellation callback; one that changes a hidden input ends reuse and storing for this call."""
         before = contextvars.copy_context()
         cancelled = bool(callback())
         if self.interrupted is None and (
-                not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings):
+                not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings
+                or self.model is not None and self.model.tolerance is not self.tolerance):
             self.interrupted = "the cancellation callback changed a planning setting"
         return cancelled
 
@@ -779,7 +800,7 @@ class _Session:
         if key is not None and self.interrupted is None:
             try:
                 counts[2] += self.store._put(key, kind, pack(result))
-            except _Unaudited:
+            except (_Unaudited, MemoryError):
                 pass
         return result
 
@@ -832,7 +853,7 @@ class _Session:
             points = []
             if key is None:
                 return calculate(model, points), points
-            view = _ToleranceOnly(self.tolerance)
+            view = _ToleranceOnly(model)
             curves = None
             try:
                 with _planning_transaction() as collected:
