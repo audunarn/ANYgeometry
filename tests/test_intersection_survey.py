@@ -1588,3 +1588,27 @@ def test_a_side_on_a_strip_as_narrow_as_the_rounding_is_no_line_that_is_not_ther
     side = NurbsCurve(1, (0., 0., .25, .75, 1., 1.), ((1., 1.), (.75, v), (.25, v), (0., 1.)), (1., weight, weight, 1.))
     survey = under_a_deck(GeometryModel(), side, (0., 0., v - d, v + d, 1., 1.), tuple(z - 2 ** -9 for z in (-1., -.5, .5, 1.)))
     assert survey.loose == () and len(survey.undecided) == 1
+
+
+def test_a_knot_of_a_side_close_to_its_end_and_uneven_weights_invent_no_line():
+    """The numbers of a review: exactly, the side is 2 to 1 mm under the deck there."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    side = NurbsCurve(2, (0.,) * 3 + (.18, .18, 1. - 139 * 2 ** -53) + (1.,) * 3,
+                      ((1., 1.), (.98, .98), (.95, .95), (.9, .9), (.4, .4), (0., .4)), (1e6,) * 4 + (1., 1.))
+    v, d = .4000000023731018, 5e-9
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., v - d, v + d, 1., 1.), tuple(
+        tuple((x, 0., z) for z in (-1., -.5, .5, 1.)) for x in (0., 1.)))
+    model = GeometryModel()
+    patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., 1.), (0., .4)), curved={2: side})
+    plate(model, (.3001, -.1, 0), (.0004, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.undecided) == 1
+
+
+@pytest.mark.parametrize("places", [(1., .75, .25, 0.), (1., .75, .5, .25, 0.), (1., .75, .6, .55, .5, .45, .4, .25, 0.)])
+def test_a_knot_more_in_a_side_changes_nothing(places):
+    from anygeometry.nurbs import NurbsCurve
+    side = NurbsCurve(1, (0., *(1 - x for x in places), 1.), tuple((x, .8 if 0 < x < 1 else 1.) for x in places))
+    survey = under_a_deck(GeometryModel(), side, (0., 0., .8 - 1e-9, .8 + 1e-9, 1., 1.), (-.9, -.4, .6, 1.1))
+    assert survey.refused == () and len(survey.loose) == 1
+    assert sorted(float(survey.loose[0][1][0].curve.evaluate(t)[0]) for t in (0., 1.)) == pytest.approx([.4, .6], abs=1e-9)

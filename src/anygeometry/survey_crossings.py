@@ -514,11 +514,11 @@ class _Lengths:
     def __call__(self, chart):
         return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
 
-    def off(self, parts):
+    def off(self, parts, degree):
         """A bound of how far parts of a side are from their chords, and which parts reach no knot. Each part has its control points
         in the parameters, in a row: it is in their hull, so it is no farther away than they are, stretched as much as anywhere
         that the hull reaches. Refused where the stretch makes the rounding of a parameter visible."""
-        rounding = 2. ** -52 * (parts.shape[1] + 8)
+        rounding = 2. ** -52 * (degree + 9)
         away = np.max(np.abs(parts - _nearest(parts, parts[:, :1], parts[:, -1:])), axis=1)
         low, high, total, smooth = np.min(parts, axis=1) - rounding, np.max(parts, axis=1) + rounding, 0., True
         for axis, (breaks, places) in enumerate(self.scales):
@@ -563,8 +563,9 @@ def _bezier_parts(curve):
         for step in range(1, degree + 1):
             at = spans[:, None] + np.arange(step - degree, 1)
             before, after = knots[at], knots[at + degree - step + 1]
-            share = ((ends[step > degree - number][:, None] - before) / (after - before))[..., None]
-            work = (1 - share) * work[:, :-1] + share * work[:, 1:]
+            place = ends[step > degree - number][:, None]         # both shares from differences: 1 - share would lose digits
+            one, two = (((a - b) / (after - before))[..., None] for a, b in ((after, place), (place, before)))
+            work = one * work[:, :-1] + two * work[:, 1:]
         parts.append(work[:, 0])
     parts = np.stack(parts, axis=1)
     return parts if curve.domain[0] < curve.domain[1] else parts[::-1, ::-1]
@@ -577,13 +578,13 @@ def _chords(curve, lengths):
     parts = _bezier_parts(curve.pcurve)
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
-    if lengths.off(net.reshape(1, -1, 2))[0][0] <= rounding:
-        return lengths.bent(curve.chart(np.array((0., 1.))))
     degree, limit = parts.shape[1] - 1, MARGIN / 2 * lengths.size
+    if lengths.off(net.reshape(1, -1, 2), degree)[0][0] <= rounding:
+        return lengths.bent(curve.chart(np.array((0., 1.))))
     places = .5 - .5 * np.cos(np.pi * (np.arange(degree + 2) + .5) / (degree + 2))
     mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in places])
     while True:
-        bound, smooth = lengths.off(net)
+        bound, smooth = lengths.off(net, degree)
         far, smooth = bound > limit, smooth & (bound <= CERTAIN * lengths.size)
         inner = mean @ parts[far & smooth]
         far[far & smooth] = np.max(lengths.apart(np.moveaxis(inner[..., :2] / inner[..., 2:], 1, 0), net[far & smooth, 0],
