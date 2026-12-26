@@ -257,3 +257,22 @@ def test_rates_integrate_to_the_distance_travelled(pair):
             ends = curve.chart(np.array([i/n, (i+1)/n]))
             for rates in (curve.chart_derivative(t), curve.chart_derivative_witness(t)):
                 assert np.linalg.norm(weights @ rates/(2*n)-(ends[1]-ends[0])) < 2e-9    # the points are within 1e-9
+
+
+def test_a_derivative_that_is_not_known_closely_is_refused():
+    """The middle of a wide interval is no value: 2**-40 of the largest rate is the most it may be unsure."""
+    from anygeometry.nurbs_surface_intersection._curve_bounds import _known_rates, known
+    from anygeometry.nurbs_surface_intersection._intervals import Interval
+    from anygeometry.nurbs_surface_intersection._source import NurbsSurfaceIntersectionRefused
+    from types import SimpleNamespace
+    narrow, wide = Interval(1, 1+Q(1, 1 << 41)), Interval(1, 1+Q(1, 1 << 30))
+    zero = Interval(0)
+    assert known((narrow, zero)) and known((zero, zero))
+    assert not known((wide, zero)) and not known((Interval(-1, 1), zero))
+    box = SimpleNamespace(u_range=(0, 1), v_range=(0, 1))
+    assert _known_rates((narrow, zero, zero, narrow), (narrow, zero, zero), box, box)[2][0] is narrow
+    for native, world in (((wide, zero, narrow, zero), (narrow, zero, zero)),
+                          ((narrow, zero, wide, zero), (narrow, zero, zero)),
+                          ((narrow, zero, narrow, zero), (wide, zero, zero))):
+        with pytest.raises(NurbsSurfaceIntersectionRefused, match="not known closely enough"):
+            _known_rates(native, world, box, box)

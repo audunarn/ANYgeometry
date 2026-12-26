@@ -16,9 +16,6 @@ class FirstOrderWitnessNotQualified(Refused):
     """This advisory shortcut cannot provide a regular finite numeric witness."""
 
 
-_NARROW = 1 << 40          # a rate is known well enough when its interval is this much narrower than the rate
-
-
 def _unchecked():
     """The caller's own check runs between the steps, where nothing catches what it raises."""
 
@@ -60,7 +57,7 @@ class FirstOrderChartWitness:
         return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,native))*2
 
     def _generic(self,arc_index,point,station):
-        from ._curve_bounds import _contracted,solve
+        from ._curve_bounds import _contracted,known,solve
         arc = self.result.components[self.component_index].arcs[arc_index]
         graph = self.result.atlas.witnesses[arc.witness]
         free = graph.free_coordinate
@@ -84,8 +81,7 @@ class FirstOrderChartWitness:
                                   [-row[free]*speed for row in jacobian])
                 velocity = tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
                                  for k,(a,b) in enumerate(knots))
-                if all(max(x.width for x in chart) <= max(abs(x.mid) for x in chart)/_NARROW
-                       for chart in (velocity[:2],velocity[2:])):
+                if known(velocity[:2]) and known(velocity[2:]):
                     break
                 before = region
                 region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1)
@@ -99,13 +95,16 @@ class FirstOrderChartWitness:
 
     def evaluate(self,arc_index,point,station):
         """Chart rates at the fraction ``station`` of a segment, where ``point`` has been certified."""
+        from ._curve_bounds import known
         self.tick()
         velocity = (self._generic(arc_index,point,station) if self.result.algorithm == 'generic-atlas'
                     else self._scalar(arc_index,point))
         ranges = self.result.first_source.values[-2:]+self.result.second_source.values[-2:]
         output = []
-        for value,(a,b) in zip(velocity,ranges):
-            scaled = value.scale(1/(Fraction(b)-Fraction(a)))
+        rates = tuple(value.scale(1/(Fraction(b)-Fraction(a))) for value,(a,b) in zip(velocity,ranges))
+        if not (known(rates[:2]) and known(rates[2:])):
+            raise FirstOrderWitnessNotQualified('derivative witness is not known closely enough')
+        for scaled in rates:
             try:
                 lo,hi,witness = float(scaled.lo),float(scaled.hi),float(scaled.mid)
             except (OverflowError,ValueError) as error:
