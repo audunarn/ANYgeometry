@@ -301,7 +301,7 @@ class NurbsSurfaceIntersectionCurve:
         values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
             shape = self._shape()
-            output = np.asarray([[(float(x.lo)+float(x.hi))/2 for x in shape._rates(float(t))[self.chart_support]]
+            output = np.asarray([[(float(x.lo)+float(x.hi))/2 for x in shape._rate(float(t),self.chart_support)]
                 for t in values.reshape(-1)],dtype=float)
             return output.reshape(values.shape+(2,))
 

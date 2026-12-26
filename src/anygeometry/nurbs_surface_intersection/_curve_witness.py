@@ -20,12 +20,6 @@ def _unchecked():
     """The caller's own check runs between the steps, where nothing catches what it raises."""
 
 
-def _divide(a,b):
-    if not b.excludes_zero():
-        raise FirstOrderWitnessNotQualified('derivative witness denominator is not separated from zero')
-    return a*Interval(1/b.hi,1/b.lo)
-
-
 class FirstOrderChartWitness:
     """Preparation cache owned ONLY by one freshly issued evaluation context."""
     def __init__(self,result,component_index,tick,stations=None):
@@ -36,11 +30,12 @@ class FirstOrderChartWitness:
         self.sizes = tuple(Fraction(b)-Fraction(a) for a,b in
                            result.first_source.values[-2:]+result.second_source.values[-2:])
 
-    def _chart(self,velocity):
-        """Native rates in the parameters of the two charts, and whether they are known closely enough there."""
+    def _chart(self,velocity,support):
+        """The native rates in the parameters of one chart, and whether they are known closely enough there."""
         from ._curve_bounds import known
-        rates = tuple(v.scale(1/size) for v,size in zip(velocity,self.sizes))
-        return rates,known(rates[:2]) and known(rates[2:])
+        at = slice(2*support,2*support+2)
+        rates = tuple(v.scale(1/size) for v,size in zip(velocity[at],self.sizes[at]))
+        return rates,known(rates)
 
     def _scalar(self,arc_index,point):
         from ._evaluate import _grid
@@ -60,22 +55,23 @@ class FirstOrderChartWitness:
         if arc.slicing_axis == 1:
             local = local[::-1]
         ds,dx = (grid_ranges(subbox(g,*local[0],*local[1]))[0] for g in derivatives)
-        dependent = -_divide(ds,dx)*speed
+        if not dx.excludes_zero():
+            return None                     # the box of the point is too wide
+        dependent = -(ds*Interval(1/dx.hi,1/dx.lo))*speed
         velocity = (speed,dependent) if arc.slicing_axis == 0 else (dependent,speed)
         return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,native))*2
 
-    def _contracted_scalar(self,arc_index,station):
+    def _contracted_scalar(self,arc_index,station,support):
         """For a point box too wide for the slope, close to a tangency: contracted, as for the certified rates."""
         from ._curve_bounds import _bound_segment
         try:
-            first,second,_world = _bound_segment(
+            return _bound_segment(
                 self.result,self.component_index,arc_index,(station,station),(station,station),
-                _unchecked,self.stations.prepared,stations=self.stations)
+                _unchecked,self.stations.prepared,stations=self.stations)[support]
         except Refused as error:
             raise FirstOrderWitnessNotQualified(str(error)) from error
-        return first+second
 
-    def _generic(self,arc_index,point,station):
+    def _generic(self,arc_index,point,station,support):
         from ._curve_bounds import _contracted,solve
         arc = self.result.components[self.component_index].arcs[arc_index]
         graph = self.result.atlas.witnesses[arc.witness]
@@ -100,7 +96,7 @@ class FirstOrderChartWitness:
                                   [-row[free]*speed for row in jacobian])
                 velocity = tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
                                  for k,(a,b) in enumerate(knots))
-                if step == 16 or self._chart(velocity)[1]:
+                if step == 16 or self._chart(velocity,support)[1]:
                     break
                 before = region
                 region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1)
@@ -112,14 +108,16 @@ class FirstOrderChartWitness:
                 break
         return velocity
 
-    def evaluate(self,arc_index,point,station):
-        """Chart rates, as fractions, at the fraction ``station`` of a segment where ``point`` has been certified."""
+    def evaluate(self,arc_index,point,station,support):
+        """Rates of one chart, as fractions, at the fraction ``station`` of a segment where ``point`` was certified."""
+        from ._curve_bounds import known
         self.tick()
-        velocity = (self._generic(arc_index,point,station) if self.result.algorithm == 'generic-atlas'
-                    else self._scalar(arc_index,point))
-        rates,closely = self._chart(velocity)
-        if not closely and self.result.algorithm != 'generic-atlas':
-            rates,closely = self._contracted_scalar(arc_index,station),True
+        generic = self.result.algorithm == 'generic-atlas'
+        velocity = self._generic(arc_index,point,station,support) if generic else self._scalar(arc_index,point)
+        rates,closely = self._chart(velocity,support) if velocity is not None else (None,False)
+        if not closely and not generic:
+            rates = self._contracted_scalar(arc_index,station,support)
+            closely = known(rates)
         if not closely:
             raise FirstOrderWitnessNotQualified('derivative witness is not known closely enough')
         for rate in rates:

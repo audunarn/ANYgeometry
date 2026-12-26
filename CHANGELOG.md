@@ -8,8 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   curve (`NurbsSurfaceIntersectionCurve`) follow the curve. Speeds were taken from the middle of the box in which each
   station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases
   speeds were up to 9 % and rates on the second chart up to 12 % wrong, without a warning, and an area inside such a
-  curve up to 0.8 %. The stations are now narrowed first. Every component is known to 2**-40 of the largest one in its
-  vector, or the derivative is refused; in the measured cases the error was at most 2e-16 of the length of the vector,
+  curve up to 0.8 %. The stations are now narrowed first. A derivative that is not known to 2**-40 of its largest
+  component is refused; in the measured cases the error was at most 2e-16 of the length of the vector,
   and 2e-14 for the advisory witness.
 - **Changed result:** the same derivatives at the stations between segments, where the speed jumps. All three give the
   next segment of the stored curve, and at the end of a piece the last segment that belongs to it. An edge that ended

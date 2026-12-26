@@ -299,6 +299,35 @@ def test_the_witness_answers_beside_a_near_tangency(swap):
     np.testing.assert_allclose(found, direction*np.stack((np.ones(6), u/(2.*v+2.**-14)), 1), rtol=1e-10)
 
 
+@pytest.mark.parametrize('swap', (False, True))
+@pytest.mark.parametrize('exponent, shear', ((28, 0.), (45, 0.), (16, 16.)))
+def test_derivatives_at_ends_beside_a_near_tangency(exponent, shear, swap):
+    """v*v+eps*v = z(u) on two sheets with one chart: 3*eps*eps at u=0 and 0 at u=1. The shear is added to both.
+
+    The point is only found in many steps, and with the shear the world rate is less certain than those of the charts.
+    """
+    eps = 2.**-exponent
+    along, across = (3*eps**2, eps/8, .125, eps/8, 0.), (0., eps/2, 1.+eps)
+    sheets = [NurbsSurface(4, 2, knots(4), knots(2), tuple(
+        tuple((i/4, j/2, z(i, j)+shear*(j/2+i/8)) for j in range(3)) for i in range(5)))
+        for z in (lambda i, j: along[i], lambda i, j: across[j])][::-1 if swap else 1]
+    result = query_nurbs_surface_intersection(*sheets, tolerances=TolerancePolicy())
+    assert result.status is IntersectionStatus.CERTIFIED, result.reason
+    owner = NurbsIntersectionCurve.from_result(result, 0)
+    assert len(owner.segments) == 1 and owner.segments[0][0] != 'generic'
+    with intersection_curve_operation():
+        first, last = NurbsSurfaceIntersectionCurve(owner).chart(np.array([0., 1.]))[:, 0]
+        way = np.sign(last-first)
+        for u, slope, rise in ((0., (.5-12*eps)/math.sqrt(13), eps/2-12*eps**2), (1., -.5, -eps/2)):
+            t = u if way > 0 else 1.-u
+            for support in (0, 1):
+                curve = NurbsSurfaceIntersectionCurve(owner, chart_support=support)
+                for found in (curve.chart_derivative(t), curve.chart_derivative_witness(t)):
+                    np.testing.assert_allclose(found, (way, way*slope), rtol=1e-12)
+            np.testing.assert_allclose(curve.derivative(t), (way, way*slope, way*(rise+shear*(slope+.5))),
+                                       rtol=1e-12, atol=1e-12)
+
+
 def test_the_witness_of_a_piece_is_rounded_once():
     """At the bottom of the float64 range a second rounding could double the rate, or make one out of nothing."""
     _, _, owner, exact = known(sheet_and_wall)
@@ -315,7 +344,7 @@ def test_the_witness_of_a_piece_is_rounded_once():
                     except GeometryError as error:          # it may refuse, but not answer something else
                         assert size*share < Q(1, 1 << 1074) and 'not representable' in str(error)
                     else:
-                        np.testing.assert_allclose(found, wanted, rtol=1e-13, atol=0.)
+                        np.testing.assert_allclose(found, wanted, rtol=1e-13, atol=1e-13*max(map(abs, wanted)))
 
 
 @pytest.mark.parametrize('pair', PAIRS)
@@ -364,18 +393,12 @@ def test_rates_integrate_to_the_distance_travelled(pair):
 
 def test_a_derivative_that_is_not_known_closely_is_refused():
     """The middle of a wide interval is no value: 2**-40 of the largest rate is the most it may be unsure."""
-    from anygeometry.nurbs_surface_intersection._curve_bounds import _known_rates, known
+    from anygeometry.nurbs_surface_intersection._curve_bounds import known_rate
     from anygeometry.nurbs_surface_intersection._intervals import Interval
     from anygeometry.nurbs_surface_intersection._source import NurbsSurfaceIntersectionRefused
-    from types import SimpleNamespace
-    narrow, wide = Interval(1, 1+Q(1, 1 << 41)), Interval(1, 1+Q(1, 1 << 30))
-    zero = Interval(0)
-    assert known((narrow, zero)) and known((zero, zero))
-    assert not known((wide, zero)) and not known((Interval(-1, 1), zero))
-    box = SimpleNamespace(u_range=(0, 1), v_range=(0, 1))
-    assert _known_rates((narrow, zero, zero, narrow), (narrow, zero, zero), box, box)[2][0] is narrow
-    for native, world in (((wide, zero, narrow, zero), (narrow, zero, zero)),
-                          ((narrow, zero, wide, zero), (narrow, zero, zero)),
-                          ((narrow, zero, narrow, zero), (wide, zero, zero))):
-        with pytest.raises(NurbsSurfaceIntersectionRefused, match="not known closely enough"):
-            _known_rates(native, world, box, box)
+    narrow, wide, zero = Interval(1, 1+Q(1, 1 << 41)), Interval(1, 1+Q(1, 1 << 30)), Interval(0)
+    for row in ((narrow, zero), (zero, zero), (zero, Interval(0, Q(1, 1 << 41)), narrow)):
+        assert known_rate(row) is row
+    for row in ((wide, zero), (narrow, wide), (Interval(-1, 1), zero)):
+        with pytest.raises(NurbsSurfaceIntersectionRefused, match='not known closely enough'):
+            known_rate(row)

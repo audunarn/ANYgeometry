@@ -111,6 +111,12 @@ def known(row):
     return max(x.width for x in row) <= max(abs(x.mid) for x in row)/(1 << 40)
 
 
+def known_rate(row):
+    if not known(row):
+        raise Refused("the derivative of the intersection curve is not known closely enough")
+    return row
+
+
 class NarrowedStations:
     """The end roots of the segments, contracted until their boxes stop shrinking.
 
@@ -242,13 +248,6 @@ def _rates(native_velocity,world_velocity,first,second):
     return chart[:2],chart[2:],world_velocity
 
 
-def _known_rates(*args):
-    rates = _rates(*args)
-    if not all(map(known,rates)):
-        raise Refused("the derivative of the intersection curve is not known closely enough")
-    return rates
-
-
 def bound_segment(result, component_index, arc_index, parameter_range, local_range=(0,1), tick=lambda: None):
     """Unprepared reference implementation, retained for parity checks."""
     return _bound_segment(result,component_index,arc_index,parameter_range,local_range,tick,None)
@@ -262,7 +261,7 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
     localizes every point over the requested free-coordinate interval.
 
     With ``stations`` (and ``prepared``) the narrowed end roots are used and only the first derivatives are
-    returned: of the first chart, the second chart and the world curve. They are refused unless they are ``known``.
+    returned: of the first chart, the second chart and the world curve. Whoever publishes one asks if it is ``known``.
     """
     positions_only = world_only or chart_only
     from ._topology import chart_box
@@ -296,7 +295,7 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
                          min(Fraction(1),(max(start.hi,end.hi)-sr[0])/(sr[1]-sr[0])))
         dependent = Interval(0,1)
         derivative = derivative_grid(grid,1) if prepared is None else prepared.coefficients(grid)[1][1]
-        for _ in range(16):
+        for _ in range(16 if stations is None else 128):       # close to a tangency each step only halves the box
             tick()
             middle = dependent.mid
             fm = local_ranges(grid,((sigma.lo,sigma.hi),(middle,middle)))[0]
@@ -309,6 +308,8 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
             if new == dependent:
                 break
             dependent = new
+            if stations is not None and new.width <= _ENOUGH:
+                break
         if not positions_only:
             # _grid is [slicing][dependent], including when native slicing is v.
             at = ((sigma.lo,sigma.hi),(dependent.lo,dependent.hi))
@@ -337,7 +338,7 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
                 grids = prepared.world[arc.box_index]
             native_velocity = tuple(v.scale(r[1]-r[0]) for v,r in zip(velocity,full_native))*2
             if stations is not None:
-                return _known_rates(native_velocity,_world_first(*prepared.first(grids[0],local),velocity)[1],a,b)
+                return _rates(native_velocity,_world_first(*prepared.first(grids[0],local),velocity)[1],a,b)
             world_velocity,world_acceleration = world_jet(grids[0],local,velocity,acceleration,local_jet)
             native_acceleration = tuple(v.scale(r[1]-r[0]) for v,r in zip(acceleration,full_native))*2
     else:
@@ -376,8 +377,8 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
             dependent = solve(minor,[-row[free]*speed for row in jac])
             velocity = tuple(speed if k == free else dependent[columns.index(k)] for k in range(4))
             if stations is not None:
-                return _known_rates(tuple(v.scale(r-l) for v,(l,r) in zip(velocity,knots)),
-                                    _world_first(*prepared.first(supports[0].piece(*w.spans[0])[0],region[:2]),velocity[:2])[1],a,b)
+                return _rates(tuple(v.scale(r-l) for v,(l,r) in zip(velocity,knots)),
+                              _world_first(*prepared.first(supports[0].piece(*w.spans[0])[0],region[:2]),velocity[:2])[1],a,b)
             ja,jb = local_jet(pair.a,region[:2]),local_jet(pair.b,region[2:])
             def factor(support,indices):
                 v,d,h = (ja,jb)[support]
