@@ -517,6 +517,18 @@ class _Lengths:
         places = self.surface.evaluate_many(places)
         return np.min(np.linalg.norm(places[1:] - places[0], axis=-1), axis=0)
 
+    def reaches(self, points, start, end):
+        """Whether a side that bends away from its chord, as far as twice its samples do, is near a knot and can be too far away
+        there. Between two knots the samples tell enough, but one side of a knot can be much steeper than the other."""
+        room = 2 * np.max(np.abs(points - _nearest(points, start, end)), axis=0)
+        low, high = np.minimum(start, end), np.maximum(start, end)
+        far = np.zeros(len(start), dtype=bool)
+        for axis, (breaks, _) in enumerate(self.scales):
+            near = (low[:, None, axis] - room[:, None, axis] < breaks) & (high[:, None, axis] + room[:, None, axis] > breaks)
+            grown = self(low - room), self(low), self(high), self(high + room)
+            far |= np.any(near, axis=1) & (np.maximum(grown[1] - grown[0], grown[3] - grown[2])[:, axis] > MARGIN / 2 * self.size)
+        return far
+
     def bent(self, points):
         """A chain of places in the parameters, with a corner where it passes a knot, as it has one here."""
         for axis, (breaks, _) in enumerate(self.scales):
@@ -538,7 +550,8 @@ def _chords(curve, lengths):
     at, more = np.interp(np.arange(count * (len(ends) - 1) + 1) / count, np.arange(len(ends)), ends), [0.]
     while len(more):
         points, inner = curve.chart(at), curve.chart(at[:-1] + np.array([[.3], [.6]]) * np.diff(at))
-        more = (at[:-1] + at[1:])[np.max(lengths.apart(inner, points[:-1], points[1:]), axis=0) > MARGIN / 2 * lengths.size] / 2
+        split = np.max(lengths.apart(inner, points[:-1], points[1:]), axis=0) > MARGIN / 2 * lengths.size
+        more = (at[:-1] + at[1:])[split | lengths.reaches(inner, points[:-1], points[1:])] / 2
         at = np.sort(np.concatenate((at, more)))
         if len(at) > _PIECES:
             raise GeometryError("a side of the NURBS face bends too much to be sampled")

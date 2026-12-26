@@ -1296,7 +1296,7 @@ def test_a_far_patch_or_warped_plate_adds_no_candidates_between_flat_plates(monk
     sagging(model, 1000.)
     four_points(model, [(0, 0, 2000), (1, 0, 2001), (1, 1, 2000), (0, 1, 2001)])
     survey = survey_intersections(model, operands(model), policy=POLICY)
-    assert found == [()] and not tried and named(survey) == []
+    assert found and not any(found) and not tried and named(survey) == []
 
 
 @pytest.mark.parametrize("kind", ["section", "warped"])
@@ -1418,3 +1418,31 @@ def test_far_faces_are_not_compared_one_by_one(monkeypatch, kind):
         else:
             four_points(model, [(0, 0, 1000 + level), (1, 0, 1001 + level), (1, 1, 1000 + level), (0, 1, 1001 + level)])
     assert named(survey_intersections(model, operands(model), policy=POLICY)) == [] and compared == []
+
+
+def test_a_curved_side_that_reaches_over_a_knot_between_its_samples_ends_the_line():
+    """The numbers of a review: the side dips under the knot for 1/25 of its length, where the patch is 7200 times as steep."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., .6001, 1., 1.),
+                           tuple(((x, 0., -.6), (x, 0., .00005), (x, 0., .00006)) for x in (0., 1.)))
+    model = GeometryModel()
+    first = patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., .8704), (0., .8304)),
+                       curved={2: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., .8704), (.5, .3504), (0., .8304)))})
+    other = plate(model, (-.1, -.5, 0), (1.06, 0, 0), (0, 1, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    # the side rises by .028 where it cuts the line: 3e-5 along the line are less than 1e-6 between the two
+    assert survey.refused == () and ends_of(survey, 0, first, other) == pytest.approx([0, .47292923, .48707077, .96], abs=3e-5)
+
+
+def test_a_large_plate_far_away_adds_no_candidates(monkeypatch):
+    from anygeometry import intersection_candidates
+    model = GeometryModel()
+    for j in range(8):
+        plate(model, (0, 0, .0001 * j), (.01, 0, 0), (0, .01, 0))
+        z = .0001 * j + .00005
+        four_points(model, [(0, 0, z), (.01, 0, z), (.01, .01, z + .00001), (0, .01, z)])
+    plate(model, (0, 0, 2000), (1000, 0, 0), (0, 1000, 0))
+    found, sweep = [], intersection_candidates.swept_face_pairs
+    monkeypatch.setattr(intersection_candidates, "swept_face_pairs", lambda *given, **named: found.append(sweep(*given, **named)) or found[-1])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.undecided == () and sum(map(len, found)) == 0

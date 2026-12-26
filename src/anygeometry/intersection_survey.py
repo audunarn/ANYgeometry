@@ -23,7 +23,7 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   finds it. The contacts of beams are in ``contacts``.
   They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. A line in
   ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
-  the two and two tolerances. The line between them is not checked, and that nothing is missing is not claimed. A pair
+  the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). The line between them is not checked, and that nothing is missing is not claimed. A pair
   whose calculation or check fails is in ``refused``, with what was found.
   A pair of these kinds is named in neither only if it is certainly apart: the boxes of the two do not meet, or all corners
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but those of one corner
@@ -236,10 +236,10 @@ def _survey(model, faces, members, policy, seam_policy, session):
             refuse(failure, *named)
 
     def widened(face):
-        """The box of a warped or NURBS face, wider by more than its margin with any face that is near."""
+        """The box of a face, wider by more than its own part of the margin of a pair (``pair_margin`` without the tolerance)."""
         low, high = boxes[face]
         with np.errstate(over="ignore"):
-            room = 3 * pair_margin(boxes[face], (np.zeros(3), np.array((largest, 0., 0.))), length(largest))
+            room = 2 * pair_margin(boxes[face], np.zeros((2, 3)), 0.)
             return np.minimum(low, np.maximum(low - room, -1e300)), np.maximum(high, np.minimum(high + room, 1e300))
 
     def pair(first, second):
@@ -266,9 +266,12 @@ def _survey(model, faces, members, policy, seam_policy, session):
 
     if policy.face_connections:
         wide = max(length(size(lengths[face] for face in domains)) for size in (max, min)) if len(domains) > 1 else 0.
-        largest = min(max((lengths[face] for face in boxes), default=0.), 1e300)
-        pairs = swept_face_pairs({face: widened(face) if face in corners or face in patches else box
-                                  for face, box in boxes.items()}, wide, poll=check)
+        approximately = {*corners, *patches}             # these faces have a wider margin; the others are swept as in the plan
+        pairs = swept_face_pairs({face: box for face, box in boxes.items() if face not in approximately}, wide, poll=check)
+        if approximately:
+            room = length(min(max(lengths[face] for face in boxes), 1e300))
+            pairs = sorted((*pairs, *(pair for pair in swept_face_pairs({face: widened(face) for face in boxes}, room, poll=check)
+                                      if not approximately.isdisjoint(pair))))
         meeting = {face: [] for face in corners}
         for first, second in pairs:
             meeting.get(first, []).append(second)

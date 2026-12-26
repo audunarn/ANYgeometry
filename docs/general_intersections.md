@@ -127,7 +127,8 @@ arrangement of the flat plate, as the planner's boundary predicate finds it, and
 These lines and contacts are **approximate**: calculated in floating point, for display, with no claim that they are complete.
 Every pair that was calculated is in `approximate`, also when nothing was found. A viewer should mark such
 lines. Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
-1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances. A line that fails is dropped,
+1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
+coordinate, for its rounding, which only counts far from the origin). A line that fails is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
 parameters, so uneven knots do not matter. The same goes for a calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, or an overflow.
