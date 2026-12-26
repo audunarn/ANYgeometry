@@ -74,6 +74,23 @@ from another ANYgeometry source, NumPy or interpreter raise `IntersectionReuseRe
 against forgery: read only what your own program wrote. `store.send_interim(callback, seconds)`
 gives the same bytes to `callback` every few seconds during a planning call, with the steps finished so far.
 
+### Planning with several processes
+
+Other processes can calculate steps before the plan is made. Each has the same model and a store of its own:
+
+```python
+for stage in ("crossings", "arrangements"):
+    share_intersection_steps(model, operands, policy=policy, reuse=store, stage=stage, share=share)
+    mine = store.take_new()              # bytes for the others, or None
+    ...                                  # exchange them, and store.merge(data) with those of every other process
+plan = plan_intersections(model, operands, policy=policy, reuse=store)
+```
+
+`share(costs)` gets the keys of the missing steps with a rough time for each, and returns an iterable of the keys that
+this process is to calculate. Processes with the same settings (NumPy's error state is one) and the same steps in
+their stores list the same keys, and the next key is asked for when a step is done, so they can be handed out from one queue. The plan, or the refusal, is the one of a
+single process with a store, as described above (also for cancellation): a step that is missing is calculated there. ANYgeometry starts no process itself. It helps models with pipes; a model of flat plates gains little.
+
 ## Looking at a model that is refused
 
 `plan_intersections` gives a whole plan or a refusal: one pair of overlapping plates, and there is no plan. To show the
