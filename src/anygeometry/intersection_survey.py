@@ -155,7 +155,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
     from .nurbs import NurbsSurface
     from .surfaces import Plane
     from .survey_crossings import (
-        APPROXIMATE, certainly_apart, fitted_plane, nurbs_face_lines, on_joint, only_joined, pair_margin, warped_plate_lines)
+        APPROXIMATE, certainly_apart, fitted_plane, nurbs_face_lines, on_joint, only_joined, pair_margin, plane_offset,
+        shown_within, warped_plate_lines)
 
     revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
     refused, approximate, settings = {}, {}, np.geterr()
@@ -181,7 +182,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
             check()
 
     # The model is read here, before the first poll: a callback may open a transaction, edit and roll back.
-    domains, corners, boxes, outlines = {}, {}, {}, {}
+    domains, corners, boxes, outlines, stated = {}, {}, {}, {}, {}
     for face in faces:
         try:
             domain = MaterialDomain.from_model(model, face)
@@ -209,22 +210,26 @@ def _survey(model, faces, members, policy, seam_policy, session):
             refuse("the box of the face is too large for a comparison", ("face", face))
             for items in (domains, corners, boxes, patches):
                 items.pop(face, None)
+        stated = {face: plane_offset(domain) for face, domain in domains.items() if isinstance(model.faces[face].surface, Plane)}
     check()
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
     face_contacts, extra, planes = [], {}, {}
 
     def surveyed(face, other, net, lines):
         """The lines of a warped or NURBS ``face`` and a flat one, if they can meet: under ``face``, not in any arrangement."""
-        both, pair, joint = (boxes[face], boxes[other]), sorted((face, other)), (outlines[face], outlines[other])
+        both, pair, joint = (boxes[face], with_plane(other)), sorted((face, other)), (outlines[face], outlines[other])
         named = [("face", item) for item in (pair if face in domains else (face, other))]
         try:
             if other not in planes:
                 planes[other] = fitted_plane(domains[other])
             (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
+            off += stated.get(other, 0.)
             margin = pair_margin(*both, tolerance)
             if certainly_apart(net, plane, *both, tolerance, off) or only_joined(net, plane, joint, margin, tolerance, off):
                 return
             check()
+            if not off <= shown_within(margin, tolerance):
+                raise GeometryError("the outline of the flat plate is too far from its plane")
             curves, failure = lines(plane, margin, tolerance, poll)
             curves = [curve for curve in curves if not on_joint(curve, joint, tolerance)]
         except _REFUSALS as error:
@@ -235,11 +240,16 @@ def _survey(model, faces, members, policy, seam_policy, session):
         else:
             refuse(failure, *named)
 
+    def with_plane(face):
+        """The box of a flat face: its outline, and the same part of the plane that the model states for it."""
+        (low, high), off = boxes[face], stated.get(face, 0.)
+        return low - off, high + off
+
     def widened(face):
         """The box of a face, wider by more than its own part of the margin of a pair (``pair_margin`` without the tolerance)."""
-        low, high = boxes[face]
+        low, high = with_plane(face)
         with np.errstate(over="ignore"):
-            room = 2 * pair_margin(boxes[face], np.zeros((2, 3)), 0.)
+            room = 2 * pair_margin((low, high), np.zeros((2, 3)), 0.)
             return np.minimum(low, np.maximum(low - room, -1e300)), np.maximum(high, np.minimum(high + room, 1e300))
 
     def pair(first, second):

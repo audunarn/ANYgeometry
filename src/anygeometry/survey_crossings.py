@@ -16,6 +16,7 @@ from dataclasses import replace
 from fractions import Fraction
 from functools import wraps
 import math
+from typing import NamedTuple
 
 import numpy as np
 
@@ -73,9 +74,21 @@ def fitted_plane(domain):
     return plane, float(np.max(np.abs(_heights(points, plane))))
 
 
+def plane_offset(domain):
+    """How far the outline of a flat plate is from the plane that the model states for it: they need not agree exactly."""
+    points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
+    off = float(np.max(np.abs(_heights(points, domain.support))))
+    return off if off < 1e300 else 1e300                 # also for a nan
+
+
 def _heights(points, plane):
     with np.errstate(over="ignore", invalid="ignore"):
         return (np.asarray(points, dtype=float).reshape(-1, 3) - plane.origin) @ plane.normal
+
+
+def shown_within(margin, tolerance):
+    """How far a point of a line that is drawn may be from the two plates."""
+    return margin * CLOSE + 2 * tolerance
 
 
 def _one_side(heights, margin):
@@ -157,41 +170,58 @@ def on_joint(curve, outlines, tolerance):
 
 # --- the outline of a plate ------------------------------------------------------------------------------------
 
+class _Arc(NamedTuple):
+    """A round side: ``inverse`` makes a circle of radius 1 of its ellipse, whose box is ``centre`` -+ ``reach`` and whose half axes
+    are the rows of ``axes`` with the ``sizes``, the long one first. On the circle the side is ``half`` to both sides of the angle
+    ``middle``."""
+    centre: np.ndarray
+    inverse: np.ndarray
+    sense: float
+    reach: np.ndarray
+    axes: np.ndarray
+    sizes: tuple
+    middle: float
+    half: float
+
+    @classmethod
+    def of(cls, centre, vectors, sense, first, last):
+        """``vectors`` are the columns that the cosine and the sine of an angle belong to."""
+        inverse = np.linalg.inv(vectors)
+        _, sizes, axes = np.linalg.svd(inverse)
+        return cls(centre, inverse, sense, np.linalg.norm(vectors, axis=1), axes[::-1], tuple((1 / sizes[::-1]).tolist()),
+                   (first + last) / 2, abs(last - first) / 2)
+
+
 class _Outline:
     """Closed loops in a plane, the first around the others: ``sides`` are ``(loop, start, end, arc)`` with ``arc`` None for a
-    straight side, else ``(centre, inverse, sense, reach)`` where ``inverse`` makes a circle of radius 1 of the ellipse, whose
-    box is ``centre`` -+ ``reach``. What is within ``slack`` of a side is on it."""
+    straight side. What is within ``slack`` of a side is on it."""
 
     def __init__(self, sides, slack):
         straight, self.arcs = ([side for side in sides if (side[3] is None) == plain] for plain in (True, False))
         self.slack = slack
-        self.start, self.end = (np.array([side[k] for side in straight]).reshape(-1, 2) for k in (1, 2))
-        self.loops = np.array([[side[0] == loop for side in straight] for loop in range(1 + max(side[0] for side in sides))], dtype=float)
+        (self.start, self.end), self.ends = ([np.array([side[k] for side in some]).reshape(-1, 2) for k in (1, 2)]
+                                             for some in (straight, self.arcs))
+        self.loops, self.round = (np.array([[side[0] == loop for side in some] for loop in range(1 + max(side[0] for side in sides))],
+                                           dtype=float) for some in (straight, self.arcs))
+        self.boxes = [np.array([arc.centre + sign * arc.reach for *_, arc in self.arcs]).reshape(-1, 2) for sign in (-1, 1)]
         self.along = (self.end - self.start) / np.linalg.norm(self.end - self.start, axis=1)[:, None]
 
     @staticmethod
-    def _from_ellipse(points, arc):
-        """About the distances of points from the ellipse of a round side, and whether they are inside. This only tells what
-        ``_near_arc`` has to look at: past the tip of a slender ellipse the distance is much more."""
-        places = (points - arc[0]) @ arc[1].T
-        away = np.linalg.norm(places, axis=1)
-        return np.abs(away - 1) * away / np.maximum(np.linalg.norm(places @ arc[1], axis=1), 1e-300), away < 1
-
-    def _near_arc(self, points, side, slack):
-        """Which points are within ``slack`` of a round side: of the nearest point of its ellipse, if that is one of the side, or of
-        an end of the side."""
+    def _near_arc(points, side, slack):
+        """Which points are inside the ellipse of a round side, and which are within ``slack`` of the side: of the nearest point of the
+        ellipse, if that is one of the side, or of an end of the side."""
         _, start, end, arc = side
-        near = self._from_ellipse(points, arc)[0] <= slack
+        places = points - arc.centre
+        away = np.linalg.norm(places @ arc.inverse.T, axis=1)
+        near = np.abs(away - 1) * arc.sizes[1] <= slack * (1 + 1e-9)          # no point that is near is farther than that
         if np.any(near):
-            some = points[near]
-            turn, sizes, axes = np.linalg.svd(arc[1])
-            places, sizes = (some - arc[0]) @ axes.T, 1 / sizes[::-1]                            # the long half axis first
-            nearest = _nearest_of_ellipse(places[:, ::-1], *sizes)[:, ::-1] @ axes + arc[0]
-            (x, y), away = end - start, nearest - start
-            there = (x * away[:, 1] - y * away[:, 0]) * -arc[2] >= 0
-            near[near] = (there & (np.linalg.norm(some - nearest, axis=1) <= slack)
-                          | (np.minimum(np.linalg.norm(some - start, axis=1), np.linalg.norm(some - end, axis=1)) <= slack))
-        return near
+            some = places[near]
+            nearest = _nearest_of_ellipse(some @ arc.axes.T, *arc.sizes) @ arc.axes
+            x, y = (nearest @ arc.inverse.T).T                   # by its angle: the chord of a shallow side tells little of its ends
+            there = np.abs(np.remainder(np.arctan2(y, x) - arc.middle + math.pi, math.tau) - math.pi) <= arc.half
+            ends = np.minimum(*(np.linalg.norm(points[near] - item, axis=1) for item in (start, end)))
+            near[near] = there & (np.linalg.norm(some - nearest, axis=1) <= slack) | (ends <= slack)
+        return away < 1, near
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on
@@ -207,9 +237,9 @@ class _Outline:
         roots = _real_roots(c, 2 * b, a)
         roots = roots[np.abs(1 + roots) > 1e-6]
         found = [roots / (1 + roots)]
-        for side in self.arcs:
-            centre, inverse, _, reach = side[3]
-            if near(centre - reach, centre + reach) and not np.all(self._near_arc(points, side, self.slack)):
+        for k in np.flatnonzero(near(*self.boxes)):
+            centre, inverse = self.arcs[k][3][:2]
+            if not np.all(self._near_arc(points, self.arcs[k], self.slack)[1]):
                 found.append(_circle_cuts(np.hstack(((net[:, :2] - centre * net[:, 2:]) @ inverse.T, net[:, 2:]))))
         found = np.concatenate(found)
         return np.clip(found[(found >= -1e-9) & (found <= 1 + 1e-9)], 0., 1.)
@@ -224,11 +254,17 @@ class _Outline:
             return left, np.arctan2(left, ax * bx + ay * by) / math.tau
         turns = self.loops @ seen(self.start, self.end)[1].T
         on = np.any(_distance(points[:, None], self.start, self.end) <= slack, axis=1)
-        for loop, start, end, arc in self.arcs:  # the arc and its chord go round what is between them
-            left, turn = (item[:, 0] for item in seen(start, end))
-            within, between = self._from_ellipse(points, arc)[1], left < 0 if arc[2] > 0 else left >= 0
-            turns[loop] += turn + arc[2] * (between & within)
-            on |= self._near_arc(points, (loop, start, end, arc), slack)
+        if self.arcs:                            # an arc and its chord go round what is between them
+            left, turn = seen(*self.ends)
+            turns += self.round @ turn.T
+            low, high = self.boxes
+            close = np.all((points[:, None] >= low - slack) & (points[:, None] <= high + slack), axis=2)
+            for k in np.flatnonzero(np.any(close, axis=0)):
+                side, some = self.arcs[k], np.flatnonzero(close[:, k])
+                within, near = self._near_arc(points[some], side, slack)
+                sense, beside = side[3].sense, left[some, k]
+                turns[side[0], some] += sense * ((beside < 0 if sense > 0 else beside >= 0) & within)
+                on[some] |= near
         inside = np.rint(turns) != 0
         return on | inside[0] & ~np.any(inside[1:], axis=0)
 
@@ -236,6 +272,9 @@ class _Outline:
 def _nearest_of_ellipse(points, long, short):
     """The nearest points of an ellipse around the origin with these half axes along x and y. They are on the ellipse whatever the
     rounding does, so no distance from them is too small."""
+    if long <= short * (1 + 1e-9):                                  # a circle
+        found = points + (np.linalg.norm(points, axis=1) == 0)[:, None]
+        return found / np.linalg.norm(found, axis=1)[:, None] * (long, short)
     (x, y), square = np.maximum(np.abs(points).T, 1e-90 * long), (long / short) ** 2
     x, y = x / long, y / short                                      # the nearest is square x / (at + square - 1), y / at
     low, high = y, np.hypot(square * x, y)
@@ -261,14 +300,15 @@ def _flat_outline(domain, plane, tolerance):
         for curve in (path.curve for path in paths):
             if not isinstance(curve, (LinePath, EllipticArc)):
                 raise GeometryError("a side of the flat plate is neither straight nor round")
-            count, arc = 1, None
+            count, arc, angles = 1, None, (0., 0.)
             if isinstance(curve, EllipticArc):
                 count, axes = math.ceil(abs(curve.sweep_angle) / 2), np.array((curve.u_vector, curve.v_vector)) @ frame[:2].T
                 turning = float(axes[0, 0] * axes[1, 1] - axes[0, 1] * axes[1, 0]) * curve.sweep_angle
-                arc = ((np.asarray(curve.center) - origin) @ frame[:2].T, np.linalg.inv(axes.T), math.copysign(1., turning),
-                       np.linalg.norm(axes, axis=0))
+                angles = curve.start_angle + curve.sweep_angle * np.linspace(0., 1., count + 1)
+                arc = _Arc.of((np.asarray(curve.center) - origin) @ frame[:2].T, axes.T, math.copysign(1., turning), *angles[:2])
             points = (curve.evaluate(np.linspace(0., 1., count + 1)) - origin) @ frame[:2].T
-            sides += [(loop, start, end, arc) for start, end in zip(points, points[1:])]
+            sides += [(loop, start, end, arc and arc._replace(middle=float(first + last) / 2))
+                      for start, end, first, last in zip(points, points[1:], angles, angles[1:])]
     return _Outline(sides, tolerance), lambda points: (np.asarray(points, dtype=float) - origin) @ frame.T
 
 
@@ -398,7 +438,7 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll):
     ``(S(u1, v0) + r S(u0, v1)) / (1 + r)``."""
     from .arrangement_geometry import LinePath
     from .nurbs import NurbsCurve
-    ring, found, wrong, limit = np.asarray(ring, dtype=float), [], set(), margin * CLOSE + 2 * tolerance
+    ring, found, wrong, limit = np.asarray(ring, dtype=float), [], set(), shown_within(margin, tolerance)
     if np.max(np.abs(_heights(ring, plane))) <= MARGIN * np.linalg.norm(np.ptp(ring, axis=0)) + tolerance:
         raise GeometryError("they almost lie in one plane")
     outline, local = _flat_outline(domain, plane, tolerance)
@@ -713,7 +753,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll):
     patch, plate = domains
     surface, lengths, (outline, local) = patch.support, _Lengths(patch.support), _flat_outline(plate, plane, tolerance)
     trim = _trim(patch, lengths, tolerance, poll)
-    section, found, limit = _section(plane, surface, poll), [], margin * CLOSE + 2 * tolerance
+    section, found, limit = _section(plane, surface, poll), [], shown_within(margin, tolerance)
     if section.coincident:
         raise GeometryError("they lie in one plane")
     for number, path in enumerate(section.paths):

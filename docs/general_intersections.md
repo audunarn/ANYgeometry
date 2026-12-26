@@ -135,7 +135,8 @@ them within 1e-4 of the size of the face for certain, and samples, or the bound 
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
 calculation that fails: two that lie almost in one plane, a
-beam along a line of the plate, a section that touches an edge of the patch, or an overflow.
+beam along a line of the plate, a section that touches an edge of the patch, a flat plate with a stated plane that is farther from its
+outline than a line may be, or an overflow.
 
 The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a
 line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor

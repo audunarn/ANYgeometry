@@ -1658,12 +1658,12 @@ def test_a_line_past_the_tip_of_a_slender_ellipse_is_not_shown():
 @pytest.mark.parametrize("angles", [(0., 1.5), (.3, .31), (1.5, 1.65), (-.2, 3.), (1.57, 1.571)])
 @pytest.mark.parametrize("sense", [1, -1])
 def test_only_what_is_near_an_arc_counts_as_on_it(ratio, angles, sense):
-    from anygeometry.survey_crossings import _Outline
+    from anygeometry.survey_crossings import _Arc, _Outline
     rng, turn = np.random.default_rng(int(1e6 * ratio)), np.array([[.8, -.6], [.6, .8]])
     axes = turn @ np.diag([1., ratio])
     place = lambda t: np.stack((np.cos(t), np.sin(t)), axis=-1) @ axes.T
     start, end = place(np.array(angles if sense > 0 else angles[::-1]))
-    outline = _Outline([(0, start, end, (np.zeros(2), np.linalg.inv(axes), sense, np.ones(2))), (0, end, start, None)], 1e-5)
+    outline = _Outline([(0, start, end, _Arc.of(np.zeros(2), axes, sense, *angles)), (0, end, start, None)], 1e-5)
     around = place(rng.uniform(angles[0] - .3, angles[1] + .3, 300)) + rng.normal(0, 1, (300, 2)) * 10 ** rng.uniform(-6, -1, (300, 1))
     tips = np.array([[1. + d, 0.] for d in (1e-6, 1e-4, 1e-3, 1e-2)] + [[-1. - d, 0.] for d in (1e-6, 1e-4, 1e-3)]) @ turn.T
     chord = end + np.multiply.outer([1e-6, 1e-4, 1e-3, 1e-2], (end - start) / np.linalg.norm(end - start))
@@ -1703,3 +1703,42 @@ def test_knots_far_from_zero_do_not_hide_a_curved_side(base):
     plate(model, (.4, -.1, 0), (.2, 0, 0), (0, .2, 0))
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.loose == () and len(survey.undecided) == 1
+
+
+@pytest.mark.parametrize("far", [0., 6e3, 6e6])
+def test_a_line_past_the_end_of_a_shallow_arc_is_not_shown(far):
+    """The numbers of a review: the plate ends at x = .005, and far from the origin the ends of the arc are rounded."""
+    model, radius = GeometryModel(), 400.
+    arc = ag.EllipticArc((0., far - radius, 0.), (0., radius, 0.), (radius, 0., 0.), -.005 / radius, .01 / radius)
+    first, last = arc.evaluate(np.array([0., 1.]))
+    corners = model.add_points([tuple(first), tuple(last), (.005, far - .01, 0.), (-.005, far - .01, 0.)])
+    in_plane(model, [model.add_curve(corners[0], corners[1], arc)] + [model.add_line(corners[k], corners[(k + 1) % 4]) for k in (1, 2, 3)])
+    y = first[1]
+    four_points(model, [(.005015, y, -.000005), (.006015, y, .000995), (.005015, y + .00002, .001995), (.004015, y, .000995)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.undecided) == 1
+
+
+@pytest.mark.parametrize("warped", [False, True])
+@pytest.mark.parametrize("size, away, low, residual", [(.0005, 9e-9, 4.5e-9, None), (.01, 5e-6, -.001, 1e-5)])
+def test_a_plate_whose_plane_is_not_quite_that_of_its_outline_is_named(size, away, low, residual, warped):
+    """The numbers of a review: the crossing is with the stated plane, which the outline does not reach."""
+    model = GeometryModel() if residual is None else GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=residual))
+    corners = model.add_points([(x * size, y * size, 0.) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    model.add_face([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)],
+                   surface=ag.Plane((0., 0., away), (1., 0., 0.), (0., 1., 0.)))
+    half, high = size / 2, size / 2 if low > 0 else .001
+    if warped:
+        four_points(model, [(-half, 0, low), (half, size / 100, low), (half, 0, high), (-half, 0, high)])
+    else:
+        from anygeometry.nurbs import NurbsSurface
+        patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+            tuple((x, 0., z) for z in (low, high)) for x in (-half, half))))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.refused) == 1
+
+
+def test_a_point_inside_the_tip_of_a_slender_ellipse_is_near_it():
+    from anygeometry.survey_crossings import _Arc, _Outline
+    side = (0, np.array([1., 0.]), np.array([0., .0005]), _Arc.of(np.zeros(2), np.diag([1., .0005]), 1., 0., np.pi / 2))
+    assert _Outline._near_arc(np.array([[.9999, 0.]]), side, 2.5e-5)[1].all()
