@@ -389,6 +389,7 @@ def test_a_curve_of_two_cylinders_holds_floats_however_it_is_made():
     curve = CylinderIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), .8, 2.), Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), float(single), 2.), .1, .9, 1)
     other = replace(curve, second=replace(curve.second, radius=single, origin=(0, 0, 0)))
     assert other == curve and type(other.second.radius) is float and {type(x) for x in other.second.origin} == {float}
+    assert {type(x) for x in curve.second.origin} == {np.float64}          # as the surface has them: stored packets tell them apart
     cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.5, .5, 1.5)
     quadric_events._MEMO.clear(); one = curve_quadric_roots(other, cone, tolerance=1e-9)
     quadric_events._MEMO.clear(); assert repr(one) == repr(curve_quadric_roots(curve, cone, tolerance=1e-9)) and len(one) == 1

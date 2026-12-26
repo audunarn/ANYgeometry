@@ -375,10 +375,14 @@ class _CylinderSupport:
     sweep_angle: float
 
     def __post_init__(self):
-        # equal numbers of another type (1 == 1.0) round differently, and equal curves share what memos remember
+        # equal numbers of another type (1 == 1.0) round differently, and equal curves share what memos remember;
+        # np.float64 stays as it is: packets tell it from float
+        def binary64(value):
+            return value if type(value) in (float, np.float64) else float(value)
+
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
-            object.__setattr__(self, name, tuple(map(float, value)) if isinstance(value, tuple) else float(value))
+            object.__setattr__(self, name, tuple(map(binary64, value)) if isinstance(value, tuple) else binary64(value))
 
     @classmethod
     def from_surface(cls, surface):
