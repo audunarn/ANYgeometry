@@ -14,6 +14,7 @@ from .curves import Arc, Spline
 from .exact_curves import EXACT_CURVES
 from .entities import EntityRef, OrientedEdge
 from .errors import GeometryError
+from .face_measures import face_area_centroid
 from .identity import EntityHandle, EntityKey, validate_local_id
 from .model import GeometryModel
 from .operations import transform
@@ -1183,46 +1184,6 @@ def _edge_samples(geometry: GeometryModel, edge_id: int, count: int = 65) -> np.
     return geometry.sample_edge(edge_id, np.linspace(0.0, 1.0, count))
 
 
-def _loop_points(
-    geometry: GeometryModel, loop: Sequence[OrientedEdge]
-) -> np.ndarray:
-    points: list[np.ndarray] = []
-    for item in loop:
-        sampled = _edge_samples(geometry, item.edge, 33)
-        if not item.forward:
-            sampled = sampled[::-1]
-        points.extend(sampled[:-1])
-    if loop:
-        points.append(points[0])
-    return np.asarray(points)
-
-
-def _polygon_area(points: np.ndarray) -> float:
-    if len(points) < 4:
-        return 0.0
-    vector = np.sum(np.cross(points[:-1], points[1:]), axis=0)
-    return 0.5 * float(np.linalg.norm(vector))
-
-
-def _face_area(geometry: GeometryModel, face_id: int) -> float:
-    face = geometry.faces[face_id]
-    if len(face.corners) == 4 and not face.holes:
-        values = np.linspace(0.0, 1.0, 33)
-        grid = np.asarray(
-            [[geometry.face_point(face_id, float(u), float(v)) for u in values] for v in values]
-        )
-        area = 0.0
-        for j in range(len(values) - 1):
-            for i in range(len(values) - 1):
-                a, b = grid[j, i], grid[j, i + 1]
-                c, d = grid[j + 1, i + 1], grid[j + 1, i]
-                area += 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
-                area += 0.5 * float(np.linalg.norm(np.cross(c - a, d - a)))
-        return area
-    area = _polygon_area(_loop_points(geometry, face.loop))
-    return area - sum(_polygon_area(_loop_points(geometry, loop)) for loop in face.holes)
-
-
 def _edge_centroid(geometry: GeometryModel, edge_id: int) -> np.ndarray:
     points = _edge_samples(geometry, edge_id, 257)
     lengths = np.linalg.norm(points[1:] - points[:-1], axis=1)
@@ -1230,68 +1191,6 @@ def _edge_centroid(geometry: GeometryModel, edge_id: int) -> np.ndarray:
     if total <= 0.0:
         raise GeometryError("cannot measure the centroid of a zero-length edge")
     return np.sum(0.5 * (points[1:] + points[:-1]) * lengths[:, None], axis=0) / total
-
-
-def _loop_area_centroid(points: np.ndarray) -> tuple[float, np.ndarray]:
-    ring = np.asarray(points, dtype=float)
-    if len(ring) < 4:
-        raise GeometryError("cannot measure the centroid of a degenerate loop")
-    ring = ring[:-1] if np.allclose(ring[0], ring[-1]) else ring
-    origin = np.mean(ring, axis=0)
-    area_vector = np.sum(np.cross(ring, np.roll(ring, -1, axis=0)), axis=0)
-    norm = float(np.linalg.norm(area_vector))
-    if norm <= 0.0:
-        raise GeometryError("cannot measure the centroid of a zero-area loop")
-    normal = area_vector / norm
-    weighted = np.zeros(3)
-    signed_area = 0.0
-    for first, second in zip(ring, np.roll(ring, -1, axis=0)):
-        area = 0.5 * float(np.cross(first - origin, second - origin) @ normal)
-        signed_area += area
-        weighted += area * (origin + first + second) / 3.0
-    if abs(signed_area) <= 0.0:
-        raise GeometryError("cannot measure the centroid of a zero-area loop")
-    return abs(signed_area), weighted / signed_area
-
-
-def _face_centroid(geometry: GeometryModel, face_id: int) -> np.ndarray:
-    face = geometry.faces[face_id]
-    if len(face.corners) == 4 and not face.holes:
-        values = np.linspace(0.0, 1.0, 65)
-        grid = np.asarray(
-            [
-                [geometry.face_point(face_id, float(u), float(v)) for u in values]
-                for v in values
-            ]
-        )
-        weighted = np.zeros(3)
-        total = 0.0
-        for row in range(len(values) - 1):
-            for column in range(len(values) - 1):
-                a, b = grid[row, column], grid[row, column + 1]
-                c, d = grid[row + 1, column + 1], grid[row + 1, column]
-                for first, second, third in ((a, b, c), (a, c, d)):
-                    area = 0.5 * float(
-                        np.linalg.norm(np.cross(second - first, third - first))
-                    )
-                    total += area
-                    weighted += area * (first + second + third) / 3.0
-        if total <= 0.0:
-            raise GeometryError("cannot measure the centroid of a zero-area face")
-        return weighted / total
-
-    outer_area, outer_centroid = _loop_area_centroid(
-        _loop_points(geometry, face.loop)
-    )
-    weighted = outer_area * outer_centroid
-    total = outer_area
-    for loop in face.holes:
-        area, centroid = _loop_area_centroid(_loop_points(geometry, loop))
-        weighted -= area * centroid
-        total -= area
-    if total <= 0.0:
-        raise GeometryError("face holes remove its complete measurable area")
-    return weighted / total
 
 
 def _samples_for(geometry: GeometryModel, reference: EntityRef) -> np.ndarray:
@@ -1311,7 +1210,14 @@ def measure(
     *,
     quantity: str = "auto",
 ) -> Measurement:
-    """Measure one entity or the distance/angle between two entities."""
+    """Measure one entity or the distance/angle between two entities.
+
+    The area and centroid of a face are those of the face as trimmed, holes
+    taken out, and a face that cannot be measured so raises
+    :class:`GeometryError` (:mod:`anygeometry.face_measures`). The distance to
+    a face and its normal read the face's ``(u, v)`` square instead, and so
+    ignore the trim.
+    """
 
     refs = (references,) if isinstance(references, EntityRef) else tuple(references)
     if not refs or len(refs) > 2:
@@ -1328,7 +1234,7 @@ def measure(
         if quantity == "length" and reference.kind == "edge":
             return Measurement("length", geometry.edge_length(reference.id), "m")
         if quantity == "area" and reference.kind == "face":
-            return Measurement("area", _face_area(geometry, reference.id), "m^2")
+            return Measurement("area", face_area_centroid(geometry, reference.id)[0], "m^2")
         if quantity == "perimeter" and reference.kind == "face":
             face = geometry.faces[reference.id]
             value = sum(
@@ -1348,7 +1254,7 @@ def measure(
             elif reference.kind == "edge":
                 value = _edge_centroid(geometry, reference.id)
             else:
-                value = _face_centroid(geometry, reference.id)
+                value = face_area_centroid(geometry, reference.id)[1]
             point = tuple(float(item) for item in value)
             return Measurement("centroid", point, "m", (point,))
         if quantity == "normal" and reference.kind == "face":
