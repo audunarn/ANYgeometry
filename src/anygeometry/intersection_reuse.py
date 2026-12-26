@@ -138,7 +138,7 @@ class IntersectionReuse:
     One planning call uses a store at a time; a second one meanwhile calculates everything itself. ``to_bytes`` and
     ``from_bytes`` carry a store to another process of the same installation on the same machine.
     """
-    __slots__ = ("_entries", "_size", "_max_bytes", "_lock", "_report", "__weakref__")
+    __slots__ = ("_entries", "_size", "_max_bytes", "_lock", "_report", "_interim", "__weakref__")
 
     def __init__(self, *, max_bytes=DEFAULT_MAX_BYTES):
         if type(max_bytes) is not int or not 0 <= max_bytes < 1 << 62:
@@ -148,6 +148,7 @@ class IntersectionReuse:
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
         self._report = _report()
+        self._interim = None                     # an _Interim
 
     max_bytes = property(lambda self: self._max_bytes)
     size_bytes = property(lambda self: self._size)
@@ -167,13 +168,28 @@ class IntersectionReuse:
     def to_bytes(self):
         """The store as bytes for :meth:`from_bytes` in another process of this installation."""
         with self._exclusive():
-            header = json.dumps({"schema": SCHEMA, "fingerprint": _fingerprint(), "max_bytes": self._max_bytes,
-                                 "entries": len(self._entries)}, sort_keys=True).encode("ascii")
-            parts = [struct.pack("!I", len(header)), header]
-            for key, (kind, packet) in self._entries.items():
-                parts += struct.pack("!B32sQ", KINDS.index(kind), key, len(packet)), packet
+            return self._bytes()
+
+    def _bytes(self):
+        header = json.dumps({"schema": SCHEMA, "fingerprint": _fingerprint(), "max_bytes": self._max_bytes,
+                             "entries": len(self._entries)}, sort_keys=True).encode("ascii")
+        parts = [struct.pack("!I", len(header)), header]
+        for key, (kind, packet) in self._entries.items():
+            parts += struct.pack("!B32sQ", KINDS.index(kind), key, len(packet)), packet
         body = b"".join(parts)
         return _MAGIC + hashlib.sha256(body).digest() + body
+
+    def send_interim(self, callback, seconds=3.):
+        """During a planning call, ``callback(data)`` gets the steps so far, as :meth:`to_bytes` gives them.
+
+        It is called when a step was stored and ``seconds`` have passed since the last time, or since this method was
+        called; so a calculation that is stopped loses little more than that. It runs in the planning thread, in
+        its own copy of the context of this registration, so context variables that it sets (NumPy's error state is one) stay
+        there. What it raises ends the planning call, and so does a process-wide planning setting that it changes.
+        ``None`` takes the callback away."""
+        if callback is not None and not (callable(callback) and math.isfinite(seconds) and seconds >= 0):
+            raise GeometryError("send_interim needs a callable and a finite number of seconds")
+        self._interim = None if callback is None else _Interim(callback, float(seconds))
 
     @classmethod
     def from_bytes(cls, data):
@@ -251,10 +267,28 @@ class IntersectionReuse:
             session = _Session(self, model.tolerance, model)
             try:
                 return plan(session)
+            except _InterimFailed as failure:
+                raise failure.args[0]
             finally:
                 self._report = _report(session.interrupted, session.counts)
         finally:
             self._lock.release()
+
+
+class _Interim:
+    """A registered interim callback. A new registration is a new object, so a call that still runs cannot revive it."""
+
+    def __init__(self, callback, seconds):
+        self.callback, self.seconds = callback, seconds
+        self.context = contextvars.copy_context()
+        self.wait()
+
+    def wait(self):
+        self.due = time.monotonic() + self.seconds
+
+
+class _InterimFailed(BaseException):
+    """The error of an interim callback on its way out: no handler of a refused step may take it for its own."""
 
 
 class _Exclusive:
@@ -761,12 +795,25 @@ class _Session:
     def poll(self, callback):
         """The caller's cancellation callback; one that changes a hidden input ends reuse and storing for this call."""
         before = contextvars.copy_context()
-        cancelled = bool(callback())
-        if self.interrupted is None and (
-                not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings
-                or self.model is not None and self.model.tolerance is not self.tolerance):
-            self.interrupted = "the cancellation callback changed a planning setting"
-        return cancelled
+        try:
+            return bool(callback())
+        finally:                                 # also when it fails: the caller of this step may go on
+            if self.interrupted is None and (
+                    not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings
+                    or self.model is not None and self.model.tolerance is not self.tolerance):
+                self.interrupted = "the cancellation callback changed a planning setting"
+
+    def _send_interim(self, interim):
+        """Called after a stored step; looks at the clock only, except once in a while."""
+        if time.monotonic() >= interim.due:
+            data = self.store._bytes()
+            try:
+                self.poll(lambda: (interim.context.run(interim.callback, data), False)[1])
+            except Exception as error:
+                raise _InterimFailed(error) from None
+            if self.interrupted is not None:                     # the steps before and after would not fit together
+                raise _InterimFailed(GeometryError("the interim callback changed a planning setting"))
+            interim.wait()
 
     def _key(self, kind, **parts):
         digest = hashlib.sha256(self.environment + kind.encode())
@@ -793,10 +840,15 @@ class _Session:
         counts[1] += 1
         result = calculate()
         if key is not None and self.interrupted is None:
+            stored = False
             try:
-                counts[2] += self.store._put(key, kind, pack(result))
+                stored = self.store._put(key, kind, pack(result))
             except (_Unaudited, MemoryError):
                 pass
+            counts[2] += stored
+            interim = self.store._interim        # read once: another thread may take it away
+            if stored and interim is not None:
+                self._send_interim(interim)
         return result
 
     # operand digests, once per call ------------------------------------------------------------------------
