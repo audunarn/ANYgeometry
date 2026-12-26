@@ -10,7 +10,7 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   arrangements and its contacts at faces, and ``refused`` is empty. Two routes that ``plan_intersections`` tries before
   that planner are not used here: the one of NURBS faces, whose crossings are listed in ``refused`` even where it has a
   plan, and the one for material that exists already.
-* A crossing that is missing has an entry in ``refused`` with the face alone, or with both operands. Two things are left
+* A crossing that is missing has an entry in ``refused`` with one operand alone, or with both. Two things are left
   out without an entry: contacts between two beams, and the ports that neighbouring faces give each other when their
   synchronisation is refused (lines are then divided in other places; none is missing).
 * A face whose material arrangement is refused has its lines in ``loose``, as they were found: not divided where they
@@ -77,11 +77,12 @@ def survey_intersections(model, operands, *, policy, reuse=None):
     elif type(reuse) is not IntersectionReuse:
         raise GeometryError("reuse must be an IntersectionReuse or None")
     seam = resolve_seam_policy(policy)
+    faces, members = _operand_ids(model, operands)       # the caller's code, so before the session reads the settings
     reuse._opened()
     try:
         with root_isolation_memo():
             return reuse._plan(model, policy, "exact", None,
-                               lambda session: _survey(model, tuple(operands), policy, seam, session))
+                               lambda session: _survey(model, faces, members, policy, seam, session))
     except _Cancelled:
         raise GeometryError("intersection planning cancelled") from None
     except _Failed as failure:
@@ -107,7 +108,17 @@ def _apart(first, second, tolerance):
     return bool(np.any(first[1] < second[0] - tolerance) or np.any(second[1] < first[0] - tolerance))
 
 
-def _survey(model, operands, policy, seam_policy, session):
+def _reach(domain, box):
+    """A box around the whole face. Its outline gives that, except on a NURBS surface, which can bulge past it; that
+    one lies in the hull of its control points (the weights are positive)."""
+    from .nurbs import NurbsSurface
+    if not isinstance(domain.support, NurbsSurface):
+        return box
+    controls = np.array(domain.support.controls, dtype=float).reshape(-1, 3)
+    return np.minimum(box[0], controls.min(axis=0)), np.maximum(box[1], controls.max(axis=0))
+
+
+def _survey(model, faces, members, policy, seam_policy, session):
     from .batch_intersections import (
         FacePointContact, _domain_bounds, _normalise_cells, _pair_paths, _synchronize_boundary_events)
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
@@ -116,13 +127,10 @@ def _survey(model, operands, policy, seam_policy, session):
     from .serialization import _decision_document as to_dict
 
     revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
-    if session is not None:
-        session.failed = _Failed
-    faces, members = _operand_ids(model, operands)
-    refused = []
+    refused = {}
 
     def refuse(error, *operands):
-        refused.append(RefusedIntersection(operands, str(error)))
+        refused.setdefault(operands, RefusedIntersection(operands, str(error)))
 
     def check():
         callback = policy.cancellation_check
@@ -150,6 +158,7 @@ def _survey(model, operands, policy, seam_policy, session):
                 corners[face] = points
                 boxes[face] = np.min(points, axis=0), np.max(points, axis=0)
     lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
+    boxes.update({face: _reach(domain, boxes[face]) for face, domain in domains.items()})    # tolerances: as planned
     length, area = model.tolerance.effective_length, model.tolerance.effective_area
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
     face_contacts = []
@@ -199,7 +208,8 @@ def _survey(model, operands, policy, seam_policy, session):
                     except _REFUSALS as error:
                         refuse(error, ("face", first), ("face", second))
 
-    contacts = _member_contacts(model, members, domains, corners, boxes, traces, points, session, check, refuse) \
+    contacts = _member_contacts(
+        model, members, domains, corners, boxes, lengths, traces, points, session, check, refuse) \
         if policy.member_face_connections else ()
 
     arrangements, loose = [], []
@@ -225,73 +235,76 @@ def _survey(model, operands, policy, seam_policy, session):
     if model.revision != revision or to_dict(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
     return IntersectionSurvey(model.model_id, revision, tuple(arrangements), tuple(loose), tuple(contacts),
-                              tuple(face_contacts), tuple(refused))
+                              tuple(face_contacts), tuple(refused.values()))
 
 
-def _member_contacts(model, members, domains, corners, boxes, traces, points, session, check, refuse):
-    """The contacts of all beams at once, like the planner. Where that is refused: beam by beam, then face by face, with
-    beams on a common line together, since they share their contacts."""
+def _member_contacts(model, members, domains, corners, boxes, lengths, traces, points, session, check, refuse):
+    """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
+    and one face at a time."""
     from .arrangement_geometry import freeze_edge
-    from .member_arrangements import plan_member_arrangements
+    from .curved_intersections import edge_clear_of_face
+    from .material_arrangement import ArrangementPath, ArrangementPoint
+    from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters
+    from .nurbs import NurbsSurface
+    from .tolerance import TolerancePolicy
 
-    def contacts(selected, chosen):
-        lines, spots = {face: [] for face in chosen}, {face: [] for face in chosen}
-        _, found = plan_member_arrangements(
-            model, set(selected), {face: domains[face] for face in chosen}, lines, spots, check, include_axis_axis=False,
-            domain_bounds={face: boxes[face] for face in chosen}, skipped=lambda count: check(), reuse=session)
-        for face in chosen:                      # only of a call that came to its end
-            traces[face].extend(lines[face])
-            points[face].extend(spots[face])
-        return found
+    length, contacts = model.tolerance.effective_length, []
+    order = [*domains, *corners]
+    lows, highs = (np.array([boxes[face][side] for face in order]).reshape(-1, 3) for side in (0, 1))
+    extents = [float(np.linalg.norm(hi - lo)) for lo, hi in zip(lows, highs)]
+    outlines = {face: {path.source_edge for loop in domain.boundaries for path in loop} for face, domain in domains.items()}
 
-    if not members:
-        return ()
-    spans = {}
-    if corners:
-        for member in members:
-            ends = [freeze_edge(model, use.edge_id).bounds() for use in model.member_edge_uses.values()
-                    if use.member_id == member]
-            if ends:
-                spans[member] = np.min([lo for lo, _ in ends], axis=0), np.max([hi for _, hi in ends], axis=0)
-    for member, span in spans.items():
-        for face in corners:
-            reach = model.tolerance.effective_length(max(float(np.linalg.norm(hi - lo)) for lo, hi in (span, boxes[face])))
-            if not _apart(span, boxes[face], reach):
-                refuse("beams at a warped plate have no qualified predicate", ("member", member), ("face", face))
-    if not domains:
-        return ()
-    try:
-        return contacts(members, domains)
-    except _REFUSALS:
-        pass
-    result = []
-    for group in _sharing_a_line(model, members):
-        try:
-            result += contacts(group, domains)
-        except _REFUSALS:
-            for face in domains:
-                try:
-                    result += contacts(group, (face,))
-                except _REFUSALS as error:
-                    for member in group:
-                        refuse(error, ("member", member), ("face", face))
-    return tuple(result)
+    def meet(edge, curve, owners, face, tolerance):
+        domain = domains[face]
+        if isinstance(model.faces[face].surface, NurbsSurface) and edge_clear_of_face(model, edge, face):
+            return
+        if edge in outlines[face]:
+            return
 
+        def step():
+            return _axis_face_step(curve, domain, tolerance, check, None)
+        hits, parts = step() if session is None else session.axis_face(curve, domain, tolerance, check, step)
+        if hits is None:
+            traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
+            return
+        found = [MemberPointContact(face, position, _member_parameters(model, edge, at, selected), (edge,), tolerance)
+                 for at, position in hits]
+        contacts.extend(found)
+        points[face].extend([ArrangementPoint(contact.position, owners) for contact in found])
 
-def _sharing_a_line(model, members):
-    """``members`` in groups that are connected by common edges."""
-    groups = []                                  # (members, their edges)
-    edges = {member: set() for member in members}
+    selected = set(members)
+    owned = {}
     for use in model.member_edge_uses.values():
-        if use.member_id in edges:
-            edges[use.member_id].add(use.edge_id)
-    for member in members:
-        group, lines = [member], edges[member]
-        for other in [item for item in groups if not lines.isdisjoint(item[1])]:
-            groups.remove(other)
-            group, lines = other[0] + group, lines | other[1]
-        groups.append((group, lines))
-    return [sorted(group) for group, _ in groups]
+        if use.member_id in selected:
+            owned.setdefault(use.edge_id, set()).add(use.member_id)
+    for edge in sorted(owned):
+        owners = tuple(sorted(owned[edge]))
+        check()
+        try:
+            curve = freeze_edge(model, edge)
+            lo, hi = curve.bounds()
+            extent = np.linalg.norm(hi - lo)     # the planner's number types: a stored step is found by them
+            near = range(len(order))
+            if type(model.tolerance) is TolerancePolicy and order:       # it does not decrease with the extent
+                wide = length(max(extent, *extents))
+                near = np.flatnonzero(~(np.any(hi < lows - wide, axis=1) | np.any(highs < lo - wide, axis=1))).tolist()
+        except _REFUSALS as error:
+            for member in owners:
+                refuse(error, ("member", member))
+            continue
+        for face in (order[place] for place in near):
+            check()
+            try:
+                tolerance = length(max(extent, np.float64(lengths[face])))
+                if _apart((lo, hi), boxes[face], tolerance):
+                    continue
+                if face in corners:
+                    raise GeometryError("a warped plate has no qualified predicate for beams")
+                meet(edge, curve, owners, face, tolerance)
+            except _REFUSALS as error:
+                for member in owners:
+                    refuse(error, ("member", member), ("face", face))
+    return tuple(contacts)
 
 
 def _on_boundary(domain, path, tolerance):

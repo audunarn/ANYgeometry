@@ -266,10 +266,16 @@ class IntersectionReuse:
             session = _Session(self, model.tolerance, model)
             try:
                 return plan(session)
+            except _InterimFailed as failure:
+                raise failure.args[0]
             finally:
                 self._report = _report(session.interrupted, session.counts)
         finally:
             self._lock.release()
+
+
+class _InterimFailed(BaseException):
+    """The error of an interim callback on its way out: no handler of a refused step may take it for its own."""
 
 
 class _Exclusive:
@@ -761,7 +767,6 @@ class _Session:
         self.model = model
         self.tolerance = tolerance
         self.interrupted = None
-        self.failed = None                       # what carries an interim callback's error past handlers of refusals
         self.counts = {kind: [0, 0, 0] for kind in KINDS}
         self.switches = _switches()
         self.settings = _callback_settings()
@@ -785,17 +790,15 @@ class _Session:
                     or self.model is not None and self.model.tolerance is not self.tolerance):
                 self.interrupted = "the cancellation callback changed a planning setting"
 
-    def _send_interim(self):
+    def _send_interim(self, interim):
         """Called after a stored step; looks at the clock only, except once in a while."""
-        interim = callback, seconds, due = self.store._interim
+        callback, seconds, due = interim
         if time.monotonic() >= due:
             data = self.store._bytes()
             try:
                 self.poll(lambda: (callback(data), False)[1])
             except Exception as error:
-                if self.failed is None:
-                    raise
-                raise self.failed(error) from None
+                raise _InterimFailed(error) from None
             if self.store._interim is interim:                   # else the callback has replaced itself
                 self.store._interim = callback, seconds, time.monotonic() + seconds
 
@@ -830,8 +833,9 @@ class _Session:
             except (_Unaudited, MemoryError):
                 pass
             counts[2] += stored
-            if stored and self.store._interim is not None:
-                self._send_interim()
+            interim = self.store._interim        # read once: another thread may take it away
+            if stored and interim is not None:
+                self._send_interim(interim)
         return result
 
     # operand digests, once per call ------------------------------------------------------------------------

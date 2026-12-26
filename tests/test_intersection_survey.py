@@ -369,3 +369,94 @@ def test_no_interim_steps_without_a_stored_step():
     store.send_interim(calls.append, 0)
     plan_intersections(model, operands(model), policy=POLICY, reuse=store)
     assert calls == []
+
+
+def sagging(model, up=0.):
+    """A patch with a straight outline at z = 1 and its middle at z = -1, or ``up`` higher."""
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    knots, at = (0., 0., 0., 1., 1., 1.), (-1., 0., 1.)
+    surface = NurbsSurface(2, 2, knots, knots, tuple(tuple((x, y, up + (-7. if x == y == 0. else 1.)) for y in at) for x in at))
+    chart = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
+    corners = model.add_points([surface.evaluate(*place) for place in chart])
+    return model.add_face([model.add_curve(corners[i - 1], corners[i], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
+
+
+@pytest.mark.parametrize("other", ["plate", "patch", "pipe"])
+def test_a_patch_that_bulges_past_its_outline_is_named(other):
+    model = GeometryModel()
+    patch = sagging(model)
+    if other == "patch":
+        second = sagging(model, -.6)
+    elif other == "plate":
+        second = plate(model, (-.9, -.125, 0), (1.8, 0, 0), (0, .25, 0))
+    else:
+        second = model.extrude(ring(model, .3, -.5), (0, 0, .7))[0]
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert (("face", patch), ("face", second)) in {item.operands for item in survey.refused}
+
+
+def test_a_refused_axis_hides_no_contact_of_another_one_of_the_same_beam():
+    from anygeometry.nurbs import NurbsCurve
+    model = GeometryModel()
+    pipe = model.extrude(ring(model, .5, -1), (0, 0, 2))
+    start, end, last = model.add_points(((.8, .3, 0), (.2, .3, 0), (.9, .3, .4)))
+    shared = model.add_line(start, end)
+    bent = model.add_curve(end, last, NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((.2, .3, 0), (.5, .3, .4), (.9, .3, .4))))
+    one, both = model.add_member([shared]), model.add_member([shared, bent])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    found, = survey.contacts
+    assert found.position == pytest.approx((.4, .3, 0)) and {member for member, _ in found.member_parameters} == {one, both}
+    assert survey.refused and {item.operands[0] for item in survey.refused} == {("member", both)}
+    assert {item.operands[1][1] for item in survey.refused} <= set(pipe)
+
+
+def test_operands_are_read_before_the_settings_of_the_call():
+    model, before = box(), np.geterr()
+    store = IntersectionReuse()
+
+    def handles():
+        np.seterr(divide="raise")
+        yield from operands(model)
+    try:
+        survey_intersections(model, handles(), policy=POLICY, reuse=store)
+    finally:
+        np.seterr(**before)
+    assert len(store)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert store.report.face_pair.reused == 0                         # those steps belong to the other setting
+
+
+def test_an_interim_callback_can_be_taken_away_by_another_thread(monkeypatch):
+    model, store, sent = box(), IntersectionReuse(), []
+    from anygeometry import intersection_reuse
+    send = intersection_reuse._Session._send_interim
+
+    def raced(session, *given):
+        session.store.send_interim(None)
+        return send(session, *given)
+    monkeypatch.setattr(intersection_reuse._Session, "_send_interim", raced)
+    store.send_interim(sent.append, 0)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_the_error_of_an_interim_callback_reaches_the_caller_as_it_is(run):
+    model, store, error = box(), IntersectionReuse(), ag.GeometryError("not a refusal")
+
+    def callback(_data):
+        raise error
+    store.send_interim(callback, 0)
+    with pytest.raises(ag.GeometryError) as caught:
+        run(model, operands(model), policy=POLICY, reuse=store)
+    assert caught.value is error
+
+
+def test_the_survey_and_the_plan_know_each_others_steps():
+    model, kinds = box(), ("face_pair", "axis_face", "arrangement")
+    for first, second in ((plan_intersections, survey_intersections), (survey_intersections, plan_intersections)):
+        store = IntersectionReuse()
+        first(model, operands(model), policy=POLICY, reuse=store)
+        second(model, operands(model), policy=POLICY, reuse=store)
+        counts = [getattr(store.report, kind) for kind in kinds]
+        assert all(count.reused and not count.calculated for count in counts)
