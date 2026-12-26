@@ -381,6 +381,19 @@ def test_supports_hold_floats_and_a_plain_kind():
     assert type(QuadricSupport(named, (0, 0, 0), (0, 0, 1), 3, -1).kind) is str and QuadricSupport(named, (0, 0, 0), (0, 0, 1), 3, -1).kind == "cone"
 
 
+def test_a_curve_of_two_cylinders_holds_floats_however_it_is_made():
+    """The numbers of a review: with this radius in single precision the curve and the cone do not meet."""
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.quadric_events import curve_quadric_roots
+    single = np.float32(1.1)
+    curve = CylinderIntersectionCurve(Cylinder((0, 0, 0), (0, 0, 1), (1, 0, 0), .8, 2.), Cylinder((0, 0, 0), (1, 0, 0), (0, 1, 0), float(single), 2.), .1, .9, 1)
+    other = replace(curve, second=replace(curve.second, radius=single, origin=(0, 0, 0)))
+    assert other == curve and type(other.second.radius) is float and {type(x) for x in other.second.origin} == {float}
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.5, .5, 1.5)
+    quadric_events._MEMO.clear(); one = curve_quadric_roots(other, cone, tolerance=1e-9)
+    quadric_events._MEMO.clear(); assert repr(one) == repr(curve_quadric_roots(curve, cone, tolerance=1e-9)) and len(one) == 1
+
+
 _STEP = 2**-21
 _PATHS = {"integers": (BezierPath, int, ((-5, 0, 1), (-4, 0, 2), (-3, 0, 3)), (1., 0., 0.)),
           "single floats": (BezierPath, np.float32, ((-5, 0, 1), (-4 + _STEP, 0, 2 + _STEP), (-3, 0, 3)), (1., 0., 0.)),

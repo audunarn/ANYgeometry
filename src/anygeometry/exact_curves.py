@@ -374,6 +374,12 @@ class _CylinderSupport:
     start_angle: float
     sweep_angle: float
 
+    def __post_init__(self):
+        # equal numbers of another type (1 == 1.0) round differently, and equal curves share what memos remember
+        for name in self.__dataclass_fields__:
+            value = getattr(self, name)
+            object.__setattr__(self, name, tuple(map(float, value)) if isinstance(value, tuple) else float(value))
+
     @classmethod
     def from_surface(cls, surface):
         if isinstance(surface, cls):
