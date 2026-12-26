@@ -68,6 +68,7 @@ def survey_intersections(model, operands, *, policy, reuse=None):
     from .preparation_epochs import _epoch_plan_required
 
     policy = _policy(policy)
+    faces, members = _operand_ids(model, operands)       # the caller's code, so before any setting is read
     if resolve_planning_mode(policy) != "exact" or _active_context() is not None or _epoch_plan_required(model):
         raise GeometryError("an intersection survey needs the default exact route")
     if policy.max_predicates is not None or policy.max_candidate_pairs is not None:
@@ -77,7 +78,6 @@ def survey_intersections(model, operands, *, policy, reuse=None):
     elif type(reuse) is not IntersectionReuse:
         raise GeometryError("reuse must be an IntersectionReuse or None")
     seam = resolve_seam_policy(policy)
-    faces, members = _operand_ids(model, operands)       # the caller's code, so before the session reads the settings
     reuse._opened()
     try:
         with root_isolation_memo():
@@ -142,9 +142,9 @@ def _survey(model, faces, members, policy, seam_policy, session):
             if cancelled:
                 raise _Cancelled
 
+    # The model is read here, before the first poll: a callback may open a transaction, edit and roll back.
     domains, corners, boxes = {}, {}, {}
     for face in faces:
-        check()
         try:
             domain = MaterialDomain.from_model(model, face)
             boxes[face] = _domain_bounds(domain)
@@ -159,6 +159,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 boxes[face] = np.min(points, axis=0), np.max(points, axis=0)
     lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
     boxes.update({face: _reach(domain, boxes[face]) for face, domain in domains.items()})    # tolerances: as planned
+    axes = _axes(model, members, refuse) if policy.member_face_connections else {}
+    check()
     length, area = model.tolerance.effective_length, model.tolerance.effective_area
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
     face_contacts = []
@@ -208,9 +210,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
                     except _REFUSALS as error:
                         refuse(error, ("face", first), ("face", second))
 
-    contacts = _member_contacts(
-        model, members, domains, corners, boxes, lengths, traces, points, session, check, refuse) \
-        if policy.member_face_connections else ()
+    contacts = _member_contacts(model, axes, domains, corners, boxes, lengths, traces, points, session, check, refuse)
 
     arrangements, loose = [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}
@@ -238,10 +238,28 @@ def _survey(model, faces, members, policy, seam_policy, session):
                               tuple(face_contacts), tuple(refused.values()))
 
 
-def _member_contacts(model, members, domains, corners, boxes, lengths, traces, points, session, check, refuse):
+def _axes(model, members, refuse):
+    """The axes of the beams: edge id -> (its beams, its curve, its box)."""
+    from .arrangement_geometry import freeze_edge
+    owned = {}
+    for use in model.member_edge_uses.values():
+        if use.member_id in members:
+            owned.setdefault(use.edge_id, set()).add(use.member_id)
+    axes = {}
+    for edge in sorted(owned):
+        owners = tuple(sorted(owned[edge]))
+        try:
+            curve = freeze_edge(model, edge)
+            axes[edge] = owners, curve, curve.bounds()
+        except _REFUSALS as error:
+            for member in owners:
+                refuse(error, ("member", member))
+    return axes
+
+
+def _member_contacts(model, axes, domains, corners, boxes, lengths, traces, points, session, check, refuse):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
     and one face at a time."""
-    from .arrangement_geometry import freeze_edge
     from .curved_intersections import edge_clear_of_face
     from .material_arrangement import ArrangementPath, ArrangementPoint
     from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters
@@ -267,22 +285,14 @@ def _member_contacts(model, members, domains, corners, boxes, lengths, traces, p
         if hits is None:
             traces[face].extend([ArrangementPath(part, edge, (face,), False, owners) for part in parts])
             return
-        found = [MemberPointContact(face, position, _member_parameters(model, edge, at, selected), (edge,), tolerance)
+        found = [MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance)
                  for at, position in hits]
         contacts.extend(found)
         points[face].extend([ArrangementPoint(contact.position, owners) for contact in found])
 
-    selected = set(members)
-    owned = {}
-    for use in model.member_edge_uses.values():
-        if use.member_id in selected:
-            owned.setdefault(use.edge_id, set()).add(use.member_id)
-    for edge in sorted(owned):
-        owners = tuple(sorted(owned[edge]))
+    for edge, (owners, curve, (lo, hi)) in axes.items():
         check()
         try:
-            curve = freeze_edge(model, edge)
-            lo, hi = curve.bounds()
             extent = np.linalg.norm(hi - lo)     # the planner's number types: a stored step is found by them
             near = range(len(order))
             if type(model.tolerance) is TolerancePolicy and order:       # it does not decrease with the extent

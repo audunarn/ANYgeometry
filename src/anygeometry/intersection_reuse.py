@@ -148,7 +148,7 @@ class IntersectionReuse:
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
         self._report = _report()
-        self._interim = None                     # (callback, seconds, time of the next call)
+        self._interim = None                     # an _Interim
 
     max_bytes = property(lambda self: self._max_bytes)
     size_bytes = property(lambda self: self._size)
@@ -184,11 +184,11 @@ class IntersectionReuse:
 
         It is called when a step was stored and ``seconds`` have passed since the last time, or since this method was
         called; so a calculation that is stopped loses little more than that. It runs in the planning thread. What it
-        raises ends the planning call. Like a cancellation callback, one that changes a planning setting ends reuse
-        for that call. ``None`` takes the callback away."""
+        raises ends the planning call, and so does a planning setting that it changes. ``None`` takes the callback
+        away."""
         if callback is not None and not (callable(callback) and math.isfinite(seconds) and seconds >= 0):
             raise GeometryError("send_interim needs a callable and a finite number of seconds")
-        self._interim = None if callback is None else (callback, seconds, time.monotonic() + seconds)
+        self._interim = None if callback is None else _Interim(callback, seconds)
 
     @classmethod
     def from_bytes(cls, data):
@@ -272,6 +272,17 @@ class IntersectionReuse:
                 self._report = _report(session.interrupted, session.counts)
         finally:
             self._lock.release()
+
+
+class _Interim:
+    """A registered interim callback. A new registration is a new object, so a call that still runs cannot revive it."""
+
+    def __init__(self, callback, seconds):
+        self.callback, self.seconds = callback, seconds
+        self.wait()
+
+    def wait(self):
+        self.due = time.monotonic() + self.seconds
 
 
 class _InterimFailed(BaseException):
@@ -792,15 +803,15 @@ class _Session:
 
     def _send_interim(self, interim):
         """Called after a stored step; looks at the clock only, except once in a while."""
-        callback, seconds, due = interim
-        if time.monotonic() >= due:
+        if time.monotonic() >= interim.due:
             data = self.store._bytes()
             try:
-                self.poll(lambda: (callback(data), False)[1])
+                self.poll(lambda: (interim.callback(data), False)[1])
             except Exception as error:
                 raise _InterimFailed(error) from None
-            if self.store._interim is interim:                   # else the callback has replaced itself
-                self.store._interim = callback, seconds, time.monotonic() + seconds
+            if self.interrupted is not None:                     # the steps before and after would not fit together
+                raise _InterimFailed(GeometryError("the interim callback changed a planning setting"))
+            interim.wait()
 
     def _key(self, kind, **parts):
         digest = hashlib.sha256(self.environment + kind.encode())

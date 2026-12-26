@@ -254,16 +254,17 @@ def test_interim_steps_are_sent_by_the_clock_and_only_new_ones(monkeypatch):
             store.send_interim(*wrong)
 
 
-def test_an_interim_callback_that_changes_a_planning_setting_ends_reuse():
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_an_interim_callback_that_changes_a_planning_setting_ends_the_call(run):
     model, store = box(), IntersectionReuse()
-    expected = plan_intersections(model, operands(model), policy=POLICY)
     before = np.geterr()
     store.send_interim(lambda data: np.seterr(invalid="ignore", divide="raise"), 0)
     try:
-        plan = plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+        with pytest.raises(ag.GeometryError, match="interim callback changed a planning setting"):
+            run(model, operands(model), policy=POLICY, reuse=store)
     finally:
         np.seterr(**before)
-    assert "callback" in store.report.declined and plan == expected and len(store) == 1
+    assert "callback" in store.report.declined and len(store) == 1
 
 
 # --- callbacks that fail, change settings or edit the model -------------------------------------------------
@@ -427,17 +428,64 @@ def test_operands_are_read_before_the_settings_of_the_call():
     assert store.report.face_pair.reused == 0                         # those steps belong to the other setting
 
 
-def test_an_interim_callback_can_be_taken_away_by_another_thread(monkeypatch):
-    model, store, sent = box(), IntersectionReuse(), []
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_an_interim_callback_can_be_taken_away_by_another_thread(monkeypatch, when):
     from anygeometry import intersection_reuse
-    send = intersection_reuse._Session._send_interim
+    model, store, sent = box(), IntersectionReuse(), []
+    send, poll = intersection_reuse._Session._send_interim, intersection_reuse._Session.poll
 
-    def raced(session, *given):
-        session.store.send_interim(None)
+    def raced_send(session, *given):
+        if when == "before":
+            store.send_interim(None)
         return send(session, *given)
-    monkeypatch.setattr(intersection_reuse._Session, "_send_interim", raced)
+
+    def raced_poll(session, callback):
+        try:
+            return poll(session, callback)
+        finally:
+            store.send_interim(None)
+    monkeypatch.setattr(intersection_reuse._Session, "_send_interim", raced_send)
+    if when == "after":
+        monkeypatch.setattr(intersection_reuse._Session, "poll", raced_poll)
     store.send_interim(sent.append, 0)
     plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert len(sent) == 1 and store._interim is None
+
+
+@pytest.mark.parametrize("opened", range(1, 8))
+def test_a_callback_that_edits_and_rolls_back_hides_nothing(opened):
+    model, _deck, _wall = deck_and_wall()
+    beam(model, (.5, -.5, -1), (.5, .5, 1.5))
+    whole = survey_intersections(model, operands(model), policy=POLICY)
+    corners, open_transaction, polls = [i for i in model.vertices if model.vertex_position(i)[1] == 0.], [], []
+
+    def callback():
+        polls.append(1)
+        if len(polls) == opened:
+            open_transaction.append(model.transaction())
+            open_transaction[0].__enter__()
+            for corner in corners:
+                x, _, z = model.vertex_position(corner)
+                model.move_point(corner, x, 4., z)
+        elif len(polls) == opened + 1:
+            error = RuntimeError("roll back")
+            open_transaction[0].__exit__(RuntimeError, error, None)
+        return False
+    survey = survey_intersections(model, operands(model), policy=IntersectionBatchPolicy(cancellation_check=callback))
+    assert len(polls) > opened and (survey.arrangements, survey.contacts, survey.refused) == (
+        whole.arrangements, whole.contacts, whole.refused)
+
+
+def test_operands_are_read_before_the_seam_policy(monkeypatch):
+    from test_intersection_reuse import _heave_plate
+    monkeypatch.setenv("ANYGEOMETRY_SEAM_POLICY", "baseline")
+    model = _heave_plate()
+
+    def handles():
+        monkeypatch.setenv("ANYGEOMETRY_SEAM_POLICY", "ring_split")
+        yield from operands(model)
+    survey = survey_intersections(model, handles(), policy=POLICY)
+    assert survey.arrangements == plan_intersections(model, operands(model), policy=POLICY).arrangements
 
 
 @pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
