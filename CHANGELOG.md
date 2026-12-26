@@ -17,6 +17,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   `plan_imprint` follow: such a pair is `CROSS` where it was `UNCLASSIFIED`. Where the crossing runs through the start
   of a closed section curve the query raises "wrapped or noncontiguous native query component needs a composite curve
   definition", as it already did for small models.
+- **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
+  processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
+  exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
+  [General intersection contract](docs/general_intersections.md#planning-with-several-processes).
 - **Changed result:** `derivative`, `chart_derivative` and `chart_derivative_witness` of a NURBS x NURBS intersection
   curve (`NurbsSurfaceIntersectionCurve`) follow the curve. Speeds were taken from the middle of the box in which each
   station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases

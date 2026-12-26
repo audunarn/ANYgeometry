@@ -27,6 +27,7 @@ from .batch_intersections import (
     set_prepared_face_corners,
 )
 from .intersection_reuse import IntersectionReuse, IntersectionReuseRefused
+from .intersection_shares import share_intersection_steps
 from .intersection_survey import IntersectionSurvey, RefusedIntersection, survey_intersections
 from .source_tensor_chart import source_tensor_chart
 from .trimmed_charts import (
@@ -390,6 +391,7 @@ __all__ = [
     "IntersectionReuseRefused",
     "IntersectionSurvey",
     "RefusedIntersection",
+    "share_intersection_steps",
     "survey_intersections",
     "IntersectionPlan",
     "IntersectionApplication",
