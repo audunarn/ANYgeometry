@@ -5,7 +5,9 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Fixed:** a path or a tolerance of integers or single floats, given directly (models hold floats), could leave its answer for the equal
-  path of floats. `QuadricSupport` keeps all its numbers as floats and its kind as a plain string.
+  path of floats. `QuadricSupport` and the supports of a `CylinderIntersectionCurve` keep all their numbers as floats, and the
+  kind as a plain string. Only a curve whose support was rebuilt with numbers of another type is affected: its plan has another
+  `content_checksum`, and a packet of it from before is refused.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
