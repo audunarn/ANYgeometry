@@ -416,6 +416,30 @@ def test_a_path_of_other_numbers_leaves_nothing_for_the_equal_path_of_floats(nam
     assert repr(curve_quadric_roots(floats, cone, tolerance=1e-9)) == repr(expected) and len(quadric_events._MEMO) == 1
 
 
+@pytest.mark.parametrize("certify", [True, False])
+@pytest.mark.parametrize("number", [2 ** 53, 2 ** 53 + 1])
+def test_a_cylinder_curve_with_a_tuple_of_another_type_leaves_nothing_for_the_equal_one(number, certify):
+    """The numbers of a review: NumPy reads other numbers from such a tuple than those it is compared with."""
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+    from anygeometry.quadric_events import curve_quadric_roots
+
+    class Shifted(tuple):
+        def __array__(self, dtype=None, copy=None):
+            return np.asarray(tuple(self), dtype=dtype or float) + (0., 0., 100.)
+
+        def __add__(self, other):
+            return np.asarray(self) + other
+
+    base = CylinderIntersectionCurve(Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .8, 2.), Cylinder((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1.1, 2.), .1, .9, 1)
+    plain, shifted = (replace(base, first=replace(base.first, origin=origin)) for origin in ((number, 0., 0.), Shifted((float(2 ** 53), 0., 0.))))
+    assert plain == shifted and type(shifted.first.origin) is Shifted
+    ask = lambda curve: curve_quadric_roots(curve, cone, tolerance=1e-9, certify_roots=certify)
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1.5, .5, 1.5)
+    quadric_events._MEMO.clear(); ask(shifted); assert not quadric_events._MEMO
+    ask(plain); assert len(quadric_events._MEMO) == 1
+    assert arrangement_geometry.of_floats(plain) and not arrangement_geometry.of_floats(shifted)
+
+
 def test_a_tolerance_of_another_type_leaves_nothing_for_the_equal_float():
     """The numbers of a review: with the tolerance in single precision this spline does not lie on the cone."""
     from anygeometry.quadric_events import curve_quadric_roots

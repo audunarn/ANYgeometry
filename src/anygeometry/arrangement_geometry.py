@@ -75,10 +75,14 @@ def _segment_clear_of_box(p, q, lo, hi):
 
 
 def of_floats(curve):
-    """Whether a path has binary64 numbers only; ``True`` for the other curves, which convert theirs.
+    """Whether a path has binary64 numbers only; ``True`` for the other curves, which convert theirs, but not for a cylinder
+    curve with a tuple of a type of its own, from which NumPy may read other numbers than those that are compared.
 
     Paths keep the numbers they are given and calculate in their type, so an equal path of integers or single floats
     has other points. A memo must not remember such a path: its answer would be given for the equal one of floats."""
+    if type(curve) is CylinderIntersectionCurve:
+        return all(type(value) is tuple for support in (curve.first, curve.second)
+                   for value in (support.origin, support.axis, support.radial_direction))
     points = curve.controls if type(curve) is BezierPath else (curve.start, curve.end) if type(curve) is LinePath else ()
     return all(type(number) in (float, np.float64) for point in points for number in point)
 
