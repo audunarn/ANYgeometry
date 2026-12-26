@@ -1,6 +1,7 @@
 """``closest_point_normals`` gives the bits of ``project_to_face`` and ``face_normal`` for one position, or no answer."""
 
 import math
+import warnings
 from dataclasses import replace
 
 import numpy as np
@@ -43,8 +44,11 @@ def plate(scale=1.0, tilt=0.4, hole=True):
     return model, face, points
 
 
-def tube(**options):
+def tube(angle=0.0, **options):
     model, face, world = panel(**options)
+    # ``start`` of the panel turns the radial direction; ``angle`` is the start angle that the chart itself stores.
+    surface = replace(model.faces[face].surface, start_angle=angle)
+    model._faces[face] = replace(model.faces[face], surface=surface)
     rng = np.random.default_rng(5)
     at = rng.uniform((0.1, 0.2, 0.9), (1.6, 1.8, 1.1), (400, 3))
     return model, face, np.array([world(*row) for row in at])
@@ -82,7 +86,7 @@ def test_plate_normals_are_those_of_the_single_calls(scale, hole):
 
 @pytest.mark.parametrize("options", (
     {}, {"tilt": 0.7, "origin": (12.3, -4.5, 6.7)}, {"start": 0.9}, {"sweep": -math.tau}, {"radius": 40.0},
-    {"pieces": (3, 2), "tilt": 1.1}))
+    {"pieces": (3, 2), "tilt": 1.1}, {"angle": 0.4}, {"angle": -2.5, "sweep": -math.tau}))
 def test_trimmed_cylinder_normals_are_those_of_the_single_calls(options):
     model, face, points = tube(**options)
     assert check(model, face, points) > 100         # nothing was asked before: the function makes the boxes itself
@@ -130,7 +134,9 @@ def test_other_faces_and_models_are_left_to_the_single_calls(monkeypatch):
     assert not closest_point_normals(part, quarter, [(.7, .7, 1.), (.9, .1, 2.)])[1].any()
 
     model, face, points = plate()
-    model.__class__ = type("Own", (GeometryModel,), {})
+    def refuse(self, face_id):
+        raise GeometryError("restricted")
+    model.__class__ = type("Own", (GeometryModel,), {"_require_face": refuse})
     assert not closest_point_normals(model, face, points)[1].any()
     model.__class__ = GeometryModel
     assert closest_point_normals(model, face, points)[1].any()
@@ -144,6 +150,44 @@ def test_reported_operations_are_left_to_the_single_calls():
     points[0] = 1.7e308 * np.sign(model.faces[face].surface.radial_direction)       # its products overflow
     with np.errstate(all="ignore"):
         assert not closest_point_normals(model, face, points)[1].any()
+
+
+@pytest.mark.parametrize("kind", ("plate", "tube"))
+@pytest.mark.parametrize("over", ("ignore", "warn", "raise"))
+def test_a_position_whose_distance_overflows_is_left_to_the_single_call(kind, over):
+    if kind == "plate":
+        model = GeometryModel()
+        face = model.add_plate(model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))))
+        model.set_face_surface(face, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+        inside = np.array([(.5, .5, 1e200), (.5, .5, 1.0)])
+        assert closest_point_normals(model, face, inside[1:])[1].all()
+    else:
+        model, face, points = tube()                # no boxes yet: the far position would be asked first
+        inside = np.array([(1e200, 1e200, 1.0), (math.cos(1), math.sin(1), 1.0)])
+    with np.errstate(over=over), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert not closest_point_normals(model, face, inside)[1][0]
+
+
+def test_input_is_read_as_by_the_single_call():
+    for model, face, points in (plate(), tube()):
+        whole, known = closest_point_normals(model, face, points)
+        for name in (np.int64(face), np.array(face)):
+            made, sure = closest_point_normals(model, name, points)
+            assert made.tobytes() == whole.tobytes() and np.array_equal(sure, known)
+        with pytest.raises(GeometryError):
+            closest_point_normals(model, 999, points)
+        assert not closest_point_normals(model, face, points + 0j)[1].any()     # the single call warns
+
+
+def test_an_explicit_chart_decides_the_normal():
+    model, face, points = plate(hole=False)
+    surface = model.faces[face].surface
+    model.set_face_parameterization(face, Plane(surface.origin, surface.v_vector, surface.u_vector))
+    assert check(model, face, points) > 200
+    index = int(np.flatnonzero(closest_point_normals(model, face, points)[1])[0])
+    normal = closest_point_normals(model, face, points)[0][index]
+    assert np.dot(normal, np.cross(surface.u_vector, surface.v_vector)) < 0
 
 
 @pytest.mark.parametrize("asked", (0, 1, 50))
