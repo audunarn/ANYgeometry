@@ -4,6 +4,21 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** `derivative`, `chart_derivative` and `chart_derivative_witness` of a NURBS x NURBS intersection
+  curve (`NurbsSurfaceIntersectionCurve`) follow the curve. Speeds were taken from the middle of the box in which each
+  station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases
+  speeds were up to 9 % and rates on the second chart up to 12 % wrong, without a warning, and an area inside such a
+  curve up to 0.8 %. The stations are now narrowed first. A derivative that is not known to 2**-40 of its largest
+  component is refused; in the measured cases the error was at most 2e-16 of the length of the vector,
+  and 2e-14 for the advisory witness.
+- **Changed result:** the same derivatives at the stations between segments, where the speed jumps. All three give the
+  next segment of the stored curve, and at the end of a piece the last segment that belongs to it. An edge that ended
+  at such a station had the speed of the segment after its end, and `chart_derivative` gave a value between the two
+  sides. A float that is the rounded value of a station, as `breakpoints()` gives them, is read as that station by
+  these methods; the side depended on the way it was rounded. Only 0 and 1 are always the ends of the piece. The bounds
+  read a float as it is. Points, chart positions, bounds and saved curves are unchanged. A derivative
+  moves by about as much as it was wrong: one that was right to rounding is the same or differs in the last bits. The
+  certified intervals of `chart_derivative_bounds` were and are true; they are as wide as before.
 - **Added:** `closest_point_normals(model, face_id, points)` gives the unit normals at the closest points of many positions
   in one call, bit for bit those of `project_to_face` and `face_normal` for one position, and says for which positions.
   It answers feet inside a `Plane` face and inside a trimmed full-turn `Cylinder` face; everything else, and every
