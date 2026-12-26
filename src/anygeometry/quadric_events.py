@@ -108,6 +108,9 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
                 _MEMO.pop(next(iter(_MEMO)), None)          # oldest first: plans are local in time
             _MEMO[entry] = result
 
+    from .arrangement_geometry import of_floats
+    if not of_floats(curve):                    # an equal path of floats has other points: remember nothing
+        return solve(certify_roots=certify_roots)
     if not certify_roots:
         key = ((curve, quadric, tolerance, contexts) if authored is None
                else (curve, quadric, tolerance, authored, contexts))

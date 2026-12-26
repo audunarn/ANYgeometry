@@ -74,6 +74,15 @@ def _segment_clear_of_box(p, q, lo, hi):
     return False
 
 
+def of_floats(curve):
+    """Whether a path has binary64 numbers only; ``True`` for the other curves, which convert theirs.
+
+    Paths keep the numbers they are given and calculate in their type, so an equal path of integers or single floats
+    has other points. A memo must not remember such a path: its answer would be given for the equal one of floats."""
+    points = curve.controls if type(curve) is BezierPath else (curve.start, curve.end) if type(curve) is LinePath else ()
+    return all(type(number) in (float, np.float64) for point in points for number in point)
+
+
 _IDENTITY_ROWS = ((1., 0., 0., 0.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
 
 
@@ -667,6 +676,8 @@ def _curve_pair_clear(first, second, tolerance):
     kinds = (LinePath, EllipticArc, BezierQuadricCurve, CylinderIntersectionCurve)
     if type(first) not in kinds or type(second) not in kinds or (type(first) is LinePath and type(second) is LinePath):
         return False
+    if not (of_floats(first) and of_floats(second)):
+        return False
     if type(first) is LinePath and type(second) in (BezierQuadricCurve, CylinderIntersectionCurve):
         return False
     if type(second) is LinePath and type(first) in (BezierQuadricCurve, CylinderIntersectionCurve):
@@ -799,14 +810,9 @@ class LinePath:
 class BezierPath:
     controls: tuple
 
-    def _floats(self):
-        """The control points, never as an array of integers: that would cut off every point of the curve."""
-        controls = np.asarray(self.controls)
-        return controls.astype(float) if controls.dtype.kind in "biu" else controls
-
     def evaluate(self, parameters):
         t = np.asarray(parameters, dtype=float)
-        work = np.broadcast_to(self._floats(), t.shape+np.shape(self.controls)).copy()
+        work = np.broadcast_to(self.controls, t.shape+np.shape(self.controls)).copy()
         for size in range(len(self.controls)-1, 0, -1):
             work[..., :size, :] = ((1-t[..., None, None])*work[..., :size, :]
                                    + t[..., None, None]*work[..., 1:size+1, :])
@@ -818,7 +824,7 @@ class BezierPath:
         return BezierPath(tuple(map(tuple, (len(self.controls)-1)*np.diff(self.controls, axis=0)))).evaluate(parameters)
 
     def _split(self, t):
-        work = self._floats().copy()
+        work = np.asarray(self.controls).copy()
         origin = work[0].copy()
         work -= origin
         left, right = [work[0].copy()], [work[-1].copy()]

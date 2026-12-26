@@ -319,9 +319,10 @@ class QuadricSupport:
                 raise GeometryError("a general quadric needs a finite 3x3 matrix")
             object.__setattr__(self, "matrix", matrix)
             object.__setattr__(self, "linear", _vec(self.linear, "quadric linear term"))
-        else:                                   # unused, but part of the comparison: 0 == 0.0
-            for name in ("matrix", "linear", "u_vector", "v_vector"):
-                object.__setattr__(self, name, tuple(map(float, getattr(self, name))))
+        # unused fields too are part of the comparison, and 0 == 0.0: equal supports must be the same to a memo
+        for name in ("matrix", "linear", "u_vector", "v_vector"):
+            object.__setattr__(self, name, tuple(map(float, getattr(self, name))))
+        object.__setattr__(self, "kind", str(self.kind))
         object.__setattr__(self, "constant", float(self.constant))
 
     def numbers(self):

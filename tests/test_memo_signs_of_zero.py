@@ -3,6 +3,7 @@
 ``0.0 == -0.0``: equal supports can differ in the signs of their zeros, and cuts hold the supports of their plan.
 """
 from dataclasses import fields, is_dataclass, replace
+from fractions import Fraction
 import functools
 import itertools
 import json
@@ -365,22 +366,34 @@ def test_two_webs_on_one_plane_keep_their_own_zeros():
     assert seen[0] == seen[1] and len(seen[0]) == 2
 
 
-def test_whole_numbers_and_floats_give_the_same_supports_and_answers():
-    """``1 == 1.0`` too: an equal support or curve of whole numbers must not leave another value in a memo."""
-    from anygeometry.quadric_events import curve_quadric_roots
+def test_supports_hold_floats_and_a_plain_kind():
+    """``1 == 1.0`` too: an equal support of other numbers must not leave another value in a memo."""
     whole = [RuledSupport((0, 0, -1), (0, 0, 1), (1, 0, 0), 2, 1), EllipticRuledSupport((0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1)),
-             BezierRuledSupport(((-1, 0, 0), (0, 1, 0), (1, 0, 0)), (0, 0, 2)), QuadricSupport("plane", (0, 0, 0), (0, 0, 1), constant=0),
+             BezierRuledSupport(((-1, 0, 0), (0, 1, 0), (1, 0, 0)), (0, 0, 2)), PlaneRuledSupport((0, 0, 0), (1, 0, 0), (0, 1, 0), 0, 2),
+             QuadricSupport("plane", (0, 0, 0), (0, 0, 1), matrix=(0,) * 9, linear=(0,) * 3, u_vector=(1, 0, 0), constant=0),
              QuadricSupport("cone", (0, 0, 0), (0, 0, 1), radius=1, slope=1, constant=0),
-             PlaneRuledSupport((0, 0, 0), (1, 0, 0), (0, 1, 0), 0, 2), QuadricSupport("plane", (0, 0, 0), (0, 0, 1), matrix=(0,) * 9, linear=(0,) * 3, u_vector=(1, 0, 0))]
+             replace(QuadricSupport.sphere((0, 0, 0), 1), u_vector=(0, 1, Fraction(0)))]
     for support in whole:
         assert {type(number) for number in support.numbers()} == {float}, support
+    assert type(QuadricSupport(np.str_("cylinder"), (0, 0, 0), (0, 0, 1), 1).kind) is str
 
-    controls = ((-5, 0, 1), (-4, 0, 2), (-2, 1, 3)); path, floats = BezierPath(controls), BezierPath(tuple(tuple(map(float, row)) for row in controls))
-    at = np.linspace(0., 1., 7)
-    for one, other in ((path, floats), (path.subcurve(.25, .75), floats.subcurve(.25, .75)), (path.subcurve(1, 0), floats.subcurve(1, 0))):
-        assert one.evaluate(at).tobytes() == other.evaluate(at).tobytes() and one.derivative(at).tobytes() == other.derivative(at).tobytes()
-    cone = QuadricSupport("cone", (0., 0., 0.), (0., 0., 1.), radius=3.5, slope=.25)
-    answers = []
-    for curve in (path, floats):
-        quadric_events._MEMO.clear(); answers.append(curve_quadric_roots(curve, cone, tolerance=1e-9))
-    assert repr(answers[0]) == repr(answers[1])
+
+_STEP = 2**-21
+_PATHS = {"integers": (BezierPath, int, ((-5, 0, 1), (-4, 0, 2), (-3, 0, 3)), (1., 0., 0.)),
+          "single floats": (BezierPath, np.float32, ((-5, 0, 1), (-4 + _STEP, 0, 2 + _STEP), (-3, 0, 3)), (1., 0., 0.)),
+          "unsigned integers": (lambda points: LinePath(*points), np.uint8, ((5, 0, 1), (3, 0, 3)), (-1., 0., 0.))}
+
+
+@pytest.mark.parametrize("name", _PATHS)
+def test_a_path_of_other_numbers_leaves_nothing_for_the_equal_path_of_floats(name):
+    """Such a path calculates in its own type, so it has other points than the path of floats that it is equal to."""
+    from anygeometry.quadric_events import curve_quadric_roots
+    make, kind, points, radial = _PATHS[name]
+    other = make(tuple(map(tuple, np.array(points, kind).tolist() if kind is int else np.array(points, kind))))
+    floats = make(tuple(tuple(map(float, point)) for point in points))
+    cone = Cone((0., 0., 0.), (0., 0., 1.), radial, 6 + 1e-12, 2 + 1e-12, 4.)
+    assert other == floats and hash(other) == hash(floats)
+    quadric_events._MEMO.clear(); expected = curve_quadric_roots(floats, cone, tolerance=1e-9)
+    quadric_events._MEMO.clear(); curve_quadric_roots(other, cone, tolerance=1e-9); curve_quadric_roots(other, cone, tolerance=1e-9, certify_roots=False)
+    assert not quadric_events._MEMO
+    assert repr(curve_quadric_roots(floats, cone, tolerance=1e-9)) == repr(expected) and len(quadric_events._MEMO) == 1

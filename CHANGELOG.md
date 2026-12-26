@@ -4,8 +4,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed:** a spline with whole numbers as control points (`BezierPath` made directly; models hold floats) was evaluated in
-  whole numbers, so its points were cut off. `QuadricSupport` keeps all its numbers as floats.
+- **Fixed:** a path of integers or single floats, made directly (models hold floats), could leave its answer for the equal
+  path of floats. `QuadricSupport` keeps all its numbers as floats and its kind as a plain string.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
