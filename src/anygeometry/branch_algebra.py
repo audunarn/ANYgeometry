@@ -367,7 +367,7 @@ def directrix_of(first):
 
 
 @lru_cache(maxsize=512)
-def _cached_poly_plan(first, second, zeros):
+def _cached_poly_plan(first, second, zeros=()):
     return PolyPlan(first, second)
 
 
