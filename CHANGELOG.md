@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `survey_intersections(model, operands, policy=...)` finds, for display only, every crossing it can in a
+  model whose plan is refused, and names the operands that it could not calculate. It is no plan and cannot be applied;
+  `plan_intersections` refuses as before. `IntersectionReuse.send_interim(callback, seconds)` gives out the finished
+  steps while a plan is calculated, so that a calculation that is stopped does not lose them. See
+  [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
 - **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See
