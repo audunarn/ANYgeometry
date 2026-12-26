@@ -36,15 +36,21 @@ Hidden inputs, one by one:
   Their caches are not: they hold answers that follow from the encoded fields. ``AngularLoop._reader`` is the exception,
   a mark of who has read the loop. It is no part of the key: it only decides whether a setup proof
   (``_angular_setup_proof``) is kept, and a domain that has such a proof is not audited.
-* A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are cones,
-  NURBS and extruded supports.
+* A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are NURBS
+  supports.
+* Cones, extruded supports and Bezier paths: all their attributes are encoded, but for the inversion tables of a Bezier
+  directrix, which follow from its control points (:func:`_record_types`).
+* The plans of a cone with a plane, and of a cone or an extruded support with another curved support, come from caches
+  that take ``0.0`` and ``-0.0`` for one number. If such a cache holds the plan of an equal pair with other signs of
+  zero, a calculation uses that one; the step is then calculated and not stored (:func:`_own_plan`).
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
-  (coplanar faces, neighbouring patches of one cylinder) is calculated with the model and not stored. The other three
+  (coplanar faces, patches of one cylinder or cone) is calculated with the model and not stored. The other three
   steps get no model.
 * The kernel's plan cache (``branch_algebra._cached_poly_plan``, 512 entries of the process): cuts of one plate with
   the patches of a pipe hold ONE quadric object from it, and the bytes of a plan show that. A reused cut takes the
   object from the same cache in the same order (:func:`_planned`), so it is shared as in a fresh plan, also when the
-  cache is full. One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other pairs
+  cache is full. Cuts of cones and curved extrusions are treated in the same way (``quadric_algebra._cached_plan``).
+  One case is left: a reused pair that has no cut does not enter the cache. If more than 512 other pairs
   of a pipe and a plate almost parallel to it lie between two patches of one pipe, such pairs among them, two cuts may
   hold two equal objects instead of one or the reverse. The bytes of the plan then differ from a full calculation; its
   values and the applied model do not (nothing reads that identity).
@@ -515,15 +521,16 @@ class _Record:
     caches: tuple = ()
     derived: tuple = ()                          # attributes outside the declaration, encoded where present
     result: bool = True
+    lazy: tuple = ()                             # caches outside the declaration, not encoded and not made
 
 
 @lru_cache(maxsize=1)
 def _record_types():
     """{exact class: :class:`_Record`}. A class whose declared fields are not the ones listed here is left out, so
     a field added later makes its values unaudited until it is reviewed."""
-    from . import (arrangement_geometry, branch_curves, cylinder_angular_lifts, exact_curves, exact_predicates,
-                   material_arrangement, plane_ruled, quadric_algebra, r4_angular_loop, r4_default_ordering,
-                   r4_native_partial_trim, r4_trim_membership, surfaces)
+    from . import (arrangement_geometry, branch_algebra, branch_curves, cylinder_angular_lifts, exact_curves,
+                   exact_predicates, extrusions, material_arrangement, plane_ruled, quadric_algebra, quadric_curves,
+                   r4_angular_loop, r4_default_ordering, r4_native_partial_trim, r4_trim_membership, surfaces)
     trim = "face_id support origin frame sides heights radius boundary_error lower_cap_via holes"
     listed = (
         (surfaces.Plane, "origin u_vector v_vector", "", "normal", False),
@@ -535,6 +542,19 @@ def _record_types():
         (exact_curves.CylinderIntersectionCurve,
          "first second start_angle sweep_angle branch parameterization transform reversal_of"),
         (plane_ruled.PlaneRuledSupport, "base directrix_vector ruling t0 length"),
+        (arrangement_geometry.BezierPath, "controls"),
+        (surfaces.Cone, "origin axis radial_direction radius_start radius_end height start_angle sweep_angle", "",
+         "_circumferential", False),
+        (surfaces.ExtrudedSurface, "directrix vector u_range v_range", "", "_vector _rate", False),
+        # _inversion, _inversion_one: tables for finding a parameter, made of ``_array`` when first asked for
+        (extrusions.BezierDirectrix, "controls", "", "_array origin normal", False, "_inversion _inversion_one"),
+        (extrusions.EllipseDirectrix, "center u_vector v_vector start_angle sweep_angle", "",
+         "_c _u _v origin normal", False),
+        (quadric_algebra.RuledSupport, "origin axis radial_direction radius slope"),
+        (quadric_algebra.EllipticRuledSupport, "origin u_vector v_vector axis"),
+        (branch_algebra.BezierRuledSupport, "controls direction"),
+        (quadric_curves.QuadricIntersectionCurve,
+         "first second start_angle sweep_angle branch parameterization transform"),
         (quadric_algebra.QuadricSupport,
          "kind origin axis radius slope matrix linear constant u_vector v_vector"),
         # _inversions: answers of ``inverse`` by point and tolerance
@@ -545,8 +565,8 @@ def _record_types():
         (material_arrangement.ArrangementCell, "outer holes"),
         (material_arrangement.MaterialArrangement, "face_id paths cells area world_tolerance native_area_tolerance "
          "support orientation certified"),
-        # The certificates of partial cylinders, only ever part of a key. Their caches hold enclosures and bound
-        # loops, each a function of the held fields and its own key.
+        # The certificates of partial cylinders and cones, only ever part of a key. Their caches hold enclosures and
+        # bound loops, each a function of the held fields and its own key.
         (exact_predicates.Box, "lo hi", "", "", False),
         (cylinder_angular_lifts.ExactRay, "x y", "", "", False),
         (r4_default_ordering.StoredChart, "face_id support origin frame", "_binds _reversals", "", False),
@@ -557,6 +577,8 @@ def _record_types():
         (r4_trim_membership.OrthogonalCylinderTrim, trim + " projected_loops", "", "", False),
         (r4_trim_membership.RationalChildTrim, trim + " caps rulings cap_definitions shortest_ruling_span", "", "",
          False),
+        (r4_trim_membership.ConeTrim, "face_id support origin frame sides heights caps rulings boundary_error", "", "",
+         False),
         (r4_angular_loop.AuthoredAngularLoops, "chart boundaries classifiers", "", "", False),
         (r4_angular_loop.AngularLoop, "chart spans metric_error", "_memo _trig_memo _reader", "", False),
         (r4_angular_loop._Span, "chart coefficients kind fold_side reference copy source scale widths split reverse "
@@ -564,8 +586,9 @@ def _record_types():
     )
     found = {}
     for cls, held, *rest in listed:
-        caches, derived, result = (*rest, *("", "", True)[len(rest):])
-        record = _Record(cls.__name__, tuple(held.split()), tuple(caches.split()), tuple(derived.split()), result)
+        caches, derived, result, lazy = (*rest, *("", "", True, "")[len(rest):])
+        record = _Record(cls.__name__, tuple(held.split()), tuple(caches.split()), tuple(derived.split()), result,
+                         tuple(lazy.split()))
         if {item.name for item in fields(cls)} == {*record.held, *record.caches}:
             found[cls] = record
     return found
@@ -648,12 +671,15 @@ class _Encoder:
 
     def _record(self, value, record):
         held = [self._node(getattr(value, name))[0] for name in record.held]
-        extra = vars(value).keys() - {*record.held, *record.caches} if hasattr(value, "__dict__") else ()
+        extra = vars(value).keys() - {*record.held, *record.caches, *record.lazy} if hasattr(value, "__dict__") else ()
         if (not set(extra) <= {*record.derived} or record.name == "ArrangementPath" and value.event is not None
                 or record.name == "StoredChart" and value._reversals):
             raise _Unaudited
         held += [[name, self._node(getattr(value, name))[0]] for name in sorted(extra)]
-        planned = (self.packing and record.name == "BezierQuadricCurve" and held[1][0] != "in"
+        branch = record.name in ("BezierQuadricCurve", "QuadricIntersectionCurve")
+        if branch and type(value.first).__name__ != "PlaneRuledSupport":
+            _own_plan(value.first, value.second)
+        planned = (branch and self.packing and held[1][0] != "in"
                    and _planned(value.first, value.second) is value.second)
         return ["planned" if planned else "record", record.name, held]
 
@@ -661,15 +687,63 @@ class _Encoder:
 def _planned(first, second):
     """The support object that every branch of a plane against one quadric takes from the kernel's plan cache. The
     pairs of a plate with the patches of one pipe hold ONE object that way, and a plan's bytes show it."""
-    from .branch_algebra import get_poly_plan
-    return get_poly_plan(first, second).second
+    return _kernel_plan(first, second).second
+
+
+def _kernel_plan(first, second):
+    """The cached plan of a ruled support against a quadric or a surface."""
+    from . import branch_algebra, quadric_algebra
+    angular = type(first) in (quadric_algebra.RuledSupport, quadric_algebra.EllipticRuledSupport)
+    return (quadric_algebra.get_plan if angular else branch_algebra.get_poly_plan)(first, second)
+
+
+def _own_plan(first, second):
+    """Refuses a pair of supports for which the kernel's caches hold the plan of an equal pair with other signs of zero:
+    a calculation takes that one's zeros, so its result does not follow from the key."""
+    from .branch_algebra import BezierRuledSupport, directrix_of
+    from .quadric_algebra import QuadricSupport, _aligned
+    try:
+        second = QuadricSupport.from_surface(second)
+        plan = _kernel_plan(first, second)
+        held, own = [plan.first, plan.second], [first, second]
+        if type(first) is BezierRuledSupport:
+            held.append(directrix_of(first).controls)
+            own.append(first.controls)
+        else:
+            own[1] = _aligned(first, second)
+        if repr(held) == repr(own):
+            return
+    except Exception as error:                   # the step meets it itself
+        raise _Unaudited from error
+    raise _Unaudited
+
+
+def _own_plans(one, two):
+    """:func:`_own_plan` for the plans that the pair step of two supports can read."""
+    from .branch_algebra import BezierRuledSupport
+    from .extrusions import BezierDirectrix
+    from .quadric_algebra import ruled_support
+    from .surfaces import Cone, ExtrudedSurface, Plane
+    if not {type(one), type(two)} & {Cone, ExtrudedSurface} or {type(one), type(two)} == {Plane, ExtrudedSurface}:
+        return
+
+    def degree_of(surface):
+        directrix = getattr(surface, "directrix", None)
+        return directrix.degree if type(directrix) is BezierDirectrix else 0
+    for first, second in ((one, two), (two, one)):
+        if type(first) is not Plane and degree_of(second) < 3:   # a wall of degree 3 or more is no quadric
+            try:
+                ruled = BezierRuledSupport.from_surface(first) if degree_of(first) else ruled_support(first)
+            except GeometryError as error:       # e.g. a cone without slope: the step refuses it
+                raise _Unaudited from error
+            _own_plan(ruled, second)
 
 
 class _Inputs:
-    """The objects of encoded operands, which a stored result refers to by number."""
+    """The objects of the operands (``objects`` of their encoders), which a stored result refers to by number."""
 
-    def __init__(self, *encoders):
-        self.objects = [item for encoder in encoders for item in encoder.objects]
+    def __init__(self, *operands):
+        self.objects = [item for objects in operands for item in objects]
         self.places = {}
         for place, item in enumerate(self.objects):
             self.places.setdefault(id(item), place)
@@ -776,9 +850,9 @@ def _line(curve):
 
 def _curve_types():
     """The curves whose steps are reused (exact types). They hold tuples of floats and the curve they reverse."""
-    from .arrangement_geometry import LinePath
+    from .arrangement_geometry import BezierPath, LinePath
     from .exact_curves import EllipticArc
-    return LinePath, EllipticArc
+    return LinePath, EllipticArc, BezierPath
 
 
 def _curve_chain(curve):
@@ -794,8 +868,8 @@ def _curve_chain(curve):
 def _domain_content(domain):
     """Everything a step can read of an admitted domain, or what the rest is derived from."""
     from .material_arrangement import MaterialDomain
-    from .surfaces import Cylinder, Plane
-    if (type(domain) is not MaterialDomain or type(domain.support) not in (Plane, Cylinder)
+    from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
+    if (type(domain) is not MaterialDomain or type(domain.support) not in (Plane, Cylinder, Cone, ExtrudedSurface)
             or any(getattr(domain, name) is not None for name in _DOMAIN_EMPTY)):
         raise _Unaudited
     if type(domain.support) is Plane:
@@ -922,6 +996,7 @@ class _Session:
         if one is not None and two is not None:
             shared = sorted((own.places[item], other.places[item]) for item in own.places.keys() & other.places.keys())
             try:
+                _own_plans(first.support, second.support)
                 key = self._key("face_pair", first=one, second=two, shared=_text(shared), tolerance=_number(tolerance),
                                 face_tolerances=b"".join(map(_number, face_tolerances)))
             except _Unaudited:
@@ -929,7 +1004,7 @@ class _Session:
         audited = [False]
 
         def inputs():
-            return _Inputs(own, other)
+            return _Inputs(own.objects, other.objects)
 
         def attempt():
             points = []
@@ -973,6 +1048,9 @@ class _Session:
             except _Unaudited:
                 pass
 
+        def axis_objects():
+            return _Inputs(list(_curve_chain(curve)))
+
         def pack(result):
             hits, parts = result
             if hits is not None:
@@ -983,12 +1061,12 @@ class _Session:
                 return b"H" + b"".join(_number(value) for at, position in hits for value in (at, *position))
             if type(parts) is not tuple:
                 raise _Unaudited
-            own = {id(item) for item in _curve_chain(curve)}
             for part in parts:
-                if any(id(item) in own or id(item) in encoder.places for item in _curve_chain(part)):
+                if any(id(item) in encoder.places for item in _curve_chain(part)):
                     raise _Unaudited
-            lines = [_line(part) for part in parts]
-            return b"G" + _pack(parts) if None in lines else b"L" + b"".join(lines)
+            own = axis_objects()                 # a Bezier path that lies on the face as a whole is its own part
+            lines = [None if id(part) in own.places else _line(part) for part in parts]
+            return b"G" + _pack(parts, own) if None in lines else b"L" + b"".join(lines)
 
         def unpack(packet):
             if packet[:1] == b"H":
@@ -998,7 +1076,7 @@ class _Session:
                 return None, tuple(LinePath(row[:3], row[3:]) for row in _rows(packet[1:], 6))
             if packet[:1] != b"G":
                 raise _Unaudited
-            return None, _unpack(packet[1:])
+            return None, _unpack(packet[1:], axis_objects())
         return self._step("axis_face", key, check, unpack, calculate, pack)
 
     def axis_axis(self, first, second, tolerance, check, calculate):
@@ -1021,7 +1099,7 @@ class _Session:
             digest, encoder = _digest((_domain_content(domain), tuple(traces), tuple(points)))
             key = self._key("arrangement", inputs=digest, tolerance=_number(tolerance),
                             area_tolerance=_number(area_tolerance), seam_policy=seam_policy.encode())
-            inputs = _Inputs(encoder)
+            inputs = _Inputs(encoder.objects)
         except _Unaudited:
             pass
 
