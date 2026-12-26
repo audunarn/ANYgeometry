@@ -264,7 +264,7 @@ class NurbsIntersectionCurve:
         import time
         from ..tolerance import TolerancePolicy
         from ._source import Limits
-        from ._curve_bounds import NarrowedStations,prepare_bound_evaluator
+        from ._curve_bounds import NarrowedStations,bound_part,prepare_bound_evaluator
         from ._structural_evaluate import _evaluate_validated_structural
         from ._generic_evaluate import _evaluate_validated_generic
         from ._curve_witness import FirstOrderChartWitness
@@ -281,7 +281,7 @@ class NurbsIntersectionCurve:
                 raise
         n = len(indices)
         support_values = (tuple(result.first_source.values),tuple(result.second_source.values))
-        point_cache,box_cache,bounds_cache,world_cache,chart_cache,rates_cache = {},{},{},{},{},{}
+        point_cache,box_cache,bounds_cache,world_cache,chart_cache,rates_cache,part_cache = {},{},{},{},{},{},{}
         stations = NarrowedStations(result)
         bound_evaluator = prepare_bound_evaluator(result,ci,stations)
         first_order_witness = FirstOrderChartWitness(result,ci,tick,stations)
@@ -476,6 +476,29 @@ class NurbsIntersectionCurve:
                 return tuple(tuple((min(box[support][k][0] for box in output),
                                     max(box[support][k][1] for box in output)) for k in range(2))
                              for support in range(2))
+            def _chart_part(context,start,end,last=None):
+                """Both charts over a part of ONE segment, and their first derivatives there, from the narrowed end roots.
+
+                The boxes get about as small as the part, also at a point, where those of ``enclose`` do not. Each
+                part is computed by itself: its boxes need not lie within those of a larger part. At a single point
+                the derivatives are those of the segment that ``_segment`` gives.
+                """
+                tick()
+                start,end = exact_parameter(start),exact_parameter(end)
+                if not 0 <= start <= end <= n:
+                    raise GeometryError("invalid source curve part")
+                i = min(int(start),n-1) if start < end else context._segment(start,last)
+                if end > i+1:
+                    raise GeometryError("a part of a source curve must lie in one segment")
+                key = (indices[i],start,end)
+                part = part_cache.get(key)
+                if part is None:
+                    part = _bound_literal(bound_part(result,ci,indices[i],(start-i,end-i),tick,stations))
+                    if len(part_cache) >= 2048:
+                        part_cache.clear()
+                    part_cache[key] = part
+                tick()                          # the caller's check may ask for other parts, which empties the cache
+                return _restore_bound(part)
             def shape(context):
                 return PreparedCurveShape(context,first,second)
             def _closed_sign_membership(context,point,clearance):
@@ -582,6 +605,20 @@ class PreparedCurveShape:
         result = self._context._chart_bounds(min(a,b),max(a,b))
         self._validate()
         return result
+
+    def _chart_part(self,start,end):
+        """Certified boxes of both pcurves over [start, end], and intervals for their derivatives by this view's parameter.
+
+        The part must lie in one segment (see ``breakpoints``). The boxes get about as small as the part.
+        """
+        self._validate()
+        start,end = exact_parameter(start),exact_parameter(end)
+        if start > end:
+            raise GeometryError("normalized part endpoints are reversed")
+        a,b = self._parameter(start),self._parameter(end)
+        charts,rates = self._context._chart_part(min(a,b),max(a,b),max(self._start,self._end))
+        self._validate()
+        return charts,tuple(tuple(x.scale(self._end-self._start) for x in row) for row in rates)
 
     def derivative(self, parameter):
         return tuple(float(x.mid) for x in self._rate(parameter,2))
