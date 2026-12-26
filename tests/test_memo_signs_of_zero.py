@@ -440,6 +440,21 @@ def test_a_cylinder_curve_with_a_tuple_of_another_type_leaves_nothing_for_the_eq
     assert arrangement_geometry.of_floats(plain) and not arrangement_geometry.of_floats(shifted)
 
 
+@pytest.mark.parametrize("name", ["radius", "height", "start_angle", "sweep_angle"])
+def test_a_cylinder_of_a_curve_takes_no_tuple_for_a_number(name):
+    """The numbers of a review: it was equal to 1.1 and calculated as 1.5."""
+    from anygeometry.exact_curves import CylinderIntersectionCurve
+
+    class Number(tuple):
+        __eq__, __hash__, __float__ = lambda self, other: other == 1.1, lambda self: hash(1.1), lambda self: 1.5
+
+    curve = CylinderIntersectionCurve(Cylinder((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .8, 2.), Cylinder((0., 0., 0.), (1., 0., 0.), (0., 1., 0.), 1.1, 2.), .1, .9, 1)
+    held = getattr(replace(curve.second, **{name: Number((1.1,))}), name)
+    assert type(held) is float and held == 1.5                          # the number that it calculates with
+    with pytest.raises(TypeError):
+        replace(curve.second, **{name: (1.1,)})
+
+
 def test_a_tolerance_of_another_type_leaves_nothing_for_the_equal_float():
     """The numbers of a review: with the tolerance in single precision this spline does not lie on the cone."""
     from anygeometry.quadric_events import curve_quadric_roots

@@ -383,10 +383,10 @@ class _CylinderSupport:
 
         for name in self.__dataclass_fields__:
             value = getattr(self, name)
-            if type(value) is tuple:
-                object.__setattr__(self, name, tuple(map(binary64, value)))
-            elif not isinstance(value, tuple):
+            if name not in ("origin", "axis", "radial_direction"):
                 object.__setattr__(self, name, binary64(value))
+            elif type(value) is tuple:
+                object.__setattr__(self, name, tuple(map(binary64, value)))
 
     @classmethod
     def from_surface(cls, surface):
