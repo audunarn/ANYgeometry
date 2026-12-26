@@ -1446,3 +1446,53 @@ def test_a_large_plate_far_away_adds_no_candidates(monkeypatch):
     monkeypatch.setattr(intersection_candidates, "swept_face_pairs", lambda *given, **named: found.append(sweep(*given, **named)) or found[-1])
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.undecided == () and sum(map(len, found)) == 0
+
+
+def test_a_curved_side_through_a_steep_strip_between_shallow_ones_ends_the_line():
+    """The numbers of a review: the plate is over the part of the patch that the side cuts off."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., .5012, .502, 1., 1.), tuple(
+        ((x, 0., -10.001), (x, 0., -10.), (x, 0., 10.), (x, 0., 10.001)) for x in (0., 100.)))
+    model = GeometryModel()
+    first = patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., .9), (0., .9)),
+                       curved={2: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., .9), (.5, .1), (0., .9)))})
+    plate(model, (47.6, -1, 0), (4.8, 0, 0), (0, 2, 0))
+    assert survey_intersections(model, operands(model), policy=POLICY).loose == ()
+    other = plate(model, (40, -3, 0), (20, 0, 0), (0, 1.5, 0)), plate(model, (40, -1, 0), (20, 0, 0), (0, 2, 0))
+    survey = survey_intersections(model, [model.handle("face", face) for face in (first, other[1])], policy=POLICY)
+    assert survey.refused == () and ends_of(survey, 0, first, other[1]) == pytest.approx([40, 46.8377223, 53.1622777, 60], abs=1e-3)
+
+
+def test_a_face_of_another_size_does_not_change_the_tolerance_of_a_near_pair():
+    class Between(ag.TolerancePolicy):
+        def effective_length(self, extent=0.):
+            return 1e-5 if 2 < extent < 4 else 1e-9
+    model = GeometryModel(tolerance=Between())
+    deck, x = plate(model, (0, 0, 0), (1, 0, 0), (0, 1, 0)), 1.000009
+    side = four_points(model, [(x, 0, -1), (x, 1, -1), (x + .1, 1, 1), (x, 0, 1)])
+    expected = [(("face", side), ("face", deck))]
+    assert named(survey_intersections(model, operands(model), policy=POLICY)) == expected
+    plate(model, (50, 50, 50), (5, 0, 0), (0, 5, 0))
+    assert named(survey_intersections(model, operands(model), policy=POLICY)) == expected
+
+
+def test_a_warped_plate_adds_no_candidates_between_flat_plates_that_are_near(monkeypatch):
+    from anygeometry import intersection_candidates
+    model = GeometryModel()
+    for j in range(24):
+        plate(model, (0, 0, 3e-6 * j), (500, 0, 0), (0, 1, 0))
+    four_points(model, [(0, 0, 10), (1, 0, 11), (1, 1, 10), (0, 1, 11)])
+    found, sweep = [], intersection_candidates.swept_face_pairs
+    monkeypatch.setattr(intersection_candidates, "swept_face_pairs", lambda *given, **named: found.append(sweep(*given, **named)) or found[-1])
+    assert survey_intersections(model, operands(model), policy=POLICY).undecided == () and sum(map(len, found)) == 0
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_the_sweep_with_chosen_faces_gives_their_pairs_of_the_whole_one(seed):
+    from anygeometry.intersection_candidates import swept_face_pairs
+    rng = np.random.default_rng(seed)
+    low = rng.uniform(0, 10, (60, 3))
+    boxes = {int(key): (a, a + b) for key, a, b in zip(rng.permutation(60), low, rng.uniform(0, 4, (60, 3)))}
+    only = set(map(int, rng.choice(60, 9, replace=False)))
+    whole = swept_face_pairs(boxes, .1)
+    assert len(whole) > 50 and swept_face_pairs(boxes, .1, only=only) == tuple(pair for pair in whole if only & set(pair))

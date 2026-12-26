@@ -511,23 +511,15 @@ class _Lengths:
     def __call__(self, chart):
         return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
 
-    def apart(self, points, start, end):
-        """How far places in the parameters are in space, at most, from a segment there: from its nearest place, or that with their u or v."""
-        places = np.stack([points, *(_nearest(points, start, end, np.array(seen)) for seen in ((1, 1), (1, 0), (0, 1)))])
-        places = self.surface.evaluate_many(places)
-        return np.min(np.linalg.norm(places[1:] - places[0], axis=-1), axis=0)
-
-    def reaches(self, points, start, end):
-        """Whether a side that bends away from its chord, as far as twice its samples do, is near a knot and can be too far away
-        there. Between two knots the samples tell enough, but one side of a knot can be much steeper than the other."""
-        room = 2 * np.max(np.abs(points - _nearest(points, start, end)), axis=0)
-        low, high = np.minimum(start, end), np.maximum(start, end)
-        far = np.zeros(len(start), dtype=bool)
-        for axis, (breaks, _) in enumerate(self.scales):
-            near = (low[:, None, axis] - room[:, None, axis] < breaks) & (high[:, None, axis] + room[:, None, axis] > breaks)
-            grown = self(low - room), self(low), self(high), self(high + room)
-            far |= np.any(near, axis=1) & (np.maximum(grown[1] - grown[0], grown[3] - grown[2])[:, axis] > MARGIN / 2 * self.size)
-        return far
+    def off(self, parts):
+        """A bound of how far parts of a side are from their chords. Each part has its control points in the parameters, in a row:
+        it is in their hull, so it is no farther away than they are, stretched as much as anywhere that the hull reaches."""
+        away = np.max(np.abs(parts - _nearest(parts, parts[:, :1], parts[:, -1:])), axis=1)
+        low, high, total = np.min(parts, axis=1), np.max(parts, axis=1), 0.
+        for axis, (breaks, places) in enumerate(self.scales):
+            reached = (low[:, None, axis] <= breaks[1:]) & (high[:, None, axis] >= breaks[:-1])
+            total = total + (away[:, axis] * np.max(reached * (np.diff(places) / np.diff(breaks)), axis=1)) ** 2
+        return np.sqrt(total)
 
     def bent(self, points):
         """A chain of places in the parameters, with a corner where it passes a knot, as it has one here."""
@@ -543,21 +535,32 @@ class _Lengths:
 
 
 def _chords(curve, lengths):
-    """A side of a NURBS face as chords in its parameters, from knot to knot, and between two knots halved where it bends."""
-    first, last = curve.pcurve.domain
-    ends = sorted({0., 1.} | {(knot - first) / (last - first) for knot in curve.pcurve.knots if min(first, last) < knot < max(first, last)})
-    count = 1 if curve.pcurve.degree == 1 else 4 * curve.pcurve.degree
-    at, more = np.interp(np.arange(count * (len(ends) - 1) + 1) / count, np.arange(len(ends)), ends), [0.]
-    while len(more):
-        points, inner = curve.chart(at), curve.chart(at[:-1] + np.array([[.3], [.6]]) * np.diff(at))
-        split = np.max(lengths.apart(inner, points[:-1], points[1:]), axis=0) > MARGIN / 2 * lengths.size
-        more = (at[:-1] + at[1:])[split | lengths.reaches(inner, points[:-1], points[1:])] / 2
-        at = np.sort(np.concatenate((at, more)))
-        if len(at) > _PIECES:
-            raise GeometryError("a side of the NURBS face bends too much to be sampled")
+    """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords."""
+    from .exact_levels import _extraction
+    parts = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve.pcurve)])
+    if curve.pcurve.domain[0] > curve.pcurve.domain[1]:
+        parts = parts[::-1, ::-1]
+    net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
-    straight = np.max(lengths.apart(points, points[0], points[-1])) <= rounding
-    return lengths.bent(points[[0, -1]] if straight else points)
+    if lengths.off(net.reshape(1, -1, 2))[0] <= rounding:
+        return lengths.bent(curve.chart(np.array((0., 1.))))
+    while np.any(far := lengths.off(net) > MARGIN / 2 * lengths.size):
+        if len(parts) + np.sum(far) > _PIECES:
+            raise GeometryError("a side of the NURBS face bends too much to be sampled")
+        work, first, second = parts[far], [], []
+        while work.shape[1]:
+            first.append(work[:, 0])
+            second.append(work[:, -1])
+            work = (work[:, :-1] + work[:, 1:]) / 2
+        at = np.arange(len(parts)) + np.cumsum(far) - far
+        parts = np.repeat(parts, 1 + far, axis=0)
+        parts[at[far]], parts[at[far] + 1] = np.stack(first, axis=1), np.stack(second[::-1], axis=1)
+        net = parts[..., :2] / parts[..., 2:]
+    points, fixed = np.clip(np.concatenate((net[:, 0], net[-1:, -1])), 0., 1.), curve._iso_fixed()
+    points[[0, -1]] = curve.chart(np.array((0., 1.)))
+    if fixed is not None:
+        points[:, fixed[0]] = points[0, fixed[0]]
+    return lengths.bent(points)
 
 
 def _trim(domain, lengths, tolerance, poll):

@@ -269,9 +269,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
         approximately = {*corners, *patches}             # these faces have a wider margin; the others are swept as in the plan
         pairs = swept_face_pairs({face: box for face, box in boxes.items() if face not in approximately}, wide, poll=check)
         if approximately:
-            room = length(min(max(lengths[face] for face in boxes), 1e300))
-            pairs = sorted((*pairs, *(pair for pair in swept_face_pairs({face: widened(face) for face in boxes}, room, poll=check)
-                                      if not approximately.isdisjoint(pair))))
+            room = max(length(min(lengths[face], 1e300)) for face in boxes)
+            pairs = sorted((*pairs, *swept_face_pairs({face: widened(face) for face in boxes}, room, poll=check, only=approximately)))
         meeting = {face: [] for face in corners}
         for first, second in pairs:
             meeting.get(first, []).append(second)
