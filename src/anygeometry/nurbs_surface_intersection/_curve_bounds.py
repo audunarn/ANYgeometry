@@ -308,8 +308,6 @@ def _bound_segment(result, component_index, arc_index, parameter_range, local_ra
             if new == dependent:
                 break
             dependent = new
-            if stations is not None and new.width <= _ENOUGH:
-                break
         if not positions_only:
             # _grid is [slicing][dependent], including when native slicing is v.
             at = ((sigma.lo,sigma.hi),(dependent.lo,dependent.hi))

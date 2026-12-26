@@ -328,6 +328,23 @@ def test_derivatives_at_ends_beside_a_near_tangency(exponent, shear, swap):
                                        rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize('swap', (False, True))
+def test_a_steep_curve_is_contracted_as_far_as_its_world_rate_needs(swap):
+    """v*v+eps*v = z(u) again, on sheets so long across u that the last bits of v show in the world rate."""
+    eps, size = 9*2.**-31, 2.**25
+    along, across = (3*eps**2, eps/8, .125, eps/8, 0.), (0., eps/2, 1.+eps)
+    sheets = [NurbsSurface(4, 2, knots(4), knots(2), tuple(
+        tuple((i/4, size*(j/2+i/8), size*z(i, j)) for j in range(3)) for i in range(5)))
+        for z in (lambda i, j: along[i], lambda i, j: across[j])][::-1 if swap else 1]
+    result = query_nurbs_surface_intersection(*sheets, tolerances=TolerancePolicy())
+    assert result.status is IntersectionStatus.CERTIFIED, result.reason
+    curve = NurbsSurfaceIntersectionCurve(NurbsIntersectionCurve.from_result(result, 0))
+    with intersection_curve_operation():
+        way = np.sign(curve.chart_derivative(.5)[0])
+        found = curve.derivative(1. if way > 0 else 0.)
+    np.testing.assert_allclose(found, (way, 0., -way*size*eps/2), rtol=1e-12, atol=1e-12)
+
+
 def test_the_witness_of_a_piece_is_rounded_once():
     """At the bottom of the float64 range a second rounding could double the rate, or make one out of nothing."""
     _, _, owner, exact = known(sheet_and_wall)
