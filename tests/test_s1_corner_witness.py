@@ -509,7 +509,7 @@ def test_only_the_planner_sites_and_the_survey_pass_corner_witness():
     """Same technique as ``_planning_manifest.py:386`` (AST scan of ``_pair_paths`` calls), over every module.
 
     ``survey_intersections`` repeats the step of ``_prepare_intersections`` and shares its reuse store, so it has to pass
-    the same arguments: a pair without the witness would be stored under the key of one with it."""
+    the same arguments: without the witness its outcome would depend on what the store already holds."""
     found, others = [], []
 
     class Calls(ast.NodeVisitor):
