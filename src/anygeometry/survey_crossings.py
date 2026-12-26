@@ -28,6 +28,9 @@ MARGIN = 1e-6
 CLOSE = .01
 _KNOTS = (0., 0., 0., 1., 1., 1.)
 _PIECES = 4096
+#: A curved side of a NURBS face is certainly this close to the chords that stand for it, as a part of the size of the face: no eye sees
+#: that. Samples between its knots make it ``MARGIN``.
+CERTAIN = 1e-4
 
 
 def _guarded(function):
@@ -564,8 +567,8 @@ def _bezier_parts(curve):
 
 def _chords(curve, lengths):
     """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords.
-    Samples tell that of a part that reaches no knot of the surface, which is smooth there: more than its degree, so that it cannot
-    bend between them unseen. The others need the bound, as one side of a knot can be much steeper than the other."""
+    A bound (``off``) tells that, but it can be far too large. Once it is below ``CERTAIN``, samples tell it of a part that reaches no
+    knot of the surface, which is smooth there. One side of a knot can be much steeper than the other, unseen by samples."""
     parts = _bezier_parts(curve.pcurve)
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
@@ -575,8 +578,8 @@ def _chords(curve, lengths):
     places = .5 - .5 * np.cos(np.pi * (np.arange(degree + 2) + .5) / (degree + 2))
     mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in places])
     while True:
-        far, smooth = lengths.off(net)
-        far = far > limit
+        bound, smooth = lengths.off(net)
+        far, smooth = bound > limit, smooth & (bound <= CERTAIN * lengths.size)
         inner = mean @ parts[far & smooth]
         far[far & smooth] = np.max(lengths.apart(np.moveaxis(inner[..., :2] / inner[..., 2:], 1, 0), net[far & smooth, 0],
                                                  net[far & smooth, -1]), axis=0, initial=0.) > limit

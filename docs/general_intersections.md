@@ -130,7 +130,10 @@ lines. Before a line in `loose` is shown it is checked at nine points: they are 
 1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
 coordinate, for its rounding, which only counts far from the origin). A line that fails is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
-parameters, so uneven knots do not matter. The same goes for a calculation that fails: two that lie almost in one plane, a
+parameters, so uneven knots do not matter. A curved side of that trim is replaced by chords: a bound from its control points keeps
+them within 1e-4 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
+1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused. The same goes for a
+calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, or an overflow.
 
 The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a

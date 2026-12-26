@@ -1541,3 +1541,22 @@ def test_the_bezier_parts_of_a_side_are_the_exact_ones(seed):
     exact = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve)])
     parts = _bezier_parts(curve)
     assert parts.shape == exact.shape and np.allclose(parts, exact if domain[0] < domain[1] else exact[::-1, ::-1], rtol=1e-13, atol=1e-13)
+
+
+def test_a_curved_side_on_a_patch_of_high_degree_is_not_taken_for_its_chord():
+    """The numbers of a review: the side is a parabola, but in space it is near its chord wherever four samples of it are."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    a = (2 + 2 ** .5) / 16
+    b = 2 * a - 1
+
+    def row(i, f):
+        h = .0003 - .04 * (.25 - i / 4 + i * (i - 1) / 12)
+        return (*((i / 4, 0., h - f - 1e-6 - (5 - j) / 5) for j in range(5)),
+                *((i / 4, 0., h - f * (j == 0) - 1e-6 * (1 - j / 5)) for j in range(6)))
+    surface = NurbsSurface(4, 5, (0.,) * 5 + (1.,) * 5, (0.,) * 6 + (.5,) * 5 + (1.,) * 6, tuple(
+        row(i, f) for i, f in enumerate((1., b / (2 * a), (b * b + 2 * a * a) / (6 * a * a), b / (2 * a), 1.))))
+    model = GeometryModel()
+    patch_face(model, surface, curved={2: NurbsCurve(2, (0.,) * 3 + (1.,) * 3, ((1., 1.), (.5, .51), (0., 1.)))})
+    plate(model, (.45, -.1, 0), (.1, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and survey.refused == () and len(survey.approximate) == 1
