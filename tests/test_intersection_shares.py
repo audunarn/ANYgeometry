@@ -207,6 +207,14 @@ def test_cancellation_is_asked_for_every_key():
         share_intersection_steps(model, operands(model), policy=policy, reuse=store, stage="crossings", share=share)
     assert len(taken) == 3 and not store._lock.locked()
 
+    taken.clear()
+
+    def last(_costs):
+        yield b"unknown"
+        taken.extend(range(3))                                  # cancelled just before its end
+    with pytest.raises(ag.GeometryError, match="cancelled"):
+        share_intersection_steps(model, operands(model), policy=policy, reuse=store, stage="crossings", share=last)
+
     def broken():
         if taken[3:]:
             raise LookupError("no answer")
@@ -242,6 +250,22 @@ def test_a_generator_can_use_the_store_in_its_cleanup(end):
     finally:
         np.seterr(**before)
     assert closed and closed[0] and not store._lock.locked()
+
+
+def test_an_iterator_of_another_kind_is_left_alone():
+    class Keys:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise StopIteration
+
+        def close(self):
+            raise LookupError("not asked for")
+    store = IntersectionReuse()
+    model = box()
+    share_intersection_steps(model, operands(model), policy=POLICY, reuse=store, stage="crossings", share=lambda _costs: Keys())
+    assert not len(store)
 
 
 def test_a_step_that_was_dropped_is_no_new_one_when_it_comes_back():

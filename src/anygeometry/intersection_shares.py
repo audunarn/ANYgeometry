@@ -19,6 +19,8 @@ Contacts between two beams are cheap and are left to the plan.
 """
 from __future__ import annotations
 
+from types import GeneratorType
+
 from .errors import GeometryError
 from .intersection_reuse import IntersectionReuse, _Session
 
@@ -123,10 +125,10 @@ def share_intersection_steps(model, operands, *, policy, reuse, stage, share):
             while session.interrupted is None:
                 claims[0] = keys
                 session.poll(ask)
-                if claims[0] is None:
-                    return
                 if cancelled():
                     raise _Cancelled
+                if claims[0] is None:
+                    return
                 _estimate, step = missing.pop(claims[0], (0., None))
                 if step is not None:             # else another process listed a step that is unknown here
                     try:
@@ -134,8 +136,7 @@ def share_intersection_steps(model, operands, *, policy, reuse, stage, share):
                     except _REFUSALS:
                         pass
         finally:
-            close = getattr(keys, "close", None)
-            if callable(close):                  # a generator may use the store in its own cleanup
+            if isinstance(keys, GeneratorType):  # its own cleanup may use the store
                 with reuse._between_steps():
-                    close()
+                    keys.close()
     _run(model, operands, policy, reuse, work, listing)
