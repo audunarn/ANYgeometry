@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `closest_point_normals(model, face_id, points)` gives the unit normals at the closest points of many positions
+  in one call, bit for bit those of `project_to_face` and `face_normal` for one position, and says for which positions.
+  It answers feet inside a `Plane` face and inside a trimmed full-turn `Cylinder` face; everything else, and every
+  refusal, stays with the single calls. No existing answer changes.
 - **Added:** `survey_intersections(model, operands, policy=...)` finds, for display only, every crossing it can in a
   model whose plan is refused, and names the operands that it could not calculate. It is no plan and cannot be applied;
   `plan_intersections` refuses as before. `IntersectionReuse.send_interim(callback, seconds)` gives out the finished
