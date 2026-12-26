@@ -2,8 +2,9 @@
 
 A segment runs evenly along one coordinate, the free one, from its first station to its last. The expected values
 follow from that definition alone: ``Exact`` finds the stations and the point with Newton's method in rational
-numbers and differentiates the two surface equations. It reads the surfaces and the stored segments, and uses none
-of the library's boxes, root searches or derivatives.
+numbers and differentiates the two surface equations. It reads the surfaces and the stored segments. The stored box
+of a station only starts the search and shows that the right point was found; no root search or derivative of the
+library is used.
 """
 from fractions import Fraction as Q
 import json
@@ -12,6 +13,7 @@ import math
 import numpy as np
 import pytest
 
+from anygeometry import GeometryError
 from anygeometry.nurbs import NurbsSurface
 from anygeometry.nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, intersection_curve_operation
 from anygeometry.nurbs_surface_intersection import (
@@ -213,6 +215,63 @@ def test_ends_and_joints_use_a_segment_of_the_curve(pair):
         k = min(joint, n-joint)
         for domain in ((Q(joint-k, n), Q(joint+k, n)), (Q(joint+k, n), Q(joint-k, n))):
             assert np.less(compare(owner, exact, domain, (.5,)), RIGHT).all(), domain
+
+
+@pytest.mark.parametrize('pair', PAIRS)
+def test_a_rounded_station_is_the_station(pair):
+    """``breakpoints`` gives rounded stations. The side of the joint must not depend on the way they were rounded."""
+    _, _, owner, exact = known(pair)
+    n = len(owner.segments)
+    below = 0
+    with intersection_curve_operation():
+        for domain in ((0, 1), (1, 0), (0, Q(n-1, n))):
+            for support in (0, 1):
+                curve = NurbsSurfaceIntersectionCurve(owner, domain=domain, chart_support=support)
+                a, b = curve.domain
+                stations = [(Q(k, n)-a)/(b-a) for k in range(1, n)]
+                stations = sorted(t for t in stations if 0 < t < 1)
+                assert curve.breakpoints() == tuple(map(float, stations)) or domain == (1, 0)
+                for t in stations:
+                    below += Q(float(t)) < t
+                    *charts, world = exact.expected(domain, t)
+                    for given in (t, float(t)):
+                        assert off(curve.derivative(given), world) < 1e-15
+                        assert off(curve.chart_derivative(given), charts[support]) < 1e-15
+                        assert off(curve.chart_derivative_witness(given), charts[support]) < 1e-11
+                    before = np.nextafter(float(t), 0.)     # any other number is itself
+                    assert off(curve.derivative(before), exact.expected(domain, before)[2]) < 1e-15
+    assert below or n < 3
+
+
+def test_the_witness_answers_on_a_chart_with_a_very_wide_knot_range():
+    """Rates are judged in the parameters in which they are published, not in the knots of the surface."""
+    sheet, wall = sheet_and_wall()
+    wide = NurbsSurface(2, 1, (-2.**40,)*3+(2.**40,)*3, knots(1), wall.controls, wall.weights)
+    result = query_nurbs_surface_intersection(sheet, wide, tolerances=TolerancePolicy())
+    assert result.status is IntersectionStatus.CERTIFIED, result.reason
+    curve = NurbsSurfaceIntersectionCurve(NurbsIntersectionCurve.from_result(result, 0), chart_support=1)
+    stations = (np.arange(31)+1.)/32
+    with intersection_curve_operation():
+        np.testing.assert_allclose(curve.chart_derivative_witness(stations), curve.chart_derivative(stations), rtol=1e-11)
+
+
+def test_the_witness_of_a_piece_is_rounded_once():
+    """A rate of half the smallest float64 or less is zero, also when the piece itself is not representable."""
+    _, _, owner, exact = known(sheet_and_wall)
+    for size in (Q(1, 1 << 1074), Q(1, 1 << 1060), Q(1, 3)):
+        for share in (Q(1, 5), Q(1), Q(13, 8)):
+            domain = (0, size*share/len(owner.segments))
+            for support in (0, 1):
+                curve = NurbsSurfaceIntersectionCurve(owner, domain=domain, chart_support=support)
+                wanted = [float(x) for x in exact.expected(domain, 0)[support]]
+                with intersection_curve_operation():
+                    np.testing.assert_allclose(curve.chart_derivative(0.), wanted, rtol=1e-15, atol=0.)
+                    try:
+                        found = curve.chart_derivative_witness(0.)
+                    except GeometryError as error:          # it may refuse, but not answer something else
+                        assert size*share < Q(1, 1 << 1074) and 'not representable' in str(error)
+                    else:
+                        np.testing.assert_allclose(found, wanted, rtol=1e-13, atol=0.)
 
 
 @pytest.mark.parametrize('pair', PAIRS)

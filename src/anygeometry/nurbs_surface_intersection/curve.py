@@ -349,7 +349,7 @@ class NurbsIntersectionCurve:
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
             def chart_derivative_witness_many(context, parameters, last=None):
-                """Approximate first-order values ONLY for advisory integration."""
+                """Approximate first-order values, exact fractions, ONLY for advisory integration."""
                 values = []
                 for parameter in parameters:
                     tick()
@@ -586,12 +586,25 @@ class PreparedCurveShape:
     def derivative(self, parameter):
         return tuple(float(x.mid) for x in self._rates(parameter)[2])
 
+    def _rate_parameter(self, parameter):
+        """The owner's parameter for a derivative: a float that is a rounded station inside the curve is that station.
+
+        The rate jumps there, and the side of the jump must not depend on the way the station was rounded.
+        """
+        value = self._parameter(parameter)
+        if isinstance(parameter,float) and value.denominator != 1:
+            station = Fraction(round(value))
+            if (min(self._start,self._end) < station < max(self._start,self._end)
+                    and float((station-self._start)/(self._end-self._start)) == parameter):
+                return station
+        return value
+
     def _rates(self, parameter):
         """Certified first derivatives of the first chart, the second chart and the world curve at one parameter.
 
         At a station inside the curve they are those of the owner's next segment, at an end those of the curve's own.
         """
-        value = self._parameter(parameter)
+        value = self._rate_parameter(parameter)
         rates = self._context._rates(value,max(self._start,self._end))
         self._validate()
         return tuple(tuple(x.scale(self._end-self._start) for x in row) for row in rates)
@@ -599,16 +612,22 @@ class PreparedCurveShape:
     def chart_derivative_witness_many(self, surface, parameters):
         """Advisory first-order chart values, never proof-bearing intervals."""
         import math
+        import sys
         from ._curve_witness import FirstOrderWitnessNotQualified
         self._validate()
         support = self._support(surface)
-        values = tuple(self._parameter(value) for value in parameters)
+        values = tuple(self._rate_parameter(value) for value in parameters)
         self._validate()
         rows = self._context.chart_derivative_witness_many(values,max(self._start,self._end))
         delta = float(self._end-self._start)
         if not math.isfinite(delta) or delta == 0.:
             raise FirstOrderWitnessNotQualified("derivative witness view scale is not representable")
-        output = tuple(tuple(value*delta for value in row[2*support:2*support+2]) for row in rows)
+        def scaled(value):
+            product = float(value)*delta
+            if min(abs(delta),abs(product)) < sys.float_info.min:      # few bits are left: round only once
+                product = float(value*(self._end-self._start))
+            return product
+        output = tuple(tuple(scaled(value) for value in row[2*support:2*support+2]) for row in rows)
         if not all(math.isfinite(x) for row in output for x in row):
             raise FirstOrderWitnessNotQualified("scaled chart derivative witness is not finite")
         self._validate()

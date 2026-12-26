@@ -5,16 +5,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 ## Unreleased
 
 - **Changed result:** `derivative`, `chart_derivative` and `chart_derivative_witness` of a NURBS x NURBS intersection
-  curve (`NurbsSurfaceIntersectionCurve`) are right to rounding. Speeds were taken from the middle of the box in which
-  each station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases
-  speeds were up to 9 % and rates on the second chart up to 12 % wrong, without a warning. The stations are now
-  narrowed first, and a derivative that is still not known to 2**-40 of its size is refused. Two more faults at the
-  stations between segments, where the speed jumps: an edge that ends at such a station had the speed of the segment
-  after its end, and `chart_derivative` gave the mean of both sides while `derivative` gave the later one. All three now
-  give the later segment, and at the end of the curve the last segment that belongs to it. Unit tangents at those
-  stations were right. Points, chart positions, bounds and saved curves are unchanged, and so are the derivatives that
-  were right (last-bit differences in a few). The certified intervals of `chart_derivative_bounds` were and are true;
-  they are as wide as before.
+  curve (`NurbsSurfaceIntersectionCurve`) follow the curve. Speeds were taken from the middle of the box in which each
+  station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases
+  speeds were up to 9 % and rates on the second chart up to 12 % wrong, without a warning, and an area inside such a
+  curve up to 0.8 %. The stations are now narrowed first. Every component is known to 2**-40 of the largest one in its
+  vector, or the derivative is refused; in the measured cases the error was at most 2e-16 of the length of the vector,
+  and 2e-14 for the advisory witness.
+- **Changed result:** the same derivatives at the stations between segments, where the speed jumps. All three give the
+  next segment of the stored curve, and at the end of a piece the last segment that belongs to it. An edge that ended
+  at such a station had the speed of the segment after its end, and `chart_derivative` gave a value between the two
+  sides. A float that is the rounded value of a station, as `breakpoints()` gives them, is read as that station by
+  these methods; the side depended on the way it was rounded. Points, chart positions, bounds and saved curves are
+  unchanged. Derivatives that were right keep their value, some with another last bit. The certified intervals of
+  `chart_derivative_bounds` were and are true; they are as wide as before.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius

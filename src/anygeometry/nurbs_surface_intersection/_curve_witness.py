@@ -33,6 +33,14 @@ class FirstOrderChartWitness:
         self.result,self.component_index,self.tick = result,component_index,tick
         self.stations = NarrowedStations(result) if stations is None else stations
         self.scalar = {}
+        self.sizes = tuple(Fraction(b)-Fraction(a) for a,b in
+                           result.first_source.values[-2:]+result.second_source.values[-2:])
+
+    def _chart(self,velocity):
+        """Native rates in the parameters of the two charts, and whether they are known closely enough there."""
+        from ._curve_bounds import known
+        rates = tuple(v.scale(1/size) for v,size in zip(velocity,self.sizes))
+        return rates,known(rates[:2]) and known(rates[2:])
 
     def _scalar(self,arc_index,point):
         from ._evaluate import _grid
@@ -57,7 +65,7 @@ class FirstOrderChartWitness:
         return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,native))*2
 
     def _generic(self,arc_index,point,station):
-        from ._curve_bounds import _contracted,known,solve
+        from ._curve_bounds import _contracted,solve
         arc = self.result.components[self.component_index].arcs[arc_index]
         graph = self.result.atlas.witnesses[arc.witness]
         free = graph.free_coordinate
@@ -73,7 +81,7 @@ class FirstOrderChartWitness:
                        for k,((lo,hi),(a,b)) in enumerate(zip(point.native_box,knots)))
         # The world box of the point is the common part of two surface hulls. It can be small while the
         # parameters are not known well enough for a direction, so they are contracted where they are not.
-        for _ in range(16):
+        for step in range(17):
             self.tick()
             try:
                 _value,jacobian = pair.value_and_jacobian(pair.enclose(region))
@@ -81,7 +89,7 @@ class FirstOrderChartWitness:
                                   [-row[free]*speed for row in jacobian])
                 velocity = tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
                                  for k,(a,b) in enumerate(knots))
-                if known(velocity[:2]) and known(velocity[2:]):
+                if step == 16 or self._chart(velocity)[1]:
                     break
                 before = region
                 region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1)
@@ -94,25 +102,21 @@ class FirstOrderChartWitness:
         return velocity
 
     def evaluate(self,arc_index,point,station):
-        """Chart rates at the fraction ``station`` of a segment, where ``point`` has been certified."""
-        from ._curve_bounds import known
+        """Chart rates, as fractions, at the fraction ``station`` of a segment where ``point`` has been certified."""
         self.tick()
         velocity = (self._generic(arc_index,point,station) if self.result.algorithm == 'generic-atlas'
                     else self._scalar(arc_index,point))
-        ranges = self.result.first_source.values[-2:]+self.result.second_source.values[-2:]
-        output = []
-        rates = tuple(value.scale(1/(Fraction(b)-Fraction(a))) for value,(a,b) in zip(velocity,ranges))
-        if not (known(rates[:2]) and known(rates[2:])):
+        rates,closely = self._chart(velocity)
+        if not closely:
             raise FirstOrderWitnessNotQualified('derivative witness is not known closely enough')
-        for scaled in rates:
+        for rate in rates:
             try:
-                lo,hi,witness = float(scaled.lo),float(scaled.hi),float(scaled.mid)
+                lo,hi,witness = float(rate.lo),float(rate.hi),float(rate.mid)
             except (OverflowError,ValueError) as error:
                 raise FirstOrderWitnessNotQualified('derivative witness is not numerically representable') from error
             if not all(math.isfinite(x) for x in (lo,hi,witness)):
                 raise FirstOrderWitnessNotQualified('derivative witness is not finite')
-            if witness == 0. and scaled.excludes_zero():
+            if witness == 0. and rate.excludes_zero():
                 raise FirstOrderWitnessNotQualified('nonzero derivative witness underflows its numeric representation')
-            output.append(witness)
         self.tick()
-        return tuple(output)
+        return tuple(rate.mid for rate in rates)
