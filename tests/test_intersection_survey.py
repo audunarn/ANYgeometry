@@ -1640,3 +1640,66 @@ def test_the_corners_at_knots_are_as_exact_as_a_single_one(number, turned):
     wanted.append(tuple(map(Fraction, corners[-1].tolist())))
     assert len(points) == len(wanted)
     assert max(abs(Fraction(x) - y) for p, q in zip(points.tolist(), wanted) for x, y in zip(p, q)) <= Fraction(4, 2 ** 53)
+
+
+def test_a_line_past_the_tip_of_a_slender_ellipse_is_not_shown():
+    """The numbers of a review: the plate ends at x = 1."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=2.5e-5))
+    u, v = np.array((1., 0., 0.)), np.array((0., .0005, 0.))
+    ellipse = ag.EllipticArc((0., 0., 0.), tuple(u), tuple(v), 0., np.pi / 2)
+    corners = model.add_points([tuple(p) for p in (u, v, -u, -v)])
+    in_plane(model, [model.add_curve(corners[i], corners[(i + 1) % 4], replace(ellipse, start_angle=i * np.pi / 2)) for i in range(4)])
+    four_points(model, [(.9955, -.00298, -.01), (.9965, -.00198, -.01), (1.0065, .00202, .01), (1.0055, .00302, .01)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.undecided) == 1
+
+
+@pytest.mark.parametrize("ratio", [1., .5, 1e-2, 1e-4, 5e-4])
+@pytest.mark.parametrize("angles", [(0., 1.5), (.3, .31), (1.5, 1.65), (-.2, 3.), (1.57, 1.571)])
+@pytest.mark.parametrize("sense", [1, -1])
+def test_only_what_is_near_an_arc_counts_as_on_it(ratio, angles, sense):
+    from anygeometry.survey_crossings import _Outline
+    rng, turn = np.random.default_rng(int(1e6 * ratio)), np.array([[.8, -.6], [.6, .8]])
+    axes = turn @ np.diag([1., ratio])
+    place = lambda t: np.stack((np.cos(t), np.sin(t)), axis=-1) @ axes.T
+    start, end = place(np.array(angles if sense > 0 else angles[::-1]))
+    outline = _Outline([(0, start, end, (np.zeros(2), np.linalg.inv(axes), sense, np.ones(2))), (0, end, start, None)], 1e-5)
+    around = place(rng.uniform(angles[0] - .3, angles[1] + .3, 300)) + rng.normal(0, 1, (300, 2)) * 10 ** rng.uniform(-6, -1, (300, 1))
+    tips = np.array([[1. + d, 0.] for d in (1e-6, 1e-4, 1e-3, 1e-2)] + [[-1. - d, 0.] for d in (1e-6, 1e-4, 1e-3)]) @ turn.T
+    chord = end + np.multiply.outer([1e-6, 1e-4, 1e-3, 1e-2], (end - start) / np.linalg.norm(end - start))
+    points = np.concatenate((around, tips, chord))
+    side = end - start
+    beyond = (side[0] * (points - start)[:, 1] - side[1] * (points - start)[:, 0]) * -sense > 0
+    inside = beyond & (np.linalg.norm(points @ np.linalg.inv(axes).T, axis=1) < 1)
+    away = np.array([min(_from_arc(p, place, angles), _segment(p, start, end)) for p in points])
+    held = outline.holds(points)
+    assert not np.any(held & ~inside & (away > 1.6e-5)) and np.all(held[inside]) and np.all(held[away < 5e-6])
+
+
+def _from_arc(point, place, angles, parts=64):
+    """The nearest of samples, ever closer around the best one of each part of the arc."""
+    low, high = np.linspace(*angles, parts + 1)[:-1], np.linspace(*angles, parts + 1)[1:]
+    for _ in range(12):
+        at = np.linspace(low, high, 17)
+        best = np.take_along_axis(at, np.argmin(np.linalg.norm(place(at) - point, axis=-1), axis=0)[None], axis=0)[0]
+        step = (high - low) / 16
+        low, high = np.maximum(best - step, low), np.minimum(best + step, high)
+    return float(np.min(np.linalg.norm(place(best) - point, axis=-1)))
+
+
+def _segment(point, start, end):
+    along = end - start
+    return float(np.linalg.norm(point - start - np.clip((point - start) @ along / (along @ along), 0, 1) * along))
+
+
+@pytest.mark.parametrize("base", [0., 2. ** 20, 2. ** 40, -2. ** 40])
+def test_knots_far_from_zero_do_not_hide_a_curved_side(base):
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (base, base, base + 1, base + 1), tuple(
+        tuple((x, 0., z) for z in (-.5, .5)) for x in (0., 1.)))
+    model = GeometryModel()
+    patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., .5), (0., .5)),
+               curved={2: NurbsCurve(2, (0.,) * 3 + (1.,) * 3, ((1., .5), (.5, .5 - 8e-5), (0., .5)))})
+    plate(model, (.4, -.1, 0), (.2, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.undecided) == 1

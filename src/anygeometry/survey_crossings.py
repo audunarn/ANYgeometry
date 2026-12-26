@@ -12,6 +12,7 @@ inside both outlines there is dropped, and the pair is refused. An overflow, a d
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from fractions import Fraction
 from functools import wraps
 import math
@@ -170,10 +171,27 @@ class _Outline:
 
     @staticmethod
     def _from_ellipse(points, arc):
-        """The distances of points from the ellipse of a round side, for small ones, and whether they are inside."""
+        """About the distances of points from the ellipse of a round side, and whether they are inside. This only tells what
+        ``_near_arc`` has to look at: past the tip of a slender ellipse the distance is much more."""
         places = (points - arc[0]) @ arc[1].T
         away = np.linalg.norm(places, axis=1)
         return np.abs(away - 1) * away / np.maximum(np.linalg.norm(places @ arc[1], axis=1), 1e-300), away < 1
+
+    def _near_arc(self, points, side, slack):
+        """Which points are within ``slack`` of a round side: of the nearest point of its ellipse, if that is one of the side, or of
+        an end of the side."""
+        _, start, end, arc = side
+        near = self._from_ellipse(points, arc)[0] <= slack
+        if np.any(near):
+            some = points[near]
+            turn, sizes, axes = np.linalg.svd(arc[1])
+            places, sizes = (some - arc[0]) @ axes.T, 1 / sizes[::-1]                            # the long half axis first
+            nearest = _nearest_of_ellipse(places[:, ::-1], *sizes)[:, ::-1] @ axes + arc[0]
+            (x, y), away = end - start, nearest - start
+            there = (x * away[:, 1] - y * away[:, 0]) * -arc[2] >= 0
+            near[near] = (there & (np.linalg.norm(some - nearest, axis=1) <= slack)
+                          | (np.minimum(np.linalg.norm(some - start, axis=1), np.linalg.norm(some - end, axis=1)) <= slack))
+        return near
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on
@@ -189,9 +207,9 @@ class _Outline:
         roots = _real_roots(c, 2 * b, a)
         roots = roots[np.abs(1 + roots) > 1e-6]
         found = [roots / (1 + roots)]
-        for *_, arc in self.arcs:
-            centre, inverse, _, reach = arc
-            if near(centre - reach, centre + reach) and np.max(self._from_ellipse(points, arc)[0]) > self.slack:
+        for side in self.arcs:
+            centre, inverse, _, reach = side[3]
+            if near(centre - reach, centre + reach) and not np.all(self._near_arc(points, side, self.slack)):
                 found.append(_circle_cuts(np.hstack(((net[:, :2] - centre * net[:, 2:]) @ inverse.T, net[:, 2:]))))
         found = np.concatenate(found)
         return np.clip(found[(found >= -1e-9) & (found <= 1 + 1e-9)], 0., 1.)
@@ -208,11 +226,26 @@ class _Outline:
         on = np.any(_distance(points[:, None], self.start, self.end) <= slack, axis=1)
         for loop, start, end, arc in self.arcs:  # the arc and its chord go round what is between them
             left, turn = (item[:, 0] for item in seen(start, end))
-            (off, within), between = self._from_ellipse(points, arc), left < 0 if arc[2] > 0 else left >= 0
+            within, between = self._from_ellipse(points, arc)[1], left < 0 if arc[2] > 0 else left >= 0
             turns[loop] += turn + arc[2] * (between & within)
-            on |= between & (off <= slack)
+            on |= self._near_arc(points, (loop, start, end, arc), slack)
         inside = np.rint(turns) != 0
         return on | inside[0] & ~np.any(inside[1:], axis=0)
+
+
+def _nearest_of_ellipse(points, long, short):
+    """The nearest points of an ellipse around the origin with these half axes along x and y. They are on the ellipse whatever the
+    rounding does, so no distance from them is too small."""
+    (x, y), square = np.maximum(np.abs(points).T, 1e-90 * long), (long / short) ** 2
+    x, y = x / long, y / short                                      # the nearest is square x / (at + square - 1), y / at
+    low, high = y, np.hypot(square * x, y)
+    for _ in range(64):                                             # at grows over many powers of ten: halve its logarithm
+        at = np.sqrt(low) * np.sqrt(high)
+        more = (square * x / (at + (square - 1))) ** 2 + (y / at) ** 2 > 1
+        low, high = np.where(more, at, low), np.where(more, high, at)
+    at = np.sqrt(low) * np.sqrt(high)
+    found = np.stack((square * x / (at + (square - 1)), y / at), axis=1)
+    return np.copysign(found / np.linalg.norm(found, axis=1)[:, None] * (long, short), points)
 
 
 def _flat_outline(domain, plane, tolerance):
@@ -488,6 +521,17 @@ def _section(plane, surface, poll):
         CURRENT_WORK.reset(token)
 
 
+def _at_zero(surface):
+    """The same surface with its parameters from 0 to 1, if they are so far from zero that points of it would lose digits."""
+    changes = {}
+    for name, ends in (("u", surface.u_range), ("v", surface.v_range)):
+        low, high = min(ends), max(ends)
+        if max(abs(low), abs(high)) > 2 * (high - low):
+            changes["knots_" + name] = tuple(((np.array(getattr(surface, "knots_" + name)) - low) / (high - low)).tolist())
+            changes[name + "_range"] = tuple((end - low) / (high - low) for end in ends)
+    return replace(surface, **changes) if changes else surface
+
+
 class _Lengths:
     """The parameters of a NURBS surface as lengths. Each interval between two knots is stretched by a bound of the speed of the
     surface there, so two places are not farther apart in space than here, however uneven the knots are."""
@@ -496,7 +540,7 @@ class _Lengths:
         points = np.array(surface.controls)
         weights = np.ones(points.shape[:2]) if surface.weights is None else np.array(surface.weights)
         weights = weights / np.max(weights)
-        self.surface, self.size, self.scales = surface, float(np.linalg.norm(np.ptp(points, axis=(0, 1)))), []
+        self.surface, self.size, self.scales = _at_zero(surface), float(np.linalg.norm(np.ptp(points, axis=(0, 1)))), []
         for axis, (degree, knots, (first, last)) in enumerate((
                 (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
             net, weight, knots, places = np.moveaxis(points, axis, 0), np.moveaxis(weights, axis, 0), np.array(knots), [0.]
@@ -678,11 +722,11 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll):
 
         def places(at):
             uv = curve.chart(at)
-            return (lengths(uv), trim), (local(surface.evaluate_many(uv))[:, :2], outline)
+            return (lengths(uv), trim), (local(lengths.surface.evaluate_many(uv))[:, :2], outline)
         found += _split(curve, _sampled_cuts(places, 2 * len(path.arcs), poll),
                         lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
 
     def on_patch(curve, points):
         uv = curve.chart(np.linspace(0., 1., len(points)))
-        return np.all(trim.holds(lengths(uv), limit)) and np.max(np.linalg.norm(points - surface.evaluate_many(uv), axis=1)) <= limit
+        return np.all(trim.holds(lengths(uv), limit)) and np.max(np.linalg.norm(points - lengths.surface.evaluate_many(uv), axis=1)) <= limit
     return _checked(found, outline, local, limit, on_patch, poll)
