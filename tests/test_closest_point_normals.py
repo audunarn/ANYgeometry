@@ -199,3 +199,45 @@ def test_a_cylinder_whose_first_positions_have_no_foot_inside(asked):
     _, known = closest_point_normals(model, face, np.concatenate((outside, points)))
     assert not known[:9].any() and known.sum() > 100
     assert not closest_point_normals(tube()[0], face, outside)[1].any()
+
+
+@pytest.mark.parametrize("options, count", (
+    ({}, 60), ({"tilt": 1.2, "height": 2700.0, "levels": (810.0, 1890.0), "slopes": (0.0, 0.0)}, 9)))
+def test_a_fresh_cylinder_answers_as_the_single_calls_in_order(options, count):
+    def fresh():
+        model, face, world = panel(**options)
+        low, high = options.get("levels", (0.5, 1.5))
+        at = np.random.default_rng(8).uniform((0.1, 0.8 * low, 0.9), (1.6, 1.1 * high, 1.1), (count, 3))
+        return model, face, np.array([world(*row) for row in at])
+    model, face, points = fresh()
+    normals, known = closest_point_normals(model, face, points)
+    other, same, points = fresh()
+    for index, point in enumerate(points):
+        try:
+            expected = single(other, same, point).tobytes()
+        except GeometryError:
+            expected = None
+        assert not known[index] or normals[index].tobytes() == expected
+    assert known.sum() > count // 5
+
+
+def test_unusual_arrays_are_left_to_the_single_calls():
+    model = GeometryModel()
+    face = model.add_plate(model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))))
+    model.set_face_surface(face, Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    assert not closest_point_normals(model, face, np.asmatrix([[0.5, 0.5, 1.0]]))[1].any()
+    signaling = np.array([[0x7f800001, 0x3f000000, 0x3f800000], [0x3f000000, 0x3f000000, 0x3f800000]],
+                         dtype=np.uint32).view(np.float32)
+    with np.errstate(invalid="raise"):
+        assert closest_point_normals(model, face, signaling)[1].tolist() == [False, True]
+
+
+def test_a_warning_raised_inside_a_walk_leaves_all_to_the_single_calls(monkeypatch):
+    model, face, points = tube()
+
+    def warned(self, face_id, point):
+        warnings.warn("underflow encountered", RuntimeWarning)
+    monkeypatch.setattr(GeometryModel, "project_to_face", warned)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert not closest_point_normals(model, face, points)[1].any()

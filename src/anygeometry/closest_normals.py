@@ -21,7 +21,9 @@ def closest_point_normals(model, face_id, points):
     """``(normals, known)`` for positions ``(n, 3)``.
 
     Where ``known[i]``, ``normals[i]`` has the bits of ``model.face_normal(face_id, *uv)`` with ``uv`` from
-    ``model.project_to_face(face_id, points[i])``. Everything else is left to those calls, which then also give their own
+    ``model.project_to_face(face_id, points[i])``, the single calls being made in the order of the rows. (A cylinder face
+    keeps the boxes of an earlier walk, so an earlier call can spare a later one its walk and that walk's refusal; that
+    is so for single calls too.) Everything else is left to those calls, which then also give their own
     refusals: a closest point outside the trim of the face or too near the end of its chart, a position that is not
     finite, and every position of a face other than a ``Plane``, or a full-turn ``Cylinder`` whose trim has kept boxes
     (``r4_loop_cover``). Nothing is known where an operation overflows or is invalid (or underflows, if the
@@ -33,17 +35,17 @@ def closest_point_normals(model, face_id, points):
         raise GeometryError("closest_point_normals needs positions of shape (n, 3)")
     normals, known = np.zeros(rows.shape), np.zeros(len(rows), dtype=bool)
     if (type(model) is not GeometryModel or not hasattr(np, "vecdot")
+            or isinstance(points, np.ndarray) and type(points) is not np.ndarray
             or not (rows.dtype.kind in "iu" or rows.dtype.kind == "f" and rows.dtype.itemsize <= 8)):
         return normals, known
-    points = rows.astype(float)
     face_id = validate_local_id(face_id, name="face ID")
     face = model._require_face(face_id)
     surface = face.surface if face.parameterization is None else face.parameterization
-    finite = np.isfinite(points).all(axis=1)
+    finite = np.isfinite(rows).all(axis=1)
     if (not finite.any() or type(surface) not in (Plane, Cylinder)
             or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))):
         return normals, known
-    points, settings = points[finite], np.geterr()
+    points, settings = rows[finite].astype(float), np.geterr()
     chart, material = (_plane_chart, _plane_material) if type(surface) is Plane else (
         _cylinder_chart, _cylinder_material)
     try:
@@ -57,7 +59,7 @@ def closest_point_normals(model, face_id, points):
             made, regular = _normals(surface, uv, foot)
             regular &= inside
             regular &= material(model, face_id, uv, points, settings)
-    except (FloatingPointError, GeometryError):
+    except (FloatingPointError, GeometryError, RuntimeWarning):         # a warning, if the caller has it raised
         return normals, known
     rows = np.flatnonzero(finite)[regular]
     normals[rows] = made[regular]
