@@ -1,6 +1,7 @@
 """What can be found in a model whose plan is refused (``survey_intersections``)."""
 import contextvars
 import random
+import warnings
 
 import numpy as np
 import pytest
@@ -518,3 +519,27 @@ def test_the_survey_and_the_plan_know_each_others_steps():
         second(model, operands(model), policy=POLICY, reuse=store)
         counts = [getattr(store.report, kind) for kind in kinds]
         assert all(count.reused and not count.calculated for count in counts)
+
+
+def test_a_cancellation_answer_without_a_truth_value_is_the_callers_error():
+    class Undecided:
+        def __bool__(self):
+            raise ValueError("neither")
+    model, answers = box(), [False] * 24 + [Undecided()]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)               # the store is not used then
+        with pytest.raises(ValueError, match="neither"):
+            survey_intersections(model, operands(model),
+                                 policy=IntersectionBatchPolicy(cancellation_check=lambda: answers.pop(0)))
+    assert not answers
+
+
+def test_an_operand_deleted_while_the_operands_are_read_is_refused():
+    model, deck, wall = deck_and_wall()
+
+    def handles():
+        yield model.handle("face", wall)
+        model.remove_face(wall)
+        yield model.handle("face", deck)
+    with pytest.raises(ag.GeometryError):
+        survey_intersections(model, handles(), policy=POLICY)

@@ -92,7 +92,7 @@ def survey_intersections(model, operands, *, policy, reuse=None):
 def _operand_ids(model, operands):
     from .intersections import _normalize_operand
     faces, members = set(), set()
-    for handle in {_normalize_operand(model, item) for item in operands}:
+    for handle in {_normalize_operand(model, item) for item in tuple(operands)}:
         if handle.kind == "face":
             faces.add(handle.id)
         elif handle.kind == "sheet":
@@ -136,7 +136,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
         callback = policy.cancellation_check
         if callback is not None:
             try:
-                cancelled = callback() if session is None else session.poll(callback)
+                cancelled = bool(callback()) if session is None else session.poll(callback)
             except Exception as error:
                 raise _Failed(error) from None
             if cancelled:
