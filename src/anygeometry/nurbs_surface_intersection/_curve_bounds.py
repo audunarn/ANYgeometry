@@ -164,10 +164,11 @@ class NarrowedStations:
         return Interval(l+region[axis][0]*(r-l),l+region[axis][1]*(r-l))
 
 
-def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None):
+def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None,rounded=False):
     """The box of the root over ``phi``, contracted to a fixed point or for ``steps``, and the pair that did it.
 
-    A box no wider than ``enough`` is not contracted further.
+    A box no wider than ``enough`` is not contracted further. ``rounded`` does with outward rounded float64 bounds
+    where they give a box: that box holds the root too, but it does not shrink below some rounding errors.
     """
     from ._certificate import certify_prepared
     from ._evaluate import _snap
@@ -175,10 +176,10 @@ def _contracted(pair,knots,free,phi,region,anchor,tick,steps=16,enough=None):
     region = tuple((phi.lo,phi.hi) if k == free else x for k,x in enumerate(region))
     for _ in range(steps):
         tick()
-        cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi)
+        cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi,for_root_filter=rounded)
         if not cert.unknown_enclosure and pair.origin is None:
             pair = pair.anchored(anchor)  # as the segment was proved: less rounding on a wide box
-            cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi)
+            cert = certify_prepared(pair,knots,free,[Interval(*region[k]) for k in columns],phi,for_root_filter=rounded)
         if not cert.unknown_enclosure:
             raise Refused("continuous generic contraction lacks a root enclosure")
         contracted = list(region)

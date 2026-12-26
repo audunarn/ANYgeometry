@@ -16,6 +16,9 @@ class FirstOrderWitnessNotQualified(Refused):
     """This advisory shortcut cannot provide a regular finite numeric witness."""
 
 
+_WIDE = Fraction(1,1 << 38)    # of a knot span: on a wider box the direction is not known if the surfaces are curved
+
+
 def _unchecked():
     """The caller's own check runs between the steps, where nothing catches what it raises."""
 
@@ -73,6 +76,7 @@ class FirstOrderChartWitness:
 
     def _generic(self,arc_index,point,station,support):
         from ._curve_bounds import _contracted,solve
+        from ._filtered import prepared
         arc = self.result.components[self.component_index].arcs[arc_index]
         graph = self.result.atlas.witnesses[arc.witness]
         free = graph.free_coordinate
@@ -86,26 +90,41 @@ class FirstOrderChartWitness:
         phi = Interval((at.lo-a)/(b-a),(at.hi-a)/(b-a))
         region = tuple((phi.lo,phi.hi) if k == free else ((lo-a)/(b-a),(hi-a)/(b-a))
                        for k,((lo,hi),(a,b)) in enumerate(zip(point.native_box,knots)))
+        def rates(enclosed):
+            _value,jacobian = pair.value_and_jacobian(enclosed)
+            if type(jacobian[0][0]) is not Interval:
+                jacobian = [[x.fraction() for x in row] for row in jacobian]
+            dependent = solve([[row[k] for k in columns] for row in jacobian],
+                              [-row[free]*speed for row in jacobian])
+            return tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
+                         for k,(a,b) in enumerate(knots))
         # The world box of the point is the common part of two surface hulls. It can be small while the
         # parameters are not known well enough for a direction, so they are contracted where they are not.
+        velocity,rounded = None,True
         for step in range(17):
             self.tick()
             try:
-                _value,jacobian = pair.value_and_jacobian(pair.enclose(region))
-                dependent = solve([[row[k] for k in columns] for row in jacobian],
-                                  [-row[free]*speed for row in jacobian])
-                velocity = tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
-                                 for k,(a,b) in enumerate(knots))
-                if step == 16 or self._chart(velocity,support)[1]:
-                    break
+                if step and rounded:        # float64 bounds are enough for most contracted boxes
+                    try:
+                        velocity = rates(prepared(pair).enclose(region))
+                        if self._chart(velocity,support)[1]:
+                            break
+                    except (Refused,ArithmeticError):
+                        pass                # they decide nothing; the exact ones may
+                if step == 16 or all(hi-lo <= _WIDE for lo,hi in region):
+                    velocity = rates(pair.enclose(region))
+                    if self._chart(velocity,support)[1]:
+                        break
                 before = region
-                region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1)
+                region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1,rounded=rounded)
             except Refused as error:
                 # These pure first-order steps have no callbacks or resource charges;
                 # only their failure to separate the root becomes an advisory fallback.
                 raise FirstOrderWitnessNotQualified(str(error)) from error
             if region == before:
-                break
+                if not rounded:
+                    break
+                rounded = False             # float64 gets no further, exact numbers may
         return velocity
 
     def evaluate(self,arc_index,point,station,support):
