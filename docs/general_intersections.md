@@ -99,7 +99,7 @@ other crossings anyway, use
 ```python
 survey = survey_intersections(model, operands, policy=policy, reuse=store)
 survey.arrangements, survey.contacts, survey.face_contacts     # as in a plan
-survey.loose                             # lines of faces whose arrangement was refused, not divided
+survey.loose                             # lines of faces whose arrangement was refused, not divided, and those below
 survey.refused                           # what could not be calculated: operands ((kind, id), ...) and reason
 ```
 
@@ -107,6 +107,26 @@ It takes the steps of the exact serial planner and goes on after a refused one. 
 the contacts at faces are those of the plan; contacts between two beams are never part of a survey. It is for display:
 it has no checksums and nothing can apply it. Budgets, topology-certified planning, planning in an epoch and the
 experimental R3/R4 contexts are not supported.
+
+Three kinds of crossings that every plan refuses are shown as well:
+
+| Crossing | Method | Where it is |
+| --- | --- | --- |
+| warped four-point plate x flat plate | closed form (`LinePath`, or `NurbsCurve` pieces of a hyperbola) | `loose` |
+| warped four-point plate x straight beam | closed form | `contacts` |
+| NURBS face x flat plate | the owner's `query_intersection` of the two faces (`PlaneNurbsCurve`) | `loose` |
+
+The lines are listed under the warped or NURBS face and have both faces as `owners`. The arrangement of the flat plate
+does not contain them. They lie on both surfaces within the length tolerance; the closed forms have only the rounding
+error. The query of a NURBS face takes seconds and is made only for a plate that comes near the patch; the
+reuse store does not keep it.
+
+A pair leaves `refused` only if its crossings cannot change within the length tolerance. It stays there, sometimes with
+lines in `loose`, when the two touch or almost touch, meet at less than 1e-4 rad, when a corner or an edge of the one lies on
+the other (a plate that stands on a warped plate), when the NURBS face is only a part of its patch, or when the query
+gives no answer. A straight edge or a corner that both have in the model, and beyond which they do not meet,
+is neither a line nor a refusal. Not calculated, so always in `refused` when near: two warped plates, a warped plate
+with a curved plate or beam, and a NURBS face with anything but a flat plate.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,

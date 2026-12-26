@@ -164,9 +164,8 @@ def test_warped_plates_are_refused_only_where_something_meets_them():
     assert survey.refused == () and [contact.face_id for contact in survey.contacts] == [deck]
     second, near = warped(model), beam(model, (0, 0, 3), (0, 0, 6))
     survey = survey_intersections(model, operands(model), policy=POLICY)
-    assert {item.operands for item in survey.refused} == {
-        (("face", first), ("face", second)), (("member", near), ("face", first)), (("member", near), ("face", second))}
-    assert post
+    assert {item.operands for item in survey.refused} == {(("face", first), ("face", second))}
+    assert {contact.face_id for contact in survey.contacts} == {deck, first, second} and post and near
 
 
 def test_the_steps_of_the_refused_plan_are_used_and_the_next_plan_uses_those_of_the_survey():
@@ -327,14 +326,13 @@ def test_a_model_edited_by_a_callback_inside_a_transaction_has_no_survey():
         survey_intersections(model, operands(model), policy=POLICY, reuse=store)
 
 
-def test_surfaces_of_another_route_are_named_and_hide_nothing_else():
+def test_surfaces_of_another_route_hide_nothing_else():
     from test_bounded_nurbs import fixture
     model, bowl, level = fixture()
     wall = plate(model, (-1.5, 1.5, 0), (3, 0, 0), (0, 0, 1))
     survey = survey_intersections(model, operands(model), policy=POLICY)
-    assert {item.operands for item in survey.refused} >= {(("face", bowl), ("face", level))}
     assert all(("face", bowl) in item.operands for item in survey.refused)
-    assert crossings(survey.arrangements, wall)
+    assert crossings(survey.arrangements, wall) and [path.owners for path in dict(survey.loose)[bowl]] == [(bowl, level)]
 
 
 def test_beams_on_one_line_share_their_contact_where_another_face_refuses_them():
@@ -564,3 +562,309 @@ def test_an_interim_interval_may_be_any_finite_number():
         store.send_interim(sent.append, seconds)
     plan_intersections(model, operands(model), policy=POLICY, reuse=store)
     assert len(sent) == len(store)
+
+
+# --- warped plates and NURBS faces with flat plates and beams (survey_crossings) ----------------------------
+
+def four_points(model, points):
+    corners = model.add_points([tuple(map(float, point)) for point in points])
+    return model.add_face([model.add_line(corners[i], corners[(i + 1) % 4]) for i in range(4)])
+
+
+def bilinear(ring, u, v):
+    u, v = np.asarray(u)[..., None], np.asarray(v)[..., None]
+    return (1 - u) * (1 - v) * ring[0] + u * (1 - v) * ring[1] + u * v * ring[2] + (1 - u) * v * ring[3]
+
+
+def off_warped(ring, points):
+    """The distances of points from a warped plate: Newton steps from the nearest point of a grid."""
+    u, v = (part.ravel() for part in np.meshgrid(*[np.linspace(0, 1, 21)] * 2, indexing="ij"))
+    nearest = np.argmin(np.sum((points[:, None] - bilinear(ring, u, v)[None]) ** 2, axis=2), axis=1)
+    u, v = u[nearest], v[nearest]
+    for _ in range(40):
+        rest = points - bilinear(ring, u, v)
+        du = bilinear(ring, 1. + 0 * u, v) - bilinear(ring, 0 * u, v)
+        dv = bilinear(ring, u, 1. + 0 * v) - bilinear(ring, u, 0 * v)
+        a, b, c, p, q = (np.sum(x * y, axis=1) for x, y in ((du, du), (du, dv), (dv, dv), (du, rest), (dv, rest)))
+        u, v = np.clip(u + (c * p - b * q) / (a * c - b * b), -.1, 1.1), np.clip(v + (a * q - b * p) / (a * c - b * b), -.1, 1.1)
+    return np.linalg.norm(points - bilinear(ring, np.clip(u, 0, 1), np.clip(v, 0, 1)), axis=1)
+
+
+def loose_curves(survey, *faces):
+    return [path.curve for _, paths in survey.loose for path in paths if set(path.owners) == set(faces)]
+
+
+def random_ring(rng, warp):
+    ring = np.array([(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)], float) + rng.uniform(-.3, .3, (4, 3)) * (1, 1, 0)
+    ring[:, 2] = warp * rng.uniform(.2, 1, 4) * (1, -1, 1, -1)
+    return ring @ np.linalg.qr(rng.normal(size=(3, 3)))[0] + rng.uniform(-5, 5, 3)
+
+
+@pytest.mark.parametrize("holed", [False, True])
+@pytest.mark.parametrize("seed", range(4))
+def test_a_warped_plate_crosses_a_flat_one_where_dense_sampling_says(seed, holed):
+    from dataclasses import replace
+    rng, decided, drawn = np.random.default_rng(seed), 0, 0
+    hole = np.array([(.3, .3), (.6, .3), (.7, .7), (.3, .6)])
+    for number in range(25):
+        warp = 1e-7 if number % 5 == 0 else 10. ** rng.uniform(-6, .3)
+        ring = random_ring(rng, warp)
+        a, b = rng.normal(size=(2, 3))
+        if number % 3 == 0:                          # near the plane of the warped plate: hyperbolas
+            normal = np.cross(ring[2] - ring[0], ring[3] - ring[1])
+            normal = normal / np.linalg.norm(normal) + .3 * warp * rng.normal(size=3)
+            a = a - a @ normal / (normal @ normal) * normal
+            b = np.cross(normal, a)
+        origin = bilinear(ring, *rng.uniform(size=2)) - rng.uniform() * a - rng.uniform() * b
+        model = GeometryModel()
+        first, second = four_points(model, ring), plate(model, origin, a, b)
+        if holed:
+            corners = model.add_points([tuple(map(float, origin + x * a + y * b)) for x, y in hole])
+            model._put_entity("face", replace(model.faces[second], holes=(tuple(
+                ag.OrientedEdge(edge, True) for edge in model.add_polyline(corners, close=True)),)))
+
+        def inside(points, slack):
+            x, y = np.linalg.lstsq(np.stack((a, b), axis=1), (points - origin).T, rcond=None)[0]
+            edges = [((q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])) for p, q in zip(hole, np.roll(hole, -1, axis=0))]
+            return (np.minimum(x, y) > -slack) & (np.maximum(x, y) < 1 + slack) & (not holed or np.min(edges, axis=0) < slack)
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert not survey.arrangements and all(len(item.operands) == 2 for item in survey.refused)
+        curves, normal = loose_curves(survey, first, second), np.cross(a, b) / np.linalg.norm(np.cross(a, b))
+        points = np.concatenate([np.empty((0, 3)), *(curve.evaluate(np.linspace(0., 1., 101)) for curve in curves)])
+        if curves:                                   # nothing extra: on both plates, whether refused or not
+            assert np.max(np.abs((points - origin) @ normal)) < 1e-13 and np.max(off_warped(ring, points)) < 1e-13
+            assert np.all(inside(points, 1e-7))
+        if survey.refused:
+            continue
+        decided, drawn = decided + 1, drawn + bool(curves)
+        grid = np.linspace(0, 1, 201)                # where the plane cuts the lines of a grid
+        world = bilinear(ring, *np.meshgrid(grid, grid, indexing="ij"))
+        for low, high in ((world[:-1], world[1:]), (world[:, :-1], world[:, 1:])):
+            p, q = (low - origin) @ normal, (high - origin) @ normal
+            cut = (p > 0) != (q > 0)
+            places = low[cut] + (p[cut] / (p[cut] - q[cut]))[:, None] * (high - low)[cut]
+            for place in places[inside(places, -1e-6)]:
+                assert len(points) and np.min(np.linalg.norm(points - place, axis=1)) < .03
+    assert decided >= 15 and drawn >= 10
+
+
+def test_a_plate_through_the_saddle_of_a_warped_one_gives_two_lines_and_beside_it_two_branches():
+    for up, kind in ((0., "LinePath"), (1e-6, "NurbsCurve"), (-.01, "NurbsCurve")):
+        model = GeometryModel()
+        deck, first = plate(model, (-3, -3, 4.5 + up), (6, 0, 0), (0, 6, 0)), warped(model)
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        curves = loose_curves(survey, deck, first)
+        assert survey.refused == () and {type(curve).__name__ for curve in curves} == {kind}
+        points = np.concatenate([curve.evaluate(np.linspace(0., 1., 65)) for curve in curves])
+        assert np.max(np.abs(points[:, 0] * points[:, 1] + 2 * up)) < 1e-12       # z = 4.5 - x y / 2 on this plate
+        ends = {tuple(np.round(curve.evaluate(t), 9)[:2] + 0.) for curve in curves for t in (0., 1.)}
+        assert {(x, y) for x, y in ends if max(abs(x), abs(y)) == 1} == {
+            tuple(np.round(end, 9) + 0.) for end in ((-2 * up, 1), (2 * up, -1), (1, -2 * up), (-1, 2 * up))}
+
+
+@pytest.mark.parametrize("shift", [0., 1e-15, 5e-10, -5e-10, 9e-10, -9e-10])
+def test_a_warped_plate_that_only_touches_stays_named(shift):
+    ring = [(-1, 0, -1), (1, 0, -1), (1, .5, 1), (-1, 0, 1)]                      # it cuts z = 0 in y = (1 + x) / 8
+    for name, build in {
+            "corner of the plate": lambda m: (four_points(m, ring), plate(m, (0, .125 + shift, 0), (-1, 2, 0), (1, 2, 0))),
+            "edge of the plate": lambda m: (four_points(m, ring), plate(m, (-1, shift, 0), (2, .25, 0), (-.25, 2, 0))),
+            "corner of the warped one": lambda m: (four_points(m, [(-1, -1, shift), (1, -1, .3), (1, 1, -.25), (-1, 1, .4)]),
+                                                   plate(m, (-3, -3, 0), (6, 0, 0), (0, 6, 0))),
+            "one plane": lambda m: (four_points(m, [(-1, -1, 1e-7), (1, -1, -1e-7), (1, 1, 1e-7), (-1, 1, -1e-7)]),
+                                    plate(m, (-3, -3, shift), (6, 0, 0), (0, 6, 0)))}.items():
+        model = GeometryModel()
+        pair = build(model)
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert [item.operands for item in survey.refused] == [tuple(("face", face) for face in pair)], name
+
+
+def test_a_round_plate_and_a_round_hole_end_the_line_of_a_warped_plate():
+    from dataclasses import replace
+    ring_points = [(-1, 0, -1), (1, 0, -1), (1, .5, 1), (-1, 0, 1)]
+    along = lambda radius: np.sort(np.roots((65, 2, 1 - 64 * radius ** 2)))      # x where y = (1 + x) / 8 meets a circle
+    model = GeometryModel()
+    disc = model.add_face(ring(model, .8, 0.), surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    first = four_points(model, ring_points)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    curve, = loose_curves(survey, disc, first)
+    assert survey.refused == () and sorted(curve.evaluate(t)[0] for t in (0., 1.)) == pytest.approx(along(.8), abs=1e-12)
+    model = GeometryModel()
+    deck, first = plate(model, (-3, -3, 0), (6, 0, 0), (0, 6, 0)), four_points(model, ring_points)
+    model._put_entity("face", replace(model.faces[deck], holes=(tuple(ag.OrientedEdge(e, True) for e in ring(model, .4, 0.)),)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    ends = sorted(curve.evaluate(t)[0] for curve in loose_curves(survey, deck, first) for t in (0., 1.))
+    assert survey.refused == () and ends == pytest.approx([-1, *along(.4), 1], abs=1e-12)
+
+
+def test_the_plan_of_the_other_plates_is_not_changed_by_a_warped_plate():
+    model, deck, wall = deck_and_wall()
+    alone = plan_intersections(model, operands(model), policy=POLICY)
+    first = four_points(model, [(1.5, -1, -1), (2.5, -1, -1), (2.5, 1, 1), (1.5, 1, .5)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.arrangements == alone.arrangements and survey.refused == () and wall
+    assert [face for face, _ in survey.loose] == [first] and loose_curves(survey, deck, first)
+    with pytest.raises(ag.GeometryError, match="Coons"):
+        plan_intersections(model, operands(model), policy=POLICY)
+
+
+def test_plates_and_beams_that_are_joined_to_a_warped_plate_are_no_refusal():
+    model = GeometryModel()
+    a, b, c, d, e, f = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, .2), (0, 1, -.2), (1, -1, 0), (0, -1, 0)])
+    shared = model.add_line(a, b)
+    first = model.add_face([shared, model.add_line(b, c), model.add_line(c, d), model.add_line(d, a)])
+    model.add_face([shared, model.add_line(b, e), model.add_line(e, f), model.add_line(f, a)])  # its plane cuts the first
+    g, h = model.add_points([(3, 1, .2), (3, 2, .2)])
+    model.add_plate([c, g, h])                                                                   # only the corner c
+    model.add_member([shared])
+    model.add_member([model.add_line(b, model.add_point(2, 0, 0))])                              # goes on from an edge
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and survey.loose == ()
+    assert {contact.position for contact in survey.contacts if contact.face_id == first} == {(1., 0., 0.)}
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_a_beam_meets_a_warped_plate_where_dense_sampling_says(seed):
+    rng, decided, found = np.random.default_rng(seed), 0, set()
+    grid = np.linspace(0, 1, 101)
+    for number in range(60):
+        warp = 1e-7 if number % 5 == 0 else 10. ** rng.uniform(-6, .5)
+        ring = random_ring(rng, warp)
+        if number % 2:                               # nearly along the plate: up to two contacts
+            start, end = (bilinear(ring, *rng.uniform(-.2, 1.2, 2)) + .05 * warp * rng.normal(size=3) for _ in range(2))
+        else:
+            middle, along = bilinear(ring, *rng.uniform(-.1, 1.1, 2)), rng.normal(size=3)
+            start, end = middle - rng.uniform(-.1, 1) * along, middle + rng.uniform(-.1, 1) * along
+        model = GeometryModel()
+        face, member = four_points(model, ring), beam(model, *(tuple(map(float, point)) for point in (start, end)))
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert survey.arrangements == survey.loose == ()
+        if survey.refused:
+            assert [item.operands for item in survey.refused] == [(("member", member), ("face", face))]
+            continue
+        world, along, places = bilinear(ring, *np.meshgrid(grid, grid, indexing="ij")), end - start, []
+        for q, r in ((world[1:, :-1], world[1:, 1:]), (world[1:, 1:], world[:-1, 1:])):          # two triangles a cell
+            one, two, away = q - world[:-1, :-1], r - world[:-1, :-1], start - world[:-1, :-1]
+            scale = np.sum(one * np.cross(along, two), axis=2)
+            u, v = np.sum(away * np.cross(along, two), axis=2) / scale, np.cross(away, one) @ along / scale
+            t = np.sum(two * np.cross(away, one), axis=2) / scale
+            places += t[(u >= -1e-9) & (v >= -1e-9) & (u + v <= 1 + 1e-9) & (t >= 0) & (t <= 1)].tolist()
+        places = [t for i, t in enumerate(sorted(places)) if i == 0 or t - sorted(places)[i - 1] > 1e-4]
+        hits = sorted(contact.member_parameters[0][1] for contact in survey.contacts)
+        assert len(hits) == len(places) and np.allclose(hits, places, atol=.03 / np.linalg.norm(along))
+        if hits:
+            points = np.array([contact.position for contact in survey.contacts])
+            assert np.max(off_warped(ring, points)) < 1e-13
+            assert np.max(np.linalg.norm(np.cross(points - start, along), axis=1)) < 1e-13 * np.linalg.norm(along) * 10
+        decided, found = decided + 1, found | {len(hits)}
+    assert decided >= 40 and found >= {0, 1}
+
+
+def test_a_beam_that_grazes_a_warped_plate_stays_named_and_one_that_ends_on_it_is_a_contact():
+    ring_points = [(-1, -1, -1), (1, -1, 1), (1, 1, -1), (-1, 1, 1)]                               # z = -x y
+    for up, along, contacts, refused in (
+            (0., (1, 1, 0), 0, 1), (5e-10, (1, 1, 0), 0, 1), (-1e-12, (1, 1, 0), 0, 1),              # z = 0 touches at the centre
+            (1e-6, (1, 1, 0), 0, 0), (-1e-2, (1, 1, 0), 2, 0), (0., (1, 0, 0), 0, 1)):               # the last is a line of it
+        model = GeometryModel()
+        first, axis = four_points(model, ring_points), .9 * np.array(along, dtype=float)
+        member = beam(model, *(tuple(map(float, sign * axis + (0, 0, up))) for sign in (-1, 1)))
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert [len(survey.contacts), len(survey.refused)] == [contacts, refused], (up, along)
+        assert not refused or survey.refused[0].operands == (("member", member), ("face", first))
+    for gap, contacts in ((0., 1), (9e-10, 1), (1e-7, 0)):
+        model = GeometryModel()
+        four_points(model, ring_points)
+        beam(model, (.5, .5, -.25 + gap), (.5, .5, 2.))
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert survey.refused == () and len(survey.contacts) == contacts
+
+
+def test_a_patch_and_a_plate_in_a_model_with_beams_and_a_pipe_show_their_line():
+    model = GeometryModel()
+    patch, deck = sagging(model), plate(model, (-3, -3, 0), (6, 0, 0), (0, 6, 0))
+    model.extrude(ring(model, .2, 5), (0, 0, 1))
+    post = beam(model, (2, 2, -1), (2, 2, 1))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and [contact.face_id for contact in survey.contacts] == [deck] and post
+    assert not any(patch in path.owners for item in survey.arrangements for path in item.paths)
+    (face, (path,)), = survey.loose
+    points = path.curve.evaluate(np.linspace(0., 1., 201))
+    x, y = points[:, 0], points[:, 1]
+    assert face == patch and set(path.owners) == {patch, deck} and np.max(np.abs(points[:, 2])) < 1e-9
+    assert np.max(np.abs((1 - x * x) * (1 - y * y) - .5)) < 1e-9                   # z = 1 - 2 (1 - x^2) (1 - y^2)
+    assert np.all(np.diff(np.unwrap(np.arctan2(y, x))) != 0) and abs(np.ptp(np.unwrap(np.arctan2(y, x))) - 2 * np.pi) < 1e-9
+
+
+@pytest.mark.parametrize("level, named", [(1., True), (1 + 1e-10, True), (1 - 1e-10, True), (-1., True), (-1 - 1e-10, True),
+                                          (1 + 1e-6, False), (-1 - 1e-6, False)])
+def test_a_plate_that_touches_or_almost_touches_a_patch_is_named(level, named):
+    model = GeometryModel()
+    patch, deck = sagging(model), plate(model, (-3, -3, level), (6, 0, 0), (0, 6, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [item.operands for item in survey.refused] == [(("face", patch), ("face", deck))] * named
+    assert survey.loose == ()
+
+
+def test_a_small_plate_inside_a_bowl_is_apart_without_a_query(monkeypatch):
+    from anygeometry import intersections
+    monkeypatch.setattr(intersections, "query_intersection", None)
+    model = GeometryModel()
+    sagging(model)
+    plate(model, (-.1, -.1, 0), (.2, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and survey.loose == ()
+
+
+def test_a_face_that_is_a_part_of_its_patch_is_named_with_its_line():
+    from anygeometry.nurbs import CurveOnSurface, NurbsCurve
+    model = GeometryModel()
+    whole = sagging(model)
+    surface, chart = model.faces[whole].surface, [(.1, .1), (.9, .1), (.9, .9), (.1, .9)]
+    model.remove_face(whole)
+    corners = model.add_points([surface.evaluate(*place) for place in chart])
+    part = model.add_face([model.add_curve(corners[i - 1], corners[i], CurveOnSurface(
+        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
+    deck = plate(model, (-3, -3, -.5), (6, 0, 0), (0, 6, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [item.operands for item in survey.refused] == [(("face", part), ("face", deck))]
+    assert len(loose_curves(survey, part, deck)) == 1
+
+
+def test_the_query_of_a_patch_is_asked_for_cancellation_and_sees_the_model_of_the_call(monkeypatch):
+    from anygeometry import survey_crossings
+    model, query, polls = GeometryModel(), survey_crossings.nurbs_face_lines, []
+    deck = plate(model, (-3, -3, 0), (6, 0, 0), (0, 6, 0))
+    corners = [model.edges[use.edge].start for use in model.faces[deck].loop]
+    sagging(model)
+
+    def edited(pair_model, *rest):
+        polls.append("query")
+        for corner in corners:                       # an edit now is not seen by the query, and ends the survey
+            x, y, _ = model.vertex_position(corner)
+            model.move_point(corner, x, y, 5.)
+        two, _faces = pair_model()
+        assert {two.vertex_position(vertex)[2] for vertex in two.vertices} == {0., 1.}
+        return query(pair_model, *rest)
+    monkeypatch.setattr(survey_crossings, "nurbs_face_lines", edited)
+    with pytest.raises(ag.GeometryError, match="geometry changed"):
+        survey_intersections(model, operands(model), policy=IntersectionBatchPolicy(cancellation_check=lambda: polls.append("poll")))
+    before = polls.index("query")
+    assert polls.count("query") == 1 and before > 1
+    for corner in corners:
+        model.move_point(corner, *model.vertex_position(corner)[:2], 0.)
+    polls.clear()
+    with pytest.raises(ag.GeometryError, match="cancelled"):
+        survey_intersections(model, operands(model), policy=IntersectionBatchPolicy(
+            cancellation_check=lambda: polls.append("poll") or len(polls) == before))
+    assert "query" not in polls
+
+
+def test_listing_the_steps_of_a_plan_asks_no_query(monkeypatch):
+    from anygeometry import share_intersection_steps, survey_crossings
+    model, keys = GeometryModel(), []
+    sagging(model)
+    plate(model, (-3, -3, 0), (6, 0, 0), (0, 6, 0))
+    plate(model, (2, -3, -1), (0, 6, 0), (0, 0, 2))
+    monkeypatch.setattr(survey_crossings, "nurbs_face_lines", None)
+    share_intersection_steps(model, operands(model), policy=POLICY, reuse=IntersectionReuse(), stage="crossings",
+                             share=lambda costs: keys.extend(costs) or ())
+    assert keys

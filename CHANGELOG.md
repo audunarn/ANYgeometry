@@ -4,6 +4,11 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `survey_intersections` now shows, for display only, where a warped four-point plate crosses a flat plate or
+  a straight beam, and where a NURBS face crosses a flat plate. The lines are in `loose` under the warped or NURBS face,
+  with both faces as owners. A pair leaves `refused` only if it is certain that no crossing is missing; plates that
+  touch, almost touch or almost lie in one plane stay there. Plans and their refusals are unchanged. See
+  [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
