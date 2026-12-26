@@ -1612,3 +1612,31 @@ def test_a_knot_more_in_a_side_changes_nothing(places):
     survey = under_a_deck(GeometryModel(), side, (0., 0., .8 - 1e-9, .8 + 1e-9, 1., 1.), (-.9, -.4, .6, 1.1))
     assert survey.refused == () and len(survey.loose) == 1
     assert sorted(float(survey.loose[0][1][0].curve.evaluate(t)[0]) for t in (0., 1.)) == pytest.approx([.4, .6], abs=1e-9)
+
+
+@pytest.mark.parametrize("number", [0, 3, 200, 5000])
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_corners_at_knots_are_as_exact_as_a_single_one(number, turned):
+    """Errors that add up over thousands of knots made a line that is not there, in a review."""
+    from fractions import Fraction
+    from types import SimpleNamespace
+    from anygeometry.survey_crossings import _Lengths
+    rng = np.random.default_rng(number)
+    breaks = [np.unique(np.concatenate(((0.,), rng.uniform(0, 1, size), (1.,)))) for size in (number, number // 3)]
+    lengths = SimpleNamespace(scales=[(b, b) for b in breaks])
+    corners = np.array([[0., .3], [.4, .9], [.4, .2], [1., .2 + 1e-9]])[::-1 if turned else 1]
+    seen = []
+
+    class Kept(SimpleNamespace):
+        def __call__(self, points):
+            seen.append(points)
+            return points
+    _Lengths.bent(Kept(**vars(lengths)), corners)
+    points, wanted = seen[0], []
+    for start, end in zip(corners, corners[1:]):
+        (a, b), (c, d) = map(Fraction, start.tolist()), map(Fraction, end.tolist())
+        shares = {(Fraction(k) - s) / (e - s) for (s, e), row in zip(((a, c), (b, d)), breaks) if s != e for k in row.tolist()}
+        wanted += [(a, b), *((a + t * (c - a), b + t * (d - b)) for t in sorted(shares) if 0 < t < 1)]
+    wanted.append(tuple(map(Fraction, corners[-1].tolist())))
+    assert len(points) == len(wanted)
+    assert max(abs(Fraction(x) - y) for p, q in zip(points.tolist(), wanted) for x, y in zip(p, q)) <= Fraction(4, 2 ** 53)

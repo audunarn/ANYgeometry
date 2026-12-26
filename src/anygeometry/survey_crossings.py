@@ -514,13 +514,14 @@ class _Lengths:
     def __call__(self, chart):
         return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
 
-    def off(self, parts, degree):
+    def off(self, parts, degree, halved):
         """A bound of how far parts of a side are from their chords, and which parts reach no knot. Each part has its control points
         in the parameters, in a row: it is in their hull, so it is no farther away than they are, stretched as much as anywhere
-        that the hull reaches. Refused where the stretch makes the rounding of a parameter visible."""
-        rounding = 2. ** -52 * (degree + 9)
+        that the hull reaches. Refused where the stretch makes the rounding of a parameter visible: each of the
+        ``degree`` steps that made a point rounds it, and so does each time that its part was ``halved``."""
+        rounding = 2. ** -53 * (6 * degree + 2 * degree * halved + 14)
         away = np.max(np.abs(parts - _nearest(parts, parts[:, :1], parts[:, -1:])), axis=1)
-        low, high, total, smooth = np.min(parts, axis=1) - rounding, np.max(parts, axis=1) + rounding, 0., True
+        low, high, total, smooth = np.min(parts, axis=1) - rounding[:, None], np.max(parts, axis=1) + rounding[:, None], 0., True
         for axis, (breaks, places) in enumerate(self.scales):
             reached = (low[:, None, axis] <= breaks[1:]) & (high[:, None, axis] >= breaks[:-1])
             stretch = np.max(reached * np.abs(np.diff(places) / np.diff(breaks)), axis=1)
@@ -538,14 +539,20 @@ class _Lengths:
 
     def bent(self, points):
         """A chain of places in the parameters, with a corner where it passes a knot, as it has one here."""
+        steps, found = np.diff(points, axis=0), []
         for axis, (breaks, _) in enumerate(self.scales):
-            for knot in breaks:
-                before, after = points[:-1, axis] - knot, points[1:, axis] - knot
-                here = np.flatnonzero((before < 0) & (after > 0) | (before > 0) & (after < 0))
-                new = points[here] + (before[here] / (before[here] - after[here]))[:, None] * (points[here + 1] - points[here])
-                new[:, axis] = knot
-                points = np.insert(points, here + 1, new, axis=0)
-        points = self(points)
+            low, high = np.minimum(points[:-1, axis], points[1:, axis]), np.maximum(points[:-1, axis], points[1:, axis])
+            first = np.searchsorted(breaks, low, "right")
+            count = np.maximum(np.searchsorted(breaks, high, "left") - first, 0)
+            chord = np.repeat(np.arange(len(steps)), count)
+            knot = breaks[np.arange(len(chord)) + np.repeat(first - np.cumsum(count) + count, count)]
+            share = (knot - points[chord, axis]) / steps[chord, axis]      # each from the ends of its chord, so errors do not add up
+            new = points[chord] + share[:, None] * steps[chord]
+            new[:, axis] = knot
+            found.append((chord, share, new))
+        chord, share, new = map(np.concatenate, zip(*found))
+        order = np.lexsort((share, chord))
+        points = self(np.insert(points, chord[order] + 1, new[order], axis=0))
         return points[np.concatenate(((True,), np.any(np.diff(points, axis=0) != 0, axis=1)))]
 
 
@@ -579,12 +586,13 @@ def _chords(curve, lengths):
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
     degree, limit = parts.shape[1] - 1, MARGIN / 2 * lengths.size
-    if lengths.off(net.reshape(1, -1, 2), degree)[0][0] <= rounding:
+    halved = np.zeros(len(parts))
+    if lengths.off(net.reshape(1, -1, 2), degree, halved[:1])[0][0] <= rounding:
         return lengths.bent(curve.chart(np.array((0., 1.))))
     places = .5 - .5 * np.cos(np.pi * (np.arange(degree + 2) + .5) / (degree + 2))
     mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in places])
     while True:
-        bound, smooth = lengths.off(net, degree)
+        bound, smooth = lengths.off(net, degree, halved)
         far, smooth = bound > limit, smooth & (bound <= CERTAIN * lengths.size)
         inner = mean @ parts[far & smooth]
         far[far & smooth] = np.max(lengths.apart(np.moveaxis(inner[..., :2] / inner[..., 2:], 1, 0), net[far & smooth, 0],
@@ -599,7 +607,7 @@ def _chords(curve, lengths):
             second.append(work[:, -1])
             work = (work[:, :-1] + work[:, 1:]) / 2
         at = np.arange(len(parts)) + np.cumsum(far) - far
-        parts = np.repeat(parts, 1 + far, axis=0)
+        parts, halved = np.repeat(parts, 1 + far, axis=0), np.repeat(halved + far, 1 + far)
         parts[at[far]], parts[at[far] + 1] = np.stack(first, axis=1), np.stack(second[::-1], axis=1)
         net = parts[..., :2] / parts[..., 2:]
     points, fixed = np.clip(np.concatenate((net[:, 0], net[-1:, -1])), 0., 1.), curve._iso_fixed()
