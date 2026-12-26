@@ -799,9 +799,14 @@ class LinePath:
 class BezierPath:
     controls: tuple
 
+    def _floats(self):
+        """The control points, never as an array of integers: that would cut off every point of the curve."""
+        controls = np.asarray(self.controls)
+        return controls.astype(float) if controls.dtype.kind in "biu" else controls
+
     def evaluate(self, parameters):
         t = np.asarray(parameters, dtype=float)
-        work = np.broadcast_to(self.controls, t.shape+np.shape(self.controls)).copy()
+        work = np.broadcast_to(self._floats(), t.shape+np.shape(self.controls)).copy()
         for size in range(len(self.controls)-1, 0, -1):
             work[..., :size, :] = ((1-t[..., None, None])*work[..., :size, :]
                                    + t[..., None, None]*work[..., 1:size+1, :])
@@ -813,7 +818,7 @@ class BezierPath:
         return BezierPath(tuple(map(tuple, (len(self.controls)-1)*np.diff(self.controls, axis=0)))).evaluate(parameters)
 
     def _split(self, t):
-        work = np.asarray(self.controls).copy()
+        work = self._floats().copy()
         origin = work[0].copy()
         work -= origin
         left, right = [work[0].copy()], [work[-1].copy()]

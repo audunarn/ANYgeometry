@@ -363,3 +363,24 @@ def test_two_webs_on_one_plane_keep_their_own_zeros():
         _forget()
         seen.append(cuts(model))
     assert seen[0] == seen[1] and len(seen[0]) == 2
+
+
+def test_whole_numbers_and_floats_give_the_same_supports_and_answers():
+    """``1 == 1.0`` too: an equal support or curve of whole numbers must not leave another value in a memo."""
+    from anygeometry.quadric_events import curve_quadric_roots
+    whole = [RuledSupport((0, 0, -1), (0, 0, 1), (1, 0, 0), 2, 1), EllipticRuledSupport((0, 0, 0), (2, 0, 0), (0, 1, 0), (0, 0, 1)),
+             BezierRuledSupport(((-1, 0, 0), (0, 1, 0), (1, 0, 0)), (0, 0, 2)), QuadricSupport("plane", (0, 0, 0), (0, 0, 1), constant=0),
+             QuadricSupport("cone", (0, 0, 0), (0, 0, 1), radius=1, slope=1, constant=0),
+             PlaneRuledSupport((0, 0, 0), (1, 0, 0), (0, 1, 0), 0, 2), QuadricSupport("plane", (0, 0, 0), (0, 0, 1), matrix=(0,) * 9, linear=(0,) * 3, u_vector=(1, 0, 0))]
+    for support in whole:
+        assert {type(number) for number in support.numbers()} == {float}, support
+
+    controls = ((-5, 0, 1), (-4, 0, 2), (-2, 1, 3)); path, floats = BezierPath(controls), BezierPath(tuple(tuple(map(float, row)) for row in controls))
+    at = np.linspace(0., 1., 7)
+    for one, other in ((path, floats), (path.subcurve(.25, .75), floats.subcurve(.25, .75)), (path.subcurve(1, 0), floats.subcurve(1, 0))):
+        assert one.evaluate(at).tobytes() == other.evaluate(at).tobytes() and one.derivative(at).tobytes() == other.derivative(at).tobytes()
+    cone = QuadricSupport("cone", (0., 0., 0.), (0., 0., 1.), radius=3.5, slope=.25)
+    answers = []
+    for curve in (path, floats):
+        quadric_events._MEMO.clear(); answers.append(curve_quadric_roots(curve, cone, tolerance=1e-9))
+    assert repr(answers[0]) == repr(answers[1])
