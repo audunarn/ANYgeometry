@@ -10,9 +10,9 @@ import pytest
 from anygeometry import Cylinder, GeometryError, GeometryModel, OrientedEdge, Plane, closest_point_normals
 
 try:
-    from tests.test_r4_loop_cover import panel
+    from tests.test_r4_loop_cover import panel, tilted_tower
 except ImportError:
-    from test_r4_loop_cover import panel
+    from test_r4_loop_cover import panel, tilted_tower
 
 pytestmark = pytest.mark.skipif(not hasattr(np, "vecdot"), reason="NumPy 1: every position is left to the single calls")
 
@@ -232,12 +232,28 @@ def test_unusual_arrays_are_left_to_the_single_calls():
         assert closest_point_normals(model, face, signaling)[1].tolist() == [False, True]
 
 
-def test_a_warning_raised_inside_a_walk_leaves_all_to_the_single_calls(monkeypatch):
-    model, face, points = tube()
+def test_reported_underflow_leaves_all_to_the_single_calls():
+    for model, face, points in (plate(), tube()):
+        for setting in ("warn", "raise", "print", "call", "log"):
+            with np.errstate(under=setting):
+                assert not closest_point_normals(model, face, points)[1].any()
 
-    def warned(self, face_id, point):
-        warnings.warn("underflow encountered", RuntimeWarning)
-    monkeypatch.setattr(GeometryModel, "project_to_face", warned)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        assert not closest_point_normals(model, face, points)[1].any()
+
+@pytest.mark.parametrize("angle", (0.0, 0.25, -0.25))
+def test_on_the_axis_the_first_direction_of_the_chart_is_taken(angle):
+    model, face, world = panel(first=-.7, last=.7)
+    model._faces[face] = replace(model.faces[face], surface=replace(model.faces[face].surface, start_angle=angle))
+    points = np.array([world(0.1, 1.0, 0.5), (0.0, 0.0, 1.0), (0.0, 0.0, 1.2)])
+    normals, known = closest_point_normals(model, face, points)
+    assert known.all() and check(model, face, points) == 3
+
+
+def test_a_position_that_a_cold_walk_refuses_is_not_answered_before_a_later_one():
+    # The refusal of test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_given.
+    model, face, world, height = tilted_tower()
+    refused, easy = world(0.206902380227652 * math.tau, 0.31 * height), world(1.4, 0.5 * height)
+    assert closest_point_normals(model, face, np.array([refused, easy]))[1].tolist() == [False, False]
+    with pytest.raises(GeometryError, match="could not be certified"):
+        single(model, face, refused)
+    expected = single(model, face, easy).tobytes()
+    assert closest_point_normals(model, face, np.array([easy]))[0][0].tobytes() == expected

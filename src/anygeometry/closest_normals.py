@@ -26,15 +26,15 @@ def closest_point_normals(model, face_id, points):
     is so for single calls too.) Everything else is left to those calls, which then also give their own
     refusals: a closest point outside the trim of the face or too near the end of its chart, a position that is not
     finite, and every position of a face other than a ``Plane``, or a full-turn ``Cylinder`` whose trim has kept boxes
-    (``r4_loop_cover``). Nothing is known where an operation overflows or is invalid (or underflows, if the
-    caller has that reported), for positions that are not real numbers of at most 64 bits, or without ``numpy.vecdot``
+    (``r4_loop_cover``). Nothing is known where an operation, also one of a walk, overflows or is
+    invalid, while the caller has NumPy report underflow, for positions that are not real numbers of at most 64 bits, or without ``numpy.vecdot``
     (NumPy 1).
     """
     rows = np.asarray(points)
     if rows.ndim != 2 or rows.shape[1] != 3:
         raise GeometryError("closest_point_normals needs positions of shape (n, 3)")
     normals, known = np.zeros(rows.shape), np.zeros(len(rows), dtype=bool)
-    if (type(model) is not GeometryModel or not hasattr(np, "vecdot")
+    if (type(model) is not GeometryModel or not hasattr(np, "vecdot") or np.geterr()["under"] != "ignore"
             or isinstance(points, np.ndarray) and type(points) is not np.ndarray
             or not (rows.dtype.kind in "iu" or rows.dtype.kind == "f" and rows.dtype.itemsize <= 8)):
         return normals, known
@@ -45,21 +45,20 @@ def closest_point_normals(model, face_id, points):
     if (not finite.any() or type(surface) not in (Plane, Cylinder)
             or (face.surface is not surface and isinstance(face.surface, (Cylinder, Cone)))):
         return normals, known
-    points, settings = rows[finite].astype(float), np.geterr()
+    points = rows[finite].astype(float)
     chart, material = (_plane_chart, _plane_material) if type(surface) is Plane else (
         _cylinder_chart, _cylinder_material)
     try:
-        # What the single calls would report, they report themselves; a walk for the boxes keeps the caller's settings.
-        with np.errstate(divide="raise", over="raise", invalid="raise",
-                         under="ignore" if settings["under"] == "ignore" else "raise"):
+        # What the single calls would report, they report themselves.
+        with np.errstate(divide="raise", over="raise", invalid="raise"):
             uv, inside = chart(surface, points)
             foot = _evaluate_surface_many(surface, uv)
             if not np.isfinite(_lengths(foot - points)).all():      # the distance of ``project_to_face``
                 return normals, known
             made, regular = _normals(surface, uv, foot)
             regular &= inside
-            regular &= material(model, face_id, uv, points, settings)
-    except (FloatingPointError, GeometryError, RuntimeWarning):         # a warning, if the caller has it raised
+            regular &= material(model, face_id, uv, points)
+    except (FloatingPointError, GeometryError):
         return normals, known
     rows = np.flatnonzero(finite)[regular]
     normals[rows] = made[regular]
@@ -86,7 +85,7 @@ def _plane_chart(surface, points):
     return np.clip(raw, 0.0, 1.0), np.all((raw >= 0.0) & (raw <= 1.0), axis=1)
 
 
-def _plane_material(model, face_id, uv, _points, _settings):
+def _plane_material(model, face_id, uv, _points):
     return model._points_in_face_trim(uv, model.face_trim_loops_uv(face_id))
 
 
@@ -101,13 +100,12 @@ def _cylinder_chart(surface, points):
     return np.column_stack((u, v)), np.ones(len(points), dtype=bool)
 
 
-def _cylinder_material(model, face_id, uv, points, settings):
+def _cylinder_material(model, face_id, uv, points):
     """Whether the kept boxes prove the foot inside. At most two walks are made for them."""
     from .r4_loop_cover import CoverUse
 
     def ask(index):
-        with np.errstate(**settings):
-            model.project_to_face(face_id, points[index])       # its walk leaves what the boxes need
+        model.project_to_face(face_id, points[index])       # its walk leaves what the boxes need
         return CoverUse.of(model, face_id)
     rows, cover = uv.tolist(), CoverUse.of(model, face_id)
     if cover is not None and cover.state is None:

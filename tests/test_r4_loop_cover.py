@@ -756,37 +756,40 @@ def test_the_plane_cut_limit_reads_the_slope_of_the_radius_and_the_depth_is_boun
     assert lc._arc_visits(steep, one, one, zero, 10**30) == 10**30+1
 
 
-def test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_given(monkeypatch):
-    # The accepted difference (owner decision 2026-12-23): the walk needs more visits for long rulings that are not
-    # parallel to a world axis. Just below its limit at the first point, it refuses at the second.
+def tilted_tower():
+    """A long tilted cylinder face, the world position of (angle, level), and its height."""
     x, y, axis = _frame(1.2)
     first, last, height, steps = 1.3, 1.5, 2700., (560., 250., 130., 80., 40., 20.)
 
     def world(angle, level):
         return math.cos(angle)*x+math.sin(angle)*y+level*axis
+    model = GeometryModel()
+    ends = []
+    for level in (.3*height, .7*height):
+        arc = EllipticArc(tuple(level*axis), tuple(x), tuple(y), first, last-first)
+        points = [model.add_point(*map(float, arc.evaluate(np.asarray((t,)))[0])) for t in (0., 1.)]
+        ends.append((*points, model.add_curve(*points, arc)))
+    (a, b, low), (d, c, high) = ends
+    loop, at, level = [low, model.add_line(b, c), high], d, .7*height
+    for step in steps[:-1]:
+        level -= step
+        point = model.add_point(*map(float, world(first, level)))
+        loop.append(model.add_line(at, point))
+        at = point
 
-    def tilted_tower():
-        model = GeometryModel()
-        ends = []
-        for level in (.3*height, .7*height):
-            arc = EllipticArc(tuple(level*axis), tuple(x), tuple(y), first, last-first)
-            points = [model.add_point(*map(float, arc.evaluate(np.asarray((t,)))[0])) for t in (0., 1.)]
-            ends.append((*points, model.add_curve(*points, arc)))
-        (a, b, low), (d, c, high) = ends
-        loop, at, level = [low, model.add_line(b, c), high], d, .7*height
-        for step in steps[:-1]:
-            level -= step
-            point = model.add_point(*map(float, world(first, level)))
-            loop.append(model.add_line(at, point))
-            at = point
+    def support(angle):
+        return Cylinder((0., 0., 0.), tuple(axis), tuple(math.cos(angle)*x+math.sin(angle)*y), 1., height,
+                        sweep_angle=math.tau)
+    face = model.add_face([*loop, model.add_line(at, a)], surface=support((first+last)/2-math.pi))
+    model._faces[face] = dataclasses.replace(model._faces[face], surface=support(0.))
+    return model, face, world, height
 
-        def support(angle):
-            return Cylinder((0., 0., 0.), tuple(axis), tuple(math.cos(angle)*x+math.sin(angle)*y), 1., height,
-                            sweep_angle=math.tau)
-        face = model.add_face([*loop, model.add_line(at, a)], surface=support((first+last)/2-math.pi))
-        model._faces[face] = dataclasses.replace(model._faces[face], surface=support(0.))
-        return model, face
-    model, face = tilted_tower()
+
+def test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_given(monkeypatch):
+    # The accepted difference (owner decision 2026-12-23): the walk needs more visits for long rulings that are not
+    # parallel to a world axis. Just below its limit at the first point, it refuses at the second.
+    first, last = 1.3, 1.5
+    model, face, world, height = tilted_tower()
     warm(model, face, world(1.4, .5*height))
     u, v = .206902380227652, .31
     point = world(u*math.tau, v*height)
@@ -796,7 +799,7 @@ def test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_gi
     assert np.linalg.norm(found-point) < 1e-9 and distance < 1e-9
     refusal, = walked(monkeypatch, model, face, [point])
     assert len(refusal) == 2 and "could not be certified" in refusal[1]
-    fresh, other = tilted_tower()
+    fresh, other = tilted_tower()[:2]
     assert outcome(fresh, other, point) == refusal
 
 
