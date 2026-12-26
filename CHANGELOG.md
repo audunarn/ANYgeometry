@@ -4,6 +4,15 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
+  that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
+  and `from_bytes` carry the store to another process of the same installation. See
+  [General intersection contract](docs/general_intersections.md#planning-again-after-an-edit).
+- **Fixed:** the exact area of a flat face with round sides no longer takes over the caller's `decimal` settings (traps,
+  rounding, exponent limits), and a cut between a plate and a pipe keeps the signs of its own zeros (`0.0`, `-0.0`)
+  instead of those of an equal pipe met earlier in the process. With Python's default settings no value changes.
+- **Faster, same results:** the beam step of `plan_intersections` selects its candidate pairs by arrays. A cancellation
+  callback is asked once for each group of pairs left out (at most 4096), as the face step does, not once for each pair.
 - Finding the closest point on the boundary of a face with elliptical sides is faster (`project_to_face`, and meshing
   of cylinders cut by plates): an `EllipticArc` whose box is farther away than the best point so far is not searched, as
   an `Arc` already was not. The answers are the same bit for bit. A side that cannot hold the answer no longer refuses
