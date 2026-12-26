@@ -519,7 +519,7 @@ class _Lengths:
         low, high, total, smooth = np.min(parts, axis=1), np.max(parts, axis=1), 0., True
         for axis, (breaks, places) in enumerate(self.scales):
             reached = (low[:, None, axis] <= breaks[1:]) & (high[:, None, axis] >= breaks[:-1])
-            total = total + (away[:, axis] * np.max(reached * (np.diff(places) / np.diff(breaks)), axis=1)) ** 2
+            total = total + (away[:, axis] * np.max(reached * np.abs(np.diff(places) / np.diff(breaks)), axis=1)) ** 2
             smooth = smooth & (np.sum(reached, axis=1) == 1)
         return np.sqrt(total), smooth
 
@@ -542,20 +542,38 @@ class _Lengths:
         return points[np.concatenate(((True,), np.any(np.diff(points, axis=0) != 0, axis=1)))]
 
 
+def _bezier_parts(curve):
+    """The homogeneous Bezier control points of a plane curve between its knots, in the direction of its domain."""
+    degree, knots, (low, high) = curve.degree, np.array(curve.knots), sorted(curve.domain)
+    weights = np.ones(len(curve.controls)) if curve.weights is None else np.array(curve.weights)
+    points = np.column_stack((np.array(curve.controls) * weights[:, None], weights))
+    spans = np.arange(degree, len(points))
+    spans = spans[(knots[spans] < knots[spans + 1]) & (knots[spans] < high) & (knots[spans + 1] > low)]
+    ends, parts = (np.maximum(knots[spans], low), np.minimum(knots[spans + 1], high)), []
+    for number in range(degree + 1):             # de Boor's steps, but the last ``number`` ones to the end of the span
+        work = points[spans[:, None] + np.arange(-degree, 1)]
+        for step in range(1, degree + 1):
+            at = spans[:, None] + np.arange(step - degree, 1)
+            before, after = knots[at], knots[at + degree - step + 1]
+            share = ((ends[step > degree - number][:, None] - before) / (after - before))[..., None]
+            work = (1 - share) * work[:, :-1] + share * work[:, 1:]
+        parts.append(work[:, 0])
+    parts = np.stack(parts, axis=1)
+    return parts if curve.domain[0] < curve.domain[1] else parts[::-1, ::-1]
+
+
 def _chords(curve, lengths):
     """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords.
-    Samples tell that of a part that reaches no knot of the surface, which is smooth there; the others need the bound, as one side
-    of a knot can be much steeper than the other."""
-    from .exact_levels import _extraction
-    parts = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve.pcurve)])
-    if curve.pcurve.domain[0] > curve.pcurve.domain[1]:
-        parts = parts[::-1, ::-1]
+    Samples tell that of a part that reaches no knot of the surface, which is smooth there: more than its degree, so that it cannot
+    bend between them unseen. The others need the bound, as one side of a knot can be much steeper than the other."""
+    parts = _bezier_parts(curve.pcurve)
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
     if lengths.off(net.reshape(1, -1, 2))[0][0] <= rounding:
         return lengths.bent(curve.chart(np.array((0., 1.))))
     degree, limit = parts.shape[1] - 1, MARGIN / 2 * lengths.size
-    mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in (.3, .5, .6)])
+    places = .5 - .5 * np.cos(np.pi * (np.arange(degree + 2) + .5) / (degree + 2))
+    mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in places])
     while True:
         far, smooth = lengths.off(net)
         far = far > limit

@@ -1496,3 +1496,48 @@ def test_the_sweep_with_chosen_faces_gives_their_pairs_of_the_whole_one(seed):
     only = set(map(int, rng.choice(60, 9, replace=False)))
     whole = swept_face_pairs(boxes, .1)
     assert len(whole) > 50 and swept_face_pairs(boxes, .1, only=only) == tuple(pair for pair in whole if only & set(pair))
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_curved_side_is_the_same_on_a_patch_with_a_turned_parameter(turned):
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    rows = (.4, .3, -.1, -.6) if turned else (-.6, -.1, .3, .4)
+    knots = (0., 0., .1, .5, 1., 1.) if turned else (0., 0., .5, .9, 1., 1.)
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), knots, tuple(tuple((x, 0., z) for z in rows) for x in (0., 1.)),
+                           v_range=(1., 0.) if turned else (0., 1.))
+    model = GeometryModel()
+    patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., .8), (0., .8)),
+               curved={2: NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((1., .8), (.5, .2), (0., .8)))})
+    plate(model, (.4, -.1, 0), (.2, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and survey.refused == () and len(survey.approximate) == 1
+
+
+def test_a_curved_side_of_degree_five_is_not_taken_for_its_chord():
+    """The numbers of a review: the side is on its chord at three places between its ends."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    knots = (0., 0., 1., 1.)
+    surface = NurbsSurface(1, 1, knots, knots, tuple(((x, 0., -.48), (x, 0., .52)) for x in (0., 1.)))
+    model = GeometryModel()
+    patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., .5), (0., .5)), curved={2: NurbsCurve(
+        5, (0.,) * 6 + (1.,) * 6, ((1., .5), (.8, .68), (.6, .14), (.4, .91), (.2, .22), (0., .5)))})
+    plate(model, (.1, -.1, 0), (.1, 0, 0), (0, .2, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and survey.refused == () and len(survey.approximate) == 1
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_bezier_parts_of_a_side_are_the_exact_ones(seed):
+    from anygeometry.exact_levels import _extraction
+    from anygeometry.nurbs import NurbsCurve
+    from anygeometry.survey_crossings import _bezier_parts
+    rng = np.random.default_rng(seed)
+    degree = seed % 5 + 1
+    inner = np.sort(np.repeat(rng.uniform(0, 1, 4), rng.integers(1, degree + 1, 4)))
+    knots, count = (*(0.,) * (degree + 1), *map(float, inner), *(1.,) * (degree + 1)), degree + 1 + len(inner)
+    domain = [(0., 1.), (.83, .11)][seed % 2]
+    curve = NurbsCurve(degree, knots, tuple(map(tuple, rng.uniform(0, 1, (count, 2)).tolist())),
+                       tuple(rng.uniform(.1, 10, count).tolist()) if seed % 3 else None, domain)
+    exact = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve)])
+    parts = _bezier_parts(curve)
+    assert parts.shape == exact.shape and np.allclose(parts, exact if domain[0] < domain[1] else exact[::-1, ::-1], rtol=1e-13, atol=1e-13)
