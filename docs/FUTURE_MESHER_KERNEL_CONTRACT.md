@@ -34,6 +34,10 @@ find_coplanar_overlaps(geometry, *, face_ids=None,
                        changed_aabbs=None, candidate_pairs=None)
 ```
 
+`closest_point_normals(geometry, face_id, points)` is a module function only. It returns `(normals, known)`: where
+known, the normal has the bits of `project_to_face` and `face_normal` for that one position. The other positions,
+and all refusals, are left to those calls.
+
 The evaluation names above are `GeometryModel` methods. The same names are
 also available as module functions in `anygeometry.evaluation`, with
 `geometry` as their first argument. `extract_model_closure` returns a

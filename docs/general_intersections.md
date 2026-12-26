@@ -71,7 +71,25 @@ The identifiers of plates and of their edges and beams are part of most inputs, 
 a nearly full calculation once. `max_bytes` (default 128 MiB) bounds the store; the results used longest ago go first. `store.to_bytes()` and
 `IntersectionReuse.from_bytes(data)` carry it to another process on the same machine. Data that are damaged or come
 from another ANYgeometry source, NumPy or interpreter raise `IntersectionReuseRefused`. The bytes are not protected
-against forgery: read only what your own program wrote.
+against forgery: read only what your own program wrote. `store.send_interim(callback, seconds)`
+gives the same bytes to `callback` every few seconds during a planning call, with the steps finished so far.
+
+## Looking at a model that is refused
+
+`plan_intersections` gives a whole plan or a refusal: one pair of overlapping plates, and there is no plan. To show the
+other crossings anyway, use
+
+```python
+survey = survey_intersections(model, operands, policy=policy, reuse=store)
+survey.arrangements, survey.contacts, survey.face_contacts     # as in a plan
+survey.loose                             # lines of faces whose arrangement was refused, not divided
+survey.refused                           # what could not be calculated: operands ((kind, id), ...) and reason
+```
+
+It takes the steps of the exact serial planner and goes on after a refused one. Without a refusal the arrangements and
+the contacts at faces are those of the plan; contacts between two beams are never part of a survey. It is for display:
+it has no checksums and nothing can apply it. Budgets, topology-certified planning, planning in an epoch and the
+experimental R3/R4 contexts are not supported.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,

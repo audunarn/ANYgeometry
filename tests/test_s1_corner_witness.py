@@ -505,8 +505,11 @@ def test_the_public_query_fallback_keeps_mains_refusal():
         _refuses(lambda: bi._pair_paths(a, b, None, tolerance, lambda: None, point_contacts=[]))
 
 
-def test_only_the_three_planner_sites_pass_corner_witness():
-    """Same technique as ``_planning_manifest.py:386`` (AST scan of ``_pair_paths`` calls), over every module."""
+def test_only_the_planner_sites_and_the_survey_pass_corner_witness():
+    """Same technique as ``_planning_manifest.py:386`` (AST scan of ``_pair_paths`` calls), over every module.
+
+    ``survey_intersections`` repeats the step of ``_prepare_intersections`` and shares its reuse store, so it has to pass
+    the same arguments: without the witness its outcome would depend on what the store already holds."""
     found, others = [], []
 
     class Calls(ast.NodeVisitor):
@@ -533,7 +536,7 @@ def test_only_the_three_planner_sites_pass_corner_witness():
     for path in sorted(SRC.rglob("*.py")):
         Calls(path.relative_to(SRC).as_posix()).visit(ast.parse(path.read_text(encoding="utf-8")))
     assert sorted(found) == [("_planning_stages.py", "stage_task"), ("batch_intersections.py", "_prepare_intersections"),
-                             ("batch_intersections.py", "serial_pair")]
+                             ("batch_intersections.py", "serial_pair"), ("intersection_survey.py", "step")]
     assert sorted(others) == [("_planning_canaries.py", "face_canary"), ("_planning_canaries.py", "pair_canary"),
                               ("_planning_tasks.py", "model_task"), ("material_pair.py", "query_exact_pair")], others
 

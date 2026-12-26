@@ -19,6 +19,15 @@ All notable user-visible changes to ANYgeometry are documented here.
   read a float as it is. Points, chart positions, bounds and saved curves are unchanged. A derivative
   moves by about as much as it was wrong: one that was right to rounding is the same or differs in the last bits. The
   certified intervals of `chart_derivative_bounds` were and are true; they are as wide as before.
+- **Added:** `closest_point_normals(model, face_id, points)` gives the unit normals at the closest points of many positions
+  in one call, bit for bit those of `project_to_face` and `face_normal` for one position, and says for which positions.
+  It answers feet inside a `Plane` face and inside a trimmed full-turn `Cylinder` face; everything else, and every
+  refusal, stays with the single calls. No existing answer changes.
+- **Added:** `survey_intersections(model, operands, policy=...)` finds, for display only, every crossing it can in a
+  model whose plan is refused, and names the operands that it could not calculate. It is no plan and cannot be applied;
+  `plan_intersections` refuses as before. `IntersectionReuse.send_interim(callback, seconds)` gives out the finished
+  steps while a plan is calculated, so that a calculation that is stopped does not lose them. See
+  [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
 - **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See

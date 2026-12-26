@@ -27,6 +27,7 @@ from .batch_intersections import (
     set_prepared_face_corners,
 )
 from .intersection_reuse import IntersectionReuse, IntersectionReuseRefused
+from .intersection_survey import IntersectionSurvey, RefusedIntersection, survey_intersections
 from .source_tensor_chart import source_tensor_chart
 from .trimmed_charts import (
     TrimmedSurfaceChart, TrimmedSurfaceCharts, query_trimmed_surface_charts,
@@ -187,6 +188,7 @@ from .editing import (
 )
 from .errors import GeometryError, GeometryTopologyError, SourceCellRefinementRequired, SourceCellApproximationInconclusive
 from .attachment_stations import AttachmentStationMismatch
+from .closest_normals import closest_point_normals
 from .evaluation import (
     edge_tangent_many,
     evaluate_edge_many,
@@ -386,6 +388,9 @@ __all__ = [
     "IntersectionBatchPolicy",
     "IntersectionReuse",
     "IntersectionReuseRefused",
+    "IntersectionSurvey",
+    "RefusedIntersection",
+    "survey_intersections",
     "IntersectionPlan",
     "IntersectionApplication",
     "plan_intersections",
@@ -628,6 +633,7 @@ __all__ = [
     "TrimmedSurfaceChartQueryResults",
     "query_trimmed_surface_charts_by_face",
     "face_derivatives_many",
+    "closest_point_normals",
     "face_normal_many",
     "fragment_face",
     "fragment_coplanar_overlaps",
