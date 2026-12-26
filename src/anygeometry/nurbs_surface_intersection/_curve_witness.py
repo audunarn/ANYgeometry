@@ -16,6 +16,13 @@ class FirstOrderWitnessNotQualified(Refused):
     """This advisory shortcut cannot provide a regular finite numeric witness."""
 
 
+_NARROW = 1 << 40          # a rate is known well enough when its interval is this much narrower than the rate
+
+
+def _unchecked():
+    """The caller's own check runs between the steps, where nothing catches what it raises."""
+
+
 def _divide(a,b):
     if not b.excludes_zero():
         raise FirstOrderWitnessNotQualified('derivative witness denominator is not separated from zero')
@@ -24,23 +31,23 @@ def _divide(a,b):
 
 class FirstOrderChartWitness:
     """Preparation cache owned ONLY by one freshly issued evaluation context."""
-    def __init__(self,result,component_index,tick):
+    def __init__(self,result,component_index,tick,stations=None):
+        from ._curve_bounds import NarrowedStations
         self.result,self.component_index,self.tick = result,component_index,tick
-        self.scalar,self.pairs = {},{}
-        self.surfaces = None
+        self.stations = NarrowedStations(result) if stations is None else stations
+        self.scalar = {}
 
     def _scalar(self,arc_index,point):
-        from ._evaluate import _grid,_RootCopy
+        from ._evaluate import _grid
         arc = self.result.components[self.component_index].arcs[arc_index]
         if arc_index not in self.scalar:
             box = self.result.boxes[arc.box_index]
             grid = _grid(box)  # [slicing][dependent], including native v slicing
             derivatives = tuple(derivative_grid(grid,k) for k in range(2))
-            roots = tuple(_RootCopy(self.result.roots[k]) for k in (arc.first_root,arc.second_root))
-            delta = roots[1].projection(arc.slicing_axis)-roots[0].projection(arc.slicing_axis)
+            start,end = (self.stations.scalar(k,arc.slicing_axis,self.tick) for k in (arc.first_root,arc.second_root))
             native = (box.u_range,box.v_range)
             slicing = native[arc.slicing_axis]
-            self.scalar[arc_index] = (native,derivatives,delta.scale(1/(slicing[1]-slicing[0])))
+            self.scalar[arc_index] = (native,derivatives,(end-start).scale(1/(slicing[1]-slicing[0])))
         native,derivatives,speed = self.scalar[arc_index]
         if not speed.excludes_zero():
             raise FirstOrderWitnessNotQualified('derivative witness endpoint order is not separated')
@@ -52,49 +59,48 @@ class FirstOrderChartWitness:
         velocity = (speed,dependent) if arc.slicing_axis == 0 else (dependent,speed)
         return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,native))*2
 
-    def _generic(self,arc_index,point):
-        from ._atlas import _Surface
-        from ._certificate import _Pair
-        from ._source import WorkCounters
-        from ._curve_bounds import solve
-        if self.surfaces is None:
-            self.surfaces = tuple(_Surface(s,WorkCounters()) for s in (
-                self.result.first_source,self.result.second_source))
-        surfaces = self.surfaces
+    def _generic(self,arc_index,point,station):
+        from ._curve_bounds import _contracted,solve
         arc = self.result.components[self.component_index].arcs[arc_index]
-        witness = self.result.atlas.witnesses[arc.witness]
-        if witness.spans not in self.pairs:
-            knots = tuple(surfaces[j].spans[k][witness.spans[j][k]] for j in range(2) for k in range(2))
-            pair = _Pair.from_pieces(*(surfaces[j].piece(*witness.spans[j]) for j in range(2)))
-            self.pairs[witness.spans] = pair,knots
-        pair,knots = self.pairs[witness.spans]
-        free = witness.free_coordinate
-        def projection(ident):
-            root = self.result.roots[ident]
-            old = self.result.atlas.witnesses[root.witness]
-            j,k = divmod(free,2)
-            a,b = surfaces[j].spans[k][old.spans[j][k]]
-            lo,hi = root.region[free]
-            return Interval(a+lo*(b-a),a+hi*(b-a))
-        speed = (projection(arc.second_root)-projection(arc.first_root)).scale(1/(knots[free][1]-knots[free][0]))
+        graph = self.result.atlas.witnesses[arc.witness]
+        free = graph.free_coordinate
+        pair,knots = self.stations.prepared.pair(self.result,arc.witness)
+        start,end = (self.stations.generic(k,free,self.tick) for k in (arc.first_root,arc.second_root))
+        speed = (end-start).scale(1/(knots[free][1]-knots[free][0]))
         if not speed.excludes_zero():
             raise FirstOrderWitnessNotQualified('derivative witness endpoint order is not separated')
-        local = tuple(((lo-a)/(b-a),(hi-a)/(b-a)) for (lo,hi),(a,b) in zip(point.native_box,knots))
-        _value,jacobian = pair.value_and_jacobian(pair.enclose(local))
         columns = tuple(k for k in range(4) if k != free)
-        try:
-            dependent = solve([[row[k] for k in columns] for row in jacobian],
-                              [-row[free]*speed for row in jacobian])
-        except Refused as error:
-            # This pure first-order solve has no callbacks or resource charges;
-            # only its separated-minor failure becomes an advisory fallback.
-            raise FirstOrderWitnessNotQualified(str(error)) from error
-        velocity = tuple(speed if k == free else dependent[columns.index(k)] for k in range(4))
-        return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,knots))
+        at,(a,b) = start.scale(1-station)+end.scale(station),knots[free]
+        phi = Interval((at.lo-a)/(b-a),(at.hi-a)/(b-a))
+        region = tuple((phi.lo,phi.hi) if k == free else ((lo-a)/(b-a),(hi-a)/(b-a))
+                       for k,((lo,hi),(a,b)) in enumerate(zip(point.native_box,knots)))
+        # The world box of the point is the common part of two surface hulls. It can be small while the
+        # parameters are not known well enough for a direction, so they are contracted where they are not.
+        for _ in range(16):
+            self.tick()
+            try:
+                _value,jacobian = pair.value_and_jacobian(pair.enclose(region))
+                dependent = solve([[row[k] for k in columns] for row in jacobian],
+                                  [-row[free]*speed for row in jacobian])
+                velocity = tuple((speed if k == free else dependent[columns.index(k)]).scale(b-a)
+                                 for k,(a,b) in enumerate(knots))
+                if all(max(x.width for x in chart) <= max(abs(x.mid) for x in chart)/_NARROW
+                       for chart in (velocity[:2],velocity[2:])):
+                    break
+                before = region
+                region,pair = _contracted(pair,knots,free,phi,region,graph.region,_unchecked,1)
+            except Refused as error:
+                # These pure first-order steps have no callbacks or resource charges;
+                # only their failure to separate the root becomes an advisory fallback.
+                raise FirstOrderWitnessNotQualified(str(error)) from error
+            if region == before:
+                break
+        return velocity
 
-    def evaluate(self,arc_index,point):
+    def evaluate(self,arc_index,point,station):
+        """Chart rates at the fraction ``station`` of a segment, where ``point`` has been certified."""
         self.tick()
-        velocity = (self._generic(arc_index,point) if self.result.algorithm == 'generic-atlas'
+        velocity = (self._generic(arc_index,point,station) if self.result.algorithm == 'generic-atlas'
                     else self._scalar(arc_index,point))
         ranges = self.result.first_source.values[-2:]+self.result.second_source.values[-2:]
         output = []

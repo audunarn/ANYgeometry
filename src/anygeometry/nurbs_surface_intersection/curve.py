@@ -264,7 +264,7 @@ class NurbsIntersectionCurve:
         import time
         from ..tolerance import TolerancePolicy
         from ._source import Limits
-        from ._curve_bounds import prepare_bound_evaluator
+        from ._curve_bounds import NarrowedStations,prepare_bound_evaluator
         from ._structural_evaluate import _evaluate_validated_structural
         from ._generic_evaluate import _evaluate_validated_generic
         from ._curve_witness import FirstOrderChartWitness
@@ -281,9 +281,10 @@ class NurbsIntersectionCurve:
                 raise
         n = len(indices)
         support_values = (tuple(result.first_source.values),tuple(result.second_source.values))
-        point_cache,box_cache,bounds_cache,world_cache,chart_cache = {},{},{},{},{}
-        bound_evaluator = prepare_bound_evaluator(result,ci)
-        first_order_witness = FirstOrderChartWitness(result,ci,tick)
+        point_cache,box_cache,bounds_cache,world_cache,chart_cache,rates_cache = {},{},{},{},{},{}
+        stations = NarrowedStations(result)
+        bound_evaluator = prepare_bound_evaluator(result,ci,stations)
+        first_order_witness = FirstOrderChartWitness(result,ci,tick,stations)
         membership = []
         class PreparedCurve:
             __slots__ = ('__weakref__',)
@@ -347,7 +348,7 @@ class NurbsIntersectionCurve:
                 return issued
             def evaluate(context, parameter):
                 return context.evaluate_many((parameter,))[0]
-            def chart_derivative_witness_many(context, parameters):
+            def chart_derivative_witness_many(context, parameters, last=None):
                 """Approximate first-order values ONLY for advisory integration."""
                 values = []
                 for parameter in parameters:
@@ -359,10 +360,35 @@ class NurbsIntersectionCurve:
                 output = []
                 for value,point in zip(values,points):
                     tick()
-                    i = min(int(value),n-1)
-                    output.append(first_order_witness.evaluate(indices[i],point))
+                    i = context._segment(value,last)
+                    output.append(first_order_witness.evaluate(indices[i],point,value-i))
                 tick()
                 return tuple(output)
+            def _segment(context, value, last=None):
+                """The segment that gives the derivative at ``value``: at a station the one after it.
+
+                On a curve that stops at the station ``last`` it is the one before: the next is not on the curve.
+                """
+                i = min(int(value),n-1)
+                return i-1 if i and value == i and value == last else i
+            def _rates(context, value, last=None):
+                """First derivatives at one parameter: of the first chart, the second chart and the world curve.
+
+                Certified intervals from the narrowed end roots of the segment, so their middles are the values.
+                """
+                value = exact_parameter(value)
+                tick()
+                if not 0 <= value <= n:
+                    raise GeometryError("curve parameter leaves its fixed range")
+                i = context._segment(value,last)
+                key = (indices[i],value)
+                if key not in rates_cache:
+                    rates = bound_evaluator(indices[i],(value,value),(value-i,value-i),tick,rates_only=True)
+                    if len(rates_cache) >= 16384:
+                        rates_cache.clear()
+                    rates_cache[key] = _bound_literal(rates)
+                tick()
+                return _restore_bound(rates_cache[key])
             def enclose(context, start, end):
                 start,end = exact_parameter(start),exact_parameter(end)
                 if not 0 <= start <= end <= n:
@@ -558,9 +584,17 @@ class PreparedCurveShape:
         return result
 
     def derivative(self, parameter):
-        parameter = exact_parameter(parameter)
-        boxes = self.enclose(parameter,parameter)
-        return tuple(float(x.mid) for x in boxes[-1].world_derivative)
+        return tuple(float(x.mid) for x in self._rates(parameter)[2])
+
+    def _rates(self, parameter):
+        """Certified first derivatives of the first chart, the second chart and the world curve at one parameter.
+
+        At a station inside the curve they are those of the owner's next segment, at an end those of the curve's own.
+        """
+        value = self._parameter(parameter)
+        rates = self._context._rates(value,max(self._start,self._end))
+        self._validate()
+        return tuple(tuple(x.scale(self._end-self._start) for x in row) for row in rates)
 
     def chart_derivative_witness_many(self, surface, parameters):
         """Advisory first-order chart values, never proof-bearing intervals."""
@@ -570,7 +604,7 @@ class PreparedCurveShape:
         support = self._support(surface)
         values = tuple(self._parameter(value) for value in parameters)
         self._validate()
-        rows = self._context.chart_derivative_witness_many(values)
+        rows = self._context.chart_derivative_witness_many(values,max(self._start,self._end))
         delta = float(self._end-self._start)
         if not math.isfinite(delta) or delta == 0.:
             raise FirstOrderWitnessNotQualified("derivative witness view scale is not representable")
