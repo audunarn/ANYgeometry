@@ -4,7 +4,7 @@ Rational projection avoids platform-dependent least-squares rounding. Elliptic
 primitives use guard precision and convergent alternating trigonometric series;
 display samples and Gaussian witness stations are not area definitions.
 """
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow, ROUND_HALF_EVEN, localcontext
 from fractions import Fraction
 from functools import lru_cache
 import math
@@ -30,10 +30,16 @@ def _decimal(value):
     return Decimal(value.numerator)/Decimal(value.denominator)
 
 
+def _arithmetic(precision):
+    """The integral's own decimal arithmetic. The caller's context (traps, exponent limits, rounding) must decide
+    neither the area nor what ``_pi`` keeps for every later caller. Apart from the precision this is Python's default."""
+    return localcontext(Context(prec=precision,rounding=ROUND_HALF_EVEN,Emin=-999999,Emax=999999,capitals=1,clamp=0,
+                                flags=[],traps=[InvalidOperation,DivisionByZero,Overflow]))
+
+
 @lru_cache(maxsize=32)
 def _pi(precision):
-    with localcontext() as context:
-        context.prec=precision+12
+    with _arithmetic(precision+12):
         cutoff=Decimal(10)**(-precision-8)
         def atan_inverse(denominator):
             x=Decimal(1)/denominator
@@ -106,8 +112,7 @@ def planar_loop_area(support,loop,tolerance):
     # Retain guard digits above the requested absolute convergence tolerance.
     precision=max(80,60+max(0,math.ceil(math.log10(magnitude)))
                      -min(0,math.floor(math.log10(tolerance))))
-    with localcontext() as context:
-        context.prec=precision
+    with _arithmetic(precision):
         result=_decimal(rational)
         for cv,cu,uv,start,sweep in ellipses:
             a,delta=_decimal(start),_decimal(sweep)

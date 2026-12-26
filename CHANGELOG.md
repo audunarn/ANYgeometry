@@ -19,6 +19,19 @@ All notable user-visible changes to ANYgeometry are documented here.
   read a float as it is. Points, chart positions, bounds and saved curves are unchanged. A derivative
   moves by about as much as it was wrong: one that was right to rounding is the same or differs in the last bits. The
   certified intervals of `chart_derivative_bounds` were and are true; they are as wide as before.
+- **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
+  that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
+  and `from_bytes` carry the store to another process of the same installation. See
+  [General intersection contract](docs/general_intersections.md#planning-again-after-an-edit).
+- **Fixed:** the exact area of a flat face with round sides no longer takes over the caller's `decimal` settings (traps,
+  rounding, exponent limits), and a cut between a plate and a pipe keeps the signs of its own zeros (`0.0`, `-0.0`)
+  instead of those of an equal pipe met earlier in the process. With Python's default settings no value changes.
+- **Faster, same results:** the beam step of `plan_intersections` selects its candidate pairs by arrays. A cancellation
+  callback is asked once for each group of pairs left out (at most 4096), as the face step does, not once for each pair.
+- Finding the closest point on the boundary of a face with elliptical sides is faster (`project_to_face`, and meshing
+  of cylinders cut by plates): an `EllipticArc` whose box is farther away than the best point so far is not searched, as
+  an `Arc` already was not. The answers are the same bit for bit. A side that cannot hold the answer no longer refuses
+  the whole question when its own search refuses.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius
