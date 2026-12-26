@@ -108,7 +108,8 @@ the contacts at faces are those of the plan; contacts between two beams are neve
 it has no checksums and nothing can apply it. Budgets, topology-certified planning, planning in an epoch and the
 experimental R3/R4 contexts are not supported.
 
-Three kinds of crossings that every plan refuses are shown as well:
+Three kinds of crossings that the exact serial planner refuses are shown as well. (For a NURBS face and a flat plate alone,
+`plan_intersections` and `plan_imprint` have a route of their own, which can give a plan.)
 
 | Crossing | Method | Where it is |
 | --- | --- | --- |
@@ -126,7 +127,12 @@ lines in `loose`, when the two touch or almost touch, meet at less than 1e-4 rad
 the other (a plate that stands on a warped plate), when the NURBS face is only a part of its patch, or when the query
 gives no answer. A straight edge or a corner that both have in the model, and beyond which they do not meet,
 is neither a line nor a refusal. Not calculated, so always in `refused` when near: two warped plates, a warped plate
-with a curved plate or beam, and a NURBS face with anything but a flat plate.
+with a curved plate or beam, and a NURBS face with anything but a flat plate. The same holds outside the range in which
+the error bounds are valid: coordinates up to 1e14 tolerances, sides, radii and beams of at least 1e5 tolerances (1e5 m and
+0.1 mm with the usual tolerance of 1e-9 m).
+
+A warped plate that only touches a flat one, with a corner that is not a corner of both in the model, is in `refused` too.
+The planner has no line there and does not refuse it: this is the one entry that a model with a plan can have.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,
