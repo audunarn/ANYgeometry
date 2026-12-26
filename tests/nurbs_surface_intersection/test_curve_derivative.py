@@ -243,6 +243,27 @@ def test_a_rounded_station_is_the_station(pair):
     assert below or n < 3
 
 
+@pytest.mark.parametrize('pair', (sheet_and_wall, bow_and_bulkhead))
+def test_an_end_of_a_piece_is_not_the_station_beside_it(pair):
+    """A station can be so near an end of the piece that its rounded value is 0 or 1. The end keeps its own segment."""
+    _, _, owner, exact = known(pair)
+    station = Q(1, len(owner.segments))
+    for domain, t in (((1, station-Q(1, 1 << 60)), 1.), ((0, station+Q(1, 1 << 60)), 1.),
+                      ((station-Q(1, 1 << 1080), 1), 0.), ((station+Q(1, 1 << 1080), 0), 0.)):
+        assert np.less(compare(owner, exact, domain, (t,)), RIGHT).all(), domain
+
+
+def test_the_witness_keeps_the_sign_of_zero():
+    """A rate that is exactly zero needs no other rounding: it is the product of the rate and the piece, as before."""
+    flat, wall = (NurbsSurface(1, 1, knots(1), knots(1), points) for points in (
+        (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., 0.))),
+        (((0., .5, -1.), (0., .5, 1.)), ((1., .5, -1.), (1., .5, 1.)))))
+    result = query_nurbs_surface_intersection(flat, wall, tolerances=TolerancePolicy())
+    curve = NurbsSurfaceIntersectionCurve(NurbsIntersectionCurve.from_result(result, 0), domain=(1, 0))
+    found = curve.chart_derivative_witness(.3)
+    assert abs(found[0]) == 1. and found[1] == 0. and np.signbit(found[1])
+
+
 def test_the_witness_answers_on_a_chart_with_a_very_wide_knot_range():
     """Rates are judged in the parameters in which they are published, not in the knots of the surface."""
     sheet, wall = sheet_and_wall()
@@ -256,7 +277,7 @@ def test_the_witness_answers_on_a_chart_with_a_very_wide_knot_range():
 
 
 def test_the_witness_of_a_piece_is_rounded_once():
-    """A rate of half the smallest float64 or less is zero, also when the piece itself is not representable."""
+    """At the bottom of the float64 range a second rounding could double the rate, or make one out of nothing."""
     _, _, owner, exact = known(sheet_and_wall)
     for size in (Q(1, 1 << 1074), Q(1, 1 << 1060), Q(1, 3)):
         for share in (Q(1, 5), Q(1), Q(13, 8)):

@@ -589,10 +589,11 @@ class PreparedCurveShape:
     def _rate_parameter(self, parameter):
         """The owner's parameter for a derivative: a float that is a rounded station inside the curve is that station.
 
-        The rate jumps there, and the side of the jump must not depend on the way the station was rounded.
+        The rate jumps there, and the side of the jump must not depend on the way the station was rounded. 0 and 1
+        are the ends of this view, also when a station is so near that it rounds to one of them.
         """
         value = self._parameter(parameter)
-        if isinstance(parameter,float) and value.denominator != 1:
+        if isinstance(parameter,float) and 0 < parameter < 1 and value.denominator != 1:
             station = Fraction(round(value))
             if (min(self._start,self._end) < station < max(self._start,self._end)
                     and float((station-self._start)/(self._end-self._start)) == parameter):
@@ -624,7 +625,7 @@ class PreparedCurveShape:
             raise FirstOrderWitnessNotQualified("derivative witness view scale is not representable")
         def scaled(value):
             product = float(value)*delta
-            if min(abs(delta),abs(product)) < sys.float_info.min:      # few bits are left: round only once
+            if value and min(abs(delta),abs(product)) < sys.float_info.min:      # few bits are left: round only once
                 product = float(value*(self._end-self._start))
             return product
         output = tuple(tuple(scaled(value) for value in row[2*support:2*support+2]) for row in rows)

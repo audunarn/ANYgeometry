@@ -15,9 +15,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   next segment of the stored curve, and at the end of a piece the last segment that belongs to it. An edge that ended
   at such a station had the speed of the segment after its end, and `chart_derivative` gave a value between the two
   sides. A float that is the rounded value of a station, as `breakpoints()` gives them, is read as that station by
-  these methods; the side depended on the way it was rounded. Points, chart positions, bounds and saved curves are
-  unchanged. Derivatives that were right keep their value, some with another last bit. The certified intervals of
-  `chart_derivative_bounds` were and are true; they are as wide as before.
+  these methods; the side depended on the way it was rounded. The bounds read it as it is. Points, chart positions,
+  bounds and saved curves are unchanged. Derivatives that were right keep their value, some with another last bit. The
+  certified intervals of `chart_derivative_bounds` were and are true; they are as wide as before.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius

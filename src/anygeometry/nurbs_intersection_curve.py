@@ -221,6 +221,16 @@ class NurbsSurfaceIntersectionCurve:
             return output.reshape(values.shape+(3,))
 
     def derivative(self,parameters):
+        """World derivative, as float64 numbers.
+
+        Known to 2**-40 of its largest component, or refused; then rounded, which adds a few units in the last place (at
+        the bottom of the float64 range of the smallest number). It is not promised to be the nearest float64.
+
+        The rate jumps at the stations between segments. There it is that of the next segment of the stored curve, and at
+        the end of this piece that of the last segment that belongs to it. A float inside the piece that is the rounded
+        value of a station (``breakpoints``) is read as that station. ``enclose`` and the bounds read every number
+        exactly; ask them for the exact station to get the interval at a joint.
+        """
         values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
             shape = self._shape()
@@ -287,6 +297,7 @@ class NurbsSurfaceIntersectionCurve:
         return tuple((min(box[k].lo for box in boxes),max(box[k].hi for box in boxes)) for k in range(2))
 
     def chart_derivative(self,parameters):
+        """Derivative of the chart parameters, with the accuracy and the choice at a station of ``derivative``."""
         values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
             shape = self._shape()
@@ -295,7 +306,7 @@ class NurbsSurfaceIntersectionCurve:
             return output.reshape(values.shape+(2,))
 
     def chart_derivative_witness(self,parameters):
-        """Approximate first-order chart values for advisory Gauss estimates."""
+        """Approximate first-order chart values for advisory Gauss estimates; at a station as in ``derivative``."""
         values = np.asarray(parameters,dtype=float)
         with intersection_curve_operation():
             shape = self._shape()
