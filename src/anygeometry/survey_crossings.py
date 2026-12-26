@@ -512,14 +512,22 @@ class _Lengths:
         return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
 
     def off(self, parts):
-        """A bound of how far parts of a side are from their chords. Each part has its control points in the parameters, in a row:
-        it is in their hull, so it is no farther away than they are, stretched as much as anywhere that the hull reaches."""
+        """A bound of how far parts of a side are from their chords, and which parts reach no knot. Each part has its control points
+        in the parameters, in a row: it is in their hull, so it is no farther away than they are, stretched as much as anywhere
+        that the hull reaches."""
         away = np.max(np.abs(parts - _nearest(parts, parts[:, :1], parts[:, -1:])), axis=1)
-        low, high, total = np.min(parts, axis=1), np.max(parts, axis=1), 0.
+        low, high, total, smooth = np.min(parts, axis=1), np.max(parts, axis=1), 0., True
         for axis, (breaks, places) in enumerate(self.scales):
             reached = (low[:, None, axis] <= breaks[1:]) & (high[:, None, axis] >= breaks[:-1])
             total = total + (away[:, axis] * np.max(reached * (np.diff(places) / np.diff(breaks)), axis=1)) ** 2
-        return np.sqrt(total)
+            smooth = smooth & (np.sum(reached, axis=1) == 1)
+        return np.sqrt(total), smooth
+
+    def apart(self, points, start, end):
+        """How far places in the parameters are in space, at most, from a segment there: from its nearest place, or that with their u or v."""
+        places = np.stack([points, *(_nearest(points, start, end, np.array(seen)) for seen in ((1, 1), (1, 0), (0, 1)))])
+        places = self.surface.evaluate_many(np.clip(places, 0., 1.))
+        return np.min(np.linalg.norm(places[1:] - places[0], axis=-1), axis=0)
 
     def bent(self, points):
         """A chain of places in the parameters, with a corner where it passes a knot, as it has one here."""
@@ -535,16 +543,27 @@ class _Lengths:
 
 
 def _chords(curve, lengths):
-    """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords."""
+    """A side of a NURBS face as chords in its parameters: its parts from knot to knot, halved until all are close to their chords.
+    Samples tell that of a part that reaches no knot of the surface, which is smooth there; the others need the bound, as one side
+    of a knot can be much steeper than the other."""
     from .exact_levels import _extraction
     parts = np.array([[tuple(map(float, point)) for point in span.points] for span in _extraction(curve.pcurve)])
     if curve.pcurve.domain[0] > curve.pcurve.domain[1]:
         parts = parts[::-1, ::-1]
     net = parts[..., :2] / parts[..., 2:]
     rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
-    if lengths.off(net.reshape(1, -1, 2))[0] <= rounding:
+    if lengths.off(net.reshape(1, -1, 2))[0][0] <= rounding:
         return lengths.bent(curve.chart(np.array((0., 1.))))
-    while np.any(far := lengths.off(net) > MARGIN / 2 * lengths.size):
+    degree, limit = parts.shape[1] - 1, MARGIN / 2 * lengths.size
+    mean = np.array([[math.comb(degree, k) * t ** k * (1 - t) ** (degree - k) for k in range(degree + 1)] for t in (.3, .5, .6)])
+    while True:
+        far, smooth = lengths.off(net)
+        far = far > limit
+        inner = mean @ parts[far & smooth]
+        far[far & smooth] = np.max(lengths.apart(np.moveaxis(inner[..., :2] / inner[..., 2:], 1, 0), net[far & smooth, 0],
+                                                 net[far & smooth, -1]), axis=0, initial=0.) > limit
+        if not np.any(far):
+            break
         if len(parts) + np.sum(far) > _PIECES:
             raise GeometryError("a side of the NURBS face bends too much to be sampled")
         work, first, second = parts[far], [], []
