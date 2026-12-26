@@ -277,3 +277,31 @@ def test_a_stored_cylinder_with_a_chart_of_its_own_is_left_to_the_single_calls()
         assert not closest_point_normals(model, face, points)[1].any()
         with pytest.raises(GeometryError):
             model.project_to_face(face, points[0])
+
+
+def test_kept_boxes_hide_no_overflow_and_no_context():
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    model, face, world = panel()
+    near, far = np.array([world(0.9, 1.0)]), np.array([[1e200, 1e200, 1.0]])
+    assert closest_point_normals(model, face, near)[1].all()
+    with np.errstate(over="raise"):
+        assert not closest_point_normals(model, face, far)[1].any()
+        with pytest.raises(FloatingPointError):
+            model.project_to_face(face, far[0])
+    model, face, world = panel(tilt=0.7)
+    points = np.array([world(0.9, 1.0)])
+    assert closest_point_normals(model, face, points)[1].all()
+    with experimental_angular_patch():
+        assert not closest_point_normals(model, face, points)[1].any()
+        with pytest.raises(GeometryError):
+            model.project_to_face(face, points[0])
+
+
+def test_the_sign_of_a_zero_is_kept():
+    model = GeometryModel()
+    face = model.add_plate(model.add_points(((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))))
+    model.set_face_surface(face, Plane((1, 1, 0), (0, -1, 0), (-1, 0, 0)))
+    points = np.array([[0.5, 0.5, 1.0]])
+    normals, known = closest_point_normals(model, face, points)
+    assert known.all() and np.signbit(normals[normals == 0.0]).any()
+    assert normals[0].tobytes() == single(model, face, points[0]).tobytes()
