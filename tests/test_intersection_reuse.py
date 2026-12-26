@@ -889,45 +889,46 @@ def _cone_and_web(zero):
     return model
 
 
+def _two_webs(zeros=(0., -0.)):
+    """``_cone_and_web`` with a second web beside the first, on the same plane; each has its own signs of zero."""
+    model = _cone_and_web(zeros[0])
+    web = _plate(model, (-3, .2, -.9), (3, .2, -.9), (3, .2, -.1), (-3, .2, -.1))
+    plane = Plane((-3., .2, .2), (6., zeros[1], zeros[1]), (zeros[1], zeros[1], 1.8))
+    model._put_entity("face", replace(model.faces[web], surface=plane))
+    return model
+
+
 @pytest.mark.parametrize("foreign_first", [True, False])
 def test_a_store_is_right_for_a_process_that_met_equal_supports_with_other_zeros(foreign_first):
-    """The kernel's plan memo takes 0.0 and -0.0 for one number: a cut then has the zeros of the plate that came first.
-    A store filled with one history is right with the other."""
+    """The kernel's memos tell 0.0 and -0.0 apart: a plan does not depend on what the process met before, with a store
+    as without one, and the steps of one history are right in the other."""
     own, other = _cone_and_web(0.), _cone_and_web(-0.)
-    store, expected = IntersectionReuse(), []
+    clean = _outcome(own)
+    _forget_plans()
+    assert _outcome(other) != clean                             # else this shows nothing
+    store = IntersectionReuse()
     for foreign in (foreign_first, not foreign_first):
-        found = []
         for options in (dict(store=store), {}):
             _forget_plans()
             if foreign:
                 _outcome(other)
-            found.append(_outcome(own, **options))
-        assert found[0] == found[1]
-        expected.append(found[1])
-    assert expected[0] != expected[1]                           # else this shows nothing
+            assert _outcome(own, **options) == clean
+    assert _counts(store)["face_pair"][0] and _counts(store)["arrangement"][1] == 0
 
 
-def test_a_store_does_not_change_which_plans_the_kernel_forgets():
-    """Found in review: the plan of an equal web with other zeros is the oldest of a full memo, and the look at the
-    supports of other pairs dropped it before the web asked for it."""
+def test_a_store_is_right_whichever_plans_the_kernel_forgets():
+    """Found in review: the plan of an equal web with other zeros is the oldest of a full memo."""
     own, other = _cone_and_web(0.), _cone_and_web(-0.)
     store = IntersectionReuse()
-    clean = _outcome(own, store=store)
-
-    def full_memo():
+    clean = _same(own, store)
+    for reused in (None, IntersectionReuse(), store):
         _forget_plans()
         _outcome(other)
         first = quadric_algebra.RuledSupport((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), .5, .25)
-        level = 1.
-        while quadric_algebra._cached_plan.cache_info().currsize < 512:
-            quadric_algebra._cached_plan(first, quadric_algebra.QuadricSupport("plane", (0., 0., level), (0., 0., 1.)))
-            level += 1.
-    full_memo()
-    expected = _outcome(own)
-    assert expected != clean                                    # else this shows nothing
-    for reused in (IntersectionReuse(), store):
-        full_memo()
-        assert _outcome(own, store=reused) == expected
+        for level in range(1, 512):
+            quadric_algebra.get_plan(first, quadric_algebra.QuadricSupport("plane", (0., 0., float(level)), (0., 0., 1.)))
+        assert quadric_algebra._cached_plan.cache_info().currsize == 512
+        assert _outcome(own, store=reused) == clean
 
 
 def _curved_pairs():
@@ -983,7 +984,7 @@ def test_a_store_asks_for_the_plans_of_a_call_without_one(monkeypatch, one, two)
             name = repr((calculate.__name__, supports))
             asked.pop(name, None)
             asked[name] = None                                  # the order of last use
-            if len(supports) > 1 and sys._getframe(2).f_code.co_name != "_prefer_first":     # that only compares counts
+            if name.startswith("('_cached") and sys._getframe(2).f_code.co_name != "_prefer_first":     # that only compares counts
                 used.add(repr(supports[:2]))
             return calculate(*supports)
         ask.cache_info, ask.cache_clear = calculate.cache_info, calculate.cache_clear
@@ -1013,6 +1014,7 @@ def test_numpy_errors_that_raise_use_no_store():
     build it. Such tables are part of plans of pipes, too."""
     from anygeometry.branch_algebra import BezierRuledSupport, directrix_of
     from anygeometry.extrusions import BezierDirectrix
+    from anygeometry.quadric_algebra import number_bits
     from anygeometry.surfaces import ExtrudedSurface
     tiny, model = 1.234567890123456e-306, GeometryModel()
     for controls, vector in ((((-1., 2., 1.), (tiny, 2.8, 1.), (2., 2., 1.)), (0., 0., 2.)),
@@ -1030,7 +1032,7 @@ def test_numpy_errors_that_raise_use_no_store():
         directrix_of.cache_clear()
         if warm:
             with np.errstate(under="ignore"):
-                directrix_of(ruled).invert_one((0., 0., 0.))
+                directrix_of(ruled, number_bits(ruled)).invert_one((0., 0., 0.))
         try:
             return _outcome(model, **options)
         except FloatingPointError as error:

@@ -757,7 +757,7 @@ def _guarded(supports, unpack, calculate, pack):
 def _own_plan(first, second, asked):
     """Refuses a pair of supports for which the kernel's caches hold an equal pair with other signs of zero."""
     from .branch_algebra import BezierRuledSupport, directrix_of
-    from .quadric_algebra import QuadricSupport, _aligned
+    from .quadric_algebra import QuadricSupport, _aligned, number_bits
     try:
         second = QuadricSupport.from_surface(second)
         held, own = [], []
@@ -766,7 +766,7 @@ def _own_plan(first, second, asked):
             held += plan.first, plan.second
             own += first, second if type(first) is BezierRuledSupport else _aligned(first, second)
         if asked & 2 and type(first) is BezierRuledSupport:
-            held.append(directrix_of(first).controls)
+            held.append(directrix_of(first, number_bits(first)).controls)
             own.append(first.controls)
     except Exception as error:                   # the step meets it itself
         raise _Unaudited from error

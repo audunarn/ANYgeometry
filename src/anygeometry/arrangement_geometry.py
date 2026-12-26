@@ -21,6 +21,7 @@ from .rational_conic_span import RationalConicSpan
 from .algebraic_trim_span import AlgebraicTrimSpan
 from .branch_algebra import directrix_of
 from .plane_ruled import PlaneRuledSupport
+from .quadric_algebra import number_bits
 from .branch_curves import BezierQuadricCurve
 from .quadric_curves import QuadricIntersectionCurve
 from .surfaces import Cylinder, Plane
@@ -86,7 +87,7 @@ def _curve_setup_benign(curve):
     """
     try:
         if type(curve) is BezierQuadricCurve and not isinstance(curve.first, PlaneRuledSupport):
-            directrix_of(curve.first)
+            directrix_of(curve.first, number_bits(curve.first))
         if type(curve) in (BezierQuadricCurve, CylinderIntersectionCurve):
             curve.evaluate(0.)
             curve.evaluate(1.)

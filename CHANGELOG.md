@@ -32,6 +32,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   `plan_intersections` refuses as before. `IntersectionReuse.send_interim(callback, seconds)` gives out the finished
   steps while a plan is calculated, so that a calculation that is stopped does not lose them. See
   [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
+- **Fixed:** the cuts of cones, extruded faces and pipes keep the signs of the zeros (`0.0`, `-0.0`) of their own
+  supports. The kernel shared one plan between supports that are equal but for such signs, so a cut, and the
+  `content_checksum`, could depend on what the process, or the same call, had calculated before. The result is now that
+  of a fresh process; in a model where equal supports have other signs of zero, each cut has its own.
 - **Added:** `IntersectionReuse` also remembers the steps on patches of cones and on extruded faces (splines, oblique
   extrusions, equal-arc lofts), and those of beams on a spline. Until now they were calculated on every call. After an
   edit beside a cone of 12 patches through 12 decks a plan with the store takes 2.3 s instead of 6.1 s (16 s without a
