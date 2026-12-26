@@ -187,6 +187,7 @@ from .editing import (
 )
 from .errors import GeometryError, GeometryTopologyError, SourceCellRefinementRequired, SourceCellApproximationInconclusive
 from .attachment_stations import AttachmentStationMismatch
+from .closest_normals import closest_point_normals
 from .evaluation import (
     edge_tangent_many,
     evaluate_edge_many,
@@ -628,6 +629,7 @@ __all__ = [
     "TrimmedSurfaceChartQueryResults",
     "query_trimmed_surface_charts_by_face",
     "face_derivatives_many",
+    "closest_point_normals",
     "face_normal_many",
     "fragment_face",
     "fragment_coplanar_overlaps",

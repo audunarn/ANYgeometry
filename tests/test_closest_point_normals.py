@@ -1,0 +1,157 @@
+"""``closest_point_normals`` gives the bits of ``project_to_face`` and ``face_normal`` for one position, or no answer."""
+
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from anygeometry import Cylinder, GeometryError, GeometryModel, OrientedEdge, Plane, closest_point_normals
+
+try:
+    from tests.test_r4_loop_cover import panel
+except ImportError:
+    from test_r4_loop_cover import panel
+
+pytestmark = pytest.mark.skipif(not hasattr(np, "vecdot"), reason="NumPy 1: every position is left to the single calls")
+
+
+def plate(scale=1.0, tilt=0.4, hole=True):
+    """A tilted plate with a round hole; the hole's arcs are sampled by chords in the trim."""
+    a, b, c = math.cos(tilt), math.sin(tilt), 0.3
+    x = np.array((a, b * math.cos(c), b * math.sin(c)))
+    y = np.cross((0.2, -0.3, 0.9), x)
+    y /= np.linalg.norm(y)
+    origin = np.array((3.1, -7.7, 11.3)) * scale
+    model = GeometryModel()
+
+    def ring(points):
+        return model.add_points([tuple(origin + scale * (u * x + v * y)) for u, v in points])
+    outer = ring(((0, 0), (5, 0), (5, 3), (0, 3)))
+    edges = [model.add_line(first, second) for first, second in zip(outer, outer[1:] + outer[:1])]
+    holes = ()
+    if hole:
+        around = ring([(2 + math.cos(t), 1.5 + math.sin(t)) for t in np.arange(8) * math.pi / 4])
+        holes = (tuple(OrientedEdge(model.add_arc(around[i], around[i + 1], around[(i + 2) % 8]), True)
+                       for i in range(0, 8, 2)),)
+    face = model.add_face(edges, surface=Plane(origin, 5 * scale * x, 3 * scale * y))
+    with model.transaction():
+        model._put_entity("face", replace(model.faces[face], holes=holes))
+    rng = np.random.default_rng(3)
+    at = rng.uniform((-0.5, -0.5, -0.2), (5.5, 3.5, 0.2), (400, 3))
+    points = origin + scale * (at[:, :1] * x + at[:, 1:2] * y + at[:, 2:] * np.cross(x, y))
+    return model, face, points
+
+
+def tube(**options):
+    model, face, world = panel(**options)
+    rng = np.random.default_rng(5)
+    at = rng.uniform((0.1, 0.2, 0.9), (1.6, 1.8, 1.1), (400, 3))
+    return model, face, np.array([world(*row) for row in at])
+
+
+def single(model, face, point):
+    return model.face_normal(face, *model.project_to_face(face, point)[1])
+
+
+def check(model, face, points):
+    """Every known normal against the single calls; the number of known ones."""
+    revision = model.revision
+    normals, known = closest_point_normals(model, face, points)
+    assert model.revision == revision and normals.shape == points.shape and known.shape == (len(points),)
+    for index in np.flatnonzero(known):
+        assert normals[index].tobytes() == single(model, face, points[index]).tobytes()
+    assert not normals[~known].any()
+    return int(known.sum())
+
+
+@pytest.mark.parametrize("scale", (1e-3, 1.0, 250.0))
+@pytest.mark.parametrize("hole", (False, True))
+def test_plate_normals_are_those_of_the_single_calls(scale, hole):
+    model, face, points = plate(scale, hole=hole)
+    found = check(model, face, points)
+    assert found > (150 if hole else 200)
+    _, known = closest_point_normals(model, face, points)
+    loops = model.face_trim_loops_uv(face)
+    for point, answered in zip(points, known):
+        # Answered exactly where the single call needs no search at the boundary.
+        raw = np.array(model.faces[face].surface.local_uv(point))
+        inside = bool(np.all((raw >= 0) & (raw <= 1)) and model._points_in_face_trim(raw[None], loops)[0])
+        assert answered == inside
+
+
+@pytest.mark.parametrize("options", (
+    {}, {"tilt": 0.7, "origin": (12.3, -4.5, 6.7)}, {"start": 0.9}, {"sweep": -math.tau}, {"radius": 40.0},
+    {"pieces": (3, 2), "tilt": 1.1}))
+def test_trimmed_cylinder_normals_are_those_of_the_single_calls(options):
+    model, face, points = tube(**options)
+    assert check(model, face, points) > 100         # nothing was asked before: the function makes the boxes itself
+
+
+def test_blocks_and_order_do_not_matter():
+    for model, face, points in (plate(), tube(tilt=0.7)):
+        whole, known = closest_point_normals(model, face, points)
+        order = np.random.default_rng(1).permutation(len(points))
+        mixed, also = closest_point_normals(model, face, points[order])
+        assert mixed.tobytes() == whole[order].tobytes() and np.array_equal(also, known[order])
+        for index in range(0, len(points), 40):
+            one, sure = closest_point_normals(model, face, points[index:index + 1])
+            assert one.tobytes() == whole[index:index + 1].tobytes() and sure[0] == known[index]
+
+
+def test_near_the_end_of_the_chart_is_left_to_the_single_call():
+    model, face, _ = plate(hole=False)
+    surface = model.faces[face].surface
+    near = np.array([surface.evaluate(u, 0.5) for u in (0.5, 1 - 5e-9, 1 - 5e-7)])
+    _, known = closest_point_normals(model, face, near)
+    assert known.tolist() == [True, False, True]
+    assert check(model, face, near) == 2
+
+
+def test_positions_that_are_not_finite_are_left_to_the_single_call():
+    model, face, points = plate()
+    whole, known = closest_point_normals(model, face, points)
+    index = int(np.flatnonzero(known)[3])
+    points[index, 1] = np.nan
+    made, sure = closest_point_normals(model, face, points)
+    known[index], whole[index] = False, 0.0
+    assert np.array_equal(sure, known) and made.tobytes() == whole.tobytes()
+    assert closest_point_normals(model, face, np.full((2, 3), np.inf))[1].tolist() == [False, False]
+    assert closest_point_normals(model, face, np.empty((0, 3)))[1].shape == (0,)
+    with pytest.raises(GeometryError):
+        closest_point_normals(model, face, points[0])
+
+
+def test_other_faces_and_models_are_left_to_the_single_calls(monkeypatch):
+    part = GeometryModel()
+    start, via, end = part.add_points(((1., 0., 0.), (math.sqrt(.5), math.sqrt(.5), 0.), (0., 1., 0.)))
+    quarter, = part.extrude((part.add_arc(start, via, end),), (0., 0., 3.))
+    assert type(part.faces[quarter].surface) is Cylinder
+    assert not closest_point_normals(part, quarter, [(.7, .7, 1.), (.9, .1, 2.)])[1].any()
+
+    model, face, points = plate()
+    model.__class__ = type("Own", (GeometryModel,), {})
+    assert not closest_point_normals(model, face, points)[1].any()
+    model.__class__ = GeometryModel
+    assert closest_point_normals(model, face, points)[1].any()
+    monkeypatch.delattr(np, "vecdot")
+    assert not closest_point_normals(model, face, points)[1].any()
+
+
+def test_reported_operations_are_left_to_the_single_calls():
+    model, face, points = tube(tilt=0.7)
+    assert closest_point_normals(model, face, points)[1].any()
+    points[0] = 1.7e308 * np.sign(model.faces[face].surface.radial_direction)       # its products overflow
+    with np.errstate(all="ignore"):
+        assert not closest_point_normals(model, face, points)[1].any()
+
+
+@pytest.mark.parametrize("asked", (0, 1, 50))
+def test_a_cylinder_whose_first_positions_have_no_foot_inside(asked):
+    model, face, points = tube()
+    outside = np.array([(-1.0, 0.0, 1.0)] * 9)
+    for point in np.concatenate((outside, points))[:asked]:
+        model.project_to_face(face, point)
+    _, known = closest_point_normals(model, face, np.concatenate((outside, points)))
+    assert not known[:9].any() and known.sum() > 100
+    assert not closest_point_normals(tube()[0], face, outside)[1].any()

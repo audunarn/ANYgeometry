@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Added:** `closest_point_normals(model, face_id, points)` gives the unit normals at the closest points of many positions
+  in one call, bit for bit those of `project_to_face` and `face_normal` for one position, and says for which positions.
+  It answers feet inside a `Plane` face and inside a trimmed full-turn `Cylinder` face; everything else, and every
+  refusal, stays with the single calls. No existing answer changes.
 - **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See
