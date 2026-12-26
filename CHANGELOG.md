@@ -4,6 +4,19 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Changed result:** one plate against one NURBS shell (`plan_intersections`, `apply_intersections`) is no longer refused
+  because of the size of the model. Where the cut starts or ends at a plate edge, or where one of its pieces ends at an
+  edge or knot line of the shell, the point was located to a fixed share of the length of the cut or of the patch, and
+  its joint has the fixed size of the length tolerance: from a cut of about 1 to 6 m on (a 12 x 6 m shell) the plan was
+  refused ("the intended joint is not inside a strictly interior component of its neighbourhood", "a contact with the
+  joint neighbourhood is tangent, ambiguous or on an edge", "edges ... not certified disjoint", "not certified simple")
+  or used up its box budget. Such a point is now located more closely, only where a check would otherwise refuse and
+  inside the same limits; an extra attempt that fails, and the refined validation of plane faces, are not counted, up to
+  one more budget. No default, tolerance or check changed; a model that was applied gets the same result for at most
+  the same work. Long thin plane faces with such edges can now be validated as well. `query_intersection` and
+  `plan_imprint` follow: such a pair is `CROSS` where it was `UNCLASSIFIED`. Where the crossing runs through the start
+  of a closed section curve the query raises "wrapped or noncontiguous native query component needs a composite curve
+  definition", as it already did for small models.
 - **Changed result:** `derivative`, `chart_derivative` and `chart_derivative_witness` of a NURBS x NURBS intersection
   curve (`NurbsSurfaceIntersectionCurve`) follow the curve. Speeds were taken from the middle of the box in which each
   station of the curve had been proved, and such a box can be some per cent of its segment: in the measured cases
