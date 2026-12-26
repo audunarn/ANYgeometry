@@ -87,9 +87,9 @@ plan = plan_intersections(model, operands, policy=policy, reuse=store)
 ```
 
 `share(costs)` gets the keys of the missing steps with a rough time for each, and returns an iterable of the keys that
-this process is to calculate. All processes list the same keys, and the next key is asked for when a step is done, so
-they can be handed out from one queue. The plan, or the refusal, is the one of a single process: a step that is missing is
-calculated there. ANYgeometry starts no process itself. It helps models with pipes; a model of flat plates gains little.
+this process is to calculate. Processes with the same settings (NumPy's error state is one) list the same keys, and the next
+key is asked for when a step is done, so they can be handed out from one queue. The plan, or the refusal, is the one of a
+single process with a store, as described above: a step that is missing is calculated there. ANYgeometry starts no process itself. It helps models with pipes; a model of flat plates gains little.
 
 ## Looking at a model that is refused
 

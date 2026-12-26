@@ -230,9 +230,9 @@ def _survey(model, faces, members, policy, seam_policy, session):
     for face, domain in domains.items():
         if not traces[face] and not points[face]:
             continue
-        tolerance = length(lengths[face])
+        tolerance, area_tolerance = length(lengths[face]), area(lengths[face])
         try:
-            arrangement = arranged(face, domain, tolerance, area(lengths[face]))
+            arrangement = arranged(face, domain, tolerance, area_tolerance)
             if arrangement is not None:          # None: a session that only lists the steps
                 arrangements.append(_normalise_cells(arrangement))
         except _REFUSALS as error:

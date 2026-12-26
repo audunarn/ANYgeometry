@@ -8,6 +8,7 @@ import anygeometry as ag
 from anygeometry import (GeometryModel, IntersectionBatchPolicy, IntersectionReuse, plan_intersections,
                          share_intersection_steps, survey_intersections)
 from anygeometry.intersection_reuse import IntersectionReuseRefused
+from anygeometry.plan_adoption import encode_intersection_plan
 
 from test_intersection_survey import POLICY, beam, box, deck_and_wall, operands, plate, sagging, warped
 
@@ -46,7 +47,10 @@ def test_the_plan_and_its_steps_are_those_of_one_process(count, order):
     model, alone = box(), IntersectionReuse()
     plan = plan_intersections(model, operands(model), policy=POLICY, reuse=alone)
     store = shared(model, count, order)
-    assert plan_intersections(model, operands(model), policy=POLICY, reuse=store) == plan
+    axes = {key for key, (kind, _packet) in entries(alone).items() if kind == "axis_axis"}
+    assert entries(store) == {key: entry for key, entry in entries(alone).items() if key not in axes}    # before the plan
+    after = plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert after == plan and encode_intersection_plan(after, job_id="t") == encode_intersection_plan(plan, job_id="t")
     report = store.report
     assert report.arrangement.calculated == 0 and report.axis_face.calculated == 0 and report.arrangement.reused > 3
     assert report.face_pair.calculated == alone.report.face_pair.calculated - alone.report.face_pair.stored
@@ -189,6 +193,68 @@ def test_errors_of_the_callback_and_cancellation_end_the_call():
     assert len(store) == 1
     share_intersection_steps(model, operands(model), policy=POLICY, reuse=store, stage="crossings", share=list)    # usable
     assert len(store) > 5
+
+
+def test_cancellation_is_asked_for_every_key():
+    model, store, taken = box(), IntersectionReuse(), []
+
+    def share(_costs):
+        for number in range(50):
+            taken.append(number)
+            yield b"unknown"
+    policy = IntersectionBatchPolicy(cancellation_check=lambda: len(taken) == 3)
+    with pytest.raises(ag.GeometryError, match="cancelled"):
+        share_intersection_steps(model, operands(model), policy=policy, reuse=store, stage="crossings", share=share)
+    assert len(taken) == 3 and not store._lock.locked()
+
+    def broken():
+        if taken[3:]:
+            raise LookupError("no answer")
+        return False
+    with pytest.raises(LookupError, match="no answer"):
+        share_intersection_steps(model, operands(model), policy=IntersectionBatchPolicy(cancellation_check=broken),
+                                 reuse=store, stage="crossings", share=share)
+
+
+@pytest.mark.parametrize("end", ["setting", "error", "cancel"])
+def test_a_generator_can_use_the_store_in_its_cleanup(end):
+    model, store, closed, stop = box(), IntersectionReuse(), [], []
+
+    def share(costs):
+        keys = list(costs)
+        try:
+            yield keys[0]
+            if end == "setting":
+                np.seterr(divide="ignore")
+            elif end == "cancel":
+                stop.append(1)
+            else:
+                raise LookupError("gone")
+            yield keys[1]
+        finally:
+            closed.append(store.take_new())
+    before = np.geterr()
+    policy = IntersectionBatchPolicy(cancellation_check=lambda: bool(stop))
+    try:
+        share_intersection_steps(model, operands(model), policy=policy, reuse=store, stage="crossings", share=share)
+    except (ag.GeometryError, LookupError) as error:
+        assert end != "setting" and type(error) is (LookupError if end == "error" else ag.GeometryError)
+    finally:
+        np.seterr(**before)
+    assert closed and closed[0] and not store._lock.locked()
+
+
+def test_a_step_that_was_dropped_is_no_new_one_when_it_comes_back():
+    model, one = box(), IntersectionReuse()
+    plan_intersections(model, operands(model), policy=POLICY, reuse=one)
+    small = IntersectionReuse(max_bytes=one.size_bytes // 3)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=small)
+    assert set(small._new) == set(entries(small)) and len(small) < len(one)
+    small.merge(one.to_bytes())
+    data = small.take_new()
+    given = set() if data is None else set(entries(IntersectionReuse.from_bytes(data)))
+    back = set(entries(small)) - given
+    assert back and set(small._new) == set()
 
 
 def test_a_callback_that_changes_a_planning_setting_ends_the_sharing():

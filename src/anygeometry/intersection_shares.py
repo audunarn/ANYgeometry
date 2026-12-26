@@ -3,7 +3,7 @@
 A plan calculates every step in one process. Each step that an :class:`~anygeometry.IntersectionReuse` holds already is
 not calculated again, so other processes can calculate steps beforehand: each one a share, each into a store of its own.
 The stores are joined with :meth:`~anygeometry.IntersectionReuse.merge`, and then
-:func:`~anygeometry.plan_intersections` runs as always. The plan therefore depends on nothing in this module: a step that
+:func:`~anygeometry.plan_intersections` runs as always, with all that :class:`~anygeometry.IntersectionReuse` says about it. The plan therefore depends on nothing in this module: a step that
 is missing, or was found under another key, is calculated there, and a model that is refused is refused there.
 
 There are two stages, because the arrangement of a face depends on all crossings of that face::
@@ -88,12 +88,14 @@ def share_intersection_steps(model, operands, *, policy, reuse, stage, share):
 
     A step that is refused is left out; the plan meets it again. Raises :class:`GeometryError` like
     :func:`~anygeometry.survey_intersections` for a policy that has no such steps, and when it is cancelled."""
-    from .intersection_survey import _REFUSALS, _run
+    from .batch_intersections import _policy
+    from .intersection_survey import _REFUSALS, _Cancelled, _Failed, _run
     if type(reuse) is not IntersectionReuse:
         raise GeometryError("reuse must be an IntersectionReuse")
     listing = {"crossings": _Crossings, "arrangements": _Arrangements}.get(stage)
     if listing is None or not callable(share):
         raise GeometryError("stage must be 'crossings' or 'arrangements', and share callable")
+    policy = _policy(policy)
 
     def work(survey, session):
         if session is None:
@@ -109,17 +111,31 @@ def share_intersection_steps(model, operands, *, policy, reuse, stage, share):
         def begin():
             with reuse._between_steps():
                 claims.append(iter(share({key: estimate for key, (estimate, _step) in missing.items()})))
+        def cancelled():
+            try:
+                return policy.cancellation_check is not None and session.poll(policy.cancellation_check)
+            except Exception as error:
+                raise _Failed(error) from None
+
         session.poll(begin)
         keys = claims.pop()
-        while session.interrupted is None:
-            claims[0] = keys
-            session.poll(ask)
-            if claims[0] is None:
-                return
-            _estimate, step = missing.pop(claims[0], (0., None))
-            if step is not None:                 # else another process listed a step that is unknown here
-                try:
-                    step()
-                except _REFUSALS:
-                    pass
+        try:
+            while session.interrupted is None:
+                claims[0] = keys
+                session.poll(ask)
+                if claims[0] is None:
+                    return
+                if cancelled():
+                    raise _Cancelled
+                _estimate, step = missing.pop(claims[0], (0., None))
+                if step is not None:             # else another process listed a step that is unknown here
+                    try:
+                        step()
+                    except _REFUSALS:
+                        pass
+        finally:
+            close = getattr(keys, "close", None)
+            if callable(close):                  # a generator may use the store in its own cleanup
+                with reuse._between_steps():
+                    close()
     _run(model, operands, policy, reuse, work, listing)

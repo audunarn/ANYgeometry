@@ -270,13 +270,15 @@ class IntersectionReuse:
         self._entries[key] = entry
         self._size = total
         while self._size > self._max_bytes:
-            _, (_, old) = self._entries.popitem(last=False)
+            dropped, (_, old) = self._entries.popitem(last=False)
             self._size -= len(old) + _ENTRY_OVERHEAD
+            self._new.pop(dropped, None)
         return True
 
     def _drop(self, key):
         _, packet = self._entries.pop(key)
         self._size -= len(packet) + _ENTRY_OVERHEAD
+        self._new.pop(key, None)
 
     def _opened(self):
         """The planner's entry, after its check for exactly this class: the report of an earlier call is taken away."""
