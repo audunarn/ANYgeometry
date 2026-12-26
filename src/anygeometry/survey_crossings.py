@@ -86,43 +86,66 @@ def certainly_apart(points, plane, box, other, tolerance, off=0.):
         _heights(points, plane), margin + off + 1e-12 * float(np.max(np.abs(plane.origin))))
 
 
+def _nearest(points, start, end, seen=1.):
+    """The places of a segment that are nearest to points, or are so where only the coordinates in ``seen`` count."""
+    along = end - start
+    at = np.sum((points - start) * along * seen, axis=-1) / np.maximum(np.sum(along * along * seen, axis=-1), 1e-300)
+    return start + np.clip(at, 0., 1.)[..., None] * along
+
+
 def _distance(points, start, end):
     """The distances of points from a segment."""
-    along = end - start
-    at = np.clip(np.sum((points - start) * along, axis=-1) / np.maximum(np.sum(along * along, axis=-1), 1e-300), 0., 1.)
-    return np.linalg.norm(points - start - at[..., None] * along, axis=-1)
+    return np.linalg.norm(points - _nearest(points, start, end), axis=-1)
+
+
+def patch_joints(domain, loop):
+    """The corners and sides of a NURBS face that are exactly a corner or a side of its net of control points, by their parameters:
+    ``("vertex" or "edge", id)`` -> index in the net. ``loop`` are the edges of its outline, each with its first and last vertex."""
+    from .nurbs import CurveOnSurface
+    surface, joints = domain.support, {}
+    index = [{float(at): k for at, value in enumerate(span) for k in (0, -1) if value == knots[k]}
+             for span, knots in ((surface.u_range, surface.knots_u), (surface.v_range, surface.knots_v))]
+    for (edge, *vertices), path in zip(loop, domain.boundaries[0]):
+        pcurve = getattr(path.curve, "pcurve", None)
+        if path.source_edge != edge or pcurve is None or path.curve != CurveOnSurface(surface, pcurve):
+            continue
+        ends = {pcurve.knots[k]: tuple(axis.get(at) for axis, at in zip(index, pcurve.controls[k])) for k in (0, -1)}
+        places = [ends.get(at, (None,)) for at in pcurve.domain]
+        joints.update({("vertex", vertex): place for vertex, place in zip(vertices, places) if None not in place})
+        for axis in (0, 1):
+            if None not in places[0] + places[1] and len({control[axis] for control in pcurve.controls}) == 1:
+                joints["edge", edge] = (places[0][0], slice(None)) if axis == 0 else (slice(None), places[0][1])
+    return joints
 
 
 def only_joined(net, plane, outlines, margin, tolerance, off=0.):
-    """Whether two plates have one corner, or one edge with its ends, in common in the model, and meet nowhere else: the corner of
-    the ``net`` of control points of the first, or the side between two corners, is in the plane, and all the rest of the net
-    is on one side of it. ``outlines`` are ``(edge -> its vertices, vertex -> position)``."""
-    (edges, corners), (others, more) = outlines
+    """Whether two plates have one corner, or one edge with its ends, in common in the model, and meet nowhere else: that is a corner
+    or a side of the ``net`` of control points of the first, and all the rest of the net is on one side of the plane. ``outlines``
+    are ``(edge -> its vertices, vertex -> position, joints)``, with the joints of ``patch_joints``.
+
+    A point of the surface is between one of the joint and one of the rest. It is beyond the plane only if it is no farther than a
+    part ``below / rest`` of the way from the joint, and that must be less than a tenth of the tolerance."""
+    (edges, corners, joints), (others, more, _) = outlines
     shared, common = edges.keys() & others.keys(), corners.keys() & more.keys()
     if not (len(common) == 1 and not shared or len(shared) == 1 and set(edges[min(shared)]) == common):
         return False
-    net, places = np.asarray(net, dtype=float), []
-    for vertex in common:
-        places += [at for at in ((0, 0), (0, -1), (-1, 0), (-1, -1)) if np.linalg.norm(net[at] - corners[vertex]) <= tolerance][:1]
-    if len(places) < len(common):
+    place = joints.get(("edge", min(shared)) if shared else ("vertex", min(common)))
+    if place is None:
         return False
-    joint, (row, column) = np.zeros(net.shape[:2], dtype=bool), places[0]
-    if len(places) == 1:
-        joint[row, column] = True
-    elif places[1][0] == row:
-        joint[row] = True
-    elif places[1][1] == column:
-        joint[:, column] = True
-    else:
-        return False
+    net = np.asarray(net, dtype=float)
+    joint = np.zeros(net.shape[:2], dtype=bool)
+    joint[place] = True
     heights = _heights(net, plane).reshape(joint.shape)
-    rounding = 1e-14 * float(max(np.max(np.abs(net)), np.max(np.abs(plane.origin))))
-    return bool(np.all(np.abs(heights[joint]) <= off + rounding)) and _one_side(heights[~joint], margin + off)
+    if not _one_side(heights[~joint], margin + off):
+        return False
+    rest = float(np.min(np.abs(heights[~joint]))) - off
+    below = float(np.max(np.abs(heights[joint]))) + off + 1e-15 * float(np.max(np.abs(net - plane.origin)))
+    return below * float(np.linalg.norm(np.ptp(net, axis=(0, 1)))) <= .1 * tolerance * rest
 
 
 def on_joint(curve, outlines, tolerance):
     """Whether a line runs along an edge that both have in the model."""
-    (edges, corners), (others, _) = outlines
+    (edges, corners, _), (others, *_) = outlines
     points = curve.evaluate(np.linspace(0., 1., 5))
     return any(np.max(_distance(points, *np.array([corners[vertex] for vertex in edges[edge]]))) <= tolerance
                for edge in edges.keys() & others.keys())
@@ -462,28 +485,70 @@ def _section(plane, surface, poll):
         CURRENT_WORK.reset(token)
 
 
-def _chords(curve):
-    """A side of a NURBS face as chords in its parameters, from knot to knot, and as many between two knots as it bends."""
+class _Lengths:
+    """The parameters of a NURBS surface as lengths. Each interval between two knots is stretched by a bound of the speed of the
+    surface there, so two places are not farther apart in space than here, however uneven the knots are."""
+
+    def __init__(self, surface):
+        points = np.array(surface.controls)
+        weights = np.ones(points.shape[:2]) if surface.weights is None else np.array(surface.weights)
+        weights = weights / np.max(weights)
+        self.surface, self.size, self.scales = surface, float(np.linalg.norm(np.ptp(points, axis=(0, 1)))), []
+        for axis, (degree, knots, (first, last)) in enumerate((
+                (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
+            net, weight, knots, places = np.moveaxis(points, axis, 0), np.moveaxis(weights, axis, 0), np.array(knots), [0.]
+            moves, turns = np.linalg.norm(np.diff(net, axis=0), axis=2) * weight[1:], np.abs(np.diff(weight, axis=0))
+            spans = [k for k in range(degree, len(net)) if knots[k] < knots[k + 1]]
+            for k in spans:                      # the derivative is a mean of these steps, over one of the weights
+                steps, rows = slice(k - degree, k), slice(k - degree, k + 1)
+                part = (knots[k + 1] - knots[k]) / (knots[k + 1:k + degree + 1] - knots[k - degree + 1:k + 1])
+                step = (moves[steps] + turns[steps] * np.linalg.norm(np.ptp(net[rows], axis=(0, 1)))) * part[:, None]
+                places.append(places[-1] + 2 ** .5 * degree * np.max(np.max(step, axis=0) / np.min(weight[rows], axis=0))
+                              + MARGIN * self.size)
+            breaks = (knots[[*spans, spans[-1] + 1]] - first) / (last - first)
+            self.scales.append((breaks, places) if first < last else (breaks[::-1], places[::-1]))
+
+    def __call__(self, chart):
+        return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
+
+    def apart(self, points, start, end):
+        """How far places in the parameters are in space, at most, from a segment there: from its nearest place, or that with their u or v."""
+        places = np.stack([points, *(_nearest(points, start, end, np.array(seen)) for seen in ((1, 1), (1, 0), (0, 1)))])
+        places = self.surface.evaluate_many(places)
+        return np.min(np.linalg.norm(places[1:] - places[0], axis=-1), axis=0)
+
+    def bent(self, points):
+        """A chain of places in the parameters, with a corner where it passes a knot, as it has one here."""
+        for axis, (breaks, _) in enumerate(self.scales):
+            for knot in breaks:
+                before, after = points[:-1, axis] - knot, points[1:, axis] - knot
+                here = np.flatnonzero((before < 0) & (after > 0) | (before > 0) & (after < 0))
+                new = points[here] + (before[here] / (before[here] - after[here]))[:, None] * (points[here + 1] - points[here])
+                new[:, axis] = knot
+                points = np.insert(points, here + 1, new, axis=0)
+        points = self(points)
+        return points[np.concatenate(((True,), np.any(np.diff(points, axis=0) != 0, axis=1)))]
+
+
+def _chords(curve, lengths):
+    """A side of a NURBS face as chords in its parameters, from knot to knot, and between two knots halved where it bends."""
     first, last = curve.pcurve.domain
     ends = sorted({0., 1.} | {(knot - first) / (last - first) for knot in curve.pcurve.knots if min(first, last) < knot < max(first, last)})
-    found = []
-    for start, end in zip(ends, ends[1:]):
-        count = 1 if curve.pcurve.degree == 1 else 4 * curve.pcurve.degree
-        points = curve.chart(np.linspace(start, end, count + 1))
-        while count > 1 and np.max(_distance(points[1::2], points[:-2:2], points[2::2])) > 2 * MARGIN:            # four times the error
-            if count > _PIECES:
-                raise GeometryError("a side of the NURBS face bends too much to be sampled")
-            count *= 2
-            points = curve.chart(np.linspace(start, end, count + 1))
-        found.append(points if not found else points[1:])
-    points = np.concatenate(found)
-    if np.max(_distance(points, points[0], points[-1])) <= 1e-12:
-        return points[[0, -1]]
-    return points[np.concatenate(((True,), np.any(np.diff(points, axis=0) != 0, axis=1)))]
+    count = 1 if curve.pcurve.degree == 1 else 4 * curve.pcurve.degree
+    at, more = np.interp(np.arange(count * (len(ends) - 1) + 1) / count, np.arange(len(ends)), ends), [0.]
+    while len(more):
+        points, inner = curve.chart(at), curve.chart(at[:-1] + np.array([[.3], [.6]]) * np.diff(at))
+        more = (at[:-1] + at[1:])[np.max(lengths.apart(inner, points[:-1], points[1:]), axis=0) > MARGIN / 2 * lengths.size] / 2
+        at = np.sort(np.concatenate((at, more)))
+        if len(at) > _PIECES:
+            raise GeometryError("a side of the NURBS face bends too much to be sampled")
+    rounding = 1e-12 * lengths.size + 1e-15 * np.max(np.abs(curve.support.controls))
+    straight = np.max(lengths.apart(points, points[0], points[-1])) <= rounding
+    return lengths.bent(points[[0, -1]] if straight else points)
 
 
-def _trim(domain, poll):
-    """The outline of a NURBS face in its parameters."""
+def _trim(domain, lengths, tolerance, poll):
+    """The outline of a NURBS face in the ``lengths`` of its parameters."""
     from .nurbs import CurveOnSurface
     sides = []
     for loop, paths in enumerate(domain.boundaries):
@@ -491,14 +556,14 @@ def _trim(domain, poll):
             poll()
             if not isinstance(curve, CurveOnSurface) or curve.support != domain.support:
                 raise GeometryError("a side of the NURBS face is no curve in its parameters")
-            points = _chords(curve)
+            points = _chords(curve, lengths)
             sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
-    return _Outline(sides, 1e-9)
+    return _Outline(sides, tolerance)
 
 
 def _sampled_cuts(places, count, poll):
     """The cuts of a curve that is known by its points: ``places(parameters)`` gives them for each outline. Its pieces, five
-    points each, are taken for parabolas, and halved while they are not nearly that, or have a cut."""
+    points each, are taken for parabolas, and halved while they are not nearly that, or not to the slack where they have a cut."""
     ends, cuts = np.linspace(0., 1., count + 1), []
     at = np.linspace(ends[:-1], ends[1:], 5, axis=1)
     both = [(points.reshape(-1, 5, 2), outline) for points, outline in places(at.ravel())]
@@ -513,9 +578,10 @@ def _sampled_cuts(places, count, poll):
                 bow = 2 * middle - start - end
                 off = one + two - 2 * middle + bow / 4, two - one - (end - start) / 2                         # from the parabola
                 found = outline.cuts(np.hstack((np.stack((start, middle + bow / 2, end)), np.ones((3, 1)))), five)
-                if at[k, 4] - at[k, 0] < 1e-5:
-                    cuts += (at[k, 0] + (at[k, 4] - at[k, 0]) * found).tolist()
-                elif len(found) or np.max(np.linalg.norm(off, axis=1)) > .01 * np.linalg.norm(end - start):
+                width, off = at[k, 4] - at[k, 0], np.max(np.linalg.norm(off, axis=1))
+                if len(found) and (off <= outline.slack or width < 1e-12):
+                    cuts += (at[k, 0] + width * found).tolist()
+                elif len(found) or off > .01 * np.linalg.norm(end - start) and width > 1e-5:
                     again[k] = True
         old = np.concatenate((at[again, :3], at[again, 2:]))
         new = (old[:, 1:] + old[:, :-1]) / 2
@@ -531,7 +597,8 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll):
     """The curves in which a NURBS face and a flat plate cross, and None, or the reason why the pair is refused all the same."""
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
-    surface, trim, (outline, local) = patch.support, _trim(patch, poll), _flat_outline(plate, plane, tolerance)
+    surface, lengths, (outline, local) = patch.support, _Lengths(patch.support), _flat_outline(plate, plane, tolerance)
+    trim = _trim(patch, lengths, tolerance, poll)
     section, found, limit = _section(plane, surface, poll), [], margin * CLOSE + 2 * tolerance
     if section.coincident:
         raise GeometryError("they lie in one plane")
@@ -541,11 +608,11 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll):
 
         def places(at):
             uv = curve.chart(at)
-            return (uv, trim), (local(surface.evaluate_many(uv))[:, :2], outline)
+            return (lengths(uv), trim), (local(surface.evaluate_many(uv))[:, :2], outline)
         found += _split(curve, _sampled_cuts(places, 2 * len(path.arcs), poll),
                         lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
 
     def on_patch(curve, points):
         uv = curve.chart(np.linspace(0., 1., len(points)))
-        return np.all(trim.holds(uv, MARGIN)) and np.max(np.linalg.norm(points - surface.evaluate_many(uv), axis=1)) <= limit
+        return np.all(trim.holds(lengths(uv), limit)) and np.max(np.linalg.norm(points - surface.evaluate_many(uv), axis=1)) <= limit
     return _checked(found, outline, local, limit, on_patch, poll)

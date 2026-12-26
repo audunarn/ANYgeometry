@@ -127,7 +127,8 @@ These lines and contacts are **approximate**: calculated in floating point, for 
 Every pair that was calculated is in `approximate`, also when nothing was found. A viewer should mark such
 lines. Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
 1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances. A line that fails is dropped,
-and the pair is in `refused` with what is left. The same goes for a calculation that fails: two that lie almost in one plane, a
+and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
+parameters, so uneven knots do not matter. The same goes for a calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, or an overflow.
 
 The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a
@@ -136,9 +137,11 @@ for the side of a warped plate that is in an arrangement.
 
 A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners
 (control points of a NURBS face) are on one side of the flat plate. The margin is 1e-6 of the size of the pair plus the
-tolerance, so a small gap is named. Plates that have one corner or one side in common in the model are not named when that
-corner or side is in the plane of the flat plate and all other corners or control points of the warped or NURBS face are on
-one side of it. A beam along an edge of a warped plate is not named when the plate leads away from it.
+tolerance, so a small gap is named. Plates that have one corner or one side in common in the model are not named when all other
+corners or control points of the warped or NURBS face are on one side of the flat plate by that margin, and so far that nothing
+beyond the plate is more than a tenth of the tolerance from the common corner or side. For a NURBS face that corner must be a
+corner of its net of control points, and the side a whole side of it, exactly by their parameters; places that are only
+close in space do not count, and the pair is named. A beam along an edge of a warped plate is not named when the plate leads away from it.
 
 Not calculated, so in `refused` when near: two warped plates, a warped plate with a curved plate or beam, a flat plate that has a
 side that is neither straight nor round, and a NURBS face with anything but a flat plate. A face with a box too large for its

@@ -1039,12 +1039,13 @@ def in_plane(model, edges, hole=False):
     return face
 
 
-def patch_face(model, surface):
+def patch_face(model, surface, chart=((0., 0.), (1., 0.), (1., 1.), (0., 1.)), curved=None):
+    """A face of ``surface`` with straight sides between places in its parameters, but for ``curved``: number -> curve."""
     from anygeometry.nurbs import CurveOnSurface, NurbsCurve
-    chart = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
-    corners = model.add_points([tuple(map(float, surface.evaluate(*place))) for place in chart])
-    return model.add_face([model.add_curve(corners[i - 1], corners[i], CurveOnSurface(
-        surface, NurbsCurve(1, (0., 0., 1., 1.), (chart[i - 1], chart[i])))) for i in (1, 2, 3, 0)], surface=surface)
+    corners, count = model.add_points([tuple(map(float, surface.evaluate(*place))) for place in chart]), len(chart)
+    sides = [NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % count])) for i in range(count)]
+    return model.add_face([model.add_curve(corners[i], corners[(i + 1) % count], CurveOnSurface(
+        surface, (curved or {}).get(i, sides[i]))) for i in range(count)], surface=surface)
 
 
 def ends_of(survey, axis, *faces):
@@ -1230,23 +1231,24 @@ def test_only_the_control_point_that_is_a_shared_corner_is_left_out(shared):
 
 @pytest.mark.parametrize("shared", [1, 2])
 @pytest.mark.parametrize("dip", [0., -5e-10])
-def test_a_patch_that_has_a_corner_or_a_side_in_common_with_a_plate_is_named_only_if_it_dips(shared, dip):
+@pytest.mark.parametrize("far", [0., 65536.])
+def test_a_patch_that_has_a_corner_or_a_side_in_common_with_a_plate_is_named_only_if_it_dips(shared, dip, far):
     from anygeometry.nurbs import NurbsSurface
     model = GeometryModel()
     patch_face(model, NurbsSurface(2, 1, (0., 0., 0., 1., 1., 1.), (0., 0., 1., 1.), tuple(
-        ((x, 0., z), (x, 1., 1.)) for x, z in ((0., 0.), (.5, dip if shared == 2 else 1.), (1., 0. if shared == 2 else 1.)))))
-    corners = [next(vertex for vertex in model.vertices if tuple(model.vertex_position(vertex)) == (x, 0., 0.)) for x in range(shared)]
-    more = model.add_points([(1., 0., 0.), (1., -1., 0.), (0., -1., 0.)][shared - 1:])
+        ((far + x, 0., z), (far + x, 1., 1.)) for x, z in ((0., 0.), (.5, dip if shared == 2 else 1.), (1., 0. if shared == 2 else 1.)))))
+    corners = [next(vertex for vertex in model.vertices if tuple(model.vertex_position(vertex)) == (far + x, 0., 0.)) for x in range(shared)]
+    more = model.add_points([(far + 1., 0., 0.), (far + 1., -1., 0.), (far, -1., 0.)][shared - 1:])
     ends, side = corners + more, [edge for edge, item in model.edges.items() if {item.start, item.end} == set(corners)]
     model.add_face([side[0] if side and i == 0 else model.add_line(ends[i], ends[(i + 1) % 4]) for i in range(4)],
-                   surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+                   surface=ag.Plane((far, 0, 0), (1, 0, 0), (0, 1, 0)))
     assert len(named(survey_intersections(model, operands(model), policy=POLICY))) == (dip != 0 and shared == 2)
 
 
 @pytest.mark.parametrize("inner", [(.5002, .5006, .501), (.25, .5, .75), (.01, .0101, .9)])
 @pytest.mark.parametrize("degree", [1, 2])
 def test_a_notch_in_the_trim_of_a_patch_is_no_part_of_the_line_whatever_its_knots(inner, degree):
-    from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
     surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), (((0., 0., -.5), (0., 0., .5)), ((1., 0., -.5), (1., 0., .5))))
     controls = ((1., 1.), (.7, 1.), (.5, .2), (.3, 1.), (0., 1.))
     knots = (0., 0., *inner, 1., 1.)
@@ -1254,13 +1256,8 @@ def test_a_notch_in_the_trim_of_a_patch_is_no_part_of_the_line_whatever_its_knot
         controls = tuple(tuple((np.array(one) + two) / 2) for pair in zip(controls, controls[1:]) for one, two in (
             (pair[0], np.array(pair[0])), pair)) + (controls[-1],)
         knots = (0., 0., 0., *(knot for knot in inner for _ in range(2)), 1., 1., 1.)
-    chart = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
     model = GeometryModel()
-    corners = model.add_points([tuple(map(float, surface.evaluate(*place))) for place in chart])
-    curves = [NurbsCurve(1, (0., 0., 1., 1.), (chart[i], chart[(i + 1) % 4])) for i in range(4)]
-    curves[2] = NurbsCurve(degree, knots, controls)
-    first = model.add_face([model.add_curve(corners[i], corners[(i + 1) % 4], CurveOnSurface(surface, curves[i])) for i in range(4)],
-                           surface=surface)
+    first = patch_face(model, surface, curved={2: NurbsCurve(degree, knots, controls)})
     other = plate(model, (-.1, -.5, 0), (1.2, 0, 0), (0, 1, 0))
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.refused == () and named(survey) == [(("face", first), ("face", other))]
@@ -1361,3 +1358,62 @@ def test_the_new_field_is_the_last_one_and_empty_without_such_faces():
     model = box()
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.approximate == () and tuple(type(survey).__dataclass_fields__)[-1] == "approximate"
+
+
+# --- the examples of a fourth review ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("far", [0., 65536.])
+def test_a_shared_vertex_beside_the_corner_of_a_patch_hides_no_line(far, shared):
+    from anygeometry.nurbs import NurbsSurface
+    model, d, b = GeometryModel(), 2. ** -31, 2. ** -15
+    first = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple((far + u, v, u + b / 2 * v - d) for v in (0., 1.)) for u in (0., 1.))), ((d, 0.), (1., 0.), (1., 1.), (0., 1.), (0., b / 2)))
+    corner = min(model.vertices) if shared else model.add_point(far + d, 0., 0.)
+    assert tuple(model.vertex_position(corner)) == (far + d, 0., 0.)
+    ends = [corner, *model.add_points([(far + 1, 1., 0.), (far - 1, 1., 0.), (far - 1, 0., 0.)])]
+    other = model.add_face([model.add_line(ends[i], ends[(i + 1) % 4]) for i in range(4)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and named(survey) == [(("face", first), ("face", other))]
+    assert ends_of(survey, 1, first, other) == pytest.approx([0, b], abs=1e-9)
+
+
+def notched_patch(model, last):
+    """A vertical patch whose last knots are ``last`` apart, for the upper tenth of it, with a notch in its trim."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1 - last, 1., 1.), tuple(
+        ((x, 0., -1.), (x, 0., -.1), (x, 0., .1)) for x in (0., 1.)))
+    return patch_face(model, surface, curved={2: NurbsCurve(1, (0., 0., .25, .5, .75, 1., 1.), (
+        (1., 1.), (.5, 1.), (.25, 1 - .75 * last), (.1, 1.), (0., 1.)))}), plate(model, (-.1, -.5, 0), (1.2, 0, 0), (0, 1, 0))
+
+
+@pytest.mark.parametrize("last", [.1, 1e-3, 1e-6, 1e-9])
+def test_a_notch_between_two_close_knots_of_a_patch_is_no_part_of_the_line(last):
+    model = GeometryModel()
+    pair = notched_patch(model, last)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and ends_of(survey, 0, *pair) == pytest.approx([0, .2, 1 / 3, 1], abs=1e-6)
+
+
+def test_a_line_that_leaves_the_trim_by_a_distance_in_space_is_not_shown(monkeypatch):
+    from anygeometry import survey_crossings
+    model = GeometryModel()
+    first, other = notched_patch(model, 1e-6)
+    monkeypatch.setattr(survey_crossings, "_sampled_cuts", lambda *given: np.zeros(0))             # wrong: the notch is not seen
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [item.operands for item in survey.refused] == [(("face", first), ("face", other))]
+
+
+@pytest.mark.parametrize("kind", ["patch", "warped"])
+def test_far_faces_are_not_compared_one_by_one(monkeypatch, kind):
+    from anygeometry import survey_crossings
+    compared, apart = [], survey_crossings.boxes_apart
+    monkeypatch.setattr(survey_crossings, "boxes_apart", lambda *given: compared.append(np.size(apart(*given))) or apart(*given))
+    model = GeometryModel()
+    for level in range(0, 80, 10):
+        plate(model, (0, 0, level), (1, 0, 0), (0, 1, 0))
+        if kind == "patch":
+            sagging(model, 1000. + level)
+        else:
+            four_points(model, [(0, 0, 1000 + level), (1, 0, 1001 + level), (1, 1, 1000 + level), (0, 1, 1001 + level)])
+    assert named(survey_intersections(model, operands(model), policy=POLICY)) == [] and compared == []
