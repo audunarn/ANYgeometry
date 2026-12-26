@@ -62,6 +62,12 @@ class _Failed(BaseException):
 
 def survey_intersections(model, operands, *, policy, reuse=None):
     """The crossings between ``operands`` that can be found, and what could not be calculated. Read-only."""
+    from .intersection_reuse import IntersectionReuse
+    return _run(model, operands, policy, IntersectionReuse() if reuse is None else reuse, lambda survey, session: survey(session))
+
+
+def _run(model, operands, policy, reuse, work, session_type=None):
+    """``work(survey, session)``, where ``survey(session)`` is the survey; with the checks and errors of one."""
     from .analytic_roots import root_isolation_memo
     from .batch_intersections import _policy, resolve_planning_mode, resolve_seam_policy
     from .intersection_reuse import IntersectionReuse, _active_context
@@ -73,16 +79,15 @@ def survey_intersections(model, operands, *, policy, reuse=None):
         raise GeometryError("an intersection survey needs the default exact route")
     if policy.max_predicates is not None or policy.max_candidate_pairs is not None:
         raise GeometryError("an intersection survey takes no predicate or candidate-pair budget")
-    if reuse is None:
-        reuse = IntersectionReuse()
-    elif type(reuse) is not IntersectionReuse:
+    if type(reuse) is not IntersectionReuse:
         raise GeometryError("reuse must be an IntersectionReuse or None")
     seam = resolve_seam_policy(policy)
     reuse._opened()
     try:
         with root_isolation_memo():
-            return reuse._plan(model, policy, "exact", None,
-                               lambda session: _survey(model, faces, members, policy, seam, session))
+            return reuse._plan(model, policy, "exact", None, lambda session: work(
+                lambda session: _survey(model, faces, members, policy, seam, session), session),
+                *(() if session_type is None else (session_type,)))
     except _Cancelled:
         raise GeometryError("intersection planning cancelled") from None
     except _Failed as failure:
@@ -214,17 +219,22 @@ def _survey(model, faces, members, policy, seam_policy, session):
 
     arrangements, loose = [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}
-    for face, domain in domains.items():
-        if not traces[face] and not points[face]:
-            continue
-        tolerance, area_tolerance = length(lengths[face]), area(lengths[face])
 
+    def arranged(face, domain, tolerance, area_tolerance):
         def step():
             return arrange_material(domain, traces[face], tolerance=tolerance, area_tolerance=area_tolerance,
                                     points=points[face], cancellation_check=lambda: (check() or False), **options)
+        return step() if session is None else session.arrangement(
+            domain, traces[face], points[face], tolerance, area_tolerance, seam_policy, check, step)
+
+    for face, domain in domains.items():
+        if not traces[face] and not points[face]:
+            continue
+        tolerance = length(lengths[face])
         try:
-            arrangements.append(_normalise_cells(step() if session is None else session.arrangement(
-                domain, traces[face], points[face], tolerance, area_tolerance, seam_policy, check, step)))
+            arrangement = arranged(face, domain, tolerance, area(lengths[face]))
+            if arrangement is not None:          # None: a session that only lists the steps
+                arrangements.append(_normalise_cells(arrangement))
         except _REFUSALS as error:
             refuse(error, ("face", face))
             loose.append((face, tuple(path for path in traces[face] if not _on_boundary(domain, path, tolerance))))

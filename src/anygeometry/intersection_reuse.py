@@ -71,6 +71,7 @@ planning in an epoch are unchanged and leave the store alone; :attr:`Intersectio
 from __future__ import annotations
 
 from collections import OrderedDict
+import contextlib
 import contextvars
 from dataclasses import dataclass, fields
 from fractions import Fraction
@@ -138,7 +139,7 @@ class IntersectionReuse:
     One planning call uses a store at a time; a second one meanwhile calculates everything itself. ``to_bytes`` and
     ``from_bytes`` carry a store to another process of the same installation on the same machine.
     """
-    __slots__ = ("_entries", "_size", "_max_bytes", "_lock", "_report", "_interim", "__weakref__")
+    __slots__ = ("_entries", "_size", "_max_bytes", "_lock", "_report", "_interim", "_new", "__weakref__")
 
     def __init__(self, *, max_bytes=DEFAULT_MAX_BYTES):
         if type(max_bytes) is not int or not 0 <= max_bytes < 1 << 62:
@@ -149,6 +150,7 @@ class IntersectionReuse:
         self._lock = threading.Lock()
         self._report = _report()
         self._interim = None                     # an _Interim
+        self._new = {}                           # the keys that take_new has not given out
 
     max_bytes = property(lambda self: self._max_bytes)
     size_bytes = property(lambda self: self._size)
@@ -163,6 +165,7 @@ class IntersectionReuse:
     def clear(self):
         with self._exclusive():
             self._entries.clear()
+            self._new.clear()
             self._size = 0
 
     def to_bytes(self):
@@ -170,11 +173,30 @@ class IntersectionReuse:
         with self._exclusive():
             return self._bytes()
 
-    def _bytes(self):
+    def take_new(self):
+        """The steps calculated here since the last time, as bytes for :meth:`merge` in another process, or None.
+
+        Steps that came with :meth:`from_bytes` or :meth:`merge` are not among them."""
+        with self._exclusive():
+            keys, self._new = self._new, {}
+            entries = {key: self._entries[key] for key in keys if key in self._entries}
+            return self._bytes(entries) if entries else None
+
+    def merge(self, data):
+        """Add the steps of :meth:`take_new` or :meth:`to_bytes` of another process; one that is here already stays.
+
+        Raises like :meth:`from_bytes`, and then nothing was added. The limit of this store holds as always."""
+        other = type(self).from_bytes(data)
+        with self._exclusive():
+            for key, (kind, packet) in other._entries.items():
+                self._put(key, kind, packet)
+
+    def _bytes(self, entries=None):
+        entries = self._entries if entries is None else entries
         header = json.dumps({"schema": SCHEMA, "fingerprint": _fingerprint(), "max_bytes": self._max_bytes,
-                             "entries": len(self._entries)}, sort_keys=True).encode("ascii")
+                             "entries": len(entries)}, sort_keys=True).encode("ascii")
         parts = [struct.pack("!I", len(header)), header]
-        for key, (kind, packet) in self._entries.items():
+        for key, (kind, packet) in entries.items():
             parts += struct.pack("!B32sQ", KINDS.index(kind), key, len(packet)), packet
         body = b"".join(parts)
         return _MAGIC + hashlib.sha256(body).digest() + body
@@ -231,6 +253,15 @@ class IntersectionReuse:
     def _exclusive(self):
         return _Exclusive(self._lock)
 
+    @contextlib.contextmanager
+    def _between_steps(self):
+        """Within a planning call: the store is free for others, as if no call used it."""
+        self._lock.release()
+        try:
+            yield
+        finally:
+            self._lock.acquire()
+
     def _put(self, key, kind, packet):
         size = len(packet) + _ENTRY_OVERHEAD
         if size > self._max_bytes or key in self._entries:
@@ -255,7 +286,7 @@ class IntersectionReuse:
         if not self._lock.locked():              # else the report belongs to the call that uses the store
             self._report = _report(reason)
 
-    def _plan(self, model, policy, mode, native, plan):
+    def _plan(self, model, policy, mode, native, plan, session_type=None):
         """``plan(session)`` with a session on this store, or ``plan(None)``, the call without a store."""
         reason = _ineligible(model, policy, mode, native)
         if reason is not None:
@@ -264,7 +295,7 @@ class IntersectionReuse:
         if not self._lock.acquire(blocking=False):
             return plan(None)
         try:
-            session = _Session(self, model.tolerance, model)
+            session = (session_type or _Session)(self, model.tolerance, model)
             try:
                 return plan(session)
             except _InterimFailed as failure:
@@ -846,6 +877,8 @@ class _Session:
             except (_Unaudited, MemoryError):
                 pass
             counts[2] += stored
+            if stored:
+                self.store._new[key] = None
             interim = self.store._interim        # read once: another thread may take it away
             if stored and interim is not None:
                 self._send_interim(interim)
