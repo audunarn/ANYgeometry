@@ -1868,6 +1868,106 @@ def test_a_flat_plate_with_a_stated_surface_beside_its_outline_shows_no_line_out
     assert len(loose_curves(survey, face, other)) == shown and len(survey.refused) == (not shown) and len(survey.approximate) == shown
 
 
+def upright_patch(model, x, low, high):
+    from anygeometry.nurbs import NurbsSurface
+    return patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple((x, y, z) for z in (-.001, .001)) for y in (low, high))))
+
+
+@pytest.mark.parametrize("side", range(4))
+def test_a_flat_plate_with_a_stated_side_that_slid_along_the_next_ones_is_not_calculated(side):
+    """The numbers of a review: the corners of the stated surface are on the outline, and one side of it is not."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5))
+    turn = np.linalg.matrix_power(np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]]), side)
+    corners = np.array([(0., 0., 0.), (.01, 0., 0.), (.01, .01, 0.), (0., .01, 0.)])
+    slid = corners.copy(); slid[[0, 3], 0] += 5e-6
+    face = coons_plate(model, corners @ turn.T, slid @ turn.T)
+    from anygeometry.nurbs import NurbsSurface
+    other = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple(tuple((turn @ (1e-6, y, z)).tolist()) for z in (-.001, .001)) for y in (.002, .008))))
+    assert model.validate_topology() == ()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [item.operands for item in survey.refused] == [(("face", face), ("face", other))]
+
+
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("size, warp, down, residual", [(.001, .0002, 9e-9, None), (.01, .002, 5e-6, 1e-5)])
+def test_a_beam_along_the_edge_of_a_plate_with_another_stated_surface_is_named(size, warp, down, residual, own):
+    """The numbers of a review: the stated surface crosses the beam between its ends, whoever has the edge."""
+    model = GeometryModel() if residual is None else GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=residual))
+    points = np.array([(0., 0., 0.), (size, 0., 0.), (size, size, warp), (0., size, -warp)])
+    face = coons_plate(model, points, points - (0., down, 0.))
+    member = model.add_member([model.faces[face].loop[0].edge if own else model.add_line(*model.add_points([(0., 0., 0.), (size, 0., 0.)]))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.contacts == () and [set(item.operands) for item in survey.refused] == [{("member", member), ("face", face)}]
+
+
+@pytest.mark.parametrize("flat_at", [-5e-6, 0.])
+def test_a_side_of_a_plate_with_another_stated_surface_is_not_drawn_on_the_plate_below(flat_at):
+    """The numbers of a review: the side of the outline lies on the plate, and that of the stated surface does not."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5))
+    points = np.array([(0., 0., 0.), (.01, 0., 0.), (.01, .01, .003), (0., .01, .001)])
+    face = coons_plate(model, points, points + (0., 0., 8e-6))
+    corners = model.add_points([(x, y, flat_at) for x, y in ((-.001, -.001), (.011, -.001), (.011, .011), (-.001, .011))])
+    other = model.add_face([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)],
+                           surface=ag.Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and survey.arrangements == () and [set(item.operands) for item in survey.refused] == [{("face", face), ("face", other)}]
+
+
+@pytest.mark.parametrize("change", ["none", "more points", "from another corner", "backwards", "a bit off", "a corner cut", "a side in the middle",
+                                    "corners in another order", "bent out and back"])
+def test_the_stated_sides_of_a_flat_plate_are_its_outline_or_not(change):
+    """However they are divided; a side that leaves the outline between two points of it counts too."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.survey_crossings import coons_box, sides_offset, stated_elsewhere
+    model, far = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5)), np.array([1e3, -2e3, 5e2])
+    turn = np.linalg.qr(np.random.default_rng(5).normal(size=(3, 3)))[0]
+    place = lambda x, y, z=0.: turn @ (x, y, z) + far
+    a, b, c, d = (place(*at) for at in ((0., 0.), (2., 0.), (2.5, 1.), (.1, 1.2)))
+    line = lambda p, q, n=2: np.linspace(p, q, n)
+    sides = {"none": (line(a, b), line(b, c), line(d, c), line(a, d)),
+             "more points": (line(a, b, 7), line(b, c, 3), line(d, c, 12), line(a, d)),
+             "from another corner": (line(c, d), line(d, a), line(b, a), line(c, b)),
+             "backwards": (line(a, d), line(d, c), line(b, c), line(a, b)),
+             "a bit off": (line(a, b), line(b, c), line(d, c), line(a, d)),
+             "a corner cut": (line(a, b), line(b, c), np.array([d, (d + c) / 2, c]), line(a, d)),
+             "a side in the middle": (line(a, (a + b) / 2), np.array([(a + b) / 2, b, c]), line(d, c), line(a, d)),
+             "corners in another order": (line(a, c), line(c, b), line(d, b), line(a, d)),
+             "bent out and back": (np.array([a, (a + b) / 2, (a + 3 * b) / 4, (a + b) / 2, b]), line(b, c), line(d, c), line(a, d))}[change]
+    if change == "a bit off":
+        sides = tuple(side + turn @ (0., 0., 1e-6) for side in sides)
+    if change == "a corner cut":
+        sides[2][1] += turn @ (0., -1e-6, 0.)
+    corners = model.add_points([tuple(map(float, point)) for point in (a, b, c, d)])
+    surface, edges = ag.CoonsSurface(*sides), [model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)]
+    same = change in ("none", "more points", "from another corner", "backwards", "a side in the middle")
+    unlike = change in ("corners in another order", "bent out and back")          # the model has its own opinion of these
+    face = model.add_face(edges) if unlike else model.add_face(edges, surface=surface)
+    off = sides_offset(MaterialDomain.from_model(model, face), surface)
+    assert stated_elsewhere(np.array([a, b, c, d]), off) == (not same) and off <= (1e-10 if same else 1e-5 if not unlike else 9)
+    if same or not unlike:
+        low, high = coons_box(surface)
+        points = np.array([surface.evaluate(u, v) for u in np.linspace(0, 1, 41) for v in np.linspace(0, 1, 41)])
+        assert np.all(points >= low - 1e-12 * 3e3) and np.all(points <= high + 1e-12 * 3e3)
+    if unlike:
+        return
+    from anygeometry.nurbs import NurbsSurface
+    other = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple(tuple(map(float, place(x, y, z))) for z in (-.3, .3)) for x, y in ((.5, .3), (1.5, .6)))))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert len(loose_curves(survey, face, other)) == same and len(survey.approximate) == same and len(survey.refused) == (not same)
+
+
+def test_a_plate_with_another_stated_surface_far_away_is_not_named():
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5))
+    points, up = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., .2), (0., 1., 0.)]), (0., 0., 5e-6)
+    coons_plate(model, points, points + up); coons_plate(model, points * (1, 1, 0) + (3., 0., 0.), points * (1, 1, 0) + (3., 0., 5e-6))
+    plate(model, (0, 0, 2.), (1., 0, 0), (0, 1., 0)); upright_patch(model, 5., 0., 1.)
+    ends = model.add_points([(.5, .5, 1.), (.5, .5, 1.5)]); model.add_member([model.add_line(*ends)])
+    assert survey_intersections(model, operands(model), policy=POLICY).undecided == ()
+
+
 def test_a_warped_plate_with_stated_sides_that_are_its_own_is_calculated_as_without():
     ring = np.array([(0., 0., 0.), (1., 0., .1), (1., 1., -.1), (0., 1., .2)])
     found = []

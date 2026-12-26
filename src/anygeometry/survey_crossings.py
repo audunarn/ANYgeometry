@@ -4,6 +4,9 @@
 * a warped four-point plate and a straight beam, in closed form;
 * a NURBS face and a flat plate, by the section of the whole patch (``plane_nurbs``).
 
+A plate counts only if the surface that the model states for it is the one of its outline, up to rounding (``stated_elsewhere``);
+the survey names the others without a calculation.
+
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
 of a few distances with a generous margin. What is found is checked at some points: a line that is not on both surfaces and
@@ -124,20 +127,56 @@ def plane_offset(domain):
 
 
 @_offset
-def flat_coons_offset(domain, surface):
-    """The same for a flat plate with a Coons surface that has sides of its own. A point of it is a sum of points of these sides, one
-    of them taken off: it is not farther from the plane than three times the farthest one."""
-    start, end = (np.array([getattr(path.curve, name) for path in domain.boundaries[0]]) for name in ("start", "end"))
-    points = np.concatenate((surface.bottom, surface.right, surface.top, surface.left))
-    return 3 * (float(np.max(np.min(_distance(points[:, None], start, end), axis=1))) + fitted_plane(domain)[1])
+def sides_offset(domain, surface):
+    """How far the sides of a flat plate are from those of a Coons surface of its own, at the same part of the way around, and how far
+    the outline is from one plane. The surface is flat with this outline only if both are zero up to rounding."""
+    from .arrangement_geometry import LinePath
+    if any(type(path.curve) is not LinePath for path in domain.boundaries[0]):
+        return 1e300                             # the sides of the surface are straight between their points
+    outline = np.array([path.curve.start for path in domain.boundaries[0]])
+    own = np.concatenate((surface.bottom, surface.right[1:], surface.top[-2::-1], surface.left[-2:0:-1]))
+    side = int(np.argmin(_distance(own[0], outline, np.roll(outline, -1, axis=0))))
+    outline = np.roll(outline, -side, axis=0)
+    first = _nearest(own[0], *outline[:2])       # both go around from here
+    ways = [_around_from(first, points) for points in (np.roll(outline, -1, axis=0), np.roll(outline[::-1], 1, axis=0))]
+    return min(_way_offset(_around_from(own[0], own[1:]), way) for way in ways) + fitted_plane(domain)[1]
+
+
+def _around_from(first, points):
+    """The points of a closed way from ``first``, and the length to each of them."""
+    points = np.concatenate((first[None], points, first[None]))
+    return points, np.concatenate(((0.,), np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))))
+
+
+def _way_offset(way, other):
+    """How far two ways are from each other after the same length: farthest at a point of one of them."""
+    lengths = np.concatenate((way[1], other[1]))
+    one, two = (np.stack([np.interp(lengths, along, points[:, axis]) for axis in range(3)], axis=1) for points, along in (way, other))
+    return float(np.max(np.linalg.norm(one - two, axis=1))) + abs(way[1][-1] - other[1][-1])
 
 
 @_offset
 def warped_offset(ring, surface):
-    """The same for a warped plate with the corners ``ring``: between two such surfaces, corners are farthest from each other. The
-    corners of ``surface`` may have another order."""
+    """How far the corners ``ring`` of a warped plate are from those of the surface that the model states: between two such surfaces,
+    corners are farthest from each other. The corners of ``surface`` may have another order."""
     own = np.array([surface.bottom[0], surface.bottom[-1], surface.top[-1], surface.top[0]])
     return min(float(np.max(np.linalg.norm(np.roll(some, k, axis=0) - ring, axis=1))) for some in (own, own[::-1]) for k in range(4))
+
+
+def stated_elsewhere(box, off):
+    """Whether a stated surface that is ``off`` from the outline of its plate is another one: more than the rounding of coordinates."""
+    return not off <= 1e-12 * float(np.max(np.abs(box)))
+
+
+def coons_box(surface):
+    """A box around a Coons surface with sides of its own: it is no farther from the surface through its four corners than a side of
+    one pair and a side of the other are from their chords, together."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        bent = [np.max(np.abs(side - np.linspace(side[0], side[-1], len(side))), axis=0)
+                for side in (surface.bottom, surface.top, surface.left, surface.right)]
+        room = np.maximum(*bent[:2]) + np.maximum(*bent[2:])
+        ends = np.array([surface.bottom[0], surface.bottom[-1], surface.top[0], surface.top[-1]])
+        return np.min(ends, axis=0) - room, np.max(ends, axis=0) + room
 
 
 def _heights(points, plane):

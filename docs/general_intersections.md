@@ -135,9 +135,15 @@ them within 1e-4 of the size of the face for certain, and samples, or the bound 
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
 calculation that fails: two that lie almost in one plane, a
-beam along a line of the plate, a section that touches an edge of the patch, a flat or warped plate with a stated surface (a `Plane`, or
-a `CoonsSurface` with sides of its own) that is farther from its outline than a line may be, or an overflow. Up to that distance both
-count: the surface may reach another part where the outline does not.
+beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
+is not the one of its outline, or an overflow.
+
+A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
+the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest), nothing of the
+table above is calculated or drawn for this plate: each warped or NURBS face near it if it is flat, and each face and beam near it if it
+is warped, is named in `refused` with it. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.
+Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
+is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
 
 The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a
 line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
