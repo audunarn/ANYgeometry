@@ -30,7 +30,8 @@ def closest_point_normals(model, face_id, points):
     invalid, while the caller has NumPy report underflow, for positions that are not real numbers of at most 64 bits, or without ``numpy.vecdot``
     (NumPy 1).
     """
-    rows = np.asarray(points)
+    with np.errstate(all="ignore"):         # rows of mixed types are widened here
+        rows = np.asarray(points)
     if rows.ndim != 2 or rows.shape[1] != 3:
         raise GeometryError("closest_point_normals needs positions of shape (n, 3)")
     normals, known = np.zeros(rows.shape), np.zeros(len(rows), dtype=bool)

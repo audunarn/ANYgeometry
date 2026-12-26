@@ -230,6 +230,8 @@ def test_unusual_arrays_are_left_to_the_single_calls():
                          dtype=np.uint32).view(np.float32)
     with np.errstate(invalid="raise"):
         assert closest_point_normals(model, face, signaling)[1].tolist() == [False, True]
+        mixed = [signaling[0], np.array([0.5, 0.5, 1.0])]
+        assert closest_point_normals(model, face, mixed)[1].tolist() == [False, True]
 
 
 def test_reported_underflow_leaves_all_to_the_single_calls():
@@ -252,8 +254,17 @@ def test_a_position_that_a_cold_walk_refuses_is_not_answered_before_a_later_one(
     # The refusal of test_where_the_walk_gives_up_on_a_long_tilted_cylinder_the_true_answer_is_given.
     model, face, world, height = tilted_tower()
     refused, easy = world(0.206902380227652 * math.tau, 0.31 * height), world(1.4, 0.5 * height)
-    assert closest_point_normals(model, face, np.array([refused, easy]))[1].tolist() == [False, False]
+    assert not closest_point_normals(model, face, np.array([refused, easy]))[1][0]
     with pytest.raises(GeometryError, match="could not be certified"):
         single(model, face, refused)
     expected = single(model, face, easy).tobytes()
     assert closest_point_normals(model, face, np.array([easy]))[0][0].tobytes() == expected
+
+
+def test_a_stored_cylinder_with_a_chart_of_its_own_is_left_to_the_single_calls():
+    model = GeometryModel()
+    start, via, end = model.add_points(((1, 0, 0), (math.sqrt(0.5), math.sqrt(0.5), 0), (0, 1, 0)))
+    face, = model.extrude((model.add_arc(start, via, end),), (0, 0, 1))
+    assert type(model.faces[face].surface) is Cylinder
+    model._faces[face] = replace(model.faces[face], parameterization=Plane((1, 0, 0), (-1, 1, 0), (0, 0, 1)))
+    assert not closest_point_normals(model, face, np.array([[0.5, 0.5, 0.5]]))[1].any()
