@@ -71,14 +71,73 @@ def fitted_plane(domain):
     first = offsets[np.argmax(np.sum(offsets ** 2, axis=1))]
     second = offsets[np.argmax(np.sum(np.cross(first, offsets) ** 2, axis=1))]
     plane = Plane(points[0], first, second)
-    return plane, float(np.max(np.abs(_heights(points, plane))))
+    return plane, _farthest(domain, plane)
 
 
+def _farthest(domain, plane):
+    """How far the outline of a flat plate is from a plane, or more: also between samples no part of it is farther."""
+    from .arrangement_geometry import EllipticArc, LinePath
+    points = []
+    for curve in (path.curve for loop in domain.boundaries for path in loop):
+        if isinstance(curve, LinePath):
+            points += [curve.start, curve.end]
+        elif isinstance(curve, EllipticArc):             # its height is a + b cos + c sin: farthest at an end or at two angles
+            across, up = _heights((curve.u_vector, curve.v_vector) + plane.origin, plane)
+            top, sweep = math.atan2(up, across) - curve.start_angle, curve.sweep_angle
+            places = [(math.copysign(1., sweep) * top % math.pi + k * math.pi) / abs(sweep) for k in range(3)]
+            points += curve.evaluate(np.array([0., 1., *(min(1., place) for place in places)])).tolist()
+        elif getattr(curve, "controls", None) is not None:                                   # the curve is in their hull
+            points += curve.controls
+        else:
+            points += _around(curve)
+    return float(np.max(np.abs(_heights(points, plane))))
+
+
+def _around(curve):
+    """Points with the curve in their hull."""
+    from .surfaces import Plane
+    boxes = [np.array(curve.bounds(k / 16, (k + 1) / 16)) for k in range(16)]
+    corners = np.array([[box[i, 0], box[j, 1], box[k, 2]] for box in boxes for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+    if getattr(curve, "plane_record", None) is not None:                                     # it is in this plane
+        plane = Plane(*curve.plane_record)
+        corners = corners - np.outer(_heights(corners, plane), plane.normal)
+    return corners.tolist()
+
+
+def _offset(function):
+    """A distance that is never too small: what cannot be calculated is far."""
+    @wraps(function)
+    def wrapped(*given):
+        try:
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                off = function(*given)
+        except (GeometryError, ValueError, ArithmeticError):
+            return 1e300
+        return off if off < 1e300 else 1e300                 # also for a nan
+    return wrapped
+
+
+@_offset
 def plane_offset(domain):
     """How far the outline of a flat plate is from the plane that the model states for it: they need not agree exactly."""
-    points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
-    off = float(np.max(np.abs(_heights(points, domain.support))))
-    return off if off < 1e300 else 1e300                 # also for a nan
+    return _farthest(domain, domain.support)
+
+
+@_offset
+def flat_coons_offset(domain, surface):
+    """The same for a flat plate with a Coons surface that has sides of its own. A point of it is a sum of points of these sides, one
+    of them taken off: it is not farther from the plane than three times the farthest one."""
+    start, end = (np.array([getattr(path.curve, name) for path in domain.boundaries[0]]) for name in ("start", "end"))
+    points = np.concatenate((surface.bottom, surface.right, surface.top, surface.left))
+    return 3 * (float(np.max(np.min(_distance(points[:, None], start, end), axis=1))) + fitted_plane(domain)[1])
+
+
+@_offset
+def warped_offset(ring, surface):
+    """The same for a warped plate with the corners ``ring``: between two such surfaces, corners are farthest from each other. The
+    corners of ``surface`` may have another order."""
+    own = np.array([surface.bottom[0], surface.bottom[-1], surface.top[-1], surface.top[0]])
+    return min(float(np.max(np.linalg.norm(np.roll(some, k, axis=0) - ring, axis=1))) for some in (own, own[::-1]) for k in range(4))
 
 
 def _heights(points, plane):
@@ -96,8 +155,8 @@ def _one_side(heights, margin):
 
 
 def certainly_apart(points, plane, box, other, tolerance, off=0.):
-    """Whether a surface in the hull of ``points`` and a flat plate, ``off`` or less from its ``plane``, have boxes that do not
-    meet, or all of the surface is on one side of the plate."""
+    """Whether a surface in the hull of ``points`` and a flat plate have boxes that do not meet, or all of the surface is on one side
+    of the plate. ``off`` is how far they can be from the ``points`` and the ``plane``, together."""
     margin = pair_margin(box, other, tolerance)
     return bool(boxes_apart(box, other, margin)) or _one_side(
         _heights(points, plane), margin + off + 1e-12 * float(np.max(np.abs(plane.origin))))
@@ -170,6 +229,9 @@ def on_joint(curve, outlines, tolerance):
 
 # --- the outline of a plate ------------------------------------------------------------------------------------
 
+_IMAGES = np.array(((1, 1), (1, -1), (-1, 1), (-1, -1)))[:, None]
+
+
 class _Arc(NamedTuple):
     """A round side: ``inverse`` makes a circle of radius 1 of its ellipse, whose box is ``centre`` -+ ``reach`` and whose half axes
     are the rows of ``axes`` with the ``sizes``, the long one first. On the circle the side is ``half`` to both sides of the angle
@@ -208,20 +270,23 @@ class _Outline:
 
     @staticmethod
     def _near_arc(points, side, slack):
-        """Which points are inside the ellipse of a round side, and which are within ``slack`` of the side: of the nearest point of the
-        ellipse, if that is one of the side, or of an end of the side."""
+        """Which points are inside the ellipse of a round side, between the angles of its ends, and which are within ``slack`` of the
+        side: of the nearest point of the ellipse or its image on the other side of an axis, if that is one of the side, or of an end
+        of the side. All by angles: the chord of a shallow side tells little of its ends."""
         _, start, end, arc = side
+        def between(places):
+            x, y = np.moveaxis(places @ arc.inverse.T, -1, 0)
+            return np.abs(np.remainder(np.arctan2(y, x) - arc.middle + math.pi, math.tau) - math.pi) <= arc.half
         places = points - arc.centre
         away = np.linalg.norm(places @ arc.inverse.T, axis=1)
         near = np.abs(away - 1) * arc.sizes[1] <= slack * (1 + 1e-9)          # no point that is near is farther than that
         if np.any(near):
             some = places[near]
-            nearest = _nearest_of_ellipse(some @ arc.axes.T, *arc.sizes) @ arc.axes
-            x, y = (nearest @ arc.inverse.T).T                   # by its angle: the chord of a shallow side tells little of its ends
-            there = np.abs(np.remainder(np.arctan2(y, x) - arc.middle + math.pi, math.tau) - math.pi) <= arc.half
+            nearest = _nearest_of_ellipse(some @ arc.axes.T, *arc.sizes) * _IMAGES @ arc.axes
+            there = np.any(between(nearest) & (np.linalg.norm(some - nearest, axis=-1) <= slack), axis=0)
             ends = np.minimum(*(np.linalg.norm(points[near] - item, axis=1) for item in (start, end)))
-            near[near] = there & (np.linalg.norm(some - nearest, axis=1) <= slack) | (ends <= slack)
-        return away < 1, near
+            near[near] = there | (ends <= slack)
+        return (away < 1) & between(places), near
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on

@@ -1742,3 +1742,148 @@ def test_a_point_inside_the_tip_of_a_slender_ellipse_is_near_it():
     from anygeometry.survey_crossings import _Arc, _Outline
     side = (0, np.array([1., 0.]), np.array([0., .0005]), _Arc.of(np.zeros(2), np.diag([1., .0005]), 1., 0., np.pi / 2))
     assert _Outline._near_arc(np.array([[.9999, 0.]]), side, 2.5e-5)[1].all()
+
+
+@pytest.mark.parametrize("beyond, turned", [(3e-6, 0), (3e-6, 1), (-1e-6, 0)])
+def test_the_line_of_the_chord_of_a_shallow_arc_is_no_part_of_the_plate(beyond, turned):
+    """The numbers of a review: on that line, rounding puts points on either side of the chord."""
+    from anygeometry.survey_crossings import _Arc, _Outline
+    model, radius, width = GeometryModel(), 3913., .0005
+    arc = ag.EllipticArc((0., -radius, 0.), (0., radius, 0.), (radius, 0., 0.), -width / radius, 2 * width / radius)
+    first, last = arc.evaluate(np.array([0., 1.]))
+    corners = model.add_points([tuple(first), tuple(last), (.000475, -.01, 0.), (-.000475, -.01, 0.)])
+    in_plane(model, [model.add_curve(corners[0], corners[1], arc)] + [model.add_line(corners[k], corners[(k + 1) % 4]) for k in (1, 2, 3)])
+    y, x = last[1], width + beyond
+    ring = [(x, y, -.000001), (x + .001, y, .000999), (x, y + 4e-8, .001999), (x - .001, y, .000999)]
+    four_points(model, ring[turned:] + ring[:turned])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert len(survey.undecided) == 1 and (survey.loose == () if beyond > 0 else len(loose_curves(survey, 1, 2)) <= 1)
+    for sense in (1, -1):
+        turn = np.array([[np.cos(.3), -np.sin(.3)], [np.sin(.3), np.cos(.3)]]) @ np.array([[0., 1.], [1., 0.]]) * radius
+        angles = np.array([-width, width][::sense]) / radius
+        places = np.stack((np.cos(angles), np.sin(angles)), axis=1) @ turn.T
+        outline = _Outline([(0, *places, _Arc.of(np.zeros(2), turn, -sense, *angles)), (0, *places[::-1], None)], 1e-9)
+        along = (places[1] - places[0]) / np.linalg.norm(places[1] - places[0])
+        outside = np.concatenate([end + way * np.geomspace(1e-7, 1, 200)[:, None] * along for end, way in zip(places, (-1, 1))])
+        assert not outline.holds(outside).any()
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_the_part_of_an_arc_that_is_farthest_from_the_stated_plane_counts(axis):
+    """The numbers of a review: between nine points of the arc the outline is 0.37 um farther from the plane."""
+    from anygeometry.nurbs import NurbsSurface
+    turn = lambda x, y, z: (x, y, z) if axis == 0 else (-y, x, z)
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5))
+    first, sweep = np.radians(-126), np.radians(288)
+    arc = ag.EllipticArc((0., 0., 0.), turn(.005, 0., 0.), turn(0., .005, 0.), first, sweep)
+    corners = model.add_points([tuple(arc.evaluate(0.)), tuple(arc.evaluate(1.)), turn(-.0047, 0., 0.)])
+    model.add_face([model.add_curve(corners[0], corners[1], arc), model.add_line(corners[1], corners[2]),
+                    model.add_line(corners[2], corners[0])], surface=ag.Plane((0., 0., 0.), turn(1., 0., .0015), turn(0., 1., 0.)))
+    patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple(turn(x, 0., z) for z in (7.22e-6, .001)) for x in (.00485, .00495))))
+    assert model.validate_topology() == ()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.undecided) == 1
+
+
+@pytest.mark.parametrize("sides", ["straight", "arcs", "spline", "cut"])
+def test_the_outline_of_a_plate_is_no_farther_from_a_plane_than_its_bound(sides):
+    from anygeometry.arrangement_geometry import LinePath
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    from anygeometry.survey_crossings import plane_offset
+    rng = np.random.default_rng(3)
+    model = GeometryModel()
+    if sides == "arcs":
+        face = in_plane(model, three_arcs(model))
+    elif sides == "spline":
+        corners, middle = model.add_points([(0., 0., 0.), (1., 0., 0.), (1., 1., 0.)]), model.add_points([(.6, .9, 0.), (.2, .3, 0.)])
+        face = in_plane(model, [model.add_line(corners[0], corners[1]), model.add_line(corners[1], corners[2]),
+                                model.add_spline(corners[2], middle, corners[0])])
+    else:
+        face = plate(model, (0, 0, 0), (1, 0, 0), (.3, 1, 0))
+    domain = MaterialDomain.from_model(model, face)
+    if sides == "cut":                           # a side that is the section with a NURBS face
+        surface = NurbsSurface(2, 1, (0.,) * 3 + (1.,) * 3, (0., 0., 1., 1.), tuple(
+            tuple((x, y, z) for z in (-1., 1.)) for x, y in ((0., 0.), (.5, 1.), (1., 0.))))
+        curve = PlaneNurbsCurve(((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), surface, 0)
+        path = domain.boundaries[0][0]
+        domain = replace(domain, boundaries=((replace(path, curve=curve), replace(path, curve=LinePath((1., 0., 0.), (0., 0., 0.)))),))
+    points = np.concatenate([path.curve.evaluate(np.linspace(0, 1, 2001)) for loop in domain.boundaries for path in loop])
+    for _ in range(20):
+        plane = ag.Plane(tuple(rng.normal(0, 1, 3)), tuple(rng.normal(0, 1, 3)), tuple(rng.normal(0, 1, 3)))
+        most = np.max(np.abs((points - plane.origin) @ plane.normal))
+        assert most <= plane_offset(replace(domain, support=plane)) * (1 + 1e-12) <= (3 if sides == "spline" else 1.6 if sides == "cut" else 1.0001) * most
+
+
+def coons_plate(model, points, support):
+    """A plate with straight sides between ``points`` and a stated surface with the corners ``support``."""
+    corners = model.add_points([tuple(map(float, point)) for point in points])
+    a, b, c, d = np.asarray(support, dtype=float)
+    return model.add_face([model.add_line(corners[i], corners[(i + 1) % 4]) for i in range(4)],
+                          surface=ag.CoonsSurface([a, b], [b, c], [d, c], [a, d]))
+
+
+@pytest.mark.parametrize("turned", range(8))
+@pytest.mark.parametrize("other", ["beam", "round beam", "plate", "patch"])
+@pytest.mark.parametrize("warp", [.0002, 0.])
+def test_a_plate_with_another_stated_surface_than_its_outline_is_named(warp, other, turned):
+    """The numbers of a review: only the stated surface reaches the other part."""
+    from anygeometry.nurbs import NurbsSurface
+    model = GeometryModel()
+    points = np.array([(0., 0., 0.), (.001, 0., 0.), (.001, .001, warp), (0., .001, 0.)])
+    support = np.roll(points[::-1] if turned > 3 else points, turned % 4, axis=0) - (9e-9, 0., 0.)
+    face, x = coons_plate(model, points, support), -4.5e-9
+    if other == "beam":
+        ends = model.add_points([(x, .0005, -.0001), (x, .0005, .0001)])
+        model.add_member([model.add_line(*ends)])
+    elif other == "round beam":                  # it bends away from the outline
+        ends = model.add_points([(x - .0001, .0005, -.0001), (x, .0005, 0.), (x - .0001, .0005, .0001)])
+        model.add_member([model.add_arc(*ends)])
+    elif other == "plate":
+        plate(model, (x, .0002, -.0001), (0, .0005, 0), (0, 0, .0002))
+    else:
+        patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+            tuple((x, y, z) for z in (-.0001, .0001)) for y in (.0002, .0007))))
+    assert model.validate_topology() == ()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    if warp == 0 and other != "patch":           # two flat parts: as in the plan
+        assert survey.approximate == ()
+    elif warp and other == "patch":
+        assert len(survey.refused) == 1          # no calculation for the two
+    else:
+        assert survey.loose == () and len(survey.refused) == 1 and any(item == ("face", face) for item in survey.refused[0].operands)
+
+
+@pytest.mark.parametrize("up, shown", [(5e-6, False), (0., True)])
+def test_a_flat_plate_with_a_stated_surface_beside_its_outline_shows_no_line_out_of_place(up, shown):
+    from anygeometry.nurbs import NurbsSurface
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-5))
+    points = np.array([(-.01, -.01, 0.), (.01, -.01, 0.), (.01, .01, 0.), (-.01, .01, 0.)])
+    face = coons_plate(model, points, points + (0., 0., up))
+    other = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple((x, 0., z) for z in (-.001, .001)) for x in (-.005, .005))))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert len(loose_curves(survey, face, other)) == shown and len(survey.refused) == (not shown) and len(survey.approximate) == shown
+
+
+def test_a_warped_plate_with_stated_sides_that_are_its_own_is_calculated_as_without():
+    ring = np.array([(0., 0., 0.), (1., 0., .1), (1., 1., -.1), (0., 1., .2)])
+    found = []
+    for stated in (False, True):
+        model = GeometryModel()
+        coons_plate(model, ring, ring) if stated else four_points(model, ring)
+        plate(model, (.2, .2, .05), (.5, 0, 0), (0, .5, 0))
+        ends = model.add_points([(.4, .4, -1.), (.4, .4, 1.)])
+        model.add_member([model.add_line(*ends)])
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        found.append(([curve.evaluate(.3).tolist() for curve in loose_curves(survey, 1, 2)], [c.position for c in survey.contacts],
+                      len(survey.approximate), survey.refused))
+    assert found[0] == found[1] and found[0][0] and found[0][1]
+
+
+def test_a_point_that_is_nearer_to_another_side_of_a_slender_ellipse_can_still_be_near_an_arc():
+    from anygeometry.survey_crossings import _Arc, _Outline
+    side = (0, np.array([1., 0.]), np.array([0., .0005]), _Arc.of(np.zeros(2), np.diag([1., .0005]), 1., 0., np.pi / 2))
+    assert _Outline._near_arc(np.array([[.99999, -1e-7]]), side, 3e-6)[1].all()
