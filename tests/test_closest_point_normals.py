@@ -232,6 +232,9 @@ def test_unusual_arrays_are_left_to_the_single_calls():
         assert closest_point_normals(model, face, signaling)[1].tolist() == [False, True]
         mixed = [signaling[0], np.array([0.5, 0.5, 1.0])]
         assert closest_point_normals(model, face, mixed)[1].tolist() == [False, True]
+    with np.errstate(invalid="warn"), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert closest_point_normals(model, face, mixed)[1].tolist() == [False, True]
 
 
 def test_reported_underflow_leaves_all_to_the_single_calls():
@@ -267,4 +270,10 @@ def test_a_stored_cylinder_with_a_chart_of_its_own_is_left_to_the_single_calls()
     face, = model.extrude((model.add_arc(start, via, end),), (0, 0, 1))
     assert type(model.faces[face].surface) is Cylinder
     model._faces[face] = replace(model.faces[face], parameterization=Plane((1, 0, 0), (-1, 1, 0), (0, 0, 1)))
-    assert not closest_point_normals(model, face, np.array([[0.5, 0.5, 0.5]]))[1].any()
+    from anygeometry import r4_trim_membership
+    points = np.array([[0.5, 0.5, 0.5]])
+    assert not closest_point_normals(model, face, points)[1].any()
+    with r4_trim_membership.experimental_trim_membership():
+        assert not closest_point_normals(model, face, points)[1].any()
+        with pytest.raises(GeometryError):
+            model.project_to_face(face, points[0])
