@@ -35,7 +35,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 - **Added:** `IntersectionReuse` also remembers the steps on patches of cones and on extruded faces (splines, oblique
   extrusions, equal-arc lofts), and those of beams on a spline. Until now they were calculated on every call. After an
   edit beside a cone of 12 patches through 12 decks a plan with the store takes 2.3 s instead of 6.1 s (16 s without a
-  store). The plans are unchanged.
+  store). Plans without a store are unchanged; the document names the cases in which one with a store can differ. A call
+  in which NumPy errors raise (`np.seterr`) no longer uses the store, since what it refuses depends on earlier work.
 - **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See

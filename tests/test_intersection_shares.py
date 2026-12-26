@@ -10,6 +10,7 @@ from anygeometry import (GeometryModel, IntersectionBatchPolicy, IntersectionReu
 from anygeometry.intersection_reuse import IntersectionReuseRefused
 from anygeometry.plan_adoption import encode_intersection_plan
 
+from test_intersection_reuse import _cone_and_web, _CURVED, _forget_plans, _outcome
 from test_intersection_survey import POLICY, beam, box, deck_and_wall, operands, plate, sagging, warped
 
 STAGES = ("crossings", "arrangements")
@@ -73,6 +74,50 @@ def test_only_missing_steps_are_shared_after_an_edit():
     assert 0 < len(seen) < 20 and not set(seen) & set(entries(store))
     assert plan_intersections(model, operands(model), policy=POLICY, reuse=after) == plan_intersections(
         model, operands(model), policy=POLICY)
+
+
+@pytest.mark.parametrize("name", ["cone_pipe", "cones", "walls"])
+def test_the_plan_of_curved_parts_is_that_of_one_process(name):
+    model, _loose = _CURVED[name]()
+    _forget_plans()
+    alone = IntersectionReuse()
+    plan = _outcome(model, store=alone, policy=POLICY)
+    assert not isinstance(plan[0], type) and plan == _outcome(model, policy=POLICY)
+    _forget_plans()
+    store = shared(model, 2)
+    assert entries(store) == entries(alone)
+    assert _outcome(model, store=store, policy=POLICY) == plan
+    assert store.report.arrangement.calculated == 0 and store.report.arrangement.reused > 2
+
+
+def test_a_step_with_the_zeros_of_an_equal_support_is_not_given_out():
+    """This process has met an equal web with other signs of zero, whose plans its own calculation gets."""
+    own, other, clean = _cone_and_web(0.), _cone_and_web(-0.), IntersectionReuse()
+    _forget_plans()
+    plan = _outcome(own, store=clean, policy=POLICY)
+
+    def foreign():
+        _forget_plans()
+        _outcome(other, policy=POLICY)
+    foreign()
+    expected = _outcome(own, policy=POLICY)
+    assert expected != plan                                     # else this shows nothing
+    foreign()
+    store, listed = IntersectionReuse(), []
+    for stage in STAGES:
+        share_intersection_steps(own, operands(own), policy=POLICY, reuse=store, stage=stage,
+                                 share=lambda costs: listed.extend(costs) or list(costs))
+    held = {key for key, (kind, packet) in entries(clean).items() if kind == "face_pair" and packet[:1] != b"\0"}
+    given = store.take_new()
+    receiver = IntersectionReuse()
+    if given is not None:
+        receiver.merge(given)
+    assert held and held <= set(listed) and not held & set(entries(store)) and not held & set(entries(receiver))
+    for steps in (store, receiver, clean):                      # clean: steps from a process with the other history
+        foreign()
+        assert _outcome(own, store=steps, policy=POLICY) == expected
+    _forget_plans()
+    assert _outcome(own, store=receiver, policy=POLICY) == plan
 
 
 def test_a_refused_model_is_refused_as_always_and_its_survey_is_the_same():
