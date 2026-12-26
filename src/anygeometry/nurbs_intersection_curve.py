@@ -221,7 +221,7 @@ class NurbsSurfaceIntersectionCurve:
             return output.reshape(values.shape+(3,))
 
     def derivative(self,parameters):
-        """World derivative, as float64 numbers.
+        """World derivative, as float64 numbers, at float64 parameters: as in ``evaluate``, an exact one is rounded first.
 
         Known to 2**-40 of its largest component, or refused; then rounded, which adds a few units in the last place (at
         the bottom of the float64 range of the smallest number). It is not promised to be the nearest float64.

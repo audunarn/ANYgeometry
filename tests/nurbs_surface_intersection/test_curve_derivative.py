@@ -276,6 +276,29 @@ def test_the_witness_answers_on_a_chart_with_a_very_wide_knot_range():
         np.testing.assert_allclose(curve.chart_derivative_witness(stations), curve.chart_derivative(stations), rtol=1e-11)
 
 
+@pytest.mark.parametrize('swap', (False, True))
+def test_the_witness_answers_beside_a_near_tangency(swap):
+    """Two sheets with one chart, whose curve v*v+v/2**14 = u*u/2+1/2**24 starts almost where they touch."""
+    def height(i, j):
+        return j//2+j*2.**-15-i//2*.5-2.**-24
+    sheets = [NurbsSurface(2, 2, knots(2), knots(2), tuple(tuple((i/2, j/2, z(i, j)) for j in range(3)) for i in range(3)))
+              for z in (lambda i, j: 0., height)][::-1 if swap else 1]
+    result = query_nurbs_surface_intersection(*sheets, tolerances=TolerancePolicy())
+    assert result.status is IntersectionStatus.CERTIFIED and result.algorithm != 'generic-atlas'
+    curve = NurbsSurfaceIntersectionCurve(NurbsIntersectionCurve.from_result(result, 0))
+    assert len(curve.owner.segments) == 1
+    stations = np.array([0., 1e-5, 1e-4, 1e-3, .3, 1.])
+    with intersection_curve_operation():
+        found = curve.chart_derivative_witness(stations)
+        np.testing.assert_allclose(found, curve.chart_derivative(stations), rtol=1e-11, atol=1e-20)
+        first, last = curve.chart(np.array([0., 1.]))[:, 0]
+    # u runs evenly from edge to edge; the slope follows from the equation above.
+    direction = np.sign(last-first)
+    u = stations if direction > 0 else 1.-stations
+    v = (np.sqrt(2.**-28+2.*u*u+2.**-22)-2.**-14)/2.
+    np.testing.assert_allclose(found, direction*np.stack((np.ones(6), u/(2.*v+2.**-14)), 1), rtol=1e-10)
+
+
 def test_the_witness_of_a_piece_is_rounded_once():
     """At the bottom of the float64 range a second rounding could double the rate, or make one out of nothing."""
     _, _, owner, exact = known(sheet_and_wall)

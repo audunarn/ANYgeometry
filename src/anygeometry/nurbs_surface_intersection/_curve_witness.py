@@ -64,6 +64,17 @@ class FirstOrderChartWitness:
         velocity = (speed,dependent) if arc.slicing_axis == 0 else (dependent,speed)
         return tuple(v.scale(b-a) for v,(a,b) in zip(velocity,native))*2
 
+    def _contracted_scalar(self,arc_index,station):
+        """For a point box too wide for the slope, close to a tangency: contracted, as for the certified rates."""
+        from ._curve_bounds import _bound_segment
+        try:
+            first,second,_world = _bound_segment(
+                self.result,self.component_index,arc_index,(station,station),(station,station),
+                _unchecked,self.stations.prepared,stations=self.stations)
+        except Refused as error:
+            raise FirstOrderWitnessNotQualified(str(error)) from error
+        return first+second
+
     def _generic(self,arc_index,point,station):
         from ._curve_bounds import _contracted,solve
         arc = self.result.components[self.component_index].arcs[arc_index]
@@ -107,6 +118,8 @@ class FirstOrderChartWitness:
         velocity = (self._generic(arc_index,point,station) if self.result.algorithm == 'generic-atlas'
                     else self._scalar(arc_index,point))
         rates,closely = self._chart(velocity)
+        if not closely and self.result.algorithm != 'generic-atlas':
+            rates,closely = self._contracted_scalar(arc_index,station),True
         if not closely:
             raise FirstOrderWitnessNotQualified('derivative witness is not known closely enough')
         for rate in rates:
