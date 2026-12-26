@@ -24,8 +24,8 @@ Hidden inputs, one by one:
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
   added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
   warning filter or the NumPy error state, nothing is reused or stored from there on.
-* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key. A processor that does not round to nearest or that drops denormal numbers declines the whole call
-  (:func:`_standard_arithmetic`).
+* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key. A processor that does not
+  round to nearest or that drops denormal numbers declines the whole call (:func:`_standard_arithmetic`).
 * A cancellation callback that changes one of these, or the model's tolerance policy, ends reuse and storing.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
@@ -53,7 +53,10 @@ Hidden inputs, one by one:
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
 
 Outside the contract: replacing functions or constants of the package at run time, and a calculation that fails for want
-of memory or stack (``MemoryError``, ``RecursionError``): a reused step needs less of both.
+of memory or stack (``MemoryError``, ``RecursionError``): a reused step needs less of both. Also a process that has
+calculated geometry with another rounding mode or without denormal numbers before, even if it has restored the setting:
+the memo tables of the package (quadrature rules, bounds, constants) keep such values, so there a plan depends on that
+history also without a store. A reused step then has the values of the process that calculated it.
 
 Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
 it less often, so a callback that counts its calls can cancel one of the two and not the other.

@@ -60,7 +60,8 @@ The store remembers four steps by their complete input: two faces, a beam axis a
 arrangement of one face. The plan is the plan of a call without the store (the same `encode_intersection_plan` bytes),
 or the same refusal. There are two differences: a cancellation callback is asked less often (once for a reused step), and
 in a rare case with hundreds of plates almost parallel to a pipe the bytes can show other shared objects, with the same
-values. Candidate search, synchronisation, checks and checksums always run. Plates and cylinder patches are
+values. Candidate search, synchronisation, checks and checksums always run. The promise holds for a process that has
+only calculated with the usual processor settings (rounding to nearest, denormal numbers kept). Plates and cylinder patches are
 covered, also patches that are cut or have holes. Steps on a pipe that is one closed face, on cones, NURBS and extruded
 faces, beams on a spline, and pairs of coplanar plates or of neighbouring patches of one cylinder are calculated on every
 call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and the
