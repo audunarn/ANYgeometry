@@ -116,10 +116,34 @@ def source_enclosure(surface, box):
     net = caps._nurbs_net(surface)
     # The capability cache is mutable and not authority for specialization.
     # Unknown/tampered cached nets must retain the complete original path.
-    fresh = surface.exact_net()
-    if (type(net) is not tuple or any(type(row) is not tuple or any(
-            type(point) is not tuple or any(type(x) is not Fraction for x in point)
-            for point in row) for row in net) or net != fresh):
+    # ``matches`` is ``net == surface.exact_net()`` for exact Fraction entries. It is
+    # decided from the live literals without building that net: the doubles are
+    # dyadic, and equal Fractions have equal parts.
+    matches = (type(net) is tuple and all(type(row) is tuple for row in net) and all(
+        type(point) is tuple and all(type(x) is Fraction for x in point) for row in net for point in row))
+    if matches and any(type(getattr(x, name, None)) is not int for name in ('_numerator', '_denominator')
+                       for row in net for point in row for x in point):
+        matches = not net != surface.exact_net()
+    elif matches:
+        weights = surface.weights
+        matches = (len(net) == len(surface.controls)
+                   and all(len(row) == len(controls) for row, controls in zip(net, surface.controls))
+                   and all(len(point) == 4 for row in net for point in row))
+        for i, controls in enumerate(surface.controls if matches else ()):
+            for j, control in enumerate(controls):
+                point = net[i][j]
+                wn, wd = (1, 1) if weights is None else weights[i][j].as_integer_ratio()
+                if point[3]._numerator != wn or point[3]._denominator != wd:
+                    matches = False
+                for x, value in zip(point, control):
+                    n, d = value.as_integer_ratio()
+                    a, b = x._numerator, x._denominator
+                    if (a != n or b != d) if weights is None else (
+                            b < 1 or b & (b-1) or (b != 1 and not a & 1) or a*d*wd != n*wn*b):
+                        matches = False
+            if not matches:
+                break
+    if not matches:
         return caps.capabilities(surface).enclosure(box)
     points = surface.knot_patch_hull(u,v,net)
     lower = tuple(min(point[k] for point in points) for k in range(3))

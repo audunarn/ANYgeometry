@@ -4,6 +4,12 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
+  patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
+  map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active
+  knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
+  panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
+  less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
