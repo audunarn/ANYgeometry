@@ -33,6 +33,7 @@ from dataclasses import replace
 import numpy as np
 
 from ._cross3 import _gauss_legendre
+from ._fixed_sums import weighted_columns, weighted_rows
 from .errors import GeometryError
 from .surfaces import (Cone, CoonsSurface, Cylinder, ExtrudedSurface, Plane, RuledSurface,
                        _evaluate_surface_many, _surface_derivatives_many)
@@ -111,7 +112,7 @@ def _integrate(function, breaks=(), *, order: int = 12, budget: int = 256, piece
     def rule(a, b):
         samples = function(a + (b - a) * 0.5 * (nodes + 1.0))
         half = 0.5 * (b - a)
-        return half * (weights @ samples), half * (weights @ np.abs(samples))
+        return half * weighted_columns(weights, samples), half * weighted_columns(weights, np.abs(samples))
 
     def interval(a, b, whole):
         middle = 0.5 * (a + b)
@@ -293,12 +294,12 @@ class _Edge:
 
         if self.straight:        # polynomial integrands on planes; smooth otherwise
             nodes, weights = _gauss_legendre(8)
-            coarse = 0.5 * (weights @ function(0.5 * (nodes + 1.0)))
+            coarse = 0.5 * weighted_columns(weights, function(0.5 * (nodes + 1.0)))
             fine_nodes, fine_weights = _gauss_legendre(12)
             samples = function(0.5 * (fine_nodes + 1.0))
-            fine = 0.5 * (fine_weights @ samples)
+            fine = 0.5 * weighted_columns(fine_weights, samples)
             if np.all(np.abs(fine - coarse) <= _FLOOR * units):
-                return fine, np.abs(fine - coarse), 0.5 * (fine_weights @ np.abs(samples))
+                return fine, np.abs(fine - coarse), 0.5 * weighted_columns(fine_weights, np.abs(samples))
         return _integrate(function, self.breaks, noise=noise, units=units)
 
 
@@ -741,7 +742,8 @@ def _resolved_partition(surface, axis, edges, others, sheet, noise, normal=None)
             if np.any(turned > bound) and np.any(turned < -bound):
                 raise _NoRegion("cannot measure a flat surface that folds over itself")
         density = (np.linalg.norm(cross, axis=1) / sheet).reshape(along.shape)
-        return 0.5 * width[None, :] * (density @ weights)
+        sums = weighted_rows(density.reshape(-1, len(weights)), weights).reshape(density.shape[:2])
+        return 0.5 * width[None, :] * sums
 
     starts, ends = edges[:-1].copy(), edges[1:].copy()
     kept = [edges]
@@ -831,7 +833,8 @@ def _nurbs_trim(geometry, face_id, face):
         density = np.linalg.norm(np.cross(du, dv), axis=1) / sheet
         point = (np.asarray(surface.evaluate_many(uv)) - centre) @ axes.T / scales
         values = np.column_stack((density, density[:, None] * point)).reshape(len(s), count, 4)
-        np.add.at(total, point_index, 0.5 * width[:, None] * np.einsum("j,ijk->ik", weights, values))
+        sums = weighted_rows(values.transpose(0, 2, 1).reshape(-1, count), weights).reshape(len(s), 4)
+        np.add.at(total, point_index, 0.5 * width[:, None] * sums)
         return total
 
     # Many knot spans are many short pieces, each of which needs few points.
@@ -1155,7 +1158,7 @@ def _map_route(geometry, face_id, face):
         point = (world - centre) @ axes.T / scales
         values = np.column_stack((density, density[:, None] * point)).reshape(len(a), order * order, 4)
         weight = np.outer(weights, weights).ravel()[None, :] * 0.25 * ((b - a) * (d - c))[:, None]
-        return np.einsum("ij,ijk->ik", weight, values)
+        return np.array([weighted_columns(row, value) for row, value in zip(weight, values)]).reshape(len(a), 4)
 
     def cells(boxes, wholes):
         """Each box with its halves in the direction that changes its value most."""
