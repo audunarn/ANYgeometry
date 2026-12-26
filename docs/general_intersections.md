@@ -102,6 +102,7 @@ survey.arrangements, survey.contacts, survey.face_contacts     # as in a plan
 survey.loose                             # lines of faces whose arrangement was refused, not divided, and those below
 survey.refused                           # what could not be calculated: operands ((kind, id), ...) and reason
 survey.approximate                       # pairs whose lines or contacts are approximate, see below; the same items
+survey.undecided                         # both: only when it is empty was every crossing of the operands decided
 ```
 
 It takes the steps of the exact serial planner and goes on after a refused one. Without a refusal the arrangements and

@@ -67,6 +67,12 @@ class IntersectionSurvey:
     refused: tuple[RefusedIntersection, ...]
     approximate: tuple[RefusedIntersection, ...] = ()
 
+    @property
+    def undecided(self):
+        """Everything whose crossings can be missing here: ``refused`` and ``approximate``. An empty ``refused`` alone
+        does not mean that all was found."""
+        return self.refused + self.approximate
+
 
 class _Cancelled(BaseException):
     """Passes every handler of a refusal."""

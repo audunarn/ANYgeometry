@@ -9,7 +9,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   with both faces as owners; a side of a warped plate that lies on a flat one is in the arrangement of that one. They are
   approximate and not claimed to be complete: the new field `IntersectionSurvey.approximate` names every such pair that was
   calculated, with or without a line, unless the two are certainly apart. A pair whose calculation or check fails stays in
-  `refused`. Plans and their refusals are unchanged. See
+  `refused`. **An empty `refused` therefore no longer means that every crossing was found:** ask `IntersectionSurvey.undecided`,
+  which holds both. Plans and their refusals are unchanged. See
   [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to

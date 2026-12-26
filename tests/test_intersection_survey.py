@@ -52,7 +52,8 @@ def box():
 
 def named(survey):
     """The operands of the pairs that are refused or approximate."""
-    return [item.operands for item in (*survey.refused, *survey.approximate)]
+    assert survey.undecided == (*survey.refused, *survey.approximate)
+    return [item.operands for item in survey.undecided]
 
 
 def lines(arrangements, face):
