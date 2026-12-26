@@ -1260,31 +1260,48 @@ def test_a_processor_that_drops_denormal_numbers_uses_no_store(setting):
     assert "processor" in report.declined and report.axis_face.reused == 0
 
 
-def test_the_decimal_settings_of_the_caller_are_part_of_the_key():
-    """Found in review: the exact area integral takes them over; a stored face hid the exception of a trap."""
+def test_the_decimal_settings_of_the_caller_decide_nothing():
+    """Found in review: the exact area integral took them over, and its memo of pi kept what it once was."""
     import decimal
+    from anygeometry import planar_area
     model = GeometryModel()
     a, b, c, d, via = model.add_points(((0, 0, 0), (8, 0, 0), (8, 5, 0), (0, 5, 0), (9, 2.5, 0)))
     model.add_face([model.add_line(a, b), model.add_arc(b, via, c), model.add_line(c, d), model.add_line(d, a)],
                    surface=Plane((0, 0, 0), (8, 0, 0), (0, 5, 0)))
     _beam(model, (1, 0, 0), (1, 5, 0))
     store = IntersectionReuse()
-    _same(model, store)
-    with decimal.localcontext() as context:
-        context.traps[decimal.Inexact] = True
-        for options in ({}, {"reuse": store}):
-            with pytest.raises(decimal.Inexact):
-                plan_intersections(model, _operands(model), policy="connect", **options)
-    _same(model, store)
-    assert store.report.arrangement.reused
+    expected = _same(model, store)
+    trapping = decimal.IEEEContext(32)
+    trapping.traps[decimal.Subnormal] = trapping.traps[decimal.Inexact] = True
+    for context in (trapping, decimal.Context(prec=5, rounding=decimal.ROUND_UP)):
+        with decimal.localcontext(context):
+            planar_area._pi.cache_clear()
+            assert _outcome(model) == expected and _same(model, store) == expected
+        assert _outcome(model) == expected                      # with the memo that was filled in there
 
-    def check():
-        decimal.getcontext().prec += 1          # in place: the same object in the context variable
-        return False
-    with decimal.localcontext():
-        plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check),
-                           reuse=store)
-    assert "callback" in store.report.declined
+
+def test_a_support_keeps_the_signs_of_its_own_zeros():
+    """Found in review: the plan memo gave a cut the support of an equal pipe with other signs of zero."""
+    from anygeometry import branch_algebra
+    from anygeometry.surfaces import Cylinder
+
+    def model_with(zero):
+        model = cylinder(1., 6., circumferential_segments=4)
+        for face in list(model.faces):
+            surface = model.faces[face].surface
+            origin = tuple(zero if value == 0. else value for value in surface.origin)
+            model._put_entity("face", replace(model.faces[face], surface=replace(surface, origin=origin)))
+        _plate(model, (-3, .2, -4.5), (3, .2, -4.5), (3, .2 + 1e-5, 13), (-3, .2 + 1e-5, 13))
+        assert any(isinstance(face.surface, Cylinder) for face in model.faces.values())
+        model._model_id = UUID("12345678-1234-5678-1234-567812345678")
+        return model
+    fresh = {}
+    for zero in (0., -0.):
+        branch_algebra._cached_poly_plan.cache_clear()
+        fresh[zero.hex()] = _outcome(model_with(zero))
+    store = IntersectionReuse()
+    for zero in (0., -0., 0.):                                  # one memo for all
+        assert _outcome(model_with(zero), store=store) == fresh[zero.hex()] == _outcome(model_with(zero))
 
 
 def test_a_callback_that_replaces_the_tolerance_gets_the_refusal_of_a_call_without_a_store():

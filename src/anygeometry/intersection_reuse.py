@@ -24,8 +24,7 @@ Hidden inputs, one by one:
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
   added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
   warning filter or the NumPy error state, nothing is reused or stored from there on.
-* Tolerance policy, the seam-retry switch, the NumPy error state and the settings of the ``decimal`` context are part of
-  every key. A processor that does not round to nearest or that drops denormal numbers declines the whole call
+* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key. A processor that does not round to nearest or that drops denormal numbers declines the whole call
   (:func:`_standard_arithmetic`).
 * A cancellation callback that changes one of these, or the model's tolerance policy, ends reuse and storing.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
@@ -35,7 +34,8 @@ Hidden inputs, one by one:
   incidence, holes and the parameterization of the face, and the records of reversed edges (``_reversals``) are found by
   object identity. Both are encoded together with the support and the boundaries, every field and every shared object.
   Their caches are not: they hold answers that follow from the encoded fields. ``AngularLoop._reader`` is the exception,
-  a mark of who has read the loop; it only decides whether a setup proof is kept, and a domain with one is not audited.
+  a mark of who has read the loop. It is no part of the key: it only decides whether a setup proof
+  (``_angular_setup_proof``) is kept, and a domain that has such a proof is not audited.
 * A domain with ``_r4_binding`` or ``_angular_setup_proof`` (some full-turn cylinders) is not audited, nor are cones,
   NURBS and extruded supports.
 * Model content: the pair step sees only the tolerance policy (:class:`_ToleranceOnly`); a pair that asks for more
@@ -52,7 +52,8 @@ Hidden inputs, one by one:
   whole call.
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
 
-Replacing functions or constants of the package at run time is outside the contract.
+Outside the contract: replacing functions or constants of the package at run time, and a calculation that fails for want
+of memory or stack (``MemoryError``, ``RecursionError``): a reused step needs less of both.
 
 Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
 it less often, so a callback that counts its calls can cancel one of the two and not the other.
@@ -69,7 +70,6 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextvars
 from dataclasses import dataclass, fields
-import decimal
 from fractions import Fraction
 from functools import lru_cache
 import hashlib
@@ -216,8 +216,9 @@ class IntersectionReuse:
         size = len(packet) + _ENTRY_OVERHEAD
         if size > self._max_bytes or key in self._entries:
             return False
-        self._entries[key] = kind, packet
-        self._size += size
+        entry, total = (kind, packet), self._size + size         # nothing to allocate between the next two lines
+        self._entries[key] = entry
+        self._size = total
         while self._size > self._max_bytes:
             _, (_, old) = self._entries.popitem(last=False)
             self._size -= len(old) + _ENTRY_OVERHEAD
@@ -348,14 +349,6 @@ def _standard_arithmetic(one=1., tiny=2.**-60, half=.5, least=5e-324, normal=2.*
             and least > 0. and least*one > 0. and normal*half > 0.)
 
 
-def _decimal_settings():
-    """The settings of the caller's ``decimal`` context, which the exact area integral takes over (planar_area.py). The
-    object can be changed in place, so its values are read."""
-    context = decimal.getcontext()
-    return (context.prec, context.rounding, context.Emin, context.Emax, context.capitals, context.clamp,
-            sorted(signal.__name__ for signal, trapped in context.traps.items() if trapped))
-
-
 def _same_context(first, second):
     """Whether two contexts hold the same objects. Their ``==`` would compare the caller's values, which can raise."""
     return len(first) == len(second) and all(
@@ -374,7 +367,7 @@ def _warnings_raise():
 def _callback_settings():
     """What a cancellation callback could change besides context variables. NumPy before 2 keeps its error state in the
     thread, not in the context."""
-    return _switches(), _warnings_raise(), np.geterr(), _standard_arithmetic(), _decimal_settings()
+    return _switches(), _warnings_raise(), np.geterr(), _standard_arithmetic()
 
 
 def _ineligible(model, policy, mode, native):
@@ -760,8 +753,7 @@ class _Session:
     def _environment(self):
         """Everything outside the operands that a step may read."""
         policy = b"".join(_number(getattr(self.tolerance, item.name)) for item in fields(self.tolerance))
-        return hashlib.sha256(policy + repr((self.switches, sorted(np.geterr().items()),
-                                                _decimal_settings())).encode()).digest()
+        return hashlib.sha256(policy + repr((self.switches, sorted(np.geterr().items()))).encode()).digest()
 
     def poll(self, callback):
         """The caller's cancellation callback; one that changes a hidden input ends reuse and storing for this call."""

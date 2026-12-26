@@ -367,13 +367,19 @@ def directrix_of(first):
 
 
 @lru_cache(maxsize=512)
-def _cached_poly_plan(first, second):
+def _cached_poly_plan(first, second, zeros):
     return PolyPlan(first, second)
 
 
 def get_poly_plan(first, second):
-    """The shared plan for a pair; ``second`` may be a surface or a quadric."""
-    return _cached_poly_plan(first, QuadricSupport.from_surface(second))
+    """The shared plan for a pair; ``second`` may be a surface or a quadric.
+
+    Cuts hold the ``second`` of this plan. ``0.0 == -0.0``, so the signs of its numbers are part of the key: else a cut
+    got the zeros of another support that the process had met before."""
+    second = QuadricSupport.from_surface(second)
+    zeros = tuple([math.copysign(1.0, value) for row in (second.origin, second.axis, second.matrix, second.linear,
+                                                         second.u_vector, second.v_vector) for value in row])
+    return _cached_poly_plan(first, second, zeros)
 
 
 # ---------------------------------------------------------------------------
