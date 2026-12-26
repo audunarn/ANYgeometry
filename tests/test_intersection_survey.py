@@ -1,4 +1,5 @@
 """What can be found in a model whose plan is refused (``survey_intersections``)."""
+import contextvars
 import random
 
 import numpy as np
@@ -255,38 +256,47 @@ def test_interim_steps_are_sent_by_the_clock_and_only_new_ones(monkeypatch):
 
 
 @pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
-def test_an_interim_callback_that_changes_a_planning_setting_ends_the_call(run):
+def test_an_interim_callback_keeps_its_context_variables_to_itself(run):
+    model, store, count, seen = box(), IntersectionReuse(), contextvars.ContextVar("count", default=0), []
+    expected, before = run(model, operands(model), policy=POLICY), np.geterr()
+
+    def callback(_data):
+        np.seterr(invalid="ignore", divide="raise")
+        count.set(count.get() + 1)
+        seen.append(count.get())
+    store.send_interim(callback, 0)
+    assert run(model, operands(model), policy=POLICY, reuse=store) == expected and store.report.declined is None
+    assert seen == list(range(1, len(store) + 1)) and count.get() == 0 and np.geterr() == before
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_an_interim_callback_that_changes_a_planning_setting_ends_the_call(monkeypatch, run):
     model, store = box(), IntersectionReuse()
-    before = np.geterr()
-    store.send_interim(lambda data: np.seterr(invalid="ignore", divide="raise"), 0)
-    try:
-        with pytest.raises(ag.GeometryError, match="interim callback changed a planning setting"):
-            run(model, operands(model), policy=POLICY, reuse=store)
-    finally:
-        np.seterr(**before)
+    store.send_interim(lambda data: change_a_switch(monkeypatch), 0)
+    with pytest.raises(ag.GeometryError, match="interim callback changed a planning setting"):
+        run(model, operands(model), policy=POLICY, reuse=store)
     assert "callback" in store.report.declined and len(store) == 1
 
 
 # --- callbacks that fail, change settings or edit the model -------------------------------------------------
 
-def settings_changed_and_failed(store):
-    def callback(*_):
-        store.send_interim(None)
-        np.seterr(divide="raise" if np.geterr()["divide"] != "raise" else "warn")
-        raise ValueError("from the callback")
-    return callback
+def change_a_switch(monkeypatch):
+    """A process-wide setting that the steps read."""
+    from anygeometry import material_arrangement
+    monkeypatch.setattr(material_arrangement, "_SEAM_RETRY_ENABLED", not material_arrangement._SEAM_RETRY_ENABLED)
 
 
 @pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
-def test_an_interim_callback_that_fails_ends_the_call_and_reuse(run):
-    model, store, before = box(), IntersectionReuse(), np.geterr()
-    store.send_interim(settings_changed_and_failed(store), 0)
-    try:
-        with pytest.raises(ValueError, match="from the callback"):
-            run(model, operands(model), policy=POLICY, reuse=store)
-    finally:
-        np.seterr(**before)
-    assert "callback" in (store.report.declined or "") and len(store) == 1          # nothing was stored after it
+def test_an_interim_callback_that_fails_ends_the_call_and_reuse(monkeypatch, run):
+    model, store = box(), IntersectionReuse()
+
+    def callback(_data):
+        change_a_switch(monkeypatch)
+        raise ValueError("from the callback")
+    store.send_interim(callback, 0)
+    with pytest.raises(ValueError, match="from the callback"):
+        run(model, operands(model), policy=POLICY, reuse=store)
+    assert "callback" in store.report.declined and len(store) == 1          # nothing was stored after it
 
 
 @pytest.mark.parametrize("reuse", [False, True])

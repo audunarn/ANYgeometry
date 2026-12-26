@@ -183,9 +183,10 @@ class IntersectionReuse:
         """During a planning call, ``callback(data)`` gets the steps so far, as :meth:`to_bytes` gives them.
 
         It is called when a step was stored and ``seconds`` have passed since the last time, or since this method was
-        called; so a calculation that is stopped loses little more than that. It runs in the planning thread. What it
-        raises ends the planning call, and so does a planning setting that it changes. ``None`` takes the callback
-        away."""
+        called; so a calculation that is stopped loses little more than that. It runs in the planning thread, in
+        its own copy of the context of this call, so context variables that it sets (NumPy's error state is one) stay
+        there. What it raises ends the planning call, and so does a process-wide planning setting that it changes.
+        ``None`` takes the callback away."""
         if callback is not None and not (callable(callback) and math.isfinite(seconds) and seconds >= 0):
             raise GeometryError("send_interim needs a callable and a finite number of seconds")
         self._interim = None if callback is None else _Interim(callback, seconds)
@@ -279,6 +280,7 @@ class _Interim:
 
     def __init__(self, callback, seconds):
         self.callback, self.seconds = callback, seconds
+        self.context = contextvars.copy_context()
         self.wait()
 
     def wait(self):
@@ -806,7 +808,7 @@ class _Session:
         if time.monotonic() >= interim.due:
             data = self.store._bytes()
             try:
-                self.poll(lambda: (interim.callback(data), False)[1])
+                self.poll(lambda: (interim.context.run(interim.callback, data), False)[1])
             except Exception as error:
                 raise _InterimFailed(error) from None
             if self.interrupted is not None:                     # the steps before and after would not fit together
