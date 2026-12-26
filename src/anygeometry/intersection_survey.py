@@ -272,10 +272,12 @@ def _member_contacts(model, axes, domains, corners, boxes, lengths, traces, poin
     extents = [float(np.linalg.norm(hi - lo)) for lo, hi in zip(lows, highs)]
     outlines = {face: {path.source_edge for loop in domain.boundaries for path in loop} for face, domain in domains.items()}
 
+    # The planner asks another test about these, which can find an axis near that is outside the box.
+    own_test = {face for face in domains if isinstance(model.faces[face].surface, NurbsSurface)}
+    always = np.array([face in own_test for face in order], dtype=bool)
+
     def meet(edge, curve, owners, face, tolerance):
         domain = domains[face]
-        if isinstance(model.faces[face].surface, NurbsSurface) and edge_clear_of_face(model, edge, face):
-            return
         if edge in outlines[face]:
             return
 
@@ -297,7 +299,8 @@ def _member_contacts(model, axes, domains, corners, boxes, lengths, traces, poin
             near = range(len(order))
             if type(model.tolerance) is TolerancePolicy and order:       # it does not decrease with the extent
                 wide = length(max(extent, *extents))
-                near = np.flatnonzero(~(np.any(hi < lows - wide, axis=1) | np.any(highs < lo - wide, axis=1))).tolist()
+                apart = np.any(hi < lows - wide, axis=1) | np.any(highs < lo - wide, axis=1)
+                near = np.flatnonzero(always | ~apart).tolist()
         except _REFUSALS as error:
             for member in owners:
                 refuse(error, ("member", member))
@@ -306,7 +309,7 @@ def _member_contacts(model, axes, domains, corners, boxes, lengths, traces, poin
             check()
             try:
                 tolerance = length(max(extent, np.float64(lengths[face])))
-                if _apart((lo, hi), boxes[face], tolerance):
+                if edge_clear_of_face(model, edge, face) if face in own_test else _apart((lo, hi), boxes[face], tolerance):
                     continue
                 if face in corners:
                     raise GeometryError("a warped plate has no qualified predicate for beams")

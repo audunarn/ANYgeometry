@@ -184,12 +184,12 @@ class IntersectionReuse:
 
         It is called when a step was stored and ``seconds`` have passed since the last time, or since this method was
         called; so a calculation that is stopped loses little more than that. It runs in the planning thread, in
-        its own copy of the context of this call, so context variables that it sets (NumPy's error state is one) stay
+        its own copy of the context of this registration, so context variables that it sets (NumPy's error state is one) stay
         there. What it raises ends the planning call, and so does a process-wide planning setting that it changes.
         ``None`` takes the callback away."""
         if callback is not None and not (callable(callback) and math.isfinite(seconds) and seconds >= 0):
             raise GeometryError("send_interim needs a callable and a finite number of seconds")
-        self._interim = None if callback is None else _Interim(callback, seconds)
+        self._interim = None if callback is None else _Interim(callback, float(seconds))
 
     @classmethod
     def from_bytes(cls, data):

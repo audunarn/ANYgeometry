@@ -543,3 +543,24 @@ def test_an_operand_deleted_while_the_operands_are_read_is_refused():
         yield model.handle("face", deck)
     with pytest.raises(ag.GeometryError):
         survey_intersections(model, handles(), policy=POLICY)
+
+
+def test_a_beam_just_beside_a_patch_is_refused_as_in_the_plan():
+    model = GeometryModel()
+    patch = sagging(model)
+    near, far = beam(model, (1 + 5e-9, 0, 0), (1 + 5e-9, 0, 2)), beam(model, (3, 0, 0), (3, 0, 2))
+    policy = IntersectionBatchPolicy(face_connections=False)
+    with pytest.raises(ag.GeometryError, match="not certified"):
+        plan_intersections(model, operands(model), policy=policy)
+    survey = survey_intersections(model, operands(model), policy=policy)
+    assert [item.operands for item in survey.refused] == [(("member", near), ("face", patch))] and far
+
+
+def test_an_interim_interval_may_be_any_finite_number():
+    from decimal import Decimal
+    from fractions import Fraction
+    model, store, sent = box(), IntersectionReuse(), []
+    for seconds in (Decimal("0"), Fraction(0), 0):
+        store.send_interim(sent.append, seconds)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert len(sent) == len(store)
