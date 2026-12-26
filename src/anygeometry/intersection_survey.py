@@ -19,13 +19,15 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
 * Three kinds of crossings that the exact serial planner refuses are calculated here (``survey_crossings``): a warped
   four-point plate with a flat plate or with a straight beam, and a NURBS face with a flat plate. The lines are in
   ``loose`` under the warped or NURBS face, with both faces as ``owners``; the arrangement of the flat plate does not
-  know them. The contacts of beams are in ``contacts``.
-  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. What is drawn
-  was checked to be on both surfaces and inside both outlines, within 1e-6 of the size of the two and two tolerances; that
-  nothing is missing is not claimed. A pair whose calculation or check fails is in ``refused``, with what was found.
+  know them. Only a side of a warped plate that lies on the flat plate is in that arrangement instead, as the planner
+  finds it. The contacts of beams are in ``contacts``.
+  They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. A line in
+  ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
+  the two and two tolerances. The line between them is not checked, and that nothing is missing is not claimed. A pair
+  whose calculation or check fails is in ``refused``, with what was found.
   A pair of these kinds is named in neither only if it is certainly apart: the boxes of the two do not meet, or all corners
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but one corner or
-  one straight edge that both have in the model are. A beam along an edge of a warped plate is not named either.
+  one edge that both have in the model, and that is in the plane, are. A beam along an edge of a warped plate is not named either.
 
 ``reuse`` is the :class:`~anygeometry.IntersectionReuse` of the refused plan: steps that one finished are not calculated
 again, and those of the survey help the next plan.
@@ -147,10 +149,10 @@ def _survey(model, faces, members, policy, seam_policy, session):
     from .nurbs import NurbsSurface
     from .surfaces import Plane
     from .survey_crossings import (
-        APPROXIMATE, certainly_apart, nurbs_face_lines, on_joint, only_joined, pair_margin, warped_plate_lines)
+        APPROXIMATE, boxes_apart, certainly_apart, fitted_plane, nurbs_face_lines, on_joint, only_joined, pair_margin, warped_plate_lines)
 
     revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
-    refused, approximate = {}, {}
+    refused, approximate, settings = {}, {}, np.geterr()
 
     def refuse(error, *operands):
         refused.setdefault(operands, RefusedIntersection(operands, str(error)))
@@ -168,6 +170,10 @@ def _survey(model, faces, members, policy, seam_policy, session):
             if cancelled:
                 raise _Cancelled
 
+    def poll():
+        with np.errstate(**settings):            # the caller's code, on the way of a calculation with its own settings
+            check()
+
     # The model is read here, before the first poll: a callback may open a transaction, edit and roll back.
     domains, corners, boxes, outlines = {}, {}, {}, {}
     for face in faces:
@@ -183,29 +189,37 @@ def _survey(model, faces, members, policy, seam_policy, session):
             else:
                 corners[face] = points
                 boxes[face] = np.min(points, axis=0), np.max(points, axis=0)
-    lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
+    with np.errstate(over="ignore"):             # infinite then
+        lengths = {face: float(np.linalg.norm(hi - lo)) for face, (lo, hi) in boxes.items()}
     boxes.update({face: _reach(domain, boxes[face]) for face, domain in domains.items()})    # tolerances: as planned
     axes = _axes(model, members, refuse) if policy.member_face_connections else {}
     length, area = model.tolerance.effective_length, model.tolerance.effective_area
     listing = getattr(session, "lists_only", False)      # it only wants the steps of a plan: nothing of survey_crossings
-    if not listing and (corners or any(isinstance(domain.support, NurbsSurface) for domain in domains.values())):
+    patches = {} if listing else {face: domain.support.controls for face, domain in domains.items()
+                                  if isinstance(domain.support, NurbsSurface)}
+    if not listing and (corners or patches):
         outlines = {face: _outline(model, face) for face in (*domains, *corners)}
+        for face in [face for face, extent in lengths.items() if not np.isfinite(extent)]:
+            refuse("the box of the face is too large for a comparison", ("face", face))
+            for items in (domains, corners, boxes, patches):
+                items.pop(face, None)
     check()
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
-    face_contacts, extra = [], {}
+    face_contacts, extra, planes = [], {}, {}
 
-    def surveyed(face, other, controls, lines):
+    def surveyed(face, other, net, lines):
         """The lines of a warped or NURBS ``face`` and a flat one, if they can meet: under ``face``, not in any arrangement."""
-        plane, both, pair = domains[other].support, (boxes[face], boxes[other]), sorted((face, other))
-        tolerance = length(max(lengths[face], lengths[other]))
-        if certainly_apart(controls, plane, *both, tolerance):
-            return
-        margin, joint = pair_margin(*both, tolerance), (outlines[face], outlines[other])
-        if only_joined(controls, plane, joint, margin, tolerance):
-            return
+        both, pair, joint = (boxes[face], boxes[other]), sorted((face, other)), (outlines[face], outlines[other])
         named = [("face", item) for item in (pair if face in domains else (face, other))]
         try:
-            curves, failure = lines(margin, tolerance)
+            if other not in planes:
+                planes[other] = fitted_plane(domains[other])
+            (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
+            margin = pair_margin(*both, tolerance)
+            if certainly_apart(net, plane, *both, tolerance, off) or only_joined(net, plane, joint, margin, tolerance, off):
+                return
+            check()
+            curves, failure = lines(plane, margin, tolerance, poll)
             curves = [curve for curve in curves if not on_joint(curve, joint, tolerance)]
         except _REFUSALS as error:
             curves, failure = (), error
@@ -214,6 +228,12 @@ def _survey(model, faces, members, policy, seam_policy, session):
             approximated(*named)
         else:
             refuse(failure, *named)
+
+    def close(face, others):
+        """For each of ``others`` whether its box meets that of ``face``, with the margin of the two."""
+        them = [np.array([boxes[other][side] for other in others]).reshape(-1, 3) for side in (0, 1)]
+        tolerances = np.array([length(max(lengths[face], lengths[other])) for other in others])
+        return ~boxes_apart(boxes[face], them, pair_margin(boxes[face], them, tolerances))
 
     def pair(first, second):
         one, two = domains[first], domains[second]
@@ -238,15 +258,10 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 points[face].append(ArrangementPoint(point))
 
     if policy.face_connections:
-        if corners or not listing and any(isinstance(domain.support, NurbsSurface) for domain in domains.values()):
-            lows, highs = (np.array([boxes[face][side] for face in domains]).reshape(-1, 3) for side in (0, 1))
-            most = np.min([box[0] for box in boxes.values()], axis=0), np.max([box[1] for box in boxes.values()], axis=0)
-            most = pair_margin(most, most, length(max(lengths.values())))        # of any pair
         for face, ring in corners.items():
-            apart = np.any(boxes[face][0] - highs > most, axis=1) | np.any(lows - boxes[face][1] > most, axis=1)
-            for (other, domain), skip in zip(domains.items(), apart):
+            for (other, domain), near in zip(domains.items(), close(face, domains)):
                 check()
-                if skip:
+                if not near:
                     continue
                 tolerance, flat, found = length(max(lengths[face], lengths[other])), isinstance(domain.support, Plane), ()
                 if not _apart(boxes[face], boxes[other], tolerance):
@@ -257,17 +272,21 @@ def _survey(model, faces, members, policy, seam_policy, session):
                         if listing or not flat:
                             refuse(error, ("face", face), ("face", other))
                 if flat and not listing:             # an edge that lies on the plate is in its arrangement
-                    surveyed(face, other, ring, lambda *limits: ((), None) if found else warped_plate_lines(ring, domain, *limits))
+                    surveyed(face, other, np.array(((ring[0], ring[3]), (ring[1], ring[2]))),
+                             lambda *limits: ((), None) if found else warped_plate_lines(ring, domain, *limits))
             for other in corners:
                 if other > face and not _apart(boxes[face], boxes[other], length(max(lengths[face], lengths[other]))):
                     refuse("two warped plates have no qualified surface predicate", ("face", face), ("face", other))
         if len(domains) > 1:
             wide = max(length(size(lengths[face] for face in domains)) for size in (max, min))
-            patches = {} if listing else {face: domain.support.controls for face, domain in domains.items()
-                                          if isinstance(domain.support, NurbsSurface)}
-            if patches:                              # the others are sorted out again below
-                wide = max(wide, most)
-            for first, second in swept_face_pairs({face: boxes[face] for face in domains}, wide, poll=check):
+            pairs = swept_face_pairs({face: boxes[face] for face in domains}, wide, poll=check)
+            if patches:                              # those with flat plates have a wider margin
+                flat = [face for face, domain in domains.items() if isinstance(domain.support, Plane)]
+                pairs = {pair for pair in pairs if not (set(pair) & patches.keys() and set(pair) & set(flat))}
+                for face in patches:
+                    check()
+                    pairs.update(tuple(sorted((face, other))) for other, near in zip(flat, close(face, flat)) if near)
+            for first, second in sorted(pairs):
                 check()
                 order = sorted((first, second), key=lambda face: face not in patches)
                 if order[0] in patches and isinstance(domains[order[1]].support, Plane):
@@ -399,7 +418,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, tr
             if type(model.tolerance) is TolerancePolicy and order:       # it does not decrease with the extent
                 wide = length(max(extent, *extents))
                 if warp.any():
-                    wide = wide + warp[:, None] * pair_margin((lo, hi), (lows.min(axis=0), highs.max(axis=0)), 0.)
+                    wide = wide + np.where(warp, pair_margin((lo, hi), (lows, highs), 0.), 0.)[:, None]
                 apart = np.any(hi < lows - wide, axis=1) | np.any(highs < lo - wide, axis=1)
                 near = np.flatnonzero(always | ~apart).tolist()
         except _REFUSALS as error:

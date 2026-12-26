@@ -6,8 +6,9 @@
 
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
-of a few distances with a generous margin. What is found is checked: a line that is not on both surfaces and inside both
-outlines is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
+of a few distances with a generous margin. What is found is checked at some points: a line that is not on both surfaces and
+inside both outlines there is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
+``poll`` ends a calculation by an error of its own.
 """
 from __future__ import annotations
 
@@ -41,16 +42,31 @@ def _guarded(function):
 # --- pairs that need no name -----------------------------------------------------------------------------------
 
 def pair_margin(box, other, tolerance):
-    """The margin for two boxes: far above the rounding errors of their coordinates."""
+    """The margin for two boxes, or for a box and arrays of them: far above the rounding errors of their coordinates."""
     with np.errstate(over="ignore", invalid="ignore"):
-        size = sum(float(np.linalg.norm(np.subtract(high, low))) for low, high in (box, other))
-        return MARGIN * size + tolerance + 1e-12 * float(np.max(np.abs((box, other))))
+        size = sum(np.linalg.norm(np.subtract(high, low), axis=-1) for low, high in (box, other))
+        return MARGIN * size + tolerance + 1e-12 * np.maximum(np.max(np.abs(box)), np.max(np.abs(other), axis=(0, -1)))
 
 
 def boxes_apart(box, other, margin):
     """NaN is never apart, and a box without a finite size has no finite margin."""
+    margin = np.asarray(margin)[..., None]
     with np.errstate(over="ignore", invalid="ignore"):
-        return bool(np.any(np.subtract(box[0], other[1]) > margin) or np.any(np.subtract(other[0], box[1]) > margin))
+        return np.any((np.subtract(box[0], other[1]) > margin) | (np.subtract(other[0], box[1]) > margin), axis=-1)
+
+
+@_guarded
+def fitted_plane(domain):
+    """The plane of a flat plate by three points of its outline that are far apart, and how far the outline is from it. The vectors
+    of ``domain.support`` can be short or almost parallel, and tell little of the plane then."""
+    from .surfaces import Plane
+    points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
+    offsets = points - points[0]
+    offsets = offsets * 2. ** -math.frexp(float(np.max(np.abs(offsets))))[1]                 # exact, and no overflow
+    first = offsets[np.argmax(np.sum(offsets ** 2, axis=1))]
+    second = offsets[np.argmax(np.sum(np.cross(first, offsets) ** 2, axis=1))]
+    plane = Plane(points[0], first, second)
+    return plane, float(np.max(np.abs(_heights(points, plane))))
 
 
 def _heights(points, plane):
@@ -62,31 +78,46 @@ def _one_side(heights, margin):
     return bool(np.all(heights > margin) or np.all(heights < -margin))
 
 
-def certainly_apart(points, plane, box, other, tolerance):
-    """Whether a surface in the hull of ``points`` and a flat plate have boxes that do not meet, or all of the surface is on one
-    side of the plane."""
+def certainly_apart(points, plane, box, other, tolerance, off=0.):
+    """Whether a surface in the hull of ``points`` and a flat plate, ``off`` or less from its ``plane``, have boxes that do not
+    meet, or all of the surface is on one side of the plate."""
     margin = pair_margin(box, other, tolerance)
-    return boxes_apart(box, other, margin) or _one_side(
-        _heights(points, plane), margin + 1e-12 * float(np.max(np.abs(plane.origin))))
+    return bool(boxes_apart(box, other, margin)) or _one_side(
+        _heights(points, plane), margin + off + 1e-12 * float(np.max(np.abs(plane.origin))))
 
 
 def _distance(points, start, end):
     """The distances of points from a segment."""
     along = end - start
-    at = np.clip((points - start) @ along / max(float(along @ along), 1e-300), 0., 1.)
+    at = np.clip(np.sum((points - start) * along, axis=-1) / np.maximum(np.sum(along * along, axis=-1), 1e-300), 0., 1.)
     return np.linalg.norm(points - start - at[..., None] * along, axis=-1)
 
 
-def only_joined(points, plane, outlines, margin, tolerance):
-    """Whether two plates have one corner, or one straight edge with its ends, in common in the model, and all other control
-    points of the first are on one side of the plane of the second. ``outlines`` are ``(edge -> its vertices, vertex -> position)``."""
+def only_joined(net, plane, outlines, margin, tolerance, off=0.):
+    """Whether two plates have one corner, or one edge with its ends, in common in the model, and meet nowhere else: the corner of
+    the ``net`` of control points of the first, or the side between two corners, is in the plane, and all the rest of the net
+    is on one side of it. ``outlines`` are ``(edge -> its vertices, vertex -> position)``."""
     (edges, corners), (others, more) = outlines
     shared, common = edges.keys() & others.keys(), corners.keys() & more.keys()
     if not (len(common) == 1 and not shared or len(shared) == 1 and set(edges[min(shared)]) == common):
         return False
-    points, ends = np.asarray(points, dtype=float).reshape(-1, 3), [np.array(corners[vertex]) for vertex in sorted(common)]
-    rest = points[_distance(points, ends[0], ends[-1]) > tolerance]
-    return 0 < len(rest) < len(points) and _one_side(_heights(rest, plane), margin)
+    net, places = np.asarray(net, dtype=float), []
+    for vertex in common:
+        places += [at for at in ((0, 0), (0, -1), (-1, 0), (-1, -1)) if np.linalg.norm(net[at] - corners[vertex]) <= tolerance][:1]
+    if len(places) < len(common):
+        return False
+    joint, (row, column) = np.zeros(net.shape[:2], dtype=bool), places[0]
+    if len(places) == 1:
+        joint[row, column] = True
+    elif places[1][0] == row:
+        joint[row] = True
+    elif places[1][1] == column:
+        joint[:, column] = True
+    else:
+        return False
+    heights = _heights(net, plane).reshape(joint.shape)
+    rounding = 1e-14 * float(max(np.max(np.abs(net)), np.max(np.abs(plane.origin))))
+    return bool(np.all(np.abs(heights[joint]) <= off + rounding)) and _one_side(heights[~joint], margin + off)
 
 
 def on_joint(curve, outlines, tolerance):
@@ -101,13 +132,22 @@ def on_joint(curve, outlines, tolerance):
 
 class _Outline:
     """Closed loops in a plane, the first around the others: ``sides`` are ``(loop, start, end, arc)`` with ``arc`` None for a
-    straight side, else ``(centre, inverse, sense, radius)`` where ``inverse`` makes a circle of radius 1 of it. What is
-    within ``slack`` of a side is on it."""
+    straight side, else ``(centre, inverse, sense, reach)`` where ``inverse`` makes a circle of radius 1 of the ellipse, whose
+    box is ``centre`` -+ ``reach``. What is within ``slack`` of a side is on it."""
 
     def __init__(self, sides, slack):
-        self.sides, self.slack, self.arcs = sides, slack, [arc for *_, arc in sides if arc is not None]
-        self.start, self.end = (np.array([side[k] for side in sides if side[3] is None]).reshape(-1, 2) for k in (1, 2))
+        straight, self.arcs = ([side for side in sides if (side[3] is None) == plain] for plain in (True, False))
+        self.slack = slack
+        self.start, self.end = (np.array([side[k] for side in straight]).reshape(-1, 2) for k in (1, 2))
+        self.loops = np.array([[side[0] == loop for side in straight] for loop in range(1 + max(side[0] for side in sides))], dtype=float)
         self.along = (self.end - self.start) / np.linalg.norm(self.end - self.start, axis=1)[:, None]
+
+    @staticmethod
+    def _from_ellipse(points, arc):
+        """The distances of points from the ellipse of a round side, for small ones, and whether they are inside."""
+        places = (points - arc[0]) @ arc[1].T
+        away = np.linalg.norm(places, axis=1)
+        return np.abs(away - 1) * away / np.maximum(np.linalg.norm(places @ arc[1], axis=1), 1e-300), away < 1
 
     def cuts(self, net, points):
         """Where a curve with the homogeneous controls ``net`` can enter or leave: parameters in 0..1. A side that is not near, or on
@@ -123,9 +163,9 @@ class _Outline:
         roots = _real_roots(c, 2 * b, a)
         roots = roots[np.abs(1 + roots) > 1e-6]
         found = [roots / (1 + roots)]
-        for centre, inverse, _, radius in self.arcs:
-            if (near(centre - radius, centre + radius)
-                    and np.max(np.abs(np.linalg.norm((points - centre) @ inverse.T, axis=1) - 1)) * radius > self.slack):
+        for *_, arc in self.arcs:
+            centre, inverse, _, reach = arc
+            if near(centre - reach, centre + reach) and np.max(self._from_ellipse(points, arc)[0]) > self.slack:
                 found.append(_circle_cuts(np.hstack(((net[:, :2] - centre * net[:, 2:]) @ inverse.T, net[:, 2:]))))
         found = np.concatenate(found)
         return np.clip(found[(found >= -1e-9) & (found <= 1 + 1e-9)], 0., 1.)
@@ -134,31 +174,29 @@ class _Outline:
         """Whether points are inside or on a side. Inside is decided by the angle under which a loop goes
         round the point, so it does not matter that the ends of two sides differ by rounding."""
         slack = self.slack if slack is None else slack
-        turns = np.zeros((1 + max(side[0] for side in self.sides), len(points)))
-        on = np.zeros(len(points), dtype=bool)
-        for loop, start, end, arc in self.sides:
-            (ax, ay), (bx, by) = (start - points).T, (end - points).T
+        def seen(start, end):
+            (ax, ay), (bx, by) = np.moveaxis(start - points[:, None], -1, 0), np.moveaxis(end - points[:, None], -1, 0)
             left = ax * by - ay * bx + 0.
-            turns[loop] += np.arctan2(left, ax * bx + ay * by) / math.tau
-            if arc is None:
-                on |= _distance(points, start, end) <= slack
-            else:                                # the arc and its chord go round what is between them
-                centre, inverse, sense, radius = arc
-                away, between = np.linalg.norm((points - centre) @ inverse.T, axis=1), left < 0 if sense > 0 else left >= 0
-                turns[loop] += sense * (between & (away < 1))
-                on |= between & (np.abs(away - 1) * radius <= slack)
+            return left, np.arctan2(left, ax * bx + ay * by) / math.tau
+        turns = self.loops @ seen(self.start, self.end)[1].T
+        on = np.any(_distance(points[:, None], self.start, self.end) <= slack, axis=1)
+        for loop, start, end, arc in self.arcs:  # the arc and its chord go round what is between them
+            left, turn = (item[:, 0] for item in seen(start, end))
+            (off, within), between = self._from_ellipse(points, arc), left < 0 if arc[2] > 0 else left >= 0
+            turns[loop] += turn + arc[2] * (between & within)
+            on |= between & (off <= slack)
         inside = np.rint(turns) != 0
         return on | inside[0] & ~np.any(inside[1:], axis=0)
 
 
-def _flat_outline(domain, tolerance):
-    """The outline of a flat plate, and the function that gives points in the frame of its plane."""
+def _flat_outline(domain, plane, tolerance):
+    """The outline of a flat plate, and the function that gives points in a frame of its ``plane``."""
     from .arrangement_geometry import EllipticArc, LinePath
-    normal, first = (np.asarray(item, dtype=float) for item in (domain.support.normal, domain.support.u_vector))
+    normal, first = (np.asarray(item, dtype=float) for item in (plane.normal, domain.support.u_vector))
     first = first / np.max(np.abs(first))
     first = first - (first @ normal) * normal
     first /= np.linalg.norm(first)
-    origin, frame = np.asarray(domain.boundaries[0][0].curve.evaluate(0.)), np.stack((first, np.cross(normal, first), normal))
+    origin, frame = plane.origin, np.stack((first, np.cross(normal, first), normal))
     sides = []
     for loop, paths in enumerate(domain.boundaries):
         for curve in (path.curve for path in paths):
@@ -169,7 +207,7 @@ def _flat_outline(domain, tolerance):
                 count, axes = math.ceil(abs(curve.sweep_angle) / 2), np.array((curve.u_vector, curve.v_vector)) @ frame[:2].T
                 turning = float(axes[0, 0] * axes[1, 1] - axes[0, 1] * axes[1, 0]) * curve.sweep_angle
                 arc = ((np.asarray(curve.center) - origin) @ frame[:2].T, np.linalg.inv(axes.T), math.copysign(1., turning),
-                       float(np.max(np.linalg.norm(axes, axis=1))))
+                       np.linalg.norm(axes, axis=0))
             points = (curve.evaluate(np.linspace(0., 1., count + 1)) - origin) @ frame[:2].T
             sides += [(loop, start, end, arc) for start, end in zip(points, points[1:])]
     return _Outline(sides, tolerance), lambda points: (np.asarray(points, dtype=float) - origin) @ frame.T
@@ -281,10 +319,12 @@ def _split(curve, cuts, inside, tolerance):
             for start, end, points in parts if np.max(np.linalg.norm(points - points[0], axis=1)) > tolerance]
 
 
-def _checked(curves, outline, local, limit, on_other):
-    """The curves that are inside a flat plate and ``on_other``, and why others are not, or None."""
+def _checked(curves, outline, local, limit, on_other, poll):
+    """The curves that are inside a flat plate and ``on_other``, and why others are not, or None. They are looked at in nine points,
+    not between them: there the cuts must be right."""
     at, kept = np.linspace(0., 1., 9), []
     for curve in curves:
+        poll()
         points = curve.evaluate(at)
         places = local(points)
         if np.max(np.abs(places[:, 2])) <= limit and np.all(outline.holds(places[:, :2], limit)) and on_other(curve, points):
@@ -293,17 +333,18 @@ def _checked(curves, outline, local, limit, on_other):
 
 
 @_guarded
-def warped_plate_lines(ring, domain, margin, tolerance):
+def warped_plate_lines(ring, domain, plane, margin, tolerance, poll):
     """The curves in which a warped plate and a flat one cross, and None, or the reason why the pair is refused all the same.
     One of ``_level_arcs`` is a conic in space: with the ratio r its middle control point is
     ``(S(u1, v0) + r S(u0, v1)) / (1 + r)``."""
     from .arrangement_geometry import LinePath
     from .nurbs import NurbsCurve
     ring, found, wrong, limit = np.asarray(ring, dtype=float), [], set(), margin * CLOSE + 2 * tolerance
-    if np.max(np.abs(_heights(ring, domain.support))) <= MARGIN * np.linalg.norm(np.ptp(ring, axis=0)) + tolerance:
+    if np.max(np.abs(_heights(ring, plane))) <= MARGIN * np.linalg.norm(np.ptp(ring, axis=0)) + tolerance:
         raise GeometryError("they almost lie in one plane")
-    outline, local = _flat_outline(domain, tolerance)
-    for (u0, v0), (u1, v1), ratio in _level_arcs(_exact_heights(ring, domain.support)):
+    outline, local = _flat_outline(domain, plane, tolerance)
+    for (u0, v0), (u1, v1), ratio in _level_arcs(_exact_heights(ring, plane)):
+        poll()
         u0, v0, u1, v1, ratio = map(float, (u0, v0, u1, v1, ratio))
         start, end = _bilinear(ring, u0, v0), _bilinear(ring, u1, v1)
         middle, weight = (_bilinear(ring, u1, v0) + ratio * _bilinear(ring, u0, v1)) / (1 + ratio), (1 + ratio) / (2 * math.sqrt(ratio))
@@ -323,7 +364,7 @@ def warped_plate_lines(ring, domain, margin, tolerance):
         if np.max(_distance(place, start, end) if isinstance(curve, LinePath) else np.linalg.norm(place - points, axis=1)) > limit:
             wrong.update(map(id, parts))
         found += parts
-    return _checked(found, outline, local, limit, lambda curve, _: id(curve) not in wrong)
+    return _checked(found, outline, local, limit, lambda curve, _: id(curve) not in wrong, poll)
 
 
 # --- a warped plate and a straight beam ------------------------------------------------------------------------
@@ -394,28 +435,75 @@ def warped_plate_hits(ring, curve, margin, tolerance):
 
 # --- a NURBS face and a flat plate -----------------------------------------------------------------------------
 
-def _trim(domain):
-    """The outline of a NURBS face in its parameters: straight sides as they are, others as chords."""
+class _Polled:
+    """Asks for cancellation at each box of a section (``plane_nurbs.CURRENT_WORK``), and limits nothing."""
+    max_depth, subdivisions = 2 ** 31, 0
+
+    def __init__(self, poll):
+        self.poll = poll
+
+    def take(self):
+        from .plane_nurbs import CURRENT_WORK
+        token = CURRENT_WORK.set(None)           # the caller's code must not see it
+        try:
+            self.poll()
+        finally:
+            CURRENT_WORK.reset(token)
+        return True
+
+
+def _section(plane, surface, poll):
+    from .plane_nurbs import CURRENT_WORK, plane_nurbs_section
+    poll()
+    token = CURRENT_WORK.set(_Polled(poll))
+    try:
+        return plane_nurbs_section(plane, surface)
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def _chords(curve):
+    """A side of a NURBS face as chords in its parameters, from knot to knot, and as many between two knots as it bends."""
+    first, last = curve.pcurve.domain
+    ends = sorted({0., 1.} | {(knot - first) / (last - first) for knot in curve.pcurve.knots if min(first, last) < knot < max(first, last)})
+    found = []
+    for start, end in zip(ends, ends[1:]):
+        count = 1 if curve.pcurve.degree == 1 else 4 * curve.pcurve.degree
+        points = curve.chart(np.linspace(start, end, count + 1))
+        while count > 1 and np.max(_distance(points[1::2], points[:-2:2], points[2::2])) > 2 * MARGIN:            # four times the error
+            if count > _PIECES:
+                raise GeometryError("a side of the NURBS face bends too much to be sampled")
+            count *= 2
+            points = curve.chart(np.linspace(start, end, count + 1))
+        found.append(points if not found else points[1:])
+    points = np.concatenate(found)
+    if np.max(_distance(points, points[0], points[-1])) <= 1e-12:
+        return points[[0, -1]]
+    return points[np.concatenate(((True,), np.any(np.diff(points, axis=0) != 0, axis=1)))]
+
+
+def _trim(domain, poll):
+    """The outline of a NURBS face in its parameters."""
     from .nurbs import CurveOnSurface
     sides = []
     for loop, paths in enumerate(domain.boundaries):
         for curve in (path.curve for path in paths):
+            poll()
             if not isinstance(curve, CurveOnSurface) or curve.support != domain.support:
                 raise GeometryError("a side of the NURBS face is no curve in its parameters")
-            points = curve.chart(np.linspace(0., 1., 513))
-            if np.max(_distance(points, points[0], points[-1])) <= 1e-12:
-                points = points[[0, -1]]
+            points = _chords(curve)
             sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
     return _Outline(sides, 1e-9)
 
 
-def _sampled_cuts(places, count):
+def _sampled_cuts(places, count, poll):
     """The cuts of a curve that is known by its points: ``places(parameters)`` gives them for each outline. Its pieces, five
     points each, are taken for parabolas, and halved while they are not nearly that, or have a cut."""
     ends, cuts = np.linspace(0., 1., count + 1), []
     at = np.linspace(ends[:-1], ends[1:], 5, axis=1)
     both = [(points.reshape(-1, 5, 2), outline) for points, outline in places(at.ravel())]
     while len(at):
+        poll()
         if len(at) > 200:
             raise GeometryError("the line has too many parts")
         again = np.zeros(len(at), dtype=bool)
@@ -439,25 +527,25 @@ def _sampled_cuts(places, count):
 
 
 @_guarded
-def nurbs_face_lines(domains, margin, tolerance):
+def nurbs_face_lines(domains, plane, margin, tolerance, poll):
     """The curves in which a NURBS face and a flat plate cross, and None, or the reason why the pair is refused all the same."""
-    from .plane_nurbs import plane_nurbs_section
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
-    surface, plane, trim, (outline, local) = patch.support, plate.support, _trim(patch), _flat_outline(plate, tolerance)
-    section, found, limit = plane_nurbs_section(plane, surface), [], margin * CLOSE + 2 * tolerance
+    surface, trim, (outline, local) = patch.support, _trim(patch, poll), _flat_outline(plate, plane, tolerance)
+    section, found, limit = _section(plane, surface, poll), [], margin * CLOSE + 2 * tolerance
     if section.coincident:
         raise GeometryError("they lie in one plane")
     for number, path in enumerate(section.paths):
+        poll()
         curve = PlaneNurbsCurve.from_plane(plane, surface, number)
 
         def places(at):
             uv = curve.chart(at)
             return (uv, trim), (local(surface.evaluate_many(uv))[:, :2], outline)
-        found += _split(curve, _sampled_cuts(places, 2 * len(path.arcs)),
+        found += _split(curve, _sampled_cuts(places, 2 * len(path.arcs), poll),
                         lambda at: np.all([side.holds(points) for points, side in places(at)], axis=0), tolerance)
 
     def on_patch(curve, points):
         uv = curve.chart(np.linspace(0., 1., len(points)))
         return np.all(trim.holds(uv, MARGIN)) and np.max(np.linalg.norm(points - surface.evaluate_many(uv), axis=1)) <= limit
-    return _checked(found, outline, local, limit, on_patch)
+    return _checked(found, outline, local, limit, on_patch, poll)

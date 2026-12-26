@@ -119,23 +119,30 @@ Three kinds of crossings that the exact serial planner refuses are shown as well
 | NURBS face x flat plate | section of the whole patch, cut at both outlines (`PlaneNurbsCurve`) | `loose` |
 
 The lines are listed under the warped or NURBS face and have both faces as `owners`. The arrangement of the flat plate
-does not contain them.
+does not contain them, with one exception: when a warped plate stands on the flat one with a whole side, that side is in the
+arrangement of the flat plate, as the planner's boundary predicate finds it, and `loose` has no line. The pair is in
+`approximate` all the same.
 
 These lines and contacts are **approximate**: calculated in floating point, for display, with no claim that they are complete.
 Every pair that was calculated is in `approximate`, also when nothing was found. A viewer should mark such
-lines. Before a line is shown it is checked at nine points: on both surfaces and inside both outlines, closer than 1e-6 of the size
-of the pair (the sum of the diagonals of the two boxes) plus two tolerances. A line that fails is dropped, and the pair is in `refused` with what is left. The same
-goes for a calculation that fails: two that lie almost in one plane, a beam along a line of the plate, or a
-section that touches an edge of the patch.
+lines. Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
+1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances. A line that fails is dropped,
+and the pair is in `refused` with what is left. The same goes for a calculation that fails: two that lie almost in one plane, a
+beam along a line of the plate, a section that touches an edge of the patch, or an overflow.
+
+The check does not cover what is between the nine points, such as a notch in an outline that the calculation overlooked, or a
+line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
+for the side of a warped plate that is in an arrangement.
 
 A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners
 (control points of a NURBS face) are on one side of the flat plate. The margin is 1e-6 of the size of the pair plus the
-tolerance, so a small gap is named. Plates that have one corner or one straight edge in common in the model are not
-named when all other corners or control points of the warped or NURBS face are on one side of the flat plate, and
-a beam along an edge of a warped plate is not named when the plate leads away from it.
+tolerance, so a small gap is named. Plates that have one corner or one side in common in the model are not named when that
+corner or side is in the plane of the flat plate and all other corners or control points of the warped or NURBS face are on
+one side of it. A beam along an edge of a warped plate is not named when the plate leads away from it.
 
 Not calculated, so in `refused` when near: two warped plates, a warped plate with a curved plate or beam, a flat plate that has a
-side that is neither straight nor round, and a NURBS face with anything but a flat plate.
+side that is neither straight nor round, and a NURBS face with anything but a flat plate. A face with a box too large for its
+diagonal to be a number is refused alone. `cancellation_check` is asked before each of these calculations and between its parts.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,
