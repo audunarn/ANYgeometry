@@ -58,7 +58,8 @@ store.report                             # steps reused and calculated, or why t
 
 The store remembers four steps by their complete input: two faces, a beam axis and a face, two beam axes, and the
 arrangement of one face. The plan is the plan of a call without the store (the same `encode_intersection_plan` bytes),
-or the same refusal. Candidate search, synchronisation, checks and checksums always run. Plates and cylinder patches are
+or the same refusal. Only a cancellation callback is asked less often: once for a reused step. Candidate search,
+synchronisation, checks and checksums always run. Plates and cylinder patches are
 covered, also patches that are cut or have holes. Steps on a pipe that is one closed face, on cones, NURBS and extruded
 faces, beams on a spline, and pairs of coplanar plates or of neighbouring patches of one cylinder are calculated on every
 call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and the
@@ -67,7 +68,8 @@ experimental R3/R4 contexts do not use the store; `store.report.declined` gives 
 The identifiers of plates, edges and beams are part of the input. An edit that renumbers them gives a full calculation
 once. `max_bytes` (default 128 MiB) bounds the store; the results used longest ago go first. `store.to_bytes()` and
 `IntersectionReuse.from_bytes(data)` carry it to another process on the same machine. Data that are damaged or come
-from another ANYgeometry source, NumPy or interpreter raise `IntersectionReuseRefused`.
+from another ANYgeometry source, NumPy or interpreter raise `IntersectionReuseRefused`. The bytes are not protected
+against forgery: read only what your own program wrote.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,

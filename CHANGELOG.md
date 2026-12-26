@@ -8,7 +8,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See
   [General intersection contract](docs/general_intersections.md#planning-again-after-an-edit).
-- **Faster, same results:** the beam step of `plan_intersections` selects its candidate pairs by arrays.
+- **Faster, same results:** the beam step of `plan_intersections` selects its candidate pairs by arrays. A cancellation
+  callback is asked once for each group of pairs left out (at most 4096), as the face step does, not once for each pair.
 - **Changed result:** a flat face now ends at its round sides (arcs, elliptic arcs, splines) for an edge or member that
   meets it, not at the 16 chords by which each side was sampled (owner decision 290). A contact in the strip between
   a chord and the side was wrong: beside a round hole a member that ends or passes there, up to 0.5 % of the radius

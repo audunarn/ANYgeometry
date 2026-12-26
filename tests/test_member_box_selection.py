@@ -7,6 +7,7 @@ from anygeometry import member_arrangements as members
 from anygeometry.batch_intersections import IntersectionBatchPolicy
 from anygeometry.plan_adoption import encode_intersection_plan
 from anygeometry.tolerance import TolerancePolicy
+from _exact_plan_comparison import exact_projection
 
 
 def _apart(first, second, tolerance):
@@ -190,3 +191,26 @@ def test_cancellation_is_polled_in_the_member_step():
         with pytest.raises(GeometryError, match='cancelled'):
             plan_intersections(model, operands, policy=IntersectionBatchPolicy(
                 cancellation_check=lambda: count() or polls[0] >= stop))
+
+
+class _SmallNeedsMore(TolerancePolicy):
+    """A policy that gives a small extent more than a large one."""
+
+    def effective_length(self, extent=0.):
+        return .1 if extent < 10. else 1e-9
+
+
+def test_a_tolerance_policy_of_another_class_is_asked_for_every_pair():
+    """Found in review: a tolerance that decreases with the extent lost a face that the one-by-one loop keeps."""
+    model = GeometryModel(tolerance=_SmallNeedsMore())
+    small = model.add_plate(model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]))
+    model.add_plate(model.add_points([(500, 500, 0), (600, 500, 0), (600, 600, 0), (500, 600, 0)]))
+    a, b = model.add_points([(.2, .5, .01), (.8, .5, .01)])
+    model.add_member([model.add_line(a, b)])
+    operands = (*(model.handle('face', face) for face in model.faces),
+                *(model.handle('member', member) for member in model.members))
+    plan = plan_intersections(model, operands, policy='connect')
+    one_by_one = plan_intersections(model, operands, policy=IntersectionBatchPolicy(max_predicates=10**6))
+    assert any(row.face_id == small for row in plan.arrangements)
+    for name in ('arrangements', 'contacts', 'axes'):
+        assert exact_projection(getattr(plan, name)) == exact_projection(getattr(one_by_one, name))

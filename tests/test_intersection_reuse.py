@@ -889,7 +889,7 @@ def test_another_object_is_refused(bad):
 
 def test_a_callback_that_changes_the_numpy_error_state_ends_reuse(monkeypatch):
     """NumPy before 2 keeps that state in the thread, where comparing contexts does not see the change."""
-    monkeypatch.setattr(reuse.contextvars, "copy_context", lambda: None)
+    monkeypatch.setattr(reuse.contextvars, "copy_context", dict)
     model, _ = _panel()
     store = IntersectionReuse()
 
@@ -1178,3 +1178,85 @@ def test_the_store_in_another_process_with_another_hash_seed(tmp_path, build):
         assert calculated == (set() if build is _panel else {"face_pair"})     # patches next to each other
         seeds.add(marker)
     assert len(seeds) == 2
+
+
+def _round_upward():
+    """Set the processor to round upward; returns the function that restores it. Skips where that is not possible."""
+    import ctypes
+    try:
+        library = ctypes.CDLL("ucrtbase" if os.name == "nt" else None)
+        get, put = library.fegetround, library.fesetround
+    except (OSError, AttributeError):
+        pytest.skip("no access to the rounding mode")
+    before = get()
+    for mode in (0x200, 0x800, 0x400000):        # Windows, x86, Arm
+        if put(mode) == 0 and 1. + float("1e-30") > 1.:
+            return lambda: put(before)
+        put(before)
+    pytest.skip("the rounding mode does not change")
+
+
+def test_another_rounding_mode_reuses_nothing():
+    """Found in review: a plan calculated with rounding to nearest was reused with rounding upward."""
+    model = GeometryModel()
+    _beam(model, (0, 0, 0), (3, 1, 0))
+    _beam(model, (.3, 1, 0), (1.7, -.9, 0))
+    store = IntersectionReuse()
+    nearest = _outcome(model, store=store)
+    arithmetic = reuse._arithmetic()
+    restore = _round_upward()
+    try:
+        assert reuse._arithmetic() != arithmetic
+        fresh = _outcome(model)
+        warm = _outcome(model, store=store)
+        report = store.report
+    finally:
+        restore()
+    assert warm == fresh and report.axis_axis.reused == 0
+    assert _outcome(model, store=store) == nearest and store.report.axis_axis.reused == 1
+
+
+def test_a_callback_that_changes_the_arithmetic_ends_reuse(monkeypatch):
+    model, _ = _panel()
+    store, polls = IntersectionReuse(), [0]
+
+    def check():
+        polls[0] += 1
+        if polls[0] == 60:
+            monkeypatch.setattr(reuse, "_arithmetic", lambda: "another")
+        return False
+    plan_intersections(model, _operands(model), policy=IntersectionBatchPolicy(cancellation_check=check), reuse=store)
+    assert "callback" in store.report.declined
+
+
+def test_a_callback_may_keep_an_array_in_a_context_variable():
+    """Found in review: contexts were compared by value, and two arrays have no truth value."""
+    model, _ = _panel()
+    variable = contextvars.ContextVar("caller", default=None)
+
+    def check():
+        variable.set(np.zeros(3))
+        return False
+    policy = IntersectionBatchPolicy(cancellation_check=check)
+
+    def run():
+        variable.set(np.ones(3))
+        return _outcome(model, policy=policy), _outcome(model, policy=policy, store=IntersectionReuse())
+    fresh, stored = contextvars.copy_context().run(run)
+    assert fresh == stored
+
+
+def test_a_packet_with_a_number_that_is_not_finite_is_refused():
+    import struct
+    for value in (float("nan"), float("inf")):
+        with pytest.raises(reuse._Unaudited):
+            reuse._unpack_pairs(struct.pack("!cdcd", b"f", value, b"f", 0.))
+    assert reuse._unpack_pairs(struct.pack("!cdcd", b"f", 1., b"f", 0.)) == ((1., 0.),)
+
+
+def test_only_what_can_be_read_back_is_packed():
+    from fractions import Fraction
+    for value in (Fraction(1, 3), np.ones(3), (1., (Fraction(1, 3),))):
+        with pytest.raises(reuse._Unaudited):
+            reuse._pack(value)
+        reuse._digest(value)                     # as part of a key they are fine

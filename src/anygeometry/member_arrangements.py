@@ -402,11 +402,15 @@ def plan_member_arrangements(model, selected, domains, traces, points, check, *,
     ``skipped(count)`` charges ``count`` box tests at once (``account_skipped`` of the planner, which polls the
     cancellation in bounded chunks). With it the box tests are pre-selected by arrays (:class:`_BoxTable`): the
     remaining pairs come in the same order and pass the same predicate below. Without it - also for a policy with a
-    budget, whose refusal point is one box test - every pair is tested one by one.
+    budget, whose refusal point is one box test, or with a tolerance policy of another class - every pair is tested one
+    by one.
 
     ``reuse`` is the planner's session on an ``IntersectionReuse``, which may answer the two predicates."""
     from .r4_angular_patch import angular_patch_enabled
+    from .tolerance import TolerancePolicy
 
+    if type(model.tolerance) is not TolerancePolicy:
+        skipped = None                    # the pre-selection needs a tolerance that does not decrease with the extent
     bind_arcs = include_axis_face and angular_patch_enabled() and trim_membership_enabled()
     edge_ids = sorted({use.edge_id for use in model.member_edge_uses.values() if use.member_id in selected})
     curves = {edge_id: freeze_edge(model, edge_id) for edge_id in edge_ids}

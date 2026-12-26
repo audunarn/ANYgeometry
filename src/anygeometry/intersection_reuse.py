@@ -24,7 +24,8 @@ Hidden inputs, one by one:
   sector incidence, open work scopes): any that is not at its default declines the whole call, also one of a module
   added later (:func:`_active_context`). If a cancellation callback changes a context variable, a module switch, a
   warning filter or the NumPy error state, nothing is reused or stored from there on.
-* Tolerance policy, the seam-retry switch and the NumPy error state are part of every key.
+* Tolerance policy, the seam-retry switch, the NumPy error state and the arithmetic of the processor (rounding mode,
+  treatment of denormal numbers: :func:`_arithmetic`) are part of every key.
 * The seam policy, as resolved for the call from argument or environment, is part of the arrangement key.
 * Curve provenance (``reversal_of``) is an encoded field, so part of the key. A path with an ``event`` or a source
   station is not audited: its step is calculated.
@@ -50,6 +51,13 @@ Hidden inputs, one by one:
 * Source code, NumPy, interpreter, machine and kernel backend are fixed in a process; for bytes they are the fingerprint.
 
 Replacing functions or constants of the package at run time is outside the contract.
+
+Cancellation. The callback is asked once for a reused step, more often for a calculated one. A plan with a store asks
+it less often, so a callback that counts its calls can cancel one of the two and not the other.
+
+Bytes. ``from_bytes`` finds damage and foreign installations, not forgery: whoever can write the bytes can write the
+results in them. They are a cache between processes of one user, not a file format. Read only what your own program
+wrote with ``to_bytes``.
 
 Routes. The store works on the ordinary serial route. The existing-material, bounded, thread and process routes and
 planning in an epoch are unchanged and leave the store alone; :attr:`IntersectionReuse.report` gives the reason.
@@ -330,6 +338,18 @@ def _switches():
     return (material_arrangement._SEAM_RETRY_ENABLED,)
 
 
+def _arithmetic(one=1., tiny=2.**-60, least=5e-324, normal=2.**-1022):
+    """What the processor makes of sums and products that are not exact: rounding mode and denormal numbers. They are
+    settings of the thread that native code can change. The arguments keep the compiler from calculating them."""
+    return one+tiny > one, one-tiny < one, -one-tiny < -one, least*one > 0., normal*(one/2.) > 0.
+
+
+def _same_context(first, second):
+    """Whether two contexts hold the same objects. Their ``==`` would compare the caller's values, which can raise."""
+    return len(first) == len(second) and all(
+        variable in second and second[variable] is value for variable, value in first.items())
+
+
 def _warnings_raise():
     """Whether a warning of a calculation could be an exception: a reused step would not raise it.
 
@@ -342,7 +362,7 @@ def _warnings_raise():
 def _callback_settings():
     """What a cancellation callback could change besides context variables. NumPy before 2 keeps its error state in the
     thread, not in the context."""
-    return _switches(), _warnings_raise(), np.geterr()
+    return _switches(), _warnings_raise(), np.geterr(), _arithmetic()
 
 
 def _ineligible(model, policy, mode, native):
@@ -517,6 +537,8 @@ class _Encoder:
             return [kind.__name__, value], True
         if kind is np.int64 or kind is np.bool_:
             return ["scalar", value.dtype.str, int(value)], True
+        if self.packing and (kind is Fraction or kind is np.ndarray):
+            raise _Unaudited                     # no result holds one; :func:`_rebuild` does not know them
         if kind is Fraction:
             return ["fraction", f"{value.numerator:x}", f"{value.denominator:x}"], True
         for tag, places in (("in", self.known), ("ref", self.places)):
@@ -655,8 +677,11 @@ def _number(value):
 
 
 def _numbers(packet):
-    """The values of joined :func:`_number` packets."""
-    return [{b"f": float, b"n": np.float64}[kind](value) for kind, value in struct.iter_unpack("!cd", packet)]
+    """The values of joined :func:`_number` packets, which holds finite ones only."""
+    values = [{b"f": float, b"n": np.float64}[kind](value) for kind, value in struct.iter_unpack("!cd", packet)]
+    if not all(map(math.isfinite, values)):
+        raise _Unaudited
+    return values
 
 
 def _line(curve):
@@ -715,14 +740,15 @@ class _Session:
     def _environment(self):
         """Everything outside the operands that a step may read."""
         policy = b"".join(_number(getattr(self.tolerance, item.name)) for item in fields(self.tolerance))
-        return hashlib.sha256(policy + repr((self.switches, sorted(np.geterr().items()))).encode()).digest()
+        return hashlib.sha256(policy + repr((self.switches, sorted(np.geterr().items()),
+                                                _arithmetic())).encode()).digest()
 
     def poll(self, callback):
         """The caller's cancellation callback; one that changes a hidden input ends reuse and storing for this call."""
         before = contextvars.copy_context()
         cancelled = bool(callback())
         if self.interrupted is None and (
-                contextvars.copy_context() != before or _callback_settings() != self.settings):
+                not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings):
             self.interrupted = "the cancellation callback changed a planning setting"
         return cancelled
 
