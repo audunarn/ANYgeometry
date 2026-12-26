@@ -4,7 +4,7 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed:** a path of integers or single floats, made directly (models hold floats), could leave its answer for the equal
+- **Fixed:** a path or a tolerance of integers or single floats, given directly (models hold floats), could leave its answer for the equal
   path of floats. `QuadricSupport` keeps all its numbers as floats and its kind as a plain string.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to

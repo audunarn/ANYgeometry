@@ -3,6 +3,7 @@
 ``0.0 == -0.0``: equal supports can differ in the signs of their zeros, and cuts hold the supports of their plan.
 """
 from dataclasses import fields, is_dataclass, replace
+import enum
 from fractions import Fraction
 import functools
 import itertools
@@ -376,6 +377,8 @@ def test_supports_hold_floats_and_a_plain_kind():
     for support in whole:
         assert {type(number) for number in support.numbers()} == {float}, support
     assert type(QuadricSupport(np.str_("cylinder"), (0, 0, 0), (0, 0, 1), 1).kind) is str
+    named = enum.Enum("Kind", {"cone": "cone"}, type=str).cone
+    assert type(QuadricSupport(named, (0, 0, 0), (0, 0, 1), 3, -1).kind) is str and QuadricSupport(named, (0, 0, 0), (0, 0, 1), 3, -1).kind == "cone"
 
 
 _STEP = 2**-21
@@ -397,3 +400,14 @@ def test_a_path_of_other_numbers_leaves_nothing_for_the_equal_path_of_floats(nam
     quadric_events._MEMO.clear(); curve_quadric_roots(other, cone, tolerance=1e-9); curve_quadric_roots(other, cone, tolerance=1e-9, certify_roots=False)
     assert not quadric_events._MEMO
     assert repr(curve_quadric_roots(floats, cone, tolerance=1e-9)) == repr(expected) and len(quadric_events._MEMO) == 1
+
+
+def test_a_tolerance_of_another_type_leaves_nothing_for_the_equal_float():
+    """The numbers of a review: with the tolerance in single precision this spline does not lie on the cone."""
+    from anygeometry.quadric_events import curve_quadric_roots
+    tolerance = 19 * 2.**-20
+    path = BezierPath(tuple((-5. + .5 * i + tolerance * (.125 + (3.20122208 / 6 if i == 2 else 0.)), 0., 1. + .5 * i) for i in range(5)))
+    cone = Cone((0., 0., 0.), (0., 0., 1.), (1., 0., 0.), 6., 2., 4.)
+    quadric_events._MEMO.clear(); single = curve_quadric_roots(path, cone, tolerance=np.float32(tolerance))
+    assert not quadric_events._MEMO
+    assert curve_quadric_roots(path, cone, tolerance=tolerance) is None and single is not None

@@ -109,7 +109,8 @@ def curve_quadric_roots(curve, quadric, *, tolerance=1e-10, cancellation_check=N
             _MEMO[entry] = result
 
     from .arrangement_geometry import of_floats
-    if not of_floats(curve):                    # an equal path of floats has other points: remember nothing
+    if not of_floats(curve) or type(tolerance) not in (float, np.float64):
+        # equal numbers of another type give other points and roundings: remember nothing
         return solve(certify_roots=certify_roots)
     if not certify_roots:
         key = ((curve, quadric, tolerance, contexts) if authored is None
