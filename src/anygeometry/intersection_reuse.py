@@ -761,6 +761,7 @@ class _Session:
         self.model = model
         self.tolerance = tolerance
         self.interrupted = None
+        self.failed = None                       # what carries an interim callback's error past handlers of refusals
         self.counts = {kind: [0, 0, 0] for kind in KINDS}
         self.switches = _switches()
         self.settings = _callback_settings()
@@ -776,21 +777,27 @@ class _Session:
     def poll(self, callback):
         """The caller's cancellation callback; one that changes a hidden input ends reuse and storing for this call."""
         before = contextvars.copy_context()
-        cancelled = bool(callback())
-        if self.interrupted is None and (
-                not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings
-                or self.model is not None and self.model.tolerance is not self.tolerance):
-            self.interrupted = "the cancellation callback changed a planning setting"
-        return cancelled
+        try:
+            return bool(callback())
+        finally:                                 # also when it fails: the caller of this step may go on
+            if self.interrupted is None and (
+                    not _same_context(before, contextvars.copy_context()) or _callback_settings() != self.settings
+                    or self.model is not None and self.model.tolerance is not self.tolerance):
+                self.interrupted = "the cancellation callback changed a planning setting"
 
     def _send_interim(self):
         """Called after a stored step; looks at the clock only, except once in a while."""
-        callback, seconds, due = self.store._interim
+        interim = callback, seconds, due = self.store._interim
         if time.monotonic() >= due:
             data = self.store._bytes()
-            self.poll(lambda: callback(data) and False)
-            if self.store._interim is not None:                  # else the callback has taken itself away
-                self.store._interim = self.store._interim[:2] + (time.monotonic() + seconds,)
+            try:
+                self.poll(lambda: (callback(data), False)[1])
+            except Exception as error:
+                if self.failed is None:
+                    raise
+                raise self.failed(error) from None
+            if self.store._interim is interim:                   # else the callback has replaced itself
+                self.store._interim = callback, seconds, time.monotonic() + seconds
 
     def _key(self, kind, **parts):
         digest = hashlib.sha256(self.environment + kind.encode())
@@ -817,11 +824,13 @@ class _Session:
         counts[1] += 1
         result = calculate()
         if key is not None and self.interrupted is None:
+            stored = False
             try:
-                counts[2] += self.store._put(key, kind, pack(result))
+                stored = self.store._put(key, kind, pack(result))
             except (_Unaudited, MemoryError):
                 pass
-            if self.store._interim is not None:
+            counts[2] += stored
+            if stored and self.store._interim is not None:
                 self._send_interim()
         return result
 

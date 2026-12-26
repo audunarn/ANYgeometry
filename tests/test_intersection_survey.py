@@ -264,3 +264,108 @@ def test_an_interim_callback_that_changes_a_planning_setting_ends_reuse():
     finally:
         np.seterr(**before)
     assert "callback" in store.report.declined and plan == expected and len(store) == 1
+
+
+# --- callbacks that fail, change settings or edit the model -------------------------------------------------
+
+def settings_changed_and_failed(store):
+    def callback(*_):
+        store.send_interim(None)
+        np.seterr(divide="raise" if np.geterr()["divide"] != "raise" else "warn")
+        raise ValueError("from the callback")
+    return callback
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_an_interim_callback_that_fails_ends_the_call_and_reuse(run):
+    model, store, before = box(), IntersectionReuse(), np.geterr()
+    store.send_interim(settings_changed_and_failed(store), 0)
+    try:
+        with pytest.raises(ValueError, match="from the callback"):
+            run(model, operands(model), policy=POLICY, reuse=store)
+    finally:
+        np.seterr(**before)
+    assert "callback" in (store.report.declined or "") and len(store) == 1          # nothing was stored after it
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_a_failing_cancellation_callback_is_no_refusal_of_a_pair(reuse):
+    model, calls = box(), []
+
+    def callback():
+        calls.append(1)
+        if len(calls) == 25:
+            raise ValueError("from the callback")
+    with pytest.raises(ValueError, match="from the callback"):
+        survey_intersections(model, operands(model), policy=IntersectionBatchPolicy(cancellation_check=callback),
+                             reuse=IntersectionReuse() if reuse else None)
+    assert len(calls) == 25
+
+
+def test_a_model_edited_by_a_callback_inside_a_transaction_has_no_survey():
+    model, _deck, wall = deck_and_wall()
+    corner = next(i for i in model.vertices if tuple(model.vertex_position(i)) == (1., 0., 1.))
+    store = IntersectionReuse()
+
+    def edit(_data):
+        store.send_interim(None)
+        model.move_point(corner, 2., 0., 1.)
+    store.send_interim(edit, 0)
+    with pytest.raises(ag.GeometryError, match="geometry changed"), model.transaction():
+        survey_intersections(model, operands(model), policy=POLICY, reuse=store)
+
+
+def test_surfaces_of_another_route_are_named_and_hide_nothing_else():
+    from test_bounded_nurbs import fixture
+    model, bowl, level = fixture()
+    wall = plate(model, (-1.5, 1.5, 0), (3, 0, 0), (0, 0, 1))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert {item.operands for item in survey.refused} >= {(("face", bowl), ("face", level))}
+    assert all(("face", bowl) in item.operands for item in survey.refused)
+    assert crossings(survey.arrangements, wall)
+
+
+def test_beams_on_one_line_share_their_contact_where_another_face_refuses_them():
+    from test_bounded_nurbs import fixture
+    model, bowl, level = fixture()
+    line = model.add_line(*model.add_points(((0, 0, -1), (0, 0, 3))))
+    members = [model.add_member([line]) for _ in range(2)]
+    chosen = [model.handle("face", level)] + [model.handle("member", i) for i in members]
+    plan = plan_intersections(model, chosen, policy=POLICY)
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    at_plate = [contact for contact in survey.contacts if contact.face_id == level]
+    assert at_plate == [contact for contact in plan.contacts if contact.face_id is not None] and len(at_plate) == 1
+    assert {(("member", i), ("face", bowl)) for i in members} <= {item.operands for item in survey.refused}
+
+
+def test_the_candidates_are_padded_as_in_the_plan():
+    class Between(ag.TolerancePolicy):
+        def effective_length(self, extent):
+            return 1e-5 if 2 < extent < 4 else 1e-9
+    model = GeometryModel(tolerance=Between())
+    plate(model, (0, 0, 0), (1, 0, 0), (0, 1, 0))
+    plate(model, (1 + 1e-6, 0, -1), (0, 1, 0), (0, 0, 2))
+    plate(model, (50, 50, 50), (5, 0, 0), (0, 5, 0))
+    plan, survey = (run(model, operands(model), policy=POLICY) for run in (plan_intersections, survey_intersections))
+    assert survey.arrangements == plan.arrangements
+
+
+def test_an_interim_callback_may_replace_itself_and_return_anything():
+    model, calls = box(), []
+    store = IntersectionReuse()
+
+    def first(_data):
+        calls.append("first")
+        store.send_interim(lambda _data: calls.append("second"), 3600.)
+        return np.array([0, 1])
+    store.send_interim(first, 0)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert calls == ["first"]
+
+
+def test_no_interim_steps_without_a_stored_step():
+    model, calls = box(), []
+    store = IntersectionReuse(max_bytes=0)
+    store.send_interim(calls.append, 0)
+    plan_intersections(model, operands(model), policy=POLICY, reuse=store)
+    assert calls == []

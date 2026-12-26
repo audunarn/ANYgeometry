@@ -7,7 +7,9 @@ without a qualified predicate, and there is no plan. That is right for a mesh, b
 It is no plan: another type, without checksums, that nothing can apply. Contract:
 
 * Steps, tolerances and order are those of the exact serial planner, so where that one gives a plan, the survey has its
-  arrangements and its contacts at faces, and ``refused`` is empty.
+  arrangements and its contacts at faces, and ``refused`` is empty. Two routes that ``plan_intersections`` tries before
+  that planner are not used here: the one of NURBS faces, whose crossings are listed in ``refused`` even where it has a
+  plan, and the one for material that exists already.
 * A crossing that is missing has an entry in ``refused`` with the face alone, or with both operands. Two things are left
   out without an entry: contacts between two beams, and the ports that neighbouring faces give each other when their
   synchronisation is refused (lines are then divided in other places; none is missing).
@@ -54,6 +56,10 @@ class _Cancelled(BaseException):
     """Passes every handler of a refusal."""
 
 
+class _Failed(BaseException):
+    """The error of a caller's callback; passes every handler of a refusal."""
+
+
 def survey_intersections(model, operands, *, policy, reuse=None):
     """The crossings between ``operands`` that can be found, and what could not be calculated. Read-only."""
     from .analytic_roots import root_isolation_memo
@@ -78,6 +84,8 @@ def survey_intersections(model, operands, *, policy, reuse=None):
                                lambda session: _survey(model, tuple(operands), policy, seam, session))
     except _Cancelled:
         raise GeometryError("intersection planning cancelled") from None
+    except _Failed as failure:
+        raise failure.args[0]
 
 
 def _operand_ids(model, operands):
@@ -105,8 +113,11 @@ def _survey(model, operands, policy, seam_policy, session):
     from .boundary_contacts import bilinear_boundary, plane_boundary_contacts
     from .intersection_candidates import swept_face_pairs
     from .material_arrangement import ArrangementPath, ArrangementPoint, MaterialDomain, arrange_material
+    from .serialization import _decision_document as to_dict
 
-    revision = model.revision
+    revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
+    if session is not None:
+        session.failed = _Failed
     faces, members = _operand_ids(model, operands)
     refused = []
 
@@ -115,8 +126,13 @@ def _survey(model, operands, policy, seam_policy, session):
 
     def check():
         callback = policy.cancellation_check
-        if callback is not None and (callback() if session is None else session.poll(callback)):
-            raise _Cancelled
+        if callback is not None:
+            try:
+                cancelled = callback() if session is None else session.poll(callback)
+            except Exception as error:
+                raise _Failed(error) from None
+            if cancelled:
+                raise _Cancelled
 
     domains, corners, boxes = {}, {}, {}
     for face in faces:
@@ -174,7 +190,7 @@ def _survey(model, operands, policy, seam_policy, session):
                 if other > face and not _apart(boxes[face], boxes[other], length(max(lengths[face], lengths[other]))):
                     refuse("two warped plates have no qualified surface predicate", ("face", face), ("face", other))
         if len(domains) > 1:
-            wide = max(length(lengths[face]) for face in domains)
+            wide = max(length(size(lengths[face] for face in domains)) for size in (max, min))
             for first, second in swept_face_pairs({face: boxes[face] for face in domains}, wide, poll=check):
                 check()
                 if not _apart(boxes[first], boxes[second], length(max(lengths[first], lengths[second]))):
@@ -206,14 +222,15 @@ def _survey(model, operands, policy, seam_policy, session):
         arrangements = _synchronize_boundary_events(arrangements, check, ())
     except _REFUSALS:
         pass
-    if model.revision != revision:
+    if model.revision != revision or to_dict(model)["checksum"]["value"] != checksum:
         raise GeometryError("geometry changed during intersection planning")
     return IntersectionSurvey(model.model_id, revision, tuple(arrangements), tuple(loose), tuple(contacts),
                               tuple(face_contacts), tuple(refused))
 
 
 def _member_contacts(model, members, domains, corners, boxes, traces, points, session, check, refuse):
-    """The contacts of all beams at once, like the planner; beam by beam, then face by face, where that is refused."""
+    """The contacts of all beams at once, like the planner. Where that is refused: beam by beam, then face by face, with
+    beams on a common line together, since they share their contacts."""
     from .arrangement_geometry import freeze_edge
     from .member_arrangements import plan_member_arrangements
 
@@ -248,16 +265,33 @@ def _member_contacts(model, members, domains, corners, boxes, traces, points, se
     except _REFUSALS:
         pass
     result = []
-    for member in members:
+    for group in _sharing_a_line(model, members):
         try:
-            result += contacts((member,), domains)
+            result += contacts(group, domains)
         except _REFUSALS:
             for face in domains:
                 try:
-                    result += contacts((member,), (face,))
+                    result += contacts(group, (face,))
                 except _REFUSALS as error:
-                    refuse(error, ("member", member), ("face", face))
+                    for member in group:
+                        refuse(error, ("member", member), ("face", face))
     return tuple(result)
+
+
+def _sharing_a_line(model, members):
+    """``members`` in groups that are connected by common edges."""
+    groups = []                                  # (members, their edges)
+    edges = {member: set() for member in members}
+    for use in model.member_edge_uses.values():
+        if use.member_id in edges:
+            edges[use.member_id].add(use.edge_id)
+    for member in members:
+        group, lines = [member], edges[member]
+        for other in [item for item in groups if not lines.isdisjoint(item[1])]:
+            groups.remove(other)
+            group, lines = other[0] + group, lines | other[1]
+        groups.append((group, lines))
+    return [sorted(group) for group, _ in groups]
 
 
 def _on_boundary(domain, path, tolerance):
