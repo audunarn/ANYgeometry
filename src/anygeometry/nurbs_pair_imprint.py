@@ -135,6 +135,8 @@ def candidate_pair(model,handles,policy,qualification,*,require_cells):
     from .edge_subcurve_preimages import _capture_edge_subcurve_preimages,_finalize_edge_subcurve_preimages
     from .prepared_material_source_transfer import _begin_edge_partition,_finish_edge_partition
     from .entities import OrientedEdge
+    from .intersections import _require_ordinary_operands
+    _require_ordinary_operands(model,handles)
     qualification = DEFAULT_INTERSECTION_QUALIFICATION_POLICY if qualification is None else replace(qualification)
     _definitions(model,handles)
     if model.members or model.attachments or model.junctions:

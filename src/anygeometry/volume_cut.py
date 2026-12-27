@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from types import MappingProxyType
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from uuid import UUID
@@ -247,6 +248,32 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
     return np.min([e[0] for e in extents], axis=0), np.max([e[1] for e in extents], axis=0)
 
 
+def _certainly_apart(bounds, volume: BoxVolume, tolerance: float) -> bool:
+    """Whether a direction shows the model box ``bounds`` to be further than ``tolerance`` from the volume.
+
+    Exact on the stored numbers: far from the origin a rounded transform can move a box past the volume.
+    """
+    def exact(values):
+        return [Fraction(float(value)) for value in values]
+
+    def corners(low, high):
+        return [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+
+    def dot(a, b):
+        return sum(p * q for p, q in zip(a, b))
+    rotation, shift = [exact(row) for row in volume.rotation], exact(volume.translation)
+    outer = corners(exact(bounds[:3]), exact(bounds[3:]))
+    inner = [[dot(row, corner) + t for row, t in zip(rotation, shift)]
+             for corner in corners(exact(volume.lower), exact(volume.upper))]
+    unit = [[Fraction(i == j) for j in range(3)] for i in range(3)]
+    gap = Fraction(tolerance) * Fraction(1001, 1000)               # the columns of a rigid transform have length 1 to 1e-12
+    for direction in (*unit, *zip(*rotation)):
+        first, second = [dot(direction, p) for p in outer], [dot(direction, p) for p in inner]
+        if min(first) - max(second) > gap or min(second) - max(first) > gap:
+            return True
+    return False
+
+
 def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, tolerance: float) -> bool:
     """Whether the face is trimmed by surface intersection curves; refuses when it may reach the box.
 
@@ -257,10 +284,7 @@ def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, toleranc
     if not is_curve_trimmed_face(model, face):
         return False
     bounds = model.conservative_face_bounds(face_id)
-    if bounds is not None:
-        corners = [[bounds[i], bounds[j], bounds[k]] for i in (0, 3) for j in (1, 4) for k in (2, 5)]
-        local = volume.local(np.asarray(corners, dtype=float))
-    if bounds is None or volume.reaches((local.min(axis=0), local.max(axis=0)), tolerance):
+    if bounds is None or not _certainly_apart(bounds, volume, tolerance):
         raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
                              f"face {face_id}: a volume cut is not available yet for a face trimmed by surface "
                              "intersection curves")

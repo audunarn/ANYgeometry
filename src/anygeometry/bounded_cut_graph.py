@@ -416,6 +416,8 @@ def stage_bounded(candidate, plate, parent, qualification, check, edge_draft, so
     from .bounded_cut_cells import (split_edge_at_vertex, complete_tips, extract_plate_cells, split_generated_edge)
     from .prepared_material_source_transfer import _mark_generated_edges
     face = candidate.faces[parent]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(candidate, face, 'an intersection')
     if not isinstance(face.surface, NurbsSurface) or (
             face.parameterization is not None and face.parameterization != face.surface):
         return None

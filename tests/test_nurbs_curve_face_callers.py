@@ -27,6 +27,8 @@ from anygeometry import (ConnectivityPolicy, GeometryError, GeometryModel, Inter
 from anygeometry.automation import AutomationError
 from anygeometry.automation.planning import _selector
 from anygeometry.automation.selection import describe_entities, describe_model, select_entities, summarize_entity
+from anygeometry.boundary_contacts import plane_boundary_contacts
+from anygeometry.bounded_cut_graph import stage_bounded
 from anygeometry.cleaner import review_geometry
 from anygeometry.cleaner_diagnostics import diagnose_geometry
 from anygeometry.display_tessellation import DisplayTolerance, face_display_mesh
@@ -39,6 +41,7 @@ from anygeometry.nurbs_curve_faces import CurveTrimmedFaceUnavailable, curve_tri
 from anygeometry.section_audit import edge_face, face_face, vertex_face
 from anygeometry.shell_volume import closed_shell, enclosed_volume
 from anygeometry.source_cell_complex import _boundary_proof
+from anygeometry.tensor_interfaces import disjoint_plane_nurbs_faces
 from anygeometry.volume_cut import BoxVolume, plan_volume_cut
 
 UNAVAILABLE = 'is not available yet for a face trimmed by surface intersection curves'
@@ -117,7 +120,49 @@ PUBLIC.update({f'editing.{name}': function for name, function in inspect.getmemb
                if name[0] != '_' and function.__module__ == editing.__name__ and PUBLIC.get(name) is not function})
 PUBLIC.update({f'GeometryModel.{name}': function for name, function in inspect.getmembers(GeometryModel, inspect.isfunction)
                if name[0] != '_'})
-# These see a model only through an argument with one of these names; the others cannot reach a face.
+SOURCE = Path(anygeometry.__file__).parent
+
+
+def readers_of_a_model():
+    """(module, function, parameter) for each parameter whose faces or edges are read, also by what it is passed on to.
+
+    So the list does not depend on how a model is called. Calls are followed by name, through the imports of a module.
+    """
+    given, passed, found = {}, {}, set()
+    for path in sorted(SOURCE.rglob('*.py')):
+        parts = ('anygeometry', *path.relative_to(SOURCE).with_suffix('').parts)
+        module, tree, home = '.'.join(parts), ast.parse(path.read_text(encoding='utf-8')), {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                origin = '.'.join((*parts[:-node.level], *filter(None, [node.module])))
+                home.update({item.asname or item.name: (origin, item.name) for item in node.names})
+        for function in tree.body:
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            places = [item.arg for item in (*function.args.posonlyargs, *function.args.args)]
+            own = {*places, *(item.arg for item in function.args.kwonlyargs)}
+            given[module, function.name] = places
+            for node in ast.walk(function):
+                if isinstance(node, ast.Attribute) and node.attr in ('faces', 'edges', 'face_uses', '_require_face'):
+                    if isinstance(node.value, ast.Name) and node.value.id in own:
+                        found.add((module, function.name, node.value.id))
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    called = home.get(node.func.id, (module, node.func.id))
+                    for place, value in (*enumerate(node.args), *((item.arg, item.value) for item in node.keywords)):
+                        if isinstance(value, ast.Name) and value.id in own:
+                            passed.setdefault((called, place), set()).add((module, function.name, value.id))
+    todo = list(found)
+    while todo:
+        module, name, parameter = todo.pop()
+        places = given[module, name]
+        for place in (parameter, *([places.index(parameter)] if parameter in places else [])):
+            for caller in passed.get(((module, name), place), set())-found:
+                found.add(caller)
+                todo.append(caller)
+    return found
+
+
+READS = readers_of_a_model()
 MODELS = {'model', 'geometry', 'source', 'prepared', 'destination', 'self'}
 
 
@@ -216,7 +261,9 @@ SKIPPED = NEEDS_A_RESULT | BELOW | OTHERS
 
 
 def reaches_a_model(function):
-    return bool(MODELS & set(inspect.signature(function).parameters))
+    parameters = inspect.signature(function).parameters
+    return bool(MODELS & set(parameters)) or any(
+        (function.__module__, function.__name__, name) in READS for name in parameters)
 
 
 CALLED = sorted(name for name, function in PUBLIC.items() if reaches_a_model(function) and name not in SKIPPED)
@@ -408,8 +455,31 @@ def test_what_bulges_between_the_edges_is_not_left_out():
         plate = model.add_plate(points(model, (.4, .1, .06), (.6, .1, .06), (.6, .3, .06), (.4, .3, .06)))
     with pytest.raises(GeometryError, match=UNAVAILABLE):
         find_coplanar_overlaps(model, [face, plate])
+    # a caller that gives corners by hand does not get the answer of a flat patch
+    domain = MaterialDomain.from_model(model, plate)
+    corners = [model.vertex_position(model.oriented_start_vertex(use)) for use in model.faces[face].loop]
+    refuses(lambda: plane_boundary_contacts(model, face, corners, domain, 1e-9, lambda: None))
     far = model.add_plate(points(model, (5, 0, 0), (6, 0, 0), (6, 1, 0), (5, 1, 0)))
     assert plan_volume_cut(model, BoxVolume((5.2, .2, -1), (5.8, .8, 1))).operand_faces == (far,)
+
+
+def test_a_volume_far_from_the_origin_of_its_frame():
+    """Rounded, the box of the whole face lies one unit outside this volume. Exactly, a point of the face lies inside."""
+    model = GeometryModel()
+    face = add_face(model, True)
+    turn, shift = .5**.5, 6369051672525770.
+    volume = BoxVolume((-9007199254740987., -20., -.1), (-9007199254740986., 20., .1),
+                       ((turn, -turn, 0., shift), (turn, turn, 0., shift), (0., 0., 1., 0.), (0., 0., 0., 1.)))
+    x, y = Q(19, 20)-Q(shift), Q(1, 4)-Q(shift)
+    assert volume.lower[0] < (x+y)/(2*Q(turn)) < volume.upper[0] and model.face_contains_uv(face, (Q(19, 20), Q(1, 4)))
+    with pytest.raises(GeometryError, match='a volume cut is not available'):
+        plan_volume_cut(model, volume)
+    # further away than the tolerance along a direction that is no axis of the model
+    turned = ((turn, -turn, 0., 0.), (turn, turn, 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    for lower, reached in ((1.2, True), (1.5, False)):            # the box of the face ends at (1 + 3/8) / sqrt 2 = 0.972
+        volume = BoxVolume((lower-.5, -1., -.1), (lower+1., 1., .1), turned)
+        with pytest.raises(GeometryError, match='a volume cut is not available' if reached else 'VOLUME_EMPTY'):
+            plan_volume_cut(model, volume)
 
 
 def test_the_routines_behind_a_query_do_not_decide_either(cases):
@@ -432,6 +502,18 @@ def test_the_routines_behind_a_query_do_not_decide_either(cases):
             assert result.kind is IntersectionKind.UNCLASSIFIED and UNAVAILABLE in result.diagnostics[0]
         assert not curved_intersections.edge_clear_of_face(model, line, face)
         refuses(lambda: bounded_nurbs.plan_bounded(model, (handle, plate), IntersectionBatchPolicy()))   # noqa: B023
+        refuses(lambda: nurbs_pair_imprint.candidate_pair(                       # noqa: B023
+            model, (handle, plate), IntersectionBatchPolicy(), None, require_cells=False))
+        refuses(lambda: stage_bounded(model, plate.id, face, None, None, None, None))                    # noqa: B023
+
+
+def test_one_such_face_does_not_stop_a_question_about_the_whole_model():
+    """The boxes of all faces are apart; beside the new face that is just not known."""
+    for curved in (False, True):
+        model = GeometryModel()
+        add_face(model, curved)
+        model.add_plate(points(model, (0, 0, 9), (1, 0, 9), (1, 1, 9), (0, 1, 9)))
+        assert disjoint_plane_nurbs_faces(model) is not curved
 
 
 def test_a_plane_that_misses_the_face_does_not_split_it():
@@ -567,6 +649,7 @@ MODULE_REFUSES = names("""
 # They need a plan, a domain, a proof or another object that a refused function makes, or refuse the twin with these
 # arguments too. Volume cuts, selections, display and moments are called on their own below.
 MODULE_OTHERS = names("""
+    bounded_cut_graph.stage_bounded bounded_cut_graph.tag_auxiliary
     attachment_remapping.capture_face_attachments attachment_remapping.remap_face_attachments
     attachment_stations.certified_angular_attachment_station
     attachment_stations.certified_tangent_attachment_station attachment_stations.has_qualified_vertex_attachment
@@ -893,8 +976,6 @@ def test_a_temporary_face_follows_the_same_rules(cases):
 
 
 # ------------------------------------------------------------------ every reader of loops in the sources
-
-SOURCE = Path(anygeometry.__file__).parent
 
 
 def readers():
