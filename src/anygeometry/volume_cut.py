@@ -281,6 +281,9 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
         # The box is what ``local`` takes into it; far from the origin ``world`` is not quite the inverse of that.
         error = 4 * float(np.max(np.abs(volume.local(corners) - own))) + 64 * np.finfo(float).eps * float(
             np.max(np.abs(corners)) + np.max(np.abs(volume.translation)))
+        if isinstance(surface, Cone):                      # held by its rim, which may lie that much off the cone
+            tolerance = max(tolerance, model.tolerance.effective_surface_residual(float(np.linalg.norm(np.ptp(
+                np.asarray(body.points).reshape(-1, 3), axis=0)))))
         return reach.apart(body, reach.Body([corners], error, tuple(map(tuple, volume.rotation.T))), tolerance)
     except (GeometryError, ArithmeticError, AttributeError, ValueError):
         return False                                   # no enclosure of the whole face: not proved clear

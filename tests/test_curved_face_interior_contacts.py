@@ -431,6 +431,41 @@ def test_a_box_at_the_ridge_of_a_ruled_roof_is_refused():
         plan_volume_cut(model, BoxVolume((.4, .4, 1.9), (.6, .6, 2.1)))
 
 
+def test_a_box_at_the_side_of_a_ruled_pipe_with_one_rim_is_refused():
+    model = GeometryModel()
+    points = [(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.)]
+    corner, rail = model.add_points(points), np.array(points + points[:1])
+    face = model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                          surface=RuledSurface(rail, rail + (0, 0, 2.)))
+    plate(model, (1.9, -.1, 1), (2.1, -.1, 1), (2.1, .1, 1), (1.9, .1, 1))
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}, a RuledSurface"):
+        plan_volume_cut(model, BoxVolume((1.8, -.2, .8), (2.2, .2, 1.2)))
+
+
+def test_the_apex_of_a_cone_is_exact():
+    from anygeometry._whole_face_reach import cone_apex_inside
+    cone = Cone((0, 0, -9855665.75405096), (0, 0, 1), (1, 0, 0), 463630.5572984652, 183412.3714305048, 5956761.767847107)
+    r = .04704203348
+    rim = [(EllipticArc((0, 0, -1), (r, 0, 0), (0, r, 0), i * math.pi / 2, math.pi / 2), True) for i in range(4)]
+    assert cone_apex_inside(cone, [rim], 0.)[2] == pytest.approx(2.3120554376e-9, rel=1e-6)
+
+
+def test_the_cut_allows_for_a_rim_off_its_cone():
+    """The rim may lie off the cone by the surface tolerance; a box that starts nearer than that to it is refused."""
+    from anygeometry.tolerance import TolerancePolicy
+    model = GeometryModel(tolerance=TolerancePolicy(length=1e-8, surface_residual=1e-6))
+    r = .9999992
+    cone = model.add_face(ring(model, r, 0.), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+    out, down = (np.array(way) / (4 + r * r) ** .5 for way in ((2., 0, r), (r, 0, -2.)))
+    turn = np.stack((out, np.cross(down, out), down), axis=1)
+    matrix = (*((*map(float, turn[i]), float((.75, 0, .5)[i])) for i in range(3)), (0., 0., 0., 1.))
+    ends = [tuple(map(float, np.array((.75, 0, .5)) + .01 * out + a * turn[:, 1] + b * down))
+            for a, b in ((-.001, -.001), (.001, -.001), (.001, .001), (-.001, .001))]
+    plate(model, *ends)
+    with pytest.raises(VolumeCutError, match=f"interior of face {cone}, a Cone"):
+        plan_volume_cut(model, BoxVolume((-1e-7, -.002, -.002), (.02, .002, .002), matrix))
+
+
 def test_a_box_at_a_ruled_surface_that_meets_itself_is_refused():
     model = GeometryModel()
     rim = np.array([(.125, 0, 1), (0, .125, 1), (-.125, 0, 1), (0, -.125, 1), (.125, 0, 1)])
@@ -446,16 +481,16 @@ def test_a_box_at_a_ruled_surface_that_meets_itself_is_refused():
         plan_volume_cut(model, BoxVolume((x - .02, y - .02, z - .02), (x + .02, y + .02, z + .02)))
 
 
-@pytest.mark.parametrize("lift", [0., .3])
+@pytest.mark.parametrize("lift", [0., -1., .3])
 def test_a_box_beside_the_trim_of_an_open_ruled_surface_is_kept(lift):
-    """A curtain along three sides of a square (its lines are parallel), and a slightly twisted panel."""
+    """A curtain along three sides of a square (its lines are parallel), one of two heights, and a slightly twisted panel."""
     model = GeometryModel()
-    if lift:
+    if lift > 0:
         rail = np.array([(0., 0., 0.), (1., 0., 0.), (2., .2, 0.), (3., .5, 0.)])
         surface, box = RuledSurface(rail, rail * (1, .5, 1) + (0, lift, 1.)), ((2.7, -1, -1), (3.2, 1, 1.5))
     else:
         rail = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)])
-        surface, box = RuledSurface(rail, rail + (0, 0, 1.)), ((0, .9, -.1), (1.1, 1.1, 1.1))
+        surface, box = RuledSurface(rail, rail + np.outer((1., 1., 1. - lift / 10, 1. - lift / 10), (0, 0, 1.))), ((0, .9, -.1), (1.1, 1.1, 1.1))
     corner = model.add_points([tuple(map(float, surface.evaluate(u, v))) for u, v in ((.05, 0.), (.3, 0.), (.3, 1.), (.05, 1.))])
     model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=surface)
     low, high = map(np.array, box)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from fractions import Fraction
 
 import numpy as np
 
@@ -212,7 +213,9 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
     if not isinstance(support, Cone) or support.radius_start == support.radius_end:
         return None
     # A trim may go on past the stored height, where the radius shrinks at the same rate.
-    apex = support.origin + support.height * (support.radius_start / (support.radius_start - support.radius_end)) * support.axis
+    start = Fraction(float(support.radius_start))
+    along = Fraction(float(support.height)) * start / (start - Fraction(float(support.radius_end)))
+    apex = np.array([float(Fraction(float(a)) + along * Fraction(float(b))) for a, b in zip(support.origin, support.axis)])
     if boxed:
         boxes = [curve.bounds() for loop in loops for curve, _forward in loop]
         if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
@@ -292,8 +295,8 @@ def ruled_body(surface):
     else ``None``.
 
     Every line of a face ends on its edges when the loops are closed on the surface too, not only in space. That is so in
-    a plane, along parallel lines of one length (as on an extruded surface), and where no point of the surface is met
-    twice. The last is proved in a plane ``(g, h)``: a map of a convex region whose derivative has a positive definite
+    a plane, along parallel lines from an open boundary (as on an extruded surface), and where no point of the surface is
+    met twice. The last is proved in a plane ``(g, h)``: a map of a convex region whose derivative has a positive definite
     symmetric part takes no value twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
     first, second = (np.asarray(side, dtype=float) for side in (surface.first_boundary, surface.second_boundary))
     points = np.concatenate((first, second))
@@ -301,7 +304,10 @@ def ruled_body(surface):
     size = float(np.max(np.abs(points)))
     small = 1e-12 * size + 16 * _EPS * float(max(np.max(np.abs(first)), np.max(np.abs(second))))
     lines, steps = second - first, (np.diff(first, axis=0), np.diff(second, axis=0))
-    if np.max(np.abs(lines - lines[0])) <= small:
+    way = lines.sum(axis=0) / (np.linalg.norm(lines.sum(axis=0)) or 1.)
+    lengths = lines @ way
+    if (np.all(lengths > small) and np.max(np.abs(lines - lengths[:, None] * way)) <= small
+            and np.linalg.norm(np.cross(first[-1] - first[0], way)) > small):
         return None
     normal = np.linalg.svd(points, full_matrices=False)[2][2]
     if np.max(np.abs(points @ normal)) <= small:
