@@ -14,7 +14,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   of planes, cylinders, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
-  reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`.
+  reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
+  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well.
 - **Fixed:** `strict_audit` called a model clean, and the component partition two parts independent, when a cone face
   was crossed between its rim and its apex.
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface

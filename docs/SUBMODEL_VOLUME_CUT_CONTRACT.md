@@ -96,9 +96,9 @@ An O-grid on an explicit `Plane` surface works. Both failures are flagged separa
   `VOLUME_RELATIONS_UNSUPPORTED` (seam members are partitioned since S2b, section 10; the rest is slice
   S2b), `VOLUME_STALE_PLAN`, `VOLUME_IMPRINT_FAILED`, `VOLUME_SOURCE_INTERSECTION`,
   `VOLUME_FACE_DEGENERATE`, `VOLUME_LEAK`, `VOLUME_LINEAGE`.
-- **A face counts as a whole, not only its edges.** Edges enclose a face on a plane, a cylinder, a ruled or an extruded
-  surface, and a patch with two opposite straight sides. A NURBS plate, a cone with its apex and a patch between four
-  curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`,
+- **A face counts as a whole, not only its edges.** Edges enclose a face on a plane, a cylinder, an extruded or an open
+  ruled surface, and a patch with two opposite straight sides. A NURBS plate, a cone with its apex, a face on a closed
+  ruled surface (judged by the whole surface) and a patch between four curves can reach the box with their edges outside it: then the plan is refused with `VOLUME_SURFACE_UNSUPPORTED`,
   unless the face is proved clear of the box. For NURBS and cones the proof holds down to about 0.001 mm; for a patch
   between four curves its enclosing box decides, which can be larger than the patch by about the rise of its sides.
 - **Extents are conservative**, never sampled: exact per box axis for straight edges, circular
