@@ -50,6 +50,7 @@ from anygeometry._planning_ledger import content_digest
 from anygeometry._planning_purity import inventory
 from anygeometry._planning_qualification import QualificationDecline
 modules = tuple(module for name, module in sorted(sys.modules.items()) if (name + '.').startswith('anygeometry.'))
+NUMPY_CLASSES = 'anygeometry._planning_runtime_anchor.ANCHOR['
 stores, definitions = {}, {}
 report = inventory(modules, max_nodes=10**8, max_depth=10**6, store_objects=stores, definition_objects=definitions)
 def refused(store):                                  # as the ledger decides on what a class declares
@@ -59,9 +60,10 @@ def refused(store):                                  # as the ledger decides on 
         return True
 classes = set()
 for path, store in stores.items():
-    match = re.fullmatch(r'(.+)\\.(__annotations__|__annotate_func__(?:\\.cell\\[\\d+\\])+)', path)
-    if match and not match[1].endswith('.__dict__') and '.ANCHOR[' not in path and refused(store):   # ANCHOR: NumPy's own
-        classes.add(match[1].removeprefix('anygeometry.'))
+    match = re.fullmatch(r'(.+?)\\.(__annotations__|__annotations_cache__|__annotate_func__)(\\.cell\\[\\d+\\])*', path)
+    owner = match[1] if match else ''
+    if match and not owner.endswith('.__dict__') and not owner.startswith(NUMPY_CLASSES) and refused(store):
+        classes.add(owner.removeprefix('anygeometry.'))
 print(json.dumps([report.truncated, sorted(classes)]))
 '''
 WORKER_LEDGER = '''
