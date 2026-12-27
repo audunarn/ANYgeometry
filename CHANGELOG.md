@@ -4,6 +4,10 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed:** a path or a tolerance of integers or single floats, given directly (models hold floats), could leave its answer for the equal
+  path of floats. `QuadricSupport` and the supports of a `CylinderIntersectionCurve` keep all their numbers as floats, and the
+  kind as a plain string. Only a curve whose support was rebuilt with numbers of another type is affected: its plan has another
+  `content_checksum`, and a packet of it from before is refused.
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
   patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
   map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active
@@ -82,6 +86,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   `plan_intersections` refuses as before. `IntersectionReuse.send_interim(callback, seconds)` gives out the finished
   steps while a plan is calculated, so that a calculation that is stopped does not lose them. See
   [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
+- **Fixed:** the cuts of cones, extruded faces and pipes keep the signs of the zeros (`0.0`, `-0.0`) of their own
+  supports. The kernel shared one plan between supports that are equal but for such signs, so a cut, and the
+  `content_checksum`, could depend on what the process, or the same call, had calculated before. The result is now that
+  of a fresh process; in a model where equal supports have other signs of zero, each cut has its own.
+- **Added:** `IntersectionReuse` also remembers the steps on patches of cones and on extruded faces (splines, oblique
+  extrusions, equal-arc lofts), and those of beams on a spline. Until now they were calculated on every call. After an
+  edit beside a cone of 12 patches through 12 decks a plan with the store takes 2.3 s instead of 6.1 s (16 s without a
+  store).
 - **Added (opt-in):** `plan_intersections(..., reuse=store)` with an `IntersectionReuse` recalculates only the steps
   that an edit touched. The plan, or the refusal, is the one of a call without the store. `IntersectionReuse.to_bytes`
   and `from_bytes` carry the store to another process of the same installation. See

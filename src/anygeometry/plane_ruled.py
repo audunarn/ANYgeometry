@@ -83,6 +83,10 @@ class PlaneRuledSupport:
         for name, value in (("base", base), ("directrix_vector", w1), ("ruling", w2), ("t0", t0), ("length", length)):
             object.__setattr__(self, name, value)
 
+    def numbers(self):
+        """Every number of the support, for :func:`~anygeometry.quadric_algebra.number_bits`."""
+        return *self.base, *self.directrix_vector, *self.ruling, self.t0, self.length
+
     @property
     def degree(self):
         return 1
