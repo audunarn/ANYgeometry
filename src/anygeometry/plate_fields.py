@@ -156,6 +156,7 @@ class PlateDivision:
     lines: tuple[FieldLine, ...]
     cells: tuple                            # per cell its loops of ``(line number, forward)``, the outline first
     _facts: object = field(repr=False, compare=False)
+    _curves: tuple = field(repr=False, compare=False)       # of the lines
 
     def normal(self, point):
         """The unit normal of the surface at a point of it; None when the surface is no plane, cylinder or cone."""
@@ -262,7 +263,7 @@ def plate_fields(model, source) -> PlateFields:
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
     plates, middles = _divisions(model, divided, surfaces)
     cells, joined, unmatched = _joined(plates, middles)
-    curves = {face: [path.curve for path in item[0]] for face, item in divided.items()}
+    curves = {face: plate._curves for face, plate in plates.items()}
     touched, doubts = _touched(model, source, plates, surfaces, joined, curves), _doubts(model, source, plates, surfaces)
     proven = isinstance(source, IntersectionPlan)
     return PlateFields(source.model_id, source.revision, tuple(
@@ -351,7 +352,8 @@ def _divisions(model, divided, surfaces):
             made.append(FieldLine(face, number, kind, points, (next(numbers), next(numbers)), edge, members, met))
             middle = next(numbers)
             middles[face].append(None if len(points) == 2 else middle)
-        plates[face] = PlateDivision(face, divided[face][2], wide[face], tuple(made), tuple(divided[face][1]), surfaces[face])
+        plates[face] = PlateDivision(face, divided[face][2], wide[face], tuple(made), tuple(divided[face][1]), surfaces[face],
+                                    tuple(path.curve for path in divided[face][0]))
     return plates, middles
 
 

@@ -33,4 +33,32 @@ The docstring of the module is the contract, with the codes. In short:
 - **Not known.** A field with a refused or approximate crossing, a seam that differs between its plates, or an outline that does not
   close says so. A field from a survey is never `proven`, even when `undecided` is empty.
 - **Not covered.** A plan for a part of the model, or with a kind of connection switched off, makes all its fields undecided (`not_compared`). A survey does not name its
-  operands, so that is not noticed there: give it everything. Fields are not divided around openings.
+  operands, so that is not noticed there: give it everything. Fields are not divided around openings here; see below.
+
+## Rectangles round openings
+
+`anygeometry.plate_openings` divides flat rectangular fields with rectangular openings further, into rectangles without one.
+
+```python
+from anygeometry.plate_openings import round_openings
+
+for division in round_openings(found):        # one for each field with more than one loop; read-only
+    division.field                            # its number in found.fields
+    division.reason, division.loops           # why it has no parts, and the loops of the field that this concerns
+    for part in division.parts:
+        part.length, part.width, part.cells
+        part.sides                            # four; each with its lines: a line of the model, or None for an open line
+        part.outline                          # for drawing, with the plate in rounded corners
+        part.inside, part.contacts            # what ends inside, in the parts that it reaches
+        part.undecided, part.proven           # those of the field
+```
+
+- **The rule.** The two edges of each opening that run in the main direction are extended both ways, until the outline or another
+  opening. The main direction is that of two opposite sides with members when the other two have only plates at an angle, else that
+  of the longer side. `least_angle` says from which angle on a plate counts for this.
+- **Which openings.** Rectangles along the sides of the field, with sharp or rounded corners. A rounded corner is a curve in the triangle
+  between its two ends and the corner of the rectangle. That is decided with the curve or its bounds, not with points on it.
+- **Sides.** The whole side of an opening counts as its edge, rounded corners included. Where no line of the model lies on a side, the
+  side is open there: the plate goes on in the next part.
+- **Not divided.** Any other field with openings has no parts and a reason: `curved_field`, `undecided_field`, `not_a_rectangle`,
+  `other_opening`, `openings_touch`, `line_at_opening` or `curved_seam`. So a member that stops at an opening leaves the field whole.
