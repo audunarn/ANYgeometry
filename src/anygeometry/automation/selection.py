@@ -563,7 +563,7 @@ def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[
         return _inside(scalar, limits)
     if op in ("length", "area", "radius"):
         if handle.kind not in (("edge",) if op in ("length", "radius") else ("face",)):
-            return False
+            return None if op == "area" and _unmeasured(model, _bounded_by(model, handle)) else False
         try:
             result = measure(model, _entity_ref(handle), quantity=op).value
         except CurveTrimmedFaceUnavailable:
@@ -782,8 +782,7 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
         )
         missing.sort()
         if made.order_by in ("area", "centroid"):
-            unmeasured = [item for item in missing if (made.order_by == "centroid" or item.kind == "face")
-                          and _unmeasured(model, _bounded_by(model, item))]
+            unmeasured = [item for item in missing if _unmeasured(model, _bounded_by(model, item))]
             diagnostics += _undecided_text(unmeasured, f"placed last, without a known {made.order_by}")
         handles = [*valid, *missing]
     matched = len(handles)

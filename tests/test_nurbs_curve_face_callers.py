@@ -681,7 +681,25 @@ def test_what_contains_the_face_is_as_undecided_as_the_face():
         assert 'centroid' not in summarize_entity(model, model.handle(kind, new), detail=True).measurements
         chosen, words = choose(model, {'kind': kind}, 'centroid')
         assert chosen[-1] == (kind, new) and f'placed last, ' in words and f': {kind} {new}. ' in words
-    assert choose(model, {'kind': 'sheet'}, 'area') == ([('sheet', sheet), ('sheet', ordinary['sheet'])], '')
+    # main knows the area of a face only: an ordinary sheet is not selected by it, and one with the new face is undecided
+    large = {'area': {'min': quantity(.1, 'm^2')}}
+    for where, expected in ((large, []), ({'not': large}, [('sheet', ordinary['sheet'])])):
+        chosen, words = choose(model, {'all': [{'kind': 'sheet'}, where]})
+        assert chosen == expected and f': sheet {sheet}. ' in words
+    chosen, words = choose(model, {'kind': 'sheet'}, 'area')
+    assert chosen == [('sheet', sheet), ('sheet', ordinary['sheet'])] and f'placed last, without a known area: sheet {sheet}. ' in words
+
+
+def test_the_margin_counts_coordinates_and_sizes():
+    """1e-6 of the largest number: the size of the box asked for here, 20 m with coordinates of 10 m, so 2e-5 m."""
+    model = GeometryModel()
+    face = add_face(model, True)
+    for height_, clear in ((1.5e-5, False), (2.5e-5, True)):
+        low, high = (0., -10., height_), (1., 10., height_+1e-6)
+        chosen, words = choose(model, {'all': [{'kind': 'face'}, box(low, high)]})
+        assert not chosen and (not words if clear else f': face {face}. ' in words)
+        with pytest.raises(GeometryError, match='VOLUME_EMPTY' if clear else 'a volume cut is not available'):
+            plan_volume_cut(model, BoxVolume(low, high))
 
 
 def test_an_ordinary_plate_gives_its_sheet_the_answer_of_main():
