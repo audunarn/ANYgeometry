@@ -4,6 +4,16 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **New:** a face on a NURBS surface may be trimmed by the intersection curves of two NURBS surfaces together with straight
+  edges of its chart, also with holes. Such a face was refused unless its loop was one closed curve, or its only hole was one
+  in the full chart square. It is checked with certified boxes and rational arithmetic: edges that cross, touch or come
+  closer than the chart tolerance, a hole that is outside or turns the same way as the outer loop, and everything that
+  is not decided, are refused with the reason. `GeometryModel.face_contains_uv` answers for it with exact numbers, and
+  refuses within the chart tolerance of a trim. **Not available yet, and refused with
+  `nurbs_curve_faces.CurveTrimmedFaceUnavailable` (a `GeometryError`):** points and normals of the face, splitting its edges, projection,
+  `measure`, material regions and charts for the mesh, moments, closed shells, sketch planes and intersections. A query
+  of an intersection gives `UNCLASSIFIED`, a survey lists the face as refused, and an audit names it and is never clean.
+  Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
   plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,

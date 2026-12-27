@@ -28,7 +28,9 @@ Accepted is a face for which all of this is shown:
 6. the sign of each loop's area is certain (``_loop_direction``);
 7. holes turn the other way than the outer loop, lie inside it, and not inside each other (``_winding``).
 
-Few functions of the kernel read such a face correctly. ``require_not_curve_trimmed`` is the refusal for all others.
+Few functions of the kernel read such a face correctly: this check, containment, the face's box, and what concerns only its
+edges, vertices and owners. All others refuse it with ``require_not_curve_trimmed``, or report it as undecided;
+``tests/test_nurbs_curve_face_callers.py`` holds the list and fails for a public function that is in neither group.
 """
 from __future__ import annotations
 

@@ -3197,8 +3197,9 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         # parallel switches refuse identically on the existing-material, bounded and general routes.
         _thread_route('validate_switches')()
     from .bounded_nurbs import handles_bounded, plan_bounded
-    from .intersections import _normalize_operand
+    from .intersections import _normalize_operand, _require_ordinary_operands
     handles = tuple(sorted(set(_normalize_operand(model, value) for value in operands)))
+    _require_ordinary_operands(model, handles)
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)

@@ -2454,6 +2454,8 @@ class MaterialDomain:
         from .intersections import _qualified_face_plane
         from .entities import EntityRef
         face = model.faces[face_id]
+        from .nurbs_curve_faces import require_not_curve_trimmed
+        require_not_curve_trimmed(model, face, "a material region")
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
         if has_sweep_chart(face):
             model = chart_model(model, face_id)

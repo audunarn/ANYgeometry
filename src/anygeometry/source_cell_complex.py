@@ -261,6 +261,8 @@ def _boundary_proof(owner, face, support, check=None):
     directions = {}
     from .nurbs_intersection_faces import has_intersection_edges, validate_intersection_face,loop_area
     if has_intersection_edges(owner,face):
+        from .nurbs_curve_faces import require_not_curve_trimmed
+        require_not_curve_trimmed(owner, face, "a boundary of source cells")
         problems = validate_intersection_face(owner,face.id)
         if problems:
             raise GeometryError('; '.join(problems))
