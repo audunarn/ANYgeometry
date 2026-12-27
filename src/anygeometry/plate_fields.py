@@ -441,11 +441,18 @@ def _touched(model, source, plates, surfaces, joined, curves):
             if face not in reached:
                 reached[face] = np.array([line.points[end] for line in plates[face].lines if line.kind != "helper"
                                           and (face, line.number) not in joined for end in (0, -1)], dtype=float).reshape(-1, 3)
-            if not np.any(np.all(np.abs(reached[face] - np.asarray(position, dtype=float)) <= plates[face].tolerance, axis=1)) and not any(
-                    _passes(line, curves, position, plates[face].tolerance)[0]
+            at = _onto(plates[face], position)
+            if not np.any(np.all(np.abs(reached[face] - at) <= plates[face].tolerance, axis=1)) and not any(
+                    _passes(line, curves, at, plates[face].tolerance)[0]
                     for line in plates[face].lines if line.kind != "helper" and (face, line.number) not in joined):
                 touched[face].append(FieldContact(face, position, members, tuple(other for other in faces if other != face)))
     return touched
+
+
+def _onto(plate, point):
+    """A contact in the plane of a flat plate: a corner of a large plate counts as on it from further away than the lines do."""
+    normal, point = plate.normal(point) if isinstance(plate.surface, Plane) else None, np.asarray(point, dtype=float)
+    return point if normal is None else point - np.dot(point - plate.surface.origin, normal) * np.array(normal)
 
 
 def _passes(line, curves, point, tolerance):
@@ -604,8 +611,8 @@ def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts,
         shape, length, width = ("curved", None, None) if curved else _shape(sides)
     else:
         undecided.append(FieldDoubt("open_outline", None, whole))
-    contacts = tuple(contact for face in faces for contact in touched.get(face, ())
-                     if curved or not loops or _holds(loops, contact.position, surfaces[face].normal(None), curves, plates[face].tolerance))
+    contacts = tuple(contact for face in faces for contact in touched.get(face, ()) if curved or not loops or _holds(
+        loops, _onto(plates[face], contact.position), surfaces[face].normal(None), curves, plates[face].tolerance))
     return PlateField(tuple(cells), tuple(loops or ()), sides, curved, shape, length, width, surfaces[faces[0]].radius, inside, contacts,
                       tuple(undecided), proven and not undecided)
 

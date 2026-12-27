@@ -574,3 +574,20 @@ def test_a_contact_on_the_seam_of_two_plates_is_inside_their_field():
     model = GeometryModel(); first, second = outline(model, DECK), outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
     warped = tip(model, (4, 1, 0)); field, = of(fields(model), first)
     assert field.length == 7. and [(contact.face, contact.plates) for contact in field.contacts] == [(first, (warped,)), (second, (warped,))]
+
+
+@pytest.mark.parametrize("opening, at, there", [(False, (1.2, 1.2), True), (False, (1.6, 1.6), False), (False, (2 ** .5, 2 ** .5), False),
+                                                (True, (1.2, 1.2), False), (True, (1.6, 1.6), True), (True, (3., 3.), False), (True, (3., 1.), False)])
+def test_a_corner_that_counts_as_touching_is_judged_in_the_plane_of_the_plate(opening, at, there):
+    """The warped plate is so large that its tolerance takes a corner 1 mm above the plate as on it."""
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+    round_ = ring(model, 2., 0.)
+    square = model.add_points([(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]) if opening else ()
+    edges = [model.add_line(square[index], square[(index + 1) % 4]) for index in range(4)] if opening else round_
+    face = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in edges], surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    if opening:
+        opened(model, face, round_)
+    x, y = at; corner = model.add_points([(x, y, .001), (20, y, 1), (20, y + 2, 2), (x, y + 2, 1.25)])
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    field, = of(fields(model), face)
+    assert [(contact.position, contact.plates) for contact in field.contacts] == [((x, y, .001), (warped,))] * there
