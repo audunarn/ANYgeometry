@@ -39,10 +39,12 @@ def disjoint_plane_nurbs_faces(model):
     from .surfaces import Plane
     from .trimmed_charts import query_trimmed_surface_charts
     from .native_support_snapshots import capture_native_supports
+    from .nurbs_intersection_faces import is_curve_trimmed_face
 
     if {type(f.surface) for f in model.faces.values()} != {Plane, NurbsSurface}:
         return False
-    if any(f.parameterization is not None or f.holes or len(f.loop) != 4 for f in model.faces.values()):
+    if any(f.parameterization is not None or f.holes or len(f.loop) != 4 or is_curve_trimmed_face(model, f)
+           for f in model.faces.values()):
         return False
     capture_native_supports(model)
     bounds = {}

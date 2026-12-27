@@ -644,7 +644,7 @@ def _loops(domain):
 
 
 def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, near=lambda: None,
-                      poll=lambda: None, nurbs=True):
+                      poll=lambda: None, nurbs=True, settled=()):
     """The contacts that a look at the edge boxes alone would miss and that no proof excludes, as operand pairs.
     A face that one rim does not enclose is proved apart from every neighbour and beam, also where the edge boxes meet:
     the caller's predicates can count its whole surface as outside.
@@ -654,10 +654,14 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
     faces whose edge boxes meet is left to the caller, who examines it anyway; so is a beam at a NURBS face, which
     ``edge_clear_of_face`` decides from the whole face. ``near()`` is told of every pair that goes to a proof; a pair whose
     whole boxes are apart, or whose edge boxes meet, costs nothing: the caller has counted it. ``nurbs``: false for a
-    caller who looks at those itself, then only their pairs with a face that one rim does not enclose are looked at."""
-    length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
+    caller who looks at those itself, then only their pairs with a face that one rim does not enclose are looked at.
+    ``settled``: groups of faces between which the caller has proved, and counted, every pair."""
+    with np.errstate(over="ignore"):                    # infinite then, as with the caller
+        length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
     bulging = {}
     for face, domain in sorted(domains.items(), key=lambda item: isinstance(item[1].support, NurbsSurface)):
+        if isinstance(domain.support, Plane):
+            continue
         if not nurbs and isinstance(domain.support, NurbsSurface) and not bulging:
             break
         body = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]))
@@ -702,7 +706,7 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, n
         low, high = whole[face]
         for place in np.flatnonzero(~(np.any(high < lows - widest, axis=1) | np.any(highs < low - widest, axis=1))).tolist():
             other = order[place]
-            if other == face or other in bulging and other < face:
+            if other == face or other in bulging and other < face or any(face in group and other in group for group in settled):
                 continue
             reach = tolerance.effective_length(max(length[face], length[other]))
             (a, b), (c, d) = boxes[face], boxes[other]

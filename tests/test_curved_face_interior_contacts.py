@@ -102,8 +102,10 @@ def test_a_crossing_inside_a_curved_shell_is_refused_by_name(other, turned):
     with pytest.raises(GeometryError, match=INTERIOR + " together with other operands") as refused:
         plan_intersections(model, operands(model), policy=POLICY)
     assert f"face:{first}" in str(refused.value) and f"face:{second}" in str(refused.value)
-    assert (("face", first), ("face", second)) in {
-        item.operands for item in survey_intersections(model, operands(model), policy=POLICY).refused}
+    survey, flat = survey_intersections(model, operands(model), policy=POLICY), other in ("upright plate", "deck")
+    # the lines with a flat plate are shown, for display only; the other pairs are refused
+    assert [item.operands for item in (survey.approximate if flat else survey.refused)] == [(("face", first), ("face", second))]
+    assert len(survey.undecided) == 1 and bool(survey.loose) is flat
 
 
 def test_a_warped_plate_through_a_shell_is_refused():
@@ -951,3 +953,38 @@ def test_a_proof_is_charged():
     with pytest.raises(GeometryError, match="budget"):
         plan(1)
     assert plan(2).arrangements == ()
+
+
+# ---------------------------------------------------------------------- together with neighbouring faces on one surface
+def test_strips_with_a_narrow_one_between_them_are_planned_and_every_pair_is_charged_once():
+    """The first and the last are 0.4 mm apart; that they do not overlap is proved on their surface, not again in space."""
+    from test_neighbour_nurbs_faces_with_members import applied, strips
+    for bend in (lambda x, y: 0., lambda x, y: .3 * (x * (4 - x) + y * (4 - y))):
+        model = strips(bend, .5, .5001).model
+        far_beam(model)
+        assert applied(model, IntersectionBatchPolicy(max_candidate_pairs=3)).reused
+
+
+@pytest.mark.parametrize("first", ["rim", "other"])
+@pytest.mark.parametrize("other", [warped, lambda model, z: patch(model, shell(size=1., height=0., up=z, corner=(.5, -.5)))])
+def test_the_survey_names_a_pair_once(first, other):
+    """Also when a step before found it, in the order of its own."""
+    model = GeometryModel()
+    makes = [lambda: one_rim(model, "cylinder"), lambda: other(model, 0.) if other is not warped else model.add_face(
+        [model.add_line(a, b) for a, b in (lambda c: zip(c, c[1:] + c[:1]))(model.add_points(
+            [(.5, 0, -.5), (1.5, 0, -.5), (1.5, 0, 1), (.5, .3, 1)]))], surface=CoonsSurface())]
+    pair = {make() for make in (makes if first == "rim" else makes[::-1])}
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [set(item.operands) for item in survey.undecided] == [{("face", face) for face in pair}]
+
+
+def test_only_the_steps_of_a_plan_are_listed_for_a_share():
+    from anygeometry import IntersectionReuse, share_intersection_steps
+    from anygeometry import _whole_face_reach as reach
+    model = GeometryModel()
+    one_rim(model, "cylinder")
+    wall(model)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(reach, "unproved_contacts", lambda *_given, **_named: pytest.fail("no step of a plan"))
+        share_intersection_steps(model, operands(model), policy=POLICY, reuse=IntersectionReuse(), stage="crossings",
+                                 share=lambda costs: list(costs))

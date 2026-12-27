@@ -57,15 +57,22 @@ store.report                             # steps reused and calculated, or why t
 ```
 
 The store remembers four steps by their complete input: two faces, a beam axis and a face, two beam axes, and the
-arrangement of one face. The plan is the plan of a call without the store (the same `encode_intersection_plan` bytes),
-or the same refusal. There are two differences: a cancellation callback is asked less often (once for a reused step), and
-in a rare case with hundreds of plates almost parallel to a pipe the bytes can show other shared objects, with the same
-values. Candidate search, synchronisation, checks and checksums always run. The promise holds for a process that has
-only calculated with the usual processor settings (rounding to nearest, denormal numbers kept). Plates and cylinder patches are
-covered, also patches that are cut or have holes. Steps on a pipe that is one closed face, on cones, NURBS and extruded
-faces, beams on a spline, and pairs of coplanar plates or of neighbouring patches of one cylinder are calculated on every
-call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and the
-experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
+arrangement of one face. The plan is the plan of a call without the store, or the same refusal: the same values, the
+same `content_checksum`, and the same `encode_intersection_plan` bytes where a plan can be encoded (one with cuts of
+cones, splines or oblique extrusions cannot). Candidate search, synchronisation, checks and checksums always run. The
+promise holds for a process that has only calculated with the usual processor settings (rounding to nearest, denormal
+numbers kept). There are three differences, none of them in a value:
+
+- A cancellation callback is asked less often (once for a reused step).
+- With hundreds of plates almost parallel to a pipe or cone the plan can share other objects, with the same values.
+- With a NumPy error set to "raise" (`np.seterr`), a table that is built when first needed can raise in one call and not
+  in another, depending on what was calculated or reused before.
+
+Plates, patches of cylinders and cones, and faces extruded from a line, an arc or a spline (also equal-arc lofts) are
+covered, also when they are cut or have holes, and so are beams on lines, arcs and splines. Steps on a pipe that is one
+closed face and on NURBS faces, and pairs of coplanar plates or of patches of one cylinder or cone are calculated on
+every call. A policy with a budget, topology-certified planning, the thread and process routes, planning in an epoch and
+the experimental R3/R4 contexts do not use the store; `store.report.declined` gives the reason.
 
 The identifiers of plates and of their edges and beams are part of most inputs, so an edit that renumbers them gives
 a nearly full calculation once. `max_bytes` (default 128 MiB) bounds the store; the results used longest ago go first. `store.to_bytes()` and
@@ -99,8 +106,10 @@ other crossings anyway, use
 ```python
 survey = survey_intersections(model, operands, policy=policy, reuse=store)
 survey.arrangements, survey.contacts, survey.face_contacts     # as in a plan
-survey.loose                             # lines of faces whose arrangement was refused, not divided
+survey.loose                             # lines of faces whose arrangement was refused, not divided, and those below
 survey.refused                           # what could not be calculated: operands ((kind, id), ...) and reason
+survey.approximate                       # pairs whose lines or contacts are approximate, see below; the same items
+survey.undecided                         # both: only when it is empty was every crossing of the operands decided
 ```
 
 It takes the steps of the exact serial planner and goes on after a refused one. Without a refusal the arrangements and
@@ -108,17 +117,108 @@ the contacts at faces are those of the plan; contacts between two beams are neve
 it has no checksums and nothing can apply it. Budgets, topology-certified planning, planning in an epoch and the
 experimental R3/R4 contexts are not supported.
 
+Three kinds of crossings that the exact serial planner refuses are shown as well. (For a NURBS face and a flat plate alone,
+`plan_intersections` and `plan_imprint` have a route of their own, which can give a plan.)
+
+| Crossing | Method | Where it is |
+| --- | --- | --- |
+| warped four-point plate x flat plate | closed form (`LinePath`, or `NurbsCurve` pieces of a hyperbola) | `loose` |
+| warped four-point plate x straight beam | closed form | `contacts` |
+| NURBS face x flat plate | section of the whole patch, cut at both outlines (`PlaneNurbsCurve`) | `loose` |
+
+The lines are listed under the warped or NURBS face and have both faces as `owners`. The arrangement of the flat plate
+does not contain them, with one exception: when a warped plate stands on the flat one with a whole side, that side is in the
+arrangement of the flat plate, exactly as in the plan (within the tolerance of the model, with none of the checks below), and `loose`
+has no line. The pair is in
+`approximate` all the same.
+
+These lines and contacts are **approximate**: calculated in floating point, for display, with no claim that they are complete.
+Every pair that was calculated is in `approximate`, also when nothing was found. A viewer should mark such
+lines. What is shown is judged by its distance alone: **every place of a line, and every contact, is within 1e-4 of the size of the
+warped or NURBS face (the diagonal of the box around its outline) of both parts**, plus two length tolerances. A part is its material: a hole or a notch is
+outside it. Three things follow, and none of them is an error:
+
+- A line can go straight on across a slot or a notch that is narrower than about 2e-4 of the size.
+- It can go on where two parts pass each other closer than that without a contact. If they are almost parallel there, or a side of one
+  curves away slowly, such a stretch can be long: one face with an edge that rises 0.3 micrometres above a plate has a line across a gap of 7 mm.
+- Where two parts are almost parallel, a tiny change of height moves their crossing far. The line is in one of the places where they
+  are that close, not always where the surfaces as stated in the model cross.
+
+Nothing that calculates may rely on such a line, nor on there being none; no plan reads them.
+
+Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
+1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
+coordinate, for its rounding, which only counts far from the origin); beside a curved side of a NURBS face that is inside the chords
+described below. Between these points the rule of the distance above is proved from one end of
+the line to the other: a bound of its bend tells how far each piece of it can be from its chord, and pieces that could still be too far
+outside one of the outlines are halved. A line that fails, or that needs too many pieces, is dropped,
+and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
+parameters, so uneven knots do not matter. A curved side of that trim is replaced by chords: a bound from its control points keeps
+them within 5e-5 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
+1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
+at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. So does a surface whose sizes differ by
+more than 1e10: the largest distance of a control point from the origin from the size of the face, times its largest weight from the smallest,
+or its largest knot from the shortest interval of knots or from the interval of parameters that the surface states (`u_range`, `v_range`). The parts of the surface that the face does not use count too. The same goes for a
+calculation that fails: two that lie almost in one plane, a
+beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
+is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
+the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.
+
+Most lines and contacts that depend on rounding are refused too. For lines, the calculation is repeated with one part moved by the rounding of the
+coordinates (or by a stated surface that is beside the outline by as little), and with the curved sides of a NURBS face moved by
+their distance from the chords; if an end of a line is then more than 1e-4 of the size away, or no line is left, the pair is refused. Only the
+ends are compared, so a closed line can come or go unnoticed, and lines that are clearly steeper than that and clear of all sides are not calculated again. For
+a contact, the heights of the plate 1e-4 of the size before and after it along the beam have to be larger than that rounding. This
+is a precaution, not a promise: it does not find every such line, and those that it lets through still obey the rule above.
+
+A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
+the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, 1.4e-14 for sides of
+its own, or a tenth of the length tolerance where that is less), or if such a Coons surface has uneven points on a side, or a corner of a flat one points
+inwards (it can then fold out of its outline), or if the vectors of a stated plane are so long and almost parallel that a place in its
+parameters is not known to 1e-6 of the size, nothing of the
+table above is calculated or drawn for this plate: each warped or NURBS face near it if it is flat, and each face and beam near it if it
+is warped, is named in `refused` with it. A warped plate with uneven points on a side has no known surface at all, and is in
+`refused` alone. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.
+Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
+is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
+
+The ends of a line on a NURBS face are found from samples, with a bound from the control points for how far the line can be from the chords
+between them: samples are added until that is less than 2.5e-5 of the size, or no side is as close as that. If a line is cut in a wrong
+place all the same, the proof finds that it is too far outside, and it is not shown. Neither the check nor the proof says anything of a line that was not found at
+all. They are not made for contacts of beams, which are compared with the plate where they are found, nor for the side of a warped plate that
+is in an arrangement.
+
+A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners
+(control points of a NURBS face) are on one side of the flat plate. The margin is 1e-6 of the size of the pair plus the
+tolerance, so a small gap is named. (It is compared in floating point: a gap that is narrower than the margin by a few millionths of it
+can go unnamed. The two are apart then all the same.) Plates that have one corner or one side in common in the model are not named when all other
+corners or control points of the warped or NURBS face are on one side of the flat plate by that margin, and so far that nothing
+beyond the plate is more than a tenth of the tolerance from the common corner or side. For a NURBS face that corner must be a
+corner of its net of control points, and the side a whole side of it, exactly by their parameters; places that are only
+close in space do not count, and the pair is named. A beam that is an edge of a
+warped plate in the model is not named when the plate leads away from it; one of its own that only lies there is.
+
+Not calculated, so in `refused` when near: two warped plates, a warped plate with a curved plate or beam, a flat plate that has a
+side that is neither straight nor round, and a NURBS face with anything but a flat plate. A face with a box too large for its
+diagonal to be a number is refused alone. `cancellation_check` is asked before each of these calculations and between its parts.
+
 ## Curved faces that reach past their edges
 
 A face on a plane, a cylinder, a ruled or an extruded surface lies inside the box of its edges. A NURBS shell can bulge
 past them, and so does a cone face that holds the apex. The same goes for a face on a cylinder, a cone or a closed extruded
 surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
-(a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with members, or with more faces than one plate and one
-NURBS face, does not cut such a face in its interior. Where another face or a member is near the whole face, but not
-near its edges, the planner therefore has to prove that they are apart; otherwise the plan is refused and the error
-names both. At a face with a single rim that proof is asked near the rim as well. `survey_intersections` lists every such pair under `refused`: for a NURBS shell when the boxes meet, without
-that proof, so it can name a harmless neighbour as well; for the other faces after the same proof. Members at a NURBS face are decided from the
-box of the whole face, without that proof.
+(a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with
+members, or with more faces than one plate and one NURBS face, does not cut such a face in its interior. Where another
+face or a member is near the whole face, but not near its edges, the planner therefore has to prove that they are apart;
+otherwise the plan is refused and the error names both. At a face with a single rim that proof is asked near the rim as
+well. Members at a NURBS face are decided from the box of the whole face, without that proof. Faces that share edges on
+one NURBS surface are proved to need no line between them on that surface, not in space, so a narrow strip between two
+of them is no obstacle.
+
+`survey_intersections` names every such pair. A NURBS shell with a flat plate is in `approximate`, with the lines that
+were found, or in `refused`, as described above. A NURBS shell with any other face is in `refused` when the boxes meet,
+without the proof, so a harmless neighbour can be named as well. The other faces of this section are in `refused` with
+what the proof leaves.
 
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
 other face. For a flat plate or a member beside a shell of 4 or 12 m it holds down to 0.001 mm in the measured cases.
@@ -137,6 +237,37 @@ and disabled face classification provide no exemption. It is not serialized.
 independently mutable mesh-attempt copy after verifying both checksums.
 Ordinary clones, document loading and edits require fresh classification.
 Consumers use these owner APIs to avoid arranging prepared descendants again.
+
+A clone from `clone_prepared_geometry` also holds a live source route for
+`query_prepared_material_source_transfer`. `apply_intersections` carries it when
+the plan leaves every face, the edges and vertices of every face, their tags and
+groups, all sheets and all native supports identical and the source is unchanged,
+as when it only attaches a member to a plate edge. Other edges keep their route only with an identical
+definition. (A plan of the bounded NURBS route, which splits faces, carries its
+own face and edge mapping.) After any other plan that changes the clone, and
+after a change inside a caller's transaction, the route is stale and the query
+refuses; a plan that changes nothing leaves it as it was. The route is also stale
+when an earlier split is part of it, and when the clone or that source has a face
+whose native definition is not captured completely (for example a cone, a Bezier
+extrusion or a face with a separate parameterization), since a change of it could
+not be seen. A source with an open transaction counts as changed when a prepared
+clone is cloned, split or prepared again: its route is dropped. Change hooks can run before the route is carried; it is current when
+`apply_intersections` returns, unless a hook has edited the source or the clone.
+
+Faces on one identical NURBS surface, such as a shell plate divided along its
+stiffeners, are never cut by each other. The planner proves instead that they
+only touch along whole shared edges: exactly, in the parameters of the surface,
+for every pair of such faces as soon as two of them are close; each pair counts
+as a candidate pair. This holds alone and together with members, also when faces
+of other surfaces are planned too. Plates and NURBS faces without any member are
+still planned by the bounded route, which refuses such faces. CONNECT needs each of
+the faces in a Sheet and a declared joint where a shared edge joins two Sheets.
+Refused are faces that overlap, meet only at a vertex (four panels round one
+point), or store the shared edge twice. A face of another surface is refused too
+when the boundaries are apart but the boxes round the whole surfaces are not, as
+for a plate through the bulge of the shell. The shared edges are among the `joint_edges` of
+the application. The number of pairs grows with the square of the number of
+faces: 20 strips take some 15 s, 40 strips some 100 s, with and without members.
 
 Single-pair Member CONNECT and IMPRINT plans use the same arrangement engine
 for every qualified occurrence and material interval. CONTACT_ONLY and

@@ -291,6 +291,26 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
         return False                                   # no enclosure of the whole face: not proved clear
 
 
+def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, tolerance: float) -> bool:
+    """Whether the face is trimmed by surface intersection curves; refuses when it may reach the box.
+
+    Its certified bounds decide, not its edges: such a face can bulge into the volume between them.
+    """
+    from .nurbs_intersection_faces import is_curve_trimmed_face
+
+    if not is_curve_trimmed_face(model, face):
+        return False
+    from .nurbs_curve_faces import box_is_clear
+    to_local = np.eye(4)
+    to_local[:3] = np.column_stack((volume.rotation.T, -volume.rotation.T @ volume.translation))
+    bounds = model.conservative_face_bounds(face_id)
+    if bounds is None or not box_is_clear(bounds, to_local, volume.lower, volume.upper, tolerance):
+        raise VolumeCutError("VOLUME_SURFACE_UNSUPPORTED",
+                             f"face {face_id}: a volume cut is not available yet for a face trimmed by surface "
+                             "intersection curves")
+    return True
+
+
 def _contained(model, face_id: int, volume: BoxVolume, tolerance: float, what: str) -> None:
     """Refuse unless the face's extent lies in the box; loose bounds refuse as unsupported."""
 
@@ -519,6 +539,8 @@ def plan_volume_cut(model, volume: BoxVolume, *, droppable_members: Iterable[int
     tolerance = model.tolerance.effective_length(volume.diagonal)
     operands = []
     for face_id, face in sorted(model.faces.items()):
+        if _refuse_curve_trimmed(model, face_id, face, volume, tolerance):
+            continue
         extent = _face_extent(model, face_id, volume)
         surface = getattr(face, "surface", None)
         if not volume.reaches(extent, tolerance):

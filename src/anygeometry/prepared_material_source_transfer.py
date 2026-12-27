@@ -11,7 +11,8 @@ from weakref import WeakKeyDictionary, ref
 
 from .errors import GeometryError
 from .definition_binding import definition_checksum
-from .native_support_snapshots import capture_native_supports
+from .native_support_snapshots import NURBS_TENSOR, NURBS_TRANSLATION, capture_native_supports
+from .polynomial_extrusion_support import COONS_POLYNOMIAL
 from .nurbs import NurbsSurface
 from .surfaces import Plane
 from .prepared_material_curvilinear import (_literal, _detached, CurvilinearMaterialCell,
@@ -40,6 +41,11 @@ def _state(model):
         return model.revision, document['checksum']['value'], capture_native_supports(model)
     except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise GeometryError('source transport complete definitions are malformed or changed') from error
+
+
+def _in_transaction(source):
+    """A source with an open transaction has no committed state to compare: its route counts as stale."""
+    return source._transaction_journal is not None
 
 
 def _effective(model, face_id):
@@ -273,7 +279,8 @@ def _register_source_clone(source, prepared):
     # than confusing authored history with the immediate live source.
     for owner, original, current, mapping, edge_map in _LINKS.get(source, ()):
         ancestor = owner()
-        if ancestor is not None and current == source_state and _state(ancestor) == original:
+        if (ancestor is not None and current == source_state and not _in_transaction(ancestor)
+                and _state(ancestor) == original):
             routes.append((owner, original, prepared_state, mapping, edge_map))
     if len(routes) > 64:
         raise GeometryError('source clone lineage depth limit exceeded')
@@ -341,7 +348,7 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
     new_edges = {row["id"]: row for row in to_dict(candidate)["edges"]}
     for owner, original, bound, mapping, edge_map in old:
         source = owner()
-        if source is None or bound != current or _state(source) != original:
+        if source is None or bound != current or _in_transaction(source) or _state(source) != original:
             continue  # stale ancestry never becomes new authority
         descendants = tuple((parent, tuple(child for face in faces for child in changes.get(face, (face,))))
                             for parent, faces in mapping)
@@ -362,6 +369,120 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
         # across publication/rollback; persistent routes themselves stay weak.
         owners.append(source)
     return old, tuple(routes), tuple(owners)
+
+
+# Kinds whose native snapshot holds every stored coefficient. An extrusion's leaves out the chart origin of its
+# directrix and an unsupported one is empty: a changed definition of these could not be seen.
+_COMPLETE_NATIVE_KINDS = frozenset(('plane', 'cylinder', 'coons_sampled', 'ruled_sampled', COONS_POLYNOMIAL,
+                                    NURBS_TENSOR, NURBS_TRANSLATION))
+
+
+def _same_definition(first, second):
+    """Whether two records have the same complete definition. The model document normalizes some of it: the axes of
+    an intersection curve's supports, a stored reversal, a side of a Coons support that takes its sides from edges."""
+    return first is second or (type(first) is type(second)
+                               and definition_checksum(first) == definition_checksum(second))
+
+
+def _route_is_current(source, model, row):
+    """Whether a route binds both models completely as they are now. A source that cannot be read does not.
+
+    A route with a split face or edge is not current here: ``model`` holds nothing whole to compare its source with.
+    """
+    from .curves import Arc, Spline
+    try:
+        owner, original, bound, mapping, edge_map = row
+        if source is None or source.revision != original[0] or model.revision != bound[0]:
+            return False
+        if any(kind not in _COMPLETE_NATIVE_KINDS for state in (original, bound) for face, kind, data in state[2]):
+            return False
+        if _state(source) != original or _state(model) != bound:
+            return False
+        for parent, children in mapping:
+            first, second = source.faces[parent], model.faces[children[0]]
+            if len(children) != 1 or not (_same_definition(first.surface, second.surface)
+                    and _same_definition(first.parameterization, second.parameterization)):
+                return False
+        for child, parent, start, end in edge_map:
+            first, second = source.edges[parent].curve, model.edges[child].curve
+            # An arc and a spline hold only vertex IDs, which the document has and a closure numbers anew.
+            if (start, end) != (0, 1) or not (type(first) is type(second) in (Arc, Spline)
+                                              or _same_definition(first, second)):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - an error of the source is no error of the application
+        return False
+
+
+def _labels(model):
+    """The tags and groups of each entity. A seam tag decides which faces are one material region.
+
+    A stored reference can name an entity that is gone; its label then belongs to what replaced it.
+    Each label says whether it is stored on the entity itself: a stored one must not be replaced by an inherited one.
+    Limit: an inherited label does not say which retired reference gave it, so a second one with the same label is not seen."""
+    labels = {}
+    def add(reference, kind, values):
+        for holder in {reference, *model.resolve_ref(reference)}:
+            direct = holder == reference
+            labels.setdefault((holder.kind, holder.id), set()).update((direct, kind, value) for value in values)
+    for reference, tags in model.tags.items():
+        add(reference, 'tag', tags)
+    for name, members in model.groups.items():
+        for reference in members:
+            add(reference, 'group', (name,))
+    return labels
+
+
+def _prepare_unchanged_face_lineage(model, candidate):
+    """Stage the lineage of an applied intersection plan that left every face as it was, or return None.
+
+    The application replaces nothing here, so each current route keeps its face mapping, and its edge rows for
+    the edges with an identical definition and labels. None (a face, a face edge, a moved vertex, a sheet, a
+    face's interior edges or a native support differ or cannot be compared, or no route is current) leaves the
+    stale routes: queries refuse as before. Never a reason to refuse the application itself.
+    """
+    old = _LINKS.get(model)
+    if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
+        return None
+    live = [(source, row) for source, row in ((row[0](), row) for row in old)
+            if _route_is_current(source, model, row)]
+    if not live:
+        return None
+    try:
+        future = _state(candidate)
+        before, after = _labels(model), _labels(candidate)
+        def same(kind, identifier, first, second):
+            return (before.get((kind, identifier)) == after.get((kind, identifier))
+                    and _same_definition(first, second))
+        kept = {edge for edge, record in model.edges.items()
+                if edge in candidate.edges and same('edge', edge, record, candidate.edges[edge])}
+        own = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
+        own.update(model.interior_edges)
+        points = [vertex for vertex in model.vertices if not own.isdisjoint(model.edges_using_vertex(vertex))]
+        if (future[2] != live[0][1][2][2] or not kept.issuperset(own)
+                or not all(same('face', face, record, candidate.faces[face]) for face, record in model.faces.items())
+                or not all(same('vertex', vertex, model.vertices[vertex], candidate.vertices[vertex])
+                           for vertex in points)
+                or not all(_same_definition(record, candidate.vertices[vertex])   # a tag of a member's point may move
+                           for vertex, record in model.vertices.items() if vertex in candidate.vertices)
+                or not all(_same_definition(dict(getattr(model, name)), dict(getattr(candidate, name)))
+                           for name in ('interior_edges', 'parts', 'sheets', 'face_uses', 'coedges'))):
+            return None
+    except Exception:  # noqa: BLE001 - lineage is no reason to refuse the application
+        return None
+    routes = tuple((owner, original, future, mapping, tuple(row for row in edge_map if row[0] in kept))
+                   for source, (owner, original, bound, mapping, edge_map) in live)
+    return old, routes, tuple(source for source, row in live)
+
+
+def _publish_unchanged_face_lineage(model, staged):
+    """Publish the staged routes that are still current: a change hook may have edited any of the models."""
+    if staged is None or _LINKS.get(model) is not staged[0]:
+        return
+    old, routes, owners = staged
+    routes = tuple(row for source, row in zip(owners, routes) if _route_is_current(source, model, row))
+    if routes:
+        _LINKS[model] = routes
 
 
 def _publish_source_lineage(model, staged):
