@@ -30,6 +30,8 @@ The docstring of the module is the contract, with the codes. In short:
   the line means, such as a support or a girder, is for the application.
 - **Tolerances.** Two directions are equal up to a sine of 1e-7; points on one plate are one place within ten times the length
   tolerance that the planner used for that plate. Both are part of the contract.
+  A large plate beside a small one loosens nothing on the small one: two surfaces are the same only within the smaller tolerance
+  of the two, and where the larger one would make one place of two, the outline counts as open.
 - **Not known.** A field with a refused or approximate crossing, a seam that differs between its plates, or an outline that does not
   close says so. A field from a survey is never `proven`, even when `undecided` is empty.
 - **Not covered.** A plan for a part of the model, or with a kind of connection switched off, makes all its fields undecided (`not_compared`). A survey does not name its

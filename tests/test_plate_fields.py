@@ -619,10 +619,37 @@ def test_a_large_plate_beside_it_does_not_hide_a_contact_on_a_small_one(off, the
     assert field.length == 101. and [contact.plates for contact in field.contacts] == [(warped,)] * there
 
 
-def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one():
-    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5)); small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
-    corner = model.add_points([(.5, .5, 0), (.505, .5, 0), (.505, .505, 0), (.5, .505, 0)])
-    opened(model, small, [model.add_line(corner[index], corner[(index + 1) % 4]) for index in range(4)])
-    field, = of(fields(model), small); assert len(field.loops) == 2 and field.proven
-    outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))        # its places are as large as the opening
-    field, = of(fields(model), small); assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven
+UNIT, LONG = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0))
+
+
+def coarse():
+    """A model in which the places of a plate of 1 m are .14 mm large, and those of one of 100 m 10 mm."""
+    return GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+
+
+@pytest.mark.parametrize("hole", [
+    [(.5, .5), (.505, .5), (.505, .505), (.5, .505)], [(.5, .5), (.5002, .5), (.51, .53)],
+    [(.5 + x * 1e-4, .5 + y * 1e-4) for x, y in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 1), (4, 2), (4, 3), (4, 4), (3, 4), (2, 4), (1, 4),
+                                                 (0, 4), (0, 3), (0, 2), (0, 1))]])
+def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one(hole):
+    model = coarse(); small = outline(model, UNIT); corner = model.add_points([(x, y, 0.) for x, y in hole])
+    opened(model, small, [model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])])
+    alone, = of(fields(model), small); outline(model, LONG); field, = of(fields(model), small)
+    assert len(alone.loops) == 2 or "open_outline" in codes(alone)
+    assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven and not field.loops
+
+
+def test_a_large_plate_is_not_one_surface_with_a_small_one_beside_its_plane():
+    model = coarse(); small = outline(model, UNIT); outline(model, tuple((x, y, 5e-4) for x, y, _z in LONG)); found = fields(model)
+    assert len(found.fields) == 2 and {item.relation for line in of(found, small)[0].loops[0] for item in line.plates} <= {"tangent"}
+    one, near = ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1.), ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2.0001, 1.0001, 1.)
+    assert [_Surface(one).at(7, _Surface(near), (1.5, 0., .5), size).relation for size in (1.4e-5, 1.4e-3)] == ["tangent", "continues"]
+
+
+def test_a_small_warped_plate_does_not_touch_because_a_large_one_does():
+    model = coarse(); deck = outline(model, tuple((3 * x, 3 * y, z) for x, y, z in UNIT)); tip_ = model.add_point(1, 1, .005)
+    def warped(size):
+        rest = model.add_points([(1 + size, 1 + size / 2, size), (1 + size, 1 + 1.5 * size, 2 * size), (1 - size / 9, 1 + 1.5 * size, 1.5 * size)])
+        ring_ = [tip_, *rest]; return model.add_face([model.add_line(one, two) for one, two in zip(ring_, ring_[1:] + ring_[:1])])
+    warped(.5); large = warped(300.); field, = of(fields(model, survey_intersections), deck)
+    assert [contact.plates for contact in field.contacts] == [(large,)]
