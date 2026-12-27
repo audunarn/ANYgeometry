@@ -19,7 +19,9 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   directions of a side, and all plates of a flat field, agree two by two, so that small angles cannot add up.
 * **Places.** Points on one plate are one place when each coordinate agrees within ``PLACE_FACTOR`` (10) times the length
   tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`). Where plates in one surface are joined, the
-  largest of them decides which ends of their lines are one place. A straight line within one place is no line of a field.
+  largest of them decides which ends of their lines are one place. If that makes one place of two that are apart on their own
+  plate, the outline counts as open. Two surfaces are the same only within the smaller tolerance of the two plates. A straight
+  line within one place is no line of a field.
 * **Contacts** are points away from the lines of a field: one within the tolerance of its own plate from a line is on that line and
   is not listed. That is never the larger one of a plate beside it, which would hide contacts on a small plate. One on a seam
   within a field is listed for each of the two plates.
@@ -44,7 +46,7 @@ Codes of :class:`FieldDoubt`, with the operands that they concern:
 ``unknown_relation``       the angle to a plate at a line of the field is not known; the line says so too
 ``not_one_plane``          plates of the field continue each other two by two, but not all of them
 ``seam_mismatch``          the lines of a seam differ between its two plates, so that they could not be joined
-``open_outline``           the lines round the field do not close, or touch themselves; it then has no loops, sides or shape
+``open_outline``           the lines round the field do not close, or touch each other or themselves; it then has no loops, sides or shape
 =========================  ==============================================================================================
 """
 from __future__ import annotations
@@ -200,6 +202,9 @@ def _one_direction(directions):
                for index in range(len(different) - 1))
 
 
+_ROUNDING = 8 * float(np.finfo(float).eps)
+
+
 class _Surface:
     """Type, size and normal of a surface; the normal of a kind that is not listed here is unknown."""
 
@@ -207,13 +212,15 @@ class _Surface:
         self.kind = next((kind for kind in (Plane, Cylinder, Cone) if type(support) is kind), None)
         self.flat, self.radius = self.kind is Plane, None
         if self.flat:
-            self._normal = _unit(tuple(map(float, support.normal)))
+            self._normal, self.origin = _unit(tuple(map(float, support.normal))), tuple(map(float, support.origin))
         elif self.kind is not None:
             self.origin, self.axis = tuple(map(float, support.origin)), tuple(map(float, support.axis))
             if self.kind is Cylinder:
-                self.radius, self.slope = float(support.radius), 0.
+                self.radius = self.start = float(support.radius)
+                self.slope = 0.
             else:
-                self.slope = (float(support.radius_end) - float(support.radius_start)) / float(support.height)
+                self.start = float(support.radius_start)
+                self.slope = (float(support.radius_end) - self.start) / float(support.height)
 
     def _radial(self, point):
         offset = _step(self.origin, point)
@@ -226,15 +233,29 @@ class _Surface:
         radial = _unit(self._radial(point))
         return None if radial is None else _unit(tuple(a - self.slope * b for a, b in zip(radial, self.axis)))
 
+    def _away(self, point):
+        """Distance of a point from the surface, less what the rounding of coordinates of this size can make of it; from a cone
+        square to its axis."""
+        offset, size = _step(self.origin, point), [max(abs(a), abs(b)) for a, b in zip(self.origin, point)]
+        if self.flat:                               # a coordinate along the plane does not count, however large
+            return abs(_dot(offset, self._normal)) - _ROUNDING * sum(abs(a) * b for a, b in zip(self._normal, size))
+        across = [math.sqrt(max(0., 1. - a * a)) + abs(self.slope * a) for a in self.axis]
+        return (abs(math.hypot(*self._radial(point)) - self.start - self.slope * _dot(offset, self.axis))
+                - _ROUNDING * (self.start + sum(a * b for a, b in zip(across, size))))
+
     def continues(self, other, point, near):
         """Whether two surfaces with one normal at a common point are the same."""
-        if self.kind is not other.kind or self.flat:
-            return self.flat and other.flat
+        if self.kind is not other.kind or self.kind is None:
+            return False
+        if max(self._away(point), other._away(point)) > near:
+            return False
+        if self.flat:
+            return True
         if self.kind is Cylinder:
             same = abs(self.radius - other.radius) <= 1e-9 * max(1., self.radius)
         else:
-            one, two = (math.hypot(*item._radial(point)) for item in (self, other))
             slope = math.copysign(other.slope, other.slope * _dot(self.axis, other.axis))         # along this axis
+            one, two = (math.hypot(*item._radial(point)) for item in (self, other))
             same = (abs(self.slope - slope) <= 1e-9 * max(1., abs(self.slope))
                     and abs(one - two) <= DIRECTION_TOLERANCE * max(one, two) + near)
         return same and _sine(self.axis, other.axis) <= DIRECTION_TOLERANCE
@@ -261,13 +282,14 @@ def plate_fields(model, source) -> PlateFields:
         raise GeometryError("the intersection plan or survey is not of this model at its present revision")
     divided = _divided(model, source)
     surfaces = {face: _Surface(divided[face][2] if face in divided else item.surface) for face, item in model.faces.items()}
-    plates, middles = _divisions(model, divided, surfaces)
+    plates, middles, blurred = _divisions(model, divided, surfaces)
     cells, joined, unmatched = _joined(plates, middles)
     curves = {face: plate._curves for face, plate in plates.items()}
     touched, doubts = _touched(model, source, plates, surfaces, joined, curves), _doubts(model, source, plates, surfaces)
     proven = isinstance(source, IntersectionPlan)
     return PlateFields(source.model_id, source.revision, tuple(
-        _field(item, plates, middles, joined, not unmatched.isdisjoint(item), surfaces, touched, doubts, proven, curves) for item in cells),
+        _field(item, plates, middles, joined, not unmatched.isdisjoint(item), surfaces, touched, doubts, proven, curves,
+               blurred) for item in cells),
         tuple(plates.values()), tuple(sorted(face for face in model.faces if face not in plates or not plates[face].cells)))
 
 
@@ -300,7 +322,8 @@ def _points(curve):
 
 
 def _divisions(model, divided, surfaces):
-    """The :class:`PlateDivision` of each plate, and per plate the place numbers of the middles of its lines (None: straight)."""
+    """The :class:`PlateDivision` of each plate, per plate the place numbers of the middles of its lines (None: straight), and the
+    plates with places that are one only by the tolerance of a plate beside them."""
     own = {face: {use.edge for loop in (item.loop, *item.holes) for use in loop} for face, item in model.faces.items()}
     faces_of, members_of = defaultdict(set), defaultdict(set)
     for face, edges in own.items():
@@ -324,8 +347,8 @@ def _divisions(model, divided, surfaces):
             for other in sorted(others):
                 item = flat.get((face, other))
                 if item is None:
-                    item = surface.at(other, surfaces.get(other), middle, max(wide[face], wide.get(other, 0.)))
-                    if surface.flat and other in surfaces and surfaces[other].flat:
+                    item = surface.at(other, surfaces.get(other), middle, min(wide[face], wide.get(other, wide[face])))
+                    if item.relation == "angle" and surface.flat and surfaces[other].flat:
                         flat[face, other] = item    # the same along every line
                 met.append(item)
             kind = ("joint" if members or any(item.relation != "continues" for item in met) else "seam" if met else
@@ -354,7 +377,13 @@ def _divisions(model, divided, surfaces):
             middles[face].append(None if len(points) == 2 else middle)
         plates[face] = PlateDivision(face, divided[face][2], wide[face], tuple(made), tuple(divided[face][1]), surfaces[face],
                                     tuple(path.curve for path in divided[face][0]))
-    return plates, middles
+    blurred = set()
+    for face in known:
+        if wide[face] < tolerance[group[face]]:
+            points = [point for line in known[face] for point in (line[1][0], line[1][-1])]
+            if len(set(same_places(points, wide[face]))) > len({end for line in plates[face].lines for end in line.ends}):
+                blurred.add(face)
+    return plates, middles, blurred
 
 
 def same_places(points, tolerance, groups=None):
@@ -504,19 +533,20 @@ def _corners(model, plates, surfaces):
         return []
     normals = np.array([surfaces[face].normal(None) for face in flat])
     origins = np.array([plates[face].surface.origin for face in flat], dtype=float)
-    near_flat, corners = np.array([plates[face].tolerance for face in flat]), {}
-    for face in warped:                             # corner -> tolerance of the largest warped plate there, and the plates
+    near_flat, corners = np.array([plates[face].tolerance for face in flat]), defaultdict(list)
+    for face in warped:
         ring = {vertex for use in model.faces[face].loop for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)}
         size = np.ptp([model.vertices[vertex].position for vertex in ring], axis=0)
         near = PLACE_FACTOR * model.tolerance.effective_length(float(np.linalg.norm(size)))
         for vertex in ring:
-            known, there = corners.get(vertex, (0., ()))
-            corners[vertex] = max(near, known), (*there, face)
+            corners[vertex].append((near, face))
     found = []
-    for vertex, (near, there) in sorted(corners.items()):
+    for vertex, there in sorted(corners.items()):
         point = tuple(map(float, model.vertices[vertex].position))
-        on = np.flatnonzero(np.abs(np.einsum("ij,ij->i", normals, point - origins)) <= np.maximum(near_flat, near))
-        found += [(point, (flat[index], *there), ()) for index in on]       # which of them reach the point is not known yet
+        away = np.abs(np.einsum("ij,ij->i", normals, point - origins))
+        for index in np.flatnonzero(away <= np.maximum(near_flat, max(there)[0])):          # which of them reach the point is not known yet
+            touching = tuple(face for near, face in there if away[index] <= max(near_flat[index], near))
+            found.append((point, (flat[index], *touching), ()))
     return found
 
 
@@ -585,7 +615,7 @@ def _contact_faces(contact):
     return found or None
 
 
-def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts, proven, curves):
+def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts, proven, curves, blurred):
     sides_of = defaultdict(list)
     for lines in cells.values():
         for face, index in lines:
@@ -607,7 +637,7 @@ def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts,
         undecided.append(FieldDoubt("not_one_plane", None, whole))
     if unmatched:
         undecided.append(FieldDoubt("seam_mismatch", None, whole))
-    loops, sides, shape, length, width = _loops(border), (), "unknown", None, None
+    loops, sides, shape, length, width = None if blurred.intersection(faces) else _loops(border), (), "unknown", None, None
     if loops:
         if len(loops) > 1:
             loops.sort(key=_size, reverse=True)     # the outline of a flat field holds its openings

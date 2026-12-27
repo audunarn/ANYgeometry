@@ -617,3 +617,61 @@ def test_a_large_plate_beside_it_does_not_hide_a_contact_on_a_small_one(off, the
     small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))); outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))
     warped = tip(model, (.5, off, 0)); field, = of(fields(model), small)
     assert field.length == 101. and [contact.plates for contact in field.contacts] == [(warped,)] * there
+
+
+UNIT, LONG = ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0))
+
+
+def coarse():
+    """A model in which the places of a plate of 1 m are .14 mm large, and those of one of 100 m 10 mm."""
+    return GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+
+
+@pytest.mark.parametrize("hole", [
+    [(.5, .5), (.505, .5), (.505, .505), (.5, .505)], [(.5, .5), (.5002, .5), (.51, .53)],
+    [(.5 + x * 1e-4, .5 + y * 1e-4) for x, y in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 1), (4, 2), (4, 3), (4, 4), (3, 4), (2, 4), (1, 4),
+                                                 (0, 4), (0, 3), (0, 2), (0, 1))]])
+def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one(hole):
+    model = coarse(); small = outline(model, UNIT); corner = model.add_points([(x, y, 0.) for x, y in hole])
+    opened(model, small, [model.add_line(one, two) for one, two in zip(corner, corner[1:] + corner[:1])])
+    alone, = of(fields(model), small); outline(model, LONG); field, = of(fields(model), small)
+    assert len(alone.loops) == 2 or "open_outline" in codes(alone)
+    assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven and not field.loops
+
+
+def test_a_large_plate_is_not_one_surface_with_a_small_one_beside_its_plane():
+    model = coarse(); small = outline(model, UNIT); outline(model, tuple((x, y, 5e-4) for x, y, _z in LONG)); found = fields(model)
+    assert len(found.fields) == 2 and {item.relation for line in of(found, small)[0].loops[0] for item in line.plates} <= {"tangent"}
+    one, near = ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1.), ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2.0001, 1.0001, 1.)
+    assert [_Surface(one).at(7, _Surface(near), (1.5, 0., .5), size).relation for size in (1.4e-5, 1.4e-3)] == ["tangent", "continues"]
+
+
+def test_a_small_warped_plate_does_not_touch_because_a_large_one_does():
+    model = coarse(); deck = outline(model, tuple((3 * x, 3 * y, z) for x, y, z in UNIT)); tip_ = model.add_point(1, 1, .005)
+    def warped(size):
+        rest = model.add_points([(1 + size, 1 + size / 2, size), (1 + size, 1 + 1.5 * size, 2 * size), (1 - size / 9, 1 + 1.5 * size, 1.5 * size)])
+        ring_ = [tip_, *rest]; return model.add_face([model.add_line(one, two) for one, two in zip(ring_, ring_[1:] + ring_[:1])])
+    warped(.5); large = warped(300.); field, = of(fields(model, survey_intersections), deck)
+    assert [contact.plates for contact in field.contacts] == [(large,)]
+
+
+@pytest.mark.parametrize("far", [0., 8e6])
+@pytest.mark.parametrize("gap, joined", [(0., True), (2e-8, False)])
+def test_a_gap_between_two_planes_counts_the_same_far_away(far, gap, joined):
+    model = GeometryModel(); at = lambda ring, z: tuple((far + x, y, z) for x, y, _z in ring)
+    small = outline(model, at(UNIT, 0.)); outline(model, at(((1, 0, 0), (100001, 0, 0), (100001, 1, 0), (1, 1, 0)), gap))
+    assert len(of(fields(model), small)[0].cells) == 1 + joined
+
+
+def test_a_seam_in_parts_is_judged_part_by_part():
+    flat, tilted = ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)), ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 3e-8))
+    one, two = _Surface(flat), _Surface(tilted)
+    assert one.at(7, two, (0., .1, 0.), 1e-8).relation == "continues" and one.at(7, two, (0., .9, 0.), 1e-8).relation == "tangent"
+    model = GeometryModel(tolerance=ag.TolerancePolicy(surface_residual=1e-7))
+    corner = model.add_points([(0, 0, 0), (1, 0, 0), (1, .5, 0), (1, 1, 0), (0, 1, 0), (2, 1, 3e-8), (2, 0, 0)])
+    line = lambda *ends: model.add_line(*(corner[index] for index in ends)); parts = line(1, 2), line(2, 3)
+    left = model.add_face([line(0, 1), *parts, line(3, 4), line(4, 0)], surface=flat)
+    right = model.add_face([parts[1], parts[0], line(1, 6), line(6, 5), line(5, 3)], surface=tilted)
+    found = fields(model, survey_intersections)      # a plan refuses outlines this far from their planes
+    seen = [{line.edge: item.relation for line in plate.lines for item in line.plates} for plate in found.plates]
+    assert seen[0] == seen[1] and not any("seam_mismatch" in codes(field) for field in found.fields) and left and right
