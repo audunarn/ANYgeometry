@@ -1915,7 +1915,7 @@ def test_a_side_of_a_plate_with_another_stated_surface_is_not_drawn_on_the_plate
     assert survey.loose == () and survey.arrangements == () and [set(item.operands) for item in survey.refused] == [{("face", face), ("face", other)}]
 
 
-@pytest.mark.parametrize("change", ["none", "more points", "from another corner", "backwards", "a bit off", "a corner cut", "a side in the middle",
+@pytest.mark.parametrize("change", ["none", "more points", "from another corner", "backwards", "a bit off", "a corner cut", "a side in the middle", "uneven points",
                                     "corners in another order", "bent out and back"])
 def test_the_stated_sides_of_a_flat_plate_are_its_outline_or_not(change):
     """However they are divided; a side that leaves the outline between two points of it counts too."""
@@ -1933,6 +1933,7 @@ def test_the_stated_sides_of_a_flat_plate_are_its_outline_or_not(change):
              "a bit off": (line(a, b), line(b, c), line(d, c), line(a, d)),
              "a corner cut": (line(a, b), line(b, c), np.array([d, (d + c) / 2, c]), line(a, d)),
              "a side in the middle": (line(a, (a + b) / 2), np.array([(a + b) / 2, b, c]), line(d, c), line(a, d)),
+             "uneven points": (np.array([a, a + .1 * (b - a), b]), line(b, c), line(d, c), line(a, d)),
              "corners in another order": (line(a, c), line(c, b), line(d, b), line(a, d)),
              "bent out and back": (np.array([a, (a + b) / 2, (a + 3 * b) / 4, (a + b) / 2, b]), line(b, c), line(d, c), line(a, d))}[change]
     if change == "a bit off":
@@ -1941,11 +1942,11 @@ def test_the_stated_sides_of_a_flat_plate_are_its_outline_or_not(change):
         sides[2][1] += turn @ (0., -1e-6, 0.)
     corners = model.add_points([tuple(map(float, point)) for point in (a, b, c, d)])
     surface, edges = ag.CoonsSurface(*sides), [model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)]
-    same = change in ("none", "more points", "from another corner", "backwards", "a side in the middle")
+    same = change in ("none", "more points", "from another corner", "backwards")       # the others can fold out of the outline
     unlike = change in ("corners in another order", "bent out and back")          # the model has its own opinion of these
     face = model.add_face(edges) if unlike else model.add_face(edges, surface=surface)
     off = sides_offset(MaterialDomain.from_model(model, face), surface)
-    assert stated_elsewhere(np.array([a, b, c, d]), off) == (not same) and off <= (1e-10 if same else 1e-5 if not unlike else 9)
+    assert stated_elsewhere(np.array([a, b, c, d]), off, 1e-8) == (not same) and (off <= 1e-10) == same
     if same or not unlike:
         low, high = coons_box(surface)
         points = np.array([surface.evaluate(u, v) for u in np.linspace(0, 1, 41) for v in np.linspace(0, 1, 41)])
@@ -1957,6 +1958,67 @@ def test_the_stated_sides_of_a_flat_plate_are_its_outline_or_not(change):
         tuple(tuple(map(float, place(x, y, z))) for z in (-.3, .3)) for x, y in ((.5, .3), (1.5, .6)))))
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert len(loose_curves(survey, face, other)) == same and len(survey.approximate) == same and len(survey.refused) == (not same)
+
+
+@pytest.mark.parametrize("warp", [10., 0.])
+@pytest.mark.parametrize("slid", [0., 3e-9])
+def test_the_corners_of_all_four_stated_sides_count(warp, slid):
+    """The numbers of a review: the sides of a Coons surface need not meet exactly, and the surface follows each of them."""
+    from anygeometry.survey_crossings import coons_box
+    model = GeometryModel()
+    points = np.array([(0., 0., 0.), (50., 0., 0.), (50., 50., warp), (0., 50., -warp)])
+    (a, b, c, d), down = points + (slid, 0., 0.), np.array((0., 6e-9, 0.))
+    surface = ag.CoonsSurface([a, b], [b - down, c], [d, c], [a - down, d])
+    corners = model.add_points([tuple(point) for point in points.tolist()])
+    face = model.add_face([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)], surface=surface)
+    low, high = coons_box(surface)
+    values = np.array([surface.evaluate(u, v) for u in np.linspace(0, 1, 21) for v in (0., 1e-10, .3, 1.)])
+    assert np.all(values >= low - 1e-13) and np.all(values <= high + 1e-13) and low[1] <= -5e-9
+    if warp:
+        other = ("member", model.add_member([model.faces[face].loop[0].edge]))
+    else:
+        other = ("face", upright_patch(model, 20., .1, .4))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", face), other}]
+
+
+@pytest.mark.parametrize("shape", ["uneven points", "an arrow"])
+def test_a_flat_stated_surface_that_folds_out_of_its_outline_is_named(shape):
+    """The numbers of a review: the sides are those of the outline, and the surface between them is not inside it."""
+    model = GeometryModel()
+    a, b, c, d = np.array([(0., 0., 0.), (1., 0., 0.), (3., 1., 0.), (0., 1., 0.)] if shape == "uneven points" else
+                          [(0., 0., 0.), (1., -.5, 0.), (.2, .3, 0.), (.2, 2., 0.)])
+    surface = ag.CoonsSurface([a, .1 * b, b], [b, b + .1 * (c - b), c], [d, d + .1 * (c - d), c], [a, d]) if shape == "uneven points" else (
+        ag.CoonsSurface([a, b], [b, c], [d, c], [a, d]))
+    corners = model.add_points([tuple(point.tolist()) for point in (a, b, c, d)])
+    face = model.add_face([model.add_line(corners[k], corners[(k + 1) % 4]) for k in range(4)], surface=surface)
+    other = upright_patch(model, *((-.112, .1, .4) if shape == "uneven points" else (.3, .3, .5)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", face), ("face", other)}]
+
+
+@pytest.mark.parametrize("high", [(2.2e-5, 1.8e-5), (.044, .036)])
+@pytest.mark.parametrize("down", [8e-9, 8e-11])
+def test_far_from_the_origin_a_stated_surface_beside_a_shared_edge_is_named(high, down):
+    """The numbers of a review: the rounding of the coordinates is larger there than the tolerance, and at a shallow angle a small distance
+    from the shared edge makes a crossing far from it."""
+    model = GeometryModel()
+    points = np.array([(10000., 0., 0.), (10001., 0., 0.), (10001., 1., high[0]), (10000., 1., high[1])])
+    face = coons_plate(model, points, points - (0., 0., down))
+    first, last = (model.edges[model.faces[face].loop[0].edge].start, model.edges[model.faces[face].loop[0].edge].end)
+    more = model.add_points([(10001., 1., 0.), (10000., 1., 0.)])
+    other = in_plane(model, [model.faces[face].loop[0].edge, model.add_line(last, more[0]), model.add_line(more[0], more[1]),
+                             model.add_line(more[1], first)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    crossing = down / min(high)                                         # how far from the edge, as a part of the plate
+    assert crossing < 1e-9 or [set(item.operands) for item in survey.undecided] == [{("face", face), ("face", other)}]
+
+
+def test_two_warped_plates_of_which_one_has_another_stated_surface_have_the_same_margin():
+    model = GeometryModel()
+    points = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., .2), (0., 1., 0.)])
+    coons_plate(model, points, points + (0., 0., 5e-9)); four_points(model, [tuple(q) for q in (points + (1 + 1e-7, 0., 0.)).tolist()])
+    assert len(survey_intersections(model, operands(model), policy=POLICY).refused) == 1
 
 
 def test_a_plate_with_another_stated_surface_far_away_is_not_named():

@@ -29,7 +29,8 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but those of one corner
   or one edge that both have in the model are, and nothing is beyond the plate but at that joint (``only_joined``). A beam along an edge of a warped plate is not named either.
 * The model can state a surface for a plate that is not the one of its outline, within its tolerance. If the two differ by more
-  than the rounding of the coordinates, no crossing of these kinds is calculated or drawn for the plate, not even a side on
+  than the rounding of the coordinates (or a tenth of the tolerance), or if a stated Coons surface is not the plain one of four
+  convex corners, no crossing of these kinds is calculated or drawn for the plate, not even a side on
   another plate: every warped or NURBS face near a flat one, and every face and beam near a warped one, also a beam along its
   own edge, is in ``refused`` with it. "Near" is by the boxes of the outline and of the stated surface, with the margin above.
   Crossings of flat plates and beams with each other are as in the plan, whatever is stated.
@@ -188,7 +189,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
             check()
 
     # The model is read here, before the first poll: a callback may open a transaction, edit and roll back.
-    domains, corners, boxes, outlines, elsewhere = {}, {}, {}, {}, {}
+    domains, corners, boxes, outlines, beside, elsewhere = {}, {}, {}, {}, {}, {}
     for face in faces:
         try:
             domain = MaterialDomain.from_model(model, face)
@@ -224,7 +225,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
             low, high = boxes[face]
             off = (warped_offset(corners[face], surface) if face in corners else
                    sides_offset(domains[face], surface) if own else plane_offset(domains[face]))
-            if stated_elsewhere((low, high), off):
+            beside[face] = off
+            if stated_elsewhere((low, high), off, length(lengths[face])):
                 least, most = coons_box(surface) if own else (low - off, high + off)
                 elsewhere[face] = np.fmin(low, least), np.fmax(high, most)
     check()
@@ -239,6 +241,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
             if other not in planes:
                 planes[other] = fitted_plane(domains[other])
             (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
+            off += beside.get(face, 0.) + beside.get(other, 0.)          # only rounding, but a shallow angle makes more of it
             margin = pair_margin(*both, tolerance)
             if certainly_apart(net, plane, *both, tolerance, off) or only_joined(net, plane, joint, margin, tolerance, off):
                 return
@@ -326,8 +329,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
                     surveyed(face, other, np.array(((ring[0], ring[3]), (ring[1], ring[2]))),
                              lambda *limits: ((), None) if found else warped_plate_lines(ring, domain, *limits))
             for other in meeting[face]:
-                if other in corners and other > face and not _apart(
-                        with_surface(face), with_surface(other), length(max(lengths[face], lengths[other]))):
+                if other in corners and other > face and not not_as_stated(face, other) and not _apart(
+                        boxes[face], boxes[other], length(max(lengths[face], lengths[other]))):
                     refuse("two warped plates have no qualified surface predicate", ("face", face), ("face", other))
         for first, second in pairs:
             if first in corners or second in corners:
@@ -343,8 +346,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
                 except _REFUSALS as error:
                     refuse(error, ("face", first), ("face", second))
 
-    contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, elsewhere, traces, points, session, listing,
-                                check, refuse, approximated)
+    contacts = _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
+                                listing, check, refuse, approximated)
 
     arrangements, loose = [], []
     options = {} if seam_policy == "baseline" else {"seam_policy": seam_policy}
@@ -417,8 +420,8 @@ def _axes(model, members, refuse):
     return axes
 
 
-def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, elsewhere, traces, points, session, listing,
-                     check, refuse, approximated):
+def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, beside, elsewhere, traces, points, session,
+                     listing, check, refuse, approximated):
     """The contacts of the beams at faces: the loop of ``plan_member_arrangements``, with its refusals taken one axis
     and one face at a time."""
     from .arrangement_geometry import LinePath
@@ -449,7 +452,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, el
             if face in elsewhere:
                 raise GeometryError(STATED_ELSEWHERE)
             margin, own = pair_margin(curve.bounds(), boxes[face], tolerance), list(outlines[face][0])
-            if edge in own and leaves_its_side(corners[face], own.index(edge), margin):        # as the corners, in loop order
+            if edge in own and leaves_its_side(corners[face], own.index(edge), margin + beside.get(face, 0.)):   # in loop order
                 return
             for at, position in warped_plate_hits(corners[face], curve, margin, tolerance):
                 contacts.append(MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance))

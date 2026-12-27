@@ -139,7 +139,9 @@ beam along a line of the plate, a section that touches an edge of the patch, a p
 is not the one of its outline, or an overflow.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
-the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest), nothing of the
+the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, or a tenth
+of the length tolerance where that is less), or if such a Coons surface has uneven points on a side, or a corner of a flat one points
+inwards (it can then fold out of its outline), nothing of the
 table above is calculated or drawn for this plate: each warped or NURBS face near it if it is flat, and each face and beam near it if it
 is warped, is named in `refused` with it. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.
 Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
