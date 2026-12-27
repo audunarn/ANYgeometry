@@ -887,13 +887,11 @@ class _StrictAuditState:
             # The support's exact sub-patch enclosure of the trims' chart box (A3b).
             box = self.model.conservative_face_bounds(face_id)
             bounds = bounds.union(AABB.from_points((box[:3], box[3:])))
-        elif isinstance(surface, Cone):
-            from ._whole_face_reach import cone_apex_inside
-            from .arrangement_geometry import freeze_edge
-            apex = cone_apex_inside(surface, [[(freeze_edge(self.model, use.edge), use.forward) for use in loop]
-                                              for loop in (face.loop, *face.holes)], 0.)
-            if apex is not None:
-                bounds = bounds.union(AABB.from_points((apex,)))
+        elif isinstance(surface, (Cylinder, Cone)):
+            from ._whole_face_reach import model_loops, whole_box
+            beyond = whole_box(surface, model_loops(self.model, face), 0.)
+            if beyond is not None:
+                bounds = bounds.union(AABB.from_points(beyond))
         elif isinstance(surface, ExtrudedSurface):
             lower, upper = surface.bounds()
             bounds = bounds.union(AABB.from_points(np.vstack((lower, upper))))

@@ -10,14 +10,17 @@ All notable user-visible changes to ANYgeometry are documented here.
   the plan was made and applied, nothing was cut. Such a plan is now refused and the error names both faces. Neighbours
   that only come near are still planned, when they are proved apart: a flat plate down to 0.001 mm, two shells beside
   each other down to about 3 mm (4 m shells) or 10 mm (12 m). A shell that reaches through an opening of a plate is
-  refused. `survey_intersections` listed the pairs of NURBS faces already and now lists those of cones too. Models
-  of planes, cylinders, cones without their apex, ruled and extruded surfaces are planned exactly as before. See
+  refused. `survey_intersections` listed the pairs of NURBS faces already and now lists those of cones too. The same goes for
+  a face on a cylinder, a cone or a closed extruded surface with one rim that goes round and no second one: it counts as
+  the whole stored surface. Models of planes, pipes with two rims or a seam, cones without their apex, ruled and extruded
+  surfaces are planned exactly as before. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result, was silently wrong:** `plan_volume_cut` left a curved face out of a submodel when only its interior
   reaches the box. It is now refused with `VOLUME_SURFACE_UNSUPPORTED`. A box that a curved patch between four
-  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well.
+  curves, or a closed ruled surface beyond its trim, only comes near can be refused as well. A cylinder, cone or closed
+  extruded face with a single rim was left out too.
 - **Fixed:** `strict_audit` called a model clean, and the component partition two parts independent, when a cone face
-  was crossed between its rim and its apex.
+  was crossed between its rim and its apex, or a cylinder with a single rim beyond that rim.
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
   patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
   map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active

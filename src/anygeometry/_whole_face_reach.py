@@ -2,16 +2,21 @@
 
 On a plane, a cylinder, a ruled or an extruded surface every point of a trimmed face lies on a straight line inside
 the face between two points of its boundary, so a box or hull of the edges holds the face. That is not so for a NURBS
-surface, which can bulge past its edges, nor for a cone face with the apex inside its trim. This module knows those
-two (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face keeps
-a distance from something else.
+surface, which can bulge past its edges, nor for a cone face with the apex inside its trim, nor for a face on a surface
+that goes round when its trim is a single rim that goes round too: the lines then end nowhere. This module knows those
+three (:func:`bulging_body` returns ``None`` for every other face) and proves, with a fixed work limit, that such a face
+keeps a distance from something else.
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
-(positive weights), halved where that is needed; a cone cap by the hulls of the apex with one piece of an edge each;
-everything else by the hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some
-direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding
+(positive weights), halved where that is needed; a face with a single rim by its whole stored support, see
+:func:`beyond_edges`, on a cone by the hulls of the apex with one piece of an edge or an end each; everything else by the
+hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding
 error (of the knot insertion, the halving, the projection and the products). The only answers are "proved apart" and
 "not proved".
+
+Known limits. A model may hold edges that lie off their surface by the accepted surface tolerance (at most 1e-6 m). A face
+taken as enclosed is held by its edges alone, so its surface can be that much outside; that is not counted. A profile or
+rail that touches itself between its ends counts as open.
 """
 from __future__ import annotations
 
@@ -23,8 +28,9 @@ import numpy as np
 
 from .arrangement_geometry import BezierPath, LinePath, freeze_edge
 from .exact_curves import EllipticArc
+from .extrusions import EllipseDirectrix
 from .nurbs import NurbsCurve, NurbsSurface, _knot_interval
-from .surfaces import Cone, Cylinder, Plane
+from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
 
 #: Cell pairs examined for one pair of faces, after a look at the boxes of their first cells; then the pair counts as
 #: not proved apart. A pair that cannot be proved takes about 0.2 s.
@@ -204,34 +210,97 @@ def _pieces(curve, count=1):
     return found
 
 
-def cone_apex_inside(support, loops, tolerance, *, boxed=True):
-    """The apex of a cone when it can lie inside the trim, else ``None``; ``boxed``: ``None`` too when the world box of
-    the edges holds it, because that box then holds the whole face. An apex that is a corner of the face counts as inside.
+def beyond_edges(support, loops, tolerance, *, boxed=True):
+    """``(ends, tip)``: what holds a face together with its edges when they do not enclose it; ``None`` when they do.
 
-    ``loops``: per loop its ``(curve, forward)``. The apex is inside when an odd number of loops goes round the axis.
-    What cannot be decided counts as inside."""
-    if not isinstance(support, Cone) or support.radius_start == support.radius_end:
+    A cylinder, a cone and a closed extruded surface go round. A rim that goes round encloses nothing without its partner,
+    and the kernel does not say on which side of it the face lies. So when an odd number of loops goes round, the face is
+    held by the whole stored support: its ``ends`` (curves) and the ``tip`` of a cone. What cannot be decided counts as
+    odd; on a cone an edge then passes at the tip, where the straight lines end, and the tip is enough.
+
+    ``loops``: per loop its ``(curve, forward)``. ``tolerance``: a profile whose ends are no further apart is closed.
+    ``boxed``: ``None`` too when that is undecided and the world box of the edges holds the whole face anyway."""
+    found = _closed_support(support, tolerance)
+    if found is None:
         return None
-    # A trim may go on past the stored height, where the radius shrinks at the same rate.
-    start = Fraction(float(support.radius_start))
-    along = Fraction(float(support.height)) * start / (start - Fraction(float(support.radius_end)))
-    apex = np.array([float(Fraction(float(a)) + along * Fraction(float(b))) for a, b in zip(support.origin, support.axis)])
-    if boxed:
-        boxes = [curve.bounds() for loop in loops for curve, _forward in loop]
-        if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
-                and np.all(apex <= np.max([high for _, high in boxes], axis=0) + tolerance)):
-            return None                    # every ruling ends on an edge or at the apex
-    frame = np.array((support.radial_direction, support.circumferential_direction))
-    turning = 0
+    centre, frame, turns, ends, tip = found
+    odd = _odd_loops(loops, centre, frame, turns) if turns else None
+    if odd is False:
+        return None
+    ends = () if odd is None and tip is not None else ends()
+    if boxed and odd is None:
+        low, high = _curves_box([curve for loop in loops for curve, _forward in loop])
+        a, b = _curves_box(ends, tip)
+        if np.all(a >= low - tolerance) and np.all(b <= high + tolerance):
+            return None
+    return ends, tip
+
+
+def _curves_box(curves, tip=None):
+    boxes = [curve.bounds() for curve in curves] + ([] if tip is None else [(tip, tip)])
+    return np.min([low for low, _ in boxes], axis=0), np.max([high for _, high in boxes], axis=0)
+
+
+def _closed_support(support, tolerance):
+    """``(centre, frame, turns, ends(), tip)`` of a support that goes round, else ``None``: seen along its axis or its
+    lines (``frame``: two directions across them) its profile goes ``turns`` times round ``centre`` (0: not known)."""
+    if isinstance(support, (Cylinder, Cone)):
+        frame, tip = np.array((support.radial_direction, support.circumferential_direction)), None
+        radii = (support.radius,) * 2 if isinstance(support, Cylinder) else (support.radius_start, support.radius_end)
+        if radii[0] != radii[1]:
+            # A trim may go on past the stored height, where the radius shrinks at the same rate.
+            start = Fraction(float(radii[0]))
+            along = Fraction(float(support.height)) * start / (start - Fraction(float(radii[1])))
+            tip = np.array([float(Fraction(float(a)) + along * Fraction(float(b))) for a, b in zip(support.origin, support.axis)])
+        return support.origin, frame, 1, lambda: [
+            part for radius, way in zip(radii, (0., support.height)) if radius
+            for part in _quarters(support.origin + way * support.axis, *(radius * frame))], tip
+    if not isinstance(support, ExtrudedSurface):
+        return None
+    line, profile = np.asarray(support.vector), support.directrix
+    first = np.cross(line, np.eye(3)[np.argmin(np.abs(line))])
+    frame = np.array([way / np.linalg.norm(way) for way in (first, np.cross(line, first))])
+    rises = [way * line for way in support.v_range]
+    if isinstance(profile, EllipseDirectrix):
+        return np.asarray(profile.center), frame, 1, lambda: [part for rise in rises for part in _quarters(
+            np.asarray(profile.center) + rise, profile.u_vector, profile.v_vector)], None
+    controls = np.asarray(profile.controls)
+    if np.linalg.norm(controls[-1] - controls[0]) > tolerance:
+        return None
+    centre = controls[0] + (profile.point(np.linspace(0., 1., 65)) - controls[0]).mean(axis=0)      # else 0 turns
+    return centre, frame, round((_turn(BezierPath(profile.controls), centre, frame) or 0.) / math.tau), lambda: [
+        BezierPath(tuple(map(tuple, controls + rise))) for rise in rises], None
+
+
+def _quarters(centre, u, v):
+    return [EllipticArc(tuple(centre), tuple(u), tuple(v), i * math.pi / 2, math.pi / 2) for i in range(4)]
+
+
+def _odd_loops(loops, centre, frame, turns):
+    """Whether an odd number of loops goes round; ``None`` when that cannot be told."""
+    odd = False
     for loop in loops:
+        if _one_side(np.concatenate([corners for curve, _forward in loop for _a, _b, corners in _pieces(curve)])[None],
+                     centre, frame, max(float(np.max(np.abs(frame) @ _arc_moves(curve))) for curve, _forward in loop)):
+            continue
         total = 0.
         for curve, forward in loop:
-            turn = _turn(curve, support.origin, frame)
+            turn = _turn(curve, centre, frame)
             if turn is None:
-                return apex
+                return None
             total += turn if forward else -turn
-        turning += round(total / math.tau) != 0
-    return apex if turning % 2 else None
+        odd ^= round(total / math.tau / turns) != 0
+    return odd
+
+
+def _one_side(corners, origin, frame, moved):
+    """Whether, seen along the axis, the corners ``(n, k, 3)`` of each of ``n`` pieces lie on one side of it."""
+    off = corners - origin
+    flat = off @ frame.T
+    length = np.linalg.norm(flat, axis=2, keepdims=True)
+    middle = np.sum(flat / np.where(length > 0, length, 1.), axis=1, keepdims=True)
+    least = (64 * _EPS * np.max(np.abs(off), axis=(1, 2)) + 4 * moved) * np.linalg.norm(middle, axis=(1, 2))
+    return bool(np.all(np.min(np.sum(flat * middle, axis=2), axis=1) > least))
 
 
 def _turn(curve, origin, frame):
@@ -239,18 +308,12 @@ def _turn(curve, origin, frame):
     if isinstance(curve, EllipticArc):                      # from the axis on, so that a far place costs no digits
         curve, origin = replace(curve, center=tuple(np.asarray(curve.center) - origin), reversal_of=None), np.zeros(3)
     for count in (1, 16, 256):
-        total, moved = 0., float(np.max(np.abs(frame) @ _arc_moves(curve)))
-        for start, end, corners in _pieces(curve, count):
-            off = np.asarray(corners, dtype=float) - origin
-            flat = off @ frame.T
-            length = np.linalg.norm(flat, axis=1)
-            middle = np.sum(flat / np.where(length > 0, length, 1.)[:, None], axis=0)
-            if not np.min(flat @ middle) > (64 * _EPS * np.max(np.abs(off)) + 4 * moved) * np.linalg.norm(middle):
-                break                                   # not all on one side of the axis
-            a, b = ((np.asarray(point, dtype=float) - origin) @ frame.T for point in (start, end))
-            total += math.atan2(a[0] * b[1] - a[1] * b[0], float(a @ b))
-        else:
-            return total
+        starts, ends, corners = zip(*_pieces(curve, count))
+        most = max(map(len, corners))
+        corners = np.array([[*part, *[part[-1]] * (most - len(part))] for part in corners], dtype=float)
+        if _one_side(corners, origin, frame, float(np.max(np.abs(frame) @ _arc_moves(curve)))):
+            a, b = ((np.asarray(points, dtype=float) - origin) @ frame.T for points in (starts, ends))
+            return float(np.sum(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.sum(a * b, axis=1))))
     return None
 
 
@@ -273,14 +336,16 @@ def nurbs_body(support, loops):
 
 def bulging_body(support, loops, tolerance, *, boxed=True):
     """The :class:`Body` of a face that its edges need not enclose; ``None`` for every other face. ``boxed``: see
-    :func:`cone_apex_inside`; false for a caller who does not use the world box of the edges."""
+    :func:`beyond_edges`; false for a caller who does not use the world box of the edges."""
     if isinstance(support, NurbsSurface):
         return None if ruled(support) else nurbs_body(support, loops)
-    apex = cone_apex_inside(support, loops, tolerance, boxed=boxed)
-    if apex is None:
+    found = beyond_edges(support, loops, tolerance, boxed=boxed)
+    if found is None:
         return None
-    # The straight line from the apex through a point of the face ends on an edge.
-    curves = [curve for loop in loops for curve, _forward in loop]
+    curves, apex = [*(curve for loop in loops for curve, _forward in loop), *found[0]], found[1]
+    if apex is None:
+        return curves_body(curves, support)
+    # The straight line from the apex through a point of the face ends on an edge, or on an end of the stored cone.
     pieces = [piece for curve in curves
               for piece in _pieces(curve, 64 if isinstance(curve, EllipticArc) else 16)]
     cells = [[tuple(apex), *map(tuple, corners)] for _start, _end, corners in pieces]
@@ -290,9 +355,15 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
                 (tuple(support.axis),), across)
 
 
-def ruled_body(surface):
+def whole_box(support, loops, tolerance):
+    """The box of what :func:`beyond_edges` finds, else ``None``."""
+    found = beyond_edges(support, loops, tolerance)
+    return None if found is None else _curves_box(*found)
+
+
+def ruled_body(surface, tolerance):
     """The whole :class:`Body` of a sampled ruled surface when a face on it can end on something else than its edges,
-    else ``None``.
+    else ``None``. A boundary whose ends are no further apart than ``tolerance`` is closed.
 
     Every line of a face ends on its edges when the loops are closed on the surface too, not only in space. That is so in
     a plane, along parallel lines from an open boundary (as on an extruded surface), and where no point of the surface is
@@ -300,17 +371,19 @@ def ruled_body(surface):
     symmetric part takes no value twice. A closed surface, one with a tip or a ridge, or one that meets itself fails."""
     first, second = (np.asarray(side, dtype=float) for side in (surface.first_boundary, surface.second_boundary))
     points = np.concatenate((first, second))
-    points = points - points.mean(axis=0)
+    points = points - points[0]
+    points = points - points.mean(axis=0)                                       # no rounding of a far place is left
     size = float(np.max(np.abs(points)))
-    small = 1e-12 * size + 16 * _EPS * float(max(np.max(np.abs(first)), np.max(np.abs(second))))
+    rounding = _EPS * float(max(np.max(np.abs(first)), np.max(np.abs(second))))
+    small = 1e-12 * size + 16 * rounding
     lines, steps = second - first, (np.diff(first, axis=0), np.diff(second, axis=0))
     way = lines.sum(axis=0) / (np.linalg.norm(lines.sum(axis=0)) or 1.)
     lengths = lines @ way
     if (np.all(lengths > small) and np.max(np.abs(lines - lengths[:, None] * way)) <= small
-            and np.linalg.norm(np.cross(first[-1] - first[0], way)) > small):
+            and np.linalg.norm(np.cross(first[-1] - first[0], way)) > max(small, tolerance)):
         return None
     normal = np.linalg.svd(points, full_matrices=False)[2][2]
-    if np.max(np.abs(points @ normal)) <= small:
+    if np.max(np.abs(points @ normal)) <= 1e-12 * size + 2 * rounding:
         return None
     g = np.sum(steps[0] + steps[1], axis=0)
     g = g / (np.linalg.norm(g) or 1.)
@@ -537,18 +610,22 @@ def _loops(domain):
     return [[(path.curve, True) for path in loop] for loop in domain.boundaries]
 
 
-def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, count=lambda _n: None, near=lambda: None,
-                      poll=lambda: None):
+def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, near=lambda: None,
+                      poll=lambda: None, nurbs=True):
     """The contacts that a look at the edge boxes alone would miss and that no proof excludes, as operand pairs.
+    A face that one rim does not enclose is proved apart from every neighbour, also where the edge boxes meet: the
+    caller's predicates can count its whole surface as outside.
 
     ``domains``: face -> ``MaterialDomain``. ``corners``: face -> the corners of a bilinear plate. ``boxes``: face -> the
     box of its edges. ``axes()`` gives edge -> its curve, for the beams. Nothing is done unless a face can bulge. A pair of
     faces whose edge boxes meet is left to the caller, who examines it anyway; so is a beam at a NURBS face, which
-    ``edge_clear_of_face`` decides from the whole face. ``count(n)`` is told of ``n`` box tests, ``near()`` of every pair
-    that goes to a proof."""
+    ``edge_clear_of_face`` decides from the whole face. ``near()`` is told of every pair that goes to a proof; a pair whose
+    whole boxes are apart costs nothing, the caller has counted it. ``nurbs``: false for a caller who looks at those itself."""
     length = {face: float(np.linalg.norm(high - low)) for face, (low, high) in boxes.items()}
     bulging = {}
     for face, domain in domains.items():
+        if not nurbs and isinstance(domain.support, NurbsSurface):
+            continue
         body = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]))
         if body is not None:
             bulging[face] = body
@@ -582,30 +659,34 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, c
             elif isinstance(domain.support, NurbsSurface):
                 hulls[face] = nurbs_body(domain.support, _loops(domain))
             else:                                       # the box of the edges can hold the apex of a cone, their hull not
-                hulls[face] = bulging_body(domain.support, _loops(domain), 0., boxed=False) or curves_body(
+                hulls[face] = bulging_body(domain.support, _loops(domain), tolerance.effective_length(length[face]),
+                                           boxed=False) or curves_body(
                     [path.curve for loop in domain.boundaries for path in loop], domain.support)
         return hulls[face]
+    rimmed = {face for face in bulging if not isinstance(domains[face].support, NurbsSurface)}
     for face in sorted(bulging) if faces else ():
+        poll()
         low, high = whole[face]
-        count(len(order) - 1)
         for place in np.flatnonzero(~(np.any(high < lows - widest, axis=1) | np.any(highs < low - widest, axis=1))).tolist():
             other = order[place]
             if other == face or other in bulging and other < face:
                 continue
             reach = tolerance.effective_length(max(length[face], length[other]))
             (a, b), (c, d) = boxes[face], boxes[other]
-            if not (np.any(b < c - reach) or np.any(d < a - reach)):
+            if not (face in rimmed or other in rimmed or np.any(b < c - reach) or np.any(d < a - reach)):
                 continue                                            # the caller's own candidate
+            allowed = limit(extent[face], extent[other])
+            if np.any(high < lows[place] - allowed) or np.any(highs[place] < low - allowed):
+                continue
             near()
-            if not apart(body(face), body(other), limit(extent[face], extent[other]), poll):
+            if not apart(body(face), body(other), allowed, poll):
                 yield ("face", face), ("face", other)
-    caps = [face for face in sorted(bulging) if not isinstance(domains[face].support, NurbsSurface)]
-    curves = axes() if caps else {}
-    for face in caps:
+    curves = axes() if rimmed else {}
+    for face in sorted(rimmed):
         low, high = whole[face]
         own = {path.source_edge for loop in domains[face].boundaries for path in loop}
         for edge, curve in curves.items():
-            count(1)
+            poll()
             (a, b), (c, d) = boxes[face], curve.bounds()
             size = float(np.linalg.norm(d - c))
             reach, allowed = tolerance.effective_length(max(length[face], size)), limit(extent[face], size)

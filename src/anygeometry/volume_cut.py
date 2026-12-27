@@ -250,8 +250,9 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
 def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: float) -> bool:
     """Whether a face whose edges stay clear of the box is proved clear of it as a whole.
 
-    The edges enclose a face on a plane, a cylinder, an extruded or an open ruled surface, and one with two opposite
-    straight sides. A closed ruled surface, a NURBS surface, a cone with its apex and a patch between four curves can bulge past them."""
+    The edges enclose a face on a plane or an open ruled surface, one with two opposite straight sides, and one on a
+    cylinder or an extruded surface, except from a single rim that goes round. A closed ruled surface, a NURBS surface, a
+    cone with its apex and a patch between four curves can bulge past them."""
 
     from . import _whole_face_reach as reach
     from .surfaces import Cone, CoonsSurface, ExtrudedSurface, RuledSurface
@@ -259,7 +260,7 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
 
     face = model.faces[face_id]
     surface = face.surface
-    if surface is None or isinstance(surface, (Plane, Cylinder, ExtrudedSurface)):
+    if surface is None or isinstance(surface, Plane):
         return True
     try:
         if isinstance(surface, CoonsSurface):
@@ -269,10 +270,11 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
                 return True                            # two pairs of sides, less the corners: never further off
             extent = reach.coons_extent(model, face, volume.local)
             return (extent is not None and not volume.reaches(extent, tolerance)) or _planar_coons(model, face_id, surface)
-        if not isinstance(surface, (Cone, NurbsSurface, RuledSurface)):
+        if not isinstance(surface, (Cylinder, Cone, ExtrudedSurface, NurbsSurface, RuledSurface)):
             return False
-        body = reach.ruled_body(surface) if isinstance(surface, RuledSurface) else reach.bulging_body(
-            surface, reach.model_loops(model, face), tolerance, boxed=False)
+        joined = model.tolerance.effective_length(float(np.linalg.norm(extent[1] - extent[0])))
+        body = reach.ruled_body(surface, joined) if isinstance(surface, RuledSurface) else reach.bulging_body(
+            surface, reach.model_loops(model, face), joined, boxed=False)
         if body is None:
             return True
         low, high = volume.lower, volume.upper

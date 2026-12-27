@@ -111,11 +111,13 @@ experimental R3/R4 contexts are not supported.
 ## Curved faces that reach past their edges
 
 A face on a plane, a cylinder, a ruled or an extruded surface lies inside the box of its edges. A NURBS shell can bulge
-past them, and so does a cone face that holds the apex. Planning with members, or with more faces than one plate and one
+past them, and so does a cone face that holds the apex. The same goes for a face on a cylinder, a cone or a closed extruded
+surface whose only trim is one rim that goes round: nothing says where it ends, so it counts as the whole stored surface
+(a cylinder or extruded surface as filled). A pipe with two rims, or with a seam, lies inside its edges. Planning with members, or with more faces than one plate and one
 NURBS face, does not cut such a face in its interior. Where another face or a member is near the whole face, but not
 near its edges, the planner therefore has to prove that they are apart; otherwise the plan is refused and the error
-names both. `survey_intersections` lists every such pair under `refused` whose boxes meet, without that proof, so it can
-name a harmless neighbour as well. Members at a NURBS face are decided from the
+names both. `survey_intersections` lists every such pair under `refused`: for a NURBS shell when the boxes meet, without
+that proof, so it can name a harmless neighbour as well; for the other faces after the same proof. Members at a NURBS face are decided from the
 box of the whole face, without that proof.
 
 The proof compares pieces of the curved face, halved up to a fixed amount of work, with the hull of the edges of the
@@ -123,6 +125,9 @@ other face. For a flat plate or a member beside a shell of 4 or 12 m it holds do
 Two curved shells that run beside each other need about 3 mm at 4 m and 10 mm at 12 m. A hole in a plate counts as
 material here: a dome that reaches through an opening of a deck without touching it is refused. A cone with its apex
 needs a distance of about 0.1 mm per metre of rim radius on its outer side.
+
+Known limit: a surface may lie off its edges by the accepted surface tolerance (at most 0.001 mm). A face that its edges
+enclose is held by those edges, so a contact within that strip only is not noticed.
 
 `has_current_intersection_preparation(model)` checks a local owner receipt from
 a complete successful batch. The receipt binds model identity, revision,
