@@ -675,3 +675,60 @@ def test_a_seam_in_parts_is_judged_part_by_part():
     found = fields(model, survey_intersections)      # a plan refuses outlines this far from their planes
     seen = [{line.edge: item.relation for line in plate.lines for item in line.plates} for plate in found.plates]
     assert seen[0] == seen[1] and not any("seam_mismatch" in codes(field) for field in found.fields) and left and right
+
+
+def circle(model, x, y, radius, turn=0.):
+    at = [(x + radius * math.cos(turn + index * math.pi / 4), y + radius * math.sin(turn + index * math.pi / 4), 0.) for index in range(8)]
+    corner = model.add_points(at); return [model.add_arc(corner[index], corner[index + 1], corner[(index + 2) % 8]) for index in range(0, 8, 2)]
+
+
+@pytest.mark.parametrize("y, crosses", [(.99, True), (.9999999, True), (1.01, False), (2., False)])
+def test_an_opening_across_the_outline_is_no_loop(y, crosses):
+    model = GeometryModel(); face = plate(model, (-3, 0, 0), (6, 0, 0), (0, 4, 0))
+    opened(model, face, circle(model, 0., y, 1., math.pi / 16)); field, = fields(model).fields
+    assert (codes(field), field.proven, len(field.loops)) == ((["open_outline"], False, 0) if crosses else ([], True, 2))
+
+
+def test_opposite_sides_of_a_rectangle_are_equal():
+    model = GeometryModel(); face = outline(model, ((0, 0, 0), (1e4, 0, 0), (1e4, .0108, 0), (0, .01, 0)))
+    assert of(fields(model), face)[0].shape == "quadrilateral"
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_the_end_of_a_wall_at_a_seam_is_on_a_line_of_the_joined_field(run):
+    model = GeometryModel(); left = outline(model, DECK); outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    wall = outline(model, ((2, 1, 0), (4, 1, 0), (4, 1, 1), (2, 1, 1))); field, = of(fields(model, run), left)
+    assert len(field.cells) > 1 and {line.plates[0].face for line in field.inside} == {wall} and not field.contacts
+
+
+def test_a_line_that_is_none_of_the_field_does_not_hide_a_contact():
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-4)); face = outline(model, UNIT)
+    beam(model, (.5, .5, 0), (.5008, .5, 0)); post = beam(model, (.5004, .5004, -1), (.5004, .5004, 1)); field, = of(fields(model), face)
+    assert not field.inside and [contact.members for contact in field.contacts] == [(post,)]
+
+
+@pytest.mark.parametrize("off, there", [(1.03e-3, True), (.9e-3, False)])
+def test_a_curve_just_outside_the_place_of_a_contact_does_not_hide_it(off, there):
+    model = GeometryModel(tolerance=ag.TolerancePolicy(length=1e-4))
+    face = model.add_face(circle(model, 0., 0., 2.), surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    at = [2 * math.cos(.5218) - off, 2 * math.sin(.5218) - off]                 # the whole place, 1 mm to each side, is inside the circle
+    post = beam(model, (*at, -1), (*at, 1)); field, = of(fields(model), face)
+    assert [contact.members for contact in field.contacts] == [(post,)] * there
+
+
+@pytest.mark.parametrize("run", [plan_intersections, survey_intersections])
+def test_a_member_with_a_point_at_a_seam_is_one_contact_for_each_plate(run):
+    model = GeometryModel(); two = outline(model, DECK), outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    corner = model.add_points([(4, 1, -1), (4, 1, 0), (4, 1, 1)])
+    post = model.add_member([model.add_line(*corner[:2]), model.add_line(*corner[1:])])
+    field, = fields(model, run).fields; assert [(contact.face, contact.members) for contact in field.contacts] == [(face, (post,)) for face in two]
+
+
+def test_the_tolerance_of_a_plate_that_nothing_meets_is_that_of_the_planner():
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5)); corner = model.add_points([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+    bulge = NurbsCurve(3, (0, 0, 0, 0, .47, 1, 1, 1, 1), ((1, 1, 0), (.53, 1, 0), (.515, 3, 0), (.5, 1, 0), (0, 1, 0)))
+    model.add_face([model.add_line(corner[0], corner[1]), model.add_line(corner[1], corner[2]),
+                    model.add_curve(corner[2], corner[3], bulge), model.add_line(corner[3], corner[0])],
+                   surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    alone = fields(model).plates[0].tolerance; beam(model, (.2, .5, 0), (.8, .5, 0))
+    assert alone == fields(model, survey_intersections).plates[0].tolerance
