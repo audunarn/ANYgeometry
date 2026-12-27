@@ -222,7 +222,7 @@ def _box_gap(first, second) -> float:
     return float(np.linalg.norm(np.maximum(np.maximum(np.asarray(la) - ub, np.asarray(lb) - ua), 0.0)))
 
 
-def _joint_ok(model, p, p_start, q, q_start, point, w, tolerance) -> bool:
+def _joint_ok(model, p, p_start, q, q_start, point, w, tolerance, refined=None) -> bool:
     """Neighbouring pieces ``p``, ``q`` (``(edge, a, b)``, joined at ``point``) meet only within ``tolerance``
     of it (review B1-P4b round 2: a crossing near the joint plus a far-end side allowed an excursion).
 
@@ -230,13 +230,16 @@ def _joint_ok(model, p, p_start, q, q_start, point, w, tolerance) -> bool:
     moving to opposite sides away from the joint. With ``e`` bounding both pieces' offsets
     ``|w . (C(joint end) - point)|``, a piece's points beyond the offset plane ``w . (X - point) = +-e``
     (its side) cannot meet the other piece, whose points stay below ``e`` on that side; the stretch
-    before it (up to the plane's single root) must lie within ``tolerance`` of the joint.
+    before it (up to the plane's single root) must lie within ``tolerance`` of the joint. The root's isolator
+    has a share of the whole path's length, so on a large support that share can be wider than the joint. Only when
+    the joint is not certified that way, and with ``refined`` (a list, which gets the pair when it helps), the root is
+    halved further until the stretch is decided (``refine_root``).
     """
-    from .branch_predicates import projection_monotone, section_roots
+    from .branch_predicates import attempt, fine_bounds, plain_bounds, projection_monotone, refine_root, section_roots
     n = _exact(w)
     x = _exact(point)
     eps = np.finfo(float).eps
-    sides, offsets, deltas = [], [], []
+    sides, joint_ts, deltas = [], [], []
     for edge, a, b in (p, q):
         curve = model.edges[edge].curve
         piece = curve.subcurve(a, b)
@@ -244,46 +247,68 @@ def _joint_ok(model, p, p_start, q, q_start, point, w, tolerance) -> bool:
         if sign is None:
             return False
         sides.append(sign if (p_start if (edge, a, b) == p else q_start) else -sign)
-        joint_t = a if (p_start if (edge, a, b) == p else q_start) else b
+        joint_ts.append(a if (p_start if (edge, a, b) == p else q_start) else b)
+        deltas.append(math.sqrt(float(curve._world_bound()[3])))
+    if sides[0] == sides[1]:
+        return False
+    # the joint ball: the tolerance widened by the representation errors of both sides (the curves'
+    # delta and the rounding of the joint point)
+    radius = tolerance + 2 * max(deltas) + 2 * math.sqrt(3.0) * math.ulp(float(np.max(np.abs(point))) or 1e-300)
+
+    known: dict = {}                                            # the roots of the first pass serve the others
+
+    def decided(bounds, known, finer=False):
         # the offset of C* at the joint end, bounded exactly over the curve's certified enclosure there
         # (bounds(t, t) holds C* and the defined point): translation invariant, and tight where the
         # piece ends at an exact root (review B1-P4b round 3: a floor proportional to the absolute
         # coordinates refused valid faces far from the origin)
-        deltas.append(math.sqrt(float(curve._world_bound()[3])))
-        lower, upper = curve.bounds(joint_t, joint_t)
-        offsets.append(max(abs(sum(u * (Fraction(float(lower[k] if (index >> k) & 1 == 0 else upper[k])) - v)
-                                   for k, (u, v) in enumerate(zip(n, x))))
-                           for index in range(8)))
-    if sides[0] == sides[1]:
+        offsets = []
+        for (edge, _a, _b), joint_t in zip((p, q), joint_ts):
+            lower, upper = bounds(model.edges[edge].curve, joint_t, joint_t)
+            offsets.append(max(abs(sum(u * (Fraction(float(lower[k] if (index >> k) & 1 == 0 else upper[k])) - v)
+                                       for k, (u, v) in enumerate(zip(n, x))))
+                               for index in range(8)))
+        e = sum(offsets) * (1 + Fraction(1, 2 ** 40))
+        for (edge, a, b), at_start, side in ((p, p_start, sides[0]), (q, q_start, sides[1])):
+            curve = model.edges[edge].curve
+            piece = curve.subcurve(a, b)
+            d = sum(u * v for u, v in zip(n, x)) + side * e
+            try:
+                roots = known.get((edge, a, b, d))
+                if roots is None:
+                    roots = known[edge, a, b, d] = section_roots(piece, n, d)
+            except PlaneNurbsNotCertified:
+                return False
+            if len(roots) > 1:
+                return False                                    # impossible for a monotone piece
+
+            def within(t_lo, t_hi):
+                near = (0.0, t_hi) if at_start else (t_lo, 1.0)
+                lo, hi = a + near[0] * (b - a), a + near[1] * (b - a)
+                lower, upper = bounds(curve, min(lo, hi), max(lo, hi))
+                corners = np.array([[lower[k] if (index >> k) & 1 == 0 else upper[k] for k in range(3)]
+                                    for index in range(8)])
+                return not float(np.max(np.linalg.norm(corners - point, axis=1))) > radius
+
+            if not roots:                                       # the piece never leaves the joint's slab
+                if not within(0.0, 1.0):
+                    return False
+            elif not within(roots[0].t_lo, roots[0].t_hi):
+                if not finer or refine_root(piece, n, d, roots[0], lambda r: within(r.t_lo, r.t_hi)) is None:
+                    return False
+        return True
+
+    if decided(plain_bounds, known):
+        return True
+    # next to an end of a path's arc ``bounds`` has a share of its box as well: ``fine_bounds`` has not
+    if refined is None or not (attempt(lambda: decided(plain_bounds, dict(known), True))
+                               or attempt(lambda: decided(fine_bounds, dict(known), True))):
         return False
-    e = sum(offsets) * (1 + Fraction(1, 2 ** 40))
-    # the joint ball: the tolerance widened by the representation errors of both sides (the curves'
-    # delta and the rounding of the joint point)
-    radius = tolerance + 2 * max(deltas) + 2 * math.sqrt(3.0) * math.ulp(float(np.max(np.abs(point))) or 1e-300)
-    for (edge, a, b), at_start, side in ((p, p_start, sides[0]), (q, q_start, sides[1])):
-        curve = model.edges[edge].curve
-        piece = curve.subcurve(a, b)
-        d = sum(u * v for u, v in zip(n, x)) + side * e
-        try:
-            roots = section_roots(piece, n, d)
-        except PlaneNurbsNotCertified:
-            return False
-        if len(roots) > 1:
-            return False                                        # impossible for a monotone piece
-        if roots:
-            t_lo, t_hi = roots[0].t_lo, roots[0].t_hi
-            near = (0.0, t_hi) if at_start else (t_lo, 1.0)
-        else:
-            near = (0.0, 1.0)                                   # the piece never leaves the joint's slab
-        lo, hi = a + near[0] * (b - a), a + near[1] * (b - a)
-        lower, upper = curve.bounds(min(lo, hi), max(lo, hi))
-        corners = np.array([[lower[k] if (index >> k) & 1 == 0 else upper[k] for k in range(3)] for index in range(8)])
-        if float(np.max(np.linalg.norm(corners - point, axis=1))) > radius:
-            return False
+    refined.append((p, q))
     return True
 
 
-def _sections_simple(model, loops, tolerance, max_level: int = 12):
+def _sections_simple(model, loops, tolerance, max_level: int = 12, refined=None):
     """Section edges whose world simplicity (as a set together, within ``tolerance`` of their joints)
     is not certified (review B1-P4b round 1: a simple chart path can cross itself in the world).
 
@@ -292,7 +317,8 @@ def _sections_simple(model, loops, tolerance, max_level: int = 12):
     shared vertex) must pass ``_joint_ok`` with ``w = unit(away_q) - unit(away_p)`` (both strictly
     monotone in ``w``, on opposite sides). Every piece takes part in a joint, so every piece is
     certified injective. Undecided pieces are halved up to ``max_level`` times; the remaining ones
-    are reported (with the certified pieces, for the area).
+    are reported (with the certified pieces, for the area). ``refined`` (a list): see ``_joint_ok``; the
+    pieces are then fewer than halving alone would have made them (see ``decide_with_pieces``).
     """
     edges = sorted({item.edge for loop in loops for item in loop
                     if isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)})
@@ -357,7 +383,7 @@ def _sections_simple(model, loops, tolerance, max_level: int = 12):
                 verdicts[memo] = False                          # a fold straight back at the joint
                 loose.update((p, q))
                 continue
-            verdicts[memo] = _joint_ok(model, p, p_start, q, q_start, point, normal, tolerance)
+            verdicts[memo] = _joint_ok(model, p, p_start, q, q_start, point, normal, tolerance, refined)
             if not verdicts[memo]:
                 loose.update((p, q))
         if not loose:
@@ -371,6 +397,38 @@ def _sections_simple(model, loops, tolerance, max_level: int = 12):
             charge_split()
             spans[index:index + 1] = [(a, middle), (middle, b)]
     return sorted({key[0] for key in loose}), pieces
+
+
+def decide_with_pieces(model, loops, tolerance, decide):
+    """The result of ``decide(loose, area_pieces, final)``, which returns ``(certified, result)``. ``loose`` and the
+    pieces are those of ``_sections_simple``; ``area_pieces()`` gives them ever finer (sub-pieces stay monotone),
+    for an area bound. Validation and winding share this.
+
+    First with refined joints. When a joint needed that and not everything is certified, all of it is left to the pieces
+    of halving alone (``final``), as if the refined ones had not been tried (``attempt``): nothing that those certify
+    is lost. Refined joints leave fewer, longer pieces, so an undecided area cuts them further. That can cost more boxes
+    than halving, so the refined work is never charged: what follows has at least the budget it would have had."""
+    from .branch_predicates import attempt
+
+    def finer(spans, splits):
+        for split in splits:
+            yield {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split) for a, b in rows for k in range(split)]
+                   for edge, rows in spans.items()}
+
+    def first():
+        refined: list = []
+        found = _sections_simple(model, loops, tolerance, refined=refined)
+        if not refined:
+            return found, None                                  # nothing extra: these are the pieces of halving
+        loose, spans = found
+        certified, result = (False, None) if loose else decide(
+            loose, lambda: finer(spans, (1, 4, 16, 64, 256, 1024)), False)
+        return certified and (None, result)
+    found = attempt(first, charged=lambda found: found[0] is not None)
+    if found and found[0] is None:
+        return found[1]
+    loose, spans = found[0] if found else _sections_simple(model, loops, tolerance)
+    return decide(loose, lambda: finer(spans, (1, 4, 16, 64)), True)[1]
 
 
 def certify_line_section_safe(curve, start, end, shared, tolerance, plane_tolerance=None):
@@ -557,12 +615,31 @@ def validate_plane_section_face(model, face_id: int) -> list[str]:
                 result.append(f"face {face_id} {where}: edges {first.edge} and {second.edge} not certified disjoint")
     if result:
         return result
-    loose_edges, certified = _sections_simple(model, loops, tolerance)
-    for edge in loose_edges:
-        result.append(f"face {face_id} section edge {edge} is not certified simple (it may cross itself "
-                      "or another section edge)")
-    if result:
+
+    def areas(loose_edges, area_pieces, final):
+        found = [f"face {face_id} section edge {edge} is not certified simple (it may cross itself "
+                 "or another section edge)" for edge in loose_edges]
+        found = found or _area_messages(model, face_id, loops, frame, area_pieces, final)
+        return not found, (loose_edges, found)
+    loose_edges, result = decide_with_pieces(model, loops, tolerance, areas)
+    if loose_edges:
         return result
+    for index in range(1, len(loops)):
+        point = model.vertices[model.oriented_start_vertex(loops[index][0])].position
+        inside = _inside(model, loops[0], point, frame, tolerance)
+        if inside is not True:
+            result.append(f"face {face_id} hole {index} is not strictly inside the outer loop"
+                          if inside is False else f"face {face_id} hole {index} containment not certified")
+        for other in range(1, len(loops)):
+            if other != index and _inside(model, loops[other], point, frame, tolerance) is not False:
+                result.append(f"face {face_id} holes {index} and {other} overlap")
+    return result
+
+
+def _area_messages(model, face_id, loops, frame, area_pieces, final) -> list[str]:
+    """The loops without a certified area (``area_pieces``, ``final``: see ``decide_with_pieces``)."""
+    from .branch_predicates import second_try
+    plane, result = model.faces[face_id].surface, []
     for index, loop in enumerate(loops):
         loop_points = frame.xy(np.asarray([model.vertices[model.oriented_start_vertex(item)].position
                                            for item in loop], dtype=float))
@@ -580,6 +657,8 @@ def validate_plane_section_face(model, face_id: int) -> list[str]:
                 if not (low > 0 or high < 0) or min(abs(low), abs(high))*Fraction(jacobian) <= Fraction(model.tolerance.effective_area(loop_extent)):
                     result.append(f'face {face_id} loop {index} has zero or uncertified retained boundary area')
             except GeometryError as error:
+                if not final and not second_try(error):
+                    raise
                 result.append(f'face {face_id} loop {index}: {error}')
             continue
         for item in loop:
@@ -587,26 +666,16 @@ def validate_plane_section_face(model, face_id: int) -> list[str]:
                 low, high = model.edges[item.edge].curve.bounds()
                 loop_extent = max(loop_extent, float(np.linalg.norm(np.asarray(high) - low)))
         # the bound shrinks with the pieces (enclosure areas ~ L**2 / pieces): refined while undecided
-        for split in (1, 4, 16, 64):
-            # the certified monotone pieces, each cut into ``split`` (sub-pieces stay monotone)
-            pieces = {edge: [(a + (b - a) * k / split, a + (b - a) * (k + 1) / split)
-                             for a, b in spans for k in range(split)] for edge, spans in certified.items()}
+        for pieces in area_pieces():
             try:
                 area, bound = loop_area(model, loop, plane, pieces)
             except GeometryError as error:
+                if not final and not second_try(error):
+                    raise
                 result.append(f"face {face_id} loop {index}: {error}")
                 break
             if abs(area) > bound + model.tolerance.effective_area(loop_extent):
                 break
         else:
             result.append(f"face {face_id} loop {index} has zero area")
-    for index in range(1, len(loops)):
-        point = model.vertices[model.oriented_start_vertex(loops[index][0])].position
-        inside = _inside(model, loops[0], point, frame, tolerance)
-        if inside is not True:
-            result.append(f"face {face_id} hole {index} is not strictly inside the outer loop"
-                          if inside is False else f"face {face_id} hole {index} containment not certified")
-        for other in range(1, len(loops)):
-            if other != index and _inside(model, loops[other], point, frame, tolerance) is not False:
-                result.append(f"face {face_id} holes {index} and {other} overlap")
     return result
