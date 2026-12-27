@@ -466,6 +466,110 @@ def test_a_chart_ray_is_not_troubled_by_a_gap_behind_its_point(rays, cost):
     assert model.validate_topology() == ()
 
 
+def test_two_pieces_of_a_split_curve_end_on_the_side_of_their_common_point():
+    """The parabola's knot line point (sqrt(z - 1/4), 0) lies above a plane just below y = 0; the crossing reported beside
+    it has an interval of its own, not that point's parameter."""
+    from anygeometry.branch_predicates import curve_limit, section_roots
+    _model, _face, curve = knotted(.7)
+    joint, = curve.breakpoints()
+    normal, offset = (Q(0), Q(1), Q(0)), -Q(8, 10**21)
+    for whole in (curve, curve.subcurve(1., 0.)):
+        middle, = whole.breakpoints()
+        assert curve_limit(whole.subcurve(0., middle), 1, normal, offset).side == 1
+        assert curve_limit(whole.subcurve(middle, 1.), 0, normal, offset).side == 1
+        (root,) = section_roots(whole, normal, offset)
+        low, high = root.exact[0]
+        assert low < high and low <= Q(middle) <= high and high-low < Q(1, 10**12)
+    assert joint == .5
+
+
+def crease(low, high):
+    """The section x = sqrt(0.7 - abs(y)) - c of a creased support, closed by a side at x between ``low`` and ``high``."""
+    c, z = .8366600265340756, .7
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (u-c, v-.5, square+abs(v-.5)) for v in (0., .5, 1.)) for u, square in ((0., 0.), (.5, 0.), (1., 1.))))
+    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+    whole = PlaneNurbsCurve.from_plane(plane, support)
+    ends = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: -p[1])
+    whole = oriented(whole, ends[0])
+    corners = (.05, -.6, z), (high, -.1, z), (low, .1, z), (.05, .6, z)
+    return whole, plane, [(whole, ends[0]), (None, ends[1]), *((None, corner) for corner in corners)]
+
+
+def test_a_side_that_cuts_the_tip_of_a_crease_is_refused():
+    """The tip is at x = sqrt(0.7) - c = -4.1254e-17 and stands 2e-20 beyond the side; both arcs stop short of the side."""
+    from anygeometry.branch_predicates import section_roots
+    x = -4.1253892663073444e-17
+    whole, plane, rows = crease(x, x)
+    assert Q(x) < Q(math.isqrt(7*10**99), 10**50)-Q(.8366600265340756)
+    assert section_roots(whole, (Q(1), Q(0), Q(0)), Q(x))
+    with pytest.raises(GeometryError, match='self-intersects|not certified'):
+        closed_face(GeometryModel(), plane, rows)
+    model = GeometryModel()
+    _whole, plane, rows = crease(1e-6, 1e-6)
+    closed_face(model, plane, rows)
+    assert model.validate_topology() == ()
+
+
+def test_a_plane_through_the_tip_of_a_crease_meets_the_curve():
+    from anygeometry.branch_predicates import section_roots
+    whole, _plane, _rows = crease(1e-6, 1e-6)
+    (root,) = section_roots(whole, (Q(0), Q(1), Q(0)), Q(0))
+    assert root.t_lo < .5 < root.t_hi and root.t_hi-root.t_lo < 1e-9
+
+
+def saddle_rectangle(sides, joint, gap, hole=(), right_joint=False):
+    """z = x y over [left, x] x [1/4, 3/4] in the chart, its left side in two pieces that meet at y = ``joint``."""
+    support = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+        (u, v, u*v) for v in (0., 1.)) for u in (0., 1.)))
+    (left, x), at = sides, lambda p: (p[0], p[1], p[0]*p[1])
+    line = lambda a, b: CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), (a, b)))
+    side = lambda x, y: oriented(PlaneNurbsCurve.from_plane(Plane((x, 0., 0.), (0., 1., 0.), (0., 0., 1.)), support), at((x, y)))
+    up, down = side(x, 0.), side(left, 1.)
+    rows = [(line((left, .25), (x, .25)), at((left, .25)))]
+    rows += [(up.subcurve(.25, joint-gap), at((x, .25))), (up.subcurve(joint+gap, .75), at((x, joint)))] if right_joint else [
+        (up.subcurve(.25, .75), at((x, .25)))]
+    rows += [(line((x, .75), (left, .75)), at((x, .75))), (down.subcurve(.25, 1.-joint-gap), at((left, .75))),
+             (down.subcurve(1.-joint+gap, .75), at((left, joint)))]
+    holes = ([(line(a, b), at(a)) for a, b in zip(hole, hole[1:]+hole[:1])],) if hole else ()
+    model = GeometryModel()
+    return model, closed_face(model, support, rows, holes), support
+
+
+def test_a_hole_that_points_at_a_joint_without_reaching_it_is_valid():
+    """The lines of two of its sides pass between the ends 2e-10 apart; the sides stop 1e-11 before them."""
+    model, _face, _support = saddle_rectangle((.5, .9), .5, 1e-10, [(.6, .6), (.6, .57), (.5+1e-11, .5+1e-11)])
+    assert model.validate_topology() == ()
+
+
+def test_the_joint_check_costs_no_boxes():
+    """A hole 5.3e-10 beside a joint that closes exactly; main charges 290 boxes for this validation."""
+    x = .5+5.303300858899106e-10
+    model, _face, _support = saddle_rectangle((.5, .9), .5, 0., [(x, .45), (x, .55), (.65, .55), (.65, .45)])
+    assert boxes(model.validate_topology) == ((), 290)
+
+
+def test_a_point_between_the_ends_of_a_joint_is_not_decided():
+    model, face, _support = saddle_rectangle((.5, .9), .5, 1e-10)
+    curves = [model.edges[use.edge].curve for use in model.faces[face].loop]
+    assert nurbs_section_faces.contains_chart_curves(curves, (Q(1, 2), Q(1, 2)), Q(0)) is None
+
+
+@pytest.mark.parametrize('level,pieces', ((.4, 2), (.45, None)))
+def test_a_cut_through_two_joints_is_refused_not_left_out(level, pieces):
+    """The plane y = 0.45 passes between the ends of a joint on either side of the piece; main returned it uncut."""
+    from anygeometry.nurbs_plane_arrangement import fragment_nurbs_plane
+    from anygeometry.plane_nurbs import plane_nurbs_section
+    model, face, support = saddle_rectangle((.125, .375), .45, 1e-10, right_joint=True)
+    plane = Plane((0., level, 0.), (1., 0., 0.), (0., 0., 1.))
+    section = plane_nurbs_section(plane, support)
+    if pieces:
+        assert len(fragment_nurbs_plane(model, face, plane, section)[0]) == pieces
+    else:
+        with pytest.raises(GeometryError, match='joint'):
+            fragment_nurbs_plane(model, face, plane, section)
+
+
 def test_the_validator_decides_when_every_ray_passes_a_joint():
     """The circle, a small part of it replaced by its chord, with a joint 2e-10 beside each of the eight rays from the
     centre. The edges meet exactly; the hole starts at the centre."""

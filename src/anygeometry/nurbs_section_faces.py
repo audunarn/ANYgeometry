@@ -30,7 +30,7 @@ import math
 import numpy as np
 from ._fixed_sums import weighted_sum
 
-from .branch_predicates import BoundaryEnd, _engine, closing_crossings, passes_joint, point_end, section_ends
+from .branch_predicates import BoundaryEnd, _engine, closing_crossings, curve_limit, joint_crossing, point_end
 from .plane_nurbs import PlaneNurbsNotCertified
 from .support_curves import PlaneNurbsCurve
 
@@ -237,12 +237,12 @@ def _ray_passage(curve, origin, direction, tolerance):
         ends = _engine(curve, None, None, classify, MAX_DEPTH, patches=_line_patches(a, b, c))
     except PlaneNurbsNotCertified:
         return None
-    return count[0], tuple(_chart_end(chart, *end) for end in ends)
+    return count[0], tuple(_chart_end(chart, end) for end in ends)
 
 
-def _chart_end(chart, view, s, sign) -> BoundaryEnd:
-    """One of the two ends ``_engine`` returns, with the corners of its chart rectangle."""
-    return BoundaryEnd(sign, lambda: _corners(chart.rect(*view.uv(*view.point_rect(s)))))
+def _chart_end(chart, limit) -> BoundaryEnd:
+    """A curve's end as ``_engine`` returns it, with the corners of its chart rectangle."""
+    return BoundaryEnd(limit.side, lambda: [corner for rect in limit.rects() for corner in _corners(chart.rect(*rect))])
 
 
 def _segments_through_joints(model, loops, chart, ends, tol2):
@@ -264,21 +264,20 @@ def _segments_through_joints(model, loops, chart, ends, tol2):
                     continue
                 a, b, c = chart.line(p, q)
                 e = (q[0] - p[0], q[1] - p[1])
+
+                def height(x):
+                    return e[0] * (x[1] - p[1]) - e[1] * (x[0] - p[0])
                 joint = []
-                try:
-                    for use, last in pair:
-                        curve = curve_of(use)
-                        if isinstance(curve, PlaneNurbsCurve):
-                            passed = section_ends(curve, None, None, _line_patches(a, b, c))
-                            joint.append(_chart_end(chart, *passed[int(last == use.forward)]))
-                        else:
-                            corner = curve.pcurve.exact_point(int(last == use.forward))
-                            joint.append(point_end(corner, e[0] * (corner[1] - p[1]) - e[1] * (corner[0] - p[0])))
-                    clear = not passes_joint(*joint, lambda x: ((x[0] - p[0]) * e[0] + (x[1] - p[1]) * e[1])
-                                             / (e[0] * e[0] + e[1] * e[1]))
-                except PlaneNurbsNotCertified:
-                    clear = False
-                if not clear:
+                for use, last in pair:
+                    curve, which = curve_of(use), int(last == use.forward)
+                    if isinstance(curve, PlaneNurbsCurve):
+                        joint.append(_chart_end(chart, curve_limit(curve, which, patches=_line_patches(a, b, c))))
+                    else:
+                        corner = curve.pcurve.exact_point(which)
+                        joint.append(point_end(corner, height(corner)))
+                found = joint_crossing(*joint, height, lambda x: ((x[0] - p[0]) * e[0] + (x[1] - p[1]) * e[1])
+                                       / (e[0] * e[0] + e[1] * e[1]))
+                if found and found[1] >= 0 and found[0] <= 1:
                     yield index, item, other, line
 
 
@@ -501,12 +500,9 @@ def validate_nurbs_section_face(model, face_id: int) -> list[str]:
                               "disjoint in the chart")
     if result:
         return result
-    mark = denial_mark()
     for index, item, other, line in _segments_through_joints(model, loops, chart, ends, tol2):
-        note_entry(mark)
         result.append(f"face {face_id} edge {line.edge} of loop {other} is not certified clear of the joint after edge "
                       f"{item.edge} of loop {index} in the chart")
-        mark = denial_mark()
     if result:
         return result
     for index, loop in enumerate(loops):
@@ -638,12 +634,15 @@ def contains_chart_curves(curves, point, tolerance, forward=None):
 
     ``curves`` run around the loop in order; ``forward`` tells which of them are passed along their parameter (default:
     all). The straight pieces between the true ends of two consecutive curves belong to the boundary
-    (``passed_joints``)."""
+    (``joint_crossing``)."""
     tol2 = tolerance * tolerance
     forward = (True,) * len(curves) if forward is None else forward
     for k in range(_RAYS):
         direction = (Fraction(1000 + 37 * k), Fraction(377 - 101 * k))
         count, decided, ends = 0, True, []
+
+        def height(p):                                          # as ``_ray_passage`` signs the sides
+            return (p[1] - point[1]) * direction[0] - (p[0] - point[0]) * direction[1]
         for curve, along_parameter in zip(curves, forward, strict=True):
             if isinstance(curve, PlaneNurbsCurve):
                 passage = _ray_passage(curve, point, direction, tolerance)
@@ -661,7 +660,7 @@ def contains_chart_curves(curves, point, tolerance, forward=None):
             if side0 == 0 or side1 == 0:
                 decided = False                                 # the ray passes a vertex
                 break
-            sides = point_end(p0, -side0), point_end(p1, -side1)            # as ``_ray_passage`` counts them
+            sides = point_end(p0, height(p0)), point_end(p1, height(p1))
             ends.append(sides if along_parameter else sides[::-1])
             if (side0 > 0) != (side1 > 0):
                 r = side0 / (side0 - side1)
@@ -672,10 +671,11 @@ def contains_chart_curves(curves, point, tolerance, forward=None):
                     break
                 if along > 0:
                     count += 1
-        closing = closing_crossings(ends, lambda p: (p[0] - point[0]) * direction[0] + (p[1] - point[1]) * direction[1]
-                                    ) if decided else None
-        if closing is not None:
-            return (count + closing) % 2 == 1
+        if decided:
+            closing = closing_crossings(
+                ends, height, lambda p: (p[0] - point[0]) * direction[0] + (p[1] - point[1]) * direction[1])
+            if closing is not None:
+                return (count + closing) % 2 == 1
     return None
 
 

@@ -474,6 +474,8 @@ def _contains(model, loop, point, frame, check):
         offset = sum(n*x for n, x in zip(normal, frame.origin))+slope*point[0]-point[1]
         def ahead(p):
             return (p[0]-point[0])+slope*(p[1]-point[1])
+        def height(p):
+            return slope*(p[0]-point[0])-(p[1]-point[1])
         try:
             for use in loop:
                 curve = model.edges[use.edge].curve
@@ -483,8 +485,7 @@ def _contains(model, loop, point, frame, check):
                     a, b = _line_endpoints(model, OrientedEdge(item.id, True), frame)
                     if _ray_segment_crossing(point, direction, a, b):
                         count[0] += 1
-                    ends.append(tuple(point_end(p, slope*(p[0]-point[0])-(p[1]-point[1]))
-                                      for p in ((a, b) if use.forward else (b, a))))
+                    ends.append(tuple(point_end(p, height(p)) for p in ((a, b) if use.forward else (b, a))))
                     continue
                 def classify(context):
                     check()
@@ -504,10 +505,10 @@ def _contains(model, loop, point, frame, check):
                         if max(values) < 0:
                             return 'done'
                     return 'split'
-                passed = [world_end(*end) for end in _engine(curve, normal, offset, classify, 32)]
+                passed = [world_end(end) for end in _engine(curve, normal, offset, classify, 32)]
                 passed = [BoundaryEnd(end.side, lambda end=end: [frame.uv(p) for p in end.corners()]) for end in passed]
                 ends.append(tuple(passed if use.forward else passed[::-1]))
-            closing = closing_crossings(ends, ahead)
+            closing = closing_crossings(ends, height, ahead)
             if closing is None:
                 continue
             return bool((count[0]+closing)%2)

@@ -457,6 +457,9 @@ def _crossings(model, loop, point, direction, frame, tolerance):
     n, ahead = _exact(across), _exact(direction)
     d = sum(x * y for x, y in zip(n, _exact(point)))
     origin = sum(x * y for x, y in zip(ahead, _exact(point)))
+
+    def height(p):
+        return sum(x * y for x, y in zip(n, p)) - d
     ends = []                                                   # per edge: where it truly starts and ends
     for item in loop:
         edge = model.edges[item.edge]
@@ -479,7 +482,7 @@ def _crossings(model, loop, point, direction, frame, tolerance):
         else:
             start, end = (np.asarray(p, dtype=float) for p in _edge_points(model, item, frame.plane))
             side_start, side_end = float((start - point) @ across), float((end - point) @ across)
-            ends.append(tuple(point_end(p, sum(x * y for x, y in zip(n, p)) - d) for p in (_exact(start), _exact(end))))
+            ends.append(tuple(point_end(p, height(p)) for p in (_exact(start), _exact(end))))
             if abs(side_start) <= tolerance or abs(side_end) <= tolerance:
                 if float((start - point) @ direction) > -tolerance or float((end - point) @ direction) > -tolerance:
                     return None                                 # the ray passes a vertex
@@ -492,7 +495,7 @@ def _crossings(model, loop, point, direction, frame, tolerance):
                     return None
                 if along > 0:
                     count += 1
-    closing = closing_crossings(ends, lambda p: sum(x * y for x, y in zip(ahead, p)) - origin)
+    closing = closing_crossings(ends, height, lambda p: sum(x * y for x, y in zip(ahead, p)) - origin)
     return None if closing is None else count + closing
 
 
@@ -518,7 +521,7 @@ def _inside(model, loop, point, frame, tolerance):
 def _segments_through_joints(model, loops, plane):
     """``(joint's loop, its first edge, segment's loop, segment)`` where a straight edge may pass between the true ends
     of two other edges: it then crosses the boundary there without crossing any edge."""
-    from .branch_predicates import passes_joint, point_end, section_ends, world_end
+    from .branch_predicates import curve_limit, joint_crossing, point_end, world_end
     m = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
     lines = [(index, item, *_edge_points(model, item, plane)) for index, loop in enumerate(loops) for item in loop
              if not isinstance(model.edges[item.edge].curve, PlaneNurbsCurve)]
@@ -539,19 +542,19 @@ def _segments_through_joints(model, loops, plane):
                 e = [y - x for x, y in zip(p, q)]
                 n, ee = _cross(e, m), sum(x * x for x in e)
                 d = sum(x * y for x, y in zip(n, p))
+
+                def height(x):
+                    return sum(a * b for a, b in zip(n, x)) - d
                 ends = []
-                try:
-                    for use, last in pair:
-                        curve = model.edges[use.edge].curve
-                        if isinstance(curve, PlaneNurbsCurve):
-                            ends.append(world_end(*section_ends(curve, n, d)[int(last == use.forward)]))
-                        else:
-                            corner = [Fraction(value) for value in _edge_points(model, use, plane)[last]]
-                            ends.append(point_end(corner, sum(x * y for x, y in zip(n, corner)) - d))
-                    clear = not passes_joint(*ends, lambda x: sum((a - b) * c for a, b, c in zip(x, p, e)) / ee)
-                except PlaneNurbsNotCertified:
-                    clear = False
-                if not clear:
+                for use, last in pair:
+                    curve = model.edges[use.edge].curve
+                    if isinstance(curve, PlaneNurbsCurve):
+                        ends.append(world_end(curve_limit(curve, int(last == use.forward), n, d)))
+                    else:
+                        corner = [Fraction(value) for value in _edge_points(model, use, plane)[last]]
+                        ends.append(point_end(corner, height(corner)))
+                found = joint_crossing(*ends, height, lambda x: sum((a - b) * c for a, b, c in zip(x, p, e)) / ee)
+                if found and found[1] >= 0 and found[0] <= 1:
                     yield index, item, other, line
 
 
@@ -661,12 +664,9 @@ def validate_plane_section_face(model, face_id: int) -> list[str]:
                 result.append(f"face {face_id} {where}: edges {first.edge} and {second.edge} not certified disjoint")
     if result:
         return result
-    mark = denial_mark()
     for index, item, other, line in _segments_through_joints(model, loops, plane):
-        note_entry(mark)
         result.append(f"face {face_id} edge {line.edge} of loop {other} is not certified clear of the joint after edge "
                       f"{item.edge} of loop {index}")
-        mark = denial_mark()
     if result:
         return result
 

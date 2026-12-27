@@ -966,7 +966,7 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
     ``slack`` (rounding) are dropped.
     Stretches within ``shared_spans`` (the joint band, where contact is allowed) count as inside
     unclassified: their midpoints may lie within the tolerance of the boundary."""
-    from .branch_predicates import passed_joints, point_end, section_roots
+    from .branch_predicates import joint_crossings, point_end, section_roots
     from .section_faces import _Frame, _inside
     n = _cross(_ex(other.surface.u_vector), _ex(other.surface.v_vector))
     d = _dot(n, _ex(other.surface.origin))
@@ -1018,11 +1018,10 @@ def _inside_stretches(model, face, other, direction, tolerance, slack, shared_sp
             else:
                 return None
         # the line passes between the two ends of a joint: a crossing of no edge, somewhere between them
-        for end, start in passed_joints(ends):
-            if end.side * start.side < 0:
-                reach = np.asarray([p for joint in (end, start) for p in joint.corners()], dtype=float) @ direction
-                uncertain.append((float(reach.min()), float(reach.max())))
-                values += [float(reach.min()), float(reach.max())]
+        for decided, low, high in joint_crossings(ends, lambda p: _dot(n, p) - d, lambda p: _dot(_ex(direction), p)):
+            if decided:
+                uncertain.append((float(low), float(high)))
+                values += [float(low), float(high)]
     values = sorted(values)
     frame = _Frame(face.surface, model.vertices[model.oriented_start_vertex(face.loop[0])].position)
     # a point of the line at parameter s: on both planes; anchor from any crossing point

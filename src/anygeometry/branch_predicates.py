@@ -56,7 +56,8 @@ _PATCHES: dict = {}
 class SectionRoot:
     """A curve-parameter interval (outward doubles) and a world enclosure of the curve over it.
 
-    ``isolated``: the double interval holds exactly one simple root of h on C* (intervals whose
+    ``isolated``: the double interval holds exactly one simple root of h on C* (not so for a crossing between an arc's
+    limit and its root, which has no parameter of its own; intervals whose
     doubles overlap another reported interval are merged and not isolated: outward rounding can
     put two exact isolating intervals into one double interval, review B1-P4a round 3).
     ``exact``: the exact parameter interval(s) behind it (Fractions).
@@ -560,122 +561,133 @@ def point_end(point, height) -> BoundaryEnd:
     return BoundaryEnd((height > 0) - (height < 0), lambda: (point,))
 
 
-def passed_joints(ends):
-    """The joints of a closed boundary whose two true ends are not both on one side.
+def joint_crossing(end, start, height, along):
+    """Where the straight piece between the true ends of two consecutive edges crosses a line or plane: a range of
+    ``along``, or ``None`` when it does not. ``height`` is the signed height of a point over that line or plane; both
+    are affine, so the range over the hull of the two boxes comes from pairs of corners.
 
-    ``ends``: per edge, in order around the loop, its ``(start, end)``. Two edges end within the joint tolerance of each
-    other, not at one point, so the edges alone are not closed: what passes between the two ends misses the boundary
-    there or meets it twice. The straight piece between them closes the loop."""
+    Two edges end within the joint tolerance of each other, not at one point, so the edges alone are not a closed
+    boundary: what passes between the two ends misses it there or meets it twice. This piece closes it."""
+    if end.side == start.side != 0:
+        return None
+    corners = [(height(point), along(point)) for joint in (end, start) for point in joint.corners()]
+    values = [at for above, at in corners if above == 0]
+    values += [at + (other - at) * above / (above - below) for above, at in corners if above > 0
+               for below, other in corners if below < 0]
+    return (min(values), max(values)) if values else None
+
+
+def joint_crossings(ends, height, along):
+    """``(decided, low, high)`` per ``joint_crossing`` of a loop; ``ends``: per edge, in order around the loop, its
+    ``(start, end)``. ``decided``: the two ends are certainly on different sides."""
     for (_start, end), (start, _end) in zip(ends, ends[1:] + ends[:1]):
-        if not end.side == start.side != 0:
-            yield end, start
+        found = joint_crossing(end, start, height, along)
+        if found is not None:
+            yield (end.side * start.side < 0, *found)
 
 
-def closing_crossings(ends, along):
+def closing_crossings(ends, height, along):
     """How many of the straight pieces that close a loop at its joints a ray meets, or ``None`` when undecided.
-    The sides are those of the ray's line; ``along(point)`` is positive ahead of the ray's origin."""
+    ``along(point)`` is positive ahead of the ray's origin."""
     count = 0
-    for end, start in passed_joints(ends):
-        values = [along(point) for joint in (end, start) for point in joint.corners()]
-        if max(values) < 0:
+    for decided, low, high in joint_crossings(ends, height, along):
+        if high < 0:
             continue
-        if min(values) <= 0 or not end.side * start.side:
+        if low <= 0 or not decided:
             return None
         count += 1
     return count
 
 
-def passes_joint(end, start, along) -> bool:
-    """Whether a segment that is not an edge of a joint may pass between the joint's two true ends. The sides are those
-    of the segment's line; ``along(point)`` runs from 0 to 1 over the segment."""
-    if end.side == start.side != 0:
-        return False
-    values = [along(point) for joint in (end, start) for point in joint.corners()]
-    return max(values) >= 0 and min(values) <= 1
+class _Limit(NamedTuple):
+    """Where a walked piece starts or ends on the true curve. ``sign``: of G2 at the point ``s`` the walk stops at. An
+    arc's limit is a rational beside its root; there ``root`` is that root, ``out`` the far end of its isolating
+    interval (beyond it ``C*`` is the root itself) and ``at`` the sign at the root, which is the curve's end."""
+    view: _Arc
+    s: Fraction
+    sign: int
+    root: object
+    out: Fraction
+    at: int
+
+    @property
+    def side(self):
+        """The side the curve ends on; where the end lies on G2 = 0, the side it comes from."""
+        return self.at or self.sign
+
+    def rects(self):
+        """(u, v) knot rectangles around the end, and around the point beside it if that gave ``side``."""
+        if self.root is not None:
+            yield self.view.uv(*self.view.root_bracket(self.root, (self.view.x_box[1] - self.view.x_box[0]) / 2 ** 60))
+        if self.root is None or not self.at:
+            yield self.view.uv(*self.view.point_rect(self.s))
 
 
-def _outer_limit(arc, second):
-    """The far end, seen from the arc, of the slicing interval that isolates its first or second root."""
+def _limit(view, s, tau, second) -> _Limit:
+    sign, arc = view.sign_at(s), view.arc
     root = arc.second if second else arc.first
-    if root.axis == arc.slicing:
-        return arc.s1 if second else arc.s0                     # the arc stops at the root itself
-    return root.hi if (arc.s1 > arc.s0) == second else root.lo
+    if tau != int(second) or root.axis == arc.slicing:          # inside the arc, or the arc stops at the root itself
+        return _Limit(view, s, sign, None, s, sign)
+    out = root.hi if (arc.s1 > arc.s0) == second else root.lo
+    return _Limit(view, s, sign, root, out, view.root_sign(root))
 
 
-def _join_walks(before, after):
-    """The two missing bits between the points where consecutive arcs stop, over the root they share.
-
-    An arc's limit ``s`` is a rational beside the root, so two arcs that meet there stop at two points. Beyond the root's
-    interval ``C*`` is the root itself: each arc is followed that far."""
-    view, k, s, sign = before
-    limit = _outer_limit(view.arc, True)
-    sign_out = view.sign_at(limit)
-    following, k_next, s_next, sign_next = after
-    limit_next = _outer_limit(following.arc, False)
-    sign_in = following.sign_at(limit_next)
-    if sign_out * sign_in < 0:
-        raise PlaneNurbsNotCertified("two arcs of a section curve do not meet at one root")
-    walks = []
-    if limit != s:
-        walks.append((view, k, s, limit, sign, sign_out))
-    if limit_next != s_next:
-        walks.append((following, k_next, limit_next, s_next, sign_in, sign_next))
-    return walks
+def _second_patches(curve, n, d):
+    """``patches`` of ``_engine`` for the plane ``n . X = d``."""
+    m, d1, _mm, _limit, _l = curve._plane_slab()
+    if _proportional(n, d, m, d1):
+        raise PlaneNurbsNotCertified("the second plane is the curve's own plane (coincident)")
+    # Exact equality elimination (after the coincidence refusal above): with G1 = m.H - d1 W the curve's
+    # generating plane function, G2' = G2 - alpha G1 for the exact rational alpha = n[p]/m[p] (p a largest
+    # |m| component) is the second-plane function of n' = n - alpha m, d' = d - alpha d1. On the true section
+    # G1 = 0, so G2'/W = G2/W there: roots, signs and tangential derivatives are unchanged, every enclosure
+    # of the quantity on C* stays valid, and a plane parallel to the generating plane becomes the nonzero
+    # constant c W (no root, no subdivision). No approximation, tolerance or tightening is involved.
+    n, d = _eliminate_generating_plane(n, d, m, d1)
+    g2_patches = _patches(curve.surface, n, d)
+    w_patches = _patches(curve.surface, (Fraction(0),) * 3, Fraction(-1))
+    return lambda arc: (g2_patches[arc.box.patch], w_patches[arc.box.patch])
 
 
 def _engine(curve, n, d, classify, max_depth, patches=None):
     """Run ``classify(arc_view, s_range, x_range, world, depth, signs)`` over every arc piece of the curve
-    (exact subdivision in s); ``classify`` returns "done", "split" or raises. Where two arcs stop on different sides,
-    the curve between them is walked too.
+    (exact subdivision in s); ``classify`` returns "done", "split" or raises. Two arcs stop at two points beside the
+    root they share; where the root lies on the other side of G2 = 0 than an arc's limit, the bit up to it is walked too.
 
-    Returns the curve's first and last point as ``(view, s, sign)``.
+    Returns the ``_Limit`` of the curve at t = 0 and t = 1.
 
     ``patches(arc) -> (g2_patch, w_patch)`` replaces the second plane ``n . X = d`` by any per-box
     polynomial (objects with ``coefficients``, ``u_range``, ``v_range``), e.g. a chart line (B1-P4c).
     """
-    from .nurbs import NurbsSurface
-    surface: NurbsSurface = curve.surface
     max_depth = depth_limit(max_depth)                          # the audit's depth limit, when active
-    if patches is None:
-        m, d1, _mm, _limit, _l = curve._plane_slab()
-        if _proportional(n, d, m, d1):
-            raise PlaneNurbsNotCertified("the second plane is the curve's own plane (coincident)")
-        # Exact equality elimination (after the coincidence refusal above): with G1 = m.H - d1 W the curve's
-        # generating plane function, G2' = G2 - alpha G1 for the exact rational alpha = n[p]/m[p] (p a largest
-        # |m| component) is the second-plane function of n' = n - alpha m, d' = d - alpha d1. On the true section
-        # G1 = 0, so G2'/W = G2/W there: roots, signs and tangential derivatives are unchanged, every enclosure
-        # of the quantity on C* stays valid, and a plane parallel to the generating plane becomes the nonzero
-        # constant c W (no root, no subdivision). No approximation, tolerance or tightening is involved.
-        n, d = _eliminate_generating_plane(n, d, m, d1)
-        g2_patches = _patches(surface, n, d)
-        w_patches = _patches(surface, (Fraction(0),) * 3, Fraction(-1))
-
-        def patches(arc):
-            return g2_patches[arc.box.patch], w_patches[arc.box.patch]
+    patches = patches or _second_patches(curve, n, d)
     pieces, count, a, b = _pieces(curve)
     examined = 0
     first = last = None
     for k, arc, tau0, tau1, s_a, s_b in pieces:
         view = _Arc(curve, arc, *patches(arc))
-        # signs at the piece ends: arc-end roots or interior slicing values
         # signs of h at the piece ends on C* itself (the zero at s, or the end root outside the gap):
         # the true root is not C*(s0) when s0 lies inside the gap (review B1-P4a round 2)
-        sign_a, sign_b = view.sign_at(s_a), view.sign_at(s_b)
-        walks = [(view, k, s_a, s_b, sign_a, sign_b)]
-        if last is not None and last[3] * sign_a < 0:
-            walks = _join_walks(last, (view, k, s_a, sign_a)) + walks
-        first, last = first or (view, k, s_a, sign_a), (view, k, s_b, sign_b)
-        # the pieces of one arc: depth is measured against the arc, so a piece of a short sub-curve starts deep (an
-        # undecided tiny piece is then reported or refused at once instead of being split as a full tree)
+        start_, end_ = _limit(view, s_a, tau0, False), _limit(view, s_b, tau1, True)
+        walks = [(s_a, s_b, start_.sign, end_.sign)]
+        if start_.side * start_.sign < 0:                       # the curve passes between the root and the arc's limit
+            walks.insert(0, (start_.out, s_a, start_.side, start_.sign))
+        elif last is not None and last.side * start_.side < 0:  # it passes at the root itself
+            walks.insert(0, (start_.out, s_a, 0, start_.sign))
+        first, last = first or start_, end_
+        if end_.side * end_.sign < 0:
+            walks.append((s_b, end_.out, end_.sign, end_.side))
+        # depth is measured against the arc: a piece of a short sub-curve starts deep (an undecided
+        # tiny piece is then reported or refused at once instead of being split as a full tree)
         stack = []
-        for view, k, s_from, s_to, sign_from, sign_to in reversed(walks):
-            span, width = abs(view.arc.s1 - view.arc.s0), abs(s_to - s_from)
+        for s_from, s_to, sign_from, sign_to in reversed(walks):
+            span, width = abs(arc.s1 - arc.s0), abs(s_to - s_from)
             start = 0
             while start < max_depth - 1 and width * 2 ** (start + 1) <= span:
                 start += 1
-            stack.append((view, k, s_from, s_to, sign_from, sign_to, start, None))
+            stack.append((s_from, s_to, sign_from, sign_to, start, None))
         while stack:
-            view, k, s_from, s_to, sign_from, sign_to, depth, parent = stack.pop()
+            s_from, s_to, sign_from, sign_to, depth, parent = stack.pop()
             examined += 1
             charge_box()
             if examined > MAX_PIECES:
@@ -697,10 +709,9 @@ def _engine(curve, n, d, classify, max_depth, patches=None):
                 # no decided sign (e.g. a piece on a chart line): halve (the last fraction shrank by 3/4)
                 middle, sign_middle = (s_from + s_to) / 2, 0
             charge_split()
-            stack.append((view, k, middle, s_to, sign_middle, sign_to, depth + 1, x_range))
-            stack.append((view, k, s_from, middle, sign_from, sign_middle, depth + 1, x_range))
-    ends = tuple((view, s, sign) for view, _k, s, sign in (first, last))
-    return ends if a < b else ends[::-1]
+            stack.append((middle, s_to, sign_middle, sign_to, depth + 1, x_range))
+            stack.append((s_from, middle, sign_from, sign_middle, depth + 1, x_range))
+    return (first, last) if a < b else (last, first)
 
 
 @dataclass
@@ -732,15 +743,26 @@ class _Context:
     def world(self):
         return self.view.world(self.s_range, self.x_range)
 
+    def taus(self):
+        """The arc's own parameter, 0 to 1 from limit to limit, at s_from and s_to."""
+        arc = self.view.arc
+        return [(s - arc.s0) / (arc.s1 - arc.s0) for s in (self.s_from, self.s_to)]
+
+    def beyond_limit(self) -> bool:
+        """Whether this is a piece of the bit between an arc's limit and its root."""
+        values = self.taus()
+        return min(values) >= 1 or max(values) <= 0
+
     def t_exact(self):
         """Exact interval of the curve parameter for s in [s_from, s_to]."""
-        arc = self.view.arc
-        values = []
-        for s in (self.s_from, self.s_to):
-            tau = (s - arc.s0) / (arc.s1 - arc.s0)
-            tau = min(max(tau, 0), 1)                           # beyond the arc's limit: its end (``_join_walks``)
-            path = (self.k + tau) / self.count
-            values.append((path - self.a) / (self.b - self.a))
+        values = self.taus()
+        # the bit between an arc's limit and its root has no parameter of its own: the curve passes it between the
+        # last parameters before the limit and the limit itself, whose point is the root
+        if self.beyond_limit():
+            values = (1 - Fraction(1, 2 ** MAX_DEPTH), 1) if min(values) >= 1 else (0, Fraction(1, 2 ** MAX_DEPTH))
+            limits = [((self.k + tau) / self.count - self.a) / (self.b - self.a) for tau in values]
+            return max(Fraction(0), min(limits)), min(Fraction(1), max(limits))
+        values = [((self.k + tau) / self.count - self.a) / (self.b - self.a) for tau in values]
         return min(values), max(values)
 
     def t_interval(self):
@@ -752,14 +774,19 @@ class _Context:
 # ------------------------------------------------------------------ predicates
 
 
-def world_end(view, s, sign) -> BoundaryEnd:
-    """One of the two ends ``_engine`` returns, with the corners of its world box."""
-    return BoundaryEnd(sign, lambda: [tuple(map(Fraction, corner)) for corner in product(*zip(*view.world(*view.point_rect(s))))])
+def world_end(limit) -> BoundaryEnd:
+    """A ``_Limit`` with the corners of its world box."""
+    return BoundaryEnd(limit.side, lambda: [tuple(map(Fraction, corner)) for u, v in limit.rects()
+                                            for corner in product(*zip(*limit.view.world(*limit.view.uv(u, v))))])
 
 
-def section_ends(curve, n, d, patches=None):
-    """The curve's first and last point on their sides, as ``_engine`` returns them, without looking for roots."""
-    return _engine(curve, n, d, lambda context: "done", MAX_DEPTH, patches)
+def curve_limit(curve, which, n=None, d=None, patches=None) -> _Limit:
+    """The curve's true end at t = ``which`` (0 or 1) as ``_engine`` returns it, without walking the curve."""
+    pieces, _count, a, b = _pieces(curve)
+    second = (which == 1) == (a < b)
+    _k, arc, tau0, tau1, s_a, s_b = pieces[-1 if second else 0]
+    view = _Arc(curve, arc, *(patches or _second_patches(curve, n, d))(arc))
+    return _limit(view, s_b if second else s_a, tau1 if second else tau0, second)
 
 
 def _quadratic_affine_disjoint(first, second) -> bool:
@@ -854,7 +881,7 @@ def section_roots(curve: PlaneNurbsCurve, n, d, *, max_depth: int = MAX_DEPTH,
                     return "split"                              # refine the isolated root
                 t_lo, t_hi = context.t_interval()
                 lower, upper = context.world()
-                found.append(SectionRoot(t_lo, t_hi, lower, upper, True, (context.t_exact(),)))
+                found.append(SectionRoot(t_lo, t_hi, lower, upper, not context.beyond_limit(), (context.t_exact(),)))
             return "done"
         if 0 in signs and context.depth >= max_depth - 1:
             t_lo, t_hi = context.t_interval()
@@ -871,7 +898,7 @@ def section_roots(curve: PlaneNurbsCurve, n, d, *, max_depth: int = MAX_DEPTH,
 
     passed = _engine(curve, n, d, classify, max_depth)
     if ends is not None:
-        ends.extend(world_end(*end) for end in passed)
+        ends.extend(map(world_end, passed))
     return _merged(sorted(found, key=lambda item: (item.t_lo, item.t_hi)))
 
 
