@@ -313,6 +313,33 @@ def test_a_plan_that_takes_the_seam_tag_from_a_face_edge_keeps_the_refusal():
     assert_refused(source, prepared, links)
 
 
+def tag_start(model, member):
+    edge = model.member_edge_uses[model.members[member].edge_use_ids[0]].edge_id
+    model.tag(EntityRef('vertex', model.edges[edge].start), 'mark')
+
+
+@pytest.mark.parametrize('plate', (nurbs_plate, flat_plate))
+def test_a_tag_that_moves_between_member_points_keeps_the_source_transfer(plate):
+    source = plate()
+    member_line(source, (5., 0., 0.), (5., 1., 0.))
+    tag_start(source, member_line(source, (5., 0., 0.), (6., 0., 0.)))
+    prepared = clone_prepared_geometry(source)
+    applied(prepared)
+    assert len(prepared.vertices) == len(source.vertices) - 1
+    assert prepared.tags != source.tags
+    assert_transfers(source, prepared)
+
+
+def test_a_tag_that_moves_to_a_plate_corner_keeps_the_refusal():
+    source = flat_plate()
+    tag_start(source, member_line(source, (0., 0., 0.), (-1., 0., 0.)))
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    applied(prepared)
+    assert len(prepared.vertices) == len(source.vertices) - 1
+    assert_refused(source, prepared, links)
+
+
 @pytest.mark.parametrize('changed', ('source', 'clone', 'collected'))
 def test_a_changed_operand_keeps_the_refusal(changed):
     source = nurbs_plate()
