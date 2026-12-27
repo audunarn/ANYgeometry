@@ -12,9 +12,47 @@ All notable user-visible changes to ANYgeometry are documented here.
   curves, and in the point queries of NURBS faces trimmed by section curves; both are corrected. Where main refused such
   a model ("hole is not strictly inside the outer loop") it is now cut.
   Now refused, where main gave an answer that was not certified: a face with a straight side that passes through the
-  joint of two other sides, and a cut of a NURBS face that passes through a joint of its boundary. Known limit, as
+  joint of two other sides, and a cut of a NURBS face that passes through a joint of its boundary. The strict audit no
+  longer certifies two plane faces as clear when they cross through a joint. Known limit, as
   before: a line that touches a section curve exactly at a knot of the shell is not reported as a contact. All other
   results are unchanged.
+- **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
+  patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
+  map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active
+  knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
+  panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
+  less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
+- **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
+  face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
+  plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,
+  and each half of a split face with a stored ruled surface measured the area of the whole. Other faces were measured
+  as the polygon of their sampled loops: an L-shaped plate without a stored surface measured 15.0 m2 instead of 7, a
+  curved trim on a cylinder or NURBS surface was flattened. Areas that were right move by the old sampling error, up
+  to about 4e-4 of the value (the whole bow 40.5217 to 40.5265 m2, a cylinder plate of 30 degrees by 1.1e-5);
+  rectangles and polygons that were right are the same to rounding. Straight-edged, cylinder and cone plates are 20 to
+  800 times faster (0.4 to 4 ms each); faces trimmed by plane-section curves take up to 0.9 s, against 0.3 s before,
+  and finely sampled stored surfaces some seconds.
+- **New refusals:** `measure` raises `GeometryError` for the area and centroid of a face it cannot measure: a curved
+  loop without four sides and without a surface; a warped plate with holes; a boundary that lies off the face's
+  surface by more than the model's tolerance, or by more than 1e-5 of the face's width; a curved part of a stored
+  Coons or ruled surface without a display map of that part; a four-sided mapped face whose edges are not the sides of
+  its `(u, v)` square to within 1e-8 of its size; a NURBS surface that is folded or cannot be integrated within the
+  trim's `(u, v)` box; a stored surface with several hundred unevenly spaced samples per side; a loop that goes round
+  a cylinder or cone without a seam edge; loops that leave no area; a face too thin, or too far from the origin for its
+  width, for its coordinates to carry an area. A four-sided face without holes that is warped by more than 1e-9 of its
+  width is measured as warped even within the model's tolerance. Selection by `area` leaves a refused face out, and
+  ordering by `area` puts it last. The values are refined quadrature, not certified bounds. The distance to a face and
+  its normal still read the `(u, v)` square.
+- **Known limits of the new `measure`:** some constructed faces that measured about right before are now refused:
+  straight edges stored as NURBS curves on a sliver 0.1 mm wide or less some 8000 km from the origin (edges from
+  `add_line` measure); a flat trim on a stored ruled or Coons surface bent by about 1e-7 m that far out; a stored ruled
+  or Coons surface with several hundred unevenly spaced samples per side, or with a notch that the trim passes by; a
+  NURBS surface folded or steeply curved inside the trim's `(u, v)` box but outside the trim; and, with a model
+  tolerance set far looser than the default, a support that is inset from or off its trim by about that much. Two
+  constructed cases give a slightly wrong value without a refusal: a slightly perturbed display map on a slender stored
+  ruled surface some 8000 km out (area wrong by 5e-8 of its value, centroid by up to about 1e-6 m), and a peak of a few
+  nanometres inside a flat face without four corners (centroid off by 2e-9 m). A curved part of a stored ruled or Coons
+  surface, such as a half left by splitting a twisted one, has no route yet.
 - **Changed result:** one plate against one NURBS shell (`plan_intersections`, `apply_intersections`) is no longer refused
   because of the size of the model. Where the cut starts or ends at a plate edge, or where one of its pieces ends at an
   edge or knot line of the shell, the point was located to a fixed share of the length of the cut or of the patch, and
