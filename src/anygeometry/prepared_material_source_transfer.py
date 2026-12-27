@@ -448,10 +448,10 @@ def _prepare_unchanged_face_lineage(model, candidate):
                     and _same_definition(first, second))
         kept = {edge for edge, record in model.edges.items()
                 if edge in candidate.edges and same('edge', edge, record, candidate.edges[edge])}
-        rims = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
-        corners = {vertex for edge in rims.union(model.interior_edges)
-                   for vertex in (model.edges[edge].start, model.edges[edge].end)}
-        if (future[2] != live[0][1][2][2] or not kept.issuperset(rims)
+        own = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
+        own.update(model.interior_edges)
+        corners = {vertex for edge in own for vertex in (model.edges[edge].start, model.edges[edge].end)}
+        if (future[2] != live[0][1][2][2] or not kept.issuperset(own)
                 or not all(same('face', face, record, candidate.faces[face]) for face, record in model.faces.items())
                 or not all(same('vertex', vertex, model.vertices[vertex], candidate.vertices[vertex])
                            for vertex in corners)

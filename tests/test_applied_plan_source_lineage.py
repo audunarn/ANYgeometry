@@ -326,7 +326,8 @@ def test_a_tag_that_moves_between_member_points_keeps_the_source_transfer(plate)
     prepared = clone_prepared_geometry(source)
     applied(prepared)
     assert len(prepared.vertices) == len(source.vertices) - 1
-    assert prepared.tags != source.tags
+    (reference, tags), = prepared.tags.items()
+    assert tags and tuple(prepared.vertex_position(reference.id)) == (5., 0., 0.) and reference not in source.tags
     assert_transfers(source, prepared)
 
 
@@ -337,7 +338,36 @@ def test_a_tag_that_moves_to_a_plate_corner_keeps_the_refusal():
     links = transfer._LINKS[prepared]
     applied(prepared)
     assert len(prepared.vertices) == len(source.vertices) - 1
+    corner = prepared.edges[prepared.faces[min(prepared.faces)].loop[0].edge].start
+    assert tuple(prepared.vertex_position(corner)) == (0., 0., 0.)
+    assert [reference.id for reference in prepared.tags] == [corner]
     assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('label', (None, 'tag', 'group'))
+@pytest.mark.parametrize('intent', (ConnectionIntent.CONNECT, ConnectionIntent.IMPRINT))
+def test_a_label_that_moves_to_an_interior_edge_keeps_the_refusal(label, intent):
+    """A member on a second copy of an edge inside the plate: the plan puts it on the plate's own edge."""
+    from test_interior_edges import _add_cap
+    from test_r4_cylinder_ordering import _plate, _sector
+    source, side = _sector(native_end_offsets=(0, 2**-34))
+    interior, _ = _add_cap(source, side, _plate(source, 1))
+    own = source.edges[interior]
+    copy = source.add_curve(own.start, own.end, own.curve)
+    member = source.add_member([copy])
+    if label == 'tag':
+        source.tag(EntityRef('edge', copy), 'mark')
+    elif label == 'group':
+        source.add_to_group('mark', [EntityRef('edge', copy)])
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    policy = IntersectionBatchPolicy(intent)
+    plan = plan_intersections(prepared, [prepared.handle('member', member)], policy=policy)
+    apply_intersections(prepared, plan, policy=policy)
+    assert copy not in prepared.edges and interior in prepared.interior_edges
+    moved = 'mark' in prepared.tags_for(EntityRef('edge', interior)) or 'mark' in prepared.groups
+    assert moved is (label is not None)
+    assert (transfer._LINKS[prepared] is links) is (label is not None)
 
 
 @pytest.mark.parametrize('changed', ('source', 'clone', 'collected'))
