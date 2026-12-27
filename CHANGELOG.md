@@ -4,6 +4,18 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed (wrong answer):** a hole of a flat plate cut by a NURBS shell could be given to the wrong piece, and
+  `validate_topology` accepted it, when an edge of the hole was level with a joint of the cut to within the joint's own
+  gap (about 1e-12 m; at most the length tolerance). At a joint the edges end within the tolerance of each other, not at
+  one point; the ray that decides on which side a point lies passed through that gap. Rays are now counted against the
+  closed boundary, or the next ray is used. The same count was wrong in the validation of plane faces with section
+  curves, and in the point queries of NURBS faces trimmed by section curves; both are corrected. Where main refused such
+  a model ("hole is not strictly inside the outer loop") it is now cut.
+  Now refused, where main gave an answer that was not certified: a face with a straight side that passes through the
+  joint of two other sides, and a cut of a NURBS face that passes through a joint of its boundary. The strict audit no
+  longer certifies two plane faces as clear when they cross through a joint. Known limit, as
+  before: a line that touches a section curve exactly at a knot of the shell is not reported as a contact. All other
+  results are unchanged.
 - **Added:** `survey_intersections` now shows, for display only, where a warped four-point plate crosses a flat plate or
   a straight beam, and where a NURBS face crosses a flat plate. The lines are in `loose` under the warped or NURBS face,
   with both faces as owners; a side of a warped plate that lies on a flat one is in the arrangement of that one. They are
