@@ -9,6 +9,9 @@ from dataclasses import replace
 from fractions import Fraction as Q
 from types import SimpleNamespace
 
+import numpy as np
+
+from .branch_predicates import curve_limit
 from .entities import OrientedEdge, EntityRef
 from .errors import GeometryError
 from .nurbs import CurveOnSurface, NurbsCurve, NurbsSurface, _IDENTITY
@@ -155,14 +158,35 @@ def _inside(model, loops, point, clearance=Q(0)):
     answers = []
     for loop in loops:
         curves = [model.edges[e.edge].curve for e in loop]
-        contact = chart_boundary_contact(curves, point, clearance)
+        forward = [e.forward for e in loop]
+        contact = chart_boundary_contact(curves, point, clearance, forward=forward)
         if contact is not False:
             return None
-        answer = contains_chart_curves(curves, point, clearance)
+        answer = contains_chart_curves(curves, point, clearance, forward)
         if answer is None:
             return None
         answers.append(answer)
     return answers[0] and not any(answers[1:])
+
+
+def _plane_passes_joint(ends, position, plane, near):
+    """Whether the plane passes between the true ends of two consecutive boundary edges: ``(curve, t)`` of the one's end
+    and the other's start. Its section then leaves the face there without an event on either edge."""
+    if not any(isinstance(curve, PlaneNurbsCurve) for curve, _t in ends):
+        return False
+    a, b = [tuple(Q(float(x)) for x in vector) for vector in (plane.u_vector, plane.v_vector)]
+    n = (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
+    d = sum(x*Q(float(o)) for x, o in zip(n, plane.origin))
+    if (sum(x*Q(float(p)) for x, p in zip(n, position))-d)**2 > Q(near)**2*sum(x*x for x in n):
+        return False
+    sides = []
+    for curve, t in ends:
+        if isinstance(curve, PlaneNurbsCurve):
+            sides.append(curve_limit(curve, t, n, d).at)
+        else:
+            above = sum(x*y for x, y in zip(n, curve.exact_point(t)))-d
+            sides.append((above > 0)-(above < 0))
+    return sides[0]*sides[1] < 0
 
 
 def fragment_nurbs_plane(model, parent, plane, section, *, source_context=None, coalesce_sections=False,
@@ -211,6 +235,15 @@ def fragment_nurbs_plane(model, parent, plane, section, *, source_context=None, 
                         _straight_event_key(model, source_edge, plane, event)) or key)
                 events_by_edge.setdefault(edge_id, []).append((key, event))
                 events_by_path[path_index].append((key, event))
+    for loop in original if curves else ():
+        for use, following in zip(loop, loop[1:]+loop[:1]):
+            ends = [((model.chart_edge(edge) if hasattr(model, 'chart_edge') else edge).curve, int(last == item.forward))
+                    for item, last in ((use, True), (following, False)) for edge in (context['edges'][item.edge],)]
+            edge = context['edges'][following.edge]
+            position = model.vertex_position(edge.start if following.forward else edge.end)
+            near = 2*model.tolerance.effective_curve_fit_residual(max(1., 2*float(np.linalg.norm(position))))
+            if _plane_passes_joint(ends, position, plane, near):
+                raise GeometryError('section passes between the true ends of two boundary edges at their joint')
     # Bounded-section plate-boundary stations (``('plate', path, plate_edge, k)``): canonical exact roots of the
     # section path against the plate edge's exact chart equation, injected into the path's cut list BEFORE any
     # topology exists. They are not face-boundary events (never added to ``events_by_edge``): they only split

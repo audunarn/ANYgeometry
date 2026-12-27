@@ -19,6 +19,7 @@ one exact solve.
 """
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
@@ -88,6 +89,10 @@ class RuledSupport:
             raise GeometryError("a ruled support needs a ring radius or a slope")
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "slope", slope)
+
+    def numbers(self):
+        """Every number of the support, for :func:`number_bits`."""
+        return *self.origin, *self.axis, *self.radial_direction, self.radius, self.slope
 
     @property
     def circumferential_direction(self):
@@ -200,6 +205,10 @@ class EllipticRuledSupport:
         object.__setattr__(self, "v_vector", v)
         object.__setattr__(self, "axis", axis)
 
+    def numbers(self):
+        """Every number of the support, for :func:`number_bits`."""
+        return *self.origin, *self.u_vector, *self.v_vector, *self.axis
+
     @property
     def radius(self):
         return max(math.sqrt(sum(c * c for c in self.u_vector)), math.sqrt(sum(c * c for c in self.v_vector)))
@@ -310,7 +319,16 @@ class QuadricSupport:
                 raise GeometryError("a general quadric needs a finite 3x3 matrix")
             object.__setattr__(self, "matrix", matrix)
             object.__setattr__(self, "linear", _vec(self.linear, "quadric linear term"))
-            object.__setattr__(self, "constant", float(self.constant))
+        # unused fields too are part of the comparison, and 0 == 0.0: equal supports must be the same to a memo
+        for name in ("matrix", "linear", "u_vector", "v_vector"):
+            object.__setattr__(self, name, tuple(map(float, getattr(self, name))))
+        object.__setattr__(self, "kind", str.__str__(self.kind))        # the text itself, also of an enum
+        object.__setattr__(self, "constant", float(self.constant))
+
+    def numbers(self):
+        """Every number of the support, for :func:`number_bits`."""
+        return (*self.origin, *self.axis, self.radius, self.slope, *self.matrix, *self.linear, self.constant,
+                *self.u_vector, *self.v_vector)
 
     @classmethod
     def from_surface(cls, surface):
@@ -787,8 +805,21 @@ class Plan:
         return self._resultant[other]
 
 
+def number_bits(*supports):
+    """The bits of every number of some supports: what the key of a memo needs beside the supports themselves.
+
+    ``0.0 == -0.0``, so equal supports can differ in the signs of their zeros. Cuts hold the supports of their plan,
+    and such a sign can turn an inverted angle by a whole turn or change the last digit of a decomposition. With these
+    bits in its key a memoised value depends on its own input only, not on the equal supports that the process met
+    before."""
+    values = ()
+    for support in supports:
+        values += support.numbers()
+    return array("d", values).tobytes()
+
+
 @lru_cache(maxsize=512)
-def _cached_plan(first, second):
+def _cached_plan(first, second, bits):
     return Plan(first, _aligned(first, second))
 
 
@@ -814,7 +845,8 @@ def _aligned(first, second):
 
 def get_plan(first, second):
     """The shared :class:`Plan` for a support pair; ``second`` may be a surface or a quadric."""
-    return _cached_plan(first, QuadricSupport.from_surface(second))
+    second = QuadricSupport.from_surface(second)
+    return _cached_plan(first, second, number_bits(first, second))
 
 
 def circle_angles(roots, lower, upper, tolerance=1e-12):

@@ -20,7 +20,7 @@ import numpy as np
 from .branch_algebra import BezierRuledSupport, directrix_of, get_poly_plan
 from .errors import GeometryError
 from .plane_ruled import PlaneRuledSupport
-from .quadric_algebra import QuadricSupport
+from .quadric_algebra import QuadricSupport, number_bits
 from .quadric_curves import (IDENTITY, MODES, _affine, _iadd, _imul, _iscale, _unit_parameters)
 
 _EPS = float(np.finfo(float).eps)
@@ -611,7 +611,7 @@ class BezierQuadricCurve:
             # no least squares. A point off the plane by more than the tolerance never reaches the polish below.
             t = float(self.first.chart_parameter(point))
         else:
-            directrix = directrix_of(self.first)
+            directrix = directrix_of(self.first, number_bits(self.first))
             direction = np.asarray(self.first.direction)
             s = float((point - np.asarray(directrix.origin)) @ directrix.normal / float(directrix.normal @ direction))
             t = directrix.invert_one(point - s * direction)

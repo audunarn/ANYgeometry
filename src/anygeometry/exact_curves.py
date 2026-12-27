@@ -374,6 +374,20 @@ class _CylinderSupport:
     start_angle: float
     sweep_angle: float
 
+    def __post_init__(self):
+        # equal numbers of another type (1 == 1.0) round differently, and equal curves share what memos remember;
+        # np.float64 stays as it is: packets tell it from float. So does a subclass of tuple: NumPy may read other numbers
+        # from it than an iteration gives, and those who certify a curve refuse it.
+        def binary64(value):
+            return value if type(value) in (float, np.float64) else float(value)
+
+        for name in self.__dataclass_fields__:
+            value = getattr(self, name)
+            if name not in ("origin", "axis", "radial_direction"):
+                object.__setattr__(self, name, binary64(value))
+            elif type(value) is tuple:
+                object.__setattr__(self, name, tuple(map(binary64, value)))
+
     @classmethod
     def from_surface(cls, surface):
         if isinstance(surface, cls):
