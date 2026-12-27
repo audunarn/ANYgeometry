@@ -285,9 +285,82 @@ def _source_box(support, box):
 
 def _quad_fan(xyz, side, s, t):
     """Literal bilinear4-node FE map and its derivatives on a centre fan."""
+    # Literal-derived builtin types cannot be replaced through module globals.
+    tuple_kind = ().__class__
+    kind = tuple_kind.__class__
+
+    def integers(values):
+        """One positive denominator and the exact numerators; ``None`` unless normalized exact Fractions."""
+        common = 1
+        for value in values:
+            if kind(value) is not Q:
+                return None
+            try:
+                n, d = value._numerator, value._denominator
+            except AttributeError:
+                return None
+            if kind(n) is not int or kind(d) is not int or d < 1:
+                return None
+            if d & (d-1):                                   # reduced? (a power of two needs no division)
+                x, y = d, n
+                while y:
+                    x, y = y, x % y
+                if x != 1 and x != -1:
+                    return None
+            elif d > 1 and not n & 1:
+                return None
+            if d % common == 0:
+                common = d
+            elif common % d:
+                common *= d
+        return common, [value._numerator*(common//value._denominator) for value in values]
+
+    def product(a, b):
+        values = a[0]*b[0], a[0]*b[1], a[1]*b[0], a[1]*b[1]
+        return min(values), max(values)
+
+    def ordered(intervals):
+        """The endpoints of exact ``(low, high)`` pairs as ``integers``; ``None`` for any other operands."""
+        if any(kind(pair) is not tuple_kind or len(pair) != 2 for pair in intervals):
+            return None
+        exact = integers([value for pair in intervals for value in pair])
+        if exact is None or any(a > b for a, b in zip(exact[1][::2], exact[1][1::2])):
+            return None
+        return exact
+
     corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
     first, last = corners[side], corners[(side+1)%4]
     edge = tuple(interval(t, Q(a), Q(b)) for a, b in zip(first, last))
+    # Integer route. Interval ``add``, ``mul`` and ``scale`` commute with a
+    # positive common scale, so these are the enclosures of the rational
+    # operations below in their original order. Other operands take those.
+    exact = None
+    if (kind(xyz) is tuple_kind and len(xyz) == 4 and all(kind(point) is tuple_kind for point in xyz)
+            and all(kind(x) is float or kind(x) is Q or kind(x) is int for point in xyz for x in point)):
+        exact = ordered((s, t, *edge))
+    if exact is not None:
+        d, (s0, s1, _t0, _t1, a0, a1, b0, b1) = exact
+        d2, one_minus_s, rates = d*d, (d-s1, d-s0), tuple(b-a for a, b in zip(first, last))
+        x, y = product(one_minus_s, (a0, a1)), product(one_minus_s, (b0, b1))
+        xy, ds = product(x, y), ((-a1, -a0), (-b1, -b0))
+        dt = tuple(product(one_minus_s, (r, r)) for r in rates)
+        output, derivative_s, derivative_t = [], [], []
+        for values in zip(*xyz):
+            exact = integers(tuple(map(Q, values)))
+            if exact is None:
+                break
+            e, (a, b, c, h) = exact
+            e *= 4
+            c0, cx, cy, cxy = a+b+c+h, -a+b+c-h, -a-b+c+h, a-b+c-h
+            px, py, pxy = product(x, (cx, cx)), product(y, (cy, cy)), product(xy, (cxy, cxy))
+            output.append(tuple(Q((c0*d2+px[k]+py[k])*d2+pxy[k], e*d2*d2) for k in (0, 1)))
+            px, py = product(y, (cxy, cxy)), product(x, (cxy, cxy))
+            fx, fy = (cx*d2+px[0], cx*d2+px[1]), (cy*d2+py[0], cy*d2+py[1])
+            for target, (rx, ry) in ((derivative_s, ds), (derivative_t, dt)):
+                px, py = product(fx, rx), product(fy, ry)
+                target.append((Q(px[0]+py[0], e*d2*d), Q(px[1]+py[1], e*d2*d)))
+        else:
+            return tuple(output), tuple(derivative_s), tuple(derivative_t)
     reference = tuple(mul((1-s[1], 1-s[0]), x) for x in edge)
     ds = tuple(scale(x, -1) for x in edge)
     dt = tuple(scale((1-s[1], 1-s[0]), Q(b-a)) for a, b in zip(first, last))
@@ -310,6 +383,49 @@ def _source_quad_fan(uv_boxes, boundary, side, s, t, *, corner_hull=False):
     factor. Shared true endpoint symbols make correction endpoints exactly
     zero, so adjacent proof fans have identical bilinear radial maps.
     """
+    # Literal-derived builtin types cannot be replaced through module globals.
+    tuple_kind = ().__class__
+    kind = tuple_kind.__class__
+
+    def integers(values):
+        """One positive denominator and the exact numerators; ``None`` unless normalized exact Fractions."""
+        common = 1
+        for value in values:
+            if kind(value) is not Q:
+                return None
+            try:
+                n, d = value._numerator, value._denominator
+            except AttributeError:
+                return None
+            if kind(n) is not int or kind(d) is not int or d < 1:
+                return None
+            if d & (d-1):                                   # reduced? (a power of two needs no division)
+                x, y = d, n
+                while y:
+                    x, y = y, x % y
+                if x != 1 and x != -1:
+                    return None
+            elif d > 1 and not n & 1:
+                return None
+            if d % common == 0:
+                common = d
+            elif common % d:
+                common *= d
+        return common, [value._numerator*(common//value._denominator) for value in values]
+
+    def product(a, b):
+        values = a[0]*b[0], a[0]*b[1], a[1]*b[0], a[1]*b[1]
+        return min(values), max(values)
+
+    def ordered(intervals):
+        """The endpoints of exact ``(low, high)`` pairs as ``integers``; ``None`` for any other operands."""
+        if any(kind(pair) is not tuple_kind or len(pair) != 2 for pair in intervals):
+            return None
+        exact = integers([value for pair in intervals for value in pair])
+        if exact is None or any(a > b for a, b in zip(exact[1][::2], exact[1][1::2])):
+            return None
+        return exact
+
     corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
     first, last = corners[side], corners[(side+1)%4]
     edge = tuple(interval(t, Q(a), Q(b)) for a, b in zip(first, last))
@@ -317,8 +433,34 @@ def _source_quad_fan(uv_boxes, boundary, side, s, t, *, corner_hull=False):
     reference = tuple(mul(one_minus_s, x) for x in edge)
     derivative_s = tuple(scale(x, -1) for x in edge)
     edge_t = tuple(Q(b-a) for a, b in zip(first, last))
+    # Integer route. Interval ``add``, ``mul`` and ``scale`` commute with a
+    # positive common scale, so these are the enclosures of the rational
+    # operations below in their original order. Other operands take those.
+    exact = [None]
+    if (kind(uv_boxes) is tuple_kind and len(uv_boxes) == 4 and all(kind(point) is tuple_kind for point in uv_boxes)):
+        exact = [ordered((s, t, *edge)), *map(ordered, zip(*uv_boxes))]
     base, base_s, base_reduced_t = [], [], []
-    for a, b, c, d in zip(*uv_boxes):
+    if None not in exact:
+        d, (s0, s1, _t0, _t1, a0, a1, b0, b1) = exact[0]
+        d2, scaled_s = d*d, (d-s1, d-s0)
+        x, y = product(scaled_s, (a0, a1)), product(scaled_s, (b0, b1))
+        xy, (sx, sy) = product(x, y), ((-a1, -a0), (-b1, -b0))
+        rx, ry = (b-a for a, b in zip(first, last))
+        for e, (a0, a1, b0, b1, c0, c1, h0, h1) in exact[1:]:
+            e *= 4
+            centre = a0+b0+c0+h0, a1+b1+c1+h1
+            cx = (b0-a1)+(c0-h1), (b1-a0)+(c1-h0)
+            cy = (c0-b1)+(h0-a1), (c1-b0)+(h1-a0)
+            cxy = (a0+c0)-(b1+h1), (a1+c1)-(b0+h0)
+            px, py, pxy = product(cx, x), product(cy, y), product(cxy, xy)
+            base.append(tuple(Q((centre[k]*d2+px[k]+py[k])*d2+pxy[k], e*d2*d2) for k in (0, 1)))
+            px, py = product(cxy, y), product(cxy, x)
+            fx, fy = (cx[0]*d2+px[0], cx[1]*d2+px[1]), (cy[0]*d2+py[0], cy[1]*d2+py[1])
+            px, py = product(fx, sx), product(fy, sy)
+            base_s.append((Q(px[0]+py[0], e*d2*d), Q(px[1]+py[1], e*d2*d)))
+            px, py = product(fx, (rx, rx)), product(fy, (ry, ry))
+            base_reduced_t.append((Q(px[0]+py[0], e*d2), Q(px[1]+py[1], e*d2)))
+    for a, b, c, d in zip(*uv_boxes) if None in exact else ():
         c0 = scale(add(add(a, b), add(c, d)), Q(1, 4))
         cx = scale(add(sub(b, a), sub(c, d)), Q(1, 4))
         cy = scale(add(sub(c, b), sub(d, a)), Q(1, 4))

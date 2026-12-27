@@ -17,6 +17,12 @@ All notable user-visible changes to ANYgeometry are documented here.
   A selection by area or centroid leaves the face out and names it as undecided in its diagnostics; a command that
   selects in this way is refused.
   Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
+- **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
+  patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element
+  map and the bilinear part of the source map are calculated in integers, and the hull from the controls of the active
+  knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
+  panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
+  less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
   plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,
