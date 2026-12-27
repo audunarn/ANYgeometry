@@ -8,6 +8,51 @@ All notable user-visible changes to ANYgeometry are documented here.
   intersection plan or survey. Each field has its cells, outline, openings, sides, shape and size, what ends inside it, and codes for
   what is not known. Helper cuts and seams within one surface are removed. The module is imported by its own name;
   `import anygeometry` and the planners do not load it, and their results are unchanged. See [Plate fields](docs/PLATE_FIELDS.md).
+- **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
+  when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
+  be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
+  need without members: whole shared edges, and under `CONNECT` one Sheet or a declared joint; the refusal now names what
+  is missing. Faces and edges stay as they are, and a member on a shared edge gets the one attachment that it gets on the
+  edge of an undivided plate. Overlapping faces, faces that meet only at a vertex, and members that touch a NURBS face
+  away from its edges are refused as before. See [General intersection contract](docs/general_intersections.md).
+- **Fixed:** `apply_intersections` on a clone from `clone_prepared_geometry` keeps the clone's source lineage when the
+  plan leaves every face as it was, for example when it only attaches a member to a plate edge.
+  `query_prepared_material_source_transfer` refused such a clone with `no current authenticated immediate source/clone
+  lineage`, so a NURBS plate with a member on its edge could not be meshed. Edges keep their source route only where
+  their definition is identical. The query refuses as before after a plan that changes or replaces a face, with a changed
+  source or clone, after a change inside a caller's transaction, and when a face, such as a cone or an extruded curve, has no
+  complete native definition to compare. A later application or clone of such a clone no longer refuses with `source
+  transport requires committed models` while an earlier source has an open transaction: that source's route is left out,
+  and the query refuses for it. Applications and their geometry are unchanged. See
+  [General intersection contract](docs/general_intersections.md).
+- **New:** a face on a NURBS surface may be trimmed by the intersection curves of two NURBS surfaces together with straight
+  edges of its chart, also with holes. Such a face was refused unless its loop was one closed curve, or its only hole was one
+  in the full chart square. It is checked with certified boxes and rational arithmetic: edges that cross, touch or come
+  closer than the chart tolerance, a hole that is outside or turns the same way as the outer loop, and everything that
+  is not decided, are refused with the reason. `GeometryModel.face_contains_uv` answers for it with exact numbers, and
+  refuses within the chart tolerance of a trim. **Not available yet, and refused with
+  `nurbs_curve_faces.CurveTrimmedFaceUnavailable` (a `GeometryError`):** points and normals of the face, splitting its edges, projection,
+  `measure`, material regions and charts for the mesh, moments, closed shells, sketch planes and intersections. A query
+  of an intersection gives `UNCLASSIFIED`, a survey lists the face as refused, and an audit names it and is never clean.
+  Display, volume cuts, shell details and certified hydrostatics refuse with their own error types, as for other surfaces.
+  A selection by box, area or centroid leaves the face, and a sheet or part that contains it, out and names them as undecided
+  in its diagnostics (`undecided` in the MCP provider's `select`); a command that selects in this way is refused, and so is a
+  selection by distance. Only when the certified bounds of the face are clear of the region asked for by a millionth of the
+  largest coordinate and size involved is the face left out without a word. Volume cuts follow the same margin. By centroid a
+  sheet or part with such a face stays undecided also when the face itself is far away, because its centre depends on the face.
+  Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
+- **Fixed (wrong answer):** a hole of a flat plate cut by a NURBS shell could be given to the wrong piece, and
+  `validate_topology` accepted it, when an edge of the hole was level with a joint of the cut to within the joint's own
+  gap (about 1e-12 m; at most the length tolerance). At a joint the edges end within the tolerance of each other, not at
+  one point; the ray that decides on which side a point lies passed through that gap. Rays are now counted against the
+  closed boundary, or the next ray is used. The same count was wrong in the validation of plane faces with section
+  curves, and in the point queries of NURBS faces trimmed by section curves; both are corrected. Where main refused such
+  a model ("hole is not strictly inside the outer loop") it is now cut.
+  Now refused, where main gave an answer that was not certified: a face with a straight side that passes through the
+  joint of two other sides, and a cut of a NURBS face that passes through a joint of its boundary. The strict audit no
+  longer certifies two plane faces as clear when they cross through a joint. Known limit, as
+  before: a line that touches a section curve exactly at a knot of the shell is not reported as a contact. All other
+  results are unchanged.
 - **Added:** `survey_intersections` now shows, for display only, where a warped four-point plate crosses a flat plate or
   a straight beam, and where a NURBS face crosses a flat plate. The lines are in `loose` under the warped or NURBS face,
   with both faces as owners; a side of a warped plate that lies on a flat one is in the arrangement of that one. They are
@@ -26,6 +71,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
   panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
   less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
+- **Fixed:** the slope of a NURBS x NURBS intersection curve (`chart_derivative` and its bounds) was refused on some segments
+  with "continuous derivative denominator is not separated from zero", although the curve is smooth there, and with it every
+  face trimmed by such a curve. The bounds are now contracted a second time, about the local origin the segment was
+  proved with. Values that were given before are the same bit for bit.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
   plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,

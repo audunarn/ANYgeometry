@@ -205,6 +205,8 @@ def plate_roots(model, plate_face, plane, frame, curve, path_index, check, *, is
     from ._canonical_plate_joint import JointRefused, exact, fine_root
     from .branch_predicates import refine_root, section_roots
     face = model.faces[plate_face]
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     plate_normal, plate_offset = plane_equation(plane)
     tolerance = model.tolerance.effective_length(1.)
     result = []
@@ -357,6 +359,10 @@ def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, clos
     enclosures, bounded subdivision). Failure refuses (typed)."""
     from ._canonical_plate_joint import _fine_world_bounds, local_certificate
     from .plane_section_plate import _box, _line_box_clear, _line_endpoints
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    for operand in (plate, parent):
+        if operand is not None:
+            require_not_curve_trimmed(model, model.faces[operand], 'an intersection')
     tol = Q(float(tolerance))
     face = model.faces[plate]
     segments = []
@@ -416,6 +422,9 @@ def stage_bounded(candidate, plate, parent, qualification, check, edge_draft, so
     from .bounded_cut_cells import (split_edge_at_vertex, complete_tips, extract_plate_cells, split_generated_edge)
     from .prepared_material_source_transfer import _mark_generated_edges
     face = candidate.faces[parent]
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    for operand in (parent, plate):
+        require_not_curve_trimmed(candidate, candidate.faces[operand], 'an intersection')
     if not isinstance(face.surface, NurbsSurface) or (
             face.parameterization is not None and face.parameterization != face.surface):
         return None

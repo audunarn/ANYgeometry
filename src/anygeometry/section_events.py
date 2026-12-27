@@ -301,6 +301,8 @@ def section_section_events(first, second, *, cancellation_check=None):
         lo, hi = context.g2_range()
         if lo > 0 or hi < 0:
             return 'done'
+        if context.sides and other_parameter(context.view.uv(context.s_range, context.x_range)) is False:
+            return 'done'                                       # a crossing at a shared root, clear of ``second``
         if context.view.monotone(context.s_range, context.x_range):
             before, after = context.sign_from, context.sign_to
             if before and after:

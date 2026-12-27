@@ -67,7 +67,7 @@ from .member_arrangements import (MemberAxisArrangement, MemberPointContact,
 from .predicates import IntersectionDimension, IntersectionKind, qualified_plane_plane
 from .serialization import _decision_document as to_dict, _serialized_model_state, _qualified_model_state
 from .structural import ConnectionIntent, Orientation
-from .surfaces import Cone, Cylinder, ExtrudedSurface, Plane
+from .surfaces import CoonsSurface, Cone, Cylinder, ExtrudedSurface, Plane
 from .transactions import AABBChange, ChangeSet, _Announcement
 from .definition_binding import definition_checksum
 
@@ -1018,6 +1018,17 @@ def _synchronize_member_events(arrangements, axes, check):
 def _domain_bounds(domain):
     boxes = [path.curve.bounds() for loop in domain.boundaries for path in loop]
     return np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
+
+
+def _coons_box(surface):
+    """A box that holds a sampled Coons surface: the bilinear surface of its corners, and at each point at most the
+    largest distance of the one pair of sides from their chords plus that of the other pair."""
+    a, b, c, d = corners = np.array((surface.bottom[0], surface.bottom[-1], surface.top[-1], surface.top[0]))
+    def off(side, start, end):         # the ends of left and right may be a rounding away from these corners
+        return np.max(np.abs(side-np.linspace(start, end, len(side))), axis=0)
+    reach = (np.maximum(off(surface.bottom, a, b), off(surface.top, d, c))
+             + np.maximum(off(surface.left, a, d), off(surface.right, b, c)))
+    return np.min(corners, axis=0)-reach, np.max(corners, axis=0)+reach
 
 
 class CoplanarEdgeJoin(str, Enum):
@@ -3197,8 +3208,9 @@ def plan_intersections(model, operands, *, policy, reuse=None, _parallel_control
         # parallel switches refuse identically on the existing-material, bounded and general routes.
         _thread_route('validate_switches')()
     from .bounded_nurbs import handles_bounded, plan_bounded
-    from .intersections import _normalize_operand
+    from .intersections import _normalize_operand, _require_ordinary_operands
     handles = tuple(sorted(set(_normalize_operand(model, value) for value in operands)))
+    _require_ordinary_operands(model, handles)
     effective = _policy(policy)
     mode = resolve_planning_mode(effective)         # once per planning call (ADR-T2 v2 section 1)
     seam = resolve_seam_policy(effective)           # once per planning call (RS-0)
@@ -3333,6 +3345,15 @@ def _prepare_intersections(model, operands, *, policy, route,
             raise
         except GeometryError:
             boundary_only[face_id] = bilinear_boundary(model, face_id)
+    from .nurbs import NurbsSurface
+    # Faces on one identical NURBS surface: no trace between them, but a proof that they need none.
+    neighbours = {}
+    if policy.face_connections:
+        from .existing_material_preparation import neighbour_groups, prove_neighbours
+        neighbours = {face_id: group for group in neighbour_groups(model, [
+            face_id for face_id, domain in domains.items() if type(domain.support) is NurbsSurface])
+            for face_id in group}
+    read_faces = {face_id: model.faces[face_id] for face_id in sorted(faces)} if neighbours else {}
     if getattr(_stages,'in_process',False):
         # Thread route: only audited effective domains reach a stage (otherwise the serial route).
         _stages.admit_domains(domains,boundary_only)
@@ -3489,12 +3510,60 @@ def _prepare_intersections(model, operands, *, policy, route,
                 return path
         return ArrangementPath(value,owners=owners)
 
+    proved_neighbours = set()
+
+    def prove_group(group):
+        """Every pair of the group, also those with boundary boxes apart: a face can lie in the bulge of another.
+        For the same reason a face of another support must be clear of the whole faces, not of their boundary."""
+        def current(step=check):
+            step()
+            if model.revision != revision or any(model.faces.get(face_id) is not face
+                                                 for face_id, face in read_faces.items()):
+                raise GeometryError("geometry changed during intersection planning")
+        prove_neighbours(model, group, policy.intent, current, lambda: current(check_pair))
+        def apart(first, second, tolerance):
+            return bool(np.any(first[1] < second[0]-tolerance) or np.any(second[1] < first[0]-tolerance))
+        def boxes(face_id):
+            """The box of the boundary and one of the whole face, which holds what the surface may be off its edges."""
+            box = domain_bounds[face_id] if face_id in domains else (
+                np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0))
+            low, high = box
+            # The stored surface: a nearly flat Coons face is planned as a plane, but its middle can be further off.
+            # Only on a plane does the boundary box hold the face; a cone can have its apex inside one rim.
+            surface = read_faces[face_id].surface
+            if type(surface) is CoonsSurface and surface.has_boundaries:
+                bounds = _coons_box(surface)
+                low, high = np.minimum(low, bounds[0]), np.maximum(high, bounds[1])
+            elif face_id in domains and type(surface) is not Plane:
+                bounds = np.asarray(model.conservative_face_bounds(face_id))
+                low, high = np.minimum(low, bounds[:3]), np.maximum(high, bounds[3:])
+            residual = model.tolerance.effective_surface_residual(float(np.linalg.norm(high-low)))
+            return box, (low-residual, high+residual)
+        found = {face_id: boxes(face_id) for face_id in read_faces}
+        for face_id in group:
+            for other_id in read_faces:
+                if other_id in group:
+                    continue
+                current()
+                (first, enclosure), (second, other) = found[face_id], found[other_id]
+                tolerance = model.tolerance.effective_length(max(float(np.linalg.norm(hi-lo))
+                                                                 for lo, hi in (first, second)))
+                if not apart(enclosure, other, tolerance) and apart(first, second, tolerance):
+                    raise GeometryError(f"intersection batch face:{face_id}/face:{other_id}: a contact inside the "
+                                        "boundary of a curved NURBS face is not certified")
+
     for first_id, second_id in candidate_face_pairs():
         check()
         first, second = domains[first_id], domains[second_id]
         tolerance = model.tolerance.effective_length(max(lengths[first_id], lengths[second_id]))
         lo1, hi1 = domain_bounds[first_id]; lo2, hi2 = domain_bounds[second_id]
         if np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
+            continue
+        group = neighbours.get(first_id)
+        if group is not None and second_id in group:
+            if group not in proved_neighbours:
+                prove_group(group)
+                proved_neighbours.add(group)
             continue
         check_pair()
         if (first_id,second_id) in existing_pairs:
@@ -4112,6 +4181,14 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
             raise GeometryError("intersection application budget exhausted")
     # REUSE_EXISTING publishes no new topology and keeps its own refusal.
     checked_supports = policy.intent is not ConnectionIntent.REUSE_EXISTING
+    joined = ()
+    if policy.face_connections:
+        from .existing_material_preparation import neighbour_edges
+        planned = {operand.id for operand in plan.operands if operand.kind == "face"}
+        for operand in plan.operands:
+            if operand.kind == "sheet":
+                planned.update(model.face_uses[use].face_id for use in model.sheets[operand.id].face_use_ids)
+        joined = neighbour_edges(model, planned)
     earlier_quadric_edges = quadric_edges(model) if checked_supports else {}
     with model.transaction():
         check()
@@ -4876,6 +4953,8 @@ def _apply_intersections_in_place(model, plan, *, policy, _edge_preimage_draft=N
         if _accept is not None:
             _accept(model)
         check()
+    # Neighbouring NURBS faces: the edges that already join them, as from the faces-only route. Reported, not edited.
+    joint_ids.update(ref.id for edge_id in joined for ref in model.resolve_ref(EntityRef("edge", edge_id)))
     change_set=model.last_change_set
     reused=model.revision == plan.revision
     if outer_journal is not None:
@@ -5046,6 +5125,9 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
     if epoch_native_source is not None and (capture_native_supports(model)!=epoch_native_source or
             capture_native_supports(candidate)!=epoch_native_candidate):
         raise GeometryError('native geometry changed before epoch commit')
+    from .prepared_material_source_transfer import (_prepare_unchanged_face_lineage, _publish_unchanged_face_lineage,
+                                                    _restore_source_lineage)
+    lineage = _prepare_unchanged_face_lineage(model, candidate)
     before = model.revision
     original_faces = set(model.faces)
     covered_faces = {operand.id for operand in plan.operands if operand.kind == "face"}
@@ -5112,10 +5194,12 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
             model._change_hooks=hooks
             if model.revision!=before:
                 announcement=_Announcement(hooks,model._last_change_set)
+        _publish_unchanged_face_lineage(model, lineage)
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
     except BaseException:
         if staged_epoch:
+            _restore_source_lineage(model, lineage)
             for container,contents in saved_containers:
                 if type(container) is list:container[:]=contents
                 else:container.clear();container.update(contents)

@@ -1224,6 +1224,9 @@ def measure(
         raise GeometryError("measure needs one or two entities")
     for reference in refs:
         geometry.entity_ref(reference.kind, reference.id)
+        if reference.kind == "face":
+            from .nurbs_intersection_faces import require_not_curve_trimmed
+            require_not_curve_trimmed(geometry, geometry.faces[reference.id], "a measurement")
     if len(refs) == 1:
         reference = refs[0]
         if quantity == "auto":
