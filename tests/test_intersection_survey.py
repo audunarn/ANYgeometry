@@ -3031,3 +3031,24 @@ def test_a_patch_with_sizes_that_differ_too_much_is_named(knots, far, light, sho
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert [item.reason for item in survey.refused] == ([] if shown else ["sizes in the NURBS face differ too much to be calculated"])
     assert len(loose_curves(survey, first, other)) == shown and named(survey) == [(("face", first), ("face", other))]
+
+
+@pytest.mark.parametrize("stated", [False, True])
+@pytest.mark.parametrize("kind", ["patch", "warped"])
+@pytest.mark.parametrize("thin", [-30, -36])
+def test_a_plate_as_thin_as_a_needle_is_not_taken_for_apart(stated, kind, thin):
+    """The plane by three of its points had a normal without digits, and a face through it was on one side of that one (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, along, up = GeometryModel(), np.array([1024., 1024., 1024. + 1 / 128]), np.array([0., 1024., 0.])
+    corners = model.add_points([tuple(point.tolist()) for point in (0 * along, along, along + up * 2. ** thin)])
+    needle = model.add_face([model.add_line(corners[k], corners[(k + 1) % 3]) for k in range(3)],
+                            surface=ag.Plane(0 * along, along, up) if stated else None)
+    middle, knots = .75 * along + .375 * 2. ** thin * up, (0., 0., 1., 1.)
+    place = lambda i, j, bend=0.: tuple((middle + i * along / 1024 + np.array([bend, -bend, j / 1024])).tolist())
+    if kind == "patch":
+        other = patch_face(model, NurbsSurface(1, 1, knots, knots, tuple((place(i, -1), place(i, 1)) for i in (-1, 1))))
+    else:
+        points = model.add_points([place(-1, -1), place(1, -1), place(1, 1, .01), place(-1, 1)])
+        other = model.add_face([model.add_line(points[k], points[(k + 1) % 4]) for k in range(4)])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert loose_curves(survey, needle, other) or named(survey)

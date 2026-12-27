@@ -123,6 +123,16 @@ class _ExactPlane(NamedTuple):
                           for value, along in zip(point, self.normal)] for point, height in zip(points.tolist(), heights)])
 
 
+def _firm(plane, exact, coordinate):
+    """The plane, or if its vectors are so close to parallel that rounding could turn it by more than 1e-10, the same one with vectors
+    at right angles: by the normal of the ``exact`` one. ``coordinate`` is the largest one that the vectors are differences of."""
+    across = float(np.linalg.norm(np.cross(plane.u_vector, plane.v_vector)) / np.linalg.norm(plane.u_vector))
+    if 2. ** -52 * coordinate <= 1e-10 * across:
+        return plane
+    size = max(map(abs, exact.normal))
+    return replace(plane, v_vector=np.cross([float(Fraction(along, size)) for along in exact.normal], plane.u_vector))
+
+
 @_guarded
 def fitted_plane(domain, stated=False):
     """The plane of a flat plate by three points of its outline that are far apart, and how far the outline is from it. The vectors
@@ -132,16 +142,17 @@ def fitted_plane(domain, stated=False):
     points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
     offsets = points - points[0]
     scale = 2. ** -math.frexp(float(np.max(np.abs(offsets))))[1]                             # exact, and no overflow
-    offsets = offsets * scale
+    offsets, coordinate = offsets * scale, float(np.max(np.abs(points))) * scale
     first = offsets[np.argmax(np.sum(offsets ** 2, axis=1))]
     second = offsets[np.argmax(np.sum(np.cross(first, offsets) ** 2, axis=1))]
     if not stated:
         plane = Plane(points[0], first, second)
+        plane = _firm(plane, _ExactPlane.of(plane), coordinate)
         return plane, _farthest(domain, plane)
     exact = _ExactPlane.of(domain.support)
     three = points[[0, *(int(np.argmax(np.all(offsets == offset, axis=1))) for offset in (first, second))]]
     three = exact.beside(three)
-    plane = Plane(three[0], (three[1] - three[0]) * scale, (three[2] - three[0]) * scale)
+    plane = _firm(Plane(three[0], (three[1] - three[0]) * scale, (three[2] - three[0]) * scale), exact, coordinate)
     return plane, _farthest(domain, exact)
 
 
@@ -181,7 +192,7 @@ def _around(curve):
     corners = np.array([[box[i, 0], box[j, 1], box[k, 2]] for box in boxes for i in (0, 1) for j in (0, 1) for k in (0, 1)])
     if getattr(curve, "plane_record", None) is not None:                                     # it is in this plane
         plane = Plane(*curve.plane_record)
-        corners = corners - np.outer(_heights(corners, plane), plane.normal)
+        corners = _ExactPlane.of(plane).beside(corners)
     return corners.tolist()
 
 

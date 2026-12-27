@@ -150,8 +150,8 @@ parameters, so uneven knots do not matter. A curved side of that trim is replace
 them within 5e-5 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. So does a surface whose sizes differ by
-more than 1e10: its largest coordinate from the size of the face, times its largest weight from the smallest, or its largest knot from the
-shortest interval of knots. The parts of the surface that the face does not use count too. The same goes for a
+more than 1e10: the largest distance of a control point from the origin from the size of the face, times its largest weight from the smallest,
+or its largest knot from the shortest interval of knots or from the interval of parameters that the surface states (`u_range`, `v_range`). The parts of the surface that the face does not use count too. The same goes for a
 calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
 is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
