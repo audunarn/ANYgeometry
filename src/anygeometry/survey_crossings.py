@@ -131,9 +131,22 @@ def _coons(surface):
     coordinate: no farther than a side of one pair and a side of the other are from their chords, together. The sides need not meet
     exactly; the corners are those of the bottom and the top."""
     (a, b), (d, c) = surface.bottom[[0, -1]], surface.top[[0, -1]]
-    bent = [np.max(np.abs(side - np.linspace(*ends, len(side))), axis=0)
-            for side, ends in ((surface.bottom, (a, b)), (surface.top, (d, c)), (surface.left, (a, d)), (surface.right, (b, c)))]
+    bent = [_bent(side, *ends) for side, ends in (
+        (surface.bottom, (a, b)), (surface.top, (d, c)), (surface.left, (a, d)), (surface.right, (b, c)))]
     return np.array((a, b, c, d)), np.maximum(*bent[:2]) + np.maximum(*bent[2:])
+
+
+def _bent(side, start, end):
+    """How far points are from even places on a chord, in each coordinate. Between the ends it is exact: a rounded place on the chord can
+    have the same rounding as the point, which hides the distance."""
+    ends = np.maximum(np.abs(side[0] - start), np.abs(side[-1] - end))
+    last = len(side) - 1
+    if last > 1:
+        chord = [(Fraction(one), Fraction(two) - Fraction(one)) for one, two in zip(start.tolist(), end.tolist())]
+        inner = [max(abs(Fraction(value) - one - along * k / last) for k, value in enumerate(values[1:-1], 1))
+                 for values, (one, along) in zip(side.T.tolist(), chord)]
+        ends = np.maximum(ends, np.array(inner, dtype=float))
+    return ends
 
 
 @_offset
@@ -188,7 +201,7 @@ def coons_box(surface):
     """A box around a Coons surface with sides of its own."""
     with np.errstate(over="ignore", invalid="ignore"):
         corners, room = _coons(surface)
-        return np.min(corners, axis=0) - room, np.max(corners, axis=0) + room
+        return np.nextafter(np.min(corners, axis=0) - room, -np.inf), np.nextafter(np.max(corners, axis=0) + room, np.inf)
 
 
 def _heights(points, plane):
@@ -245,13 +258,39 @@ def patch_joints(domain, loop):
     return joints
 
 
-def only_joined(net, plane, outlines, margin, tolerance, off=0.):
+def _exact_plane(domain, plane, stated):
+    """A plane in exact numbers, and how far the flat plate is from it: the plane that the model states, or else the calculated ``plane``.
+    Every rounding error in that one is in the heights of the corners."""
+    from .arrangement_geometry import LinePath
+    exact = lambda vector: [Fraction(value) for value in np.asarray(vector, dtype=float).tolist()]
+    if stated:
+        one, two = exact(domain.support.u_vector), exact(domain.support.v_vector)
+        normal = [one[k - 2] * two[k - 1] - one[k - 1] * two[k - 2] for k in range(3)]
+        return (exact(domain.support.origin), normal), 0.
+    found, curves = (exact(plane.origin), exact(plane.normal)), [path.curve for loop in domain.boundaries for path in loop]
+    if all(type(curve) is LinePath for curve in curves):
+        return found, _exactly_off([curve.start for curve in curves], *found)
+    largest = max(float(np.max(np.abs(curve.bounds()))) for curve in curves)
+    return found, _farthest(domain, plane) + 1e-14 * largest
+
+
+def _exactly_off(points, origin, normal):
+    """How far the farthest of some points is from a plane in exact numbers; only the last step is rounded."""
+    most = max(abs(sum((Fraction(value) - start) * along for value, start, along in zip(point, origin, normal)))
+               for point in np.asarray(points, dtype=float).tolist())
+    size = max(map(abs, normal))                 # the squares of small numbers could be zero
+    return float(most / size) / math.sqrt(sum(float(value / size) ** 2 for value in normal))
+
+
+def only_joined(net, plane, outlines, margin, tolerance, off, exactly):
     """Whether two plates have one corner, or one edge with its ends, in common in the model, and meet nowhere else: that is a corner
     or a side of the ``net`` of control points of the first, and all the rest of the net is on one side of the plane. ``outlines``
     are ``(edge -> its vertices, vertex -> position, joints)``, with the joints of ``patch_joints``.
 
     A point of the surface is between one of the joint and one of the rest. It is beyond the plane only if it is no farther than a
-    part ``below / rest`` of the way from the joint, and that must be less than a tenth of the tolerance."""
+    part ``below / rest`` of the way from the joint, and that must be less than a tenth of the tolerance. At a shallow angle the last
+    digit of a coordinate decides that, so ``below`` is exact: ``exactly`` is the flat plate, whether its plane is the stated one, and
+    how far the two surfaces that the model states can be from the net and from the outline of the plate."""
     (edges, corners, joints), (others, more, _) = outlines
     shared, common = edges.keys() & others.keys(), corners.keys() & more.keys()
     if not (len(common) == 1 and not shared or len(shared) == 1 and set(edges[min(shared)]) == common):
@@ -266,7 +305,9 @@ def only_joined(net, plane, outlines, margin, tolerance, off=0.):
     if not _one_side(heights[~joint], margin + off):
         return False
     rest = float(np.min(np.abs(heights[~joint]))) - off
-    below = float(np.max(np.abs(heights[joint]))) + off + 1e-15 * float(np.max(np.abs(net - plane.origin)))
+    domain, stated, beside = exactly
+    (origin, normal), flat = _exact_plane(domain, plane, stated)
+    below = _exactly_off(net[joint], origin, normal) + flat + beside
     return below * float(np.linalg.norm(np.ptp(net, axis=(0, 1)))) <= .1 * tolerance * rest
 
 

@@ -2014,6 +2014,57 @@ def test_far_from_the_origin_a_stated_surface_beside_a_shared_edge_is_named(high
     assert crossing < 1e-9 or [set(item.operands) for item in survey.undecided] == [{("face", face), ("face", other)}]
 
 
+@pytest.mark.parametrize("example", ["points far away", "less far", "an origin far away", "the same with one near", "almost parallel vectors"])
+def test_rounding_hides_no_crossing_beside_a_shared_edge(example):
+    """The numbers of two reviews: the calculated distance is zero, or is lost in a subtraction, and the crossing is nanometres from the edge."""
+    model = GeometryModel()
+    if example in ("points far away", "less far"):
+        far, size, wide = (3e6, 400., 7.5) if example == "points far away" else (1e5, 10., 2 ** -8)
+        a, b = np.array([far, 0., 0.]), np.array([far + (.1 if far > 1e6 else .3), 0., size])
+        e, g = b + (0., size, 0.), a + (0., size, 0.)
+        c, d = e + (2 * wide, 0., 0.), g + (wide, 0., 0.)
+        surface, plane = ag.CoonsSurface(np.linspace(a, b, 3), [b, c], [d, c], [a, d]), ag.Plane(tuple(a), tuple(b - a), tuple(g - a))
+    else:
+        w, q, t = 1.3046875, 2. ** -41, 2. ** -13
+        a, b = np.array([0., -q, 0.]), np.array([0., -q, 1.])
+        e, g = b + (w, -w, 0.), a + (w, -w, 0.)
+        c, d = e + (0., 3 * t, 0.), g + (0., t, 0.)
+        surface = ag.CoonsSurface([a, b], [b, c], [d, c], [a, d])
+        plane = {"an origin far away": ag.Plane((-8192., 8192., 0.), (0., 0., 2.), (16384., -16384., 0.)),
+                 "the same with one near": ag.Plane((-1., 1., 0.), (0., 0., 2.), (16384., -16384., 0.)),
+                 "almost parallel vectors": ag.Plane((0., 0., 0.), (1., -1., 4096.), (1., -1., 4096. + 2 ** -9))}[example]
+    va, vb, vc, vd, ve, vg = model.add_points([tuple(map(float, point)) for point in (a, b, c, d, e, g)])
+    shared = model.add_line(va, vb)
+    face = model.add_face([shared, model.add_line(vb, vc), model.add_line(vc, vd), model.add_line(vd, va)], surface=surface)
+    other = model.add_face([shared, model.add_line(vb, ve), model.add_line(ve, vg), model.add_line(vg, va)], surface=plane)
+    assert model.validate_topology() == ()
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [set(item.operands) for item in survey.undecided] == [{("face", face), ("face", other)}]
+
+
+def test_an_ordinary_warped_plate_beside_a_flat_one_needs_no_name():
+    """The allowance for rounding names nothing on a model of ordinary size and place."""
+    for far, warp in ((0., .02), (150., .05), (1000., .5)):
+        for sides in (False, True):
+            model = GeometryModel()
+            points = np.array([(0., 0., 0.), (5., 0., 0.), (5., 4., warp), (0., 4., 2 * warp)]) + far
+            face = coons_plate(model, points, points) if sides else four_points(model, [tuple(q) for q in points.tolist()])
+            face = 1 if face is None else face
+            edge = model.faces[face].loop[0].edge; first, last = model.edges[edge].start, model.edges[edge].end
+            more = model.add_points([tuple((np.array(at) + far).tolist()) for at in ((5., -4., 0.), (0., -4., 0.))])
+            model.add_face([edge, model.add_line(last, more[0]), model.add_line(more[0], more[1]), model.add_line(more[1], first)],
+                           surface=ag.Plane((far, far, far), (1., 0., 0.), (0., 1., 0.)))
+            assert survey_intersections(model, operands(model), policy=POLICY).undecided == ()
+
+
+def test_the_box_of_a_stated_surface_allows_for_rounding():
+    """The numbers of a review: the point in the middle is a quarter of the last digit out of the samples."""
+    from anygeometry.survey_crossings import coons_box
+    far = 6e6; r = float(np.spacing(far))
+    a, b, c, d = np.array([(far - r, 0., 0.), (far, 800., 0.), (far, 800., 800.), (far, 0., 800.)])
+    assert coons_box(ag.CoonsSurface(np.linspace(a, b, 3), [b, c], [d, c], np.linspace(a, d, 3)))[1][0] > far
+
+
 def test_two_warped_plates_of_which_one_has_another_stated_surface_have_the_same_margin():
     model = GeometryModel()
     points = np.array([(0., 0., 0.), (1., 0., 0.), (1., 1., .2), (0., 1., 0.)])

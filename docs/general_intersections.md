@@ -143,7 +143,8 @@ the tolerance of the model. If the two differ by more than the rounding of the c
 of the length tolerance where that is less), or if such a Coons surface has uneven points on a side, or a corner of a flat one points
 inwards (it can then fold out of its outline), nothing of the
 table above is calculated or drawn for this plate: each warped or NURBS face near it if it is flat, and each face and beam near it if it
-is warped, is named in `refused` with it. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.
+is warped, is named in `refused` with it. A warped plate with uneven points on a side has no known surface at all, and is in
+`refused` alone. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.
 Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
 is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
 

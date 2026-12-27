@@ -241,9 +241,12 @@ def _survey(model, faces, members, policy, seam_policy, session):
             if other not in planes:
                 planes[other] = fitted_plane(domains[other])
             (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
-            off += beside.get(face, 0.) + beside.get(other, 0.)          # only rounding, but a shallow angle makes more of it
+            stated = isinstance(model.faces[other].surface, Plane)       # ``beside`` is from this plane then
+            exactly = domains[other], stated, beside.get(face, 0.) + (0. if stated else beside.get(other, 0.))
+            off += beside.get(face, 0.) + beside.get(other, 0.)
             margin = pair_margin(*both, tolerance)
-            if certainly_apart(net, plane, *both, tolerance, off) or only_joined(net, plane, joint, margin, tolerance, off):
+            if certainly_apart(net, plane, *both, tolerance, off) or only_joined(
+                    net, plane, joint, margin, tolerance, off, exactly):
                 return
             check()
             if not off <= shown_within(margin, tolerance):
