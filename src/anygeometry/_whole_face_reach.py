@@ -16,9 +16,7 @@ error (of the knot insertion, the halving, the projection and the products). The
 
 Known limits. A model may hold edges that lie off their surface by the accepted surface tolerance (at most 1e-6 m). A face
 taken as enclosed is held by its edges alone, so its surface can be that much outside; that is not counted. A profile or
-rail that touches itself between its ends counts as open. ``strict_audit`` uses only :func:`whole_box`, to find its pairs:
-where its own predicate then calls a pair disjoint (a beam at a face with a single rim, or anything at such an extruded
-face) the audit can still be clean, although the planner refuses the pair.
+rail that touches itself between its ends counts as open.
 """
 from __future__ import annotations
 
@@ -369,6 +367,20 @@ def whole_box(support, loops, tolerance):
     """The box of what :func:`beyond_edges` finds, else ``None``."""
     found = beyond_edges(support, loops, tolerance)
     return None if found is None else _curves_box(*found)
+
+
+def clear(model, keys, distance):
+    """Whether two entities ``(kind, id)`` that meet nowhere near their edges are apart as a whole: proved, or no face among
+    them is one of :func:`beyond_edges`."""
+    bodies, whole = [], False
+    for kind, item in keys:
+        face = model.faces[item] if kind == "face" else None
+        loops = [[(freeze_edge(model, item), True)]] if face is None else model_loops(model, face)
+        body = None if face is None or isinstance(face.surface, NurbsSurface) else (
+            ruled_body if isinstance(face.surface, RuledSurface) else bulging_body)(face.surface, loops, distance)
+        whole = whole or body is not None
+        bodies.append(body or curves_body([curve for loop in loops for curve, _forward in loop], face and face.surface))
+    return not whole or apart(*bodies, distance)
 
 
 def ruled_body(surface, loops, tolerance):

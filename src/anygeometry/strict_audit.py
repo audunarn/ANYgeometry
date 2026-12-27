@@ -2898,7 +2898,7 @@ class _StrictAuditState:
                     "edge_face_pair_certificate_incomplete",
                 )
             if result.kind is IntersectionKind.DISJOINT:
-                return _PairClassification(True)
+                return self._disjoint(edge_key, face_key)
             witnesses = _component_witnesses(result)
             if result.dimension is IntersectionDimension.POINT:
                 relationship = "touch" if result.kind is IntersectionKind.TOUCH_POINT else "crossing"
@@ -3283,6 +3283,15 @@ class _StrictAuditState:
             )
         return _PairClassification(True)
 
+    def _disjoint(self, first_key: SpatialKey, second_key: SpatialKey) -> _PairClassification:
+        """No common point was found; a face that goes on past its edges has to be proved apart as a whole too."""
+        from ._whole_face_reach import clear
+        distance = self.tolerance.effective_length(max(
+            float(np.linalg.norm(np.subtract(box.maximum, box.minimum))) for box in map(self.bounds, (first_key, second_key))))
+        if clear(self.model, (first_key, second_key), distance):
+            return _PairClassification(True)
+        return self.unclassified(first_key, second_key, "face_interior_past_its_edges_not_proved_apart")
+
     def classify_face_face(
         self, first_key: SpatialKey, second_key: SpatialKey
     ) -> _PairClassification:
@@ -3358,7 +3367,7 @@ class _StrictAuditState:
                     "curved_face_pair_certificate_incomplete",
                 )
             if qualified.kind is IntersectionKind.DISJOINT:
-                return _PairClassification(True)
+                return self._disjoint(first_key, second_key)
             witnesses = _component_witnesses(qualified)
             if (
                 qualified.dimension is IntersectionDimension.CURVE

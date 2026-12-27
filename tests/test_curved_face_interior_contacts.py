@@ -776,12 +776,20 @@ def test_the_partition_sees_the_wall_above_a_single_rim(name):
     assert box[2] <= 0. and box[5] >= 2.
 
 
-@pytest.mark.parametrize("name", ["cylinder", "cone between its rim and its base"])
-def test_the_strict_audit_sees_a_plate_through_the_wall_above_a_single_rim(name):
+@pytest.mark.parametrize("name", [*ROUND, "cap"])
+@pytest.mark.parametrize("other, clear", [
+    (wall, False), (lambda model: beam(model, (.2, .1, 1), (3, .1, 1.1)), False),
+    (lambda model: beam(model, (.5, 0, 1.2), (3, 0, -.25)), False),
+    (lambda model: plate(model, (1.01, 0, .5), (2, 0, .5), (2, 0, 1.5), (1.01, 0, 1.5)), True),
+    (lambda model: beam(model, (1.01, 0, .5), (1.01, .1, 1.5)), True)])
+def test_the_strict_audit_sees_the_wall_above_a_single_rim(name, other, clear):
     model = GeometryModel()
-    one_rim(model, name, arcs(model, *((.5, 2.) if "cone" in name else (1., 0.))))
-    wall(model)
-    assert not strict_audit(model).clean
+    if name == "cap":
+        model.add_face(arcs(model, 1., 0.), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+    else:
+        one_rim(model, name, arcs(model, *((.5, 2.) if "cone" in name else (1., 0.))))
+    other(model)
+    assert strict_audit(model).clean is clear
 
 
 @pytest.mark.parametrize("name", ROUND)
