@@ -136,9 +136,11 @@ them within 1e-4 of the size of the face for certain, and samples, or the bound 
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
 calculation that fails: two that lie almost in one plane, two that are so nearly parallel where they cross that the rounding of
-coordinates (or a stated surface that is beside the outline by as little) could move the line or contact by more than 1e-4 of the size, a
+coordinates (or a stated surface that is beside the outline by as little) could move the line, one of its ends or the contact by more than 1e-4 of the size (the end moves far
+where the line meets a side at a small angle, and in the middle of a line a notch can do the same), a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
-is not the one of its outline, or an overflow.
+is not the one of its outline, or an overflow. A place within the length tolerance of a side of the flat plate is on that side, as in
+the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
 the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, 1.4e-14 for sides of

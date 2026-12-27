@@ -2144,6 +2144,62 @@ def test_a_line_that_rounding_removes_or_makes_shorter_is_refused(example):
     assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
 
 
+@pytest.mark.parametrize("example", ["warped aside", "flat aside", "patch", "notch"])
+def test_a_line_that_moves_with_a_side_of_the_flat_plate_is_refused(example):
+    """The numbers of a review: a stated surface that is beside the outline in the plane of the other moved the end of a line by
+    1.2 mm and more; and a line below a notch, .6 m wide, was drawn although the stated surfaces cross above its edge."""
+    from anygeometry.nurbs import NurbsSurface
+    model, far, q = GeometryModel(), 7000. if example == "notch" else 5000., 6e-11
+    if example == "notch":
+        ring = np.array([(far + x, y, .02 * (y - .5 + 2e-9) * (1 + .1 * x)) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))])
+        first = coons_plate(model, ring, ring - (0, 0, 9e-11))
+        v = model.add_points([(far + x, y, 0.) for x, y in ((-.1, 0.), (1.1, 0.), (1.1, 1.), (.8, 1.), (.8, .5), (.2, .5), (.2, 1.), (-.1, 1.))])
+        other = model.add_face([model.add_line(v[i], v[(i + 1) % 8]) for i in range(8)])
+    else:
+        ring = np.array([(far + x, 5e-8 * (x - .2) + .1 * (x - .5) * z, z) for x, z in ((0, -.5), (1, -.5), (1, .5), (0, .5))])
+        flat = np.array([(far + x, y, 0.) for x, y in ((-.1, 0.), (1.1, 0.), (1.1, 1.), (-.1, 1.))])
+        if example == "patch":
+            a, b, c, d = (tuple(point) for point in ring.tolist())
+            first = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), ((a, d), (b, c))))
+        else:
+            first = coons_plate(model, ring, ring - (0, q, 0)) if example == "warped aside" else four_points(model, ring.tolist())
+        other = four_points(model, flat.tolist()) if example == "warped aside" else coons_plate(model, flat, flat + (0, q, 0))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+@pytest.mark.parametrize("numbers, edges, over", [
+    ((.021, .009, .018, .024), (.74, .94), 3e-4), ((-.019, .019, .004, .022), (.22, .42), 2e-4), ((.022, .019, -.051, -.053), (.65, .85), 5e-7),
+    ((-.03, -.043, .044, -.025), (.5, .7), 1e-7)])
+def test_the_cuts_of_a_curve_of_points_are_all_found_and_exact(numbers, edges, over):
+    """A curve was drawn over a notch that it is above for up to 3 % of its length: a piece without a cut could be 1 % off its
+    parabola. Where a cut was found, it was exact to the slack only across the curve: .37 mm at a small angle."""
+    from anygeometry.survey_crossings import _Outline, _sampled_cuts
+    wave = lambda at: sum(k * np.sin((i + 1) * np.pi * at + i) for i, k in enumerate(numbers))
+    at = np.linspace(*edges, 200001)
+    top = float(np.max(wave(at)))
+    height = lambda at: wave(at) - top + over
+    (low, high), above = edges, height(at) > 0
+    corners = np.array([(-1, -1), (2, -1), (2, 1), (high, 1), (high, 0), (low, 0), (low, 1), (-1, 1)], dtype=float)
+    outline = _Outline([(0, one, two, None) for one, two in zip(corners, np.roll(corners, -1, axis=0))], 1e-9)
+    cuts = _sampled_cuts(lambda at: ((np.stack((at, height(at)), axis=1), outline),), 2, 1e-6, lambda: None)
+    wanted = at[np.flatnonzero(above[1:] != above[:-1])].tolist() + [edge for edge, there in zip(edges, above[[0, -1]]) if there]
+    assert len(wanted) >= 2 and all(np.min(np.abs(cuts - place), initial=1.) < 5e-6 for place in wanted)
+
+
+def test_the_points_of_an_outline_are_compared_near_the_plate():
+    """The numbers of a review: 7.1107e-11 beside the stated surface, and 7.1074e-11 allowed; the rounding at 5 km took 3e-13 away."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.survey_crossings import sides_offset
+    far = 5000.; r = np.spacing(far)
+    a = np.array([far, far, 0.]); b = a + (1., .375, 0.); c, d = b + (0., 1., 0.), a + (0., 1., 0.)
+    model = GeometryModel()
+    v = model.add_points([tuple(point.tolist()) for point in (a, (a + b) / 2 + (4 * r, -82 * r, 0.), b, c, d)])
+    surface = ag.CoonsSurface([a, b], [b, c], [d, c], [a, d])
+    face = model.add_face([model.add_line(v[i], v[(i + 1) % 5]) for i in range(5)], surface=surface)
+    assert sides_offset(MaterialDomain.from_model(model, face), surface) >= 7.11074e-11
+
+
 @pytest.mark.parametrize("patch", [False, True])
 def test_a_line_that_leaves_at_a_small_angle_or_at_a_corner_is_drawn(patch):
     """The quick look at its ends leaves a doubt, and the calculation with the plate moved to both sides takes it away."""
@@ -2160,7 +2216,7 @@ def test_a_line_that_leaves_at_a_small_angle_or_at_a_corner_is_drawn(patch):
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(survey_crossings, "_is_steady", lambda *given: tried.append(steady(*given)) or tried[-1])
             survey = survey_intersections(model, operands(model), policy=POLICY)
-        assert survey.refused == () and len(loose_curves(survey, first, other)) >= 1 and tried == [True, True], (low, high, tried)
+        assert survey.refused == () and len(loose_curves(survey, first, other)) >= 1 and len(tried) in (2, 8) and all(tried), (low, high, tried)
 
 
 def test_a_line_beside_a_side_or_a_fold_of_a_patch_is_drawn():

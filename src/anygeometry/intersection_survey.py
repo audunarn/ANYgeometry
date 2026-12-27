@@ -26,7 +26,7 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). The line between them is not checked,
   and that nothing is missing is not claimed. A pair whose calculation or check fails is in ``refused``, with what was found.
   So is a pair that is so nearly parallel where it crosses that the rounding of coordinates, or a difference between a
-  stated surface and an outline that counts as rounding, could move the line or contact by more than 1e-4 of the size.
+  stated surface and an outline that counts as rounding, could move the line, one of its ends or the contact by more than 1e-4 of the size.
   A pair of these kinds is named in neither only if it is certainly apart: the boxes of the two do not meet, or all corners
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but those of one corner
   or one edge that both have in the model are, and nothing is beyond the plate but at that joint (``only_joined``). A beam along an edge of a warped plate is not named either.
