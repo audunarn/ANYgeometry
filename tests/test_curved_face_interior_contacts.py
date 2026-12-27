@@ -6,7 +6,7 @@ import pytest
 
 from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, apply_intersections, plan_intersections,
                          survey_intersections)
-from anygeometry._whole_face_reach import WORK_LIMIT, apart, coons_extent, curves_body, nurbs_body
+from anygeometry._whole_face_reach import WORK_LIMIT, Body, apart, coons_extent, curves_body, nurbs_body
 from anygeometry.arrangement_geometry import LinePath, freeze_edge
 from anygeometry.component_partition import _certified_face_bound
 from anygeometry.errors import GeometryError
@@ -418,6 +418,46 @@ def test_a_box_at_the_apex_of_a_small_cone_far_away_is_refused():
 def test_the_hull_of_an_arc_counts_what_cancels_in_it():
     arc = EllipticArc((-1e16, 0, 1), (1e16, 0, 0), (0, 1e8, 0), 0., 1e-8)
     assert curves_body([arc]).error > .125                       # its middle is at x = -0.125; all corners round to x = 0
+
+
+def test_a_box_at_the_ridge_of_a_ruled_roof_is_refused():
+    model = GeometryModel()
+    points, a, b = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)], (.25, .5, 2.), (.75, .5, 2.)
+    corner = model.add_points(points)
+    face = model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                          surface=RuledSurface(np.array(points + points[:1]), np.array([a, b, b, a, a])))
+    plate(model, (.45, .4, 1.95), (.55, .4, 1.95), (.55, .6, 1.95), (.45, .6, 1.95))
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}, a RuledSurface"):
+        plan_volume_cut(model, BoxVolume((.4, .4, 1.9), (.6, .6, 2.1)))
+
+
+def test_a_box_beyond_the_trim_of_an_open_ruled_surface_is_kept():
+    model = GeometryModel()
+    surface = RuledSurface(np.array([(0., 0., 0.), (1., 0., 0.)]), np.array([(0., 1., 0.), (1e-7, 1., 0.)]))
+    corner = model.add_points([tuple(map(float, surface.evaluate(u, v))) for u, v in ((.1, .2), (.9, .2), (.9, .4), (.1, .4))])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)], surface=surface)
+    flat = plate(model, (-.1, .95, 0), (.1, .95, 0), (.1, 1.05, 0), (-.1, 1.05, 0))
+    assert plan_volume_cut(model, BoxVolume((-.2, .9, -.1), (.2, 1.1, .1))).operand_faces == (flat,)
+
+
+def test_shells_of_many_pieces_are_proved_apart():
+    loops = lambda surface: [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ends)), True) for ends in (
+        ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.)))]]
+    surfaces = shell(size=1., degree=2, count=60, height=1.), shell(size=.1, degree=2, count=60, height=0., up=.5, corner=(.45, .45))
+    bodies = [nurbs_body(surface, loops(surface)) for surface in surfaces]
+    assert apart(*bodies, 0.) and apart(*bodies[::-1], 0.)
+
+
+def test_a_shell_does_not_keep_the_pieces_of_all_its_neighbours():
+    surface = shell(degree=2, count=3)
+    body = nurbs_body(surface, [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ends)), True) for ends in (
+        ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.)))]])
+    begin = body.error
+    for u in np.linspace(.05, .95, 24):
+        for v in np.linspace(.05, .95, 24):
+            x, y, z = surface.evaluate(u, v)
+            assert apart(body, Body([[(x + a, y + b, z + 2e-3) for a in (0, 1e-3) for b in (0, 1e-3)]]), 0.)
+    assert len(body.points) < 3 * 4096 and body.error < 100 * begin
 
 
 def test_a_box_at_the_tip_of_a_ruled_surface_is_refused():

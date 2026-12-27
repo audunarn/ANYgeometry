@@ -16,6 +16,7 @@ error (of the knot insertion, the halving, the projection and the products). The
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -28,6 +29,7 @@ from .surfaces import Cone, Cylinder, Plane
 #: not proved apart. A pair that cannot be proved takes about 0.2 s.
 WORK_LIMIT = 32768
 _FIRST_LIMIT = 1 << 22
+_KEPT = 4096                                            # halves of cells kept for the next neighbour
 _EPS = 2.0 ** -52
 _AXES = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))      # a tuple: the planning capture refuses arrays here
 _ARC_STEP = math.pi / 32
@@ -61,6 +63,9 @@ class Body:
     def halves(self, cells):
         return None
 
+    def forget(self):
+        """Drop the halves kept from earlier proofs when they have become many."""
+
 
 class _NurbsBody(Body):
     """The Bezier pieces of a NURBS surface over a box of its chart."""
@@ -86,6 +91,13 @@ class _NurbsBody(Body):
         self.net_error = 16 * _EPS * passes * largest
         self.children = np.full(len(self.grid), -1)
         self._publish(None)
+        self._start = self.net_error, self.lowest, self.error
+
+    def forget(self):
+        if len(self.points) - self.first > _KEPT:
+            self.grid, self.points = self.grid[:self.first].copy(), self.points[:self.first].copy()
+            self.children = np.full(self.first, -1)
+            self.net_error, self.lowest, self.error = self._start
 
     def _publish(self, new):
         """Project the cells (all, or ``new`` added ones) and bound the error of every projected corner."""
@@ -220,6 +232,8 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
 
 def _turn(curve, origin, frame):
     """The angle a curve goes round an axis; ``None`` when it passes too near to tell."""
+    if isinstance(curve, EllipticArc):                      # from the axis on, so that a far place costs no digits
+        curve, origin = replace(curve, center=tuple(np.asarray(curve.center) - origin)), np.zeros(3)
     for count in (1, 16, 256):
         total, moved = 0., float(np.max(np.abs(frame) @ _arc_moves(curve)))
         for start, end, corners in _pieces(curve, count):
@@ -271,6 +285,21 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
                 (tuple(support.axis),), across)
 
 
+def ruled_body(surface):
+    """The whole :class:`Body` of a sampled ruled surface when a face on it can end on something else than its edges,
+    else ``None``.
+
+    Where all steps of both boundaries go forward along one direction, no two of the straight lines meet but in a tip,
+    and there the trim has a corner; so every line of the face ends on its edges. On a closed surface, or one with its
+    boundary folded to a ridge, a loop can go round and leave the other end open."""
+    sides = np.asarray(surface.first_boundary, dtype=float), np.asarray(surface.second_boundary, dtype=float)
+    steps = np.concatenate([np.diff(side, axis=0) for side in sides])
+    along = steps @ np.sum(steps, axis=0)
+    if np.all((along > 1e-12 * np.linalg.norm(steps, axis=1) * np.linalg.norm(np.sum(steps, axis=0))) | ~np.any(steps, axis=1)):
+        return None
+    return Body(np.stack((sides[0][:-1], sides[0][1:], sides[1][:-1], sides[1][1:]), axis=1))
+
+
 def curves_body(curves, support=None):
     """The hull of some curves: of the edges of a face on ``support``, or of one edge."""
     directions = []
@@ -302,12 +331,19 @@ def apart(first, second, distance, poll=lambda: None):
     """Whether two bodies are proved to be more than ``distance`` apart."""
     if not (first.usable and second.usable):
         return False
-    if first.first * second.first > _FIRST_LIMIT:
-        return False
+    first.forget(), second.forget()
     reach = distance * (1 + 1e-12) + first.error + second.error + 16 * _EPS * (first.scale + second.scale)
     (low, high), (from_, to) = (
         (body.points[:body.first].min(axis=1), body.points[:body.first].max(axis=1)) for body in (first, second))
-    one, two = np.nonzero(~np.any((from_[None] - high[:, None] > reach) | (low[:, None] - to[None] > reach), axis=2))
+    ones = np.flatnonzero(~np.any((from_.min(axis=0) - high > reach) | (low - to.max(axis=0) > reach), axis=1))
+    if not len(ones):
+        return True
+    twos = np.flatnonzero(~np.any((low[ones].min(axis=0) - to > reach) | (from_ - high[ones].max(axis=0) > reach), axis=1))
+    if len(ones) * len(twos) > _FIRST_LIMIT:
+        return False
+    one, two = np.nonzero(~np.any((from_[None, twos] - high[ones, None] > reach) | (low[ones, None] - to[None, twos] > reach),
+                                  axis=2))
+    one, two = ones[one], twos[two]
     fixed = np.array([*_AXES, *first.directions, *second.directions])
     fixed = fixed[np.linalg.norm(fixed, axis=1) > 0]
     work = 0

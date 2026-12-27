@@ -250,8 +250,8 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
 def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: float) -> bool:
     """Whether a face whose edges stay clear of the box is proved clear of it as a whole.
 
-    The edges enclose a face on a plane, a cylinder, an extruded or a ruled surface without a tip, and one with two
-    opposite straight sides. A NURBS surface, a cone with its apex and a patch between four curves can bulge past them."""
+    The edges enclose a face on a plane, a cylinder, an extruded or an open ruled surface, and one with two opposite
+    straight sides. A closed ruled surface, a NURBS surface, a cone with its apex and a patch between four curves can bulge past them."""
 
     from . import _whole_face_reach as reach
     from .surfaces import Cone, CoonsSurface, ExtrudedSurface, RuledSurface
@@ -261,13 +261,6 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
     surface = face.surface
     if surface is None or isinstance(surface, (Plane, Cylinder, ExtrudedSurface)):
         return True
-    if isinstance(surface, RuledSurface):
-        # Its straight lines end on edges, or in the tip where one boundary is a point: that need not be an edge.
-        sizes = [float(np.max(np.ptp(side, axis=0))) for side in (surface.first_boundary, surface.second_boundary)]
-        tips = [volume.local(side) for side, size in zip((surface.first_boundary, surface.second_boundary), sizes)
-                if size <= max(tolerance, 1e-6 * max(sizes))]
-        return not tips or not volume.reaches((np.min([extent[0], *(tip.min(axis=0) for tip in tips)], axis=0),
-                                               np.max([extent[1], *(tip.max(axis=0) for tip in tips)], axis=0)), tolerance)
     try:
         if isinstance(surface, CoonsSurface):
             low, high = extent
@@ -276,10 +269,10 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
                 return True                            # two pairs of sides, less the corners: never further off
             extent = reach.coons_extent(model, face, volume.local)
             return (extent is not None and not volume.reaches(extent, tolerance)) or _planar_coons(model, face_id, surface)
-        if not isinstance(surface, (Cone, NurbsSurface)):
+        if not isinstance(surface, (Cone, NurbsSurface, RuledSurface)):
             return False
-        loops = reach.model_loops(model, face)
-        body = reach.bulging_body(surface, loops, tolerance, boxed=False)
+        body = reach.ruled_body(surface) if isinstance(surface, RuledSurface) else reach.bulging_body(
+            surface, reach.model_loops(model, face), tolerance, boxed=False)
         if body is None:
             return True
         low, high = volume.lower, volume.upper
