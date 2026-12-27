@@ -22,6 +22,8 @@ from _planning_numpy_profile_contract import numpy_profile_test
 from _planning_platform_contract import windows_owned_test
 
 SPECIAL = ('branch_predicates', 'intersection_chart', 'nurbs_curve_faces', 'nurbs_section_faces')
+# These hold classes that the ledger refuses, which does no harm as long as no planning process loads the module.
+REFUSED = {'marine_prism': {'WetPrism'}, 'survey_crossings': {'_Arc', '_ExactPlane'}}
 LOAD_ALL = '''
 import importlib, pkgutil, sys
 import anygeometry
@@ -117,13 +119,13 @@ def test_the_parallel_planner_runs_with_every_module_loaded_in_the_calling_proce
 
 
 def test_no_class_adds_annotations_that_the_ledger_refuses():
-    # the ledger knows _BranchConstants by name and owner (_TRUSTED_IMAGE_STORES); no planning process loads WetPrism
+    # the ledger knows _BranchConstants by name and owner (_TRUSTED_IMAGE_STORES)
     truncated, classes = fresh(REFUSED_CLASSES)
-    assert not truncated and set(classes) <= {'_BranchConstants', 'WetPrism'}
+    assert not truncated and set(classes) <= {'_BranchConstants'}.union(*REFUSED.values())
 
 
 def test_an_ordinary_plan_does_not_load_what_only_special_routes_need():
-    assert fresh(SMALL_PLAN, ' '.join(SPECIAL)) == [[], [], 2]
+    assert fresh(SMALL_PLAN, ' '.join((*SPECIAL, *REFUSED))) == [[], [], 2]
 
 
 def test_the_ends_of_a_section_curve_behave_as_the_tuples_they_were():
