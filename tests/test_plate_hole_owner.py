@@ -570,6 +570,107 @@ def test_a_cut_through_two_joints_is_refused_not_left_out(level, pieces):
             fragment_nurbs_plane(model, face, plane, section)
 
 
+def test_a_line_that_touches_the_tip_of_a_crease_is_refused():
+    """The side from (0.05, 0) to (-0.05, 0) touches the section y = abs(x)/4 at its tip, the root two arcs share."""
+    z = .7
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
+    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+
+    def build(corners, holes=()):
+        whole = PlaneNurbsCurve.from_plane(plane, support)
+        left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
+        model = GeometryModel()
+        rows = [(oriented(whole, left), left), (None, right), *((None, (x, y, z)) for x, y in corners)]
+        closed_face(model, plane, rows, [[(None, (x, y, z)) for x, y in hole] for hole in holes])
+        return model
+    with pytest.raises(GeometryError, match='not certified disjoint'):
+        build([(.55, -.1), (.05, 0.), (-.05, 0.), (-.55, -.1)])
+    assert build([(.55, -.1), (.05, -.01), (-.05, -.01), (-.55, -.1)]).validate_topology() == ()
+    # a line that passes between the root and the arcs' limits, but not on the segment: as many boxes as main
+    beside = build([(.55, -.1), (-.55, -.1)], [[(.1, 2.**-70), (.2, 2.**-70), (.15, -.02)]])
+    assert boxes(beside.validate_topology) == ((), 376)
+
+
+@pytest.mark.parametrize('height,valid', ((0., False), (-1e-6, True)))
+def test_a_line_that_touches_a_joint_of_a_crease_is_refused(height, valid):
+    """The tip of the crease is a joint of two edges now; the same touch by a straight side."""
+    z = .7
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
+    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+    whole = PlaneNurbsCurve.from_plane(plane, support)
+    left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
+    whole, model = oriented(whole, left), GeometryModel()
+    rows = [(whole.subcurve(0., .5), left), (whole.subcurve(.5, 1.), (0., 0., z)), (None, right),
+            *((None, (x, y, z)) for x, y in ((.55, -.1), (.05, height), (-.05, height), (-.55, -.1)))]
+    if valid:
+        closed_face(model, plane, rows)
+        assert model.validate_topology() == ()
+    else:
+        with pytest.raises(GeometryError, match='clear of the joint'):
+            closed_face(model, plane, rows)
+
+
+def test_a_hole_with_a_corner_at_a_joint_is_refused():
+    z = .7
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .5, 1., 1.), tuple(tuple(
+        (v-.5, abs(v-.5)/4, square+abs(v-.5)) for v in (0., .5, 1.)) for square in (0., 0., 1.)))
+    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+    whole = PlaneNurbsCurve.from_plane(plane, support)
+    left, right = sorted((tuple(whole.evaluate(t)) for t in (0., 1.)), key=lambda p: p[0])
+    whole, model = oriented(whole, left), GeometryModel()
+    rows = [(whole.subcurve(0., .5), left), (whole.subcurve(.5, 1.), (0., 0., z)), (None, right),
+            (None, (.55, -.1, z)), (None, (-.55, -.1, z))]
+    with pytest.raises(GeometryError, match='clear of the joint|not strictly inside'):
+        closed_face(model, plane, rows, [[(None, (x, y, z)) for x, y in ((0., 0.), (.05, -.05), (-.05, -.05))]])
+        problems = model.validate_topology()
+        if problems:
+            raise GeometryError('; '.join(problems))
+
+
+def test_a_crossing_beside_an_arc_join_keeps_an_exact_interval():
+    """A sub-curve that starts 1.9e-17 before a join: the crossing beside the join is not reported at its start alone."""
+    from anygeometry.section_events import section_section_events
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .25, .5, 1., 1.), tuple(tuple(
+        (u, v-.25, square+v) for v in (0., .25, .5, 1.)) for u, square in ((0., 0.), (.5, 0.), (1., 1.))))
+    section = PlaneNurbsCurve.from_plane(Plane((0., 0., .7), (1., 0., 0.), (0., 1., 0.)), support).subcurve(1/3, 1.)
+    trim = PlaneNurbsCurve.from_plane(Plane((0., -8.1699145616551e-21, 0.), (1., 0., 0.), (0., 0., 1.)), support)
+    (event,) = section_section_events(section, trim)
+    low, high = event.section_interval
+    assert type(low) is type(high) is Q and low < high
+
+
+def test_the_piece_that_closes_a_joint_belongs_to_the_boundary():
+    from anygeometry.nurbs_plane_arrangement import _inside
+    model, face, _support = saddle_rectangle((.5, .9), .5, 1e-10)
+    loops, point = (model.faces[face].loop,), (Q(1, 2)+Q(1, 10**12), Q(1, 2))
+    assert _inside(model, loops, point) is True
+    assert _inside(model, loops, point, Q(1, 10**11)) is None
+    assert _inside(model, loops, (Q(1, 2)+Q(1, 10**10), Q(1, 2)), Q(1, 10**11)) is True
+
+
+@pytest.mark.parametrize('shift', (0., 1207959552.))
+def test_the_cut_through_two_joints_does_not_depend_on_the_planes_origin(shift):
+    """The plane 3 y = 2 z passes the joints at y = 4/11 and 4/9 of z = x y + 1/2; main returned the face uncut."""
+    from anygeometry.nurbs_plane_arrangement import fragment_nurbs_plane
+    from anygeometry.plane_nurbs import plane_nurbs_section
+    support = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+        (u, v, u*v+.5) for v in (0., 1.)) for u in (0., 1.)))
+    at, gap, low, high = lambda p: (p[0], p[1], p[0]*p[1]+.5), 1e-10, 4/11, 4/9
+    line = lambda a, b: CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), (a, b)))
+    side = lambda x, y: oriented(PlaneNurbsCurve.from_plane(Plane((x, 0., 0.), (0., 1., 0.), (0., 0., 1.)), support), at((x, y)))
+    up, down = side(.375, 0.), side(.125, 1.)
+    model = GeometryModel()
+    face = closed_face(model, support, [
+        (line((.125, .25), (.375, .25)), at((.125, .25))), (up.subcurve(.25, high-gap), at((.375, .25))),
+        (up.subcurve(high+gap, .75), at((.375, high))), (line((.375, .75), (.125, .75)), at((.375, .75))),
+        (down.subcurve(.25, 1.-low-gap), at((.125, .75))), (down.subcurve(1.-low+gap, .75), at((.125, low)))])
+    plane = Plane((0., 2.*shift, 3.*shift), (1., 0., 0.), (0., 2., 3.))
+    with pytest.raises(GeometryError, match='at their joint'):
+        fragment_nurbs_plane(model, face, plane, plane_nurbs_section(plane, support))
+
+
 def test_the_validator_decides_when_every_ray_passes_a_joint():
     """The circle, a small part of it replaced by its chord, with a joint 2e-10 beside each of the eight rays from the
     centre. The edges meet exactly; the hole starts at the centre."""

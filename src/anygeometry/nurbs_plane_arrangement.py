@@ -157,10 +157,11 @@ def _inside(model, loops, point, clearance=Q(0)):
     answers = []
     for loop in loops:
         curves = [model.edges[e.edge].curve for e in loop]
-        contact = chart_boundary_contact(curves, point, clearance)
+        forward = [e.forward for e in loop]
+        contact = chart_boundary_contact(curves, point, clearance, forward=forward)
         if contact is not False:
             return None
-        answer = contains_chart_curves(curves, point, clearance, [e.forward for e in loop])
+        answer = contains_chart_curves(curves, point, clearance, forward)
         if answer is None:
             return None
         answers.append(answer)
@@ -170,13 +171,13 @@ def _inside(model, loops, point, clearance=Q(0)):
 def _plane_passes_joint(ends, position, plane, near):
     """Whether the plane passes between the true ends of two consecutive boundary edges: ``(curve, t)`` of the one's end
     and the other's start. Its section then leaves the face there without an event on either edge."""
-    normal = np.cross(plane.u_vector, plane.v_vector)
-    height = float((np.asarray(position, dtype=float)-plane.origin) @ normal)
-    if abs(height) > near*float(np.linalg.norm(normal)) or not any(isinstance(c, PlaneNurbsCurve) for c, _t in ends):
+    if not any(isinstance(curve, PlaneNurbsCurve) for curve, _t in ends):
         return False
     a, b = [tuple(Q(float(x)) for x in vector) for vector in (plane.u_vector, plane.v_vector)]
     n = (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
     d = sum(x*Q(float(o)) for x, o in zip(n, plane.origin))
+    if (sum(x*Q(float(p)) for x, p in zip(n, position))-d)**2 > Q(near)**2*sum(x*x for x in n):
+        return False
     sides = []
     for curve, t in ends:
         if isinstance(curve, PlaneNurbsCurve):

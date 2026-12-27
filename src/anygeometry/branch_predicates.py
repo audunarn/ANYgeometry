@@ -43,7 +43,7 @@ from typing import Callable, NamedTuple
 import numpy as np
 
 from .errors import GeometryError
-from .plane_nurbs import PlaneNurbsNotCertified, charge_box, charge_split, depth_limit, sub_patches_of
+from .plane_nurbs import CURRENT_WORK, PlaneNurbsNotCertified, charge_box, charge_split, depth_limit, sub_patches_of
 from .support_curves import PlaneNurbsCurve, _de_casteljau, _split_at
 
 MAX_DEPTH = 48
@@ -351,6 +351,16 @@ class _Arc:
         low, high = max(x_range[0], x0 + shift[0]), min(x_range[1], x1 + shift[1])
         return (low, high) if low <= high else x_range
 
+    def beside_limit(self, k, count, a, b, s_from, s_to, sign_from, sign_to, depth):
+        """The ``_Context`` of a bit between an arc's limit and its root, in a box of the bit's own size."""
+        token = CURRENT_WORK.set(None)                          # not charged: see ``_uncharged_done``
+        try:
+            s_range = min(s_from, s_to), max(s_from, s_to)
+            x_range = self.mean_value_x(s_range, self.x_box)
+        finally:
+            CURRENT_WORK.reset(token)
+        return _Context(self, k, count, a, b, s_from, s_to, s_range, x_range, sign_from, sign_to, depth)
+
     def column(self, coefficients, s):
         """Coefficients along x of ``coefficients`` on the line s = const (exact)."""
         a, b = self.u_box if self.slicing == 0 else self.v_box
@@ -586,14 +596,14 @@ def joint_crossings(ends, height, along):
             yield (end.side * start.side < 0, *found)
 
 
-def closing_crossings(ends, height, along):
+def closing_crossings(ends, height, along, clear=0):
     """How many of the straight pieces that close a loop at its joints a ray meets, or ``None`` when undecided.
-    ``along(point)`` is positive ahead of the ray's origin."""
+    ``along(point)`` is positive ahead of the ray's origin; a crossing within ``clear`` of it is undecided."""
     count = 0
     for decided, low, high in joint_crossings(ends, height, along):
-        if high < 0:
+        if high < -clear:
             continue
-        if low <= 0 or not decided:
+        if low <= clear or not decided:
             return None
         count += 1
     return count
@@ -621,6 +631,18 @@ class _Limit(NamedTuple):
             yield self.view.uv(*self.view.root_bracket(self.root, (self.view.x_box[1] - self.view.x_box[0]) / 2 ** 60))
         if self.root is None or not self.at:
             yield self.view.uv(*self.view.point_rect(self.s))
+
+
+def _uncharged_done(classify, context) -> bool:
+    """Whether ``classify`` settles the bit beside an arc's limit from its first box, which is not charged: the bit is
+    no part of the ordinary walk and rarely matters. Anything else is left to the walk, which charges."""
+    token = CURRENT_WORK.set(None)
+    try:
+        return classify(context) == "done"
+    except PlaneNurbsNotCertified:
+        return False
+    finally:
+        CURRENT_WORK.reset(token)
 
 
 def _limit(view, s, tau, second) -> _Limit:
@@ -669,14 +691,14 @@ def _engine(curve, n, d, classify, max_depth, patches=None):
         # signs of h at the piece ends on C* itself (the zero at s, or the end root outside the gap):
         # the true root is not C*(s0) when s0 lies inside the gap (review B1-P4a round 2)
         start_, end_ = _limit(view, s_a, tau0, False), _limit(view, s_b, tau1, True)
+        # the bit between the root and the arc's limit, where the two are not on one side: the curve passes there, or
+        # it meets G2 = 0 at a root shared with the next arc (at the curve's own ends that is the joint's matter)
         walks = [(s_a, s_b, start_.sign, end_.sign)]
-        if start_.side * start_.sign < 0:                       # the curve passes between the root and the arc's limit
-            walks.insert(0, (start_.out, s_a, start_.side, start_.sign))
-        elif last is not None and last.side * start_.side < 0:  # it passes at the root itself
-            walks.insert(0, (start_.out, s_a, 0, start_.sign))
+        if start_.at != start_.sign and (start_.at or first is not None):
+            walks.insert(0, (start_.out, s_a, start_.at, start_.sign))
+        if end_.at != end_.sign and (end_.at or k != pieces[-1][0]):
+            walks.append((s_b, end_.out, end_.sign, end_.at))
         first, last = first or start_, end_
-        if end_.side * end_.sign < 0:
-            walks.append((s_b, end_.out, end_.sign, end_.side))
         # depth is measured against the arc: a piece of a short sub-curve starts deep (an undecided
         # tiny piece is then reported or refused at once instead of being split as a full tree)
         stack = []
@@ -685,6 +707,10 @@ def _engine(curve, n, d, classify, max_depth, patches=None):
             start = 0
             while start < max_depth - 1 and width * 2 ** (start + 1) <= span:
                 start += 1
+            if s_from != s_a or s_to != s_b:
+                context = view.beside_limit(k, count, a, b, s_from, s_to, sign_from, sign_to, start)
+                if _uncharged_done(classify, context):
+                    continue
             stack.append((s_from, s_to, sign_from, sign_to, start, None))
         while stack:
             s_from, s_to, sign_from, sign_to, depth, parent = stack.pop()
@@ -759,7 +785,8 @@ class _Context:
         # the bit between an arc's limit and its root has no parameter of its own: the curve passes it between the
         # last parameters before the limit and the limit itself, whose point is the root
         if self.beyond_limit():
-            values = (1 - Fraction(1, 2 ** MAX_DEPTH), 1) if min(values) >= 1 else (0, Fraction(1, 2 ** MAX_DEPTH))
+            bit = Fraction(1, 2 ** MAX_DEPTH)
+            values = (1 - bit, Fraction(1)) if min(values) >= 1 else (Fraction(0), bit)
             limits = [((self.k + tau) / self.count - self.a) / (self.b - self.a) for tau in values]
             return max(Fraction(0), min(limits)), min(Fraction(1), max(limits))
         values = [((self.k + tau) / self.count - self.a) / (self.b - self.a) for tau in values]
@@ -918,7 +945,6 @@ def attempt(action, charged=lambda result: True):
     without them. ``action`` keeps what it learns to itself: only its result may reach the caller."""
     from collections import ChainMap
     from copy import copy
-    from .plane_nurbs import CURRENT_WORK
     from .section_audit import Work
     work = CURRENT_WORK.get()
     if work is None:

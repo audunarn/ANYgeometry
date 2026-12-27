@@ -495,7 +495,8 @@ def _crossings(model, loop, point, direction, frame, tolerance):
                     return None
                 if along > 0:
                     count += 1
-    closing = closing_crossings(ends, height, lambda p: sum(x * y for x, y in zip(ahead, p)) - origin)
+    closing = closing_crossings(ends, height, lambda p: sum(x * y for x, y in zip(ahead, p)) - origin,
+                                Fraction(tolerance))
     return None if closing is None else count + closing
 
 
@@ -520,7 +521,7 @@ def _inside(model, loop, point, frame, tolerance):
 
 def _segments_through_joints(model, loops, plane):
     """``(joint's loop, its first edge, segment's loop, segment)`` where a straight edge may pass between the true ends
-    of two other edges: it then crosses the boundary there without crossing any edge."""
+    of two other edges, or through one of them: it then meets the boundary there without crossing any edge."""
     from .branch_predicates import curve_limit, joint_crossing, point_end, world_end
     m = _cross(_exact(plane.u_vector), _exact(plane.v_vector))
     lines = [(index, item, *_edge_points(model, item, plane)) for index, loop in enumerate(loops) for item in loop
@@ -549,7 +550,8 @@ def _segments_through_joints(model, loops, plane):
                 for use, last in pair:
                     curve = model.edges[use.edge].curve
                     if isinstance(curve, PlaneNurbsCurve):
-                        ends.append(world_end(curve_limit(curve, int(last == use.forward), n, d)))
+                        limit = curve_limit(curve, int(last == use.forward), n, d)
+                        ends.append(world_end(limit)._replace(side=limit.at))
                     else:
                         corner = [Fraction(value) for value in _edge_points(model, use, plane)[last]]
                         ends.append(point_end(corner, height(corner)))
