@@ -761,17 +761,53 @@ def test_a_box_at_the_wall_above_a_single_rim_is_refused(name):
         plan_volume_cut(model, BoxVolume((x - .1, -.1, .9), (x + .1, .1, 1.1)))
 
 
-@pytest.mark.parametrize("name", ["cylinder", "cone between its rim and its base"])
-def test_the_partition_and_the_audit_see_the_wall_above_a_single_rim(name):
-    model = GeometryModel()
-    z, r = (2., .5) if "cone" in name else (0., 1.)
+def arcs(model, r, z):
+    """The audit does not know the exact ellipses of ``ring``."""
     corner = model.add_points([(r, 0, z), (0, r, z), (-r, 0, z), (0, -r, z)])
     middle = model.add_points([(a * r * .5 ** .5, b * r * .5 ** .5, z) for a, b in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
-    face = one_rim(model, name, [model.add_arc(corner[i], middle[i], corner[(i + 1) % 4]) for i in range(4)])
+    return [model.add_arc(corner[i], middle[i], corner[(i + 1) % 4]) for i in range(4)]
+
+
+@pytest.mark.parametrize("name", ["cylinder", "cone between its rim and its base"])
+def test_the_partition_sees_the_wall_above_a_single_rim(name):
+    model = GeometryModel()
+    face = one_rim(model, name, arcs(model, *((.5, 2.) if "cone" in name else (1., 0.))))
     box = _certified_face_bound(model, face, {use.edge for use in model.faces[face].loop})
     assert box[2] <= 0. and box[5] >= 2.
+
+
+@pytest.mark.parametrize("name", ["cylinder", "cone between its rim and its base"])
+def test_the_strict_audit_sees_a_plate_through_the_wall_above_a_single_rim(name):
+    model = GeometryModel()
+    one_rim(model, name, arcs(model, *((.5, 2.) if "cone" in name else (1., 0.))))
     wall(model)
     assert not strict_audit(model).clean
+
+
+@pytest.mark.parametrize("name", ROUND)
+def test_a_beam_whose_box_meets_that_of_a_tilted_single_rim_is_refused(name):
+    model = GeometryModel()
+    surface = ROUND[name][0]()
+    if "cone" in name:
+        one_rim(model, name)
+        beam(model, (.5, .1, 2.), (.75, .3, .5))
+    else:                                               # the rim is lowest where the beam lies on the wall
+        axes = (0, 0, .4), (1, 0, -5 / 13), (0, 1, 0)
+        rim = [EllipticArc(*axes, i * math.pi / 2, math.pi / 2) for i in range(4)]
+        corner = model.add_points([tuple(map(float, arc.evaluate(0.))) for arc in rim])
+        model.add_face([model.add_curve(corner[i], corner[(i + 1) % 4], arc) for i, arc in enumerate(rim)], surface=surface)
+        beam(model, (12 / 13, 5 / 13, .30), (12 / 13, 5 / 13, .95))
+    with pytest.raises(GeometryError):
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert survey_intersections(model, operands(model), policy=POLICY).refused
+
+
+def test_the_base_of_a_very_long_cone_is_not_dropped():
+    from anygeometry._whole_face_reach import beyond_edges
+    height = 2e14
+    rim = [EllipticArc((0, 0, height), (.5, 0, 0), (0, .5, 0), i * math.pi / 2, math.pi / 2) for i in range(4)]
+    ends, _tip = beyond_edges(Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., .5, height), [[(arc, True) for arc in rim]], 1e-9)
+    assert min(end.bounds()[0][2] for end in ends) <= 0.
 
 
 @pytest.mark.parametrize("name", ["cylinder", "extruded ellipse", "extruded half ellipse"])
@@ -792,7 +828,7 @@ def test_the_edges_of_an_ordinary_pipe_enclose_it(name, low, high):
     assert beyond_edges(surface, rims[:1], 1e-9) is not None
 
 
-@pytest.mark.parametrize("gap, height, at", [(1e-9, 2., 0.), (0., 2e-6, 1e9)])
+@pytest.mark.parametrize("gap, height, at", [(1e-9, 2., 0.), (0., 2e-6, 1e9), (0., 1e-5, 2. ** 34)])
 def test_a_ruled_pipe_with_a_seam_or_far_away_is_judged_whole(gap, height, at):
     model = GeometryModel()
     points = [(at, 0., 0.), (at + 4., 0., 0.), (at + 4., 4., 0.), (at, 4., 0.)]
@@ -805,7 +841,27 @@ def test_a_ruled_pipe_with_a_seam_or_far_away_is_judged_whole(gap, height, at):
         plan_volume_cut(model, BoxVolume((at + 1.8, -.2, .6 * middle), (at + 2.2, .2, 1.4 * middle)))
 
 
+@pytest.mark.parametrize("tapered", [False, True])
+def test_a_box_beside_a_panel_on_one_side_of_a_ruled_pipe_is_kept(tapered):
+    model = GeometryModel()
+    rail = np.array([(0., 0., 0.), (4., 0., 0.), (4., 4., 0.), (0., 4., 0.), (0., 0., 0.)])
+    corner = model.add_points([(1, 0, 0), (3, 0, 0), (3, 0, 1), (1, 0, 1)])
+    model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                   surface=RuledSurface(rail, rail + np.outer((4, 4, 5, 5, 4) if tapered else (4,) * 5, (0, 0, 1.))))
+    flat = plate(model, (1.9, -.1, 2), (2.1, -.1, 2), (2.1, .1, 2), (1.9, .1, 2))
+    assert plan_volume_cut(model, BoxVolume((1.8, -.2, 1.8), (2.2, .2, 2.2))).operand_faces == (flat,)
+
+
 # ---------------------------------------------------------------------- the budget of the caller
+def test_a_pair_whose_edge_boxes_meet_is_charged_once():
+    model = GeometryModel()
+    cap(model)
+    plate(model, (1.1, .5, -.1), (.5, 1.1, -.1), (.5, 1.1, 1.1), (1.1, .5, 1.1))
+    for limit in ({"max_candidate_pairs": 1}, {"max_predicates": 3}):
+        policy = IntersectionBatchPolicy(ConnectionIntent.CONNECT, **limit)
+        assert plan_intersections(model, operands(model), policy=policy).arrangements == ()
+
+
 @pytest.mark.parametrize("curved", ["cone", "shell"])
 def test_a_distant_pair_is_charged_once(curved):
     model = GeometryModel()
