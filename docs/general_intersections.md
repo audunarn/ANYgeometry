@@ -211,6 +211,37 @@ independently mutable mesh-attempt copy after verifying both checksums.
 Ordinary clones, document loading and edits require fresh classification.
 Consumers use these owner APIs to avoid arranging prepared descendants again.
 
+A clone from `clone_prepared_geometry` also holds a live source route for
+`query_prepared_material_source_transfer`. `apply_intersections` carries it when
+the plan leaves every face, the edges and vertices of every face, their tags and
+groups, all sheets and all native supports identical and the source is unchanged,
+as when it only attaches a member to a plate edge. Other edges keep their route only with an identical
+definition. (A plan of the bounded NURBS route, which splits faces, carries its
+own face and edge mapping.) After any other plan that changes the clone, and
+after a change inside a caller's transaction, the route is stale and the query
+refuses; a plan that changes nothing leaves it as it was. The route is also stale
+when an earlier split is part of it, and when the clone or that source has a face
+whose native definition is not captured completely (for example a cone, a Bezier
+extrusion or a face with a separate parameterization), since a change of it could
+not be seen. A source with an open transaction counts as changed when a prepared
+clone is cloned, split or prepared again: its route is dropped. Change hooks can run before the route is carried; it is current when
+`apply_intersections` returns, unless a hook has edited the source or the clone.
+
+Faces on one identical NURBS surface, such as a shell plate divided along its
+stiffeners, are never cut by each other. The planner proves instead that they
+only touch along whole shared edges: exactly, in the parameters of the surface,
+for every pair of such faces as soon as two of them are close; each pair counts
+as a candidate pair. This holds alone and together with members, also when faces
+of other surfaces are planned too. Plates and NURBS faces without any member are
+still planned by the bounded route, which refuses such faces. CONNECT needs each of
+the faces in a Sheet and a declared joint where a shared edge joins two Sheets.
+Refused are faces that overlap, meet only at a vertex (four panels round one
+point), or store the shared edge twice. A face of another surface is refused too
+when the boundaries are apart but the boxes round the whole surfaces are not, as
+for a plate through the bulge of the shell. The shared edges are among the `joint_edges` of
+the application. The number of pairs grows with the square of the number of
+faces: 20 strips take some 15 s, 40 strips some 100 s, with and without members.
+
 Single-pair Member CONNECT and IMPRINT plans use the same arrangement engine
 for every qualified occurrence and material interval. CONTACT_ONLY and
 KEEP_DISCONNECTED preserve topology and retain all qualified relations.

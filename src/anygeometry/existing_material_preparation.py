@@ -47,31 +47,97 @@ def is_existing_plan(plan):
     return _entry(plan) is not None
 
 
+def _nurbs_support(model, face_id):
+    """The NURBS surface that is the face's own chart, or None outside this family."""
+    from .nurbs_sweep_chart import has_sweep_chart, chart_model
+    face = model.faces[face_id]
+    if has_sweep_chart(face):
+        support = chart_model(model, face_id).support
+    else:
+        support = face.surface
+        if face.parameterization is not None and face.parameterization is not support:
+            return None
+    return support if type(support) is NurbsSurface else None
+
+
 def eligible(model, handles):
     """Geometric family selection only; this grants no preparation authority."""
-    from .nurbs_sweep_chart import has_sweep_chart, chart_model
     if len(handles) < 2 or any(h.kind != 'face' or h.id not in model.faces for h in handles):
         return False
     supports = []
     for h in handles:
-        face = model.faces[h.id]
-        if has_sweep_chart(face):
-            support = chart_model(model, h.id).support
-        else:
-            support = face.surface
-            if face.parameterization is not None and face.parameterization is not support:
-                return False
-        if type(support) is not NurbsSurface:
+        support = _nurbs_support(model, h.id)
+        if support is None:
             return False
         supports.append(support)
     return len({definition_checksum(support) for support in supports}) == 1
 
 
+def neighbour_groups(model, face_ids):
+    """The given faces that share one identical NURBS surface with another of them, grouped by that surface."""
+    supports = [(face_id, support) for face_id in sorted(face_ids)
+                if (support := _nurbs_support(model, face_id)) is not None]
+    groups = {}
+    if len(supports) > 1:
+        for face_id, support in supports:
+            groups.setdefault(definition_checksum(support), []).append(face_id)
+    return tuple(tuple(group) for group in groups.values() if len(group) > 1)
+
+
+def prove_neighbours(model, group, intent, check, check_pair):
+    """Prove that the faces of one group need no new trace, or refuse.
+
+    This is the proof of :func:`try_plan_existing` for each pair of the group: the interiors are disjoint and every
+    contact is one current shared edge or vertex, under the same Sheet rule. The general planner uses it when other
+    operands (members, faces of other surfaces) are planned too. ``check`` is charged for each step, ``check_pair`` for
+    each pair.
+    """
+    from .same_support_material_relation import _query_material_pair
+    from .section_audit import Work
+    token = CURRENT_WORK.set(Work()) if CURRENT_WORK.get() is None else None
+    try:
+        shared = set()
+        for first, second in combinations(group, 2):
+            contacts = []
+            check_pair()
+            try:
+                if not _query_material_pair(model, model.handle('face', first), model.handle('face', second),
+                                            contact_ledger=contacts, _tick_hook=check):
+                    raise GeometryError('existing material pair overlaps or is outside the proved strict arrangement')
+            except GeometryError as error:
+                raise GeometryError(f'intersection batch face:{first}/face:{second}: {error}') from error
+            shared.update(row[1] for row in contacts if row[0] == 'edge')
+        _sheet_rule(model, group, shared, intent)
+    finally:
+        if token is not None:
+            CURRENT_WORK.reset(token)
+
+
+def neighbour_edges(model, face_ids):
+    """The edges that join faces of one group (see :func:`neighbour_groups`)."""
+    joined = set()
+    for group in neighbour_groups(model, face_ids):
+        seen = set()
+        for face_id in group:
+            face = model.faces[face_id]
+            own = {use.edge for loop in (face.loop, *face.holes) for use in loop}
+            joined |= seen & own
+            seen |= own
+    return joined
+
+
 def _ownership(model, handles, shared, intent):
+    allowed_attachments, allowed_junctions = _sheet_rule(model, [h.id for h in handles], shared, intent)
+    if model.members or set(model.attachments)-allowed_attachments or set(model.junctions)-allowed_junctions:
+        raise GeometryError('existing material reference remapping is not qualified')
+
+
+def _sheet_rule(model, face_ids, shared, intent):
+    """Refuse a face or a shared edge without its Sheet declarations; return the attachments and junctions of these."""
     from .plane_split import _qualify_sheet_ownership
     from .joint_edges import query_joint_edge
-    for h in handles:
-        owned = _qualify_sheet_ownership(model, h.id)
+    for face_id in face_ids:
+        owned = _qualify_sheet_ownership(model, face_id)
         if intent is ConnectionIntent.CONNECT and not owned:
             raise GeometryError('existing material CONNECT requires current Sheet ownership')
     allowed_attachments, allowed_junctions = set(), set()
@@ -84,8 +150,7 @@ def _ownership(model, handles, shared, intent):
             for handle in joint.junctions:
                 allowed_junctions.add(handle.id)
                 allowed_attachments.update(model.junctions[handle.id].attachment_ids)
-    if model.members or set(model.attachments)-allowed_attachments or set(model.junctions)-allowed_junctions:
-        raise GeometryError('existing material reference remapping is not qualified')
+    return allowed_attachments, allowed_junctions
 
 
 def try_plan_existing(model, handles, policy, *, stored_policy=None):

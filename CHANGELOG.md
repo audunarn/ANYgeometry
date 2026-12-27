@@ -4,6 +4,23 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
+  when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
+  be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
+  need without members: whole shared edges, and under `CONNECT` one Sheet or a declared joint; the refusal now names what
+  is missing. Faces and edges stay as they are, and a member on a shared edge gets the one attachment that it gets on the
+  edge of an undivided plate. Overlapping faces, faces that meet only at a vertex, and members that touch a NURBS face
+  away from its edges are refused as before. See [General intersection contract](docs/general_intersections.md).
+- **Fixed:** `apply_intersections` on a clone from `clone_prepared_geometry` keeps the clone's source lineage when the
+  plan leaves every face as it was, for example when it only attaches a member to a plate edge.
+  `query_prepared_material_source_transfer` refused such a clone with `no current authenticated immediate source/clone
+  lineage`, so a NURBS plate with a member on its edge could not be meshed. Edges keep their source route only where
+  their definition is identical. The query refuses as before after a plan that changes or replaces a face, with a changed
+  source or clone, after a change inside a caller's transaction, and when a face, such as a cone or an extruded curve, has no
+  complete native definition to compare. A later application or clone of such a clone no longer refuses with `source
+  transport requires committed models` while an earlier source has an open transaction: that source's route is left out,
+  and the query refuses for it. Applications and their geometry are unchanged. See
+  [General intersection contract](docs/general_intersections.md).
 - **New:** a face on a NURBS surface may be trimmed by the intersection curves of two NURBS surfaces together with straight
   edges of its chart, also with holes. Such a face was refused unless its loop was one closed curve, or its only hole was one
   in the full chart square. It is checked with certified boxes and rational arithmetic: edges that cross, touch or come

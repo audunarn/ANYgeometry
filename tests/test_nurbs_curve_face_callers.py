@@ -865,6 +865,7 @@ MODULE_KNOWN = names("""
     cleaner_diagnostics.diagnose_geometry curved_intersections.edge_clear_of_face
     curved_intersections.qualified_curve_face curved_intersections.qualified_face_face
     curves.has_certified_boundary curves.has_in_plane_curves existing_material_preparation.eligible
+    existing_material_preparation.neighbour_edges existing_material_preparation.neighbour_groups
     existing_material_preparation.try_plan_existing extruded_supports.extruded_support
     face_moments.has_hole_directions face_moments.winding_with_outer in_plane_curves.chart_box
     interchange.face_support_for_interchange interior_edges.validate_interior_edges
@@ -913,7 +914,8 @@ MODULE_OTHERS = names("""
     cylinder_ruling_batch.query_cylinder_ruling_batch
     cylinder_ruling_batch.validate_cylinder_ruling_batch_binding display_tessellation.display_rounding_allowance
     display_tessellation.edge_display_samples display_tessellation.face_display_mesh
-    existing_material_preparation.apply_existing face_moments.face_moments face_moments.shell_moments
+    existing_material_preparation.apply_existing existing_material_preparation.prove_neighbours
+    face_moments.face_moments face_moments.shell_moments
     floating_envelope.build_envelope floating_envelope.planar_boundary_vertex_ids floating_overlap.overlap_area
     floating_overlap.overlap_polygon hydrostatics.float_free_trim hydrostatics.gz_curve
     hydrostatics.hydrostatic_table in_plane_curves.certified_boundary in_plane_curves.local_plane
@@ -1316,6 +1318,7 @@ READERS = list(readers())
 HARMLESS = names("""
     _straight_face_contacts._patch_corners _translational_pairs._sweep batch_intersections._authored_rectangles
     bounded_cut_cells._boundary_edges cleaner._polygon_data curves.has_certified_boundary curves.has_in_plane_curves
+    existing_material_preparation.neighbour_edges
     extruded_supports.extruded_support face_measures._loops face_moments._chart_box face_moments.has_hole_directions
     face_moments.winding_with_outer hydrostatics._hull_points interior_edges._coalesced_trim
     interior_edges._face_boundary_checksum intersections._face_length_scale intersections._face_plane
