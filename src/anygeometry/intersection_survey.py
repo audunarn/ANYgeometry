@@ -257,8 +257,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
             check()
             if not off <= shown_within(margin, tolerance):
                 raise GeometryError("the outline of a plate is too far from one plane")
-            curves, failure = lines(plane, margin, tolerance, poll, unsure)
-            curves = [curve for curve in curves if not on_joint(curve, joint, tolerance)]
+            curves, failure = lines(plane, margin, tolerance, poll, unsure, lambda curve: on_joint(curve, joint, tolerance))
         except _REFUSALS as error:
             curves, failure = (), error
         extra.setdefault(face, []).extend(ArrangementPath(curve, owners=tuple(item for _, item in named)) for curve in curves)

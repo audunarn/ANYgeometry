@@ -2123,6 +2123,46 @@ def test_a_line_at_a_knot_is_refused_if_one_side_of_it_is_almost_parallel():
     assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
 
 
+@pytest.mark.parametrize("example", ["fold", "end", "end of a patch"])
+def test_a_line_that_rounding_removes_or_makes_shorter_is_refused(example):
+    """The numbers of a review: a fold that does not reach the plate had two lines .4 m from the crossing; and a line at 3 degrees to
+    the plate began 1.2 mm too early, at a side that it meets at a very small angle."""
+    from anygeometry.nurbs import NurbsSurface
+    model, far, linear = GeometryModel(), 5000., (0., 0., 1., 1.)
+    if example == "fold":
+        first = patch_face(model, NurbsSurface(1, 1, (0., 0., .5, .75, 1., 1.), linear, tuple(
+            tuple((far + x, y, z) for y in (0., 1.)) for x, z in ((0., -.25), (.5, 1e-11), (.75, -.25), (1., .25)))))
+        ring = [(far, 0., 0.), (far + 1., 0., 0.), (far + 1., 1., 0.), (far, 1., 0.)]
+    else:
+        point = lambda x, y: (far + x, y, 5e-8 * (x - .2) - .05 * (1 + x) * y)
+        ring = [(far + x, y, 0.) for x, y in ((-.1, -.1), (1.1, -.1), (1.1, 1.1), (-.1, 1.1))]
+        first = four_points(model, [point(0., 0.), point(1., 0.), point(1., 1.), point(0., 1.)]) if example == "end" else patch_face(
+            model, NurbsSurface(1, 1, linear, linear, ((point(0., 0.), point(0., 1.)), (point(1., 0.), point(1., 1.)))))
+    v = model.add_points(ring)
+    other = model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)], surface=lifted(6e-11)(ring))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+@pytest.mark.parametrize("patch", [False, True])
+def test_a_line_that_leaves_at_a_small_angle_or_at_a_corner_is_drawn(patch):
+    """The quick look at its ends leaves a doubt, and the calculation with the plate moved to both sides takes it away."""
+    from anygeometry import survey_crossings
+    from anygeometry.nurbs import NurbsSurface
+    for low, high in ((-.01, .02), (0., .01), (.01, 0.)):  # where it is at two sides of the flat plate: it ends at the third, or a corner
+        model = GeometryModel()
+        corners = [(x, y, y - low - (high - low) * x + .1 * x * y) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
+        a, b, c, d = corners
+        first = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), ((a, d), (b, c)))) if patch else (
+            four_points(model, corners))
+        other = plate(model, (0., 0., 0.), (1., 0., 0.), (0., 1., 0.))
+        tried, steady = [], survey_crossings._is_steady
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setattr(survey_crossings, "_is_steady", lambda *given: tried.append(steady(*given)) or tried[-1])
+            survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert survey.refused == () and len(loose_curves(survey, first, other)) >= 1 and tried == [True, True], (low, high, tried)
+
+
 def test_a_line_beside_a_side_or_a_fold_of_a_patch_is_drawn():
     """There the surface ends on one side of the line, or goes on with another slope. (Exactly on it the section is refused.)"""
     from anygeometry.nurbs import NurbsSurface
@@ -2163,6 +2203,19 @@ def test_a_stated_plane_beside_a_plate_with_a_round_side_is_measured_exactly():
     saddle_and_plate(model, .25, .01, 16385., True, surface=ag.Plane((0., 1.416e-10, 0.), (0., 0., 2.), (32768., -32768., 0.)))
     survey = survey_intersections(model, operands(model), policy=POLICY)
     assert survey.loose == () and len(survey.refused) == 1
+
+
+def test_an_extreme_of_a_round_side_is_measured_from_the_exact_plane():
+    """The numbers of a review: 1.0009e-10 and 1e-10 allowed, but .99e-10 from the rounded plane."""
+    from anygeometry.arrangement_geometry import EllipticArc, LinePath
+    from anygeometry.survey_crossings import _ExactPlane, _farthest
+    from types import SimpleNamespace as Some
+    far = 16385.
+    plane = ag.Plane((0., 1.27e-10, 0.), (0., 0., 2.), (32768., -32768., 0.))
+    arc = EllipticArc((far, -far, 0.), (1., -1., 0.), (0., -2. ** -36, 1.), 0., np.pi)
+    corners = [(far + 1, -far - 1, 0.), (far, -far, -1.), (far - 1, -far + 1, 0.)]
+    domain = Some(boundaries=[[Some(curve=curve) for curve in (arc, LinePath(corners[2], corners[1]), LinePath(corners[1], corners[0]))]])
+    assert 1.0008e-10 < _farthest(domain, _ExactPlane.of(plane)) < 1.001e-10
 
 
 def test_an_ordinary_saddle_through_its_middle_is_drawn():
