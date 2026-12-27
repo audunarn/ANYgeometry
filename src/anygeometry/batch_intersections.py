@@ -3511,24 +3511,24 @@ def _prepare_intersections(model, operands, *, policy, route,
         prove_neighbours(model, group, policy.intent, current, lambda: current(check_pair))
         def apart(first, second, tolerance):
             return bool(np.any(first[1] < second[0]-tolerance) or np.any(second[1] < first[0]-tolerance))
-        def whole(face_id):
-            if face_id in boundary_only:
-                return boundary_box(face_id)
-            if type(domains[face_id].support) is not NurbsSurface:
-                return domain_bounds[face_id]
-            bounds = model.conservative_face_bounds(face_id)
-            return np.asarray(bounds[:3]), np.asarray(bounds[3:])
-        def boundary_box(face_id):
-            if face_id in boundary_only:         # bilinear: the corners hold the whole face
-                return np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0)
-            return domain_bounds[face_id]
-        boxes = {face_id: (boundary_box(face_id), whole(face_id)) for face_id in read_faces}
+        def boxes(face_id):
+            """The box of the boundary and one of the whole face, which holds what the surface may be off its edges."""
+            box = domain_bounds[face_id] if face_id in domains else (
+                np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0))
+            low, high = box
+            # Straight lines on these surfaces end on the boundary, so its box holds the face.
+            if face_id not in domains or type(domains[face_id].support) not in (Plane, Cylinder, Cone, ExtrudedSurface):
+                bounds = np.asarray(model.conservative_face_bounds(face_id))
+                low, high = np.minimum(low, bounds[:3]), np.maximum(high, bounds[3:])
+            residual = model.tolerance.effective_surface_residual(float(np.linalg.norm(high-low)))
+            return box, (low-residual, high+residual)
+        found = {face_id: boxes(face_id) for face_id in read_faces}
         for face_id in group:
             for other_id in read_faces:
                 if other_id in group:
                     continue
                 current()
-                (first, enclosure), (second, other) = boxes[face_id], boxes[other_id]
+                (first, enclosure), (second, other) = found[face_id], found[other_id]
                 tolerance = model.tolerance.effective_length(max(float(np.linalg.norm(hi-lo))
                                                                  for lo, hi in (first, second)))
                 if not apart(enclosure, other, tolerance) and apart(first, second, tolerance):

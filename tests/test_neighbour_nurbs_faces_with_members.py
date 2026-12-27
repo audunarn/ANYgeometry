@@ -1,6 +1,7 @@
 """Faces on one NURBS surface that share their edges, planned together with members."""
 import gc
 
+import numpy as np
 import pytest
 
 from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, IntersectionBatchPolicy,
@@ -9,6 +10,7 @@ from anygeometry import (ConnectionIntent, GeometryError, GeometryModel, Interse
 from anygeometry.joint_edges import declare_joint_edge
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.structural import AttachmentKind
+from anygeometry.surfaces import CoonsSurface
 from test_applied_plan_source_lineage import cell_receipt
 
 POLICY = IntersectionBatchPolicy()
@@ -275,6 +277,55 @@ def test_a_twisted_plate_in_the_bulge_is_not_passed_over(as_sheets):
     with pytest.raises(GeometryError, match='inside the boundary of a curved'):
         plan_intersections(model, handles, policy=POLICY)
     assert to_dict(model) == before
+
+
+def seam_and(add):
+    """Two flat strips at z = .5 with one more face that ``add`` makes."""
+    model = strips(lambda x, y: .5, .5).model
+    model.add_sheet((add(model),))
+    return model
+
+
+def assert_crossing_refused(model):
+    before = to_dict(model)
+    for handles in (operands(model), [model.handle('sheet', sheet) for sheet in model.sheets]):
+        with pytest.raises(GeometryError, match='inside the boundary of a curved'):
+            plan_intersections(model, handles, policy=POLICY)
+    assert to_dict(model) == before
+
+
+@pytest.mark.parametrize('derived', (False, True))
+def test_another_nurbs_surface_that_bulges_through_the_strips(derived):
+    class Derived(NurbsSurface):
+        pass
+    kind = Derived if derived else NurbsSurface
+    support = kind(2, 2, (0., 0., 0., 1., 1., 1.), (0., 0., 0., 1., 1., 1.), tuple(tuple(
+        (i / 2, j / 2, 4. if i == j == 1 else 0.) for j in range(3)) for i in range(3)))
+    assert_crossing_refused(seam_and(lambda model: Panel(support, (0., 1.), sheet=False, model=model).faces[0]))
+
+
+def test_a_twisted_plate_whose_points_lie_just_off_its_own_surface():
+    """Its points are 6e-9 above the corners of the surface, within the surface tolerance; the surface crosses."""
+    def add(model):
+        corners = np.array(((.2, .2, .5 - 4e-9), (.8, .2, .5 - 4e-9), (.8, .8, .5 + 4e-9), (.2, .8, .5 - 4e-9)))
+        points = model.add_points(corners + (0., 0., 6e-9))
+        edges = [model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]
+        a, b, c, d = corners
+        return model.add_face(edges, surface=CoonsSurface(
+            bottom=np.linspace(a, b, 2), right=np.linspace(b, c, 2), top=np.linspace(d, c, 2), left=np.linspace(a, d, 2)))
+    assert_crossing_refused(seam_and(add))
+
+
+def test_a_plate_beside_the_strips_whose_plane_runs_past_them():
+    """The surface of a plate has no end; only the plate counts."""
+    from anygeometry import Plane
+    def add(model):
+        points = model.add_points(((7., 0., 0.), (8., 0., 0.), (8., 1., 1.), (7., 1., 1.)))
+        return model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)],
+                              surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 1.)))
+    model = seam_and(add)
+    model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+    assert applied(model).reused
 
 
 def add_planes(model):
