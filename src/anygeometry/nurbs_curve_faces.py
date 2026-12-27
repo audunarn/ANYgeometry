@@ -144,8 +144,9 @@ def require_not_curve_trimmed(model, face, what: str) -> None:
 def box_is_clear(bounds, matrix, low, high, reach: float) -> bool:
     """Whether certified bounds, widened by ``reach`` and seen through an affine 4 x 4 ``matrix``, are clear of ``low``..``high``.
 
-    The margin is a millionth of the largest coordinate or size that goes in, far above all rounding here and in the caller's frames. An
-    entry of ``low`` or ``high`` may be infinite. False means undecided, also when the matrix or a number is not usable.
+    The margin is a millionth of the largest coordinate or size that goes in, before and after the matrix, far above all
+    rounding here and in the caller's frames. An entry of ``low`` or ``high`` may be infinite. False means undecided, also when the
+    matrix or a number is not usable.
     """
     matrix = np.asarray(np.eye(4) if matrix is None else matrix, dtype=float)
     if not np.array_equal(matrix[3], (0., 0., 0., 1.)):
@@ -157,7 +158,8 @@ def box_is_clear(bounds, matrix, low, high, reach: float) -> bool:
         middle, half = turn@((lower+upper)/2)+shift, abs(turn)@((upper-lower)/2)
         furthest = np.maximum(abs(lower), abs(upper))
         asked = np.concatenate((low, high, high-low))
-        sizes = np.concatenate((furthest, upper-lower, abs(turn)@furthest, 2*half, abs(shift), abs(asked[np.isfinite(asked)])))
+        sizes = np.concatenate((furthest, upper-lower, abs(turn)@furthest, abs(middle)+half, 2*half, abs(shift),
+                                abs(asked[np.isfinite(asked)])))
         margin = 1e-6*np.max(sizes)
         return bool(np.any(middle-half > high+margin) or np.any(middle+half < low-margin))
 

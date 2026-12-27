@@ -17,7 +17,8 @@ All notable user-visible changes to ANYgeometry are documented here.
   A selection by box, area or centroid leaves the face, and a sheet or part that contains it, out and names them as undecided
   in its diagnostics (`undecided` in the MCP provider's `select`); a command that selects in this way is refused, and so is a
   selection by distance. Only when the certified bounds of the face are clear of the region asked for by a millionth of the
-  largest coordinate and size involved is the face left out without a word. Volume cuts follow the same margin.
+  largest coordinate and size involved is the face left out without a word. Volume cuts follow the same margin. By centroid a
+  sheet or part with such a face stays undecided also when the face itself is far away, because its centre depends on the face.
   Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
 - **Faster, same results:** the final certification of curvilinear mesh cells on NURBS surfaces. The hull of a surface
   patch (`NurbsSurface.knot_patch_hull`), the derivative intervals and, for quadrilateral cells, the finite-element

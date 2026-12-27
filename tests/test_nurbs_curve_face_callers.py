@@ -620,6 +620,15 @@ def test_a_selection_by_area_or_centroid_names_the_face_as_undecided():
     for wrong in ([2, 2], [3, 3]):
         with pytest.raises(AutomationError, match='left out, .*: face 1. Box'):
             select(large, cardinality=wrong)
+    # a number that is wrong however the undecided ones turn out: the refusal still names them
+    for where, wrong, count, code in ((large, [0, 1], 2, 'AMBIGUOUS_SELECTION'), (large, [4, 5], 2, 'CARDINALITY_MISMATCH'),
+                                      ({'all': [large, vast]}, [3, 9], 1, 'CARDINALITY_MISMATCH')):
+        with pytest.raises(AutomationError, match=f'returned {count}; expected {wrong[0]}..{wrong[1]}; left out, .*: face {new}. Box') as info:
+            select({'all': [faces, where]}, cardinality=wrong)
+        assert info.value.code == code and info.value.details['undecided'] == 1
+    with pytest.raises(AutomationError, match=r'returned 3; expected 1\.\.2$') as info:       # nothing undecided: the text of main
+        select(faces, cardinality=[1, 2])
+    assert info.value.details == {'actual': 3, 'minimum': 1, 'maximum': 2}
     summary = summarize_entity(model, model.handle('face', new), detail=True).measurements
     assert not set(summary) & {'area', 'centroid'}
     assert {'area', 'centroid'} <= set(summarize_entity(model, model.handle('face', twin), detail=True).measurements)
@@ -700,6 +709,46 @@ def test_the_margin_counts_coordinates_and_sizes():
         assert not chosen and (not words if clear else f': face {face}. ' in words)
         with pytest.raises(GeometryError, match='VOLUME_EMPTY' if clear else 'a volume cut is not available'):
             plan_volume_cut(model, BoxVolume(low, high))
+
+
+def test_the_margin_counts_the_far_end_after_a_move():
+    """The face lies over x = 0..1, and over 1..2 after the move: the margin is 2e-6 m, not the 1e-6 m of its size."""
+    model = GeometryModel()
+    face = add_face(model, True)
+    model.set_document_settings(coordinate_transform=((1., 0., 0., 1.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.)))
+    back = ((1., 0., 0., -1.), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    for height_, clear in ((1.6e-6, False), (2.5e-6, True)):
+        low, high = np.asarray((1.05, .05, height_)), np.asarray((1.1, .1, height_+1e-7))
+        chosen, words = choose(model, {'all': [{'kind': 'face'}, box(low, high, 'world')]})
+        assert not chosen and (not words if clear else f': face {face}. ' in words)
+        point = {'point': {**quantity([1.05, .05, height_]), 'frame': 'world'}, 'max_distance': quantity(0.), 'limit': 5}
+        if clear:
+            assert choose(model, {'nearest': point}) == ([], '')
+        else:
+            refuses(lambda: choose(model, {'nearest': point}))                   # noqa: B023
+        with pytest.raises(GeometryError, match='VOLUME_EMPTY' if clear else 'a volume cut is not available'):
+            plan_volume_cut(model, BoxVolume(low, high, back))
+
+
+def test_a_sheet_with_the_face_far_away_has_no_known_centroid():
+    """Its centroid depends on the face wherever that lies; the plates of the sheet keep their answer."""
+    model = GeometryModel()
+    face = add_face(model, True)
+    plate = model.add_plate(points(model, (5, 0, 0), (7, 0, 0), (7, 1, 0), (5, 1, 0)))
+    _part, sheet = owned(model, [face, plate])
+    at_plate = {'centroid_axis': {'axis': 'x', 'min': quantity(5.9), 'max': quantity(6.1)}}
+    chosen, words = choose(model, {'all': [{'kind': ['face', 'sheet']}, at_plate]})
+    assert chosen == [('face', plate)] and f': sheet {sheet}. ' in words
+
+
+def test_a_long_list_of_undecided_entities_says_how_many_are_not_named():
+    model = GeometryModel()
+    face = add_face(model, True)
+    for _ in range(20):
+        owned(model, [face])
+    chosen, words = choose(model, {'all': [{'kind': ['face', 'sheet']}, box((0, 0, -1), (1, 1, 1))]})
+    assert not chosen and words.count('sheet ') == 19 and f'face {face}, sheet 1, ' in words
+    assert 'sheet 19, and 1 more that is not named here (21 in all). Box' in words
 
 
 def test_an_ordinary_plate_gives_its_sheet_the_answer_of_main():

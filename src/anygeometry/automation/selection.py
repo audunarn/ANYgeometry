@@ -202,7 +202,8 @@ def _bounded_by(model: GeometryModel, handle: EntityHandle) -> list[tuple[str, i
 
 
 # A face trimmed by surface intersection curves is only known by certified bounds. It, and what contains it, is undecided
-# in a question about its box, distance, area or centroid, unless those bounds are clear of the region asked for.
+# in a question about its box, distance, area or centroid, unless those bounds are clear of the region asked for. The centroid
+# of a sheet or part depends on all its faces, so there the bounds of the whole must be clear, also when the face is far away.
 
 
 def _unmeasured(model: GeometryModel, keys: Iterable[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -748,7 +749,9 @@ def _cursor_offset(spec: SelectionSpec) -> int:
 def _undecided_text(handles: Sequence[EntityHandle], what: str) -> tuple[str, ...]:
     if not handles:
         return ()
-    named = ", ".join(f"{item.kind} {item.id}" for item in handles[:20]) + (f" and {len(handles) - 20} more" if len(handles) > 20 else "")
+    named = ", ".join(f"{item.kind} {item.id}" for item in handles[:20])
+    if len(handles) > 20:
+        named += f", and {len(handles) - 20} more that {'is' if len(handles) == 21 else 'are'} not named here ({len(handles)} in all)"
     return (f"{what}: {named}. Box, distance, area and centroid are not available yet for a face trimmed by surface intersection curves",)
 
 
@@ -790,12 +793,10 @@ def select_entities(model: GeometryModel, spec: SelectionSpec | Mapping[str, obj
     total = len(handles)
     if made.expected_cardinality is not None:
         low, high = made.expected_cardinality
-        if low <= matched <= high < matched + len(undecided) or matched < low <= matched + len(undecided):
-            raise _error("CARDINALITY_MISMATCH", f"selection returned {matched}; expected {low}..{high}; {diagnostics[0]}",
-                         details={"actual": matched, "minimum": low, "maximum": high, "undecided": len(undecided)})
-        if not low <= matched <= high:
+        if not low <= matched <= high or matched + len(undecided) > high:
             code = "AMBIGUOUS_SELECTION" if matched > high else "CARDINALITY_MISMATCH"
-            raise _error(code, f"selection returned {matched}; expected {low}..{high}", details={"actual": matched, "minimum": low, "maximum": high})
+            raise _error(code, f"selection returned {matched}; expected {low}..{high}" + (f"; {diagnostics[0]}" if undecided else ""),
+                         details={"actual": matched, "minimum": low, "maximum": high, **({"undecided": len(undecided)} if undecided else {})})
     offset = _cursor_offset(made)
     if offset > total:
         raise _error("STALE_CURSOR", "cursor is beyond the result set")
