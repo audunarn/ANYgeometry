@@ -23,6 +23,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
   panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
   less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
+- **Fixed:** the slope of a NURBS x NURBS intersection curve (`chart_derivative` and its bounds) was refused on some segments
+  with "continuous derivative denominator is not separated from zero", although the curve is smooth there, and with it every
+  face trimmed by such a curve. The bounds are now contracted a second time, about the local origin the segment was
+  proved with. Values that were given before are the same bit for bit.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
   plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,
