@@ -38,7 +38,6 @@ from .curve_parameter_matching import _cooperative_tick
 from fractions import Fraction
 from itertools import product
 import math
-from typing import Callable, NamedTuple
 
 import numpy as np
 
@@ -561,11 +560,34 @@ def _eliminate_generating_plane(n, d, m, d1):
     return (tuple(Fraction(n[k]) - alpha * mq[k] for k in range(3)), Fraction(d) - alpha * Fraction(d1))
 
 
-class BoundaryEnd(NamedTuple):
-    """Where an edge truly starts or ends: the side of a line or plane (-1, 0, 1; 0: on it or undecided) and the corner
-    points of a box around the point."""
-    side: int
-    corners: Callable
+# Plain source-declared tuple classes, not typing.NamedTuple: see ``exact_curves._DoubleNode``. The planner refuses to run
+# parallel when a loaded module holds a class with annotations of that kind.
+class BoundaryEnd(tuple):
+    """Where an edge truly starts or ends: the ``side`` of a line or plane (-1, 0, 1; 0: on it or undecided) and
+    ``corners``, a callable for the corner points of a box around the point."""
+    __slots__ = ()
+    _fields = ('side', 'corners')
+
+    def __new__(cls, side, corners):
+        return tuple.__new__(cls, (side, corners))
+
+    def __getnewargs__(self):                     # copy and pickle rebuild through __new__
+        return tuple(self)
+
+    @property
+    def side(self):
+        return self[0]
+
+    @property
+    def corners(self):
+        return self[1]
+
+    def __repr__(self):
+        return f'BoundaryEnd(side={self[0]!r}, corners={self[1]!r})'
+
+    def on_side(self, side):
+        """The same end on another side."""
+        return BoundaryEnd(side, self[1])
 
 
 def point_end(point, height) -> BoundaryEnd:
@@ -611,16 +633,45 @@ def closing_crossings(ends, height, along, clear=0):
     return count
 
 
-class _Limit(NamedTuple):
+class _Limit(tuple):
     """Where a walked piece starts or ends on the true curve. ``sign``: of G2 at the point ``s`` the walk stops at. An
     arc's limit is a rational beside its root; there ``root`` is that root, ``out`` the far end of its isolating
     interval (beyond it ``C*`` is the root itself) and ``at`` the sign at the root, which is the curve's end."""
-    view: _Arc
-    s: Fraction
-    sign: int
-    root: object
-    out: Fraction
-    at: int
+    __slots__ = ()
+    _fields = ('view', 's', 'sign', 'root', 'out', 'at')
+
+    def __new__(cls, view, s, sign, root, out, at):
+        return tuple.__new__(cls, (view, s, sign, root, out, at))
+
+    def __getnewargs__(self):
+        return tuple(self)
+
+    @property
+    def view(self):
+        return self[0]
+
+    @property
+    def s(self):
+        return self[1]
+
+    @property
+    def sign(self):
+        return self[2]
+
+    @property
+    def root(self):
+        return self[3]
+
+    @property
+    def out(self):
+        return self[4]
+
+    @property
+    def at(self):
+        return self[5]
+
+    def __repr__(self):
+        return '_Limit(' + ', '.join(f'{name}={value!r}' for name, value in zip(self._fields, self)) + ')'
 
     @property
     def side(self):
@@ -1152,9 +1203,6 @@ def _plane_normal(curve: PlaneNurbsCurve):
     return m
 
 
-JOINT_BALL = 8      # radius of a certified joint's departure stretch, in tolerances (see _prefix_within)
-
-
 def _prefix_within(piece, at_start: bool, p, w, tol, bounds=plain_bounds) -> bool:
     """The part of a monotone piece next to its joint end where ``w . (P - p) <= |w| tol`` (where contacts
     with a segment departing along ``-w`` can lie) is within ``JOINT_BALL tol`` of ``p`` (review B1-P5
@@ -1187,6 +1235,7 @@ def _prefix_within(piece, at_start: bool, p, w, tol, bounds=plain_bounds) -> boo
         beyond = min(sum(x * (c - y) for x, c, y in zip(wx, corner, p)) for corner in corners(cut, cut)) > reach
         if not beyond:
             continue
+        from .section_audit import JOINT_BALL
         ball = JOINT_BALL * tol
         return all(sum((c - y) ** 2 for c, y in zip(corner, p)) <= ball * ball for corner in corners(near, cut))
     return False
