@@ -63,18 +63,81 @@ def boxes_apart(box, other, margin):
         return np.any((np.subtract(box[0], other[1]) > margin) | (np.subtract(other[0], box[1]) > margin), axis=-1)
 
 
+# In floating point a small distance can be lost: beside a shared edge, or for a warped plate that is almost parallel to a flat one, the
+# last digit of a coordinate decides. So the planes that a model states, and distances that are compared with rounding, are exact here.
+
+def _whole(values):
+    """Floating-point numbers as whole numbers times one power of two: an array of Python integers, and the exponent."""
+    parts, powers = np.frexp(np.asarray(values, dtype=float))
+    least = int(np.min(powers))
+    whole = [int(part) << power - least for part, power in zip(np.ldexp(parts, 53).ravel().tolist(), powers.ravel().tolist())]
+    return np.array(whole, dtype=object).reshape(powers.shape), least - 53
+
+
+def _rounded(value, power=0):
+    """An exact number times a power of two, rounded once; infinite if it is too large."""
+    try:
+        return float(value * Fraction(2) ** power)
+    except OverflowError:
+        return math.copysign(math.inf, value)
+
+
+class _ExactPlane(NamedTuple):
+    """A plane through a point; the ``normal`` are whole numbers of any length."""
+    origin: np.ndarray
+    normal: np.ndarray
+
+    @classmethod
+    def of(cls, plane):
+        """The plane that a ``Plane`` is by its origin and vectors: its normal is rounded."""
+        (one, two), _ = _whole((plane.u_vector, plane.v_vector))
+        return cls(plane.origin, np.array([one[k - 2] * two[k - 1] - one[k - 1] * two[k - 2] for k in range(3)], dtype=object))
+
+    def heights(self, points):
+        """The heights of points in whole numbers, in a unit of their own, and ``unit`` for :meth:`distance`."""
+        points, unit = _whole(np.vstack((self.origin, np.asarray(points, dtype=float).reshape(-1, 3))))
+        return (points[1:] - points[0]) @ self.normal, unit
+
+    def distance(self, height, unit):
+        size = max(map(abs, self.normal))        # the squares could be too large for floating point
+        return _rounded(Fraction(height, size), unit) / math.sqrt(sum((along / size) ** 2 for along in self.normal))
+
+    def off(self, points):
+        """How far the farthest of some points is from the plane."""
+        heights, unit = self.heights(points)
+        return self.distance(max(map(abs, heights)), unit)
+
+    def beside(self, points):
+        """The nearest points of the plane."""
+        heights, unit = self.heights(points)
+        square = sum(along * along for along in self.normal)
+        return np.array([[_rounded(Fraction(value) - Fraction(height * along, square) * Fraction(2) ** unit)
+                          for value, along in zip(point, self.normal)] for point, height in zip(points.tolist(), heights)])
+
+
 @_guarded
-def fitted_plane(domain):
+def fitted_plane(domain, stated=False):
     """The plane of a flat plate by three points of its outline that are far apart, and how far the outline is from it. The vectors
-    of ``domain.support`` can be short or almost parallel, and tell little of the plane then."""
+    of ``domain.support`` can be short or almost parallel, and tell little of the plane then. If it is the ``stated`` surface of the
+    plate, the plane is that one: by the points of it that are nearest to those three."""
+    from .arrangement_geometry import LinePath
     from .surfaces import Plane
     points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
     offsets = points - points[0]
-    offsets = offsets * 2. ** -math.frexp(float(np.max(np.abs(offsets))))[1]                 # exact, and no overflow
+    scale = 2. ** -math.frexp(float(np.max(np.abs(offsets))))[1]                             # exact, and no overflow
+    offsets = offsets * scale
     first = offsets[np.argmax(np.sum(offsets ** 2, axis=1))]
     second = offsets[np.argmax(np.sum(np.cross(first, offsets) ** 2, axis=1))]
-    plane = Plane(points[0], first, second)
-    return plane, _farthest(domain, plane)
+    if not stated:
+        plane = Plane(points[0], first, second)
+        return plane, _farthest(domain, plane)
+    exact = _ExactPlane.of(domain.support)
+    three = points[[0, *(int(np.argmax(np.all(offsets == offset, axis=1))) for offset in (first, second))]]
+    three = exact.beside(three)
+    plane = Plane(three[0], (three[1] - three[0]) * scale, (three[2] - three[0]) * scale)
+    corners = [curve.start for curve in (path.curve for loop in domain.boundaries for path in loop) if type(curve) is LinePath]
+    straight = len(corners) == sum(map(len, domain.boundaries))
+    return plane, exact.off(corners) if straight else max(_farthest(domain, plane), exact.off(three))
 
 
 def _farthest(domain, plane):
@@ -123,7 +186,7 @@ def _offset(function):
 @_offset
 def plane_offset(domain):
     """How far the outline of a flat plate is from the plane that the model states for it: they need not agree exactly."""
-    return _farthest(domain, domain.support)
+    return fitted_plane(domain, True)[1]
 
 
 def _coons(surface):
@@ -137,16 +200,13 @@ def _coons(surface):
 
 
 def _bent(side, start, end):
-    """How far points are from even places on a chord, in each coordinate. Between the ends it is exact: a rounded place on the chord can
-    have the same rounding as the point, which hides the distance."""
-    ends = np.maximum(np.abs(side[0] - start), np.abs(side[-1] - end))
+    """How far points are from even places on a chord, in each coordinate. A rounded place can have the same rounding as the point,
+    which hides the distance."""
+    points, unit = _whole(np.vstack((start, end, side)))
     last = len(side) - 1
-    if last > 1:
-        chord = [(Fraction(one), Fraction(two) - Fraction(one)) for one, two in zip(start.tolist(), end.tolist())]
-        inner = [max(abs(Fraction(value) - one - along * k / last) for k, value in enumerate(values[1:-1], 1))
-                 for values, (one, along) in zip(side.T.tolist(), chord)]
-        ends = np.maximum(ends, np.array(inner, dtype=float))
-    return ends
+    along = np.arange(last + 1).astype(object)[:, None]
+    off = np.abs(points[2:] * last - points[0] * (last - along) - points[1] * along)
+    return np.array([_rounded(Fraction(most, last), unit) for most in np.max(off, axis=0)])
 
 
 @_offset
@@ -191,17 +251,19 @@ def warped_offset(ring, surface):
         float(np.max(np.linalg.norm(np.roll(some, k, axis=0) - ring, axis=1))) for some in (own, own[::-1]) for k in range(4))
 
 
-def stated_elsewhere(box, off, tolerance):
+def stated_elsewhere(box, off, tolerance, own=False):
     """Whether a stated surface that is ``off`` from the outline of its plate is another one: more than the rounding of coordinates, or
-    than a tenth of the tolerance, which is less than that far from the origin."""
-    return not off <= min(1e-12 * float(np.max(np.abs(box))), .1 * tolerance)
+    than a tenth of the tolerance, which is less than that far from the origin. Lines are those of a stated plane itself, but of the
+    outline if the surface has sides of its ``own``: for them it is no more than the rounding of a few dozen moves."""
+    return not off <= min((2. ** -46 if own else 1e-12) * float(np.max(np.abs(box))), .1 * tolerance)
 
 
 def coons_box(surface):
-    """A box around a Coons surface with sides of its own."""
+    """A box around a Coons surface with sides of its own, also where it is evaluated in floating point."""
     with np.errstate(over="ignore", invalid="ignore"):
         corners, room = _coons(surface)
-        return np.nextafter(np.min(corners, axis=0) - room, -np.inf), np.nextafter(np.max(corners, axis=0) + room, np.inf)
+        room = room + 2. ** -48 * (room + np.max(np.abs(corners), axis=0))
+        return np.min(corners, axis=0) - room, np.max(corners, axis=0) + room
 
 
 def _heights(points, plane):
@@ -258,39 +320,31 @@ def patch_joints(domain, loop):
     return joints
 
 
-def _exact_plane(domain, plane, stated):
-    """A plane in exact numbers, and how far the flat plate is from it: the plane that the model states, or else the calculated ``plane``.
-    Every rounding error in that one is in the heights of the corners."""
+def exact_plate(domain, plane, stated, surface):
+    """The plane of a flat plate for :func:`only_joined`, and how far the plate can be from it: ``stated`` by the model, or else ``plane``,
+    which has rounding errors; they are in the distance. ``surface`` is what the model states, if anything."""
     from .arrangement_geometry import LinePath
-    exact = lambda vector: [Fraction(value) for value in np.asarray(vector, dtype=float).tolist()]
+    from .surfaces import CoonsSurface
     if stated:
-        one, two = exact(domain.support.u_vector), exact(domain.support.v_vector)
-        normal = [one[k - 2] * two[k - 1] - one[k - 1] * two[k - 2] for k in range(3)]
-        return (exact(domain.support.origin), normal), 0.
-    found, curves = (exact(plane.origin), exact(plane.normal)), [path.curve for loop in domain.boundaries for path in loop]
-    if all(type(curve) is LinePath for curve in curves):
-        return found, _exactly_off([curve.start for curve in curves], *found)
-    largest = max(float(np.max(np.abs(curve.bounds()))) for curve in curves)
-    return found, _farthest(domain, plane) + 1e-14 * largest
+        return _ExactPlane.of(domain.support), 0.
+    plate, curves = _ExactPlane.of(plane), [path.curve for loop in domain.boundaries for path in loop]
+    if any(type(curve) is not LinePath for curve in curves):
+        return plate, _farthest(domain, plane) + 1e-14 * max(float(np.max(np.abs(curve.bounds()))) for curve in curves)
+    points, room = [curve.start for curve in curves], 0.
+    if isinstance(surface, CoonsSurface) and surface.has_boundaries:
+        corners, room = _coons(surface)
+        points, room = [*points, *corners], float(np.linalg.norm(room))
+    return plate, plate.off(points) + room
 
 
-def _exactly_off(points, origin, normal):
-    """How far the farthest of some points is from a plane in exact numbers; only the last step is rounded."""
-    most = max(abs(sum((Fraction(value) - start) * along for value, start, along in zip(point, origin, normal)))
-               for point in np.asarray(points, dtype=float).tolist())
-    size = max(map(abs, normal))                 # the squares of small numbers could be zero
-    return float(most / size) / math.sqrt(sum(float(value / size) ** 2 for value in normal))
-
-
-def only_joined(net, plane, outlines, margin, tolerance, off, exactly):
+def only_joined(net, outlines, margin, tolerance, plate, beside):
     """Whether two plates have one corner, or one edge with its ends, in common in the model, and meet nowhere else: that is a corner
     or a side of the ``net`` of control points of the first, and all the rest of the net is on one side of the plane. ``outlines``
     are ``(edge -> its vertices, vertex -> position, joints)``, with the joints of ``patch_joints``.
 
     A point of the surface is between one of the joint and one of the rest. It is beyond the plane only if it is no farther than a
-    part ``below / rest`` of the way from the joint, and that must be less than a tenth of the tolerance. At a shallow angle the last
-    digit of a coordinate decides that, so ``below`` is exact: ``exactly`` is the flat plate, whether its plane is the stated one, and
-    how far the two surfaces that the model states can be from the net and from the outline of the plate."""
+    part ``below / rest`` of the way from the joint, and that must be less than a tenth of the tolerance. ``plate()`` is
+    :func:`exact_plate`, and the surface can be ``beside`` its net."""
     (edges, corners, joints), (others, more, _) = outlines
     shared, common = edges.keys() & others.keys(), corners.keys() & more.keys()
     if not (len(common) == 1 and not shared or len(shared) == 1 and set(edges[min(shared)]) == common):
@@ -301,14 +355,15 @@ def only_joined(net, plane, outlines, margin, tolerance, off, exactly):
     net = np.asarray(net, dtype=float)
     joint = np.zeros(net.shape[:2], dtype=bool)
     joint[place] = True
-    heights = _heights(net, plane).reshape(joint.shape)
-    if not _one_side(heights[~joint], margin + off):
+    plane, off = plate()
+    off += beside
+    heights, unit = plane.heights(net[~joint])
+    least, most = min(heights), max(heights)
+    if least <= 0 <= most:
         return False
-    rest = float(np.min(np.abs(heights[~joint]))) - off
-    domain, stated, beside = exactly
-    (origin, normal), flat = _exact_plane(domain, plane, stated)
-    below = _exactly_off(net[joint], origin, normal) + flat + beside
-    return below * float(np.linalg.norm(np.ptp(net, axis=(0, 1)))) <= .1 * tolerance * rest
+    rest = plane.distance(min(abs(least), abs(most)), unit) - off
+    below = plane.off(net[joint]) + off
+    return rest > margin and below * float(np.linalg.norm(np.ptp(net, axis=(0, 1)))) <= .1 * tolerance * rest
 
 
 def on_joint(curve, outlines, tolerance):

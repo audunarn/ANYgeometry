@@ -2042,6 +2042,65 @@ def test_rounding_hides_no_crossing_beside_a_shared_edge(example):
     assert [set(item.operands) for item in survey.undecided] == [{("face", face), ("face", other)}]
 
 
+@pytest.mark.parametrize("origin", [0., 16384.])
+@pytest.mark.parametrize("q", [2. ** -39, 2. ** -41])
+def test_the_origin_of_a_stated_plane_changes_no_line(origin, q):
+    """The numbers of a review: the line is a hyperbola through the points with (x - .5) (z - .5) = q / s, and very sensitive to q. The
+    larger q is more than rounding; with the smaller the line belongs to the plane that the model states, not to that of the outline."""
+    model, s = GeometryModel(), 2. ** -16
+    first = four_points(model, [(x, -x - q + s * (x - .5) * (z - .5), z) for x, z in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))])
+    corners = model.add_points([(0., -q, 0.), (0., -q, 1.), (1., -1. - q, 1.), (1., -1. - q, 0.)])
+    other = model.add_face([model.add_line(corners[i], corners[(i + 1) % 4]) for i in range(4)],
+                           surface=ag.Plane((-origin, origin, 0.), (0., 0., 1.), (2 * origin or 1., -2 * origin or -1., 0.)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    if q == 2. ** -39:
+        assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+        return
+    assert survey.refused == () and named(survey) == [(("face", first), ("face", other))]
+    points = np.concatenate([curve.evaluate(np.linspace(0., 1., 401)) for curve in loose_curves(survey, first, other)])
+    assert np.min(np.linalg.norm(points[:, ::2] - .5 - (q / s) ** .5, axis=1)) < 2e-3         # the samples are that far apart
+    assert np.max(np.abs((points[:, 0] - .5) * (points[:, 2] - .5) - q / s)) < 1e-9
+
+
+def test_both_halves_of_the_argument_for_a_shared_edge_have_one_plane():
+    """The numbers of a review: the vectors of the plane are almost parallel, and its rounded normal is another one."""
+    a, e, k, far, x = 1 + 2. ** -26, 2. ** -36, 2. ** -17, 2. ** 18, .5 + 2. ** -10
+    points = np.array([(0., 0., 0.), (a, -1., 0.), (a - (1.5 - .5 * x) * k, -1., 1.), (-(1. - .5 * x) * k, 0., 1.), (a, -1., e * far),
+                       (0., 0., e * far)])
+    model = GeometryModel(); v = model.add_points([tuple(point) for point in points.tolist()]); shared = model.add_line(v[0], v[1])
+    A, B, C, D, *_ = points
+    model.add_face([shared, model.add_line(v[1], v[2]), model.add_line(v[2], v[3]), model.add_line(v[3], v[0])],
+                   surface=ag.CoonsSurface([A, B], [B, C], [D, C], [A, D]))
+    model.add_face([shared, model.add_line(v[1], v[4]), model.add_line(v[4], v[5]), model.add_line(v[5], v[0])],
+                   surface=ag.Plane(tuple(A), tuple(far * B), (far * (-1 - 2. ** -27), far * (1 - 2. ** -27), far * e)))
+    assert model.validate_topology() == ()
+    assert [len(item.operands) for item in survey_intersections(model, operands(model), policy=POLICY).undecided] == [2]
+
+
+def test_no_part_of_a_stated_surface_is_out_of_its_box():
+    """The numbers of a review: the gap at a corner is rounded twice; and a value is rounded where the surface is evaluated."""
+    from fractions import Fraction
+    from anygeometry.survey_crossings import coons_box
+    h = 1e-10
+    a, b, c, d = np.array([(h, 0., 0.), (h, 1., 0.), (h, 1., 1.), (h, 0., 1.)])
+    assert Fraction(float(coons_box(ag.CoonsSurface([a, b], [b, c], [d, c], [(-1e-12, 0., 0.), d]))[0][0])) <= Fraction(-1e-12)
+    a, b, c, d = np.array([(1., 0., 0.), (1., 1., 0.), (1., 1., 1.), (1., 0., 1.)])
+    assert coons_box(ag.CoonsSurface([a, b], [b, c], [d, c], [a, d]))[0][0] <= 1 - 2. ** -52
+
+
+def test_a_stated_surface_with_huge_numbers_is_somewhere_else_and_no_overflow():
+    """A model refuses them already."""
+    from anygeometry.survey_crossings import coons_box, stated_elsewhere, warped_offset
+    a, b, c, d = np.array([(1., 1., 1.), (-1., 1., 1.), (-1., -1., 1.), (1., -1., 1.)]) * 1.7e308
+    surface = object.__new__(ag.CoonsSurface)
+    for name, side in (("bottom", (a, -a, b)), ("right", (b, c)), ("top", (d, c)), ("left", (a, d))):
+        object.__setattr__(surface, name, np.array(side))
+    off = warped_offset(np.array([a, b, c, d]), surface)
+    assert stated_elsewhere(np.array([a, b, c, d]), off, 1e300, True)
+    low, high = coons_box(surface)
+    assert not np.any(low > -1.7e308) and not np.any(high < 1.7e308)
+
+
 def test_an_ordinary_warped_plate_beside_a_flat_one_needs_no_name():
     """The allowance for rounding names nothing on a model of ordinary size and place."""
     for far, warp in ((0., .02), (150., .05), (1000., .5)):

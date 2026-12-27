@@ -162,8 +162,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
     from .nurbs import NurbsSurface
     from .surfaces import CoonsSurface, Plane
     from .survey_crossings import (
-        APPROXIMATE, boxes_apart, certainly_apart, coons_box, fitted_plane, nurbs_face_lines, on_joint, only_joined, pair_margin,
-        plane_offset, shown_within, sides_offset, stated_elsewhere, warped_offset, warped_plate_lines)
+        APPROXIMATE, boxes_apart, certainly_apart, coons_box, exact_plate, fitted_plane, nurbs_face_lines, on_joint, only_joined,
+        pair_margin, plane_offset, shown_within, sides_offset, stated_elsewhere, warped_offset, warped_plate_lines)
 
     revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
     refused, approximate, settings = {}, {}, np.geterr()
@@ -226,8 +226,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
             off = (warped_offset(corners[face], surface) if face in corners else
                    sides_offset(domains[face], surface) if own else plane_offset(domains[face]))
             beside[face] = off
-            if stated_elsewhere((low, high), off, length(lengths[face])):
-                least, most = coons_box(surface) if own else (low - off, high + off)
+            if stated_elsewhere((low, high), off, length(lengths[face]), own):
+                least, most = coons_box(surface) if own else (low - 2 * off, high + 2 * off)     # twice: for the rounding of the trim
                 elsewhere[face] = np.fmin(low, least), np.fmax(high, most)
     check()
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
@@ -238,15 +238,15 @@ def _survey(model, faces, members, policy, seam_policy, session):
         both, pair, joint = (with_surface(face), with_surface(other)), sorted((face, other)), (outlines[face], outlines[other])
         named = [("face", item) for item in (pair if face in domains else (face, other))]
         try:
+            surface = model.faces[other].surface
+            stated = isinstance(surface, Plane)
             if other not in planes:
-                planes[other] = fitted_plane(domains[other])
+                planes[other] = fitted_plane(domains[other], stated)
             (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
-            stated = isinstance(model.faces[other].surface, Plane)       # ``beside`` is from this plane then
-            exactly = domains[other], stated, beside.get(face, 0.) + (0. if stated else beside.get(other, 0.))
             off += beside.get(face, 0.) + beside.get(other, 0.)
             margin = pair_margin(*both, tolerance)
             if certainly_apart(net, plane, *both, tolerance, off) or only_joined(
-                    net, plane, joint, margin, tolerance, off, exactly):
+                    net, joint, margin, tolerance, lambda: exact_plate(domains[other], plane, stated, surface), beside.get(face, 0.)):
                 return
             check()
             if not off <= shown_within(margin, tolerance):
