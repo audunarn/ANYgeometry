@@ -17,6 +17,7 @@ import pytest
 from anygeometry import (ConnectionIntent, GeometryModel, IntersectionBatchPolicy, OrientedEdge, Plane,
                          apply_intersections, plan_intersections)
 from anygeometry import nurbs_section_faces, plane_section_plate, section_faces
+from anygeometry.errors import GeometryError
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.planar_exact import ExactPlane
 from anygeometry.plane_source_reference import contains_section_loop
@@ -140,9 +141,16 @@ def test_every_ray_through_every_joint_of_the_cut_gives_the_side_of_a_dense_poly
         size = max(math.dist(a, b) for a in dense[::40] for b in dense[::40])
         for i, use in enumerate(face.loop):
             following = face.loop[(i+1) % len(face.loop)]
-            boxes = [plane_section_plate._end_box(plain, use, True, frame),
-                     plane_section_plate._end_box(plain, following, False, frame)]
-            middle = [sum(sum(box[k]) for box in boxes)/4 for k in (0, 1)]
+            ends = []
+            for near, last in ((use, True), (following, False)):
+                edge = plain.edges[near.edge]
+                if isinstance(edge.curve, PlaneNurbsCurve):
+                    low, high = edge.curve.end_box(int(last == near.forward))
+                    ends.append(frame.uv(tuple((Q(float(a))+Q(float(b)))/2 for a, b in zip(low, high))))
+                else:
+                    vertex = plain.oriented_end_vertex(near) if last else plain.oriented_start_vertex(near)
+                    ends.append(frame.uv(tuple(Q(float(x)) for x in plain.vertices[vertex].position)))
+            middle = [(ends[0][k]+ends[1][k])/2 for k in (0, 1)]
             for slope in SLOPES:
                 for step in (Q(-1, 50), Q(1, 50), Q(1, 9), Q(1, 4), Q(3, 5), Q(9, 10), Q(2)):
                     distance = step*Q(size)
@@ -264,3 +272,228 @@ def test_straight_edges_that_do_not_quite_meet_are_closed_at_the_joint(monkeypat
     ask = lambda u, v: plane_section_plate._contains(model, loop, (u, v), None, lambda: None)
     assert ask(Q(1, 2), Q(1, 2)) and ask(Q(1, 2), -Q(1, 10**11))
     assert not ask(Q(1, 2), -Q(1, 10**10)) and not ask(Q(3, 2), Q(1, 2))
+
+
+# ------------------------------------------------- the same gap elsewhere: inside one curve, and where a plane crosses
+def closed_face(model, surface, edges, holes=()):
+    """A face from ``(curve or None, start point, end point)`` per edge; consecutive edges share the start point."""
+    loops = []
+    for rows in (edges, *holes):
+        vertices = [model.add_point(*map(float, start)) for _curve, start in rows]
+        loops.append(tuple(OrientedEdge(
+            model.add_line(vertices[i], vertices[(i+1) % len(rows)]) if curve is None else
+            model.add_curve(vertices[i], vertices[(i+1) % len(rows)], curve), True) for i, (curve, _start) in enumerate(rows)))
+    face = model.add_face_from_loop(loops[0], surface=surface)
+    model._put_entity('face', replace(model.faces[face], holes=tuple(loops[1:])))
+    return face
+
+
+def oriented(curve, start):
+    """The curve, run so that it begins at ``start``."""
+    return curve if math.dist(curve.evaluate(0.), start) < 1e-6 else curve.subcurve(1., 0.)
+
+
+def knotted(z):
+    """The plate y < z - 1/4 - x**2, x > 0, y > -1/4 at height ``z``; its curve has a knot line at y = 0."""
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., .25, 1., 1.), tuple(tuple(
+        (u, v-.25, square+v) for v in (0., .25, 1.)) for u, square in ((0., 0.), (.5, 0.), (1., 1.))))
+    plane = Plane((0., 0., z), (1., 0., 0.), (0., 1., 0.))
+    top, right, corner = (0., z-.25, z), (math.sqrt(z), -.25, z), (0., -.25, z)
+    model = GeometryModel()
+    curve = oriented(PlaneNurbsCurve.from_plane(plane, support), top)
+    face = closed_face(model, plane, ((curve, top), (None, right), (None, corner)))
+    assert model.validate_topology() == ()
+    return model, model.faces[face], curve
+
+
+@pytest.mark.parametrize('z', (.7, math.nextafter(.7, 1.), .6, .55, .8))
+def test_a_ray_between_two_pieces_of_one_curve_sees_the_curve(z):
+    """The pieces meet at the knot line y = 0, at x = sqrt(z - 1/4); each stops at its own rational x beside that."""
+    model, face, curve = knotted(z)
+    frame = ExactPlane.from_plane(face.surface)
+    root = Q(math.isqrt(int((Q(z)-Q(1, 4))*10**100)), 10**50)
+    joins = {limit for arc in curve._arcs() for limit in (arc.s0, arc.s1) if abs(limit-root) < Q(1, 10**9)}
+    asked = 0
+    for x in joins:
+        y = Q(z)-Q(1, 4)-x*x                                    # the curve's own height at that rational x
+        if not y:
+            continue
+        middle = (x+root)/2, y/2
+        for step in (Q(1, 4), Q(1, 100), Q(-1, 4), Q(-1, 100)):
+            point = middle[0]-step, middle[1]
+            expected = point[0] > 0 and point[1] > -Q(1, 4) and point[1] < Q(z)-Q(1, 4)-point[0]**2
+            witness = tuple((value, value) for value in point)
+            assert plane_section_plate._witness_inside(model, face.loop, witness, frame, lambda: None) == expected
+            asked += 1
+    assert asked >= 4
+
+
+@pytest.mark.parametrize('z', (.7, math.nextafter(.7, 1.), .6, .55, .8))
+def test_a_line_between_two_pieces_of_one_curve_meets_the_curve(z):
+    from anygeometry.branch_predicates import certify_line_section, section_roots
+    model, face, curve = knotted(z)
+    root = Q(math.isqrt(int((Q(z)-Q(1, 4))*10**100)), 10**50)
+    for x in {limit for arc in curve._arcs() for limit in (arc.s0, arc.s1) if abs(limit-root) < Q(1, 10**9)}:
+        y = Q(z)-Q(1, 4)-x*x
+        found = section_roots(curve, (Q(0), Q(1), Q(0)), y/2)
+        assert len(found) == 1 and found[0].lower[0] <= float(root) <= found[0].upper[0]
+        ends = (Q(1, 8), y/2, Q(z)), (Q(15, 16), y/2, Q(z))
+        assert certify_line_section(curve, *ends, (), 1e-9) is False
+
+
+@pytest.mark.parametrize('z', (.7, math.nextafter(.7, 1.), .6, .55, .8))
+def test_a_chart_ray_between_two_pieces_of_one_curve_sees_the_curve(z):
+    """In the chart the plate's curve is u**2 + v = z, with the knot line v = 1/4; closed by u = 0 and v = 0."""
+    _model, _face, curve = knotted(z)
+    root = Q(math.isqrt(int((Q(z)-Q(1, 4))*10**100)), 10**50)
+    line = lambda a, b: CurveOnSurface(curve.surface, NurbsCurve(1, (0., 0., 1., 1.), (a, b)))
+    top, right = ([sum(side)/2 for side in curve.chart_enclosure(t)] for t in (0., 1.))
+    curves = [curve, line(tuple(map(float, right)), (0., 0.)), line((0., 0.), tuple(map(float, top)))]
+    asked = 0
+    for u in {limit for arc in curve._arcs() for limit in (arc.s0, arc.s1) if abs(limit-root) < Q(1, 10**9)}:
+        v = Q(z)-u*u
+        if v == Q(1, 4):
+            continue
+        for step in (Q(1, 4000), Q(1, 40000), Q(-1, 4000)):       # of the first ray's direction (1000, 377)
+            point = (u+root)/2-step*1000, (v+Q(1, 4))/2-step*377
+            assert nurbs_section_faces.contains_chart_curves(curves, point, 1e-9) == (point[0]**2+point[1] < Q(z))
+            asked += 1
+    assert asked >= 3
+
+
+@pytest.mark.parametrize('gap', (1e-11, 1e-12))
+def test_an_edge_through_the_joint_of_two_others_is_refused_in_the_plane(gap):
+    _model, _loop, (whole,) = circle((), 0.)
+    centre = np.asarray((0., 0., .5))
+    start, joint, end = (whole.evaluate(t) for t in (.3, .5, .6))
+    along = whole.derivative(.5)/np.linalg.norm(whole.derivative(.5))
+    rows = [(whole.subcurve(.3, .5-gap), start), (whole.subcurve(.5+gap, .6), joint)]
+    closed_face(GeometryModel(), LEVEL, (*rows, (None, end), (None, centre)))
+    outside = centre+2.2*(start-centre)
+    figure_eight = (*rows, (None, end), (None, joint-.4*(joint-centre)), (None, joint+.4*(joint-centre)), (None, outside))
+    with pytest.raises(GeometryError, match='not certified clear of the joint'):
+        closed_face(GeometryModel(), LEVEL, figure_eight)
+    beside = joint+3e-9*along
+    model = GeometryModel()
+    rows = (*rows, (None, end), (None, beside-.4*(joint-centre)), (None, centre))
+    closed_face(model, LEVEL, rows)                             # an edge in line with the joint but not up to it
+    assert model.validate_topology() == ()
+
+
+def test_an_edge_through_the_joint_of_two_others_is_refused_in_the_chart():
+    """A vertical line of z = x y in two pieces with a gap at (1/2, 1/2), and a chart segment of the same loop there."""
+    support = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+        (u, v, u*v) for v in (0., 1.)) for u in (0., 1.)))
+    at = lambda p: (p[0], p[1], p[0]*p[1])
+    whole = oriented(PlaneNurbsCurve.from_plane(Plane((.5, 0., 0.), (0., 1., 0.), (0., 0., 1.)), support), at((.5, 0.)))
+    line = lambda a, b: CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), (a, b)))
+    def add(first, last):
+        corners = (.5, .25), (.5, .5), (.5, .75), first, last
+        curves = [whole.subcurve(.25, .5-1e-10), whole.subcurve(.5+1e-10, .75)]
+        curves += [line(a, b) for a, b in zip(corners[2:], corners[3:]+corners[:1])]
+        model = GeometryModel()
+        closed_face(model, support, [(curve, at(corner)) for curve, corner in zip(curves, corners)])
+        return model.validate_topology()
+    with pytest.raises(GeometryError, match='not certified clear of the joint'):
+        add((.3, .625), (.9, .25))
+    assert add((.9, .75), (.9, .25)) == ()
+    assert add((.9, .5), (.6, .5)) == ()                        # in line with the joint but not up to it
+
+
+def test_faces_that_cross_through_a_joint_are_not_certified_clear():
+    """The curve y = x**2 ends at (1, 1), its vertex is stored at (1, 1 + 1e-10), and the other face lies between."""
+    from anygeometry import section_audit
+    delta = 1e-10
+    level, height = Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), 1.+delta/2
+    support = NurbsSurface(2, 1, (0.,)*3 + (1.,)*3, (0., 0., 1., 1.), tuple(tuple(
+        (x, y, z) for z in (-1., 1.)) for x, y in ((0., 0.), (.5, 0.), (1., 1.))))
+    model = GeometryModel()
+    curve = oriented(PlaneNurbsCurve.from_plane(level, support), (0., 0., 0.))
+    first = closed_face(model, level, ((curve, (0., 0., 0.)), (None, (1., 1.+delta, 0.)), (None, (.5, 2., 0.)),
+                                       (None, (0., height, 0.))))
+    use = model.faces[first].loop
+    joint, far = model.oriented_start_vertex(use[1]), model.oriented_start_vertex(use[3])
+    ring = joint, model.add_point(.5, height, 1.), far, model.add_point(.5, height, -1.)
+    second = model.add_face_from_loop(tuple(OrientedEdge(model.add_line(a, b), True) for a, b in zip(ring, ring[1:]+ring[:1])),
+                                      surface=Plane((0., height, 0.), (1., 0., 0.), (0., 0., 1.)))
+    assert model.validate_topology() == ()
+    assert section_audit.plane_faces(model, first, second, 1e-6) is not True
+    assert section_audit.plane_faces(model, second, first, 1e-6) is not True
+    stretches = section_audit._inside_stretches(model, model.faces[first], model.faces[second],
+                                                np.asarray((1., 0., 0.)), 1e-6, 0.)
+    assert min(low for low, _high in stretches) == pytest.approx(0.) and max(high for _low, high in stretches) == pytest.approx(1.)
+
+
+def boxes(call):
+    from anygeometry.plane_nurbs import CURRENT_WORK
+    from anygeometry.section_audit import Work
+    work = Work()
+    token = CURRENT_WORK.set(work)
+    try:
+        return call(), work.boxes
+    finally:
+        CURRENT_WORK.reset(token)
+
+
+def saddle(gap, rays):
+    """The chart square [1/8, 7/8]**2 of z = x y with a hole; the left side has a gap where each ray, run backwards from
+    the hole's first corner (1/2, 1/2), meets it."""
+    support = NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(tuple(
+        (u, v, u*v) for v in (0., 1.)) for u in (0., 1.)))
+    at = lambda u, v: (u, v, u*v)
+    side = lambda u, start: oriented(PlaneNurbsCurve.from_plane(Plane((u, 0., 0.), (0., 1., 0.), (0., 0., 1.)), support), start)
+    line = lambda a, b: CurveOnSurface(support, NurbsCurve(1, (0., 0., 1., 1.), (a, b)))
+    left = side(.125, at(.125, 1.))                           # runs down
+    cuts = sorted(.5+.375*(377-101*k)/(1000+37*k) for k in rays)
+    cuts = [1.-(1.-cut) for cut in cuts]                       # heights 1/2 - 3/8 dv/du, as parameters from the top
+    stops = [.125, *cuts, .875]
+    rows = [(line((.125, .125), (.875, .125)), at(.125, .125)),
+            (side(.875, at(.875, 0.)).subcurve(.125, .875), at(.875, .125)),
+            (line((.875, .875), (.125, .875)), at(.875, .875))]
+    for i, (low, high) in enumerate(zip(stops, stops[1:])):
+        rows.append((left.subcurve(low+(gap if i else 0.), high-(gap if i < len(cuts) else 0.)), at(.125, 1.-low)))
+    corners = (.5, .5), (.5, .52), (.52, .52), (.52, .5)
+    hole = [(line(a, b), at(*a)) for a, b in zip(corners, corners[1:]+corners[:1])]
+    model = GeometryModel()
+    return model, model.faces[closed_face(model, support, rows, (hole,))]
+
+
+@pytest.mark.parametrize('rays,cost', ((range(1), 6), (range(nurbs_section_faces._RAYS), 20)))
+def test_a_chart_ray_is_not_troubled_by_a_gap_behind_its_point(rays, cost):
+    model, face = saddle(1e-10, rays)
+    curves = [model.edges[use.edge].curve for use in face.loop]
+    assert boxes(lambda: nurbs_section_faces.contains_chart_curves(curves, (Q(1, 2), Q(1, 2)), 1e-9)) == (True, cost)
+    assert model.validate_topology() == ()
+
+
+def test_the_validator_decides_when_every_ray_passes_a_joint():
+    """The circle, a small part of it replaced by its chord, with a joint 2e-10 beside each of the eight rays from the
+    centre. The edges meet exactly; the hole starts at the centre."""
+    _model, _loop, (whole,) = circle((), 0.)
+    centre = np.asarray((0., 0., .5))
+    frame = section_faces._Frame(LEVEL, whole.evaluate(0.))
+    angle_at = lambda t: math.atan2(*whole.evaluate(t)[1::-1])
+    turn = 1. if (angle_at(1e-6)-angle_at(0.)) % (2*math.pi) < math.pi else -1.
+    cuts = []
+    for k in range(section_faces._RAYS):
+        angle = .7390851332151607+k*math.pi*(math.sqrt(5.)-1.)
+        direction = math.cos(angle)*frame.first+math.sin(angle)*frame.second
+        wanted = (turn*(math.atan2(direction[1], direction[0])-angle_at(0.))) % (2*math.pi)
+        low, high = 0., 1.
+        for _ in range(60):
+            middle = .5*(low+high)
+            low, high = (middle, high) if (turn*(angle_at(middle)-angle_at(0.))) % (2*math.pi) < wanted else (low, middle)
+        cuts.append(low+1e-10)
+    stops = sorted((*cuts, .447, .455))
+    pieces = list(zip(stops, stops[1:]+[1.]))
+    rows = [(None if low == .447 else whole.subcurve(low, high), whole.evaluate(low)) for low, high in pieces]
+    rows.append((whole.subcurve(0., stops[0]), whole.evaluate(0.)))
+    corners = (0., 0., .5), (0., .1, .5), (.1, .1, .5), (.1, 0., .5)
+    corners = corners if turn > 0 else corners[:1]+corners[:0:-1]
+    model = GeometryModel()
+    closed_face(model, LEVEL, rows, ([(None, corner) for corner in corners],))
+    assert model.validate_topology() == ()
+    face = next(iter(model.faces.values()))
+    for step in (0., 1e-3):
+        assert section_faces._inside(model, face.loop, centre+step, frame, 1e-9) is True
+    assert section_faces._inside(model, face.loop, centre+2., frame, 1e-9) is False
