@@ -122,12 +122,13 @@ A clone from `clone_prepared_geometry` also holds a live source route for
 the plan leaves every face, the edges and vertices of every face and all native
 supports identical and the source is unchanged, as when it only attaches a
 member to a plate edge. Other edges keep their route only with an identical
-definition. After any other plan that changes the clone, and after a change
+definition. (A plan of the bounded NURBS route, which splits faces, carries its
+own face and edge mapping.) After any other plan that changes the clone, and after a change
 inside a caller's transaction, the route is stale and the query refuses; a plan
 that changes nothing leaves it as it was. The route is also stale when the clone
-has a face whose native definition is not captured completely (for example a
-cone, or a face with a separate parameterization), since a change of it could
-not be seen. Change hooks can run before the route is carried; it is current
+or that source has a face whose native definition is not captured completely (for
+example a cone, a Bezier extrusion or a face with a separate parameterization),
+since a change of it could not be seen. Change hooks can run before the route is carried; it is current
 when `apply_intersections` returns, unless a hook has edited the source or the
 clone.
 

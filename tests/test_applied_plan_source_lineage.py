@@ -55,6 +55,18 @@ def cone_panel(model):
     model.add_sheet((model.add_face(edges, surface=support),))
 
 
+def extrusion_panel(model):
+    """A cubic Bezier directrix extruded along z, away from the plate, in its own sheet."""
+    from anygeometry import ExtrudedSurface
+    from anygeometry.extrusions import BezierDirectrix
+    controls = ((10., 0., 0.), (11., 1., 0.), (12., 1., 0.), (13., 0., 0.))
+    low, high = [[model.add_point(x, y, z) for x, y, _ in controls] for z in (0., 1.)]
+    edges = [model.add_spline(low[0], low[1:3], low[3]), model.add_line(low[3], high[3]),
+             model.add_spline(high[3], high[2:0:-1], high[0]), model.add_line(high[0], low[0])]
+    support = ExtrudedSurface(BezierDirectrix(controls), (0., 0., 1.))
+    model.add_sheet((model.add_face(edges, surface=support),))
+
+
 def member_line(model, start, end):
     return model.add_member([model.add_line(model.add_point(*start), model.add_point(*end))])
 
@@ -185,17 +197,20 @@ def test_an_unusable_ancestor_does_not_take_a_current_route_with_it():
     assert_transfers(middle, edited)
 
 
-@pytest.mark.parametrize('when', ('before', 'hook'))
+@pytest.mark.parametrize('when', ('before', 'hook', 'revision'))
 def test_a_damaged_source_does_not_stop_the_application(when):
     source = nurbs_plate()
     prepared = clone_prepared_geometry(source)
     links = transfer._LINKS[prepared]
     plan = planned(prepared)
     def damage(change=None):
+        if when == 'revision':
+            del source._revision
+            return
         cyclic = []
         cyclic.append(cyclic)
         object.__setattr__(next(iter(source.faces.values())), 'metadata', {'cycle': cyclic})
-    if when == 'before':
+    if when != 'hook':
         damage()
     else:
         prepared.add_change_hook(damage)
@@ -204,15 +219,35 @@ def test_a_damaged_source_does_not_stop_the_application(when):
     assert links[0][2] != transfer._state(prepared)
 
 
-def test_a_support_without_a_complete_native_definition_keeps_the_refusal():
-    """The state of a cone does not bind its evaluated basis, so an unchanged source cannot be shown."""
+@pytest.mark.parametrize('panel', (cone_panel, extrusion_panel))
+def test_a_support_without_a_complete_native_definition_keeps_the_refusal(panel):
+    """The state binds neither the evaluated basis of a cone nor the chart origin of an extrusion's directrix, so an
+    unchanged source cannot be shown."""
     source = nurbs_plate()
-    cone_panel(source)
+    panel(source)
     prepared = clone_prepared_geometry(source)
     links = transfer._LINKS[prepared]
-    assert 'unsupported' in {row[1] for row in links[0][1][2]}
     applied(prepared)
     assert_refused(source, prepared, links)
+
+
+def test_an_incompletely_bound_face_of_an_ancestor_alone_ends_that_route():
+    """The closure leaves the cone of its source behind; its own route is complete."""
+    from anygeometry import extract_model_closure
+    from anygeometry.closure_source import qualify_model_closure_source
+    source = nurbs_plate()
+    cone_panel(source)
+    member, plate = min(source.members), min(source.faces)
+    closure = extract_model_closure(source, [source.handle('face', plate), source.handle('member', member)],
+                                    include_features=False)
+    qualify_model_closure_source(source, closure)
+    work = closure.working_model
+    assert len(work.faces) == 1 and work.members
+    prepared = clone_prepared_geometry(work)
+    assert [row[0]() for row in transfer._LINKS[prepared]] == [work, source]
+    applied(prepared)
+    assert [row[0]() for row in transfer._LINKS[prepared]] == [work]
+    assert_transfers(work, prepared)
 
 
 def test_an_application_without_a_change_leaves_the_lineage_object():

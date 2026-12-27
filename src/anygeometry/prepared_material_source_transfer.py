@@ -11,7 +11,8 @@ from weakref import WeakKeyDictionary, ref
 
 from .errors import GeometryError
 from .definition_binding import definition_checksum
-from .native_support_snapshots import capture_native_supports
+from .native_support_snapshots import NURBS_TENSOR, NURBS_TRANSLATION, capture_native_supports
+from .polynomial_extrusion_support import COONS_POLYNOMIAL
 from .nurbs import NurbsSurface
 from .surfaces import Plane
 from .prepared_material_curvilinear import (_literal, _detached, CurvilinearMaterialCell,
@@ -368,10 +369,18 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
     return old, tuple(routes), tuple(owners)
 
 
+# Kinds whose native snapshot holds every stored coefficient. An extrusion's leaves out the chart origin of its
+# directrix and an unsupported one is empty: a changed definition of these could not be seen.
+_COMPLETE_NATIVE_KINDS = frozenset(('plane', 'cylinder', 'coons_sampled', 'ruled_sampled', COONS_POLYNOMIAL,
+                                    NURBS_TENSOR, NURBS_TRANSLATION))
+
+
 def _source_unchanged(source, original):
-    """Whether a source can be read and equals its bound state. A source that is busy or damaged does not."""
+    """Whether a source can be read, is completely bound and equals its bound state. A busy or damaged one is not."""
     try:
-        return source.revision == original[0] and _state(source) == original
+        return (source is not None and source.revision == original[0]
+                and all(kind in _COMPLETE_NATIVE_KINDS for identifier, kind, definition in original[2])
+                and _state(source) == original)
     except Exception:  # noqa: BLE001 - an error of the source is no error of the application
         return False
 
@@ -387,20 +396,18 @@ def _prepare_unchanged_face_lineage(model, candidate):
     old = _LINKS.get(model)
     if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
         return None
-    live = [(row[0](), row) for row in old if row[2][0] == model.revision]
-    if all(source is None or source.revision != row[1][0] for source, row in live):
+    live = [(source, row) for source, row in ((row[0](), row) for row in old if row[2][0] == model.revision)
+            if _source_unchanged(source, row[1])]
+    if not live:
         return None
     try:
         current, before = _state_document(model)
         future, after = _state_document(candidate)
     except Exception:  # noqa: BLE001 - see _source_unchanged
         return None
-    # An unsupported native definition is not in the state: a changed one could not be seen (as in plane_split).
-    if any(kind.startswith('unsupported') for identifier, kind, definition in current[2]):
-        return None
-    live = [(source, row) for source, row in live
-            if source is not None and row[2] == current and _source_unchanged(source, row[1])]
+    live = [(source, row) for source, row in live if row[2] == current]
     if (not live or current[2] != future[2] or before['faces'] != after['faces']
+            or any(kind not in _COMPLETE_NATIVE_KINDS for identifier, kind, definition in current[2])
             or before.get('interior_edges') != after.get('interior_edges')):
         return None
     (old_edges, new_edges), (old_points, new_points) = (

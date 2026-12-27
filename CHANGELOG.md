@@ -9,7 +9,7 @@ All notable user-visible changes to ANYgeometry are documented here.
   `query_prepared_material_source_transfer` refused such a clone with `no current authenticated immediate source/clone
   lineage`, so a NURBS plate with a member on its edge could not be meshed. Edges keep their source route only where
   their definition is identical. The query refuses as before after a plan that changes or replaces a face, with a changed
-  source or clone, after a change inside a caller's transaction, and when a face of the clone, such as a cone, has no
+  source or clone, after a change inside a caller's transaction, and when a face, such as a cone or an extruded curve, has no
   complete native definition to compare. Applications and their geometry are unchanged. See
   [General intersection contract](docs/general_intersections.md).
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
