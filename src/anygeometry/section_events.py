@@ -49,6 +49,20 @@ def contract_crossing(context, *, accept=None):
     discarding any root. If that grid cannot decide a caller's predicate, the
     caller must subdivide or refuse; the grid grants no geometric tolerance.
     """
+    from .branch_predicates import MAX_DEPTH, attempt
+    from .plane_nurbs import depth_limit
+    contracted = _contract_crossing(context, accept)
+    if accept is None or accept(contracted) or context.depth < depth_limit(MAX_DEPTH):
+        return contracted
+
+    def finer():
+        found = _contract_crossing(context, accept, mean_value=True)
+        return accept(found) and found
+    # the depth at which the engine refuses
+    return attempt(finer) or contracted
+
+
+def _contract_crossing(context, accept, mean_value=False):
     from .branch_predicates import _range, _multiply, _subtract
     from .plane_nurbs import charge_box
     view = context.view
@@ -91,8 +105,17 @@ def contract_crossing(context, *, accept=None):
         if narrowed == s_range:
             break
         s_range, x_range = view.rectangle(*narrowed, context.depth, x_range)
-        if accept is not None and accept(view.uv(s_range, x_range)):
-            break
+        if accept is not None:
+            if accept(view.uv(s_range, x_range)):
+                break
+            if mean_value:
+                # The rectangle's x range has a fixed share of the box next to
+                # an end root (and is the whole box at one slicing value), wider than a joint on a large support.
+                # Used only to accept: never narrows the iteration itself.
+                finer = view.mean_value_x(s_range, x_range)
+                if accept(view.uv(s_range, finer)):
+                    x_range = finer
+                    break
     return view.uv(s_range, x_range)
 
 
