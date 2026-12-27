@@ -262,6 +262,21 @@ def test_a_face_in_the_bulge_of_a_neighbour_is_not_passed_over():
         assert_refused(model, 'inside the boundary of a curved' if plane else 'overlaps or is outside')
 
 
+@pytest.mark.parametrize('as_sheets', (False, True))
+def test_a_twisted_plate_in_the_bulge_is_not_passed_over(as_sheets):
+    """A bilinear plate has no exact support, so it is no pair of the loop over the faces; the bulge crosses it."""
+    model = strips(dome(), .9).model
+    points = model.add_points(((1., 1., 4.), (3., 1., 4.), (3., 3., 4.1), (1., 3., 4.)))
+    face = model.add_face([model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
+    assert type(model.faces[face].surface).__name__ == 'CoonsSurface'
+    model.add_sheet((face,))
+    handles = [model.handle('sheet', sheet) for sheet in model.sheets] if as_sheets else operands(model)
+    before = to_dict(model)
+    with pytest.raises(GeometryError, match='inside the boundary of a curved'):
+        plan_intersections(model, handles, policy=POLICY)
+    assert to_dict(model) == before
+
+
 def add_planes(model):
     """Two crossing plates and a beam on one of them, away from the panel."""
     first = model.add_plate(model.add_points(((9., -1., 0.), (11., -1., 0.), (11., 1., 0.), (9., 1., 0.))))
@@ -269,14 +284,14 @@ def add_planes(model):
     return first, second
 
 
-@pytest.mark.parametrize('member', (False, True))
-def test_a_model_where_only_some_faces_are_neighbours(member):
+@pytest.mark.parametrize('on_shared_edge', (False, True))
+def test_a_model_where_only_some_faces_are_neighbours(on_shared_edge):
     panel = strips(bow, .3, .6)
     model = panel.model
     plates = add_planes(model)
     model.add_member([model.faces[plates[0]].loop[0].edge])
     far = strips(level, .5, model=model, x0=20.)
-    if member:
+    if on_shared_edge:
         panel.member((.3, 0.), (.3, 1.))
         far.member((.5, 0.), (.5, 1.))
     before = to_dict(model)
@@ -291,7 +306,7 @@ def test_a_model_where_only_some_faces_are_neighbours(member):
     alone.add_member([alone.faces[min(alone.faces)].loop[0].edge])
     applied(alone)
     assert len(model.faces) == len(alone.faces) + 5
-    assert len(attachments(model)) == len(attachments(alone)) + 2 * member
+    assert len(attachments(model)) == len(attachments(alone)) + 2 * on_shared_edge
 
 
 def test_a_sheet_operand():
@@ -324,6 +339,49 @@ def test_a_store_of_finished_steps_gives_the_same_plan():
     store = IntersectionReuse()
     for _ in range(2):
         assert plan_intersections(model, operands(model), policy=POLICY, reuse=store).content_checksum == plan.content_checksum
+
+
+@pytest.mark.parametrize('member', (False, True))
+def test_every_proved_pair_counts_as_a_candidate_pair(member):
+    """Three strips are three pairs, also the first and the last, whose boxes are apart."""
+    for limit in (2, 3):
+        model = strips(level, .3, .6).model
+        if member:
+            model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+        policy = IntersectionBatchPolicy(max_candidate_pairs=limit)
+        if limit == 2:
+            with pytest.raises(GeometryError, match='candidate.pair'):
+                plan_intersections(model, operands(model), policy=policy)
+        else:
+            assert applied(model, policy).reused
+
+
+def test_a_callback_that_removes_a_face_ends_the_plan_at_every_step():
+    """Of the faces; the member stage reads the model as before."""
+    def build():
+        panel = strips(bow, .5)
+        model = panel.model
+        model.add_sheet((model.add_plate(model.add_points(((9., 0., 0.), (10., 0., 0.), (10., 1., 0.), (9., 1., 0.)))),))
+        model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+        return model, panel.faces[1]
+
+    def run(stop):
+        model, face = build()
+        calls = [0]
+        def poll():
+            calls[0] += 1
+            if calls[0] == stop:
+                model.remove_sheet(min(model.sheets))
+                model.remove_face(face)
+            return False
+        handles, policy = operands(model), IntersectionBatchPolicy(cancellation_check=poll, member_face_connections=False)
+        plan_intersections(model, handles, policy=policy)
+        return calls[0]
+    total = run(None)
+    assert total > 20
+    for stop in range(1, total + 1):
+        with pytest.raises(GeometryError):
+            run(stop)
 
 
 def test_budget_cancellation_and_a_changed_model():

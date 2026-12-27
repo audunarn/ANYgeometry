@@ -84,12 +84,13 @@ def neighbour_groups(model, face_ids):
     return tuple(tuple(group) for group in groups.values() if len(group) > 1)
 
 
-def prove_neighbours(model, group, intent, check):
+def prove_neighbours(model, group, intent, check, check_pair):
     """Prove that the faces of one group need no new trace, or refuse.
 
     This is the proof of :func:`try_plan_existing` for each pair of the group: the interiors are disjoint and every
     contact is one current shared edge or vertex, under the same Sheet rule. The general planner uses it when other
-    operands (members, faces of other surfaces) are planned too. ``check`` is charged for each step.
+    operands (members, faces of other surfaces) are planned too. ``check`` is charged for each step, ``check_pair`` for
+    each pair.
     """
     from .same_support_material_relation import _query_material_pair
     from .section_audit import Work
@@ -98,6 +99,7 @@ def prove_neighbours(model, group, intent, check):
         shared = set()
         for first, second in combinations(group, 2):
             contacts = []
+            check_pair()
             try:
                 if not _query_material_pair(model, model.handle('face', first), model.handle('face', second),
                                             contact_ledger=contacts, _tick_hook=check):

@@ -3333,6 +3333,15 @@ def _prepare_intersections(model, operands, *, policy, route,
             raise
         except GeometryError:
             boundary_only[face_id] = bilinear_boundary(model, face_id)
+    from .nurbs import NurbsSurface
+    # Faces on one identical NURBS surface: no trace between them, but a proof that they need none.
+    neighbours = {}
+    if policy.face_connections:
+        from .existing_material_preparation import neighbour_groups, prove_neighbours
+        neighbours = {face_id: group for group in neighbour_groups(model, [
+            face_id for face_id, domain in domains.items() if type(domain.support) is NurbsSurface])
+            for face_id in group}
+    read_faces = {face_id: model.faces[face_id] for face_id in sorted(faces)} if neighbours else {}
     if getattr(_stages,'in_process',False):
         # Thread route: only audited effective domains reach a stage (otherwise the serial route).
         _stages.admit_domains(domains,boundary_only)
@@ -3489,35 +3498,40 @@ def _prepare_intersections(model, operands, *, policy, route,
                 return path
         return ArrangementPath(value,owners=owners)
 
-    from .nurbs import NurbsSurface
-    # Faces on one identical NURBS surface: no trace between them, but a proof that they need none.
-    neighbours = {}
-    if policy.face_connections:
-        from .existing_material_preparation import neighbour_groups, prove_neighbours
-        neighbours = {face_id: group for group in neighbour_groups(model, [
-            face_id for face_id, domain in domains.items() if type(domain.support) is NurbsSurface])
-            for face_id in group}
     proved_neighbours = set()
 
     def prove_group(group):
         """Every pair of the group, also those with boundary boxes apart: a face can lie in the bulge of another.
         For the same reason a face of another support must be clear of the whole faces, not of their boundary."""
-        prove_neighbours(model, group, policy.intent, check)
+        def current(step=check):
+            step()
+            if model.revision != revision or any(model.faces.get(face_id) is not face
+                                                 for face_id, face in read_faces.items()):
+                raise GeometryError("geometry changed during intersection planning")
+        prove_neighbours(model, group, policy.intent, current, lambda: current(check_pair))
         def apart(first, second, tolerance):
             return bool(np.any(first[1] < second[0]-tolerance) or np.any(second[1] < first[0]-tolerance))
         def whole(face_id):
+            if face_id in boundary_only:
+                return boundary_box(face_id)
             if type(domains[face_id].support) is not NurbsSurface:
                 return domain_bounds[face_id]
             bounds = model.conservative_face_bounds(face_id)
             return np.asarray(bounds[:3]), np.asarray(bounds[3:])
-        others = {face_id: whole(face_id) for face_id in domains if face_id not in group}
+        def boundary_box(face_id):
+            if face_id in boundary_only:         # bilinear: the corners hold the whole face
+                return np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0)
+            return domain_bounds[face_id]
+        boxes = {face_id: (boundary_box(face_id), whole(face_id)) for face_id in read_faces}
         for face_id in group:
-            enclosure = whole(face_id)
-            for other_id, bounds in others.items():
-                check()
-                tolerance = model.tolerance.effective_length(max(lengths[face_id], lengths[other_id]))
-                if (not apart(enclosure, bounds, tolerance)
-                        and apart(domain_bounds[face_id], domain_bounds[other_id], tolerance)):
+            for other_id in read_faces:
+                if other_id in group:
+                    continue
+                current()
+                (first, enclosure), (second, other) = boxes[face_id], boxes[other_id]
+                tolerance = model.tolerance.effective_length(max(float(np.linalg.norm(hi-lo))
+                                                                 for lo, hi in (first, second)))
+                if not apart(enclosure, other, tolerance) and apart(first, second, tolerance):
                     raise GeometryError(f"intersection batch face:{face_id}/face:{other_id}: a contact inside the "
                                         "boundary of a curved NURBS face is not certified")
 
@@ -3528,15 +3542,15 @@ def _prepare_intersections(model, operands, *, policy, route,
         lo1, hi1 = domain_bounds[first_id]; lo2, hi2 = domain_bounds[second_id]
         if np.any(hi1 < lo2-tolerance) or np.any(hi2 < lo1-tolerance):
             continue
-        check_pair()
-        if (first_id,second_id) in existing_pairs:
-            existing_cap_edges.update(existing_pairs[first_id,second_id])
-            continue
         group = neighbours.get(first_id)
         if group is not None and second_id in group:
             if group not in proved_neighbours:
                 prove_group(group)
                 proved_neighbours.add(group)
+            continue
+        check_pair()
+        if (first_id,second_id) in existing_pairs:
+            existing_cap_edges.update(existing_pairs[first_id,second_id])
             continue
         if cap_events_enabled and type(first.support) is Cylinder and type(second.support) is Cylinder:
             from .exact_predicates import exact_cross, exact_vector

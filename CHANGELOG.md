@@ -4,8 +4,8 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
-- **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members and with
-  faces of other surfaces (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
+- **Fixed:** faces that lie side by side on one NURBS surface can be planned and applied together with members, also
+  when faces of other surfaces are among the operands (`plan_intersections`, `apply_intersections`), so a plate that is divided along its stiffeners can
   be prepared. Such a plan was refused with `analytic cylinder intersection needs two Cylinders`. The faces need what they
   need without members: whole shared edges, and under `CONNECT` one Sheet or a declared joint; the refusal now names what
   is missing. Faces and edges stay as they are, and a member on a shared edge gets the one attachment that it gets on the

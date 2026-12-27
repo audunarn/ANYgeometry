@@ -136,12 +136,14 @@ clone is cloned, split or prepared again: its route is dropped. Change hooks can
 Faces on one identical NURBS surface, such as a shell plate divided along its
 stiffeners, are never cut by each other. The planner proves instead that they
 only touch along whole shared edges: exactly, in the parameters of the surface,
-for every pair of such faces as soon as two of them are close. This holds alone
-and together with members and faces of other surfaces. CONNECT needs each of
+for every pair of such faces as soon as two of them are close; each pair counts
+as a candidate pair. This holds alone and together with members, also when faces
+of other surfaces are planned too. Plates and NURBS faces without any member are
+still planned by the bounded route, which refuses such faces. CONNECT needs each of
 the faces in a Sheet and a declared joint where a shared edge joins two Sheets.
 Refused are faces that overlap, meet only at a vertex (four panels round one
-point), or store the shared edge twice, and a face of another surface that lies
-within the bulge of such a face. The shared edges are among the `joint_edges` of
+point), or store the shared edge twice, and a face of another surface that comes
+near such a face only within its bulge, away from the boundary. The shared edges are among the `joint_edges` of
 the application. The number of pairs grows with the square of the number of
 faces: 20 strips take some 15 s, 40 strips some 100 s, with and without members.
 
