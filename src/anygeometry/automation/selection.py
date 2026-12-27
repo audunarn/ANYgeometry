@@ -16,7 +16,6 @@ from ..errors import GeometryError
 from ..coordinates import world_to_model_points
 from ..identity import ENTITY_KINDS, EntityHandle, ResolutionStatus, validate_entity_kind
 from ..model import GeometryModel
-from ..nurbs_curve_faces import CurveTrimmedFaceUnavailable, box_is_clear, is_curve_trimmed_face, require_not_curve_trimmed
 from ..serialization import VERSION as GEOMETRY_SCHEMA_VERSION
 from ..operations import closest_point
 from .types import (
@@ -207,10 +206,12 @@ def _bounded_by(model: GeometryModel, handle: EntityHandle) -> list[tuple[str, i
 
 
 def _unmeasured(model: GeometryModel, keys: Iterable[tuple[str, int]]) -> list[tuple[str, int]]:
+    from ..nurbs_intersection_faces import is_curve_trimmed_face
     return [key for key in keys if key[0] == "face" and is_curve_trimmed_face(model, model.faces[key[1]])]
 
 
 def _is_clear(model: GeometryModel, bounds: Sequence[float] | None, low: object, high: object, frame: str | None, reach: float = 0.0) -> bool:
+    from ..nurbs_curve_faces import box_is_clear
     matrix = model.coordinate_transform if frame == "world" else None
     return bounds is not None and box_is_clear(bounds, matrix, low, high, model.tolerance.length + reach)
 
@@ -563,6 +564,7 @@ def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[
             return False if _is_clear(model, bounds, *ends, None) else None
         return _inside(scalar, limits)
     if op in ("length", "area", "radius"):
+        from ..nurbs_intersection_faces import CurveTrimmedFaceUnavailable
         if handle.kind not in (("edge",) if op in ("length", "radius") else ("face",)):
             return None if op == "area" and _unmeasured(model, _bounded_by(model, handle)) else False
         try:
@@ -595,6 +597,7 @@ def _nearest(model: GeometryModel, value: object) -> list[tuple[EntityHandle, fl
     place = _to_local_point(model, Quantity(asked.value, asked.unit, "model_local"))
     for key in new:
         if not _is_clear(model, model.bounds([key]), place, place, asked.frame, maximum):
+            from ..nurbs_intersection_faces import require_not_curve_trimmed
             require_not_curve_trimmed(model, model.faces[key[1]], "a selection by distance")
     keys = [key for key in keys if key not in new] if new else keys
     candidates: list[tuple[EntityHandle, float]] = []

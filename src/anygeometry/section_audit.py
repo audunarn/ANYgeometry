@@ -490,7 +490,7 @@ def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool
 
 def _undecided(model, *faces) -> bool:
     """Whether a face is trimmed by surface intersection curves: its pairs are not decided here yet."""
-    from .nurbs_curve_faces import is_curve_trimmed_face
+    from .nurbs_intersection_faces import is_curve_trimmed_face
     return any(is_curve_trimmed_face(model, face) for face in faces)
 
 

@@ -38,7 +38,8 @@ from anygeometry.face_moments import Frame, face_moments
 from anygeometry.hydrostatics import hydrostatics
 from anygeometry.material_arrangement import MaterialDomain
 from anygeometry.nurbs import NurbsSurface
-from anygeometry.nurbs_curve_faces import CurveTrimmedFaceUnavailable, curve_trimmed_face_contains, is_curve_trimmed_face
+from anygeometry.nurbs_curve_faces import curve_trimmed_face_contains
+from anygeometry.nurbs_intersection_faces import CurveTrimmedFaceUnavailable, is_curve_trimmed_face
 from anygeometry.section_audit import edge_face, face_face, vertex_face
 from anygeometry.shell_volume import closed_shell, enclosed_volume
 from anygeometry.source_cell_complex import _boundary_proof
@@ -869,7 +870,7 @@ MODULE_KNOWN = names("""
     interchange.face_support_for_interchange interior_edges.validate_interior_edges
     joint_edges.declare_joint_edge material_pair.pair_plan_operands model_transport.capture_model_transfer
     native_support_snapshots.capture_material_validation_read_pin
-    native_support_snapshots.capture_native_supports nurbs_curve_faces.is_curve_trimmed_face
+    native_support_snapshots.capture_native_supports nurbs_intersection_faces.is_curve_trimmed_face
     nurbs_curve_faces.validate_curve_trimmed_face nurbs_intersection_faces.has_intersection_edges
     nurbs_intersection_faces.validate_intersection_face nurbs_pair_imprint.handles_pair
     nurbs_pair_imprint.query_pair nurbs_runtime_binding.validate_model_curve_runtimes
@@ -935,7 +936,7 @@ MODULE_OTHERS = names("""
     loft.loft_profiles_from_sketch loft_circles.build_circle_loft loft_circles.circle_options
     loft_circles.circle_profile material_pair.recovered_extrusion member_arrangements.plan_member_arrangements
     member_joints.declare_member_boundaries member_joints.declare_member_contacts
-    nurbs_curve_faces.curve_trimmed_face_contains nurbs_curve_faces.require_not_curve_trimmed
+    nurbs_curve_faces.curve_trimmed_face_contains nurbs_intersection_faces.require_not_curve_trimmed
     nurbs_intersection_faces.loop_area nurbs_intersection_faces.qualify_closed_loop
     nurbs_intersection_faces.rectangle_loop nurbs_pair_imprint.candidate_pair
     nurbs_plane_arrangement.fragment_nurbs_plane nurbs_section_faces.chart_loop_area
@@ -995,7 +996,7 @@ OTHER_SLOTS = {name: words for words, group in {
     'a kind or a record': """curves.has_certified_boundary curves.has_in_plane_curves extruded_supports.extruded_support
         attachment_stations.has_qualified_vertex_attachment attachment_remapping.capture_face_attachments
         attachment_remapping.remap_face_attachments face_moments.has_hole_directions face_moments.winding_with_outer
-        in_plane_curves.chart_box interchange.face_support_for_interchange nurbs_curve_faces.is_curve_trimmed_face
+        in_plane_curves.chart_box interchange.face_support_for_interchange nurbs_intersection_faces.is_curve_trimmed_face
         nurbs_intersection_faces.has_intersection_edges nurbs_section_faces.has_section_edges section_faces.has_section_edges
         nurbs_sweep_chart.source_sweep_chart_model nurbs_sweep_chart.authored_query_uv""",
     # the checks of a face, and what says "not decided"
@@ -1031,7 +1032,7 @@ def test_a_routine_refuses_the_face_in_every_place_before_it_reads_anything_else
             values = {other: model if other in {*MODELS, 'candidate'} else None for other, item in arguments.items()
                       if item.default is inspect.Parameter.empty}
             record = function.__module__.rpartition('.')[2] == 'in_plane_curves' and slot == 'face' or name in (
-                'plane_section_plate.plate_loops', 'nurbs_curve_faces.require_not_curve_trimmed')
+                'plane_section_plate.plate_loops', 'nurbs_intersection_faces.require_not_curve_trimmed')
             if name == 'bounded_cut_graph.stage_bounded' and slot == 'plate':
                 values['parent'] = model.add_plate(points(model, *((x, y, 0) for x, y in ((5, 0), (6, 0), (6, 1), (5, 1)))))
             with pytest.raises(CurveTrimmedFaceUnavailable, match='not available yet for a face trimmed by surface'):
@@ -1319,7 +1320,7 @@ HARMLESS = names("""
     face_moments.winding_with_outer hydrostatics._hull_points interior_edges._coalesced_trim
     interior_edges._face_boundary_checksum intersections._face_length_scale intersections._face_plane
     model._material_domain_inputs native_support_snapshots._translation_snapshot nurbs_curve_faces._require_valid
-    nurbs_curve_faces.is_curve_trimmed_face
+    nurbs_curve_faces._is_checked_form
     nurbs_intersection_faces.has_intersection_edges nurbs_intersection_faces.validate_intersection_face
     nurbs_section_faces.has_section_edges nurbs_section_faces.validate_nurbs_section_face
     nurbs_sweep_chart.source_sweep_chart_model plane_section_plate.validate_complete_path_face

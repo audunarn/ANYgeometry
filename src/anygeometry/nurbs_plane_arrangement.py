@@ -199,7 +199,7 @@ def fragment_nurbs_plane(model, parent, plane, section, *, source_context=None, 
     context = source_context if source_context is not None else {
         'faces': dict(model.faces), 'edges': dict(model.edges), 'ledgers': {}, 'events': {}}
     face = context['faces'][parent]
-    from .nurbs_curve_faces import require_not_curve_trimmed
+    from .nurbs_intersection_faces import require_not_curve_trimmed
     require_not_curve_trimmed(SimpleNamespace(edges=context['edges']), face, 'an intersection')
     if hasattr(model, 'chart_face'):
         face = model.chart_face(face)

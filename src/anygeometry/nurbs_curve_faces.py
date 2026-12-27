@@ -1,7 +1,7 @@
 """NURBS faces trimmed by surface intersection curves together with straight chart segments.
 
-A face with such trims (``is_curve_trimmed_face``) is checked in the chart [0, 1] x [0, 1] of its surface. Every
-decision is made on rational numbers, from certified boxes; what is not decided is refused.
+A face with such trims (``nurbs_intersection_faces.is_curve_trimmed_face``) is checked in the chart [0, 1] x [0, 1] of its
+surface. Every decision is made on rational numbers, from certified boxes; what is not decided is refused.
 
 - A *segment* is an exact straight chart edge on the face's surface. A *curve* is a ``NurbsSurfaceIntersectionCurve``
   seen from that surface.
@@ -29,7 +29,7 @@ Accepted is a face for which all of this is shown:
 7. holes turn the other way than the outer loop, lie inside it, and not inside each other (``_winding``).
 
 Few functions of the kernel read such a face correctly: this check, containment, the face's box, and what concerns only its
-edges, vertices and owners. All others refuse it with ``require_not_curve_trimmed``, or report it as undecided;
+edges, vertices and owners. All others refuse it (``nurbs_intersection_faces.require_not_curve_trimmed``) or report it as undecided;
 ``tests/test_nurbs_curve_face_callers.py`` holds the list and fails for a public function that is in neither group.
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ import numpy as np
 
 from .errors import GeometryError
 from .intersection_chart import IntersectionChartContactUndecided
-from .nurbs import _IDENTITY, CurveOnSurface, NurbsSurface
+from .nurbs import _IDENTITY, CurveOnSurface
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, _operation_check, intersection_curve_operation
 from .nurbs_section_faces import (_chart_tolerance, _corners, _is_segment_pcurve, _pair, _rect_gap2, _rect_point_gap2,
                                   _rect_spread2, _segment_distance2, _segments_meet)
@@ -51,10 +51,6 @@ MAX_FACE_PIECES = 512           # all pieces of one face
 MAX_PAIR_PIECES = 96            # new pieces for one question: a pair of edges, a joint and an edge, one area
 MAX_JOINT_HALVINGS = 24
 _FILTER = 1.0 + 2.0**-50        # a float64 difference above tau times this is above tau exactly
-
-
-class CurveTrimmedFaceUnavailable(GeometryError):
-    """The question is not available yet for a face trimmed by surface intersection curves."""
 
 
 class _Refused(GeometryError):
@@ -114,31 +110,20 @@ def _is_full_square(loop, curves, surface) -> bool:
     return len(signs) == 1 and None not in signs and sum(tuple(start) == (0, 0) for start, _end in ends) == 1
 
 
-def is_curve_trimmed_face(model, face) -> bool:
-    """Whether ``face`` is a NURBS face with surface intersection curves that this module checks.
+def _is_checked_form(model, face) -> bool:
+    """``is_curve_trimmed_face`` for a NURBS face that has surface intersection curves.
 
-    Two forms are not: one closed curve of the scalar route alone, and the full chart square with one such curve as its
-    only hole. They keep the check and the answers they had. The structure decides, not whether the face is valid: also a loop
-    of parts of such a curve that leaves out a piece of it keeps its refusal.
+    Two forms are not checked here: one closed curve of the scalar route alone, and the full chart square with one such curve
+    as its only hole. They keep the check and the answers they had. The structure decides, not whether the face is valid: also
+    a loop of parts of such a curve that leaves out a piece of it keeps its refusal.
     """
-    if not isinstance(face.surface, NurbsSurface):
-        return False
     loops = (face.loop, *face.holes)
     curves = [[model.edges[use.edge].curve for use in loop] for loop in loops]
-    if not any(isinstance(curve, NurbsSurfaceIntersectionCurve) for loop in curves for curve in loop):
-        return False
     if len(loops) == 1:
         return not _is_closed_scalar_loop(curves[0])
     if len(loops) == 2 and _is_closed_scalar_loop(curves[1]):
         return not _is_full_square(loops[0], curves[0], face.surface)
     return True
-
-
-def require_not_curve_trimmed(model, face, what: str) -> None:
-    """The one refusal of everything that is not known to read the trims of such a face correctly."""
-    if is_curve_trimmed_face(model, face):
-        raise CurveTrimmedFaceUnavailable(
-            f'face {face.id}: {what} is not available yet for a face trimmed by surface intersection curves')
 
 
 def box_is_clear(bounds, matrix, low, high, reach: float) -> bool:

@@ -1,4 +1,5 @@
-"""Modules that only section curves need stay out of planning processes, and do not stop the parallel planner (2026-12-27).
+"""Modules that only section and intersection curves need stay out of planning processes and do not stop the parallel
+planner (2026-12-27).
 
 ``branch_predicates`` got two ``typing.NamedTuple`` classes. On Python 3.14 such a class keeps its annotations in a cell of
 ``__annotate_func__``; the planner's ledger refuses that store, so every plan ran serially, without an error, once the module was
@@ -20,7 +21,7 @@ import anygeometry
 from _planning_numpy_profile_contract import numpy_profile_test
 from _planning_platform_contract import windows_owned_test
 
-SPECIAL = ('branch_predicates', 'nurbs_section_faces')
+SPECIAL = ('branch_predicates', 'intersection_chart', 'nurbs_curve_faces', 'nurbs_section_faces')
 LOAD_ALL = '''
 import importlib, pkgutil, sys
 import anygeometry
@@ -105,7 +106,7 @@ def test_no_class_adds_annotations_that_the_ledger_refuses():
     assert not truncated and set(classes) <= {'_BranchConstants', 'WetPrism'}
 
 
-def test_an_ordinary_plan_does_not_load_what_only_section_curves_need():
+def test_an_ordinary_plan_does_not_load_what_only_special_routes_need():
     assert fresh(SMALL_PLAN, ' '.join(SPECIAL)) == [[], [], 2]
 
 

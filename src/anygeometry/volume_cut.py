@@ -252,10 +252,11 @@ def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, toleranc
 
     Its certified bounds decide, not its edges: such a face can bulge into the volume between them.
     """
-    from .nurbs_curve_faces import box_is_clear, is_curve_trimmed_face
+    from .nurbs_intersection_faces import is_curve_trimmed_face
 
     if not is_curve_trimmed_face(model, face):
         return False
+    from .nurbs_curve_faces import box_is_clear
     to_local = np.eye(4)
     to_local[:3] = np.column_stack((volume.rotation.T, -volume.rotation.T @ volume.translation))
     bounds = model.conservative_face_bounds(face_id)
