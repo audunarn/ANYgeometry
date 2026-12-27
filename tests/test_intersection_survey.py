@@ -2801,5 +2801,109 @@ def test_a_part_outside_that_touches_a_side_in_its_middle_is_not_inside(middle):
     height = lambda at: 30 * (at - middle) ** 2 * ((at - middle) ** 2 - .04)
     line = LinePath((0., 0., 0.), (1., 0., 0.))
     parts = _split(line, np.array([middle - .2, middle + .2]), lambda at: outline.sees(np.stack((at, height(at)), axis=1)), 1e-9)
-    assert [part.evaluate(np.array((0., 1.)))[:, 0].tolist() for part in parts] == [
+    assert [part.evaluate(np.array((0., 1.)))[:, 0].tolist() for part, *_ in parts] == [
         pytest.approx(ends) for ends in ((0, middle - .2), (middle + .2, 1))]
+
+
+@pytest.mark.parametrize("gap", [5e-10, 1e-10, 9e-10, 0., 2e-9, 1e-6, -1e-10])
+@pytest.mark.parametrize("smooth", [False, True])
+@pytest.mark.parametrize("of_the_patch", [False, True])
+def test_a_corrugated_face_whose_crests_touch_a_side_is_not_drawn_outside(gap, smooth, of_the_patch):
+    """Each place that decided was on a crest, within the tolerance of the side, and the line went 4 mm outside between them (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    waves = [0., 0., -.002, -.004, -.004, -.004, -.002, 0.] * 8 + [0.] if smooth else [0., -.008] * 8 + [0.]
+    spans, line = (len(waves) - 1) // 2, (0., 0., 1., 1.)
+    knots = (0.,) * 3 + tuple(i / spans for i in range(1, spans) for _ in range(2)) + (1.,) * 3
+    model, last = GeometryModel(), len(waves) - 1
+    if of_the_patch:
+        net = tuple(((i / last, -.5, -.5 - y), (i / last, .5, .5 - y)) for i, y in enumerate(waves))
+        edge = .5 + gap
+        first = patch_face(model, NurbsSurface(2, 1, knots, line, net), ((0., edge), (1., edge), (1., 1.), (0., 1.)))
+        other = plate(model, (-.1, -.1, 0.), (1.2, 0., 0.), (0., 1., 0.))
+    else:
+        net = tuple(((i / last, y, -.5), (i / last, y, .5)) for i, y in enumerate(waves))
+        first = patch_face(model, NurbsSurface(2, 1, knots, line, net))
+        other = plate(model, (-.1, gap, 0.), (1.2, 0., 0.), (0., 1. - gap, 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert named(survey) == [(("face", first), ("face", other))]
+    curves = loose_curves(survey, first, other)
+    for curve in curves:
+        assert np.min(curve.evaluate(np.linspace(0, 1, 961 // len(curves)))[:, 1]) > -1.5e-4
+
+
+@pytest.mark.parametrize("crests", [1, 3, 7])
+@pytest.mark.parametrize("gap", [5e-10, 0., -5e-10])
+def test_the_line_of_a_warped_plate_does_not_cross_a_scalloped_notch(crests, gap):
+    """The crests of its round sides touch the line where it was looked at (from a review)."""
+    model = GeometryModel()
+    first = four_points(model, [(0, -.1, -.5), (1, .1, -.5), (1, -.1, .5), (0, .1, .5)])
+    count, low, step = crests + 1, .0125, .1 / (crests + 1)
+    depth = -.004 - gap
+    corners = [(low, depth, 0.)] + [(low + (i + .5) * step, depth, 0.) for i in range(count)] + [
+        (low + .1, depth, 0.), (low + .1, .1, 0.), (1.1, .1, 0.), (1.1, -.5, 0.), (-.1, -.5, 0.), (-.1, .1, 0.), (low, .1, 0.)]
+    points = model.add_points(corners)
+    tops = model.add_points([(low + i * step, -gap, 0.) for i in range(1, count)])
+    other = in_plane(model, [model.add_arc(points[i], tops[i - 1], points[i + 1]) if 1 <= i < count
+                             else model.add_line(points[i], points[(i + 1) % len(points)]) for i in range(len(points))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert named(survey) == [(("face", first), ("face", other))]
+    for curve in loose_curves(survey, first, other):
+        x = curve.evaluate(np.linspace(0, 1, 4001))[:, 0]
+        inside = x[(x > low + 2e-4) & (x < low + .1 - 2e-4)]
+        beside = np.min(np.abs(inside[:, None] - (low + step * np.arange(count + 1))), axis=1)
+        assert not np.any(beside > .3 * step)
+
+
+@pytest.mark.parametrize("spans", [100, 101, 400])
+def test_a_face_with_many_knots_has_its_line(spans):
+    from anygeometry.nurbs import NurbsSurface
+    model = GeometryModel()
+    net = tuple(((i / spans, .3, -.5), (i / spans, .4, .5)) for i in range(spans + 1))
+    first = patch_face(model, NurbsSurface(1, 1, (0.,) + tuple(i / spans for i in range(spans + 1)) + (1.,), (0., 0., 1., 1.), net))
+    other = plate(model, (-.1, 0., 0.), (1.2, 0., 0.), (0., 1., 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert not survey.refused
+    ends = np.array([curve.evaluate(np.array((0., 1.)))[:, 0] for curve in loose_curves(survey, first, other)])
+    assert (ends.min(), ends.max()) == (pytest.approx(0, abs=1e-9), pytest.approx(1))
+
+
+def test_the_bound_for_the_bend_of_a_section_counts_what_cancels():
+    """The height is (u - 1/2)^2 + b (v - 1/2) with b = 2^-52: the control points of a part of it are small, not their rounding (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    from anygeometry.survey_crossings import _Bends
+    slope, ends = 2. ** -52, (0., 0., 1., 1.)
+    net = tuple(tuple((i / 2, v, z + slope * (v - .5)) for v in (0., 1.)) for i, z in enumerate((.25, -.25, .25)))
+    surface = NurbsSurface(2, 1, (0.,) * 3 + (1.,) * 3, ends, net)
+    curve = PlaneNurbsCurve.from_plane(ag.Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)), surface)
+    at = np.linspace(.5, .625, 5)[None]
+    places = curve.chart(np.linspace(.5, .53125, 33))
+    space = surface.evaluate_many(places)
+    away = np.max(np.linalg.norm(space - np.linspace(space[0], space[-1], 33), axis=1))
+    assert _Bends(np.asarray, surface).of(curve, at, curve.chart(at[0])[None])[0, 0] >= away
+
+
+@pytest.mark.parametrize("hole", [False, True])
+@pytest.mark.parametrize("mirrored", [False, True])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_what_is_shown_is_proved_to_be_near_the_plate_from_end_to_end(hole, mirrored, backwards):
+    """A curve that winds around a round side, at the radius 1 + high sin(k t): shown if it goes out by less than the room, not if by more."""
+    import math
+    from anygeometry.survey_crossings import _Arc, _Outline, _stays
+    room, frame = 1e-3, np.diag([1., -1. if mirrored else 1.])
+    turns = .3 + np.linspace(0, math.tau, 5)[::-1 if backwards else 1]
+    place = lambda angle: frame @ (math.cos(angle), math.sin(angle))
+    sense = -1. if mirrored != backwards else 1.
+    corners = np.array([(-3, -3), (3, -3), (3, 3), (-3, 3)], dtype=float)
+    around = [(0, one, two, None) for one, two in zip(corners, np.roll(corners, -1, axis=0))] if hole else []
+    outline = _Outline(around + [(int(hole), place(one), place(two), _Arc.of(np.zeros(2), frame, sense, one, two))
+                                 for one, two in zip(turns, turns[1:])], 1e-9)
+    for waves in (1, 5, 9):
+        for high, shown in ((0., True), (.7, True), (-.7, True), (1.3, False), (-1.3, False), (40., False)):
+            high = high * room
+            radius = lambda at: 1 + high * np.sin(math.pi * waves * at)
+            places = lambda at: ((radius(at)[:, None] * np.stack((np.cos(3 * at), np.sin(3 * at)), axis=1), outline),)
+            bend = abs(high) * ((math.pi * waves) ** 2 + 6 * math.pi * waves) + 9 * (1 + abs(high))
+            bends = lambda at: (bend * ((at[:, 4] - at[:, 0]) / 4) ** 2 / 8,)
+            inward = waves == 1 and (high > 0) == hole               # one wave to the inside of the plate
+            assert _stays(places, bends, 2, 0., 1., (room,), lambda: None) == (shown or inward)

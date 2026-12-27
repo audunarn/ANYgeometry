@@ -141,7 +141,9 @@ Nothing that calculates may rely on such a line, nor on there being none; no pla
 
 Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
 1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
-coordinate, for its rounding, which only counts far from the origin). A line that fails is dropped,
+coordinate, for its rounding, which only counts far from the origin). Between these points the rule of the distance above is proved from one end of
+the line to the other: a bound of its bend tells how far each piece of it can be from its chord, and pieces that could still be too far
+outside one of the outlines are halved. A line that fails, or that needs too many pieces, is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
 parameters, so uneven knots do not matter. A curved side of that trim is replaced by chords: a bound from its control points keeps
 them within 5e-5 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
@@ -154,8 +156,8 @@ the plan: a line that runs along a side at up to about that distance can be draw
 
 Most lines and contacts that depend on rounding are refused too. For lines, the calculation is repeated with one part moved by the rounding of the
 coordinates (or by a stated surface that is beside the outline by as little), and with the curved sides of a NURBS face moved by
-their distance from the chords; if an end of a line is then more than 1e-4 of the size away, or a line is gone, the pair is refused. Only the
-ends are compared, and lines that are clearly steeper than that and clear of all sides are not calculated again. For
+their distance from the chords; if an end of a line is then more than 1e-4 of the size away, or no line is left, the pair is refused. Only the
+ends are compared, so a closed line can come or go unnoticed, and lines that are clearly steeper than that and clear of all sides are not calculated again. For
 a contact, the heights of the plate 1e-4 of the size before and after it along the beam have to be larger than that rounding. This
 is a precaution, not a promise: it does not find every such line, and those that it lets through still obey the rule above.
 

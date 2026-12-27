@@ -38,8 +38,9 @@ _PIECES = 4096
 #: What the rounding of coordinates, and of a plane through such points, makes of a height: a part of the largest coordinate.
 ROUNDING = 2. ** -50
 #: The rule for what is shown: this close to both parts, as a part of the size of the face; no eye sees that. Half of it is for the chords
-#: that stand for a curved side of a NURBS face (samples between its knots make it ``MARGIN``), and a quarter for the bend of a section. As a precaution, a line that moves farther when the plates are moved
-#: by the rounding of their coordinates is refused; that does not find every such line.
+#: that stand for a curved side of a NURBS face (samples between its knots make it ``MARGIN``). ``_stays`` proves it for each line, from end to
+#: end. As a precaution, a line that moves farther when the plates are moved by the rounding of their coordinates is refused; that does not
+#: find every such line.
 CERTAIN = 1e-4
 
 
@@ -328,6 +329,15 @@ def _distance(points, start, end):
     return np.linalg.norm(points - _nearest(points, start, end), axis=-1)
 
 
+def _gaps(first, last, start, end, ends):
+    """The distances of segments, in rows, from others, in columns; 0 where they cross. ``ends`` are those of the ends of the rows."""
+    sides = np.minimum(*(_distance(corner[:, None], first, last).T for corner in (start, end)))
+    left = lambda a, b, c: (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0]) > 0
+    first, last = first[:, None], last[:, None]
+    crossed = (left(first, last, start) != left(first, last, end)) & (left(start, end, first) != left(start, end, last))
+    return np.where(crossed, 0., np.minimum(np.minimum(*ends), sides))
+
+
 def patch_joints(domain, loop):
     """The corners and sides of a NURBS face that are exactly a corner or a side of its net of control points, by their parameters:
     ``("vertex" or "edge", id)`` -> index in the net. ``loop`` are the edges of its outline, each with its first and last vertex."""
@@ -441,6 +451,88 @@ class _Outline:
                                            dtype=float) for some in (straight, self.arcs))
         self.boxes = [np.array([arc.centre + sign * arc.reach for *_, arc in self.arcs]).reshape(-1, 2) for sign in (-1, 1)]
         self.along = (self.end - self.start) / np.linalg.norm(self.end - self.start, axis=1)[:, None]
+        self.sides, self.straightened = sides, {}
+
+    @staticmethod
+    def _chain(side, count):
+        """The ends of ``count`` chords of a round side, in its direction."""
+        _, start, _, arc = side
+        angles = arc.middle + arc.half * np.linspace(-1., 1., count + 1)
+        points = arc.centre + np.stack((np.cos(angles), np.sin(angles)), axis=1) @ np.linalg.inv(arc.inverse).T
+        return points if np.linalg.norm(points[0] - start) <= np.linalg.norm(points[-1] - start) else points[::-1]
+
+    def _straight(self, off):
+        """This outline with chords instead of the round sides, not farther than ``off`` from them; and how far they are."""
+        if not self.arcs:
+            return self, 0.
+        if off not in self.straightened:
+            sides = []
+            for loop, start, end, arc in self.sides:
+                chain = [start, end]
+                if arc is not None:
+                    count = math.ceil(arc.half / math.sqrt(2 * off / arc.sizes[0]))
+                    if count > _PIECES:
+                        raise GeometryError("a round side has too many chords")
+                    chain = [start, *self._chain((loop, start, end, arc), count)[1:-1], end]
+                sides += [(loop, one, two, None) for one, two in zip(chain, chain[1:])]
+            self.straightened[off] = _Outline(sides, self.slack)
+        return self.straightened[off], off
+
+    @staticmethod
+    def _from_arc(points, side):
+        """How far points are from a round side: from an end of it, or the nearest place of its ellipse if the side has that."""
+        _, start, end, arc = side
+        places = points - arc.centre
+        nearest = _nearest_of_ellipse(places @ arc.axes.T, *arc.sizes) * _IMAGES @ arc.axes
+        x, y = np.moveaxis(nearest @ arc.inverse.T, -1, 0)
+        there = np.abs(np.remainder(np.arctan2(y, x) - arc.middle + math.pi, math.tau) - math.pi) <= arc.half
+        return np.min([*np.where(there, np.linalg.norm(places - nearest, axis=-1), np.inf),
+                       *(np.linalg.norm(points - item, axis=1) for item in (start, end))], axis=0)
+
+    def stays(self, points, bent, room):
+        """Whether pieces of a curve are nowhere farther than ``room`` from what is inside: 1 if that is certain, -1 if not even at the
+        ``points`` of the piece, else 0. The points of each piece are in a row. Between two of them it is not farther than ``4 t (1 - t) bent`` from
+        their chord, at the part t of it: this comes from a bound of its second derivative. It is as near as ``room`` if both ends of the
+        chord are near the same side; if they are near and it is short; or if the middle of the chord is inside, and no side is as close to
+        the chord as the piece can be there, but for so little at its ends."""
+        outline, off = self._straight(room / 8)
+        count, steps = len(points), points.shape[1] - 1
+        bent = np.repeat(bent, steps)
+        flat, spare = points.reshape(-1, 2), room - off - bent
+        sides = _distance(flat[:, None], outline.start, outline.end)
+        away = np.where(outline.holds(flat, 0.), 0., np.min(sides, axis=1))
+        lost = np.any(away.reshape(count, -1) > room + off, axis=1)
+        number = (np.arange(count)[:, None] * (steps + 1) + np.arange(steps)).ravel()
+        first, last = flat[number], flat[number + 1]
+        length = np.linalg.norm(last - first, axis=1)
+        sure = (np.min(np.maximum(sides[number], sides[number + 1]), axis=1) <= spare) | ((away[number] + away[number + 1] + length) / 2 <= spare)
+        some = np.flatnonzero(~sure & np.isfinite(bent) & ~np.repeat(lost, steps))
+        if len(some):                            # most are clear of all sides as a whole
+            some = some[outline.holds((first[some] + last[some]) / 2, 0.)]
+            gaps = _gaps(first[some], last[some], outline.start, outline.end, (sides[number[some]], sides[number[some] + 1]))
+            clear = np.min(gaps, axis=1) > bent[some] + self.slack
+            sure[some[clear]], some = True, some[~clear]
+        for one, other in ((first, last), (last, first)):                    # from the middle of the chord to both ends, in halves
+            if len(some):
+                least = np.minimum((room - off) / (length[some] + 4 * bent[some]), .5)
+                shares = np.maximum(.5 ** np.arange(1, 14), least[:, None])
+                shares[:, -1] = least
+                places = one[some, None] + shares[..., None] * (other - one)[some, None]
+                ends = _distance(places[:, :, None], outline.start, outline.end)
+                gaps = _gaps(*(places[:, part].reshape(-1, 2) for part in (slice(1, None), slice(-1))), outline.start, outline.end,
+                             [ends[:, part].reshape(-1, ends.shape[2]) for part in (slice(1, None), slice(-1))])
+                clear = np.min(gaps, axis=1).reshape(len(some), -1) > np.minimum(4 * shares[:, :-1], 1.) * bent[some, None] + self.slack
+                some = some[np.all(clear, axis=1)]
+        sure[some] = True
+        some = np.flatnonzero(~sure & (spare > 0) & ~np.repeat(lost, steps))
+        if len(some):                            # along a round side: an angle on it is not more than 1.2 of its chord over the short half axis
+            for side, low, high in zip(self.arcs, *self.boxes):
+                if np.any(np.all((first[some] >= low - room) & (first[some] <= high + room), axis=1)):
+                    long, short = side[3].sizes
+                    ends = np.maximum(self._from_arc(first[some], side), self._from_arc(last[some], side))
+                    bow = long * (1.2 * (length[some] + 2 * ends) / short) ** 2 / 8
+                    sure[some] |= ends + bow <= spare[some]
+        return np.where(lost, -1, np.all(sure.reshape(count, -1), axis=1).astype(int))
 
     @staticmethod
     def _near_arc(points, side, slack):
@@ -483,19 +575,14 @@ class _Outline:
         starts, ends, rooms = [self.start], [self.end], [np.zeros(len(self.start))]
         for side in self.arcs:                   # 16 chords, and how far they are from it
             arc = side[-1]
-            angles = arc.middle + arc.half * np.linspace(-1., 1., 17)
-            places = arc.centre + np.stack((np.cos(angles), np.sin(angles)), axis=1) @ np.linalg.inv(arc.inverse).T
+            places = self._chain(side, 16)
             starts, ends = [*starts, places[:-1]], [*ends, places[1:]]
             rooms.append(np.full(16, arc.sizes[0] * (arc.half / 16) ** 2 / 2))
         start, end, room = map(np.concatenate, (starts, ends, rooms))
         turns = np.linalg.norm(points[2:] + points[:-2] - 2 * points[1:-1], axis=1)
         bow = np.maximum(np.append(turns, 0.), np.append(0., turns))[:, None] / 3 + room + away              # an eighth of it is usual
-        first, last, places = points[:-1], points[1:], _distance(points[:, None], start, end)
-        sides = np.minimum(*(_distance(corner[:, None], first, last).T for corner in (start, end)))
-        clear = np.minimum(np.minimum(places[:-1], places[1:]), sides) > bow                # these are the distances if they do not cross
-        left = lambda a, b, c: (b[..., 0] - a[..., 0]) * (c[..., 1] - a[..., 1]) - (b[..., 1] - a[..., 1]) * (c[..., 0] - a[..., 0]) > 0
-        first, last = first[:, None], last[:, None]
-        clear &= (left(first, last, start) == left(first, last, end)) | (left(start, end, first) == left(start, end, last))
+        places = _distance(points[:, None], start, end)
+        clear = _gaps(points[:-1], points[1:], start, end, (places[:-1], places[1:])) > bow
         if was_cut:
             clear[0] |= (places[0] <= 20 * away + room) & (places[1] > bow[0])
             clear[-1] |= (places[-1] <= 20 * away + room) & (places[-2] > bow[-1])
@@ -746,7 +833,7 @@ def _ends(curves, tolerance):
 
 
 def _is_steady(curves, moved, limit, tolerance):
-    """Whether lines end where they do also after a move, and no others are there."""
+    """Whether lines end where they do also after a move, if any are left. A closed line has no end that could tell."""
     one, two = _ends(curves, tolerance), _ends(moved, tolerance)
     if len(one) != len(two) or not moved:
         return False
@@ -756,7 +843,8 @@ def _is_steady(curves, moved, limit, tolerance):
 
 def _split(curve, cuts, inside, tolerance):
     """The parts of a curve between ``cuts`` whose middles are ``inside``, neighbours joined. ``inside`` tells also which places are on a
-    side. There a part that is outside can touch it, in its middle if the model is symmetric: two more places decide."""
+    side. There a part that is outside can touch it, in its middle if the model is symmetric: two more places decide. Each part comes with its
+    parameters: ``_stays`` proves it."""
     cuts = np.unique(np.concatenate(((0., 1.), cuts)))
     held, on = inside((cuts[1:] + cuts[:-1]) / 2)
     for share in (.25, .75):                     # a piece along a side has them already
@@ -765,13 +853,36 @@ def _split(curve, cuts, inside, tolerance):
             held[some] = inside(cuts[some] + share * (cuts[some + 1] - cuts[some]))[0]
     changes = np.flatnonzero(np.diff(np.concatenate(((False,), held, (False,))).astype(int)))
     parts = [(start, end, curve.evaluate(np.linspace(start, end, 3))) for start, end in cuts[changes].reshape(-1, 2).tolist()]
-    return [curve if (start, end) == (0., 1.) else curve.subcurve(start, end)
+    return [(curve if (start, end) == (0., 1.) else curve.subcurve(start, end), start, end)
             for start, end, points in parts if np.max(np.linalg.norm(points - points[0], axis=1)) > tolerance]
 
 
+def _stays(places, bends, count, first, last, rooms, poll):
+    """Whether a curve is nowhere between two parameters farther than its ``rooms`` from what is inside each outline: the rule for all that is
+    shown. The cuts and the places that decided about a part do not matter here. ``places`` and ``bends`` are as in ``_sampled_cuts``; a piece that is
+    not certain is halved."""
+    ends = np.linspace(0., 1., count + 1)
+    some = (ends[1:] > first) & (ends[:-1] < last)
+    at = np.linspace(ends[:-1][some], ends[1:][some], 5, axis=1)
+    while len(at):
+        poll()
+        if len(at) > 200 + count or np.any(at[:, 4] - at[:, 0] < 1e-12):
+            return False
+        again = np.zeros(len(at), dtype=bool)
+        for (points, outline), bent, room in zip(places(np.clip(at, first, last).ravel()), bends(at), rooms):
+            stays = outline.stays(points.reshape(-1, 5, 2), bent, room)
+            if np.any(stays < 0):
+                return False
+            again |= stays == 0
+        middle = at[again, 2]
+        at = np.concatenate((np.linspace(at[again, 0], middle, 5, axis=1), np.linspace(middle, at[again, 4], 5, axis=1)))
+        at = at[(at[:, 4] > first) & (at[:, 0] < last)]
+    return True
+
+
 def _checked(curves, outline, local, limit, on_other, poll):
-    """The curves that are inside a flat plate and ``on_other``, and why others are not, or None. They are looked at in nine points,
-    not between them: there the cuts must be right."""
+    """The curves that are inside a flat plate and ``on_other``, and why others are not, or None. They are looked at in nine points:
+    ``_stays`` looks between them."""
     at, kept = np.linspace(0., 1., 9), []
     for curve in curves:
         poll()
@@ -780,6 +891,22 @@ def _checked(curves, outline, local, limit, on_other, poll):
         if np.max(np.abs(places[:, 2])) <= limit and np.all(outline.holds(places[:, :2], limit)) and on_other(curve, points):
             kept.append(curve)
     return kept, None if len(kept) == len(curves) else "a line that was found is not accurate enough to be shown"
+
+
+def _conic_bends(net, at):
+    """How far pieces of a conic with the homogeneous controls ``net``, given by rows of parameters, can be from the chords between those: an
+    eighth of the square of a step, times a bound of the second derivative, as in ``_Bends``."""
+    first, last = at[:, 0, None], at[:, -1, None]
+    value = lambda s, t: ((1 - s) * (1 - t) * net[0] + ((1 - s) * t + s * (1 - t)) * net[1] + s * t * net[2])
+    parts = np.stack([value(first, first), value(first, last), value(last, last)], axis=1)
+    middle = np.mean(parts[..., :2] / parts[..., 2:], axis=1)[:, None]
+    points, weights = parts[..., :2] - middle * parts[..., 2:], parts[..., 2]
+    most = lambda values: np.max(np.linalg.norm(values, axis=-1), axis=1)
+    light, size = np.min(weights, axis=1), most(points / weights[..., None])
+    turn = 2 * np.max(np.abs(np.diff(weights, axis=1)), axis=1)
+    speed = (2 * most(np.diff(points, axis=1)) + turn * size) / light
+    bend = (2 * most(np.diff(points, 2, axis=1)) + 2 * turn * speed + 2 * np.abs(np.diff(weights, 2, axis=1))[:, 0] * size) / light
+    return bend * (1 / (at.shape[1] - 1)) ** 2 / 8
 
 
 @_guarded
@@ -795,10 +922,11 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll, unsure=0., 
     if np.max(np.abs(_heights(ring, plane))) <= MARGIN * np.linalg.norm(np.ptp(ring, axis=0)) + tolerance:
         raise GeometryError("they almost lie in one plane")
     outline, local = _flat_outline(domain, plane, tolerance)
+    near = CERTAIN * float(np.linalg.norm(np.ptp(ring, axis=0)))
     scale = Fraction(float(np.linalg.norm(np.cross(plane.u_vector, plane.v_vector))))
     heights = [height / scale for height in _exact_heights(ring, plane)]
 
-    def lines(move=0., aside=(0., 0.)):
+    def lines(move=0., aside=(0., 0.), shown=False):
         found, move = [], Fraction(move)
         flat = lambda points: local(points)[:, :2] + aside
         for (u0, v0), (u1, v1), ratio in _level_arcs([height + move for height in heights]):
@@ -815,15 +943,20 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll, unsure=0., 
                 curve = NurbsCurve(2, _KNOTS, tuple(tuple(point.tolist()) for point in (start, middle, end)), (1., weight, 1.))
             weights, at = np.array(((1.,), (weight,), (1.,))), np.linspace(0., 1., 9)[:, None]
             points = curve.evaluate(at[:, 0])
-            parts = _split(curve, outline.cuts(np.hstack((flat((start, middle, end)) * weights, weights)), flat(points)),
-                           lambda at: outline.sees(flat(curve.evaluate(at))), tolerance)
-            near, far = at / (at + (1 - at) * math.sqrt(ratio)), at / (at + (1 - at) / math.sqrt(ratio))
-            place = _bilinear(ring, u0 + (u1 - u0) * near, v0 + (v1 - v0) * far)
+            net = np.hstack((flat((start, middle, end)) * weights, weights))
+            parts = _split(curve, outline.cuts(net, flat(points)), lambda at: outline.sees(flat(curve.evaluate(at))), tolerance)
+            if shown:
+                places = lambda at: ((flat(curve.evaluate(at)), outline),)
+                wrong.update(id(part) for part, first, last in parts if not _stays(
+                    places, lambda at: (_conic_bends(net, at),), 1, first, last, (near + tolerance,), poll))
+            parts = [part for part, *_ in parts]
+            along, across = at / (at + (1 - at) * math.sqrt(ratio)), at / (at + (1 - at) / math.sqrt(ratio))
+            place = _bilinear(ring, u0 + (u1 - u0) * along, v0 + (v1 - v0) * across)
             if np.max(_distance(place, start, end) if isinstance(curve, LinePath) else np.linalg.norm(place - points, axis=1)) > limit:
                 wrong.update(map(id, parts))
             found += parts
         return [curve for curve in found if not known(curve)]
-    found, near = lines(), CERTAIN * float(np.linalg.norm(np.ptp(ring, axis=0)))
+    found = lines(shown=True)
 
     def through(curve):
         """Whether a line goes straight through the sides of the flat plate, and of this one: there it has no other place than its ends
@@ -1168,11 +1301,12 @@ def _restriction(degree, first, last):
 _RESTRICTED = 2. ** -47
 
 
-def _derivatives(net, widths):
-    """Bounds of the derivatives s, x, ss, sx, xx of polynomials with vector values over rectangles with these ``widths``."""
+def _derivatives(net, widths, scale):
+    """Bounds of the derivatives s, x, ss, sx, xx of polynomials with vector values over rectangles with these ``widths``. ``scale`` is the size
+    of the control points before their ``_restriction``, which can cancel."""
     degrees, (s, x) = (net.shape[1] - 1, net.shape[2] - 1), widths
     size = lambda values: np.max(np.linalg.norm(values, axis=-1), axis=(1, 2), initial=0.)
-    error, one, two = _RESTRICTED * size(net), np.diff(net, axis=1), np.diff(net, axis=2)
+    error, one, two = _RESTRICTED * scale, np.diff(net, axis=1), np.diff(net, axis=2)
     return (degrees[0] * (size(one) + 2 * error) / s, degrees[1] * (size(two) + 2 * error) / x,
             degrees[0] * (degrees[0] - 1) * (size(np.diff(one, axis=1)) + 4 * error) / s ** 2,
             degrees[0] * degrees[1] * (size(np.diff(one, axis=2)) + 4 * error) / s / x,
@@ -1233,9 +1367,9 @@ class _Bends:
             widths = s[1] - s[0], x[1] - x[0]
             local = parts(height, s, x)
             rises = np.diff(local, axis=2)
-            rise = np.maximum(np.min(rises, axis=(1, 2, 3)), np.min(-rises, axis=(1, 2, 3))) - 2 * _RESTRICTED * np.max(np.abs(local), axis=(1, 2, 3))
+            rise = np.maximum(np.min(rises, axis=(1, 2, 3)), np.min(-rises, axis=(1, 2, 3))) - 2 * _RESTRICTED
             rise = rise * (local.shape[2] - 1) / widths[1]
-            slopes = _derivatives(local, widths)
+            slopes = _derivatives(local, widths, 1.)              # the largest height is 1
             slope = np.divide(slopes[0], rise, out=np.full(count, np.inf), where=rise > 0)
             held = (slope * step / 2 <= room) | (x[0] <= 0) & (x[1] >= 1) & (rise > 0)
             if np.all(held):
@@ -1249,9 +1383,10 @@ class _Bends:
         local = parts(net, *(np.clip(item, 0., 1.) for item in inner))
         middle = np.mean(local[..., :3] / local[..., 3:], axis=(1, 2))[:, None, None]
         local[..., :3] -= middle * local[..., 3:]
+        scale = 2 * float(np.max(np.linalg.norm(net[..., :3], axis=-1)))
         light, size = np.min(local[..., 3], axis=(1, 2)), np.max(np.linalg.norm(local[..., :3] / local[..., 3:], axis=-1), axis=(1, 2))
         (one, two), (three, four) = ((values[0] + values[1] * slope, values[2] + 2 * values[3] * slope + values[4] * slope ** 2 + values[1] * turn)
-                                     for values in (_derivatives(local[..., :3], widths), _derivatives(local[..., 3:], widths)))
+                                     for values in (_derivatives(local[..., :3], widths, scale), _derivatives(local[..., 3:], widths, 1.)))
         speed = (one + three * size) / light
         space = (two + 2 * three * speed + four * size) / light
         chart = np.zeros((2, 2))                 # one box is between two knots: the lengths are straight there
@@ -1281,14 +1416,15 @@ def _sampled_cuts(places, bends, count, fine, rough, poll):
     points each, are taken for parabolas. One without a cut is halved while it can be closer to a side than to its parabola. One with
     a cut is halved until it is a parabola to the slack, and the curve is farther from every side than that ``fine`` before and
     after the cut: where it meets a side at a small angle, the place depends on much less than the slack. Pieces that are not
-    longer than ``fine`` are not halved. One that is on a side has a cut at both ends: it can come from inside and go on outside. ``bends(parameters)`` tells for each outline how far the pieces can be from the chords between
+    longer than ``fine`` are not halved. One that is on a side has a cut at both ends: it can come from inside and go on outside.
+    ``bends(parameters)`` tells for each outline how far the pieces can be from the chords between
     their points: more than ``rough`` is only accepted if no side is as close as that."""
     ends, cuts = np.linspace(0., 1., count + 1), []
     at = np.linspace(ends[:-1], ends[1:], 5, axis=1)
     both = [(points.reshape(-1, 5, 2), outline) for points, outline in places(at.ravel())]
     while len(at):
         poll()
-        if len(at) > 200:
+        if len(at) > 200 + count:
             raise GeometryError("the line has too many parts")
         again = np.zeros(len(at), dtype=bool)
         for (points, outline), bent in zip(both, bends(at)):
@@ -1370,6 +1506,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
     surface, lengths, (outline, local) = patch.support, _Lengths(patch), _flat_outline(plate, plane, tolerance)
     trim, away = _trim(patch, lengths, tolerance, poll)
     limit, near, counts, charts, still = shown_within(margin, tolerance), CERTAIN * lengths.size, {}, {}, np.zeros(2)
+    wrong = set()
     bends = _Bends(lengths, surface)
 
     def crossed(plane):
@@ -1378,7 +1515,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
             raise GeometryError("they lie in one plane")
         return [(PlaneNurbsCurve.from_plane(plane, surface, number), len(path.arcs), {}) for number, path in enumerate(section.paths)]
 
-    def lines(curves, aside=still, inside=still, own=True, rough=10 * near):
+    def lines(curves, aside=still, inside=still, own=True, rough=10 * near, shown=False):
         """The parts of some curves that are in both outlines, or in that of the flat plate only; ``aside`` and ``inside`` are how the curves
         are moved in their frames. A dip that is less than ``rough`` can be missed: the lines that are shown need much less than those
         they are compared with."""
@@ -1389,16 +1526,19 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
             def bent(at):
                 new = [k for k, key in enumerate(at[:, (0, 4)].tolist()) if tuple(key) not in seen]
                 if new:
-                    chart = np.array([seen[place] for place in at[new].ravel().tolist()]).reshape(-1, 5, 2)
+                    chart = charted(at[new].ravel()).reshape(-1, 5, 2)
                     seen.update(zip(map(tuple, at[new][:, (0, 4)].tolist()), bends.of(curve, at[new], chart).T))
                 space, own_lengths = np.array([seen[tuple(key)] for key in at[:, (0, 4)].tolist()]).T
                 return (own_lengths, space) if own else (space,)
 
-            def places(at):
+            def charted(at):
                 new = [place for place in dict.fromkeys(at.tolist()) if place not in seen]
                 if new:                          # an exact place takes a millisecond, and most are the same after a move
                     seen.update(zip(new, curve.chart(np.array(new))))
-                uv = np.array([seen[place] for place in at.tolist()]).reshape(-1, 2)
+                return np.array([seen[place] for place in at.tolist()]).reshape(-1, 2)
+
+            def places(at):
+                uv = charted(at)
                 flat = local(lengths.surface.evaluate_many(uv))[:, :2] + aside, outline
                 return ((lengths(uv) + inside, trim), flat) if own else (flat,)
 
@@ -1406,15 +1546,20 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
                 held, on = zip(*(side.sees(points) for points, side in places(at)))
                 return np.all(held, axis=0), np.any(on, axis=0)
             parts = _split(curve, _sampled_cuts(places, bent, 2 * count, near / 100, rough, poll), seen_there, tolerance)
+            if shown:
+                wrong.update(id(part) for part, first, last in parts if not _stays(
+                    places, bent, 2 * count, first, last, (near - away + tolerance, near + tolerance), poll))
+            parts = [part for part, *_ in parts]
             counts.update((id(part), count) for part in parts)
             found += parts
         return [curve for curve in found if not known(curve)]
     whole = crossed(plane)
-    found = lines(whole, rough=near / 4)
+    found = lines(whole, rough=near / 4, shown=True)
 
     def on_patch(curve, points):
         uv = charts[id(curve)] = curve.chart(np.linspace(0., 1., len(points)))
-        return np.all(trim.holds(lengths(uv), limit)) and np.max(np.linalg.norm(points - lengths.surface.evaluate_many(uv), axis=1)) <= limit
+        return id(curve) not in wrong and np.all(trim.holds(lengths(uv), limit)) and np.max(
+            np.linalg.norm(points - lengths.surface.evaluate_many(uv), axis=1)) <= limit
     kept, failure = _checked(found, outline, local, limit, on_patch, poll)
 
     def through(curve):
