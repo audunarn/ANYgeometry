@@ -2,15 +2,17 @@
 from dataclasses import replace
 import gc
 
+import numpy as np
 import pytest
 
-from anygeometry import (CurvilinearMaterialCell, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane,
+from anygeometry import (CurvilinearMaterialCell, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane, CoonsSurface, Cylinder,
     apply_intersections, clone_prepared_geometry, declare_prepared_sheet, plan_intersections,
     query_material_surface_regions, query_prepared_material_boundary_chords,
     query_prepared_material_source_transfer, to_dict, validate_prepared_material_curvilinear_cells,
     validate_prepared_material_source_transfer_binding)
 from anygeometry import prepared_material_source_transfer as transfer
 from anygeometry.curves import LineRange
+from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.structural import AttachmentKind
 
@@ -320,35 +322,80 @@ def test_an_equal_revision_edit_keeps_the_refusal(target):
     assert_refused(source, prepared, links)
 
 
-@pytest.mark.parametrize('moved', ('vertex', 'interior', 'native', 'face', 'boundary'))
-def test_the_staging_compares_complete_definitions(moved, monkeypatch):
+@pytest.mark.parametrize('changed', ('vertex', 'interior', 'native', 'face', 'boundary'))
+def test_the_staging_compares_complete_definitions(changed):
     """What no plan does today, straight at the staging function."""
     source = nurbs_plate()
     prepared = clone_prepared_geometry(source)
     candidate = prepared.clone(preserve_identity=True)
     candidate.add_point(5., 5., 5.)
     assert transfer._prepare_unchanged_face_lineage(prepared, candidate) is not None
-    original = transfer._state_document
-    def altered(model):
-        state, document = original(model)
-        if model is not candidate:
-            return state, document
-        document = dict(document)
-        if moved == 'vertex':
-            first, *rest = document['vertices']
-            document['vertices'] = [{**first, 'position': [9., 9., 9.]}, *rest]
-        elif moved == 'interior':
-            document['interior_edges'] = [{'edge_id': 1}]
-        elif moved == 'native':
-            state = (*state[:2], ())
-        elif moved == 'face':
-            document['faces'] = [{**row, 'metadata': {'changed': 1}} for row in document['faces']]
-        else:
-            first, *rest = document['edges']
-            document['edges'] = [{**first, 'start': first['end']}, *rest]
-        return state, document
-    monkeypatch.setattr(transfer, '_state_document', altered)
+    face, edge = next(iter(candidate.faces.values())), min(candidate.edges)
+    if changed == 'vertex':
+        vertex = candidate.edges[edge].start
+        candidate._vertices[vertex] = replace(candidate.vertices[vertex], position=(1e-12, 0., 0.))
+    elif changed == 'interior':
+        candidate._interior_edges[edge] = replace(candidate.edges[edge])
+    elif changed == 'native':
+        controls = (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., .2)))
+        candidate._faces[face.id] = replace(face, surface=replace(face.surface, controls=controls))
+    elif changed == 'face':
+        candidate._faces[face.id] = replace(face, metadata={'changed': 1})
+    else:
+        curve = candidate.edges[edge].curve
+        candidate._edges[edge] = replace(candidate.edges[edge], curve=LineRange((0., 0., 0.), (1., 0., 0.)))
+        assert type(curve) is CurveOnSurface
     assert transfer._prepare_unchanged_face_lineage(prepared, candidate) is None
+
+
+@pytest.mark.parametrize('side', ('source', 'candidate'))
+def test_an_edge_definition_that_the_document_leaves_out_is_compared(side):
+    """A stored reversal is part of an elliptic arc and not of its record in the document."""
+    source = nurbs_plate()
+    curve = EllipticArc((3., 0., 0.), (1., 0., 0.), (0., .5, 0.), 0., 1.).subcurve(1., 0.)
+    assert curve.reversal_of is not None
+    edge = source.add_curve(source.add_point(*curve.evaluate(0.)), source.add_point(*curve.evaluate(1.)), curve)
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    model = source if side == 'source' else prepared.clone(preserve_identity=True)
+    if side == 'candidate':
+        model.add_point(5., 5., 5.)
+        whole = transfer._prepare_unchanged_face_lineage(prepared, model)[1][0]
+        assert edge in {row[0] for row in whole[4]}
+    before = transfer._state(model)
+    model._edges[edge] = replace(model.edges[edge], curve=replace(curve, reversal_of=None))
+    assert transfer._state(model) == before
+    if side == 'source':
+        applied(prepared)
+        assert_refused(source, prepared, links)
+    else:
+        route = transfer._prepare_unchanged_face_lineage(prepared, model)[1][0]
+        assert edge not in {row[0] for row in route[4]} and len(route[4]) == len(source.edges) - 1
+
+
+@pytest.mark.parametrize('damage', ('intersection curve', 'coons side'))
+def test_a_source_changed_outside_its_document_keeps_the_refusal(damage):
+    source = nurbs_plate()
+    if damage == 'coons side':
+        points = [source.add_point(10. + x, y, 0.) for x, y in CORNERS]
+        face = source.add_face([source.add_line(points[i], points[(i + 1) % 4]) for i in range(4)])
+        source.add_sheet((face,))
+    else:
+        curve = CylinderIntersectionCurve(Cylinder((10., 0., 0.), (0., 0., 1.), (1., 0., 0.), 1., 4.),
+                                          Cylinder((10., -3., 2.), (0., 1., 0.), (1., 0., 0.), 2., 6.), .3, .6, 1)
+        edge = source.add_curve(source.add_point(*curve.evaluate(0.)), source.add_point(*curve.evaluate(1.)), curve)
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    if damage == 'coons side':
+        surface = source.faces[face].surface
+        assert type(surface) is CoonsSurface
+        object.__setattr__(surface, 'right', np.zeros((2, 3)))
+    else:
+        wrong = replace(curve.first, radial_direction=(2., 0., 0.))
+        source._edges[edge] = replace(source.edges[edge], curve=replace(curve, first=wrong))
+    assert transfer._state(source) == links[0][1]
+    applied(prepared)
+    assert_refused(source, prepared, links)
 
 
 def test_a_refusing_change_hook_does_not_stop_the_lineage():
@@ -487,7 +534,7 @@ def test_a_model_without_lineage_is_not_read_and_gets_the_same_result(monkeypatc
     applied(prepared)
     def unread(model):
         raise AssertionError('an ordinary model has no lineage state')
-    monkeypatch.setattr(transfer, '_state_document', unread)
+    monkeypatch.setattr(transfer, '_state', unread)
     applied(ordinary)
     monkeypatch.undo()
     assert transfer._LINKS.get(ordinary) is None

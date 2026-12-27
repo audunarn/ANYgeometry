@@ -30,10 +30,6 @@ _EPOCH_CLONES = WeakKeyDictionary()
 
 
 def _state(model):
-    return _state_document(model)[0]
-
-
-def _state_document(model):
     if model._transaction_journal is not None:
         raise GeometryError('source transport requires committed models')
     try:
@@ -42,7 +38,7 @@ def _state_document(model):
         # Only unchanged topology qualification is reused; native state below
         # is still freshly captured, independently of persisted definitions.
         document = _qualified_model_state(model)
-        return (model.revision, document['checksum']['value'], capture_native_supports(model)), document
+        return model.revision, document['checksum']['value'], capture_native_supports(model)
     except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise GeometryError('source transport complete definitions are malformed or changed') from error
 
@@ -375,12 +371,39 @@ _COMPLETE_NATIVE_KINDS = frozenset(('plane', 'cylinder', 'coons_sampled', 'ruled
                                     NURBS_TENSOR, NURBS_TRANSLATION))
 
 
-def _source_unchanged(source, original):
-    """Whether a source can be read, is completely bound and equals its bound state. A busy or damaged one is not."""
+def _same_definition(first, second):
+    """Whether two records have the same complete definition. The model document normalizes some of it: the axes of
+    an intersection curve's supports, a stored reversal, a side of a Coons support that takes its sides from edges."""
+    return first is second or (type(first) is type(second)
+                               and definition_checksum(first) == definition_checksum(second))
+
+
+def _route_is_current(source, model, row):
+    """Whether a route binds both models completely as they are now. A source that cannot be read does not.
+
+    A route with a split face or edge is not current here: ``model`` holds nothing whole to compare its source with.
+    """
+    from .curves import Arc, Spline
     try:
-        return (source is not None and source.revision == original[0]
-                and all(kind in _COMPLETE_NATIVE_KINDS for identifier, kind, definition in original[2])
-                and _state(source) == original)
+        owner, original, bound, mapping, edge_map = row
+        if source is None or source.revision != original[0] or model.revision != bound[0]:
+            return False
+        if any(kind not in _COMPLETE_NATIVE_KINDS for state in (original, bound) for face, kind, data in state[2]):
+            return False
+        if _state(source) != original or _state(model) != bound:
+            return False
+        for parent, children in mapping:
+            first, second = source.faces[parent], model.faces[children[0]]
+            if len(children) != 1 or not (_same_definition(first.surface, second.surface)
+                    and _same_definition(first.parameterization, second.parameterization)):
+                return False
+        for child, parent, start, end in edge_map:
+            first, second = source.edges[parent].curve, model.edges[child].curve
+            # An arc and a spline hold only vertex IDs, which the document has and a closure numbers anew.
+            if (start, end) != (0, 1) or not (type(first) is type(second) in (Arc, Spline)
+                                              or _same_definition(first, second)):
+                return False
+        return True
     except Exception:  # noqa: BLE001 - an error of the source is no error of the application
         return False
 
@@ -396,29 +419,25 @@ def _prepare_unchanged_face_lineage(model, candidate):
     old = _LINKS.get(model)
     if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
         return None
-    live = [(source, row) for source, row in ((row[0](), row) for row in old if row[2][0] == model.revision)
-            if _source_unchanged(source, row[1])]
+    live = [(source, row) for source, row in ((row[0](), row) for row in old)
+            if _route_is_current(source, model, row)]
     if not live:
         return None
     try:
-        current, before = _state_document(model)
-        future, after = _state_document(candidate)
-    except Exception:  # noqa: BLE001 - see _source_unchanged
+        future = _state(candidate)
+        kept = {edge for edge, record in model.edges.items()
+                if edge in candidate.edges and _same_definition(record, candidate.edges[edge])}
+        if (future[2] != live[0][1][2][2]
+                or not kept.issuperset(use.edge for face in model.faces.values()
+                                       for loop in (face.loop, *face.holes) for use in loop)
+                or not all(_same_definition(record, candidate.faces[face]) for face, record in model.faces.items())
+                or not all(_same_definition(record, candidate.vertices[vertex])
+                           for vertex, record in model.vertices.items() if vertex in candidate.vertices)
+                or not _same_definition(dict(model.interior_edges), dict(candidate.interior_edges))):
+            return None
+    except Exception:  # noqa: BLE001 - lineage is no reason to refuse the application
         return None
-    live = [(source, row) for source, row in live if row[2] == current]
-    if (not live or current[2] != future[2] or before['faces'] != after['faces']
-            or any(kind not in _COMPLETE_NATIVE_KINDS for identifier, kind, definition in current[2])
-            or before.get('interior_edges') != after.get('interior_edges')):
-        return None
-    (old_edges, new_edges), (old_points, new_points) = (
-        tuple({row['id']: row for row in document[name]} for document in (before, after))
-        for name in ('edges', 'vertices'))
-    boundary = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
-    if (any(new_points.get(vertex, row) != row for vertex, row in old_points.items())
-            or any(new_edges.get(edge) != old_edges[edge] for edge in boundary)):
-        return None
-    routes = tuple((owner, original, future, mapping,
-                    tuple(row for row in edge_map if row[0] in new_edges and new_edges[row[0]] == old_edges.get(row[0])))
+    routes = tuple((owner, original, future, mapping, tuple(row for row in edge_map if row[0] in kept))
                    for source, (owner, original, bound, mapping, edge_map) in live)
     return old, routes, tuple(source for source, row in live)
 
@@ -428,11 +447,7 @@ def _publish_unchanged_face_lineage(model, staged):
     if staged is None or _LINKS.get(model) is not staged[0]:
         return
     old, routes, owners = staged
-    try:
-        now = _state(model)
-    except Exception:  # noqa: BLE001 - see _source_unchanged
-        return
-    routes = tuple(row for source, row in zip(owners, routes) if row[2] == now and _source_unchanged(source, row[1]))
+    routes = tuple(row for source, row in zip(owners, routes) if _route_is_current(source, model, row))
     if routes:
         _LINKS[model] = routes
 
