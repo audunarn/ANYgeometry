@@ -35,6 +35,7 @@ CLOSE = .01
 UNSURE = "almost parallel: rounding decides where they cross"
 _KNOTS = (0., 0., 0., 1., 1., 1.)
 _PIECES = 4096
+_TABLE = 200_000
 #: What the rounding of coordinates, and of a plane through such points, makes of a height: a part of the largest coordinate.
 ROUNDING = 2. ** -50
 #: The rule for what is shown: this close to both parts, as a part of the size of the face; no eye sees that. Half of it is for the chords
@@ -496,6 +497,9 @@ class _Outline:
         chord are near the same side; if they are near and it is short; or if the middle of the chord is inside, and no side is as close to
         the chord as the piece can be there, but for so little at its ends."""
         outline, off = self._straight(room / 8)
+        size = max(1, _TABLE // (points.shape[1] * len(outline.start)))                # a table of all points and all sides can be too large
+        if len(points) > size:
+            return np.concatenate([self.stays(points[k:k + size], bent[k:k + size], room) for k in range(0, len(points), size)])
         count, steps = len(points), points.shape[1] - 1
         bent = np.repeat(bent, steps)
         flat, spare = points.reshape(-1, 2), room - off - bent
@@ -1344,9 +1348,9 @@ class _Bends:
         net, part = self.nets[arc.box.patch]
         return net, part.u_range, part.v_range
 
-    def __call__(self, arc, first, last, places):
-        """For pieces of an ``arc`` from ``first`` to ``last`` (0..1), with their ``places`` in the parameters of the knots, five each at even
-        steps: the bounds in space and in the ``lengths``, or infinity."""
+    def __call__(self, arc, first, last, places, blur=2. ** -52):
+        """For pieces of an ``arc`` from ``first`` to ``last`` (0..1, wrong by ``blur`` at most), with their ``places`` in the parameters 0..1 of
+        the patch, five each at even steps: the bounds in space and in the ``lengths``, or infinity."""
         turned, box, count = arc.slicing, arc.box, len(first)
         (net, *whole), ranges = self._net(arc), [box.u_range, box.v_range]
         height = _share_of(box.coefficients, max(abs(value) for row in box.coefficients for value in row))[..., None]
@@ -1354,13 +1358,16 @@ class _Bends:
             net, height, whole, ranges = np.swapaxes(net, 0, 1), np.swapaxes(height, 0, 1), whole[::-1], ranges[::-1]
         ends = [np.clip([float((at - ranges[0][0]) / (ranges[0][1] - ranges[0][0])) for at in (arc.s0, arc.s1)], 0., 1.)]
         s = np.stack([ends[0][0] + at * (ends[0][1] - ends[0][0]) for at in (first, last)])        # all in 0..1 of the box
-        low, width = float(ranges[1][0]), float(ranges[1][1] - ranges[1][0])
-        x = np.clip((places[..., 1 - turned] - low) / width, 0., 1.)
-        least, most, step = np.min(x, axis=1), np.max(x, axis=1), np.abs(s[1] - s[0]) / 4 + 2. ** -52
+        around = [Fraction(float(end)) for end in (self.surface.u_range, self.surface.v_range)[1 - turned]]
+        low, width = ((value - start) / (around[1] - around[0]) for value, start in (
+            (ranges[1][0], around[0]), (ranges[1][1] - ranges[1][0], 0)))                   # exact: the knots can be far from zero, and close
+        x = np.clip((places[..., 1 - turned] - float(low)) / float(width), 0., 1.)
+        lost = 2. ** -51 / abs(float(width))     # by the rounding of a place, in this box
+        least, most, step = np.min(x, axis=1), np.max(x, axis=1), np.abs(s[1] - s[0]) / 4 + blur
         # a rectangle is never narrower than ``SLIVER``, or the differences of its control points would be rounding
-        spare = np.maximum(SLIVER - 4 * step, 0.) + 2. ** -52
+        spare = np.maximum(SLIVER - 4 * step, 0.) + blur
         s = np.maximum(np.minimum(*s) - spare, 0.), np.minimum(np.maximum(*s) + spare, 1.)
-        room, held = .75 * np.max(np.abs(np.diff(x, axis=1)), axis=1) + SLIVER, np.zeros(count, dtype=bool)
+        room, held = .75 * np.max(np.abs(np.diff(x, axis=1)), axis=1) + SLIVER + 2 * lost, np.zeros(count, dtype=bool)
         parts = lambda net, s, x: np.einsum("nik,njl,klc->nijc", _restriction(net.shape[0] - 1, *s), _restriction(net.shape[1] - 1, *x), net)
         for _ in range(5):                       # a rectangle that the curve cannot leave between two samples, by its slope there
             x = np.clip(least - room, 0., 1.), np.clip(most + room, 0., 1.)
@@ -1371,10 +1378,10 @@ class _Bends:
             rise = rise * (local.shape[2] - 1) / widths[1]
             slopes = _derivatives(local, widths, 1.)              # the largest height is 1
             slope = np.divide(slopes[0], rise, out=np.full(count, np.inf), where=rise > 0)
-            held = (slope * step / 2 <= room) | (x[0] <= 0) & (x[1] >= 1) & (rise > 0)
+            held = (slope * step / 2 + lost <= room) | (x[0] <= 0) & (x[1] >= 1) & (rise > 0)
             if np.all(held):
                 break
-            room = np.where(held, room, np.minimum(np.maximum(2 * room, .6 * slope * step), 1.))
+            room = np.where(held, room, np.minimum(np.maximum(2 * room, .6 * slope * step + 2 * lost), 1.))
         slope, rise = np.where(held, slope, 0.), np.where(held, rise, 1.)
         turn = (slopes[2] + 2 * slopes[3] * slope + slopes[4] * slope ** 2) / rise
         # the same rectangle in the part of the patch, whose parameters are longer
@@ -1390,24 +1397,19 @@ class _Bends:
         speed = (one + three * size) / light
         space = (two + 2 * three * speed + four * size) / light
         chart = np.zeros((2, 2))                 # one box is between two knots: the lengths are straight there
-        chart[:, 1 - turned] = self.chart(np.array(ranges[1], dtype=float), 1 - turned)
-        stretch = float(np.max(np.abs(np.diff(self.lengths(chart), axis=0))))
+        chart[:, 1 - turned] = float(low), float(low + width)
+        chart = self.lengths(chart)
+        stretch = float(np.max(np.abs(np.diff(chart, axis=0)))) + 2. ** -50 * float(np.max(np.abs(chart)))
         return [np.where(held, step ** 2 / 8 * bound, np.inf) for bound in (space, turn * stretch)]
-
-    def chart(self, knots, axis):
-        first, last = (self.surface.u_range, self.surface.v_range)[axis]
-        return (knots - first) / (last - first)
 
     def of(self, curve, at, chart):
         """The bounds for pieces of a whole section, five parameters ``at`` each and their places in the parameters 0..1 of the patch."""
         arcs, bounds = curve._arcs(), np.zeros((2, len(at)))
         scaled = at * len(arcs)
         number = np.clip(np.floor(scaled[:, 2]).astype(int), 0, len(arcs) - 1)
-        knots = np.stack([first + chart[..., axis] * (last - first) for axis, (first, last) in enumerate((self.surface.u_range, self.surface.v_range))],
-                         axis=-1)
         for k in np.unique(number):
             some = number == k
-            bounds[:, some] = self(arcs[k], *(np.clip(scaled[some, end] - k, 0., 1.) for end in (0, 4)), knots[some])
+            bounds[:, some] = self(arcs[k], *(np.clip(scaled[some, end] - k, 0., 1.) for end in (0, 4)), chart[some], 2. ** -51 * len(arcs))
         return bounds
 
 

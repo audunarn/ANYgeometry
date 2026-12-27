@@ -141,7 +141,8 @@ Nothing that calculates may rely on such a line, nor on there being none; no pla
 
 Before a line in `loose` is shown it is checked at nine points: they are on both surfaces and inside both outlines, within
 1e-6 of the size of the pair (the sum of the diagonals of the two boxes) plus two tolerances (and 1e-14 of the largest
-coordinate, for its rounding, which only counts far from the origin). Between these points the rule of the distance above is proved from one end of
+coordinate, for its rounding, which only counts far from the origin); beside a curved side of a NURBS face that is inside the chords
+described below. Between these points the rule of the distance above is proved from one end of
 the line to the other: a bound of its bend tells how far each piece of it can be from its chord, and pieces that could still be too far
 outside one of the outlines are halved. A line that fails, or that needs too many pieces, is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
@@ -172,10 +173,11 @@ is warped, is named in `refused` with it. A warped plate with uneven points on a
 Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
 is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
 
-The check does not look between the nine points: there the rule rests on the cuts at the outlines. For a NURBS face these are found
-from samples, with a bound from the control points for how far the line can be from the chords between them: samples are added until
-that is less than 2.5e-5 of the size, or no side is as close as that. The check says nothing of a line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
-for the side of a warped plate that is in an arrangement.
+The ends of a line on a NURBS face are found from samples, with a bound from the control points for how far the line can be from the chords
+between them: samples are added until that is less than 2.5e-5 of the size, or no side is as close as that. If a line is cut in a wrong
+place all the same, the proof finds that it is too far outside, and it is not shown. Neither the check nor the proof says anything of a line that was not found at
+all. They are not made for contacts of beams, which are compared with the plate where they are found, nor for the side of a warped plate that
+is in an arrangement.
 
 A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners
 (control points of a NURBS face) are on one side of the flat plate. The margin is 1e-6 of the size of the pair plus the

@@ -2907,3 +2907,34 @@ def test_what_is_shown_is_proved_to_be_near_the_plate_from_end_to_end(hole, mirr
             bends = lambda at: (bend * ((at[:, 4] - at[:, 0]) / 4) ** 2 / 8,)
             inward = waves == 1 and (high > 0) == hole               # one wave to the inside of the plate
             assert _stays(places, bends, 2, 0., 1., (room,), lambda: None) == (shown or inward)
+
+
+@pytest.mark.parametrize("start", [0., 1000., 2. ** 45, -2. ** 45])
+@pytest.mark.parametrize("turned", [False, True])
+def test_the_knots_of_a_face_can_be_far_from_zero(start, turned):
+    """The place in a box of the parameters was lost in the size of the knots: the line went on 1.8e-4 of the size outside (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, knots, line = GeometryModel(), (0.,) * 8 + (1.,) * 8, (start, start, start + 1, start + 1)
+    net = tuple(((i / 7, 0., -1 / 512), (i / 7, 64., 511 / 512 + y / 1024)) for i, y in enumerate((0, 45, -190, 444, -654, 525, 0, 0)))
+    chart = ((0., 0.), (1., 0.), (1., 1 / 128), (0., 1 / 128))
+    first = patch_face(model, NurbsSurface(1, 7, line, knots, tuple(zip(*net))) if turned else NurbsSurface(7, 1, knots, line, net),
+                       tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    other = plate(model, (-.1, 0., 0.), (1.2, 0., 0.), (0., .12502, 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    curves = loose_curves(survey, first, other)
+    assert len(curves) == 3 and not survey.refused
+    assert max(np.max(curve.evaluate(np.linspace(0, 1, 201))[:, 1]) for curve in curves) < .12502 + 1.2e-4
+
+
+def test_a_long_proof_needs_little_memory():
+    import tracemalloc
+    from anygeometry.survey_crossings import _Outline
+    angles = np.linspace(0, 2 * np.pi, 2001)
+    points = np.stack((np.cos(angles), np.sin(angles)), axis=1)
+    outline = _Outline([(0, one, two, None) for one, two in zip(points, points[1:])], 1e-9)
+    pieces = np.stack((np.linspace(-.9, .9, 1000)[:, None] + np.linspace(0, .001, 5), np.zeros((1000, 5))), axis=2)
+    tracemalloc.start()
+    stays = outline.stays(pieces, np.full(1000, 1e-9), 1e-4)
+    most = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert np.all(stays == 1) and most < 1e8

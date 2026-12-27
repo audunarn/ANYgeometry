@@ -26,7 +26,8 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   NURBS face (and two tolerances) of both parts. So a line can cross a slot that is narrower than that, or go on where two
   parts pass each other that close; and that nothing is missing is not claimed. No plan reads these lines. A line in
   ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
-  the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). Between them the rule of the distance is
+  the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding); a curved side of a NURBS face is one of
+  chords there. Between them the rule of the distance is
   proved with a bound of its bend, from one end of the line to the other.
   A pair whose calculation or check fails is in ``refused``, with what was found. So are most pairs that are so nearly
   parallel where they cross that rounding decides where the line is; those that are not still obey the rule.
