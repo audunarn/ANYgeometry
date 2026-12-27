@@ -31,10 +31,14 @@ MARGIN = 1e-6
 #: What is drawn is checked to this part of the margin, plus two tolerances. The rounding errors are far below it, and it finds a
 #: line over a small hole.
 CLOSE = .01
+UNSURE = "almost parallel: rounding decides where they cross"
 _KNOTS = (0., 0., 0., 1., 1., 1.)
 _PIECES = 4096
+#: What the rounding of coordinates, and of a plane through such points, makes of a height: a part of the largest coordinate.
+ROUNDING = 2. ** -50
 #: A curved side of a NURBS face is certainly this close to the chords that stand for it, as a part of the size of the face: no eye sees
 #: that. Samples between its knots make it ``MARGIN``.
+#: No line is drawn either if the rounding of coordinates could move it farther.
 CERTAIN = 1e-4
 
 
@@ -120,7 +124,6 @@ def fitted_plane(domain, stated=False):
     """The plane of a flat plate by three points of its outline that are far apart, and how far the outline is from it. The vectors
     of ``domain.support`` can be short or almost parallel, and tell little of the plane then. If it is the ``stated`` surface of the
     plate, the plane is that one: by the points of it that are nearest to those three."""
-    from .arrangement_geometry import LinePath
     from .surfaces import Plane
     points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
     offsets = points - points[0]
@@ -135,9 +138,15 @@ def fitted_plane(domain, stated=False):
     three = points[[0, *(int(np.argmax(np.all(offsets == offset, axis=1))) for offset in (first, second))]]
     three = exact.beside(three)
     plane = Plane(three[0], (three[1] - three[0]) * scale, (three[2] - three[0]) * scale)
-    corners = [curve.start for curve in (path.curve for loop in domain.boundaries for path in loop) if type(curve) is LinePath]
-    straight = len(corners) == sum(map(len, domain.boundaries))
-    return plane, exact.off(corners) if straight else max(_farthest(domain, plane), exact.off(three))
+    corners = _straight_corners(domain)
+    return plane, max(_farthest(domain, plane), exact.off(three)) if corners is None else exact.off(corners)
+
+
+def _straight_corners(domain):
+    """The corners of a plate with straight sides, or None."""
+    from .arrangement_geometry import LinePath
+    curves = [path.curve for loop in domain.boundaries for path in loop]
+    return [curve.start for curve in curves] if all(type(curve) is LinePath for curve in curves) else None
 
 
 def _farthest(domain, plane):
@@ -186,7 +195,17 @@ def _offset(function):
 @_offset
 def plane_offset(domain):
     """How far the outline of a flat plate is from the plane that the model states for it: they need not agree exactly."""
-    return fitted_plane(domain, True)[1]
+    corners = _straight_corners(domain)
+    return fitted_plane(domain, True)[1] if corners is None else _ExactPlane.of(domain.support).off(corners)
+
+
+@_offset
+def trim_rounding(domain, box):
+    """How far the rounding of a place in the parameters of a stated plane can move it in space: far, if the vectors are long and almost
+    parallel. The model takes such a place for inside the outline."""
+    plane, lengths = domain.support, [float(np.linalg.norm(vector)) for vector in (domain.support.u_vector, domain.support.v_vector)]
+    across = float(np.linalg.norm(np.cross(plane.u_vector / lengths[0], plane.v_vector / lengths[1])))
+    return 2. ** -50 * float(np.linalg.norm(np.abs(box).max(axis=0) + np.abs(plane.origin))) / across
 
 
 def _coons(surface):
@@ -323,14 +342,13 @@ def patch_joints(domain, loop):
 def exact_plate(domain, plane, stated, surface):
     """The plane of a flat plate for :func:`only_joined`, and how far the plate can be from it: ``stated`` by the model, or else ``plane``,
     which has rounding errors; they are in the distance. ``surface`` is what the model states, if anything."""
-    from .arrangement_geometry import LinePath
     from .surfaces import CoonsSurface
     if stated:
         return _ExactPlane.of(domain.support), 0.
-    plate, curves = _ExactPlane.of(plane), [path.curve for loop in domain.boundaries for path in loop]
-    if any(type(curve) is not LinePath for curve in curves):
-        return plate, _farthest(domain, plane) + 1e-14 * max(float(np.max(np.abs(curve.bounds()))) for curve in curves)
-    points, room = [curve.start for curve in curves], 0.
+    plate, points, room = _ExactPlane.of(plane), _straight_corners(domain), 0.
+    if points is None:
+        return plate, _farthest(domain, plane) + 1e-14 * max(
+            float(np.max(np.abs(path.curve.bounds()))) for loop in domain.boundaries for path in loop)
     if isinstance(surface, CoonsSurface) and surface.has_boundaries:
         corners, room = _coons(surface)
         points, room = [*points, *corners], float(np.linalg.norm(room))
@@ -620,6 +638,19 @@ def _level_arcs(h):
     return found
 
 
+def _can_move(h, ring, unsure):
+    """How far the zeros of a bilinear height can move if the height is wrong by ``unsure``, or more: by that over the least slope, or by its
+    root where two branches of a hyperbola meet. ``h`` are the heights of the corners ``ring``."""
+    length = lambda i, j: float(np.linalg.norm(ring[i] - ring[j]))
+    along, across = max(length(0, 1), length(3, 2)), max(length(0, 3), length(1, 2))
+    (a, b, c, d), least = (h[0], h[1] - h[0], h[3] - h[0], h[0] - h[1] + h[2] - h[3]), lambda one, two: 0. if (
+        one <= 0) != (two <= 0) else float(min(abs(one), abs(two)))
+    bend = abs(float(d)) / along / across
+    steep = max(math.hypot(least(b, h[2] - h[3]) / along, least(c, h[2] - h[1]) / across),
+                math.sqrt(2 * bend * abs(float(a - b * c / d))) if d else 0.)
+    return min(2.1 * unsure / steep if steep else math.inf, 3.5 * math.sqrt(unsure / bend) if bend else math.inf)
+
+
 def _split(curve, cuts, inside, tolerance):
     """The parts of a curve between ``cuts`` whose middles are ``inside``, neighbours joined."""
     cuts = np.unique(np.concatenate(((0., 1.), cuts)))
@@ -644,8 +675,9 @@ def _checked(curves, outline, local, limit, on_other, poll):
 
 
 @_guarded
-def warped_plate_lines(ring, domain, plane, margin, tolerance, poll):
+def warped_plate_lines(ring, domain, plane, margin, tolerance, poll, unsure=0.):
     """The curves in which a warped plate and a flat one cross, and None, or the reason why the pair is refused all the same.
+    ``unsure`` is how far the two can be from ``ring`` and ``plane``, with the rounding of their coordinates.
     One of ``_level_arcs`` is a conic in space: with the ratio r its middle control point is
     ``(S(u1, v0) + r S(u0, v1)) / (1 + r)``."""
     from .arrangement_geometry import LinePath
@@ -654,7 +686,9 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll):
     if np.max(np.abs(_heights(ring, plane))) <= MARGIN * np.linalg.norm(np.ptp(ring, axis=0)) + tolerance:
         raise GeometryError("they almost lie in one plane")
     outline, local = _flat_outline(domain, plane, tolerance)
-    for (u0, v0), (u1, v1), ratio in _level_arcs(_exact_heights(ring, plane)):
+    scale = Fraction(float(np.linalg.norm(np.cross(plane.u_vector, plane.v_vector))))
+    heights = [height / scale for height in _exact_heights(ring, plane)]
+    for (u0, v0), (u1, v1), ratio in _level_arcs(heights):
         poll()
         u0, v0, u1, v1, ratio = map(float, (u0, v0, u1, v1, ratio))
         start, end = _bilinear(ring, u0, v0), _bilinear(ring, u1, v1)
@@ -675,6 +709,8 @@ def warped_plate_lines(ring, domain, plane, margin, tolerance, poll):
         if np.max(_distance(place, start, end) if isinstance(curve, LinePath) else np.linalg.norm(place - points, axis=1)) > limit:
             wrong.update(map(id, parts))
         found += parts
+    if found and _can_move(heights, ring, unsure) > CERTAIN * np.linalg.norm(np.ptp(ring, axis=0)):
+        raise GeometryError(UNSURE)
     return _checked(found, outline, local, limit, lambda curve, _: id(curve) not in wrong, poll)
 
 
@@ -691,8 +727,9 @@ def leaves_its_side(ring, side, margin):
 
 
 @_guarded
-def warped_plate_hits(ring, curve, margin, tolerance):
-    """The contacts ``(parameter, position)`` of a straight axis with a warped plate, or a refusal."""
+def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
+    """The contacts ``(parameter, position)`` of a straight axis with a warped plate, or a refusal. ``unsure`` is how far the plate can be
+    from ``ring``, with the rounding of the coordinates."""
     from .arrangement_geometry import LinePath
     if type(curve) is not LinePath:
         raise GeometryError("a warped plate has no qualified predicate for curved beams")
@@ -740,6 +777,11 @@ def warped_plate_hits(ring, curve, margin, tolerance):
         if (abs(u - inside[0]) * np.linalg.norm(du) <= tolerance and abs(v - inside[1]) * np.linalg.norm(dv) <= tolerance
                 and math.hypot(x, y) <= 2 * tolerance and abs(z - at) * steep <= tolerance and abs(z - at) <= margin
                 and all(abs(at - other) > margin for other in hits)):
+            away = (np.array([(0., 0., at + move) for move in (-CERTAIN * size, CERTAIN * size)]) - (x, y, z))
+            shift = np.linalg.lstsq(np.stack((du, dv), axis=1), away.T, rcond=None)[0].T         # the nearest places, about
+            nearest = np.array([_bilinear(ring, *(inside + step)) for step in shift]) - (x, y, z)
+            if np.max(np.abs((away - nearest) @ normal)) <= 2 * unsure * np.linalg.norm(normal):
+                raise GeometryError(UNSURE)
             hits.append(at)
     return tuple((at / length, tuple(map(float, curve.evaluate(at / length)))) for at in sorted(hits))
 
@@ -809,6 +851,11 @@ class _Lengths:
 
     def __call__(self, chart):
         return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
+
+    def back(self, places):
+        """The parameters that belong to places in the lengths, or the nearest."""
+        return np.stack([np.interp(places[..., axis], *(np.array(item)[::1 if scale[1][0] < scale[1][-1] else -1] for item in scale[::-1]))
+                         for axis, scale in enumerate(self.scales)], axis=-1)
 
     def off(self, parts, degree, halved):
         """A bound of how far parts of a side are from their chords, and which parts reach no knot. Each part has its control points
@@ -958,9 +1005,29 @@ def _sampled_cuts(places, count, poll):
     return np.array(cuts)
 
 
+def _is_sure(curve, plane, lengths, unsure):
+    """Whether a height that is wrong by ``unsure`` moves a line less than ``CERTAIN``: that far away the surface has another height at the
+    nine points where a line is looked at, and between them where the slope is least, as a parabola through three of them has it."""
+    steps = CERTAIN * lengths.size * np.array([(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)])
+
+    def around(at):
+        places = lengths.back(lengths(curve.chart(at))[:, None] + steps)
+        return _heights(lengths.surface.evaluate_many(places.reshape(-1, 2)), plane).reshape(-1, len(steps))
+    at = np.linspace(0., 1., 9)
+    heights = around(at)
+    slopes = (heights[:, 0] - heights[:, 1]) ** 2 + (heights[:, 2] - heights[:, 3]) ** 2
+    before, here, after = slopes[:-2], slopes[1:-1], slopes[2:]
+    least = (here <= before) & (here <= after) & (before + after > 2 * here)
+    if np.any(least):
+        between = at[1:-1][least] + ((before - after)[least] / (before + after - 2 * here)[least]) / 16
+        heights = np.concatenate((heights, around(between)))
+    return bool(np.all(np.max(np.abs(heights), axis=1) > 2 * unsure))
+
+
 @_guarded
-def nurbs_face_lines(domains, plane, margin, tolerance, poll):
-    """The curves in which a NURBS face and a flat plate cross, and None, or the reason why the pair is refused all the same."""
+def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0.):
+    """The curves in which a NURBS face and a flat plate cross, and None, or the reason why the pair is refused all the same.
+    ``unsure`` is how far the plate can be from ``plane``, with the rounding of the coordinates."""
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
     surface, lengths, (outline, local) = patch.support, _Lengths(patch.support), _flat_outline(plate, plane, tolerance)
@@ -981,4 +1048,7 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll):
     def on_patch(curve, points):
         uv = curve.chart(np.linspace(0., 1., len(points)))
         return np.all(trim.holds(lengths(uv), limit)) and np.max(np.linalg.norm(points - lengths.surface.evaluate_many(uv), axis=1)) <= limit
-    return _checked(found, outline, local, limit, on_patch, poll)
+    kept, failure = _checked(found, outline, local, limit, on_patch, poll)
+    if not all(_is_sure(curve, plane, lengths, unsure) for curve in kept):
+        raise GeometryError(UNSURE)
+    return kept, failure

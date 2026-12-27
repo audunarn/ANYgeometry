@@ -23,8 +23,10 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   finds it. The contacts of beams are in ``contacts``.
   They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. A line in
   ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
-  the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). The line between them is not checked, and that nothing is missing is not claimed. A pair
-  whose calculation or check fails is in ``refused``, with what was found.
+  the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). The line between them is not checked,
+  and that nothing is missing is not claimed. A pair whose calculation or check fails is in ``refused``, with what was found.
+  So is a pair that is so nearly parallel where it crosses that the rounding of coordinates, or a difference between a
+  stated surface and an outline that counts as rounding, could move the line or contact by more than 1e-4 of the size.
   A pair of these kinds is named in neither only if it is certainly apart: the boxes of the two do not meet, or all corners
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but those of one corner
   or one edge that both have in the model are, and nothing is beyond the plate but at that joint (``only_joined``). A beam along an edge of a warped plate is not named either.
@@ -162,8 +164,9 @@ def _survey(model, faces, members, policy, seam_policy, session):
     from .nurbs import NurbsSurface
     from .surfaces import CoonsSurface, Plane
     from .survey_crossings import (
-        APPROXIMATE, boxes_apart, certainly_apart, coons_box, exact_plate, fitted_plane, nurbs_face_lines, on_joint, only_joined,
-        pair_margin, plane_offset, shown_within, sides_offset, stated_elsewhere, warped_offset, warped_plate_lines)
+        APPROXIMATE, MARGIN, ROUNDING, boxes_apart, certainly_apart, coons_box, exact_plate, fitted_plane, nurbs_face_lines, on_joint, only_joined,
+        pair_margin, plane_offset, shown_within, sides_offset, stated_elsewhere, trim_rounding, warped_offset,
+        warped_plate_lines)
 
     revision, checksum = model.revision, to_dict(model)["checksum"]["value"]
     refused, approximate, settings = {}, {}, np.geterr()
@@ -226,8 +229,9 @@ def _survey(model, faces, members, policy, seam_policy, session):
             off = (warped_offset(corners[face], surface) if face in corners else
                    sides_offset(domains[face], surface) if own else plane_offset(domains[face]))
             beside[face] = off
-            if stated_elsewhere((low, high), off, length(lengths[face]), own):
-                least, most = coons_box(surface) if own else (low - 2 * off, high + 2 * off)     # twice: for the rounding of the trim
+            trim = 0. if own else trim_rounding(domains[face], boxes[face])
+            if stated_elsewhere((low, high), off, length(lengths[face]), own) or not trim <= MARGIN * lengths[face]:
+                least, most = coons_box(surface) if own else (low - 2 * off - trim, high + 2 * off + trim)
                 elsewhere[face] = np.fmin(low, least), np.fmax(high, most)
     check()
     traces, points = {face: [] for face in domains}, {face: [] for face in domains}
@@ -243,6 +247,8 @@ def _survey(model, faces, members, policy, seam_policy, session):
             if other not in planes:
                 planes[other] = fitted_plane(domains[other], stated)
             (plane, off), tolerance = planes[other], length(max(lengths[face], lengths[other]))
+            unsure = beside.get(face, 0.) + (0. if stated else off + beside.get(other, 0.)) + ROUNDING * float(
+                np.max(np.abs((*boxes[face], *boxes[other]))))
             off += beside.get(face, 0.) + beside.get(other, 0.)
             margin = pair_margin(*both, tolerance)
             if certainly_apart(net, plane, *both, tolerance, off) or only_joined(
@@ -251,7 +257,7 @@ def _survey(model, faces, members, policy, seam_policy, session):
             check()
             if not off <= shown_within(margin, tolerance):
                 raise GeometryError("the outline of a plate is too far from one plane")
-            curves, failure = lines(plane, margin, tolerance, poll)
+            curves, failure = lines(plane, margin, tolerance, poll, unsure)
             curves = [curve for curve in curves if not on_joint(curve, joint, tolerance)]
         except _REFUSALS as error:
             curves, failure = (), error
@@ -432,7 +438,7 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
     from .material_arrangement import ArrangementPath, ArrangementPoint
     from .member_arrangements import MemberPointContact, _axis_face_step, _member_parameters
     from .nurbs import NurbsSurface
-    from .survey_crossings import boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
+    from .survey_crossings import ROUNDING, boxes_apart, leaves_its_side, pair_margin, warped_plate_hits
     from .tolerance import TolerancePolicy
 
     length, contacts = model.tolerance.effective_length, []
@@ -457,7 +463,8 @@ def _member_contacts(model, axes, domains, corners, outlines, boxes, lengths, be
             margin, own = pair_margin(curve.bounds(), boxes[face], tolerance), list(outlines[face][0])
             if edge in own and leaves_its_side(corners[face], own.index(edge), margin + beside.get(face, 0.)):   # in loop order
                 return
-            for at, position in warped_plate_hits(corners[face], curve, margin, tolerance):
+            unsure = beside.get(face, 0.) + ROUNDING * float(np.max(np.abs((*boxes[face], *curve.bounds()))))
+            for at, position in warped_plate_hits(corners[face], curve, margin, tolerance, unsure):
                 contacts.append(MemberPointContact(face, position, _member_parameters(model, edge, at, owners), (edge,), tolerance))
             for member in owners:
                 approximated(("member", member), ("face", face))

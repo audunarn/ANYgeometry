@@ -134,14 +134,16 @@ parameters, so uneven knots do not matter. A curved side of that trim is replace
 them within 1e-4 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
-calculation that fails: two that lie almost in one plane, a
+calculation that fails: two that lie almost in one plane, two that are so nearly parallel where they cross that the rounding of
+coordinates (or a stated surface that is beside the outline by as little) could move the line or contact by more than 1e-4 of the size, a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
 is not the one of its outline, or an overflow.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
-the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, or a tenth
-of the length tolerance where that is less), or if such a Coons surface has uneven points on a side, or a corner of a flat one points
-inwards (it can then fold out of its outline), nothing of the
+the tolerance of the model. If the two differ by more than the rounding of the coordinates (1e-12 of the largest, 1.4e-14 for sides of
+its own, or a tenth of the length tolerance where that is less), or if such a Coons surface has uneven points on a side, or a corner of a flat one points
+inwards (it can then fold out of its outline), or if the vectors of a stated plane are so long and almost parallel that a place in its
+parameters is not known to 1e-6 of the size, nothing of the
 table above is calculated or drawn for this plate: each warped or NURBS face near it if it is flat, and each face and beam near it if it
 is warped, is named in `refused` with it. A warped plate with uneven points on a side has no known surface at all, and is in
 `refused` alone. A side of it that lies on another plate, and a beam along its own edge, are no exceptions.

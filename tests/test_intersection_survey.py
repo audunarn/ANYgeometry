@@ -2062,6 +2062,91 @@ def test_the_origin_of_a_stated_plane_changes_no_line(origin, q):
     assert np.max(np.abs((points[:, 0] - .5) * (points[:, 2] - .5) - q / s)) < 1e-9
 
 
+def saddle_and_plate(model, warp, move=0., far=0., arc=False, warped_surface=None, **stated):
+    """A plate of size 1 that is ``warp`` / 4 from a flat one at its corners and ``move`` farther, in the planes z = 0 and x + y = 0."""
+    ring = [(x, y) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))]
+    if far:
+        at = [(far + x, -far - x + move + warp * (x - .5) * (z - .5), z) for x, z in ring]
+        flat = [(far + x, -far - x, z) for x, z in ((0., 0.), (0., 1.), (1., 1.), (1., 0.))]
+    else:
+        at, flat = [(64 + x, y, move + warp * (x - .5) * (y - .5)) for x, y in ring], [(64 + x, y, 0.) for x, y in ring]
+    v = model.add_points(at)
+    first = model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)], surface=warped_surface and warped_surface(np.array(at)))
+    v = model.add_points(flat)
+    sides = [model.add_line(v[i], v[(i + 1) % 4]) for i in range(4) if i != 1 or not arc]
+    if arc:
+        sides.insert(1, model.add_arc(v[1], model.add_point(far + .5, -far - .5, 1.5), v[2]))
+    return first, model.add_face(sides, **stated)
+
+
+def lifted(q):
+    def surface(ring):
+        a, b, c, d = np.asarray(ring) + (0., 0., q)
+        return ag.CoonsSurface([a, b], [b, c], [d, c], [a, d])
+    return surface
+
+
+@pytest.mark.parametrize("example", ["arc", "straight", "stated flat", "stated warped", "patch"])
+def test_a_pair_so_nearly_parallel_that_rounding_moves_the_line_is_refused(example):
+    """The numbers of a review: the line that was drawn was .0004 to .0007 from the crossing of the surfaces."""
+    from anygeometry.nurbs import NurbsSurface
+    model, plane = GeometryModel(), lambda q: ag.Plane((0., q, 0.), (0., 0., 2.), (32768., -32768., 0.))
+    if example == "arc":
+        first, other = saddle_and_plate(model, 2. ** -16, 38 * 2. ** -38, 16385., True, surface=plane(1.416e-10))
+    elif example == "straight":
+        first, other = saddle_and_plate(model, 2. ** -16, 0., 16384., surface=plane(3 * 2. ** -41))
+    elif example == "stated flat":
+        ring = [(64., 0., 0.), (65., 0., 0.), (65., 1., 0.), (64., 1., 0.)]
+        first, other = saddle_and_plate(model, 2. ** -17, surface=lifted(2. ** -40)(ring))
+    elif example == "stated warped":
+        first, other = saddle_and_plate(model, 2. ** -17, warped_surface=lifted(-2. ** -40))
+    else:                                        # the saddle is between two of the nine points
+        far, s, at = 16384., 2. ** -16, .3
+        first = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(
+            tuple((far + x, -far - x + s * (x - at) * (z - at), z) for z in (0., 1.)) for x in (0., 1.))))
+        v = model.add_points([(far + x, -far - x, z) for x, z in ((-.5, -.5), (-.5, 1.5), (1.5, 1.5), (1.5, -.5))])
+        other = model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)], surface=plane(0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+def test_an_ordinary_saddle_through_its_middle_is_drawn():
+    """Its two lines cross where the slope is zero: that is no reason to refuse it, near the origin or a kilometre away. (The section of
+    a patch is refused at such a point: it is 1 mm beside it.)"""
+    from anygeometry.nurbs import NurbsSurface
+    for warp in (.02, .5):
+        for far in (0., 1000.):
+            for patch in (False, True):
+                model = GeometryModel()
+                at = [[(far + x, far + y, far + warp * (x - .5) * (y - .5)) for y in (0., 1.)] for x in (0., 1.)]
+                first = patch_face(model, NurbsSurface(1, 1, (0., 0., 1., 1.), (0., 0., 1., 1.), tuple(map(tuple, at)))) if patch else (
+                    four_points(model, [at[0][0], at[1][0], at[1][1], at[0][1]]))
+                other = plate(model, (far - .5, far - .5, far + .001 * patch), (2., 0., 0.), (0., 2., 0.))
+                survey = survey_intersections(model, operands(model), policy=POLICY)
+                assert survey.refused == () and len(loose_curves(survey, first, other)) >= 2, (warp, far, patch)
+
+
+def test_a_beam_that_almost_lies_in_a_warped_plate_is_refused():
+    model, q, s = GeometryModel(), 2. ** -41, 2. ** -16
+    first = four_points(model, [(4096. + x, y, s * (x - .5) * (y - .5)) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))])
+    line = beam(model, (4095.5, .5 + 2. ** -20, q), (4097.5, .5 + 2. ** -20, q))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.contacts == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("member", line)}]
+
+
+def test_a_trim_that_the_vectors_of_its_plane_make_uncertain_is_named():
+    """The numbers of a review: the model takes a place 3 mm beside the outline for inside, and a warped plate is there."""
+    far, wide = 2. ** 44, 2. ** -10
+    for q in (2. ** -38, 0.):
+        model = GeometryModel()
+        first = four_points(model, [((i - 2) * wide, y, z) for i, y, z in ((1, .88, -.01), (-1, .92, -.01), (1, .92, .01), (-1, .88, .01))])
+        v = model.add_points([(.001 + x, y, 0.) for x, y in ((0., .05), (1., .05), (1., .95), (0., .95))])
+        other = model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)],
+                               surface=ag.Plane((0., 0., q), (far, 0., 0.), (-far, 1., 0.)))
+        survey = survey_intersections(model, operands(model), policy=POLICY)
+        assert [set(item.operands) for item in survey.undecided] == [{("face", first), ("face", other)}]
+
+
 def test_both_halves_of_the_argument_for_a_shared_edge_have_one_plane():
     """The numbers of a review: the vectors of the plane are almost parallel, and its rounded normal is another one."""
     a, e, k, far, x = 1 + 2. ** -26, 2. ** -36, 2. ** -17, 2. ** 18, .5 + 2. ** -10
