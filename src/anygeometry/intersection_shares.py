@@ -30,6 +30,7 @@ class _Listing(_Session):
     """Collects the missing steps of one stage instead of calculating them."""
 
     stage = None
+    lists_only = True
     estimate = 0.
 
     def __init__(self, *args):
