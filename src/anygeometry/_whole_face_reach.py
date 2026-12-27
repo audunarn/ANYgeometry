@@ -42,6 +42,7 @@ class Body:
 
     def __init__(self, points, error=0., directions=(), across=None):
         self.across = across
+        self.first = len(points)                                                # later cells are halves of these
         self.points, self.directions = np.asarray(points, dtype=float), tuple(directions)
         self.scale = float(np.max(np.abs(self.points)))
         self.error = float(error) + 16 * _EPS * self.scale
@@ -67,7 +68,10 @@ class _NurbsBody(Body):
     def __init__(self, surface, chart_box):
         weights = np.ones((len(surface.controls), len(surface.controls[0]))) if surface.weights is None else (
             np.asarray(surface.weights) / np.max(surface.weights))
-        net = np.concatenate((np.asarray(surface.controls) * weights[..., None], weights[..., None]), axis=-1)
+        # Relative to the middle: the errors below belong to the size of the surface, not to its place.
+        controls = np.asarray(surface.controls)
+        self.middle = (controls.min(axis=(0, 1)) + controls.max(axis=(0, 1))) / 2
+        net = np.concatenate(((controls - self.middle) * weights[..., None], weights[..., None]), axis=-1)
         largest, passes = float(np.max(np.abs(net))), 1          # of all controls: those cut off are rounded first
         for axis, (degree, knots, chart_range) in enumerate((
                 (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
@@ -91,10 +95,12 @@ class _NurbsBody(Body):
         with np.errstate(all="ignore"):
             points = (grid[..., :3] / grid[..., 3:]).reshape(len(grid), -1, 3)
         if new is None:
-            super().__init__(points)
+            self.local = float(np.max(np.abs(points)))
+            super().__init__(points + self.middle)
+            self.scale = max(self.scale, float(np.max(np.abs(self.middle))))
         else:
-            self.points = np.concatenate((self.points, points))
-        self.error = (self.net_error * (1 + self.scale) / self.lowest * (1 + 1e-9) + 64 * _EPS * self.scale
+            self.points = np.concatenate((self.points, points + self.middle))
+        self.error = (self.net_error * (1 + self.local) / self.lowest * (1 + 1e-9) + 64 * _EPS * (self.scale + self.local)
                       if self.lowest > 0 else math.inf)
         self.usable = math.isfinite(self.scale) and math.isfinite(self.error)
 
@@ -159,7 +165,8 @@ def _bezier_spans(net, knots, degree, low, high):
 
 
 def _pieces(curve, count=1):
-    """``(start, end, corners)`` of pieces of a curve: each piece lies in the hull of its corners."""
+    """``(start, end, corners)`` of pieces of a curve: each piece lies in the hull of its corners, to within
+    :func:`_arc_error` and one rounding."""
     if isinstance(curve, LinePath):
         return [(curve.start, curve.end, (curve.start, curve.end))]
     if isinstance(curve, EllipticArc):
@@ -171,18 +178,22 @@ def _pieces(curve, count=1):
         points = center + (reach * np.cos(at))[:, None] * u + (reach * np.sin(at))[:, None] * v
         return [(points[i], points[i + 2], points[i:i + 3]) for i in range(0, 2 * count, 2)]
     if count == 1 and isinstance(curve, (BezierPath, NurbsCurve)):                  # NurbsCurve: positive weights
-        return [(curve.controls[0], curve.controls[-1], curve.controls)]
+        return [(curve.evaluate(0.), curve.evaluate(1.), curve.controls)]           # it can be a part of its controls
     count, found = max(count, 8), []
     for i in range(count):
-        low, high = curve.bounds(i / count, (i + 1) / count)
-        corners = [[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)]
-        found.append((curve.evaluate(i / count), curve.evaluate((i + 1) / count), corners))
+        ends = i / count, (i + 1) / count
+        if isinstance(curve, NurbsCurve):
+            corners = [tuple(map(float, point)) for point in curve._active_controls(*ends)]
+        else:
+            low, high = curve.bounds(*ends)
+            corners = [[(low, high)[j >> k & 1][k] for k in range(3)] for j in range(8)]
+        found.append((*(curve.evaluate(end) for end in ends), corners))
     return found
 
 
 def cone_apex_inside(support, loops, tolerance, *, boxed=True):
     """The apex of a cone when it can lie inside the trim, else ``None``; ``boxed``: ``None`` too when the world box of
-    the edges holds it, because that box then holds the whole face.
+    the edges holds it, because that box then holds the whole face. An apex that is a corner of the face counts as inside.
 
     ``loops``: per loop its ``(curve, forward)``. The apex is inside when an odd number of loops goes round the axis.
     What cannot be decided counts as inside."""
@@ -194,9 +205,6 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
         if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
                 and np.all(apex <= np.max([high for _, high in boxes], axis=0) + tolerance)):
             return None                    # every ruling ends on an edge or at the apex
-    elif any(np.max(np.abs(np.asarray(curve.evaluate(end)) - apex)) <= 16 * _EPS * (1. + np.max(np.abs(apex)))
-             for loop in loops for curve, _forward in loop for end in (0., 1.)):
-        return None                        # a corner of the face
     frame = np.array((support.radial_direction, support.circumferential_direction))
     turning = 0
     for loop in loops:
@@ -213,12 +221,13 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
 def _turn(curve, origin, frame):
     """The angle a curve goes round an axis; ``None`` when it passes too near to tell."""
     for count in (1, 16, 256):
-        total = 0.
+        total, moved = 0., float(np.max(np.abs(frame) @ _arc_moves(curve)))
         for start, end, corners in _pieces(curve, count):
-            flat = (np.asarray(corners, dtype=float) - origin) @ frame.T
+            off = np.asarray(corners, dtype=float) - origin
+            flat = off @ frame.T
             length = np.linalg.norm(flat, axis=1)
             middle = np.sum(flat / np.where(length > 0, length, 1.)[:, None], axis=0)
-            if not np.min(flat @ middle) > 64 * _EPS * (np.max(np.abs(corners)) + np.max(np.abs(origin))) * np.linalg.norm(middle):
+            if not np.min(flat @ middle) > (64 * _EPS * np.max(np.abs(off)) + 4 * moved) * np.linalg.norm(middle):
                 break                                   # not all on one side of the axis
             a, b = ((np.asarray(point, dtype=float) - origin) @ frame.T for point in (start, end))
             total += math.atan2(a[0] * b[1] - a[1] * b[0], float(a @ b))
@@ -254,11 +263,11 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
         return None
     # The straight line from the apex through a point of the face ends on an edge.
     curves = [curve for loop in loops for curve, _forward in loop]
-    pieces = [piece for curve in curves for piece in _pieces(curve)]
+    pieces = [piece for curve in curves for piece in _pieces(curve, 16)]
     cells = [[tuple(apex), *map(tuple, corners)] for _start, _end, corners in pieces]
     most = max(map(len, cells))
     across = np.array([np.cross(np.subtract(end, start), np.subtract(apex, start)) for start, end, _corners in pieces])
-    return Body([cell + [cell[-1]] * (most - len(cell)) for cell in cells], _angle_error(curves),
+    return Body([cell + [cell[-1]] * (most - len(cell)) for cell in cells], _arc_error(curves),
                 (tuple(support.axis),), across)
 
 
@@ -272,23 +281,32 @@ def curves_body(curves, support=None):
     elif isinstance(support, (Cylinder, Cone)):
         directions = [tuple(support.axis)]
     return Body([[tuple(point) for curve in curves for _a, _b, part in _pieces(curve) for point in part]],
-                _angle_error(curves), directions)
+                _arc_error(curves), directions)
 
 
-def _angle_error(curves):
-    """What the rounded angles of arc points can move them."""
-    return max((8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle)) * float(np.max(np.abs(curve.u_vector) + np.abs(
-        curve.v_vector))) for curve in curves if isinstance(curve, EllipticArc)), default=0.)
+def _arc_error(curves):
+    """How far the corners of :func:`_pieces` of arcs can be off: by the rounding of the angles, and of sums in which the
+    centre and the radii can cancel."""
+    return max((float(np.max(_arc_moves(curve))) for curve in curves), default=0.)
+
+
+def _arc_moves(curve):
+    """The same per coordinate."""
+    if not isinstance(curve, EllipticArc):
+        return np.zeros(3)
+    return (8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle) + 4) * (np.abs(curve.u_vector) + np.abs(curve.v_vector))
+            + 16 * _EPS * np.abs(curve.center))
 
 
 def apart(first, second, distance, poll=lambda: None):
     """Whether two bodies are proved to be more than ``distance`` apart."""
     if not (first.usable and second.usable):
         return False
-    if len(first.points) * len(second.points) > _FIRST_LIMIT:
+    if first.first * second.first > _FIRST_LIMIT:
         return False
     reach = distance * (1 + 1e-12) + first.error + second.error + 16 * _EPS * (first.scale + second.scale)
-    (low, high), (from_, to) = ((body.points.min(axis=1), body.points.max(axis=1)) for body in (first, second))
+    (low, high), (from_, to) = (
+        (body.points[:body.first].min(axis=1), body.points[:body.first].max(axis=1)) for body in (first, second))
     one, two = np.nonzero(~np.any((from_[None] - high[:, None] > reach) | (low[:, None] - to[None] > reach), axis=2))
     fixed = np.array([*_AXES, *first.directions, *second.directions])
     fixed = fixed[np.linalg.norm(fixed, axis=1) > 0]
@@ -434,7 +452,8 @@ def _side_parts(curve):
         return [(curve.controls, np.linspace(0., 1., len(curve.controls)), 0.)]
     if isinstance(curve, EllipticArc):
         # Between two samples a curve is off its chord by at most h^2/8 of its second derivative.
-        slack = (curve.sweep_angle / 64) ** 2 / 8 * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
+        slack = 2 * _arc_error([curve]) + (curve.sweep_angle / 64) ** 2 / 8 * float(
+            np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
         return [(curve.evaluate(np.linspace(0., 1., 65)), np.linspace(0., 1., 65), slack)]
     parts = []
     for i in range(32):

@@ -13,7 +13,7 @@ from anygeometry.errors import GeometryError
 from anygeometry.exact_curves import EllipticArc
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.strict_audit import strict_audit
-from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane, RuledSurface
 from anygeometry.volume_cut import BoxVolume, VolumeCutError, plan_volume_cut
 
 POLICY = IntersectionBatchPolicy(ConnectionIntent.CONNECT)
@@ -378,9 +378,94 @@ def test_a_shell_at_the_apex_of_a_leaning_cone_is_refused():
     assert f"face:{cone}" in str(refused.value) and f"face:{face}" in str(refused.value)
 
 
-def test_a_plate_inside_a_hollow_cone_is_still_planned():
+def rational_ring(model, part=False):
+    """The unit circle as four rational quarters; ``part``: each is the first half of the controls of a half circle."""
+    points, w = [(1., 0., 0.), (0., 1., 0.), (-1., 0., 0.), (0., -1., 0.)], .5 ** .5
+    corner, edges = model.add_points(points), []
+    for i in range(4):
+        a, b = np.array(points[i]), np.array(points[(i + 1) % 4])
+        controls, weights = [tuple(p) for p in (a, a + b, b, b - a, -a)], (1., w, 1., w, 1.)
+        edges.append(model.add_curve(corner[i], corner[(i + 1) % 4], NurbsCurve(
+            2, (0., 0., 0., .5, .5, 1., 1., 1.), tuple(controls), weights, (0., .5)) if part else NurbsCurve(
+            2, (0., 0., 0., 1., 1., 1.), tuple(controls[:3]), weights[:3])))
+    return edges
+
+
+@pytest.mark.parametrize("part", [False, True])
+def test_a_plate_through_a_cone_with_a_rational_rim_is_refused(part):
     model = GeometryModel()
-    cap(model)
+    face = model.add_face(rational_ring(model, part), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+    deck(model, 1.)
+    with pytest.raises(GeometryError, match=INTERIOR):
+        plan_intersections(model, operands(model), policy=POLICY)
+    box = _certified_face_bound(model, face, {use.edge for use in model.faces[face].loop})
+    assert box[5] >= 2.
+
+
+def test_a_box_at_the_apex_of_a_small_cone_far_away_is_refused():
+    model = GeometryModel()
+    at, r = 2. ** 40, 2. ** -10
+    corner = model.add_points([(at, r, 0), (at, 0, r), (at, -r, 0), (at, 0, -r)])
+    model.add_face([model.add_curve(corner[i], corner[(i + 1) % 4], EllipticArc((at, 0, 0), (0, r, 0), (0, 0, r),
+                                                                             i * math.pi / 2, math.pi / 2)) for i in range(4)],
+                   surface=Cone((at, 0, 0), (1, 0, 0), (0, 1, 0), r, 0., 2 * r))
+    end, h = at + 2 * r, 2. ** -12
+    plate(model, (end, -h / 2, -h / 2), (end, h / 2, -h / 2), (end, h / 2, h / 2), (end, -h / 2, h / 2))
+    with pytest.raises(VolumeCutError, match="a Cone"):
+        plan_volume_cut(model, BoxVolume((end - h, -h, -h), (end + h, h, h)))
+
+
+def test_the_hull_of_an_arc_counts_what_cancels_in_it():
+    arc = EllipticArc((-1e16, 0, 1), (1e16, 0, 0), (0, 1e8, 0), 0., 1e-8)
+    assert curves_body([arc]).error > .125                       # its middle is at x = -0.125; all corners round to x = 0
+
+
+def test_a_box_at_the_tip_of_a_ruled_surface_is_refused():
+    model = GeometryModel()
+    points = [(0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.)]
+    corner = model.add_points(points)
+    face = model.add_face([model.add_line(corner[i], corner[(i + 1) % 4]) for i in range(4)],
+                          surface=RuledSurface(np.array(points + points[:1]), np.array([(.25, .25, 2.)] * 5)))
+    plate(model, (.2, .2, 1.9), (.3, .2, 1.9), (.3, .3, 1.9), (.2, .3, 1.9))
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}, a RuledSurface"):
+        plan_volume_cut(model, BoxVolume((.1, .1, 1.8), (.4, .4, 2.1)))
+
+
+def test_the_turn_of_a_cone_band_does_not_depend_on_its_station():
+    from anygeometry._whole_face_reach import cone_apex_inside
+    at, r = 2. ** 40, 2. ** -9
+    arcs = [EllipticArc((at + x, 0, 0), (0, q, 0), (0, 0, q), 0., math.pi / 2) for x, q in ((0., r), (1 / 16, r / 2))]
+    loop = [(arcs[0], True), (LinePath((at, 0, r), (at + 1 / 16, 0, r / 2)), True), (arcs[1], False),
+            (LinePath((at + 1 / 16, r / 2, 0), (at, r, 0)), True)]
+    assert cone_apex_inside(Cone((at, 0, 0), (1, 0, 0), (0, 1, 0), r, 0., 1 / 8), [loop], 0., boxed=False) is None
+
+
+@pytest.mark.parametrize("at", [0., 1e7])
+def test_a_box_near_a_shell_far_from_the_origin_is_kept(at):
+    model = GeometryModel()
+    patch(model, shell(size=1., height=2., degree=2, count=3, corner=(at, 0.)))
+    flat = plate(model, (at + .3, .3, .65), (at + .7, .3, .65), (at + .7, .7, .65), (at + .3, .7, .65))
+    assert plan_volume_cut(model, BoxVolume((at + .2, .2, .6), (at + .8, .8, .7))).operand_faces == (flat,)
+
+
+def test_earlier_proofs_take_nothing_from_later_ones():
+    loops = lambda surface: [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), ends)), True) for ends in (
+        ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.)))]]
+    first, second = (nurbs_body(surface, loops(surface)) for surface in (
+        shell(degree=2, count=38, height=0.), shell(degree=2, count=38, height=0., up=.5)))
+    assert apart(first, second, 0.)
+    first.halves(np.arange(len(first.points)))
+    second.halves(np.arange(len(second.points)))
+    assert apart(first, second, 0.)
+
+
+@pytest.mark.parametrize("rational", [False, True])
+def test_a_plate_inside_a_hollow_cone_is_still_planned(rational):
+    model = GeometryModel()
+    if rational:
+        model.add_face(rational_ring(model), surface=Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+    else:
+        cap(model)
     plate(model, (-.3, -.3, 1.), (.3, -.3, 1.), (.3, .3, 1.), (-.3, .3, 1.))          # the cone has radius 0.5 there
     far_beam(model)
     assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
