@@ -276,8 +276,12 @@ def _interior_clear(model, face_id: int, extent, volume: BoxVolume, tolerance: f
         if body is None:
             return True
         low, high = volume.lower, volume.upper
-        corners = volume.world(np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)]))
-        return reach.apart(body, reach.Body([corners], directions=tuple(map(tuple, volume.rotation.T))), tolerance)
+        own = np.array([[(low, high)[i >> k & 1][k] for k in range(3)] for i in range(8)])
+        corners = volume.world(own)
+        # The box is what ``local`` takes into it; far from the origin ``world`` is not quite the inverse of that.
+        error = 4 * float(np.max(np.abs(volume.local(corners) - own))) + 64 * np.finfo(float).eps * float(
+            np.max(np.abs(corners)) + np.max(np.abs(volume.translation)))
+        return reach.apart(body, reach.Body([corners], error, tuple(map(tuple, volume.rotation.T))), tolerance)
     except (GeometryError, ArithmeticError, AttributeError, ValueError):
         return False                                   # no enclosure of the whole face: not proved clear
 

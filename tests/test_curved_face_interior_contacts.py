@@ -307,7 +307,101 @@ def test_a_leaning_cone_is_seen_in_the_frame_of_the_box():
         plan_volume_cut(model, BoxVolume((-.05, -.05, .4), (.05, .05, .6), matrix))
 
 
+def test_a_box_far_from_its_own_origin_is_not_moved():
+    """The largest error of a rotation that is let in moves the corners of this box by 0.4 m, but not its members."""
+    model = GeometryModel()
+    face = sheet(model)
+    plate(model, (.45, .45, .49), (.55, .45, .49), (.55, .55, .49), (.45, .55, .49))
+    volume = BoxVolume((.4, .4, 1e12 + .87), (.6, .6, 1e12 + .93),
+                       ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1 + 4e-13, -1e12), (0, 0, 0, 1)))
+    assert volume.classify((.5, .5, .5), 1e-6) != "outside"
+    with pytest.raises(VolumeCutError, match=f"interior of face {face}"):
+        plan_volume_cut(model, volume)
+
+
+def test_the_box_of_a_patch_whose_sides_do_not_quite_meet_holds_it():
+    at = np.linspace(0., 100., 3)
+    up = np.array((0., 1., 0.))
+    side = lambda x, y, z: np.stack(np.broadcast_arrays(x, y, z), axis=1)
+    surface = CoonsSurface(bottom=side(at, 0., up), top=side(at, 100., up), left=side(0., at, up + 8e-9),
+                           right=side(100., at, up + 8e-9))
+    model = GeometryModel()
+    edge = model.add_points([(0, 0, 0), (100, 0, 0), (100, 100, 0), (0, 100, 0)])
+    face = model.add_face([model.add_line(edge[i], edge[(i + 1) % 4]) for i in range(4)])
+    from types import SimpleNamespace
+    stored = SimpleNamespace(surface=surface, corners=model.faces[face].corners)
+    low, high = coons_extent(model, stored, lambda points: points)
+    centre = surface.evaluate(.5, .5)
+    assert centre[2] > 2. + 7e-9 and np.all(low <= centre) and np.all(centre <= high)
+
+
+def test_a_box_above_a_patch_with_nurbs_sides_is_kept():
+    model = GeometryModel()
+    profile = [NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((x, 0., 0.), (x, .5, 1.), (x, 1., 0.))) for x in (0., 5.)]
+    a, b, c, d = model.add_points(((0., 0., 0.), (0., 1., 0.), (5., 1., 0.), (5., 0., 0.)))
+    model.add_face([model.add_curve(a, b, profile[0]), model.add_line(b, c), model.add_curve(d, c, profile[1]),
+                    model.add_line(d, a)], surface=CoonsSurface())
+    flat = plate(model, (2.2, .45, 1.3), (2.8, .45, 1.3), (2.8, .55, 1.3), (2.2, .55, 1.3))
+    assert plan_volume_cut(model, BoxVolume((2, .4, 1.2), (3, .6, 1.4))).operand_faces == (flat,)
+
+
+def cone_band(model, at=0.):
+    """A quarter of a cone between a half and a quarter of its height; the apex, at height 2, is not part of it."""
+    arcs = [EllipticArc((at, 0, z), (r, 0, 0), (0, r, 0), 0., math.pi / 2) for z, r in ((1., .5), (1.5, .25))]
+    corner = model.add_points([(at + .5, 0, 1), (at, .5, 1), (at, .25, 1.5), (at + .25, 0, 1.5)])
+    return model.add_face([model.add_curve(corner[0], corner[1], arcs[0]), model.add_line(corner[1], corner[2]),
+                           model.add_curve(corner[3], corner[2], arcs[1]), model.add_line(corner[3], corner[0])],
+                          surface=Cone((at, 0, 0), (0, 0, 1), (1, 0, 0), 1., 0., 2.))
+
+
+@pytest.mark.parametrize("at", [0., 1e6])
+def test_a_box_around_the_missing_apex_of_a_cone_band_is_kept(at):
+    model = GeometryModel()
+    cone_band(model, at)
+    flat = plate(model, (at - .05, -.05, 2), (at + .05, -.05, 2), (at + .05, .05, 2), (at - .05, .05, 2))
+    assert plan_volume_cut(model, BoxVolume((at - .1, -.1, 1.9), (at + .1, .1, 2.1))).operand_faces == (flat,)
+
+
+def test_a_shell_at_the_apex_of_a_leaning_cone_is_refused():
+    """The box of the rim holds the apex, so the planner asks for no proof of the cone alone; the hull of the rim does not."""
+    model = GeometryModel()
+    axis, across, round_ = (.6, 0, .8), (.8, 0, -.6), (0, 1, 0)
+    rim = [EllipticArc((0, 0, 0), across, tuple(np.cross(axis, across)), i * math.pi / 2, math.pi / 2) for i in range(4)]
+    corner = model.add_points([tuple(map(float, arc.evaluate(0.))) for arc in rim])
+    cone = model.add_face([model.add_curve(corner[i], corner[(i + 1) % 4], rim[i]) for i in range(4)],
+                          surface=Cone((0, 0, 0), axis, across, 1., 0., .625))
+    grid = [[(1.375 if (i, j) != (1, 1) else 1.375 - 4., -.5 + .5 * i, 0. + .5 * j) for j in range(3)] for i in range(3)]
+    face = patch(model, NurbsSurface(2, 2, knots(2, 3), knots(2, 3), tuple(map(tuple, grid))))
+    far_beam(model)
+    with pytest.raises(GeometryError, match=INTERIOR) as refused:
+        plan_intersections(model, operands(model), policy=POLICY)
+    assert f"face:{cone}" in str(refused.value) and f"face:{face}" in str(refused.value)
+
+
+def test_a_plate_inside_a_hollow_cone_is_still_planned():
+    model = GeometryModel()
+    cap(model)
+    plate(model, (-.3, -.3, 1.), (.3, -.3, 1.), (.3, .3, 1.), (-.3, .3, 1.))          # the cone has radius 0.5 there
+    far_beam(model)
+    assert plan_intersections(model, operands(model), policy=POLICY).arrangements == ()
+
+
 # ---------------------------------------------------------------------- the proof itself
+def test_the_error_of_a_shell_counts_the_controls_that_are_cut_off():
+    """Large controls cancel in the piece that is looked at; their rounding does not."""
+    high, side = (1e13, -3e13, 9e13), (256., 0., 0., 0., 0., 0., 256.)
+    surface = NurbsSurface(2, 2, knots(2, 3), (0., 0., 0., .25, .25, .75, .75, 1., 1., 1.), tuple(tuple(
+        (5000. * i, j / 6, high[i] + side[j]) for j in range(7)) for i in range(3)), u_range=(.25 - 2. ** -20, .25 + 2. ** -20))
+    ends = ((0., 0.), (1., 0.)), ((1., 0.), (1., 1.)), ((1., 1.), (0., 1.)), ((0., 1.), (0., 0.))
+    body = nurbs_body(surface, [[(CurveOnSurface(surface, NurbsCurve(1, (0., 0., 1., 1.), pair)), True) for pair in ends]])
+    assert body.error > 1e-3
+    from fractions import Fraction
+    u = Fraction(1, 4)
+    assert sum(w * Fraction(z) for w, z in zip(((1 - u) ** 2, 2 * u * (1 - u), u ** 2), high)) == 0    # the true height
+    cell = body.points.reshape(-1, 3)
+    assert cell[:, 2].min() - body.error <= 0. <= cell[:, 2].max() + body.error
+
+
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("size", [4., 12.])
 def test_the_cells_of_a_shell_hold_its_points(size, weighted):

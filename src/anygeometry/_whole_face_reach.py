@@ -7,8 +7,8 @@ two (:func:`bulging_body` returns ``None`` for every other face) and proves, wit
 a distance from something else.
 
 A face is held by convex cells: a NURBS face by the control nets of its Bezier pieces over the chart box of its trim
-(positive weights), halved where that is needed; a cone cap by the hull of its edges and the apex; everything else by
-the hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some
+(positive weights), halved where that is needed; a cone cap by the hulls of the apex with one piece of an edge each;
+everything else by the hull of its edges. Two cells are apart when all points of one lie beyond all points of the other along some
 direction. The search is float64 and only proposes directions; each decision counts an outward bound of every rounding
 error (of the knot insertion, the halving, the projection and the products). The only answers are "proved apart" and
 "not proved".
@@ -37,9 +37,11 @@ _CHUNK = 256
 
 class Body:
     """Convex cells that hold a face (or an edge, or a box): ``points`` ``(cells, corners, 3)``, each within ``error``
-    of an exact corner in every coordinate; ``directions`` are worth trying for a separating plane."""
+    of an exact corner in every coordinate; ``directions``, and per cell ``across``, are worth trying for a separating
+    plane."""
 
-    def __init__(self, points, error=0., directions=()):
+    def __init__(self, points, error=0., directions=(), across=None):
+        self.across = across
         self.points, self.directions = np.asarray(points, dtype=float), tuple(directions)
         self.scale = float(np.max(np.abs(self.points)))
         self.error = float(error) + 16 * _EPS * self.scale
@@ -50,7 +52,7 @@ class Body:
         return self.points.min(axis=(0, 1)) - self.error, self.points.max(axis=(0, 1)) + self.error
 
     def normals(self, cells):
-        return np.zeros((len(cells), 3))
+        return np.zeros((len(cells), 3)) if self.across is None else self.across[cells]
 
     def sizes(self, cells):
         return np.zeros(len(cells))
@@ -66,7 +68,7 @@ class _NurbsBody(Body):
         weights = np.ones((len(surface.controls), len(surface.controls[0]))) if surface.weights is None else (
             np.asarray(surface.weights) / np.max(surface.weights))
         net = np.concatenate((np.asarray(surface.controls) * weights[..., None], weights[..., None]), axis=-1)
-        passes = 1
+        largest, passes = float(np.max(np.abs(net))), 1          # of all controls: those cut off are rounded first
         for axis, (degree, knots, chart_range) in enumerate((
                 (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
             low, high = _knot_interval(*chart_box[axis], chart_range)
@@ -77,7 +79,7 @@ class _NurbsBody(Body):
             passes += inserted
         self.grid = np.moveaxis(net, 2, 1).reshape(-1, surface.degree_u + 1, surface.degree_v + 1, 4)
         # Each insertion pass is one convex combination, with a rounded ratio, of rounded values.
-        self.net_error = 16 * _EPS * passes * float(np.max(np.abs(self.grid)))
+        self.net_error = 16 * _EPS * passes * largest
         self.children = np.full(len(self.grid), -1)
         self._publish(None)
 
@@ -192,7 +194,7 @@ def cone_apex_inside(support, loops, tolerance, *, boxed=True):
         if (np.all(apex >= np.min([low for low, _ in boxes], axis=0) - tolerance)
                 and np.all(apex <= np.max([high for _, high in boxes], axis=0) + tolerance)):
             return None                    # every ruling ends on an edge or at the apex
-    elif any(np.linalg.norm(np.asarray(curve.evaluate(end)) - apex) <= tolerance
+    elif any(np.max(np.abs(np.asarray(curve.evaluate(end)) - apex)) <= 16 * _EPS * (1. + np.max(np.abs(apex)))
              for loop in loops for curve, _forward in loop for end in (0., 1.)):
         return None                        # a corner of the face
     frame = np.array((support.radial_direction, support.circumferential_direction))
@@ -216,7 +218,7 @@ def _turn(curve, origin, frame):
             flat = (np.asarray(corners, dtype=float) - origin) @ frame.T
             length = np.linalg.norm(flat, axis=1)
             middle = np.sum(flat / np.where(length > 0, length, 1.)[:, None], axis=0)
-            if not np.min(flat @ middle) > 1e-12 * (1 + np.max(np.abs(corners)) + np.max(np.abs(origin))) * np.linalg.norm(middle):
+            if not np.min(flat @ middle) > 64 * _EPS * (np.max(np.abs(corners)) + np.max(np.abs(origin))) * np.linalg.norm(middle):
                 break                                   # not all on one side of the axis
             a, b = ((np.asarray(point, dtype=float) - origin) @ frame.T for point in (start, end))
             total += math.atan2(a[0] * b[1] - a[1] * b[0], float(a @ b))
@@ -250,8 +252,14 @@ def bulging_body(support, loops, tolerance, *, boxed=True):
     apex = cone_apex_inside(support, loops, tolerance, boxed=boxed)
     if apex is None:
         return None
-    rim = curves_body([curve for loop in loops for curve, _forward in loop], support)
-    return Body([[*map(tuple, rim.points[0]), tuple(apex)]], rim.error, rim.directions)
+    # The straight line from the apex through a point of the face ends on an edge.
+    curves = [curve for loop in loops for curve, _forward in loop]
+    pieces = [piece for curve in curves for piece in _pieces(curve)]
+    cells = [[tuple(apex), *map(tuple, corners)] for _start, _end, corners in pieces]
+    most = max(map(len, cells))
+    across = np.array([np.cross(np.subtract(end, start), np.subtract(apex, start)) for start, end, _corners in pieces])
+    return Body([cell + [cell[-1]] * (most - len(cell)) for cell in cells], _angle_error(curves),
+                (tuple(support.axis),), across)
 
 
 def curves_body(curves, support=None):
@@ -263,11 +271,14 @@ def curves_body(curves, support=None):
         directions = [tuple(normal), *(tuple(line) for line in lines[:16])]
     elif isinstance(support, (Cylinder, Cone)):
         directions = [tuple(support.axis)]
-    # The angle of an arc point is rounded too.
-    error = max((8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle)) * float(np.max(np.abs(curve.u_vector) + np.abs(
-        curve.v_vector))) for curve in curves if isinstance(curve, EllipticArc)), default=0.)
     return Body([[tuple(point) for curve in curves for _a, _b, part in _pieces(curve) for point in part]],
-                error, directions)
+                _angle_error(curves), directions)
+
+
+def _angle_error(curves):
+    """What the rounded angles of arc points can move them."""
+    return max((8 * _EPS * (abs(curve.start_angle) + abs(curve.sweep_angle)) * float(np.max(np.abs(curve.u_vector) + np.abs(
+        curve.v_vector))) for curve in curves if isinstance(curve, EllipticArc)), default=0.)
 
 
 def apart(first, second, distance, poll=lambda: None):
@@ -362,28 +373,30 @@ def coons_extent(model, face, local):
 
     With ``b, t, l, r`` the sides, the point at ``(u, v)`` is ``(1-v) b(u) + v t(u) + (1-u) l'(v) + u r'(v)``, where
     ``l'`` and ``r'`` are what ``l`` and ``r`` are off their chords. So the box of ``b`` and ``t`` grown by those holds
-    the face, and so does the one with the two pairs of sides changed. Straight sides are nowhere off their chords."""
+    the face, and so does the one with the two pairs of sides changed. Straight sides are nowhere off their chords. The
+    chords end at the corners of ``b`` and ``t``; where two sides meet with a gap, that much is added."""
     surface = face.surface
     if surface.has_boundaries:
-        sides = [_sampled_side(local(np.asarray(side))) for side in (surface.bottom, surface.right, surface.top, surface.left)]
+        sides = [_sampled_side(local(np.asarray(side))) for side in (
+            surface.bottom, surface.right, surface.top[::-1], surface.left[::-1])]
     elif len(face.corners) == 4:
         sides = [_side(model, side, local) for side in face.sides()]
     else:
         return None
-    if any(side is None for side in sides):
-        return None
+    gap = max(float(np.max(np.abs(sides[i][2][1] - sides[(i + 1) % 4][2][0]))) for i in range(4))
     boxes = []
     for one, other in ((0, 1), (1, 0)):
         low, high = (pick([sides[one][0][k], sides[one + 2][0][k]], axis=0) for k, pick in enumerate((np.min, np.max)))
         off_low, off_high = (pick([sides[other][1][k], sides[other + 2][1][k]], axis=0)
                              for k, pick in enumerate((np.min, np.max)))
-        boxes.append((low + np.minimum(off_low, 0.), high + np.maximum(off_high, 0.)))
+        boxes.append((low + np.minimum(off_low, 0.) - gap, high + np.maximum(off_high, 0.) + gap))
     margin = 64 * _EPS * max(float(np.max(np.abs(box))) for box in boxes)
     return np.maximum(boxes[0][0], boxes[1][0]) - margin, np.minimum(boxes[0][1], boxes[1][1]) + margin
 
 
 def _sampled_side(points):
-    """``(box, off)`` of a side given by equally spaced samples: its box and the box of what it is off its chord."""
+    """``(box, off, ends)`` of a side given by equally spaced samples: its box, the box of what it is off its chord, and
+    its two ends."""
     return _side_boxes([(points, np.linspace(0., 1., len(points)), 0.)], points[0], points[-1])
 
 
@@ -394,30 +407,41 @@ def _side_boxes(parts, start, end):
         for values, item in ((low, points.min(axis=0) - slack), (high, points.max(axis=0) + slack),
                              (off_low, off.min(axis=0) - slack), (off_high, off.max(axis=0) + slack)):
             values.append(item)
-    return (np.min(low, axis=0), np.max(high, axis=0)), (np.min(off_low, axis=0), np.max(off_high, axis=0))
+    return ((np.min(low, axis=0), np.max(high, axis=0)), (np.min(off_low, axis=0), np.max(off_high, axis=0)), (start, end))
 
 
 def _side(model, uses, local):
     """The same of a side of one or more edges, which the surface runs through at one speed (``_chain_eval``)."""
     lengths = [model.edge_length(use.edge) for use in uses]
-    ends = np.concatenate(([0.], np.cumsum(lengths))) / sum(lengths)
+    marks = np.concatenate(([0.], np.cumsum(lengths))) / sum(lengths)
+    parts, ends = [], []
+    for use, first, last in zip(uses, marks, marks[1:]):
+        curve = freeze_edge(model, use.edge)
+        if not use.forward:
+            first, last = last, first
+        for points, at, slack in _side_parts(curve):
+            parts.append((local(np.asarray(points, dtype=float)), (1 - at) * first + at * last, slack))
+        ends.extend(local(np.array([curve.evaluate(end) for end in ((0., 1.) if use.forward else (1., 0.))], dtype=float)))
+    return _side_boxes(parts, ends[0], ends[-1])
+
+
+def _side_parts(curve):
+    """``(points, at, slack)`` per part of a curve: with ``chord`` any linear function, ``curve(t) - chord(t)`` lies in
+    the box of ``points - chord(at)`` grown by ``slack``."""
+    if isinstance(curve, LinePath):
+        return [((curve.start, curve.end), np.array((0., 1.)), 0.)]
+    if isinstance(curve, BezierPath):                              # less a linear function it is a Bezier curve too
+        return [(curve.controls, np.linspace(0., 1., len(curve.controls)), 0.)]
+    if isinstance(curve, EllipticArc):
+        # Between two samples a curve is off its chord by at most h^2/8 of its second derivative.
+        slack = (curve.sweep_angle / 64) ** 2 / 8 * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
+        return [(curve.evaluate(np.linspace(0., 1., 65)), np.linspace(0., 1., 65), slack)]
     parts = []
-    for use, first, last in zip(uses, ends, ends[1:]):
-        curve, slack = freeze_edge(model, use.edge), 0.
-        if isinstance(curve, LinePath):
-            points = (curve.start, curve.end)
-        elif isinstance(curve, BezierPath):                    # less its part of the chord it is a Bezier curve too
-            points = curve.controls
-        elif isinstance(curve, EllipticArc):
-            # Between two samples a curve is off its chord by at most h^2/8 of its second derivative.
-            points = curve.evaluate(np.linspace(0., 1., 65))
-            slack = (curve.sweep_angle / 64) ** 2 / 8 * float(np.linalg.norm(curve.u_vector) + np.linalg.norm(curve.v_vector))
-        else:
-            return None
-        points = local(np.asarray(points, dtype=float))
-        share = np.linspace(first, last, len(points))
-        parts.append((points if use.forward else points[::-1], share, slack))
-    return _side_boxes(parts, parts[0][0][0], parts[-1][0][-1])
+    for i in range(32):
+        low, high = curve.bounds(i / 32, (i + 1) / 32)
+        corners = [[(low, high)[j >> k & 1][k] for k in range(3)] for j in range(8)]
+        parts.append((corners * 2, np.repeat((i / 32, (i + 1) / 32), 8), 0.))
+    return parts
 
 
 def _loops(domain):
@@ -464,9 +488,13 @@ def unproved_contacts(domains, corners, boxes, axes, tolerance, *, faces=True, c
             return bulging[face]
         if face not in hulls:
             domain = domains.get(face)
-            hulls[face] = (Body([corners[face]]) if domain is None else
-                           nurbs_body(domain.support, _loops(domain)) if isinstance(domain.support, NurbsSurface) else
-                           curves_body([path.curve for loop in domain.boundaries for path in loop], domain.support))
+            if domain is None:
+                hulls[face] = Body([corners[face]])
+            elif isinstance(domain.support, NurbsSurface):
+                hulls[face] = nurbs_body(domain.support, _loops(domain))
+            else:                                       # the box of the edges can hold the apex of a cone, their hull not
+                hulls[face] = bulging_body(domain.support, _loops(domain), 0., boxed=False) or curves_body(
+                    [path.curve for loop in domain.boundaries for path in loop], domain.support)
         return hulls[face]
     for face in sorted(bulging) if faces else ():
         low, high = whole[face]
