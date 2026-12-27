@@ -8,6 +8,50 @@ All notable user-visible changes to ANYgeometry are documented here.
   path of floats. `QuadricSupport` and the supports of a `CylinderIntersectionCurve` keep all their numbers as floats, and the
   kind as a plain string. Only a curve whose support was rebuilt with numbers of another type is affected: its plan has another
   `content_checksum`, and a packet of it from before is refused.
+- **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
+  face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
+  plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,
+  and each half of a split face with a stored ruled surface measured the area of the whole. Other faces were measured
+  as the polygon of their sampled loops: an L-shaped plate without a stored surface measured 15.0 m2 instead of 7, a
+  curved trim on a cylinder or NURBS surface was flattened. Areas that were right move by the old sampling error, up
+  to about 4e-4 of the value (the whole bow 40.5217 to 40.5265 m2, a cylinder plate of 30 degrees by 1.1e-5);
+  rectangles and polygons that were right are the same to rounding. Straight-edged, cylinder and cone plates are 20 to
+  800 times faster (0.4 to 4 ms each); faces trimmed by plane-section curves take up to 0.9 s, against 0.3 s before,
+  and finely sampled stored surfaces some seconds.
+- **New refusals:** `measure` raises `GeometryError` for the area and centroid of a face it cannot measure: a curved
+  loop without four sides and without a surface; a warped plate with holes; a boundary that lies off the face's
+  surface by more than the model's tolerance, or by more than 1e-5 of the face's width; a curved part of a stored
+  Coons or ruled surface without a display map of that part; a four-sided mapped face whose edges are not the sides of
+  its `(u, v)` square to within 1e-8 of its size; a NURBS surface that is folded or cannot be integrated within the
+  trim's `(u, v)` box; a stored surface with several hundred unevenly spaced samples per side; a loop that goes round
+  a cylinder or cone without a seam edge; loops that leave no area; a face too thin, or too far from the origin for its
+  width, for its coordinates to carry an area. A four-sided face without holes that is warped by more than 1e-9 of its
+  width is measured as warped even within the model's tolerance. Selection by `area` leaves a refused face out, and
+  ordering by `area` puts it last. The values are refined quadrature, not certified bounds. The distance to a face and
+  its normal still read the `(u, v)` square.
+- **Known limits of the new `measure`:** some constructed faces that measured about right before are now refused:
+  straight edges stored as NURBS curves on a sliver 0.1 mm wide or less some 8000 km from the origin (edges from
+  `add_line` measure); a flat trim on a stored ruled or Coons surface bent by about 1e-7 m that far out; a stored ruled
+  or Coons surface with several hundred unevenly spaced samples per side, or with a notch that the trim passes by; a
+  NURBS surface folded or steeply curved inside the trim's `(u, v)` box but outside the trim; and, with a model
+  tolerance set far looser than the default, a support that is inset from or off its trim by about that much. Two
+  constructed cases give a slightly wrong value without a refusal: a slightly perturbed display map on a slender stored
+  ruled surface some 8000 km out (area wrong by 5e-8 of its value, centroid by up to about 1e-6 m), and a peak of a few
+  nanometres inside a flat face without four corners (centroid off by 2e-9 m). A curved part of a stored ruled or Coons
+  surface, such as a half left by splitting a twisted one, has no route yet.
+- **Changed result:** one plate against one NURBS shell (`plan_intersections`, `apply_intersections`) is no longer refused
+  because of the size of the model. Where the cut starts or ends at a plate edge, or where one of its pieces ends at an
+  edge or knot line of the shell, the point was located to a fixed share of the length of the cut or of the patch, and
+  its joint has the fixed size of the length tolerance: from a cut of about 1 to 6 m on (a 12 x 6 m shell) the plan was
+  refused ("the intended joint is not inside a strictly interior component of its neighbourhood", "a contact with the
+  joint neighbourhood is tangent, ambiguous or on an edge", "edges ... not certified disjoint", "not certified simple")
+  or used up its box budget. Such a point is now located more closely, only where a check would otherwise refuse and
+  inside the same limits; an extra attempt that fails, and the refined validation of plane faces, are not counted, up to
+  one more budget. No default, tolerance or check changed; a model that was applied gets the same result for at most
+  the same work. Long thin plane faces with such edges can now be validated as well. `query_intersection` and
+  `plan_imprint` follow: such a pair is `CROSS` where it was `UNCLASSIFIED`. Where the crossing runs through the start
+  of a closed section curve the query raises "wrapped or noncontiguous native query component needs a composite curve
+  definition", as it already did for small models.
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See
