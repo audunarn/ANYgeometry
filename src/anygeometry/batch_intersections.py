@@ -1023,11 +1023,11 @@ def _domain_bounds(domain):
 def _coons_box(surface):
     """A box that holds a sampled Coons surface: the bilinear surface of its corners, and at each point at most the
     largest distance of the one pair of sides from their chords plus that of the other pair."""
-    corners = np.array((surface.bottom[0], surface.bottom[-1], surface.top[0], surface.top[-1]))
-    def off(side):
-        return np.max(np.abs(side-np.linspace(side[0], side[-1], len(side))), axis=0)
-    reach = (np.maximum(off(surface.bottom), off(surface.top))
-             + np.maximum(off(surface.left), off(surface.right)))
+    a, b, c, d = corners = np.array((surface.bottom[0], surface.bottom[-1], surface.top[-1], surface.top[0]))
+    def off(side, start, end):         # the ends of left and right may be a rounding away from these corners
+        return np.max(np.abs(side-np.linspace(start, end, len(side))), axis=0)
+    reach = (np.maximum(off(surface.bottom, a, b), off(surface.top, d, c))
+             + np.maximum(off(surface.left, a, d), off(surface.right, b, c)))
     return np.min(corners, axis=0)-reach, np.max(corners, axis=0)+reach
 
 
@@ -3528,12 +3528,12 @@ def _prepare_intersections(model, operands, *, policy, route,
                 np.min(boundary_only[face_id], axis=0), np.max(boundary_only[face_id], axis=0))
             low, high = box
             # The stored surface: a nearly flat Coons face is planned as a plane, but its middle can be further off.
-            # Straight lines on the four named surfaces end on the boundary, so its box holds the face.
+            # Only on a plane does the boundary box hold the face; a cone can have its apex inside one rim.
             surface = read_faces[face_id].surface
             if type(surface) is CoonsSurface and surface.has_boundaries:
                 bounds = _coons_box(surface)
                 low, high = np.minimum(low, bounds[0]), np.maximum(high, bounds[1])
-            elif face_id in domains and type(surface) not in (Plane, Cylinder, Cone, ExtrudedSurface):
+            elif face_id in domains and type(surface) is not Plane:
                 bounds = np.asarray(model.conservative_face_bounds(face_id))
                 low, high = np.minimum(low, bounds[:3]), np.maximum(high, bounds[3:])
             residual = model.tolerance.effective_surface_residual(float(np.linalg.norm(high-low)))

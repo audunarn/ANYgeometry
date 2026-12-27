@@ -11,7 +11,7 @@ from anygeometry.joint_edges import declare_joint_edge
 from anygeometry.material_arrangement import MaterialDomain
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.structural import AttachmentKind
-from anygeometry.surfaces import CoonsSurface, Plane
+from anygeometry.surfaces import Cone, CoonsSurface, Cylinder, Plane
 from test_applied_plan_source_lineage import cell_receipt
 
 POLICY = IntersectionBatchPolicy()
@@ -342,6 +342,20 @@ def test_a_nearly_flat_plate_is_measured_by_its_own_surface():
     assert_crossing_refused(model)
 
 
+@pytest.mark.parametrize('kind', (Cone, Cylinder))
+def test_a_cap_with_one_rim_is_measured_by_its_surface(kind):
+    """The rim is at z = 1; the surface goes down to z = 0, through the strips."""
+    def add(model):
+        angles = np.arange(6) * np.pi / 3
+        points = model.add_points([(1. + .3 * np.cos(a), 1. + .3 * np.sin(a), 1.) for a in angles])
+        edges = [model.add_arc(points[i], points[i + 1], points[(i + 2) % 6]) for i in (0, 2, 4)]
+        frame = (1., 1., 0.), (0., 0., 1.), (1., 0., 0.)
+        return model.add_face(edges, surface=Cone(*frame, 0., .3, 1.) if kind is Cone else Cylinder(*frame, .3, 1.))
+    model = seam_and(add)
+    model.add_member([model.add_line(model.add_point(0., 0., 9.), model.add_point(1., 0., 9.))])
+    assert_crossing_refused(model)
+
+
 def test_the_box_of_a_coons_surface_holds_it():
     from anygeometry.batch_intersections import _coons_box
     rng = np.random.default_rng(7)
@@ -351,12 +365,14 @@ def test_the_box_of_a_coons_surface_holds_it():
             values = np.linspace(first, second, count)
             values[1:-1] += rng.uniform(-1., 1., (count - 2, 3))
             return values
-        surface = CoonsSurface(bottom=side(a, b, 5), right=side(b, c, 4), top=side(d, c, 3), left=side(a, d, 6))
+        near = rng.uniform(-3e-11, 3e-11, (4, 3))         # corners may differ by a rounding
+        surface = CoonsSurface(bottom=side(a, b, 5), right=side(b + near[0], c + near[1], 4), top=side(d, c, 3),
+                               left=side(a + near[2], d + near[3], 6))
         low, high = _coons_box(surface)
         for u in np.linspace(0., 1., 21):
             for v in np.linspace(0., 1., 21):
                 point = surface.evaluate(u, v)
-                assert np.all(point >= low - 1e-12) and np.all(point <= high + 1e-12)
+                assert np.all(point >= low - 1e-15) and np.all(point <= high + 1e-15)
 
 
 def test_a_nearly_flat_plate_beside_the_strips():
