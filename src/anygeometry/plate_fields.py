@@ -19,7 +19,8 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   directions of a side, and all plates of a flat field, agree two by two, so that small angles cannot add up.
 * **Places.** Points on one plate are one place when each coordinate agrees within ``PLACE_FACTOR`` (10) times the length
   tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`). Where plates in one surface are joined, the
-  largest of them decides which ends of their lines are one place. A straight line within one place is no line of a field.
+  largest of them decides which ends of their lines are one place. A straight line within one place of its own plate is no line of
+  a field; one that is a place only by the plate beside it leaves an ``open_outline``.
 * **Contacts** are points away from the lines of a field: one within the tolerance of its own plate from a line is on that line and
   is not listed. That is never the larger one of a plate beside it, which would hide contacts on a small plate. One on a seam
   within a field is listed for each of the two plates.
@@ -588,7 +589,9 @@ def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts,
     for lines in cells.values():
         for face, index in lines:
             line = plates[face].lines[index]
-            if (face, index) not in joined and (line.ends[0] != line.ends[1] or len(line.points) > 2):
+            if (face, index) not in joined and (
+                    line.ends[0] != line.ends[1] or len(line.points) > 2
+                    or max(abs(a - b) for a, b in zip(*line.points)) > plates[face].tolerance):         # not one place on its own plate
                 # Each of two plates in one surface has its own copy of a line on their seam.
                 shared = any(item.relation == "continues" for item in line.plates)
                 sides_of[(frozenset(line.ends), middles[face][index]) if shared else (face, index)].append(line)

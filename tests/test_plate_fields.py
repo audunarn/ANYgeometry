@@ -617,3 +617,12 @@ def test_a_large_plate_beside_it_does_not_hide_a_contact_on_a_small_one(off, the
     small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))); outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))
     warped = tip(model, (.5, off, 0)); field, = of(fields(model), small)
     assert field.length == 101. and [contact.plates for contact in field.contacts] == [(warped,)] * there
+
+
+def test_a_large_plate_beside_it_does_not_hide_an_opening_of_a_small_one():
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5)); small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)))
+    corner = model.add_points([(.5, .5, 0), (.505, .5, 0), (.505, .505, 0), (.5, .505, 0)])
+    opened(model, small, [model.add_line(corner[index], corner[(index + 1) % 4]) for index in range(4)])
+    field, = of(fields(model), small); assert len(field.loops) == 2 and field.proven
+    outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))        # its places are as large as the opening
+    field, = of(fields(model), small); assert len(field.cells) == 2 and codes(field) == ["open_outline"] and not field.proven
