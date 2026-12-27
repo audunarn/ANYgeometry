@@ -1,9 +1,9 @@
 """Modules that only section and intersection curves need stay out of planning processes and do not stop the parallel
 planner (2026-12-27).
 
-``branch_predicates`` got two ``typing.NamedTuple`` classes. On Python 3.14 such a class keeps its annotations in a cell of
-``__annotate_func__``; the planner's ledger refuses that store, so every plan ran serially, without an error, once the module was
-loaded in a worker. The answers were the same, only slower. The classes are plain tuple classes now, as
+``branch_predicates`` got two ``typing.NamedTuple`` classes. Such a class keeps its annotations in a dictionary (on Python 3.14 in a
+cell of ``__annotate_func__``) that the planner's ledger refuses. So every plan ran serially, without an error, once the module
+was loaded in a worker. The answers were the same, only slower. The classes are plain tuple classes now, as
 ``exact_curves._DoubleNode`` is.
 """
 import copy
@@ -62,6 +62,17 @@ for path, store in stores.items():
         classes.add(match[1].rpartition('.')[2])
 print(json.dumps([report.truncated, sorted(classes)]))
 '''
+WORKER_LEDGER = '''
+import importlib, json, sys
+for name in sys.argv[1].split():
+    importlib.import_module('anygeometry.' + name)
+from anygeometry._planning_ledger import loaded_geometry_ledger
+ledger = loaded_geometry_ledger(trusted_image=True)
+refused = [path for path, row in ledger.rows.items() if row['action'] == 'decline']
+if not refused:
+    ledger.prepare(owned_worker=True)
+print(json.dumps(refused))
+'''
 PARALLEL_PLAN = LOAD_ALL + '''
 import json, os, pathlib
 from anygeometry import batch_intersections as batch, _planning_host as host
@@ -94,9 +105,14 @@ def fresh(script, *arguments):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def test_a_worker_is_admitted_with_the_special_modules_loaded():
+    # the census and the reset that a worker makes before its first task (``_planning_child``)
+    assert fresh(WORKER_LEDGER, ' '.join(SPECIAL)) == []
+
+
 @windows_owned_test
 @numpy_profile_test
-def test_the_parallel_planner_runs_with_every_module_loaded(tmp_path):
+def test_the_parallel_planner_runs_with_every_module_loaded_in_the_calling_process(tmp_path):
     assert fresh(PARALLEL_PLAN, tmp_path/'parallel') == ['parallel', None, True, True]
 
 

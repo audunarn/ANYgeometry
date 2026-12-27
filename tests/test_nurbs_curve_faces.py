@@ -27,6 +27,11 @@ TAU = Q(1e-9)/2                 # length tolerance / (sqrt(2) sigma_max), with s
 ROUTES = {'general': (SHEET, parabola), 'scalar': (SHEET2, scalar_parabola)}
 
 
+def test_the_refusal_is_found_where_the_changelog_names_it():
+    from anygeometry import nurbs_intersection_faces
+    assert faces.CurveTrimmedFaceUnavailable is nurbs_intersection_faces.CurveTrimmedFaceUnavailable
+
+
 def check(model):
     """The messages of the check, as the model asks for them."""
     face = model.faces[1]
