@@ -33,7 +33,8 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
   parallel where they cross that rounding decides where the line is; those that are not still obey the rule.
   A pair of these kinds is named in neither only if it is certainly apart: the boxes of the two do not meet, or all corners
   or control points are on one side of the flat plate, with a margin of 1e-6 of their size; or if all but those of one corner
-  or one edge that both have in the model are, and nothing is beyond the plate but at that joint (``only_joined``). A beam along an edge of a warped plate is not named either.
+  or one edge that both have in the model are, and nothing is beyond the plate but at that joint (``only_joined``). A beam
+  that is an edge of a warped plate in the model is not named either.
 * The model can state a surface for a plate that is not the one of its outline, within its tolerance. If the two differ by more
   than the rounding of the coordinates (or a tenth of the tolerance), or if a stated Coons surface is not the plain one of four
   convex corners, no crossing of these kinds is calculated or drawn for the plate, not even a side on

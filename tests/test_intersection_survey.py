@@ -1584,7 +1584,7 @@ def test_the_scale_of_the_weights_of_a_side_does_not_matter(weight):
 
 @pytest.mark.parametrize("weight", [1., 1.5, 1.1, 3.])
 @pytest.mark.parametrize("power", [30, 38, 42, 45])
-def test_a_side_on_a_strip_as_narrow_as_the_rounding_is_no_line_that_is_not_there(weight, power):
+def test_a_side_on_a_strip_as_narrow_as_the_rounding_is_no_line_that_is_not_there(weight, power, any_spread):
     """In the middle the side is 2 mm under the deck, but a rounding of its parameter can lift it above."""
     from anygeometry.nurbs import NurbsCurve
     v, d = .8, 2. ** -power
@@ -1696,7 +1696,7 @@ def _segment(point, start, end):
 
 
 @pytest.mark.parametrize("base", [0., 2. ** 20, 2. ** 40, -2. ** 40])
-def test_knots_far_from_zero_do_not_hide_a_curved_side(base):
+def test_knots_far_from_zero_do_not_hide_a_curved_side(base, any_spread):
     from anygeometry.nurbs import NurbsCurve, NurbsSurface
     surface = NurbsSurface(1, 1, (0., 0., 1., 1.), (base, base, base + 1, base + 1), tuple(
         tuple((x, 0., z) for z in (-.5, .5)) for x in (0., 1.)))
@@ -2909,9 +2909,15 @@ def test_what_is_shown_is_proved_to_be_near_the_plate_from_end_to_end(hole, mirr
             assert _stays(places, bends, 2, 0., 1., (room,), lambda: None) == (shown or inward)
 
 
+@pytest.fixture
+def any_spread(monkeypatch):
+    """Without the limit for the sizes in a patch: what it refuses is calculated right as far as we know."""
+    monkeypatch.setattr("anygeometry.survey_crossings.SPREAD", np.inf)
+
+
 @pytest.mark.parametrize("start", [0., 1000., 2. ** 45, -2. ** 45])
 @pytest.mark.parametrize("turned", [False, True])
-def test_the_knots_of_a_face_can_be_far_from_zero(start, turned):
+def test_the_knots_of_a_face_can_be_far_from_zero(start, turned, any_spread):
     """The place in a box of the parameters was lost in the size of the knots: the line went on 1.8e-4 of the size outside (from a review)."""
     from anygeometry.nurbs import NurbsSurface
     model, knots, line = GeometryModel(), (0.,) * 8 + (1.,) * 8, (start, start, start + 1, start + 1)
@@ -2943,7 +2949,7 @@ def test_a_long_proof_needs_little_memory():
 @pytest.mark.parametrize("far", [-1., -1e7, -1e12])
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("last", [False, True])
-def test_a_huge_part_of_a_patch_outside_its_face_hides_nothing(far, turned, last):
+def test_a_huge_part_of_a_patch_outside_its_face_hides_nothing(far, turned, last, any_spread):
     """The lengths of the parameters were summed up over it: beside 1e13, the distance of a line from the trim was lost (from a review)."""
     from anygeometry.nurbs import NurbsSurface
     model, knots, line = GeometryModel(), (0., 0., .5, 1., 1.), (0., 0., 1., 1.)
@@ -2966,7 +2972,7 @@ def test_a_huge_part_of_a_patch_outside_its_face_hides_nothing(far, turned, last
 
 @pytest.mark.parametrize("turned", [False, True])
 @pytest.mark.parametrize("backwards", [False, True])
-def test_a_span_beside_a_huge_one_keeps_its_length(turned, backwards):
+def test_a_span_beside_a_huge_one_keeps_its_length(turned, backwards, any_spread):
     """The face is in the last two of three spans; the middle one had no length left beside the first (from a review)."""
     from anygeometry.nurbs import NurbsSurface
     model, knots, line = GeometryModel(), (0., 0., .25, .75, 1., 1.), (0., 0., 1., 1.)
@@ -2983,3 +2989,45 @@ def test_a_span_beside_a_huge_one_keeps_its_length(turned, backwards):
     assert not survey.refused and not loose_curves(survey, first, beside)
     curve, = loose_curves(survey, first, across)
     assert sorted(curve.evaluate(np.array((0., 1.)))[:, 2]) == pytest.approx([.0025, .0075])
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_span_that_goes_on_far_outside_the_used_parameters_hides_no_side(turned, backwards, any_spread):
+    """Near the end of a span of 2e12, a place between its knots was the difference of two large numbers, on the wrong side (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, knots, line = GeometryModel(), (-2.35e12, -2.35e12, .25, 1., 1.), (0., 0., 1., 1.)
+    net, weights = tuple(((x, 0., 0.), (x, 0., .1)) for x in (-1e6, 0., .1)), ((1., 1.), (2e-6, 2e-6), (2e-6, 2e-6))
+    chart, used = ((.25, 0.), (1., 0.), (1., 1.), (.25, 1.)), (0., 1.)
+    if backwards:
+        net, weights, chart = net[::-1], weights[::-1], tuple((1 - u, v) for u, v in chart[::-1])
+        knots = tuple(1 - at for at in knots[::-1])
+    surface = NurbsSurface(1, 1, line, knots, tuple(zip(*net)), weights=tuple(zip(*weights)), v_range=used) if turned else NurbsSurface(
+        1, 1, knots, line, net, weights=weights, u_range=used)
+    first = patch_face(model, surface, tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    beside, across = (plate(model, (x, -.5, .025), (0., 1., 0.), (0., 0., .05)) for x in (-4e-5, .04))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert not loose_curves(survey, first, beside)
+    curve, = loose_curves(survey, first, across)
+    assert sorted(curve.evaluate(np.array((0., 1.)))[:, 2]) == pytest.approx([.025, .075])
+
+
+@pytest.mark.parametrize("knots, far, light, shown", [
+    ((0., 0., .5, 1., 1.), 0., 1., True), ((0., 0., .5, 1., 1.), -1e5, 1e-3, True), ((1e6, 1e6, 1e6 + .5, 1e6 + 1, 1e6 + 1), 0., 1., True),
+    ((0., 0., .5, 1., 1.), -1e7, 2e-6, False), ((0., 0., .5, 1., 1.), -1e12, 1., False),
+    ((2. ** 40, 2. ** 40, 2. ** 40 + .5, 2. ** 40 + 1, 2. ** 40 + 1), 0., 1., False), ((-2e12, -2e12, .5, 1., 1.), 0., 1., False)])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_patch_with_sizes_that_differ_too_much_is_named(knots, far, light, shown, turned):
+    """More than 1e10 leaves too few digits, wherever they are needed: each of the faults of this kind had more than 1e12 (from four reviews)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, line = GeometryModel(), (0., 0., 1., 1.)
+    net, weights = tuple(((x, 0., 0.), (x, 0., 1.)) for x in (far - 1, 0., 1.)), ((light, light), (1., 1.), (1., 1.))
+    ends = max(knots[0], 0.), knots[-1]
+    low = (knots[2] - ends[0]) / (ends[1] - ends[0])
+    chart = tuple((low + (1 - low) * u, v) for u, v in ((.125, 0.), (1., 0.), (1., 1.), (.125, 1.)))
+    first = patch_face(model, NurbsSurface(1, 1, line, knots, tuple(zip(*net)), weights=tuple(zip(*weights)), v_range=ends) if turned else NurbsSurface(
+        1, 1, knots, line, net, weights=weights, u_range=ends), tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    other = plate(model, (.5, -1., .2), (0., 2., 0.), (.1, 0., .5))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert [item.reason for item in survey.refused] == ([] if shown else ["sizes in the NURBS face differ too much to be calculated"])
+    assert len(loose_curves(survey, first, other)) == shown and named(survey) == [(("face", first), ("face", other))]

@@ -9,7 +9,7 @@ the survey names the others without a calculation.
 
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
-of a few distances with a generous margin, and a beam along an edge of a warped plate is not named (:func:`leaves_its_side`). The rule for what
+of a few distances with a generous margin, and a beam that is an edge of a warped plate in the model is not named (:func:`leaves_its_side`). The rule for what
 is shown: every place is within ``CERTAIN`` of the size of the warped or NURBS face of both parts, plus two length tolerances and the rounding of
 the coordinates. What is found is checked at some points, and proved between them (:func:`_stays`): a line that is not on both surfaces and
 inside both outlines is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
@@ -1126,6 +1126,32 @@ def _sides(domain):
     return sides
 
 
+def _along(values, breaks, places):
+    """``np.interp``, but from the nearer end of each interval: near the end of a very long one the difference of two large numbers has no digits."""
+    breaks, places = np.asarray(breaks), np.asarray(places)
+    values = np.clip(values, breaks[0], breaks[-1])
+    k = np.clip(np.searchsorted(breaks, values, "right") - 1, 0, len(breaks) - 2)
+    before, after, width = values - breaks[k], breaks[k + 1] - values, breaks[k + 1] - breaks[k]
+    rise = places[k + 1] - places[k]
+    return np.where(before <= after, places[k] + rise * (before / width), places[k + 1] - rise * (after / width))
+
+
+#: The most that sizes in a NURBS patch may differ, see ``_spread``: 1e10 leaves six of sixteen digits, and ``CERTAIN`` needs four. In
+#: patches of drawings they differ by much less.
+SPREAD = 1e10
+
+
+def _spread(surface, size):
+    """How much the sizes in a patch differ: its coordinates from a face of this ``size`` times the weights from each other, or the knots
+    from the shortest interval. The part of the patch that the face does not use counts too: all of it is in the sums."""
+    points, weights = np.array(surface.controls), np.ones(1) if surface.weights is None else np.array(surface.weights)
+    found = [float(np.max(np.linalg.norm(points, axis=2))) / size * (float(np.max(weights)) / float(np.min(weights)))]
+    for knots, (first, last) in ((surface.knots_u, surface.u_range), (surface.knots_v, surface.v_range)):
+        steps = np.diff(np.array(knots))
+        found.append(float(np.max(np.abs(knots))) / min(float(np.min(steps[steps > 0])), abs(last - first)))
+    return max(found)
+
+
 class _Lengths:
     """The parameters of a NURBS surface as lengths. Each interval between two knots is stretched by a bound of the speed of the
     surface there, so two places are not farther apart in space than here, however uneven the knots are. They are counted from the knot
@@ -1158,11 +1184,11 @@ class _Lengths:
             self.scales.append((breaks, places) if first < last else (breaks[::-1], places[::-1]))
 
     def __call__(self, chart):
-        return np.stack([np.interp(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
+        return np.stack([_along(chart[..., axis], *scale) for axis, scale in enumerate(self.scales)], axis=-1)
 
     def back(self, places):
         """The parameters that belong to places in the lengths, or the nearest."""
-        places = [np.interp(places[..., axis], *(np.array(item)[::1 if scale[1][0] < scale[1][-1] else -1] for item in scale[::-1]))
+        places = [_along(places[..., axis], *(np.array(item)[::1 if scale[1][0] < scale[1][-1] else -1] for item in scale[::-1]))
                   for axis, scale in enumerate(self.scales)]
         return np.clip(np.stack(places, axis=-1), 0., 1.)            # the knots can go on beyond the part of them that is used
 
@@ -1513,6 +1539,8 @@ def nurbs_face_lines(domains, plane, margin, tolerance, poll, unsure=0., known=l
     from .support_curves import PlaneNurbsCurve
     patch, plate = domains
     surface, lengths, (outline, local) = patch.support, _Lengths(patch), _flat_outline(plate, plane, tolerance)
+    if not _spread(surface, lengths.size) <= SPREAD:
+        raise GeometryError("sizes in the NURBS face differ too much to be calculated")
     trim, away = _trim(patch, lengths, tolerance, poll)
     limit, near, counts, charts, still = shown_within(margin, tolerance), CERTAIN * lengths.size, {}, {}, np.zeros(2)
     wrong = set()

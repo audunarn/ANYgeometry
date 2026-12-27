@@ -149,7 +149,9 @@ and the pair is in `refused` with what is left. Distances from the trim of a NUR
 parameters, so uneven knots do not matter. A curved side of that trim is replaced by chords: a bound from its control points keeps
 them within 5e-5 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
-at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
+at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. So does a surface whose sizes differ by
+more than 1e10: its largest coordinate from the size of the face, times its largest weight from the smallest, or its largest knot from the
+shortest interval of knots. The parts of the surface that the face does not use count too. The same goes for a
 calculation that fails: two that lie almost in one plane, a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
 is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
@@ -185,7 +187,8 @@ tolerance, so a small gap is named. Plates that have one corner or one side in c
 corners or control points of the warped or NURBS face are on one side of the flat plate by that margin, and so far that nothing
 beyond the plate is more than a tenth of the tolerance from the common corner or side. For a NURBS face that corner must be a
 corner of its net of control points, and the side a whole side of it, exactly by their parameters; places that are only
-close in space do not count, and the pair is named. A beam along an edge of a warped plate is not named when the plate leads away from it.
+close in space do not count, and the pair is named. A beam that is an edge of a
+warped plate in the model is not named when the plate leads away from it; one of its own that only lies there is.
 
 Not calculated, so in `refused` when near: two warped plates, a warped plate with a curved plate or beam, a flat plate that has a
 side that is neither straight nor round, and a NURBS face with anything but a flat plate. A face with a box too large for its
