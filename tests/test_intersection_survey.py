@@ -2187,12 +2187,18 @@ def test_the_cuts_of_a_curve_of_points_are_all_found_and_exact(numbers, edges, o
     assert len(wanted) >= 2 and all(np.min(np.abs(cuts - place), initial=1.) < 5e-6 for place in wanted)
 
 
-def test_a_line_that_moves_only_at_a_knot_is_refused():
-    """The numbers of a review: between the points that were looked at the slope was 100 times less, at a knot: the line moves by 3 mm."""
+@pytest.mark.parametrize("steep, slopes", [(1e-4, (.3002, .0002, .7002)), (.1, (.3, 2e-7, .7)), (.1, (-.3, 2e-7, -.7)), (.1, (.3, 2e-7, 2e-7))])
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_line_that_moves_only_at_a_knot_is_refused(steep, slopes, turned):
+    """The numbers of two reviews: at a knot, between the points that were looked at, the slope was 100 times less, and the line moves by
+    3 mm; and it was missed there still, because the patch is steep on both sides of the knot."""
     from anygeometry.nurbs import NurbsSurface
     model, far = GeometryModel(), 5000.
-    net = tuple(tuple((far + x, y, 1e-4 * (y - .5) * b) for y in (0., 1.)) for x, b in ((0., .3002), (.3, .0002), (1., .7002)))
-    first = patch_face(model, NurbsSurface(1, 1, (0., 0., .3, 1., 1.), (0., 0., 1., 1.), net))
+    net = tuple(tuple((far + x, y, steep * (y - .5) * b) for y in (0., 1.)) for x, b in zip((0., .3, 1.), slopes))
+    knots = ((0., 0., .3, 1., 1.), (0., 0., 1., 1.))
+    if turned:
+        net, knots = tuple(zip(*net)), knots[::-1]
+    first = patch_face(model, NurbsSurface(1, 1, *knots, net))
     flat = np.array([(far + x, y, 0.) for x, y in ((.1, .1), (.9, .1), (.9, .9), (.1, .9))])
     other = coons_plate(model, flat, flat + (0., 0., 6e-11))
     survey = survey_intersections(model, operands(model), policy=POLICY)
@@ -2215,6 +2221,33 @@ def test_the_chords_of_a_curved_side_of_a_patch_make_no_line(wide, deep, drawn):
     lines = [curve.evaluate(np.array((0., 1.))) for curve in loose_curves(survey, first, other)]
     gap = (deep / .1) ** .5
     assert len(lines) == drawn and all(min(abs(abs(end[0] - c) - gap) for end in line) < 1.4e-4 for line in lines)
+
+
+@pytest.mark.parametrize("weights", [None, (1., 120., 14400.), (14400., 120., 1.), (1., 1e-2, 1e-4)])
+@pytest.mark.parametrize("wide", [.001, .004])
+def test_the_weights_of_a_curved_side_hide_no_distance_from_its_chords(weights, wide):
+    """The numbers of a review: with these weights the parabola is the same, but its samples are all near one end, and the flat plate below
+    it had a line of 2 mm, and one over a gap of 3.2 mm."""
+    from anygeometry.nurbs import NurbsCurve, NurbsSurface
+    model, ends = GeometryModel(), (0., 0., 1., 1.)
+    surface = NurbsSurface(1, 1, ends, ends, tuple(tuple((u, 0., v) for v in (0., 1.)) for u in (0., 1.)))
+    edge = NurbsCurve(2, (0., 0., 0., 1., 1., 1.), ((0., 0.), (.005, 2e-6), (.01, 0.)), weights=weights)
+    first = patch_face(model, surface, ((0., 0.), (.01, 0.), (1., 0.), (1., .9), (0., .9)), {0: edge})
+    other = four_points(model, [(x, y, 9e-7) for x, y in ((.005 - wide, -.1), (.005 + wide, -.1), (.005 + wide, .1), (.005 - wide, .1))])
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+def test_the_height_of_a_round_side_is_not_too_small_where_large_ones_cancel():
+    """The numbers of a review: 1.00002e-12 beside the stated plane was calculated as 9.9998e-13, and 1e-12 is allowed."""
+    from anygeometry.material_arrangement import MaterialDomain
+    from anygeometry.survey_crossings import plane_offset
+    model, far, deep, low = GeometryModel(), 300000., .72, 1.00002e-12
+    arc = ag.EllipticArc((0., -far, -deep), (0., far, deep), (far, 0., 0.), -.5 / far, 1. / far)
+    v = model.add_points([tuple(arc.evaluate(0.)), tuple(arc.evaluate(1.)), (.5, -1., -low), (-.5, -1., -low)])
+    lines = [model.add_curve(v[0], v[1], arc), *(model.add_line(v[i], v[(i + 1) % 4]) for i in (1, 2, 3))]
+    face = model.add_face(lines, surface=ag.Plane((0., 0., -low), (1., 0., 0.), (0., 1., 0.)))
+    assert plane_offset(MaterialDomain.from_model(model, face)) > 1.00002e-12
 
 
 def test_the_points_of_an_outline_are_compared_near_the_plate():

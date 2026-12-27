@@ -140,7 +140,7 @@ coordinates (or a stated surface that is beside the outline by as little) could 
 where the line meets a side at a small angle, and in the middle of a line a notch can do the same; the distance of a curved side of a
 NURBS face from its chords counts here too, so a flat plate that only just reaches such a side is refused), a
 beam along a line of the plate, a section that touches an edge of the patch, a plate with a stated surface that
-is not the one of its outline, or an overflow. A place within the length tolerance of a side of the flat plate is on that side, as in
+is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
 the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
