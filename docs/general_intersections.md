@@ -121,7 +121,8 @@ Three kinds of crossings that the exact serial planner refuses are shown as well
 
 The lines are listed under the warped or NURBS face and have both faces as `owners`. The arrangement of the flat plate
 does not contain them, with one exception: when a warped plate stands on the flat one with a whole side, that side is in the
-arrangement of the flat plate, as the planner's boundary predicate finds it, and `loose` has no line. The pair is in
+arrangement of the flat plate, exactly as in the plan (within the tolerance of the model, with none of the checks below), and `loose`
+has no line. The pair is in
 `approximate` all the same.
 
 These lines and contacts are **approximate**: calculated in floating point, for display, with no claim that they are complete.

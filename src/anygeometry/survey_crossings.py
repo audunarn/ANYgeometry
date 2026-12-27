@@ -124,6 +124,7 @@ def fitted_plane(domain, stated=False):
     """The plane of a flat plate by three points of its outline that are far apart, and how far the outline is from it. The vectors
     of ``domain.support`` can be short or almost parallel, and tell little of the plane then. If it is the ``stated`` surface of the
     plate, the plane is that one: by the points of it that are nearest to those three."""
+    from .arrangement_geometry import LinePath
     from .surfaces import Plane
     points = np.concatenate([path.curve.evaluate(np.linspace(0., 1., 9)) for loop in domain.boundaries for path in loop])
     offsets = points - points[0]
@@ -139,7 +140,11 @@ def fitted_plane(domain, stated=False):
     three = exact.beside(three)
     plane = Plane(three[0], (three[1] - three[0]) * scale, (three[2] - three[0]) * scale)
     corners = _straight_corners(domain)
-    return plane, max(_farthest(domain, plane), exact.off(three)) if corners is None else exact.off(corners)
+    if corners is not None:
+        return plane, exact.off(corners)
+    ends = [end for curve in (path.curve for loop in domain.boundaries for path in loop) if type(curve) is LinePath
+            for end in (curve.start, curve.end)]
+    return plane, max(_farthest(domain, plane), exact.off([*three, *ends]))
 
 
 def _straight_corners(domain):
@@ -202,7 +207,7 @@ def plane_offset(domain):
 @_offset
 def trim_rounding(domain, box):
     """How far the rounding of a place in the parameters of a stated plane can move it in space: far, if the vectors are long and almost
-    parallel. The model takes such a place for inside the outline."""
+    parallel. The model takes such a place for inside the outline. (Its slack of 1e-10 of the vectors is no part of the plate.)"""
     plane, lengths = domain.support, [float(np.linalg.norm(vector)) for vector in (domain.support.u_vector, domain.support.v_vector)]
     across = float(np.linalg.norm(np.cross(plane.u_vector / lengths[0], plane.v_vector / lengths[1])))
     return 2. ** -50 * float(np.linalg.norm(np.abs(box).max(axis=0) + np.abs(plane.origin))) / across
@@ -749,8 +754,8 @@ def warped_plate_hits(ring, curve, margin, tolerance, unsure=0.):
         p, a, b, c = corners[0], corners[1] - corners[0], corners[3] - corners[0], corners[0] - corners[1] + corners[2] - corners[3]
         second, first, zeroth = cross(b, c), cross(p, c) + cross(b, a), cross(p, a)
         roots = _real_roots(second, first, zeroth).tolist()
-        if abs(first) < 4 * abs(second):
-            roots.append(-first / (2 * second))                                   # where it only touches
+        if not roots and abs(first) < 4 * abs(second):
+            roots.append(-first / (2 * second))                                   # where it only touches, or almost
         for v in roots:
             row, off = a + v * c, p + v * b
             square = float(row @ row)
@@ -1006,22 +1011,28 @@ def _sampled_cuts(places, count, poll):
 
 
 def _is_sure(curve, plane, lengths, unsure):
-    """Whether a height that is wrong by ``unsure`` moves a line less than ``CERTAIN``: that far away the surface has another height at the
-    nine points where a line is looked at, and between them where the slope is least, as a parabola through three of them has it."""
+    """Whether a height that is wrong by ``unsure`` moves a line less than ``CERTAIN``: that far away, on both sides of it, the surface has
+    another height. The slope can be another one on each side, at a knot. This is looked at in the nine points of ``_checked``, and
+    between them where the slope is least, as a parabola through three of them has it."""
     steps = CERTAIN * lengths.size * np.array([(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)])
 
     def around(at):
-        places = lengths.back(lengths(curve.chart(at))[:, None] + steps)
-        return _heights(lengths.surface.evaluate_many(places.reshape(-1, 2)), plane).reshape(-1, len(steps))
+        """The heights, and whether they are enough in one direction and in the opposite one, or the surface ends there."""
+        here = curve.chart(at)[:, None]
+        places = lengths.back(lengths(here) + steps)
+        heights = _heights(lengths.surface.evaluate_many(places.reshape(-1, 2)), plane).reshape(-1, len(steps))
+        enough, ends = np.abs(heights) > 2 * unsure, np.all(np.abs(places - here) <= 1e-12, axis=2)
+        one, two = enough[:, ::2], enough[:, 1::2]
+        return heights, np.any(one & two | one & ends[:, 1::2] | two & ends[:, ::2], axis=1)
     at = np.linspace(0., 1., 9)
-    heights = around(at)
+    heights, sure = around(at)
     slopes = (heights[:, 0] - heights[:, 1]) ** 2 + (heights[:, 2] - heights[:, 3]) ** 2
     before, here, after = slopes[:-2], slopes[1:-1], slopes[2:]
     least = (here <= before) & (here <= after) & (before + after > 2 * here)
     if np.any(least):
         between = at[1:-1][least] + ((before - after)[least] / (before + after - 2 * here)[least]) / 16
-        heights = np.concatenate((heights, around(between)))
-    return bool(np.all(np.max(np.abs(heights), axis=1) > 2 * unsure))
+        sure = np.concatenate((sure, around(between)[1]))
+    return bool(np.all(sure))
 
 
 @_guarded

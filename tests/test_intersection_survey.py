@@ -2110,6 +2110,61 @@ def test_a_pair_so_nearly_parallel_that_rounding_moves_the_line_is_refused(examp
     assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
 
 
+def test_a_line_at_a_knot_is_refused_if_one_side_of_it_is_almost_parallel():
+    """The numbers of a review: steep on one side of the knot, and on the other the crossing is .5 mm away."""
+    from anygeometry.nurbs import NurbsSurface
+    model, far, d = GeometryModel(), 5000., 1e-11
+    first = patch_face(model, NurbsSurface(1, 1, (0., 0., .5, 1., 1.), (0., 0., 1., 1.), tuple(
+        tuple((far + x, y, z) for y in (0., 1.)) for x, z in ((0., -.25 + d), (.5, d), (1., d + 5e-8)))))
+    ring = [(far, 0., 0.), (far + 1., 0., 0.), (far + 1., 1., 0.), (far, 1., 0.)]
+    v = model.add_points(ring)
+    other = model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)], surface=lifted(6e-11)(ring))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and [set(item.operands) for item in survey.refused] == [{("face", first), ("face", other)}]
+
+
+def test_a_line_beside_a_side_or_a_fold_of_a_patch_is_drawn():
+    """There the surface ends on one side of the line, or goes on with another slope. (Exactly on it the section is refused.)"""
+    from anygeometry.nurbs import NurbsSurface
+    for heights in ((-.25, -1e-6, .1), (-.25, 1e-6, .1), (-1e-7, .25, .5), (-.5, -.2, 1e-7)):
+        for far in (0., 1000.):
+            model = GeometryModel()
+            first = patch_face(model, NurbsSurface(1, 1, (0., 0., .5, 1., 1.), (0., 0., 1., 1.), tuple(
+                tuple((far + x, y, z) for y in (0., 1.)) for x, z in zip((0., .5, 1.), heights))))
+            other = plate(model, (far - .5, -.5, 0.), (2., 0., 0.), (0., 2., 0.))
+            survey = survey_intersections(model, operands(model), policy=POLICY)
+            assert survey.refused == () and len(loose_curves(survey, first, other)) == 1, (heights, far)
+
+
+def test_a_side_that_the_plan_has_is_in_the_survey_whatever_the_slope():
+    """It is within the tolerance of the plate, although the surfaces cross .5 mm beside it: the survey has the lines of the plan."""
+    model, far = GeometryModel(), 5000.
+    four_points(model, [(far + x, y, y * (1e-8 + 1e-7 * x)) for x, y in ((0., 0.), (1., 0.), (1., 1.), (0., 1.))])
+    ring = [(far + x, y, 0.) for x, y in ((-.1, -.1), (1.1, -.1), (1.1, 1.1), (-.1, 1.1))]
+    v = model.add_points(ring)
+    model.add_face([model.add_line(v[i], v[(i + 1) % 4]) for i in range(4)], surface=lifted(6e-11)(ring))
+    plan, survey = (find(model, operands(model), policy=POLICY) for find in (plan_intersections, survey_intersections))
+    assert [item.cells for item in survey.arrangements] == [item.cells for item in plan.arrangements] and survey.loose == ()
+
+
+@pytest.mark.parametrize("height, places", [(1.5e-9, [-1, 1]), (1e-4, [-1, 1]), (0., [0]), (-5e-10, [0]), (-1e-5, [])])
+def test_a_beam_over_the_middle_of_a_saddle_has_the_contacts_that_there_are(height, places):
+    """The numbers of a review: a third contact was between two of them."""
+    model = GeometryModel()
+    four_points(model, [(x, y, .001 * x * y) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+    beam(model, (-.9, -.9, height), (.9, .9, height))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and [item.position[0] for item in survey.contacts] == pytest.approx(
+        [place * abs(height / .001) ** .5 for place in places], abs=1e-6)
+
+
+def test_a_stated_plane_beside_a_plate_with_a_round_side_is_measured_exactly():
+    model = GeometryModel()
+    saddle_and_plate(model, .25, .01, 16385., True, surface=ag.Plane((0., 1.416e-10, 0.), (0., 0., 2.), (32768., -32768., 0.)))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.loose == () and len(survey.refused) == 1
+
+
 def test_an_ordinary_saddle_through_its_middle_is_drawn():
     """Its two lines cross where the slope is zero: that is no reason to refuse it, near the origin or a kilometre away. (The section of
     a patch is refused at such a point: it is 1 mm beside it.)"""

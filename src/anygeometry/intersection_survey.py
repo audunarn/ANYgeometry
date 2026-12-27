@@ -19,8 +19,8 @@ It is no plan: another type, without checksums, that nothing can apply. Contract
 * Three kinds of crossings that the exact serial planner refuses are calculated here (``survey_crossings``): a warped
   four-point plate with a flat plate or with a straight beam, and a NURBS face with a flat plate. The lines are in
   ``loose`` under the warped or NURBS face, with both faces as ``owners``; the arrangement of the flat plate does not
-  know them. Only a side of a warped plate that lies on the flat plate is in that arrangement instead, as the planner
-  finds it. The contacts of beams are in ``contacts``.
+  know them. Only a side of a warped plate that lies on the flat plate, within the tolerance, is in that arrangement
+  instead: it is the one of the plan, and nothing below about lines is said of it. The contacts of beams are in ``contacts``.
   They are for display, without a proof: each such pair is named in ``approximate``, with or without a line. A line in
   ``loose`` was looked at in nine points: they are on both surfaces and inside both outlines, within 1e-6 of the size of
   the two and two tolerances (and 1e-14 of the largest coordinate, for its rounding). The line between them is not checked,
