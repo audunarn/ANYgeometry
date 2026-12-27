@@ -117,6 +117,16 @@ independently mutable mesh-attempt copy after verifying both checksums.
 Ordinary clones, document loading and edits require fresh classification.
 Consumers use these owner APIs to avoid arranging prepared descendants again.
 
+A clone from `clone_prepared_geometry` also holds a live source route for
+`query_prepared_material_source_transfer`. `apply_intersections` carries it when
+the plan leaves every face, the edges and vertices of every face and all native
+supports identical and the source is unchanged, as when it only attaches a
+member to a plate edge. Other edges keep their route only with an identical
+definition. After any other plan, and after an application inside a caller's
+transaction, the route is stale and the query refuses. Change hooks can run
+before the route is carried; it is current when `apply_intersections` returns,
+unless a hook has edited the source or the clone.
+
 Single-pair Member CONNECT and IMPRINT plans use the same arrangement engine
 for every qualified occurrence and material interval. CONTACT_ONLY and
 KEEP_DISCONNECTED preserve topology and retain all qualified relations.

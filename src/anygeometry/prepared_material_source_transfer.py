@@ -29,6 +29,10 @@ _EPOCH_CLONES = WeakKeyDictionary()
 
 
 def _state(model):
+    return _state_document(model)[0]
+
+
+def _state_document(model):
     if model._transaction_journal is not None:
         raise GeometryError('source transport requires committed models')
     try:
@@ -37,7 +41,7 @@ def _state(model):
         # Only unchanged topology qualification is reused; native state below
         # is still freshly captured, independently of persisted definitions.
         document = _qualified_model_state(model)
-        return model.revision, document['checksum']['value'], capture_native_supports(model)
+        return (model.revision, document['checksum']['value'], capture_native_supports(model)), document
     except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise GeometryError('source transport complete definitions are malformed or changed') from error
 
@@ -362,6 +366,46 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
         # across publication/rollback; persistent routes themselves stay weak.
         owners.append(source)
     return old, tuple(routes), tuple(owners)
+
+
+def _prepare_unchanged_face_lineage(model, candidate):
+    """Stage the lineage of an applied intersection plan that left every face as it was, or return None.
+
+    The application replaces nothing here, so each current route keeps its face mapping, and its edge rows for
+    the edges with an identical definition. None (a face, a face edge, a moved vertex, a face's interior edges
+    or a native support differ, or no route is current) leaves the stale routes: queries refuse as before.
+    Never a reason to refuse the application itself.
+    """
+    old = _LINKS.get(model)
+    if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
+        return None
+    live = []
+    for row in old:
+        source = row[0]()
+        if source is not None and row[1][0] == source.revision and row[2][0] == model.revision:
+            live.append((source, row))
+    if not live:
+        return None
+    try:
+        current, before = _state_document(model)
+        future, after = _state_document(candidate)
+        live = [(source, row) for source, row in live if row[2] == current and _state(source) == row[1]]
+    except GeometryError:
+        return None
+    if (not live or current[2] != future[2] or before['faces'] != after['faces']
+            or before.get('interior_edges') != after.get('interior_edges')):
+        return None
+    (old_edges, new_edges), (old_points, new_points) = (
+        tuple({row['id']: row for row in document[name]} for document in (before, after))
+        for name in ('edges', 'vertices'))
+    boundary = {use.edge for face in model.faces.values() for loop in (face.loop, *face.holes) for use in loop}
+    if (any(new_points.get(vertex, row) != row for vertex, row in old_points.items())
+            or any(new_edges.get(edge) != old_edges[edge] for edge in boundary)):
+        return None
+    routes = tuple((owner, original, future, mapping,
+                    tuple(row for row in edge_map if row[0] in new_edges and new_edges[row[0]] == old_edges.get(row[0])))
+                   for source, (owner, original, bound, mapping, edge_map) in live)
+    return old, routes, tuple(source for source, row in live)
 
 
 def _publish_source_lineage(model, staged):

@@ -1,0 +1,381 @@
+"""Source lineage of a prepared clone across an applied intersection plan that leaves every face as it was."""
+import gc
+
+import pytest
+
+from anygeometry import (CurvilinearMaterialCell, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane,
+    apply_intersections, clone_prepared_geometry, declare_prepared_sheet, plan_intersections,
+    query_material_surface_regions, query_prepared_material_boundary_chords,
+    query_prepared_material_source_transfer, to_dict, validate_prepared_material_curvilinear_cells,
+    validate_prepared_material_source_transfer_binding)
+from anygeometry import prepared_material_source_transfer as transfer
+from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
+from anygeometry.structural import AttachmentKind
+
+CORNERS = ((0., 0.), (1., 0.), (1., 1.), (0., 1.))
+REFUSAL = 'no current authenticated immediate source/clone lineage'
+POLICY = IntersectionBatchPolicy()
+
+
+def nurbs_plate(*, member=True):
+    """A twisted bilinear plate in one sheet, with a member on its first edge."""
+    line = (0., 0., 1., 1.)
+    support = NurbsSurface(1, 1, line, line, (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., .1))))
+    model = GeometryModel()
+    curves = [CurveOnSurface(support, NurbsCurve(1, line, (CORNERS[i], CORNERS[(i + 1) % 4]))) for i in range(4)]
+    points = [model.add_point(*curve.exact_point(0)) for curve in curves]
+    edges = [model.add_curve(points[i], points[(i + 1) % 4], curve) for i, curve in enumerate(curves)]
+    model.add_sheet((model.add_face(edges, surface=support),))
+    if member:
+        model.add_member([edges[0]])
+    return model
+
+
+def flat_plate():
+    """A plane plate: the family a new preparation epoch supports."""
+    model = GeometryModel()
+    points = [model.add_point(x, y, 0.) for x, y in CORNERS]
+    edges = [model.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]
+    model.add_sheet((model.add_face(edges, surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.))),))
+    model.add_member([edges[0]])
+    return model
+
+
+def member_line(model, start, end):
+    return model.add_member([model.add_line(model.add_point(*start), model.add_point(*end))])
+
+
+def planned(model, policy=POLICY):
+    operands = ([model.handle('face', face) for face in sorted(model.faces)]
+                + [model.handle('member', member) for member in sorted(model.members)])
+    return plan_intersections(model, operands, policy=policy)
+
+
+def applied(model, policy=POLICY):
+    return apply_intersections(model, planned(model, policy), policy=policy)
+
+
+def cell_receipt(prepared, face=None):
+    """One quadrilateral cell that covers a four-sided plate."""
+    face = min(prepared.faces) if face is None else face
+    uses = prepared.faces[face].loop
+    regions = query_material_surface_regions(prepared, [face])
+    chords = query_prepared_material_boundary_chords(prepared, regions,
+        tuple((prepared.handle('edge', use.edge), 0., 1.) for use in uses), chord_error=.01)
+    xyz = tuple(tuple(float(x) for x in prepared.vertex_position(prepared.edges[use.edge].start)) for use in uses)
+    cell = CurvilinearMaterialCell(prepared.handle('face', face), (1, 2, 3, 4), CORNERS, xyz,
+                                   tuple((i, i, True) for i in range(4)))
+    return validate_prepared_material_curvilinear_cells(prepared, regions, chords, (cell,), surface_error=.001)
+
+
+def assert_transfers(source, prepared):
+    receipt = cell_receipt(prepared)
+    result = query_prepared_material_source_transfer(source, prepared, (receipt,))
+    validate_prepared_material_source_transfer_binding(source, prepared, result, cell_receipts=(receipt,))
+    assert result.source_cells[0].face.model_id == source.model_id
+    assert result.source_cells[0].xyz == receipt.cells[0].xyz
+    assert sorted(row[0].id if hasattr(row[0], 'id') else row[0] for row in result.edge_parameter_maps) == sorted(
+        use.edge for use in prepared.faces[min(prepared.faces)].loop)
+    assert all(row[2:] == (0, 1) for row in result.edge_parameter_maps)
+
+
+def assert_refused(source, prepared, links):
+    """The stale routes are left alone, bound to a state the clone no longer has."""
+    assert transfer._LINKS.get(prepared) is links
+    assert all(row[2] != transfer._state(prepared) for row in links)
+    if len(prepared.faces) == 1 and len(next(iter(prepared.faces.values())).loop) == 4:
+        with pytest.raises(GeometryError, match=REFUSAL):
+            query_prepared_material_source_transfer(source, prepared, (cell_receipt(prepared),))
+
+
+def test_member_on_a_nurbs_plate_edge_keeps_the_source_transfer():
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    before, faces = to_dict(source), to_dict(prepared)['faces']
+    result = applied(prepared)
+    assert not result.reused
+    assert [item.kind for item in prepared.attachments.values()] == [AttachmentKind.MEMBER_ON_FACE_BOUNDARY]
+    assert to_dict(prepared)['faces'] == faces and to_dict(source) == before
+    assert_transfers(source, prepared)
+
+
+def test_every_current_ancestor_is_carried_and_a_changed_one_is_not():
+    first = nurbs_plate()
+    second = clone_prepared_geometry(first)
+    third, fourth = clone_prepared_geometry(second), clone_prepared_geometry(second)
+    applied(third)
+    assert [row[0]() for row in transfer._LINKS[third]] == [second, first]
+    assert_transfers(second, third)
+    assert_transfers(first, third)
+    first.add_point(5., 5., 5.)
+    applied(fourth)
+    assert [row[0]() for row in transfer._LINKS[fourth]] == [second]
+    assert_transfers(second, fourth)
+    with pytest.raises(GeometryError, match=REFUSAL):
+        query_prepared_material_source_transfer(first, fourth, (cell_receipt(fourth),))
+
+
+def test_another_face_without_a_source_chart_does_not_lose_the_lineage():
+    """A clone gives the lineage to every face; a cylinder has no qualified source chart of its own."""
+    from test_cylinder_ruling_batch import panel
+    source = nurbs_plate()
+    support, loop = panel(source, (10., 0., 0.), (3., 4.))
+    source.add_sheet((source.add_face_from_loop(loop, surface=support),))
+    prepared = clone_prepared_geometry(source)
+    applied(prepared)
+    assert_transfers(source, prepared)
+
+
+def test_only_edges_with_an_identical_definition_keep_their_route():
+    source = nurbs_plate()
+    member_line(source, (3., 0., 0.), (3., 2., 0.))
+    member_line(source, (2., 1., 0.), (4., 1., 0.))
+    prepared = clone_prepared_geometry(source)
+    applied(prepared)
+    kept = {row[0] for row in transfer._LINKS[prepared][0][4]}
+    same = {edge for edge in source.edges if edge in prepared.edges
+            and transfer._edge_definition(source, edge) == transfer._edge_definition(prepared, edge)}
+    assert kept == same and set(source.edges) - kept and set(prepared.edges) - kept
+    assert_transfers(source, prepared)
+
+
+def test_an_application_without_a_change_leaves_the_lineage_object():
+    source = nurbs_plate(member=False)
+    prepared = clone_prepared_geometry(source)
+    links, revision = transfer._LINKS[prepared], prepared.revision
+    plan = plan_intersections(prepared, [prepared.handle('face', face) for face in prepared.faces], policy=POLICY)
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert prepared.revision == revision and transfer._LINKS[prepared] is links
+    assert transfer._EXACT_CLONES[prepared] is links
+    assert_transfers(source, prepared)
+
+
+def test_a_repeated_application_keeps_the_carried_lineage():
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    plan = planned(prepared)
+    apply_intersections(prepared, plan, policy=POLICY)
+    links = transfer._LINKS[prepared]
+    assert apply_intersections(prepared, plan, policy=POLICY).reused
+    assert transfer._LINKS[prepared] is links
+    assert_transfers(source, prepared)
+    with pytest.raises(GeometryError, match='exact clone'):
+        declare_prepared_sheet(prepared, list(prepared.faces), source=source)
+
+
+@pytest.mark.parametrize('case', ('split_face', 'split_edge'))
+def test_a_plan_that_changes_a_face_keeps_the_refusal(case):
+    source = flat_plate()
+    if case == 'split_face':
+        points = [source.add_point(.5, y, z) for y, z in ((-.5, -.5), (1.5, -.5), (1.5, .5), (-.5, .5))]
+        source.add_sheet((source.add_face([source.add_line(points[i], points[(i + 1) % 4]) for i in range(4)]),))
+    else:
+        member_line(source, (1., .25, 0.), (1., .75, 0.))       # inside the edge x = 1
+    prepared = clone_prepared_geometry(source)
+    links, faces = transfer._LINKS[prepared], to_dict(prepared)['faces']
+    applied(prepared)
+    assert to_dict(prepared)['faces'] != faces
+    if case == 'split_edge':
+        assert set(prepared.faces) == set(source.faces) and len(next(iter(prepared.faces.values())).loop) == 6
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('changed', ('source', 'clone', 'collected'))
+def test_a_changed_operand_keeps_the_refusal(changed):
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    if changed == 'collected':
+        del source
+        gc.collect()
+        assert links[0][0]() is None
+        source = nurbs_plate()
+    else:
+        (source if changed == 'source' else prepared).add_point(5., 5., 5.)
+    applied(prepared)
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('target', ('source', 'clone'))
+def test_an_equal_revision_edit_keeps_the_refusal(target):
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    model = source if target == 'source' else prepared
+    vertex = model.add_point(5., 5., 5.)
+    model._revision -= 1                    # stored data that no longer belongs to its revision
+    assert vertex in model.vertices and model.revision == links[0][1 if target == 'source' else 2][0]
+    applied(prepared)
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('moved', ('vertex', 'interior', 'native', 'face', 'boundary'))
+def test_the_staging_compares_complete_definitions(moved, monkeypatch):
+    """What no plan does today, straight at the staging function."""
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    candidate = prepared.clone(preserve_identity=True)
+    candidate.add_point(5., 5., 5.)
+    assert transfer._prepare_unchanged_face_lineage(prepared, candidate) is not None
+    original = transfer._state_document
+    def altered(model):
+        state, document = original(model)
+        if model is not candidate:
+            return state, document
+        document = dict(document)
+        if moved == 'vertex':
+            first, *rest = document['vertices']
+            document['vertices'] = [{**first, 'position': [9., 9., 9.]}, *rest]
+        elif moved == 'interior':
+            document['interior_edges'] = [{'edge_id': 1}]
+        elif moved == 'native':
+            state = (*state[:2], ())
+        elif moved == 'face':
+            document['faces'] = [{**row, 'metadata': {'changed': 1}} for row in document['faces']]
+        else:
+            first, *rest = document['edges']
+            document['edges'] = [{**first, 'start': first['end']}, *rest]
+        return state, document
+    monkeypatch.setattr(transfer, '_state_document', altered)
+    assert transfer._prepare_unchanged_face_lineage(prepared, candidate) is None
+
+
+def test_a_refusing_change_hook_does_not_stop_the_lineage():
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    calls = []
+    def refuse(change):
+        calls.append(change)
+        raise RuntimeError('refused by a consumer')
+    prepared.add_change_hook(refuse)
+    applied(prepared)
+    assert len(calls) == 1 and prepared.attachments
+    assert_transfers(source, prepared)
+
+
+@pytest.mark.parametrize('raised', (KeyboardInterrupt, SystemExit))
+def test_an_interrupting_change_hook_leaves_the_edit_and_the_refusal(raised):
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    def interrupt(change):
+        raise raised()
+    prepared.add_change_hook(interrupt)
+    with pytest.raises(raised):
+        applied(prepared)
+    assert prepared.attachments             # a published edit stays, as without lineage
+    assert_refused(source, prepared, links)
+
+
+@pytest.mark.parametrize('edited', ('source', 'lineage'))
+def test_a_change_hook_that_edits_keeps_its_own_outcome(edited):
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links = transfer._LINKS[prepared]
+    other = tuple(list(links))
+    def edit(change):
+        if edited == 'source':
+            source.add_point(7., 7., 7.)
+        else:
+            transfer._LINKS[prepared] = other
+    prepared.add_change_hook(edit)
+    result = applied(prepared)
+    assert not result.reused and prepared.attachments
+    assert_refused(source, prepared, links if edited == 'source' else other)
+
+
+@pytest.mark.parametrize('epoch', (False, True))
+@pytest.mark.parametrize('after', (False, True))
+def test_an_interrupted_publication_is_consistent(epoch, after, monkeypatch):
+    source = flat_plate()
+    prepared = clone_prepared_geometry(source, new_preparation_epoch=epoch)
+    links, before = transfer._LINKS[prepared], to_dict(prepared)
+    plan = planned(prepared)
+    original = transfer._publish_source_lineage
+    def interrupted(model, staged):
+        assert staged is not None
+        if after:
+            original(model, staged)
+            assert transfer._LINKS[prepared] is not links
+        raise KeyboardInterrupt
+    monkeypatch.setattr(transfer, '_publish_source_lineage', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        apply_intersections(prepared, plan, policy=POLICY)
+    monkeypatch.undo()
+    assert transfer._LINKS[prepared] is links
+    if not epoch:
+        assert prepared.attachments         # published without a rollback, as before
+        assert_refused(source, prepared, links)
+        return
+    assert to_dict(prepared) == before and links[0][2] == transfer._state(prepared)     # rolled back together
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert links[0][2] != transfer._state(prepared) == transfer._LINKS[prepared][0][2]
+
+
+def test_an_epoch_application_is_current_for_its_hooks_and_rolls_back_with_a_later_failure(monkeypatch):
+    from anygeometry import preparation_epochs
+    source = flat_plate()
+    prepared = clone_prepared_geometry(source, new_preparation_epoch=True)
+    links, before, seen = transfer._LINKS[prepared], to_dict(prepared), []
+    prepared.add_change_hook(lambda change: seen.append(
+        transfer._LINKS[prepared][0][2] == transfer._state(prepared)))
+    plan = planned(prepared)
+    def fail(model):
+        assert transfer._LINKS[prepared] is not links
+        raise RuntimeError('injected')
+    monkeypatch.setattr(preparation_epochs, '_consume_epoch', fail)
+    with pytest.raises(RuntimeError, match='injected'):
+        apply_intersections(prepared, plan, policy=POLICY)
+    assert transfer._LINKS[prepared] is links and to_dict(prepared) == before and not seen
+    monkeypatch.undo()
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert seen == [True]
+    assert_transfers(source, prepared)
+
+
+@pytest.mark.parametrize('outcome', ('rolled_back', 'interrupted', 'committed'))
+def test_an_application_in_a_callers_transaction(outcome):
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links, before = transfer._LINKS[prepared], to_dict(prepared)
+    plan = planned(prepared)
+    raised = {'rolled_back': RuntimeError, 'interrupted': KeyboardInterrupt}.get(outcome)
+    if raised is None:
+        with prepared.transaction():
+            apply_intersections(prepared, plan, policy=POLICY)
+        assert prepared.attachments
+        assert_refused(source, prepared, links)         # not the owner path: as before
+        return
+    with pytest.raises(raised):
+        with prepared.transaction():
+            apply_intersections(prepared, plan, policy=POLICY)
+            raise raised()
+    assert to_dict(prepared) == before and transfer._LINKS[prepared] is links
+    apply_intersections(prepared, plan, policy=POLICY)
+    assert_transfers(source, prepared)
+
+
+def test_a_cancelled_application_leaves_clone_and_lineage():
+    source = nurbs_plate()
+    prepared = clone_prepared_geometry(source)
+    links, before = transfer._LINKS[prepared], to_dict(prepared)
+    plan = planned(prepared)
+    with pytest.raises(GeometryError, match='cancelled'):
+        apply_intersections(prepared, plan, policy=IntersectionBatchPolicy(cancellation_check=lambda: True))
+    assert to_dict(prepared) == before and transfer._LINKS[prepared] is links
+    assert_transfers(source, prepared)
+
+
+def test_a_model_without_lineage_is_not_read_and_gets_the_same_result(monkeypatch):
+    source = nurbs_plate()
+    ordinary = source.clone(preserve_identity=True)
+    prepared = clone_prepared_geometry(source)
+    applied(prepared)
+    def unread(model):
+        raise AssertionError('an ordinary model has no lineage state')
+    monkeypatch.setattr(transfer, '_state_document', unread)
+    applied(ordinary)
+    monkeypatch.undo()
+    assert transfer._LINKS.get(ordinary) is None
+    first, second = to_dict(ordinary), to_dict(prepared)
+    assert all(first[name] == second[name] for name in first if name not in ('model_id', 'checksum'))

@@ -5046,6 +5046,9 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
     if epoch_native_source is not None and (capture_native_supports(model)!=epoch_native_source or
             capture_native_supports(candidate)!=epoch_native_candidate):
         raise GeometryError('native geometry changed before epoch commit')
+    from .prepared_material_source_transfer import (_LINKS, _prepare_unchanged_face_lineage,
+                                                    _publish_source_lineage, _restore_source_lineage)
+    lineage = _prepare_unchanged_face_lineage(model, candidate)
     before = model.revision
     original_faces = set(model.faces)
     covered_faces = {operand.id for operand in plan.operands if operand.kind == "face"}
@@ -5112,9 +5115,15 @@ def _apply_intersections(model, plan, *, policy, _accept=None):
             model._change_hooks=hooks
             if model.revision!=before:
                 announcement=_Announcement(hooks,model._last_change_set)
+        try:
+            _publish_source_lineage(model, lineage)
+        except GeometryError:
+            pass    # a change hook has edited the model or its source: the lineage stays stale
         if authored_preimages is not None and edge_preimages is not None:
             _consume_epoch(model)
     except BaseException:
+        if lineage is not None and _LINKS.get(model) is lineage[1]:
+            _restore_source_lineage(model, lineage)
         if staged_epoch:
             for container,contents in saved_containers:
                 if type(container) is list:container[:]=contents

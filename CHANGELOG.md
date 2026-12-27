@@ -4,6 +4,13 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **Fixed:** `apply_intersections` on a clone from `clone_prepared_geometry` keeps the clone's source lineage when the
+  plan leaves every face as it was, for example when it only attaches a member to a plate edge.
+  `query_prepared_material_source_transfer` refused such a clone with `no current authenticated immediate source/clone
+  lineage`, so a NURBS plate with a member on its edge could not be meshed. Edges keep their source route only where
+  their definition is identical. A plan that changes or replaces a face, a changed source or clone and an application
+  inside a caller's transaction are refused as before. The applied geometry is unchanged. See
+  [General intersection contract](docs/general_intersections.md).
 - **Added:** `share_intersection_steps(model, operands, policy=..., reuse=store, stage=..., share=...)` lets several
   processes calculate the steps of one intersection plan, with `IntersectionReuse.take_new()` and `merge(data)` to
   exchange them. The plan and every refusal are those of one process that plans with the same steps in its store. See

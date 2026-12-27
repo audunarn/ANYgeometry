@@ -48,4 +48,5 @@ makes to either model is a later edit and makes the lineage stale in the usual w
 
 Receipts issued before the call are bound to the earlier state and must be queried again. The declaration does
 not extend any other receipt: an intersection preparation receipt goes stale as with `add_sheet`. Member
-declarations, epoch clones and lineage through `apply_intersections` are not covered.
+declarations and epoch clones are not covered. `apply_intersections` can carry the lineage of a plan that leaves every
+face as it was, but the clone is then no longer an exact one: declare sheets first.
