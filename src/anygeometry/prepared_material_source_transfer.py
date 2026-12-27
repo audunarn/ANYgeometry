@@ -368,30 +368,38 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
     return old, tuple(routes), tuple(owners)
 
 
+def _source_unchanged(source, original):
+    """Whether a source can be read and equals its bound state. A source that is busy or damaged does not."""
+    try:
+        return source.revision == original[0] and _state(source) == original
+    except Exception:  # noqa: BLE001 - an error of the source is no error of the application
+        return False
+
+
 def _prepare_unchanged_face_lineage(model, candidate):
     """Stage the lineage of an applied intersection plan that left every face as it was, or return None.
 
     The application replaces nothing here, so each current route keeps its face mapping, and its edge rows for
     the edges with an identical definition. None (a face, a face edge, a moved vertex, a face's interior edges
-    or a native support differ, or no route is current) leaves the stale routes: queries refuse as before.
-    Never a reason to refuse the application itself.
+    or a native support differ or cannot be compared, or no route is current) leaves the stale routes: queries
+    refuse as before. Never a reason to refuse the application itself.
     """
     old = _LINKS.get(model)
     if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
         return None
-    live = []
-    for row in old:
-        source = row[0]()
-        if source is not None and row[1][0] == source.revision and row[2][0] == model.revision:
-            live.append((source, row))
-    if not live:
+    live = [(row[0](), row) for row in old if row[2][0] == model.revision]
+    if all(source is None or source.revision != row[1][0] for source, row in live):
         return None
     try:
         current, before = _state_document(model)
         future, after = _state_document(candidate)
-        live = [(source, row) for source, row in live if row[2] == current and _state(source) == row[1]]
-    except GeometryError:
+    except Exception:  # noqa: BLE001 - see _source_unchanged
         return None
+    # An unsupported native definition is not in the state: a changed one could not be seen (as in plane_split).
+    if any(kind.startswith('unsupported') for identifier, kind, definition in current[2]):
+        return None
+    live = [(source, row) for source, row in live
+            if source is not None and row[2] == current and _source_unchanged(source, row[1])]
     if (not live or current[2] != future[2] or before['faces'] != after['faces']
             or before.get('interior_edges') != after.get('interior_edges')):
         return None
@@ -406,6 +414,20 @@ def _prepare_unchanged_face_lineage(model, candidate):
                     tuple(row for row in edge_map if row[0] in new_edges and new_edges[row[0]] == old_edges.get(row[0])))
                    for source, (owner, original, bound, mapping, edge_map) in live)
     return old, routes, tuple(source for source, row in live)
+
+
+def _publish_unchanged_face_lineage(model, staged):
+    """Publish the staged routes that are still current: a change hook may have edited any of the models."""
+    if staged is None or _LINKS.get(model) is not staged[0]:
+        return
+    old, routes, owners = staged
+    try:
+        now = _state(model)
+    except Exception:  # noqa: BLE001 - see _source_unchanged
+        return
+    routes = tuple(row for source, row in zip(owners, routes) if row[2] == now and _source_unchanged(source, row[1]))
+    if routes:
+        _LINKS[model] = routes
 
 
 def _publish_source_lineage(model, staged):
