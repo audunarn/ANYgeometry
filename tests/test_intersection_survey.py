@@ -2938,3 +2938,27 @@ def test_a_long_proof_needs_little_memory():
     most = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert np.all(stays == 1) and most < 1e8
+
+
+@pytest.mark.parametrize("far", [-1., -1e7, -1e12])
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("last", [False, True])
+def test_a_huge_part_of_a_patch_outside_its_face_hides_nothing(far, turned, last):
+    """The lengths of the parameters were summed up over it: beside 1e13, the distance of a line from the trim was lost (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, knots, line = GeometryModel(), (0., 0., .5, 1., 1.), (0., 0., 1., 1.)
+    rows, light = [((x, 0., 0.), (x, 0., 1.)) for x in (far, 0., 1.)], [(2e-6, 2e-6), (1., 1.), (1., 1.)]
+    low, high = (.625, 1.) if not last else (0., .375)
+    if last:
+        rows, light = rows[::-1], light[::-1]
+    net, weights = tuple(rows), tuple(light)
+    chart = ((low, 0.), (high, 0.), (high, 1.), (low, 1.))
+    first = patch_face(model, NurbsSurface(1, 1, line, knots, tuple(zip(*net)), weights=tuple(zip(*weights))) if turned else NurbsSurface(
+        1, 1, knots, line, net, weights=weights), tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    beside = plate(model, (.249525, -1., .25), (0., 2., 0.), (.00025, 0., .5))
+    across = plate(model, (.24, -1., .3), (0., 2., 0.), (.5, 0., .1))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert not loose_curves(survey, first, beside)
+    curves = loose_curves(survey, first, across)
+    assert all(curve.evaluate(np.linspace(0, 1, 9))[:, 0].min() > .25 - 1.3e-4 for curve in curves)
+    assert curves or (("face", first), ("face", across)) in [item.operands for item in survey.refused]

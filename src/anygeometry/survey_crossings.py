@@ -9,9 +9,10 @@ the survey names the others without a calculation.
 
 They are approximate: calculated in floating point, for display, without a proof that nothing is missing. The survey names
 every such pair in ``approximate``. Only :func:`certainly_apart` and :func:`only_joined` leave a pair unnamed, by the signs
-of a few distances with a generous margin. The rule for what is shown: every place is within ``CERTAIN`` of the size of the
-warped or NURBS face of both parts, not more. What is found is checked at some points: a line that is not on both surfaces and
-inside both outlines there is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
+of a few distances with a generous margin, and a beam along an edge of a warped plate is not named (:func:`leaves_its_side`). The rule for what
+is shown: every place is within ``CERTAIN`` of the size of the warped or NURBS face of both parts, plus two length tolerances and the rounding of
+the coordinates. What is found is checked at some points, and proved between them (:func:`_stays`): a line that is not on both surfaces and
+inside both outlines is dropped, and the pair is refused. An overflow, a division by zero or a NaN is a refusal as well.
 ``poll`` ends a calculation by an error of its own.
 """
 from __future__ import annotations
@@ -1127,8 +1128,9 @@ def _sides(domain):
 
 class _Lengths:
     """The parameters of a NURBS surface as lengths. Each interval between two knots is stretched by a bound of the speed of the
-    surface there, so two places are not farther apart in space than here, however uneven the knots are. ``size`` is that of the face:
-    of places on its outline, which can be a small part of the patch."""
+    surface there, so two places are not farther apart in space than here, however uneven the knots are. They are counted from the knot
+    before the face: a huge interval beside it takes no digits. ``size`` is that of the face: of places on its outline, which can be a small
+    part of the patch."""
 
     def __init__(self, domain):
         surface = domain.support
@@ -1150,6 +1152,10 @@ class _Lengths:
                 places.append(places[-1] + 2 ** .5 * degree * np.max(np.max(step, axis=0) / np.min(weight[rows], axis=0))
                               + MARGIN * self.size)
             breaks = (knots[[*spans, spans[-1] + 1]] - first) / (last - first)
+            steps = np.diff(places)
+            start = np.min(np.concatenate(outline)[:, axis]) if first < last else np.max(np.concatenate(outline)[:, axis])
+            start = max(int(np.sum(breaks <= start if first < last else breaks >= start)) - 1, 0)
+            places = [*-np.cumsum(steps[:start][::-1])[::-1], 0., *np.cumsum(steps[start:])]
             self.scales.append((breaks, places) if first < last else (breaks[::-1], places[::-1]))
 
     def __call__(self, chart):
@@ -1286,6 +1292,8 @@ def _trim(domain, lengths, tolerance, poll):
         points, off = _chords(curve, lengths)
         away = max(away, off)
         sides += [(loop, start, end, None) for start, end in zip(points, points[1:])]
+    if 2. ** -48 * max(float(np.max(np.abs(start))) for _, start, *_ in sides) > MARGIN * lengths.size:
+        raise GeometryError("a part of the NURBS face is stretched too much to be compared with its sides")
     return _Outline(sides, tolerance), away
 
 
