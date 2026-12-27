@@ -488,6 +488,12 @@ def _joint_plane(curve, piece, vertex, n, d, norm_n, tol, angular, work) -> bool
     return _joint_within(curve, a, b, at_start, x, w, limit, 1, work, radius)
 
 
+def _undecided(model, *faces) -> bool:
+    """Whether a face is trimmed by surface intersection curves: its pairs are not decided here yet."""
+    from .nurbs_intersection_faces import is_curve_trimmed_face
+    return any(is_curve_trimmed_face(model, face) for face in faces)
+
+
 def _face_chart_box(model, face):
     lows, highs = [], []
     for loop in (face.loop,) + tuple(face.holes):
@@ -662,7 +668,7 @@ def edge_face(model, edge_id: int, face_id: int, tolerance: float, work: Work | 
     work = work or Work()
     edge, face = model.edges[edge_id], model.faces[face_id]
     curve = _curve_of(model, edge_id)
-    if curve is None:
+    if curve is None or _undecided(model, face):
         return None
     face_vertices = {model.oriented_start_vertex(item) for loop in (face.loop,) + tuple(face.holes) for item in loop}
     shared = sorted({edge.start, edge.end} & face_vertices)
@@ -705,6 +711,8 @@ def vertex_face(model, vertex_id: int, face_id: int, tolerance: float, work: Wor
     the face's chart box (exact sub-patch hulls), else ``None``."""
     work = work or Work()
     face = model.faces[face_id]
+    if _undecided(model, face):
+        return None
     surface = face.surface
     point = _ex(model.vertices[vertex_id].position)
     tol2 = Fraction(float(tolerance)) ** 2
@@ -758,6 +766,8 @@ def face_face(model, first_id: int, second_id: int, tolerance: float, work: Work
     from .section_faces import _cross, _exact, _same_plane
     work = work or Work()
     first, second = model.faces[first_id], model.faces[second_id]
+    if _undecided(model, first, second):
+        return None
     if not isinstance(first.surface, Plane):
         first, second = second, first
     plane, surface = first.surface, second.surface

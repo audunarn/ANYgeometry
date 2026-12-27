@@ -1,4 +1,5 @@
-"""Modules that only section curves need stay out of planning processes, and do not stop the parallel planner (2026-12-27).
+"""Modules that only section and intersection curves need stay out of planning processes and do not stop the parallel
+planner (2026-12-27).
 
 ``branch_predicates`` got two ``typing.NamedTuple`` classes. Such a class keeps its annotations in a dictionary (on Python 3.14 in a
 cell of ``__annotate_func__``) that the planner's ledger refuses. So every plan ran serially, without an error, once the module
@@ -20,7 +21,7 @@ import anygeometry
 from _planning_numpy_profile_contract import numpy_profile_test
 from _planning_platform_contract import windows_owned_test
 
-SPECIAL = ('branch_predicates', 'nurbs_section_faces')
+SPECIAL = ('branch_predicates', 'intersection_chart', 'nurbs_curve_faces', 'nurbs_section_faces')
 # These hold classes that the ledger refuses, which does no harm as long as no planning process loads the module.
 REFUSED = {'marine_prism': ('WetPrism',), 'survey_crossings': ('_Arc', '_ExactPlane')}
 LOAD_ALL = '''
@@ -126,7 +127,7 @@ def test_no_class_adds_annotations_that_the_ledger_refuses():
     assert not truncated and set(classes) <= known | {'exact_curves._BranchConstants'}
 
 
-def test_an_ordinary_plan_does_not_load_what_only_section_curves_need():
+def test_an_ordinary_plan_does_not_load_what_only_special_routes_need():
     assert fresh(SMALL_PLAN, ' '.join((*SPECIAL, *REFUSED))) == [[], [], 2]
 
 

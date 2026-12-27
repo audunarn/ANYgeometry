@@ -4,6 +4,22 @@ All notable user-visible changes to ANYgeometry are documented here.
 
 ## Unreleased
 
+- **New:** a face on a NURBS surface may be trimmed by the intersection curves of two NURBS surfaces together with straight
+  edges of its chart, also with holes. Such a face was refused unless its loop was one closed curve, or its only hole was one
+  in the full chart square. It is checked with certified boxes and rational arithmetic: edges that cross, touch or come
+  closer than the chart tolerance, a hole that is outside or turns the same way as the outer loop, and everything that
+  is not decided, are refused with the reason. `GeometryModel.face_contains_uv` answers for it with exact numbers, and
+  refuses within the chart tolerance of a trim. **Not available yet, and refused with
+  `nurbs_curve_faces.CurveTrimmedFaceUnavailable` (a `GeometryError`):** points and normals of the face, splitting its edges, projection,
+  `measure`, material regions and charts for the mesh, moments, closed shells, sketch planes and intersections. A query
+  of an intersection gives `UNCLASSIFIED`, a survey lists the face as refused, and an audit names it and is never clean.
+  Display, volume cuts, shell details and certified hydrostatics refuse with their own error types, as for other surfaces.
+  A selection by box, area or centroid leaves the face, and a sheet or part that contains it, out and names them as undecided
+  in its diagnostics (`undecided` in the MCP provider's `select`); a command that selects in this way is refused, and so is a
+  selection by distance. Only when the certified bounds of the face are clear of the region asked for by a millionth of the
+  largest coordinate and size involved is the face left out without a word. Volume cuts follow the same margin. By centroid a
+  sheet or part with such a face stays undecided also when the face itself is far away, because its centre depends on the face.
+  Models without such faces keep their answers. Files with such a face cannot be loaded by older versions.
 - **Fixed (wrong answer):** a hole of a flat plate cut by a NURBS shell could be given to the wrong piece, and
   `validate_topology` accepted it, when an edge of the hole was level with a joint of the cut to within the joint's own
   gap (about 1e-12 m; at most the length tolerance). At a joint the edges end within the tolerance of each other, not at
@@ -34,6 +50,10 @@ All notable user-visible changes to ANYgeometry are documented here.
   knot spans only. Every number, receipt and refusal is the one of before. In the measured case, a 12 x 6 m cubic
   panel with 622 cells, the certification takes about 3.5 times less time. Surfaces with repeated interior knots gain
   less, because their enclosure keeps its general route: 1.4 times for constructed cells on a closed conical tube.
+- **Fixed:** the slope of a NURBS x NURBS intersection curve (`chart_derivative` and its bounds) was refused on some segments
+  with "continuous derivative denominator is not separated from zero", although the curve is smooth there, and with it every
+  face trimmed by such a curve. The bounds are now contracted a second time, about the local origin the segment was
+  proved with. Values that were given before are the same bit for bit.
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
   plate on a stored `Plane` with unit axes measured 1, a half bow cut at the deck measured 40.52 m2 instead of 29.75,

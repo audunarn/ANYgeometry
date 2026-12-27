@@ -6840,6 +6840,8 @@ class GeometryModel:
     def _split_edge_impl(self, edge_id, t, _ruling_station=None):
         """Split inside the caller's transaction, optionally at a source-certified station."""
         edge = self._require_edge(edge_id)
+        for face_id in self.faces_using_edge(edge.id):
+            self._require_ordinary_trims(self._require_face(face_id), "splitting an edge")
         old_controls = (
             (edge.curve.via_vertex,)
             if isinstance(edge.curve, Arc)
@@ -7086,6 +7088,7 @@ class GeometryModel:
         from .nurbs import NurbsSurface
         from .nurbs_domain import certified_chart_polyline
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a trim polyline")
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
         owner = chart_model(self, face_id) if has_sweep_chart(face) else self
         face = owner.faces[face_id]
@@ -7734,6 +7737,7 @@ class GeometryModel:
         """Evaluate the explicit parameterization, then support, then topology."""
 
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a point of the face")
         evaluable = (
             face.parameterization
             if face.parameterization is not None
@@ -7749,6 +7753,7 @@ class GeometryModel:
         """Evaluate the authoritative support surface specifically."""
 
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a point of the face")
         from .nurbs_sweep_chart import has_sweep_chart, chart_model
         if has_sweep_chart(face):
             return np.asarray(chart_model(self, face_id).support.evaluate(float(u), float(v)), dtype=float)
@@ -7768,6 +7773,7 @@ class GeometryModel:
         never a closest-point or coordinate-based association.
         """
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "an edge in local coordinates")
         self._require_edge(edge_id)
         if edge_id not in {use.edge for loop in (face.loop, *face.holes) for use in loop}:
             raise GeometryError(f"edge {edge_id} is not on face {face_id} boundary")
@@ -7901,6 +7907,7 @@ class GeometryModel:
 
         values = self._uv_array(uv)
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a point of the face")
         evaluable = (
             face.parameterization
             if face.parameterization is not None
@@ -8021,6 +8028,7 @@ class GeometryModel:
 
         values = self._uv_array(uv)
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a derivative")
         evaluable = (
             face.parameterization
             if face.parameterization is not None
@@ -8063,6 +8071,7 @@ class GeometryModel:
         """Return bounded closest local coordinates on a face."""
 
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a local coordinate")
         evaluable = (
             face.parameterization
             if face.parameterization is not None
@@ -8121,6 +8130,7 @@ class GeometryModel:
         other surfaces retain the scalar owner implementation.
         """
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a local coordinate")
         values = np.asarray(points, dtype=float)
         if values.size == 0:
             if values.ndim != 2 or values.shape[1] != 3:
@@ -8173,6 +8183,7 @@ class GeometryModel:
         """Invert the authoritative support without consulting parameterization."""
 
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a local coordinate")
         if face.surface is None:
             raise GeometryError(f"face {face_id} has no authoritative support surface")
         if not isinstance(face.surface, CoonsSurface) or face.surface.has_boundaries:
@@ -8208,6 +8219,7 @@ class GeometryModel:
         if target.shape != (3,) or not np.all(np.isfinite(target)):
             raise GeometryError("projection point must be a finite 3-vector")
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a nearest point")
         evaluable = (
             face.parameterization
             if face.parameterization is not None
@@ -8594,6 +8606,7 @@ class GeometryModel:
 
         face_id = validate_local_id(face_id, name="face ID")
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a nearest point")
         points = np.asarray(xyz, dtype=float)
         if points.ndim == 1 and points.size == 0:
             points = points.reshape(0, 3)
@@ -8679,6 +8692,10 @@ class GeometryModel:
         """Whether local coordinates lie in the outer trim and outside holes."""
 
         face = self._require_face(face_id)
+        from .nurbs_intersection_faces import is_curve_trimmed_face
+        if is_curve_trimmed_face(self, face):
+            from .nurbs_curve_faces import curve_trimmed_face_contains
+            return curve_trimmed_face_contains(self, face.id, uv)       # the exact numbers of the caller
         candidate = np.asarray(uv, dtype=float)
         if candidate.shape != (2,):
             raise GeometryError("local coordinates must contain u and v")
@@ -8837,6 +8854,7 @@ class GeometryModel:
         """
 
         face = self._require_face(face_id)
+        self._require_ordinary_trims(face, "a sampled trim")
         count = int(curve_samples)
         if count < 3:
             raise GeometryError("trim curve sampling needs at least three points")
@@ -9062,6 +9080,7 @@ class GeometryModel:
     def face_normal(self, face_id: int, u: float, v: float) -> np.ndarray:
         """Deterministic unit normal, including topology-backed Coons faces."""
 
+        self._require_ordinary_trims(self._require_face(face_id), "a normal")
         step = 1.0e-6
         # Just before the upper end the forward step shrinks to rounding noise. The exact derivatives are taken there,
         # or the full backward step of the end itself where the face has none. The backward step is only second
@@ -9318,6 +9337,13 @@ class GeometryModel:
             return self.faces[face_id]
         except KeyError:
             raise GeometryError(f"no face {face_id}") from None
+
+    def _require_ordinary_trims(self, face: Face, what: str) -> None:
+        """Refuse what is not available yet for a face trimmed by surface intersection curves."""
+        if face.surface is None or type(face.surface) in (Plane, Cylinder, Cone):
+            return
+        from .nurbs_intersection_faces import require_not_curve_trimmed
+        require_not_curve_trimmed(self, face, what)
 
     def entity_ref(self, kind: str, entity_id: int) -> EntityRef:
         """Build a reference after checking the entity exists."""

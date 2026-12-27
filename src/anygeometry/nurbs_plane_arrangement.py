@@ -7,6 +7,7 @@ or floating area sign determines connectivity.
 """
 from dataclasses import replace
 from fractions import Fraction as Q
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -198,6 +199,8 @@ def fragment_nurbs_plane(model, parent, plane, section, *, source_context=None, 
     context = source_context if source_context is not None else {
         'faces': dict(model.faces), 'edges': dict(model.edges), 'ledgers': {}, 'events': {}}
     face = context['faces'][parent]
+    from .nurbs_intersection_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(SimpleNamespace(edges=context['edges']), face, 'an intersection')
     if hasattr(model, 'chart_face'):
         face = model.chart_face(face)
     surface = face.surface
