@@ -18,9 +18,11 @@ What the fields mean, for strength or for a mesh, is for the caller to say. Cont
   1 km). This decides whether plates continue each other, whether lines make one straight side, and what a right angle is. All
   directions of a side, and all plates of a flat field, agree two by two, so that small angles cannot add up.
 * **Places.** Points on one plate are one place when each coordinate agrees within ``PLACE_FACTOR`` (10) times the length
-  tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`); of plates in one surface the largest counts.
-  So a contact this close to a line of a field is on that line, and is not listed: contacts are points away from these lines. One
-  on a seam within a field is listed for each of the two plates. A straight line within one place is no line of a field.
+  tolerance that the planner used for that plate (:attr:`PlateDivision.tolerance`). Where plates in one surface are joined, the
+  largest of them decides which ends of their lines are one place. A straight line within one place is no line of a field.
+* **Contacts** are points away from the lines of a field: one within the tolerance of its own plate from a line is on that line and
+  is not listed. That is never the larger one of a plate beside it, which would hide contacts on a small plate. One on a seam
+  within a field is listed for each of the two plates.
 * **Plates at a line** are those that the planner names there. Of plates that continue each other along it, that can be one only.
 * **Curves.** A line that the planner has as straight has two points, any other ``CURVE_POINTS`` at equal steps of its parameter.
   Lengths and the order of loops by size are those of the polyline. The relation of two plates along a line is judged at its middle.
@@ -499,7 +501,7 @@ def _corners(model, plates, surfaces):
     if not flat or not warped:
         return []
     normals = np.array([surfaces[face].normal(None) for face in flat])
-    offsets = np.einsum("ij,ij->i", normals, np.array([plates[face].surface.origin for face in flat], dtype=float))
+    origins = np.array([plates[face].surface.origin for face in flat], dtype=float)
     near_flat, corners = np.array([plates[face].tolerance for face in flat]), {}
     for face in warped:                             # corner -> tolerance of the largest warped plate there, and the plates
         ring = {vertex for use in model.faces[face].loop for vertex in (model.edges[use.edge].start, model.edges[use.edge].end)}
@@ -511,7 +513,7 @@ def _corners(model, plates, surfaces):
     found = []
     for vertex, (near, there) in sorted(corners.items()):
         point = tuple(map(float, model.vertices[vertex].position))
-        on = np.flatnonzero(np.abs(normals @ point - offsets) <= np.maximum(near_flat, near))
+        on = np.flatnonzero(np.abs(np.einsum("ij,ij->i", normals, point - origins)) <= np.maximum(near_flat, near))
         found += [(point, (flat[index], *there), ()) for index in on]       # which of them reach the point is not known yet
     return found
 
@@ -611,10 +613,20 @@ def _field(cells, plates, middles, joined, unmatched, surfaces, touched, doubts,
         shape, length, width = ("curved", None, None) if curved else _shape(sides)
     else:
         undecided.append(FieldDoubt("open_outline", None, whole))
-    contacts = tuple(contact for face in faces for contact in touched.get(face, ()) if curved or not loops or _holds(
-        loops, _onto(plates[face], contact.position), surfaces[face].normal(None), curves, plates[face].tolerance))
+    contacts = tuple(contact for face in faces for contact in touched.get(face, ()) if curved or not loops or any(
+        _holds(_outline(plates[face], number), _onto(plates[face], contact.position), surfaces[face].normal(None), curves, plates[face].tolerance)
+        for owner, number in cells if owner == face))                   # of this plate, not of the field: which of its plates is touched
     return PlateField(tuple(cells), tuple(loops or ()), sides, curved, shape, length, width, surfaces[faces[0]].radius, inside, contacts,
                       tuple(undecided), proven and not undecided)
+
+
+def _turned(line):
+    return FieldLine(line.face, line.number, line.kind, line.points[::-1], line.ends[::-1], line.edge, line.members, line.plates)
+
+
+def _outline(plate, number):
+    """The loops of a cell."""
+    return [[plate.lines[index] if ahead else _turned(plate.lines[index]) for index, ahead in loop] for loop in plate.cells[number]]
 
 
 def _loops(lines):
@@ -636,7 +648,7 @@ def _loops(lines):
             left.discard(index)
             line = lines[index]
             if line.ends[0] != place:
-                line = FieldLine(line.face, line.number, line.kind, line.points[::-1], line.ends[::-1], line.edge, line.members, line.plates)
+                line = _turned(line)
             loop.append(line)
             place = line.ends[1]
         loops.append(tuple(loop))
@@ -686,7 +698,7 @@ def _shape(sides):
 
 
 def _holds(loops, point, normal, curves, tolerance):
-    """Whether a flat outline with openings holds a point that lies on none of its lines; True when that cannot be decided."""
+    """Whether a flat outline with openings holds a point, or has it on a line; True when that cannot be decided."""
     drop = max(range(3), key=lambda axis: abs(normal[axis]))
     x, y = (axis for axis in range(3) if axis != drop)
     inside = False
@@ -694,7 +706,7 @@ def _holds(loops, point, normal, curves, tolerance):
         points = []
         for line in loop:
             on, there = _passes(line, curves, point, tolerance)
-            if on is None:
+            if on or on is None:
                 return True
             points += there or line.points
         for a, b in zip(points, points[1:] + points[:1]):       # closed, also where two lines meet with a little gap

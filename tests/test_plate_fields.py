@@ -576,8 +576,9 @@ def test_a_contact_on_the_seam_of_two_plates_is_inside_their_field():
     assert field.length == 7. and [(contact.face, contact.plates) for contact in field.contacts] == [(first, (warped,)), (second, (warped,))]
 
 
-@pytest.mark.parametrize("opening, at, there", [(False, (1.2, 1.2), True), (False, (1.6, 1.6), False), (False, (2 ** .5, 2 ** .5), False),
-                                                (True, (1.2, 1.2), False), (True, (1.6, 1.6), True), (True, (3., 3.), False), (True, (3., 1.), False)])
+@pytest.mark.parametrize("opening, at, there", [
+    (False, (1.2, 1.2), True), (False, (1.6, 1.6), False), (False, (2 ** .5, 2 ** .5), False),
+    (True, (1.2, 1.2), False), (True, (1.6, 1.6), True), (True, (3., 3.), False), (True, (3., 1.), False)])
 def test_a_corner_that_counts_as_touching_is_judged_in_the_plane_of_the_plate(opening, at, there):
     """The warped plate is so large that its tolerance takes a corner 1 mm above the plate as on it."""
     model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
@@ -591,3 +592,28 @@ def test_a_corner_that_counts_as_touching_is_judged_in_the_plane_of_the_plate(op
     warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
     field, = of(fields(model), face)
     assert [(contact.position, contact.plates) for contact in field.contacts] == [((x, y, .001), (warped,))] * there
+
+
+@pytest.mark.parametrize("move", [(0., 0., 0.), (-72960000., 51200000., -60800000.)])
+def test_a_tilted_plate_far_away_keeps_its_contact(move):
+    model = GeometryModel(); axes = np.array(((2, 2, 1), (-2, 1, 2), (3, -6, 6)))                # two along the plate, and its normal
+    places = lambda *local: [tuple(np.array(place) @ axes + move) for place in local]
+    face = outline(model, places((-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)))
+    corner = model.add_points(places((.125, .25, 0), (.625, .5, .125), (.625, 1, .25), (-.375, 1, .1875)))
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    assert [contact.plates for field in of(fields(model), face) for contact in field.contacts] == [(warped,)]
+
+
+@pytest.mark.parametrize("x, plates", [(1, (0,)), (6, (1,)), (4, (0, 1))])
+def test_a_contact_in_a_joined_field_belongs_to_the_plate_that_it_touches(x, plates):
+    model = GeometryModel(); two = outline(model, DECK), outline(model, ((4, 0, 0), (7, 0, 0), (7, 2, 0), (4, 2, 0)))
+    warped = tip(model, (x, .5, 0)); found = fields(model); field, = found.fields[:1]
+    assert len(field.cells) == 2 and [(contact.face, contact.plates) for contact in field.contacts] == [(two[index], (warped,)) for index in plates]
+
+
+@pytest.mark.parametrize("off, there", [(5e-4, True), (1e-4, False)])
+def test_a_large_plate_beside_it_does_not_hide_a_contact_on_a_small_one(off, there):
+    model = GeometryModel(tolerance=ag.TolerancePolicy(relative_length=1e-5))
+    small = outline(model, ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))); outline(model, ((1, 0, 0), (101, 0, 0), (101, 1, 0), (1, 1, 0)))
+    warped = tip(model, (.5, off, 0)); field, = of(fields(model), small)
+    assert field.length == 101. and [contact.plates for contact in field.contacts] == [(warped,)] * there
