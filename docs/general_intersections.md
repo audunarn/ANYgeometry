@@ -144,7 +144,7 @@ Before a line in `loose` is shown it is checked at nine points: they are on both
 coordinate, for its rounding, which only counts far from the origin). A line that fails is dropped,
 and the pair is in `refused` with what is left. Distances from the trim of a NURBS face are bounded in space, not measured in its
 parameters, so uneven knots do not matter. A curved side of that trim is replaced by chords: a bound from its control points keeps
-them within 1e-4 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
+them within 5e-5 of the size of the face for certain, and samples, or the bound itself where it reaches a knot of the surface, within
 1e-6. A side that needs more than 4096 chords for that, with very uneven weights and knots, makes the pair refused, and so does one
 at knots so close together that the rounding of a parameter could move it by more than 1e-6 of the size. The same goes for a
 calculation that fails: two that lie almost in one plane, a
@@ -152,9 +152,10 @@ beam along a line of the plate, a section that touches an edge of the patch, a p
 is not the one of its outline, or an overflow. A place within the length tolerance of a side of one of the two plates is on that side, as in
 the plan: a line that runs along a side at up to about that distance can be drawn whole, or up to where it leaves the side.
 
-Most lines and contacts that depend on rounding are refused too. The calculation is repeated with one part moved by the rounding of the
+Most lines and contacts that depend on rounding are refused too. For lines, the calculation is repeated with one part moved by the rounding of the
 coordinates (or by a stated surface that is beside the outline by as little), and with the curved sides of a NURBS face moved by
-their distance from the chords; if a line, one of its ends or a contact moves by more than 1e-4 of the size, or is gone, the pair is refused. This
+their distance from the chords; if a line or one of its ends moves by more than 1e-4 of the size, or is gone, the pair is refused. For
+a contact, the heights of the plate 1e-4 of the size before and after it along the beam have to be larger than that rounding. This
 is a precaution, not a promise: it does not find every such line, and those that it lets through still obey the rule above.
 
 A model can state a surface for a plate (a `Plane`, or a `CoonsSurface` with sides of its own) that differs from its outline within
@@ -168,8 +169,9 @@ is warped, is named in `refused` with it. A warped plate with uneven points on a
 Flat plates and beams among themselves are as in the plan. Whether a plate is flat or warped is decided as in the plan too: one that
 is warped by less than the tolerance for a flat plate counts as flat in both, and a contact at a height within that is not named.
 
-The check does not look between the nine points: there the rule rests on the cuts at the outlines. It says nothing of a
-line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
+The check does not look between the nine points: there the rule rests on the cuts at the outlines. For a NURBS face these are found
+from samples, with a bound from the control points for how far the line can be from the chords between them: samples are added until
+that is less than 2.5e-5 of the size, or no side is as close as that. The check says nothing of a line that was not found at all. It is not made for contacts of beams, which are compared with the plate where they are found, nor
 for the side of a warped plate that is in an arrangement.
 
 A pair of these kinds is in neither list only when it is certainly apart: the boxes of the two do not meet, or all corners

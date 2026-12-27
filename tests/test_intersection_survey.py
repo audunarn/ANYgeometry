@@ -2185,7 +2185,8 @@ def test_the_cuts_of_a_curve_of_points_are_all_found_and_exact(numbers, edges, o
     (low, high), above = edges, height(at) > 0
     corners = np.array([(-1, -1), (2, -1), (2, 1), (high, 1), (high, 0), (low, 0), (low, 1), (-1, 1)], dtype=float)
     outline = _Outline([(0, one, two, None) for one, two in zip(corners, np.roll(corners, -1, axis=0))], 1e-9)
-    cuts = _sampled_cuts(lambda at: ((np.stack((at, height(at)), axis=1), outline),), 2, 1e-6, lambda: None)
+    straight = lambda at: np.zeros((1, len(at)))                                     # so all depends on the samples
+    cuts = _sampled_cuts(lambda at: ((np.stack((at, height(at)), axis=1), outline),), straight, 2, 1e-6, 0., lambda: None)
     wanted = at[np.flatnonzero(above[1:] != above[:-1])].tolist() + [edge for edge, there in zip(edges, above[[0, -1]]) if there]
     assert len(wanted) >= 2 and all(np.min(np.abs(cuts - place), initial=1.) < 5e-6 for place in wanted)
 
@@ -2635,3 +2636,80 @@ def test_a_small_face_of_a_large_patch_is_drawn_as_exactly_as_a_large_one(part):
             start, end = (middle, end) if side.evaluate(middle)[0] < .43 else (start, middle)
         ends.append(side.evaluate(start)[1])
     assert found == pytest.approx(sorted(ends), abs=2e-6 * part + 2e-9)
+
+
+def valley(degree, knots, heights):
+    """A patch over x = 0..2 and y = 0..1 whose crossing with z = 0 has a dip that is much narrower than its length."""
+    from anygeometry.nurbs import NurbsSurface
+    last = len(heights) - 1
+    return NurbsSurface(degree, 1, knots, (0., 0., 1., 1.), tuple(((2. * i / last, 0., low), (2. * i / last, 1., high))
+                                                               for i, (low, high) in enumerate(heights)))
+
+
+VALLEYS = [(2, (0., 0., 0., .5, .5, 1., 1., 1.), [(-.075, .425), (-.012, .088), (-.00004, .00036), (-.0016, .0184), (-.11, .89)]),
+           (2, (0., 0., 0., 1., 1., 1.), [(-.00004, .00036), (-.0016, .0184), (-.11, .89)])]
+
+
+@pytest.mark.parametrize("degree, knots, heights", VALLEYS)
+@pytest.mark.parametrize("of_the_patch", [False, True])
+@pytest.mark.parametrize("edge", [.097, .0925, .11, .05])
+def test_a_line_does_not_leave_a_plate_between_the_places_where_it_is_looked_at(degree, knots, heights, of_the_patch, edge):
+    """The dip is 8 mm deep and a hundredth of the line long: the samples, and the nine places of the last check, all missed it (from
+    a review). The side is that of the flat plate, or one of the patch."""
+    model, surface = GeometryModel(), valley(degree, knots, heights)
+    first = patch_face(model, surface, ((0., edge), (1., edge), (1., 1.), (0., 1.))) if of_the_patch else patch_face(model, surface)
+    other = plate(model, (-.2, -.5 if of_the_patch else edge, 0.), (2.4, 0., 0.), (0., 2., 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert (("face", first), ("face", other)) in [item.operands for item in survey.undecided]
+    x = np.linspace(0, 1, 5001)
+    low, high = (np.asarray(surface.evaluate_many(np.stack((x, np.full(len(x), v)), axis=1)))[:, 2] for v in (0., 1.))
+    y = -low / (high - low)                      # the patch is straight in y
+    drawn = []
+    for curve in loose_curves(survey, first, other):
+        points = np.array(curve.evaluate(np.linspace(0, 1, 401)))
+        assert np.min(points[:, 1]) > edge - 2e-4 and np.max(np.abs(points[:, 2])) < 1e-9
+        drawn.append((np.min(points[:, 0]), np.max(points[:, 0])))
+    if not survey.refused:
+        inside = 2 * x[(y > edge + 1e-3) & (x > 1e-3) & (x < 1 - 1e-3)]          # nothing is left out either
+        assert all(any(start - 1e-4 <= place <= end + 1e-4 for start, end in drawn) for place in inside[::5])
+
+
+@pytest.mark.parametrize("ends", [(0., 1.), (.1, .9), (.9, .1), (1., 0.)])
+def test_a_patch_with_a_part_of_its_parameters_is_as_good_as_a_whole_one(ends):
+    from anygeometry.nurbs import NurbsSurface
+    model, knots = GeometryModel(), (0., 0., 1., 1.)
+    first = patch_face(model, NurbsSurface(1, 1, knots, knots, (((0., 0., -.5), (0., 0., .5)), ((1., 0., -.5), (1., 0., .5))), u_range=ends))
+    other = plate(model, (-.1, -.1, 0.), (1.2, 0., 0.), (0., .2, 0.))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert survey.refused == () and named(survey) == [(("face", first), ("face", other))]
+    (curve,) = loose_curves(survey, first, other)
+    assert sorted(curve.evaluate(np.array((0., 1.)))[:, 0]) == pytest.approx(sorted(ends), abs=1e-9)
+
+
+def test_the_bound_for_the_bend_of_a_section_is_never_less_than_its_bend():
+    """Also with uneven weights and knots, far from the origin, and for a part of the parameters; and it is not much more."""
+    from anygeometry.nurbs import NurbsSurface
+    from anygeometry.support_curves import PlaneNurbsCurve
+    from anygeometry.survey_crossings import _Bends
+    rng, ratios = np.random.default_rng(5), []
+    for number in range(40):
+        p, q, far = int(rng.integers(1, 5)), int(rng.integers(1, 4)), 1000. * (number % 3 == 0)
+        knots = [(0.,) * (d + 1) + tuple(sorted(rng.uniform(.1, .9, number % 2).tolist())) + (1.,) * (d + 1) for d in (p, q)]
+        x, y = np.meshgrid(*(np.linspace(0, 1, len(k) - d - 1) for k, d in zip(knots, (p, q))), indexing="ij")
+        turn, weights = rng.uniform(0, 7), 10 ** rng.uniform(-1, 1, x.shape)
+        z = .6 * (np.cos(turn) * (x - .5) + np.sin(turn) * (y - .5)) + .05 * rng.uniform(-1, 1, x.shape)
+        surface = NurbsSurface(p, q, *knots, tuple(tuple(map(tuple, row)) for row in np.stack((x + far, y, z), axis=-1).tolist()),
+                               weights=tuple(map(tuple, weights.tolist())) if number % 4 else None, u_range=((0., 1.), (.9, .2))[number % 5 == 0])
+        curve = PlaneNurbsCurve.from_plane(ag.Plane((far, 0., 0.), (1., 0., 0.), (0., 1., 0.)), surface)
+        arcs, wide = len(curve._arcs()), .5 ** int(rng.integers(1, 7))
+        first = (int(rng.integers(arcs)) + wide * int(rng.integers(round(1 / wide)))) / arcs
+        at, fine = np.linspace(first, first + wide / arcs, 5)[None], np.linspace(first, first + wide / arcs, 65)
+        lengths = lambda chart: np.asarray(chart) * (3., 5.)
+        bounds, chart = _Bends(lengths, surface).of(curve, at, curve.chart(at[0])[None])[:, 0], curve.chart(fine)
+        for bound, places in zip(bounds, (surface.evaluate_many(chart), lengths(chart))):
+            corners = places[::16]
+            chords = np.concatenate([a + np.linspace(0, 1, 16, endpoint=False)[:, None] * (b - a) for a, b in zip(corners, corners[1:])])
+            true = np.max(np.linalg.norm(places[:-1] - chords, axis=1))
+            assert true <= bound * (1 + 1e-6) + 1e-12 * max(1., far)
+            ratios.append(bound / max(true, 1e-9))
+    assert np.median(ratios) < 10
