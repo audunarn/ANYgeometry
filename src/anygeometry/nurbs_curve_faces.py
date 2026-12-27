@@ -43,6 +43,7 @@ from .errors import GeometryError
 from .intersection_chart import IntersectionChartContactUndecided
 from .nurbs import _IDENTITY, CurveOnSurface
 from .nurbs_intersection_curve import NurbsSurfaceIntersectionCurve, _operation_check, intersection_curve_operation
+from .nurbs_intersection_faces import CurveTrimmedFaceUnavailable  # noqa: F401 - callers catch it under this module
 from .nurbs_section_faces import (_chart_tolerance, _corners, _is_segment_pcurve, _pair, _rect_gap2, _rect_point_gap2,
                                   _rect_spread2, _segment_distance2, _segments_meet)
 from .nurbs_surface_intersection._intervals import exact_parameter, float_down, float_up, sqrt_up
