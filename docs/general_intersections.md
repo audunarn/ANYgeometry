@@ -119,9 +119,9 @@ Consumers use these owner APIs to avoid arranging prepared descendants again.
 
 A clone from `clone_prepared_geometry` also holds a live source route for
 `query_prepared_material_source_transfer`. `apply_intersections` carries it when
-the plan leaves every face, the edges and vertices of every face and all native
-supports identical and the source is unchanged, as when it only attaches a
-member to a plate edge. Other edges keep their route only with an identical
+the plan leaves every face, the edges and vertices of every face, their tags and
+groups, all sheets and all native supports identical and the source is unchanged,
+as when it only attaches a member to a plate edge. Other edges keep their route only with an identical
 definition. (A plan of the bounded NURBS route, which splits faces, carries its
 own face and edge mapping.) After any other plan that changes the clone, and
 after a change inside a caller's transaction, the route is stale and the query

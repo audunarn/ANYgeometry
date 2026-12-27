@@ -408,13 +408,24 @@ def _route_is_current(source, model, row):
         return False
 
 
+def _labels(model):
+    """The tags and groups of each entity. A seam tag decides which faces are one material region."""
+    labels = {}
+    for reference, tags in model.tags.items():
+        labels.setdefault((reference.kind, reference.id), set()).update(('tag', tag) for tag in tags)
+    for name, members in model.groups.items():
+        for reference in members:
+            labels.setdefault((reference.kind, reference.id), set()).add(('group', name))
+    return labels
+
+
 def _prepare_unchanged_face_lineage(model, candidate):
     """Stage the lineage of an applied intersection plan that left every face as it was, or return None.
 
     The application replaces nothing here, so each current route keeps its face mapping, and its edge rows for
-    the edges with an identical definition. None (a face, a face edge, a moved vertex, a face's interior edges
-    or a native support differ or cannot be compared, or no route is current) leaves the stale routes: queries
-    refuse as before. Never a reason to refuse the application itself.
+    the edges with an identical definition and labels. None (a face, a face edge, a moved vertex, a sheet, a
+    face's interior edges or a native support differ or cannot be compared, or no route is current) leaves the
+    stale routes: queries refuse as before. Never a reason to refuse the application itself.
     """
     old = _LINKS.get(model)
     if old is None or model.revision == candidate.revision or set(model.faces) != set(candidate.faces):
@@ -425,15 +436,20 @@ def _prepare_unchanged_face_lineage(model, candidate):
         return None
     try:
         future = _state(candidate)
+        before, after = _labels(model), _labels(candidate)
+        def same(kind, identifier, first, second):
+            return (before.get((kind, identifier)) == after.get((kind, identifier))
+                    and _same_definition(first, second))
         kept = {edge for edge, record in model.edges.items()
-                if edge in candidate.edges and _same_definition(record, candidate.edges[edge])}
+                if edge in candidate.edges and same('edge', edge, record, candidate.edges[edge])}
         if (future[2] != live[0][1][2][2]
                 or not kept.issuperset(use.edge for face in model.faces.values()
                                        for loop in (face.loop, *face.holes) for use in loop)
-                or not all(_same_definition(record, candidate.faces[face]) for face, record in model.faces.items())
-                or not all(_same_definition(record, candidate.vertices[vertex])
+                or not all(same('face', face, record, candidate.faces[face]) for face, record in model.faces.items())
+                or not all(same('vertex', vertex, record, candidate.vertices[vertex])
                            for vertex, record in model.vertices.items() if vertex in candidate.vertices)
-                or not _same_definition(dict(model.interior_edges), dict(candidate.interior_edges))):
+                or not all(_same_definition(dict(getattr(model, name)), dict(getattr(candidate, name)))
+                           for name in ('interior_edges', 'parts', 'sheets', 'face_uses', 'coedges'))):
             return None
     except Exception:  # noqa: BLE001 - lineage is no reason to refuse the application
         return None

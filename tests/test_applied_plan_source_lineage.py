@@ -5,7 +5,7 @@ import gc
 import numpy as np
 import pytest
 
-from anygeometry import (CurvilinearMaterialCell, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane, CoonsSurface, Cylinder,
+from anygeometry import (ConnectionIntent, CurvilinearMaterialCell, EntityRef, GeometryError, GeometryModel, IntersectionBatchPolicy, Plane, CoonsSurface, Cylinder,
     apply_intersections, clone_prepared_geometry, declare_prepared_sheet, plan_intersections,
     query_material_surface_regions, query_prepared_material_boundary_chords,
     query_prepared_material_source_transfer, to_dict, validate_prepared_material_curvilinear_cells,
@@ -293,6 +293,25 @@ def test_a_plan_that_changes_a_face_keeps_the_refusal(case):
     assert_refused(source, prepared, links)
 
 
+def test_a_plan_that_takes_the_seam_tag_from_a_face_edge_keeps_the_refusal():
+    """The tag decides whether two faces are one material region; the edge record does not hold it."""
+    source = GeometryModel()
+    a, b, c, d, e, f = (source.add_point(*xyz) for xyz in (
+        (0., 0., 0.), (1., 0., 0.), (1., 1., 0.), (0., 1., 0.), (1., 0., 1.), (0., 0., 1.)))
+    shared = source.add_line(a, b)
+    source.add_face([shared, source.add_line(b, c), source.add_line(c, d), source.add_line(d, a)],
+                    surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 1., 0.)))
+    source.add_face([shared, source.add_line(b, e), source.add_line(e, f), source.add_line(f, a)],
+                    surface=Plane((0., 0., 0.), (1., 0., 0.), (0., 0., 1.)))
+    source.tag(EntityRef('edge', shared), 'intersection_decomposition_seam')
+    prepared = clone_prepared_geometry(source)
+    links, faces, edges = transfer._LINKS[prepared], to_dict(prepared)['faces'], to_dict(prepared)['edges']
+    applied(prepared, IntersectionBatchPolicy(intent=ConnectionIntent.IMPRINT))
+    assert to_dict(prepared)['faces'] == faces and to_dict(prepared)['edges'] == edges
+    assert not prepared.tags_for(EntityRef('edge', shared))
+    assert_refused(source, prepared, links)
+
+
 @pytest.mark.parametrize('changed', ('source', 'clone', 'collected'))
 def test_a_changed_operand_keeps_the_refusal(changed):
     source = nurbs_plate()
@@ -322,7 +341,7 @@ def test_an_equal_revision_edit_keeps_the_refusal(target):
     assert_refused(source, prepared, links)
 
 
-@pytest.mark.parametrize('changed', ('vertex', 'interior', 'native', 'face', 'boundary'))
+@pytest.mark.parametrize('changed', ('vertex', 'interior', 'native', 'face', 'boundary', 'tag', 'group', 'sheet'))
 def test_the_staging_compares_complete_definitions(changed):
     """What no plan does today, straight at the staging function."""
     source = nurbs_plate()
@@ -339,6 +358,13 @@ def test_the_staging_compares_complete_definitions(changed):
     elif changed == 'native':
         controls = (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., .2)))
         candidate._faces[face.id] = replace(face, surface=replace(face.surface, controls=controls))
+    elif changed == 'tag':
+        candidate.tag(EntityRef('face', face.id), 'changed')
+    elif changed == 'group':
+        candidate.add_to_group('changed', [EntityRef('vertex', candidate.edges[edge].start)])
+    elif changed == 'sheet':
+        sheet = next(iter(candidate.sheets))
+        candidate._sheets[sheet] = replace(candidate.sheets[sheet], name='changed')
     elif changed == 'face':
         candidate._faces[face.id] = replace(face, metadata={'changed': 1})
     else:
