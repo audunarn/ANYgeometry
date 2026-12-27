@@ -121,6 +121,17 @@ def _certified_world_bounds(curve, lo, hi):
     return low, high
 
 
+def _fine_world_bounds(curve, lo, hi):
+    """The same, for a check that has failed: next to an end of a path's arc the ordinary bounds of a section curve have
+    a share of the arc's box, which does not shrink with the interval; ``fine_bounds`` has not."""
+    from .branch_predicates import fine_bounds
+    from .plane_nurbs import charge_box
+    if type(curve) is not PlaneNurbsCurve:
+        return _certified_world_bounds(curve, lo, hi)
+    charge_box()
+    return fine_bounds(curve, lo, hi)
+
+
 def _classify_gap(curve, lower, upper, a, b, check):
     """'in' / 'out' for the contact-free parameter gap ``(a, b)`` of the section path against the box.
 
@@ -135,43 +146,51 @@ def _classify_gap(curve, lower, upper, a, b, check):
     or disjoint decides; the bounded halving charges ``charge_split`` and respects ``depth_limit(20)`` and the
     caller's ``check``. No decision: a typed refusal - never a guess, never an empty success. This is not a
     sampled tessellation or a general sampling helper."""
+    from .branch_predicates import attempt
     from .nurbs import _float_down, _float_up
     from .plane_nurbs import charge_split, depth_limit
     width = b - a
-    for fraction in (Q(1, 2), Q(1, 3), Q(2, 3), Q(1, 4), Q(3, 4)):
-        centre, half = a + fraction*width, width/8
-        for _ in range(depth_limit(20)):
-            check()
-            low_f, high_f = _float_down(centre - half), _float_up(centre + half)
-            if not (a < Q(low_f) and Q(high_f) < b and low_f >= 0. and high_f <= 1.):
-                half /= 2                       # the outward-rounded neighbourhood must be strictly inside (a, b)
+
+    def witness(bounds):
+        for fraction in (Q(1, 2), Q(1, 3), Q(2, 3), Q(1, 4), Q(3, 4)):
+            centre, half = a + fraction*width, width/8
+            for _ in range(depth_limit(20)):
+                check()
+                low_f, high_f = _float_down(centre - half), _float_up(centre + half)
+                if not (a < Q(low_f) and Q(high_f) < b and low_f >= 0. and high_f <= 1.):
+                    half /= 2                   # the outward-rounded neighbourhood must be strictly inside (a, b)
+                    charge_split()
+                    continue
+                low, high = bounds(curve, low_f, high_f)
+                low, high = tuple(Q(float(x)) for x in low), tuple(Q(float(x)) for x in high)
+                if all(lo < l and h < up for l, h, lo, up in zip(low, high, lower, upper)):
+                    return 'in'
+                if any(h < lo or l > up for l, h, lo, up in zip(low, high, lower, upper)):
+                    return 'out'
+                half /= 2
                 charge_split()
-                continue
-            low, high = _certified_world_bounds(curve, low_f, high_f)
-            low, high = tuple(Q(float(x)) for x in low), tuple(Q(float(x)) for x in high)
-            if all(lo < l and h < up for l, h, lo, up in zip(low, high, lower, upper)):
-                return 'in'
-            if any(h < lo or l > up for l, h, lo, up in zip(low, high, lower, upper)):
-                return 'out'
-            half /= 2
-            charge_split()
+        return None
+
+    found = witness(_certified_world_bounds) or attempt(lambda: witness(_fine_world_bounds))
+    if found:
+        return found
     raise JointRefused('no certified interior witness classifies the contact-free gap (or the budget is exhausted)')
 
 
-def _edge_piece_clear(curve, lower, upper, lo, hi, check, depth=0):
+def _edge_piece_clear(curve, lower, upper, lo, hi, check, bounds=_certified_world_bounds, depth=0):
+    """Whether the trim over ``[lo, hi]`` is certified clear of the box (False: not within the depth limit)."""
     from .nurbs import _float_down, _float_up
     from .plane_nurbs import charge_split, depth_limit
     check()
-    low, high = _certified_world_bounds(curve, max(0., _float_down(lo)), min(1., _float_up(hi)))
+    low, high = bounds(curve, max(0., _float_down(lo)), min(1., _float_up(hi)))
     if any(Q(float(h)) < l or Q(float(w)) > u for w, h, l, u in zip(low, high, lower, upper)):
         return True
     if depth >= depth_limit(24):
-        raise JointRefused('a source trim is not certified clear of the joint neighbourhood '
-                           '(or the subdivision budget is exhausted)')
+        return False
     charge_split()
     middle = (lo + hi)/2
-    return (_edge_piece_clear(curve, lower, upper, lo, middle, check, depth + 1)
-            and _edge_piece_clear(curve, lower, upper, middle, hi, check, depth + 1))
+    return (_edge_piece_clear(curve, lower, upper, lo, middle, check, bounds, depth + 1)
+            and _edge_piece_clear(curve, lower, upper, middle, hi, check, bounds, depth + 1))
 
 
 def edge_clear(model, edge_id, lower, upper, check):
@@ -191,8 +210,11 @@ def edge_clear(model, edge_id, lower, upper, check):
         if any(h < l or w > u for w, h, l, u in zip(low, high, lower, upper)):
             return
         raise JointRefused('a straight source trim is not clear of the joint neighbourhood')
-    if not _edge_piece_clear(curve, lower, upper, Q(0), Q(1), check):
-        raise JointRefused('a source trim meets the joint neighbourhood')
+    from .branch_predicates import attempt
+    if not _edge_piece_clear(curve, lower, upper, Q(0), Q(1), check) and not (type(curve) is PlaneNurbsCurve and attempt(
+            lambda: _edge_piece_clear(curve, lower, upper, Q(0), Q(1), check, _fine_world_bounds))):
+        raise JointRefused('a source trim is not certified clear of the joint neighbourhood '
+                           '(or the subdivision budget is exhausted)')
 
 
 def trims_clear(model, face_id, lower, upper, own_path, check):
@@ -219,6 +241,9 @@ def local_certificate(full, isolator, lower, upper, normal, offset, tolerance, c
     Proof: every contact of the full path with the six exact axis planes of ``B`` is accounted with
     ``section_roots`` (an isolated simple root, whose other coordinates are certified inside the finite face's
     ranges; roots certified beyond the face are not contacts; straddling/tangent/non-isolated ones refuse). The
+    contacts are halved further (``refine_root``) only where their isolators do not yet decide the finite face or
+    overlap the intended isolator, a proxy or each other: the depth-limited isolators have a fixed share of the
+    PATH's length, while ``B`` has the fixed size of the tolerance. The
     contacts partition the parameter domain into pieces, none of which meets the boundary of ``B``, so each is
     wholly strictly inside or wholly clear of ``B`` (a closed path's first and last pieces are one component
     only by seam identity). Exactly ONE piece (the GAP) may be inside; it must contain the whole intended isolator
@@ -230,27 +255,42 @@ def local_certificate(full, isolator, lower, upper, normal, offset, tolerance, c
     envelope (regular transverse branch, no derivative reversal in a band) and the plate line must have exactly
     ONE root there, the intended one (an event in a band overlaps the envelope and refuses). Every recursion
     charges the active Work, is depth-bounded and calls ``check``; exhaustion is a typed refusal."""
-    from .branch_predicates import projection_monotone, section_roots
+    from .branch_predicates import holds_simple_root, projection_monotone, refine_root, section_roots
     from .nurbs import _float_down, _float_up
     check = check or (lambda *_: None)
     tol = Q(tolerance)
     blo = tuple(x - tol for x in lower)
     bhi = tuple(x + tol for x in upper)
-    contacts = []
+    keep = (min((isolator[0], *map(Q, proxies))), max((isolator[1], *map(Q, proxies))))
+    found = []
+
+    def on_face(root, others):
+        """Whether the root lies on the finite face: ``False`` beyond it, ``None`` undecided."""
+        rl = [Q(float(root.lower[k])) for k in others]
+        ru = [Q(float(root.upper[k])) for k in others]
+        if any(h < blo[k] or l > bhi[k] for l, h, k in zip(rl, ru, others)):
+            return False
+        return (True if root.isolated and len(root.exact) == 1 and all(
+            blo[k] <= l and h <= bhi[k] for l, h, k in zip(rl, ru, others)) else None)
+
     for axis in range(3):
         for value in (blo[axis], bhi[axis]):
             unit = tuple(Q(1) if k == axis else Q(0) for k in range(3))
             others = [k for k in range(3) if k != axis]
             for root in section_roots(full, unit, value):
-                rl = [Q(float(root.lower[k])) for k in others]
-                ru = [Q(float(root.upper[k])) for k in others]
-                if any(h < blo[k] or l > bhi[k] for l, h, k in zip(rl, ru, others)):
+                contact = on_face(root, others)
+                if contact is None:
+                    root = refine_root(full, unit, value, root, lambda r: on_face(r, others) is not None)
+                    if root is None:
+                        raise JointRefused('a contact with the joint neighbourhood is tangent, ambiguous or on an edge')
+                    contact = on_face(root, others)
+                if not contact:
                     continue                                          # beyond this finite face: not a contact
-                if not root.isolated or len(root.exact) != 1 or not all(
-                        blo[k] <= l and h <= bhi[k] for l, h, k in zip(rl, ru, others)):
-                    raise JointRefused('a contact with the joint neighbourhood is tangent, ambiguous or on an edge')
-                contacts.append(tuple(root.exact[0]))
-    contacts.sort()
+                if root.exact[0][0] <= keep[1] and keep[0] <= root.exact[0][1]:
+                    root = refine_root(full, unit, value, root,
+                                       lambda r: r.exact[0][1] < keep[0] or keep[1] < r.exact[0][0]) or root
+                found.append((root, unit, value))
+    contacts = _separated(full, found, check)
     for first, second in zip(contacts, contacts[1:]):
         if first[1] >= second[0]:
             raise JointRefused('two contacts with the joint neighbourhood are not separated')
@@ -282,9 +322,46 @@ def local_certificate(full, isolator, lower, upper, normal, offset, tolerance, c
                            'whole local envelope')
     roots = [r for r in section_roots(full, normal, offset)
              if r.exact and envelope_lo <= r.exact[0][1] and r.exact[0][0] <= envelope_hi]
-    if len(roots) != 1 or tuple(roots[0].exact[0]) != tuple(isolator):
+    if len(roots) != 1 or (tuple(roots[0].exact[0]) != tuple(isolator)
+                           and not holds_simple_root(full, normal, offset, roots[0], isolator)):
         raise JointRefused('the local envelope does not hold exactly the intended plate-line event')
     return True
+
+
+def _separated(full, found, check):
+    """The sorted exact isolators of the contacts ``(root, normal, offset)``; the wider one of two overlapping
+    neighbours is halved until they part or it cannot be halved (the caller then refuses, as it always did)."""
+    from .branch_predicates import refine_root
+    width = lambda row: row[0].exact[0][1] - row[0].exact[0][0]
+    while True:
+        found = sorted(found, key=lambda row: tuple(row[0].exact[0]))
+        pair = next((i for i, (first, second) in enumerate(zip(found, found[1:]))
+                     if first[0].exact[0][1] >= second[0].exact[0][0]), None)
+        if pair is not None:
+            check()
+            pair = max((pair, pair + 1), key=lambda i: width(found[i]))
+            root, normal, offset = found[pair]
+            root = refine_root(full, normal, offset, root, lambda _root: True)
+        if pair is None or root is None:
+            return [tuple(row[0].exact[0]) for row in found]
+        found[pair] = (root, normal, offset)
+
+
+def fine_root(full, normal, offset, root, tolerance, fits):
+    """``root`` itself while ``fits(root)``; else halved until it fits, and then on until its world enclosure is a
+    sixteenth of the length tolerance (L1) where it gets that small (far from the origin the rounding of the
+    enclosure alone can be more); or ``root`` unchanged when it never fits (the caller's check then refuses).
+    An isolator of the section engine has a share of the path's length, so on a large support its enclosure can
+    be wider than the tolerance every station must meet."""
+    from .branch_predicates import refine_root
+    if fits(root):
+        return root
+    limit = Q(tolerance)/16
+    size = lambda r: sum(Q(float(h)) - Q(float(l)) for l, h in zip(r.lower, r.upper))
+    first = refine_root(full, normal, offset, root, fits)
+    if first is None or size(first) <= limit:
+        return first or root
+    return refine_root(full, normal, offset, first, lambda r: size(r) <= limit and fits(r)) or first
 
 
 def joint_l1(q, lower, upper):
@@ -325,6 +402,7 @@ def select_candidate(roots, q, tolerance):
 def check_hull(full, proxies, isolator, tolerance, check):
     """Old incident proxies plus the new isolator: strictly inside ONE owner arc interval k/N .. (k+1)/N (a hull
     crossing an arc joint refuses in this slice), with certified world bounds of L1 diameter <= tolerance."""
+    from .branch_predicates import attempt
     from .nurbs import _float_down, _float_up
     low = min((*proxies, isolator[0]))
     high = max((*proxies, isolator[1]))
@@ -333,9 +411,9 @@ def check_hull(full, proxies, isolator, tolerance, check):
     if not (Q(k, count) < low and high < Q(k + 1, count)):
         raise JointRefused('the joint parameter hull is not strictly inside one owner arc interval')
     check()
-    lower, upper = _certified_world_bounds(full, max(0., _float_down(low)), min(1., _float_up(high)))
-    diameter = sum(Q(float(h)) - Q(float(l)) for l, h in zip(lower, upper))
-    if diameter > Q(tolerance):
+    span = max(0., _float_down(low)), min(1., _float_up(high))
+    within = lambda box: sum(Q(float(h)) - Q(float(l)) for l, h in zip(*box)) <= Q(tolerance)
+    if not within(_certified_world_bounds(full, *span)) and not attempt(lambda: within(_fine_world_bounds(full, *span))):
         raise JointRefused('the local endpoint movement hull is wider than the length tolerance')
 
 
@@ -438,15 +516,6 @@ def plate_joint(model, vertex, edge_id, check=None):
     roots = select_roots(section_roots(full, normal, offset))
     raw_q = exact(model.vertex_position(vertex))
     order, root = select_candidate(roots, q, tolerance)
-    lower = tuple(Q(float(x)) for x in root.lower)
-    upper = tuple(Q(float(x)) for x in root.upper)
-    joint_lower = tuple(min([lo, raw_q[k], q[k]]+[p[k] for p in endpoint_points]) for k, lo in enumerate(lower))
-    joint_upper = tuple(max([hi, raw_q[k], q[k]]+[p[k] for p in endpoint_points]) for k, hi in enumerate(upper))
-    if sum(hi-lo for lo, hi in zip(joint_lower, joint_upper)) > tolerance:
-        raise JointRefused('retained native carrier, projected station and root exceed joint tolerance')
-    # stored station -> true root: L1 diameter of union(q, new root enclosure) within the existing tolerance
-    if joint_l1(q, lower, upper) > tolerance:
-        raise JointRefused('the stored station is farther than the length tolerance from the true root enclosure')
     from .plane_nurbs import plane_nurbs_section
     from .nurbs import _float_down, _float_up
     closed = plane_nurbs_section(curve.plane, curve.surface).paths[curve.path].closed
@@ -464,10 +533,37 @@ def plate_joint(model, vertex, edge_id, check=None):
             proxies.append(domain_s[0])
         if item.end == vertex:
             proxies.append(domain_s[1])
-    isolator = tuple(root.exact[0])
-    # ALL old incident proxies and the whole new isolator lie strictly inside ONE owner arc interval, and the
-    # certified world bounds of their hull are within the length tolerance (local endpoint movement)
-    check_hull(full, tuple(proxies), isolator, tolerance, check)
+
+    def certify(root):
+        """The size conditions of the stored station and its proxies against one isolator of the root."""
+        lower, upper = (exact(row) for row in (root.lower, root.upper))
+        points = [raw_q, q, *endpoint_points]
+        joint_lower = tuple(min([lo]+[p[k] for p in points]) for k, lo in enumerate(lower))
+        joint_upper = tuple(max([hi]+[p[k] for p in points]) for k, hi in enumerate(upper))
+        if sum(hi-lo for lo, hi in zip(joint_lower, joint_upper)) > tolerance:
+            raise JointRefused('retained native carrier, projected station and root exceed joint tolerance')
+        # stored station -> true root: L1 diameter of union(q, new root enclosure) within the existing tolerance
+        if joint_l1(q, lower, upper) > tolerance:
+            raise JointRefused('the stored station is farther than the length tolerance from the true root enclosure')
+        # ALL old incident proxies and the whole new isolator lie strictly inside ONE owner arc interval, and the
+        # certified world bounds of their hull are within the length tolerance (local endpoint movement)
+        check_hull(full, tuple(proxies), tuple(root.exact[0]), tolerance, check)
+
+    def fits(root):
+        try:
+            certify(root)
+        except JointRefused:
+            return False
+        return True
+
+    try:
+        certify(root)
+    except JointRefused:
+        finer = fine_root(full, normal, offset, root, tolerance, fits)
+        if finer is root:
+            raise
+        root = finer
+    isolator, lower, upper = tuple(root.exact[0]), exact(root.lower), exact(root.upper)
     local_certificate(full, isolator, lower, upper, normal, offset, tolerance, closed, tuple(proxies), check)
     # The NURBS fragments that use this joint's section edges must have every NON-own boundary edge (original
     # outer/hole trims, prior section trims) strictly clear of the neighbourhood; the own-path section edges are
