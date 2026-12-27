@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import anygeometry as ag
-from anygeometry import GeometryModel, plan_intersections, survey_intersections
+from anygeometry import GeometryError, GeometryModel, from_dict, plan_intersections, survey_intersections, to_dict
 from anygeometry.batch_intersections import _InteriorContactPlan
 from anygeometry.plate_fields import CURVE_POINTS, FieldDoubt, LinePlate, _Surface, plate_fields, same_places
 from test_intersection_survey import POLICY, beam, operands, plate, ring, sagging
@@ -201,16 +201,21 @@ def test_a_flat_plate_can_go_on_as_a_curved_one():
     found = fields(model); assert len(found.fields) == 2
     line, = (line for line in of(found, flat)[0].loops[0] if line.plates)
     assert line.kind == "joint" and {item.relation for item in line.plates} == {"tangent"} and {item.face for item in line.plates} <= set(pipe)
-    field, = of(found, pipe[0])
-    assert {(item.face, item.relation) for loop in field.loops for line in loop for item in line.plates if item.face == flat} <= {(flat, "tangent")}
+    named, = {item.face for item in line.plates}            # the planner names one of the two quarters that meet there
+    assert {(line.face, item.relation) for field in of(found, named) for line in (*field.inside, *(line for loop in field.loops for line in loop))
+            for item in line.plates if item.face == flat} == {(named, "tangent")}
 
 
-def test_a_cone_is_curved_and_has_no_radius():
+@pytest.mark.parametrize("turned", [False, True])
+def test_a_cone_is_curved_and_has_no_radius(turned):
+    """Also when every other quarter states the same cone from its other end."""
     model = GeometryModel(); low, high = ring(model, 2., 0.), ring(model, 1., 1.)
     rulings = [model.add_line(model.edges[a].start, model.edges[b].start) for a, b in zip(low, high)]
     faces = [model.add_face_from_loop([ag.OrientedEdge(low[i], True), ag.OrientedEdge(rulings[(i + 1) % 4], True),
                                        ag.OrientedEdge(high[i], False), ag.OrientedEdge(rulings[i], False)],
-                                      surface=ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1., i * math.pi / 2, math.pi / 2)) for i in range(4)]
+                                      surface=ag.Cone((0, 0, 1), (0, 0, -1), (1, 0, 0), 1., 2., 1., -(i + 1) * math.pi / 2, math.pi / 2)
+                                      if turned and i % 2 else ag.Cone((0, 0, 0), (0, 0, 1), (1, 0, 0), 2., 1., 1., i * math.pi / 2, math.pi / 2))
+             for i in range(4)]
     found = fields(model); field, = found.fields
     assert field.shape == "curved" and field.radius is None and field.proven and [face for face, _cell in field.cells] == faces
     assert np.allclose(np.abs(found.plates[0].normal((2., 0., 0.))), (.5 ** .5, 0., .5 ** .5)) and len(field.loops) == 2
@@ -412,3 +417,81 @@ def test_neither_the_package_nor_a_plan_loads_the_module():
             "[run(m, [m.handle('face', 1)], policy=ag.IntersectionBatchPolicy()) for run in (ag.plan_intersections, ag.survey_intersections)];"
             "assert 'anygeometry.plate_fields' not in sys.modules and not hasattr(ag, 'plate_fields')")
     subprocess.run([sys.executable, "-c", code], check=True, timeout=300)
+
+
+# ---------------------------------------------------------------------- what a source does not say
+@pytest.mark.parametrize("off, missing", [("member_face_connections", "member"), ("face_connections", "face")])
+def test_a_plan_with_a_kind_of_crossing_switched_off_proves_nothing(off, missing):
+    model = GeometryModel(); outline(model, DECK); walls(model); beam(model, (2, 0, 0), (2, 2, 0))
+    found = plate_fields(model, plan_intersections(model, operands(model), policy=replace(POLICY, **{off: False})))
+    for field in found.fields:
+        doubt, = (doubt for doubt in field.undecided if doubt.code == "not_compared")
+        assert not field.proven and {kind for kind, _number in doubt.operands} == {missing}
+
+
+def test_a_source_of_another_state_with_the_same_revision_is_refused():
+    model = GeometryModel(); outline(model, DECK); beam(model, (2, 0, 1), (2, 2, 1))
+    ends = [number for number in model.vertices if model.vertex_position(number)[2] == 1]
+    twin = from_dict(to_dict(model)); model.move_point(ends[0], 2., 0., 1.5); twin.move_point(ends[0], 2., 0., 0.)
+    assert (twin.model_id, twin.revision) == (model.model_id, model.revision)
+    plan, survey = (run(model, operands(model), policy=POLICY) for run in (plan_intersections, survey_intersections))
+    with pytest.raises(GeometryError, match="present"):                         # as after an undo and another edit
+        plate_fields(twin, plan)
+    with model.transaction():
+        model.move_point(ends[1], 2., 2., 0.)
+        for source in (plan, survey):
+            with pytest.raises(GeometryError, match="transaction"):
+                plate_fields(model, source)
+
+
+def test_a_plate_beside_a_wall_at_an_unknown_angle_is_a_doubt():
+    model = GeometryModel(); deck = outline(model, DECK); walls(model)
+    corner = [next(number for number in model.vertices if tuple(model.vertex_position(number)) == place) for place in (DECK[0], DECK[1])]
+    corner += model.add_points([(4, -1, 1), (0, -1, 2)])
+    edge = next(number for number, item in model.edges.items() if {item.start, item.end} == set(corner[:2]))
+    warped = model.add_face([edge, *(model.add_line(corner[index], corner[(index + 1) % 4]) for index in (1, 2, 3))])
+    field, = of(fields(model), deck)
+    assert field.undecided == (FieldDoubt("unknown_relation", deck, (("face", warped),)),) and not field.proven
+    assert {item.relation for line in field.loops[0] for item in line.plates} == {"angle", "unknown"}
+
+
+def test_a_contact_that_the_model_already_holds_is_still_a_doubt():
+    from anygeometry import apply_intersections
+    from anygeometry.r4_angular_patch import experimental_angular_patch
+    from anygeometry.r4_trim_membership import experimental_trim_membership
+    from test_r4_generated_event import model_pair
+    model, flat, side = model_pair(start=0., sweep=math.pi / 2 - 2**-34)
+    with experimental_angular_patch(), experimental_trim_membership():
+        for _ in range(2):                          # as found, and as part of the model
+            plan = plan_intersections(model, (flat, side), policy="connect"); found = plate_fields(model, plan)
+            assert len(found.fields) == 2 and all(codes(field) == ["special_contact"] and not field.proven for field in found.fields)
+            apply_intersections(model, plan, policy="connect")
+    assert plan.existing_cap_edges and not plan.interior_contacts
+
+
+@pytest.mark.parametrize("radius", [.995, .9995])
+def test_a_contact_between_a_round_side_and_its_polyline_is_not_lost(radius):
+    model = GeometryModel(); edges = ring(model, 1., 0.)
+    disk = model.add_face_from_loop([ag.OrientedEdge(edge, True) for edge in edges], surface=ag.Plane((0, 0, 0), (1, 0, 0), (0, 1, 0)))
+    at = (radius * math.cos(math.pi / 64), radius * math.sin(math.pi / 64), 0.)
+    corner = model.add_points([at, (2, 0, 1), (2, 1, 2), (.5, 1, 1.25)])
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    field, = of(fields(model), disk)
+    assert [(contact.position, contact.plates) for contact in field.contacts] == [(pytest.approx(at), (warped,))]
+
+
+def test_a_corner_names_only_the_plates_that_touch_there():
+    model = GeometryModel(); deck = outline(model, DECK); outline(model, tuple((x + 100, y, z) for x, y, z in DECK))
+    corner = model.add_points([(1, .5, 0), (2, .5, 1), (2, 1.5, 2), (1, 1.5, 1.25)])
+    warped = model.add_face([model.add_line(corner[index - 1], corner[index]) for index in range(4)])
+    found = fields(model)
+    assert [(contact.face, contact.plates) for field in found.fields for contact in field.contacts] == [(deck, (warped,))]
+
+
+def test_places_do_not_depend_on_the_order_of_the_points():
+    from itertools import permutations
+    chain = [(0., 0., 0.), (1., 0., 0.), (2., 0., 0.), (2.5, .5, 0.)]; splits = set()
+    for order in permutations(range(4)):
+        numbers = dict(zip(order, same_places([chain[index] for index in order], 1.)))
+        splits.add(frozenset(frozenset(index for index in numbers if numbers[index] == number) for number in numbers.values()))
+    assert splits == {frozenset({frozenset({0, 1}), frozenset({2, 3})})}

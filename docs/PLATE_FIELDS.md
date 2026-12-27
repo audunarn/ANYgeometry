@@ -22,7 +22,8 @@ found.undivided                       # plates without any field
 
 The docstring of the module is the contract, with the codes. In short:
 
-- **Source.** A plan or a survey of the same model at the same revision; anything else is a `GeometryError`. Cell, line and
+- **Source.** A plan or a survey of the same model at the same revision, with no open transaction; anything else is a
+  `GeometryError`. For a plan the content of the model is compared too; a survey does not hold what that needs. Cell, line and
   place numbers are those of that source and mean nothing after an edit.
 - **Lines** carry facts: the source edge, the members on them, and the other plates there with the angle between the normals and
   a relation (`continues`, `tangent`, `angle`, `unknown`). A line where nothing else is on an edge of the plate is a `boundary`. What
@@ -31,5 +32,5 @@ The docstring of the module is the contract, with the codes. In short:
   tolerance that the planner used for that plate. Both are part of the contract.
 - **Not known.** A field with a refused or approximate crossing, a seam that differs between its plates, or an outline that does not
   close says so. A field from a survey is never `proven`, even when `undecided` is empty.
-- **Not covered.** A plan for a part of the model makes all its fields undecided (`not_compared`). A survey does not name its
+- **Not covered.** A plan for a part of the model, or with a kind of connection switched off, makes all its fields undecided (`not_compared`). A survey does not name its
   operands, so that is not noticed there: give it everything. Fields are not divided around openings.
