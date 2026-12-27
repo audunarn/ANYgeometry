@@ -129,7 +129,8 @@ refuses; a plan that changes nothing leaves it as it was. The route is also stal
 when an earlier split is part of it, and when the clone or that source has a face
 whose native definition is not captured completely (for example a cone, a Bezier
 extrusion or a face with a separate parameterization), since a change of it could
-not be seen. Change hooks can run before the route is carried; it is current when
+not be seen. A source with an open transaction counts as changed when a prepared
+clone is cloned, split or prepared again: its route is dropped. Change hooks can run before the route is carried; it is current when
 `apply_intersections` returns, unless a hook has edited the source or the clone.
 
 Single-pair Member CONNECT and IMPRINT plans use the same arrangement engine

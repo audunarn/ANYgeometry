@@ -12,6 +12,7 @@ from anygeometry import (ConnectionIntent, CurvilinearMaterialCell, EntityRef, G
     validate_prepared_material_source_transfer_binding)
 from anygeometry import prepared_material_source_transfer as transfer
 from anygeometry.curves import LineRange
+from anygeometry.existing_material_preparation import is_existing_plan
 from anygeometry.exact_curves import CylinderIntersectionCurve, EllipticArc
 from anygeometry.nurbs import CurveOnSurface, NurbsCurve, NurbsSurface
 from anygeometry.structural import AttachmentKind
@@ -566,3 +567,81 @@ def test_a_model_without_lineage_is_not_read_and_gets_the_same_result(monkeypatc
     assert transfer._LINKS.get(ordinary) is None
     first, second = to_dict(ordinary), to_dict(prepared)
     assert all(first[name] == second[name] for name in first if name not in ('model_id', 'checksum'))
+
+
+def adjacent_plates():
+    """Two halves of one flat NURBS plate that share the edge between them, in one sheet."""
+    line = (0., 0., 1., 1.)
+    support = NurbsSurface(1, 1, line, line, (((0., 0., 0.), (0., 1., 0.)), ((1., 0., 0.), (1., 1., 0.))))
+    model, points, edges, faces = GeometryModel(), {}, {}, []
+    def side(first, second):
+        for uv in (first, second):
+            if uv not in points:
+                points[uv] = model.add_point(*map(float, support.exact_point(*uv)))
+        if (first, second) not in edges:
+            edges[first, second] = model.add_curve(points[first], points[second],
+                CurveOnSurface(support, NurbsCurve(1, line, (first, second))))
+        return edges[first, second]
+    for low, high in ((0., .5), (.5, 1.)):
+        faces.append(model.add_face([side((low, 0.), (high, 0.)), side((high, 0.), (high, 1.)),
+                                     side((low, 1.), (high, 1.)), side((low, 0.), (low, 1.))], surface=support))
+    model.add_sheet(tuple(faces))
+    return model
+
+
+def test_an_ancestor_in_a_transaction_does_not_stop_an_existing_material_apply():
+    root = adjacent_plates()
+    middle = clone_prepared_geometry(root)
+    prepared = clone_prepared_geometry(middle)
+    plan = planned(prepared)
+    assert is_existing_plan(plan)
+    with root.transaction():
+        assert apply_intersections(prepared, plan, policy=POLICY).reused
+    # The other route stays; the one from the open source was dropped, also after its transaction ended.
+    assert [row[0]() for row in transfer._LINKS[prepared]] == [middle]
+    receipt = cell_receipt(prepared)
+    query_prepared_material_source_transfer(middle, prepared, (receipt,))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        query_prepared_material_source_transfer(root, prepared, (receipt,))
+
+
+def test_a_source_in_a_transaction_does_not_stop_an_existing_material_apply():
+    source = adjacent_plates()
+    prepared = clone_prepared_geometry(source)
+    plan = planned(prepared)
+    with source.transaction():
+        source.add_point(7., 7., 7.)
+        assert apply_intersections(prepared, plan, policy=POLICY).reused
+        with pytest.raises(GeometryError):
+            query_prepared_material_source_transfer(source, prepared, (cell_receipt(prepared),))
+    with pytest.raises(GeometryError, match=REFUSAL):
+        query_prepared_material_source_transfer(source, prepared, (cell_receipt(prepared),))
+
+
+@pytest.mark.parametrize('plate, epoch', ((nurbs_plate, False), (flat_plate, False), (flat_plate, True)))
+def test_a_source_in_a_transaction_does_not_stop_a_clone_of_its_clone(plate, epoch):
+    source = plate()
+    prepared = clone_prepared_geometry(source, new_preparation_epoch=epoch)
+    applied(prepared)                            # the carried route is current
+    assert_transfers(source, prepared)
+    with source.transaction():
+        again = clone_prepared_geometry(prepared)
+    assert [row[0]() for row in transfer._LINKS[again]] == [prepared]
+    assert_transfers(prepared, again)
+    with pytest.raises(GeometryError, match=REFUSAL):
+        query_prepared_material_source_transfer(source, again, (cell_receipt(again),))
+    assert_transfers(source, prepared)           # the clone's own route was not touched
+    assert_transfers(source, clone_prepared_geometry(prepared))
+
+
+def test_a_damaged_ancestor_still_stops_a_clone_and_an_existing_material_apply():
+    source = adjacent_plates()
+    prepared = clone_prepared_geometry(source)
+    plan = planned(prepared)
+    cyclic = []
+    cyclic.append(cyclic)
+    object.__setattr__(next(iter(source.faces.values())), 'metadata', {'cycle': cyclic})
+    with pytest.raises((GeometryError, RecursionError)):
+        clone_prepared_geometry(prepared)
+    with pytest.raises((GeometryError, RecursionError)):
+        apply_intersections(prepared, plan, policy=POLICY)

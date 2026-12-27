@@ -43,6 +43,11 @@ def _state(model):
         raise GeometryError('source transport complete definitions are malformed or changed') from error
 
 
+def _in_transaction(source):
+    """A source with an open transaction has no committed state to compare: its route counts as stale."""
+    return source._transaction_journal is not None
+
+
 def _effective(model, face_id):
     from .nurbs_sweep_chart import has_sweep_chart, chart_model, _tensor
     from ._translational_pairs import _sweep
@@ -274,7 +279,8 @@ def _register_source_clone(source, prepared):
     # than confusing authored history with the immediate live source.
     for owner, original, current, mapping, edge_map in _LINKS.get(source, ()):
         ancestor = owner()
-        if ancestor is not None and current == source_state and _state(ancestor) == original:
+        if (ancestor is not None and current == source_state and not _in_transaction(ancestor)
+                and _state(ancestor) == original):
             routes.append((owner, original, prepared_state, mapping, edge_map))
     if len(routes) > 64:
         raise GeometryError('source clone lineage depth limit exceeded')
@@ -342,7 +348,7 @@ def _prepare_source_lineage(model, candidate, replacements, edge_partition=None)
     new_edges = {row["id"]: row for row in to_dict(candidate)["edges"]}
     for owner, original, bound, mapping, edge_map in old:
         source = owner()
-        if source is None or bound != current or _state(source) != original:
+        if source is None or bound != current or _in_transaction(source) or _state(source) != original:
             continue  # stale ancestry never becomes new authority
         descendants = tuple((parent, tuple(child for face in faces for child in changes.get(face, (face,))))
                             for parent, faces in mapping)

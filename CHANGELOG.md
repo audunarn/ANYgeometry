@@ -10,7 +10,9 @@ All notable user-visible changes to ANYgeometry are documented here.
   lineage`, so a NURBS plate with a member on its edge could not be meshed. Edges keep their source route only where
   their definition is identical. The query refuses as before after a plan that changes or replaces a face, with a changed
   source or clone, after a change inside a caller's transaction, and when a face, such as a cone or an extruded curve, has no
-  complete native definition to compare. Applications and their geometry are unchanged. See
+  complete native definition to compare. A later application or clone of such a clone no longer refuses with `source
+  transport requires committed models` while an earlier source has an open transaction: that source's route is left out,
+  and the query refuses for it. Applications and their geometry are unchanged. See
   [General intersection contract](docs/general_intersections.md).
 - **Changed result:** `measure` gives the area and centroid of a face as it is trimmed, holes taken out. A four-sided
   face without holes was integrated over the whole `(u, v)` square of its surface, so the trim was ignored: a 4 x 3 m
