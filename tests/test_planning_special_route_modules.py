@@ -23,7 +23,7 @@ from _planning_platform_contract import windows_owned_test
 
 SPECIAL = ('branch_predicates', 'intersection_chart', 'nurbs_curve_faces', 'nurbs_section_faces')
 # These hold classes that the ledger refuses, which does no harm as long as no planning process loads the module.
-REFUSED = {'marine_prism': {'WetPrism'}, 'survey_crossings': {'_Arc', '_ExactPlane'}}
+REFUSED = {'marine_prism': ('WetPrism',), 'survey_crossings': ('_Arc', '_ExactPlane')}
 LOAD_ALL = '''
 import importlib, pkgutil, sys
 import anygeometry
@@ -50,6 +50,7 @@ from anygeometry._planning_ledger import content_digest
 from anygeometry._planning_purity import inventory
 from anygeometry._planning_qualification import QualificationDecline
 modules = tuple(module for name, module in sorted(sys.modules.items()) if (name + '.').startswith('anygeometry.'))
+NUMPY_CLASSES = 'anygeometry._planning_runtime_anchor.ANCHOR['
 stores, definitions = {}, {}
 report = inventory(modules, max_nodes=10**8, max_depth=10**6, store_objects=stores, definition_objects=definitions)
 def refused(store):                                  # as the ledger decides on what a class declares
@@ -59,9 +60,10 @@ def refused(store):                                  # as the ledger decides on 
         return True
 classes = set()
 for path, store in stores.items():
-    match = re.fullmatch(r'(.+)\\.(__annotations__|__annotate_func__\\.cell\\[\\d+\\])', path)
-    if match and not match[1].endswith('.__dict__') and refused(store):
-        classes.add(match[1].rpartition('.')[2])
+    match = re.fullmatch(r'(.+?)\\.(__annotations__|__annotations_cache__|__annotate_func__)(\\.cell\\[\\d+\\])*', path)
+    owner = match[1] if match else ''
+    if match and not owner.endswith('.__dict__') and not owner.startswith(NUMPY_CLASSES) and refused(store):
+        classes.add(owner.removeprefix('anygeometry.'))
 print(json.dumps([report.truncated, sorted(classes)]))
 '''
 WORKER_LEDGER = '''
@@ -121,7 +123,8 @@ def test_the_parallel_planner_runs_with_every_module_loaded_in_the_calling_proce
 def test_no_class_adds_annotations_that_the_ledger_refuses():
     # the ledger knows _BranchConstants by name and owner (_TRUSTED_IMAGE_STORES)
     truncated, classes = fresh(REFUSED_CLASSES)
-    assert not truncated and set(classes) <= {'_BranchConstants'}.union(*REFUSED.values())
+    known = {f'{module}.{name}' for module, names in REFUSED.items() for name in names}
+    assert not truncated and set(classes) <= known | {'exact_curves._BranchConstants'}
 
 
 def test_an_ordinary_plan_does_not_load_what_only_special_routes_need():
