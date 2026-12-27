@@ -16,6 +16,8 @@ from .surfaces import CoonsSurface, Plane
 
 def bilinear_boundary(model, face_id):
     face = model.faces[face_id]
+    from .nurbs_curve_faces import require_not_curve_trimmed
+    require_not_curve_trimmed(model, face, 'an intersection')
     if (not isinstance(face.surface, CoonsSurface) or face.holes
             or len(face.loop) != 4
             or any(not isinstance(model.edges[use.edge].curve, Straight) for use in face.loop)):

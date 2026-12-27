@@ -249,29 +249,34 @@ def _face_extent(model, face_id: int, volume: BoxVolume) -> Tuple[np.ndarray, np
 
 
 def _certainly_apart(bounds, volume: BoxVolume, tolerance: float) -> bool:
-    """Whether a direction shows the model box ``bounds`` to be further than ``tolerance`` from the volume.
+    """Whether the model box ``bounds`` holds no point that a cut can find within ``tolerance`` of the volume.
 
-    Exact on the stored numbers: far from the origin a rounded transform can move a box past the volume.
+    Exact on the stored numbers, on every side of the box as ``classify`` reads it. The stored rotation is orthogonal only to
+    1e-12, so ``local`` and ``world`` are not exactly inverse: the box is apart when it is for both.
     """
-    def exact(values):
-        return [Fraction(float(value)) for value in values]
+    low, high = ([Fraction(float(value)) for value in values] for values in (bounds[:3], bounds[3:]))
+    rotation = [[Fraction(float(value)) for value in row] for row in volume.rotation]
+    shift = [Fraction(float(value)) for value in volume.translation]
+    lower, upper = ([Fraction(value) for value in values] for values in (volume.lower, volume.upper))
+    # Rounding of ``local``: some units in the last place of the largest number that goes into it.
+    reach = Fraction(tolerance) + Fraction(1, 2 ** 47) * max(map(abs, (*low, *high, *shift, *lower, *upper)))
+    lower, upper = [value - reach for value in lower], [value + reach for value in upper]
 
-    def corners(low, high):
-        return [(x, y, z) for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+    def turned(matrix, start, end):
+        """The exact box of the image of a box."""
+        pairs = [[sorted((factor * a, factor * b)) for factor, a, b in zip(row, start, end)] for row in matrix]
+        return [sum(pair[0] for pair in row) for row in pairs], [sum(pair[1] for pair in row) for row in pairs]
 
-    def dot(a, b):
-        return sum(p * q for p, q in zip(a, b))
-    rotation, shift = [exact(row) for row in volume.rotation], exact(volume.translation)
-    outer = corners(exact(bounds[:3]), exact(bounds[3:]))
-    inner = [[dot(row, corner) + t for row, t in zip(rotation, shift)]
-             for corner in corners(exact(volume.lower), exact(volume.upper))]
-    unit = [[Fraction(i == j) for j in range(3)] for i in range(3)]
-    gap = Fraction(tolerance) * Fraction(1001, 1000)               # the columns of a rigid transform have length 1 to 1e-12
-    for direction in (*unit, *zip(*rotation)):
-        first, second = [dot(direction, p) for p in outer], [dot(direction, p) for p in inner]
-        if min(first) - max(second) > gap or min(second) - max(first) > gap:
-            return True
-    return False
+    def apart(to_world, to_local):
+        low_local, high_local = turned(to_local, *([a - t for a, t in zip(side, shift)] for side in (low, high)))
+        low_world, high_world = turned(to_world, lower, upper)
+        return (any(a > d or b < c for a, b, c, d in zip(low_local, high_local, lower, upper))
+                or any(a > d + t or b < c + t for a, b, c, d, t in zip(low, high, low_world, high_world, shift)))
+    others = [[rotation[(j + 1) % 3][(i + 1) % 3] * rotation[(j + 2) % 3][(i + 2) % 3]
+               - rotation[(j + 1) % 3][(i + 2) % 3] * rotation[(j + 2) % 3][(i + 1) % 3] for j in range(3)] for i in range(3)]
+    size = sum(rotation[0][i] * others[i][0] for i in range(3))
+    inverse = [[value / size for value in row] for row in others]
+    return apart(rotation, inverse) and apart([*zip(*inverse)], [*zip(*rotation)])
 
 
 def _refuse_curve_trimmed(model, face_id: int, face, volume: BoxVolume, tolerance: float) -> bool:

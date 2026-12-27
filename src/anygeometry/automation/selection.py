@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from fractions import Fraction
 import json
 import math
+import sys
 from typing import Iterable, Mapping, Sequence
 
 import numpy as np
@@ -17,6 +19,7 @@ from ..coordinates import world_to_model_points
 from ..identity import ENTITY_KINDS, EntityHandle, ResolutionStatus, validate_entity_kind
 from ..model import GeometryModel
 from ..nurbs_curve_faces import CurveTrimmedFaceUnavailable, is_curve_trimmed_face
+from ..nurbs_surface_intersection._intervals import float_down, float_up
 from ..serialization import VERSION as GEOMETRY_SCHEMA_VERSION
 from ..operations import closest_point
 from .types import (
@@ -143,6 +146,43 @@ def _to_local_aabb(model: GeometryModel, minimum: object, maximum: object) -> tu
     return corners.min(axis=0), corners.max(axis=0)
 
 
+def _enclosing_aabb(model: GeometryModel, minimum: Quantity, maximum: Quantity) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """A box in the model's frame that certainly holds everything between two checked positions of one unit and frame.
+
+    ``_to_local_aabb`` rounds to nearest: far from the origin its box can lie beside a point that is in the box asked for. A
+    face that is only known by its certified bounds would then be left out without a word.
+    """
+    largest = sys.float_info.max
+    everything = (-largest,) * 3, (largest,) * 3
+    scale = Fraction(_to_model_scalar(model, Quantity(1.0, minimum.unit), "length"))
+    margin = Fraction(0) if scale == 1 else Fraction(1, 2 ** 50)     # the factor between two units is rounded
+    sides = []
+    for low, high in zip(minimum.value, maximum.value):              # type: ignore[arg-type]
+        a, b = Fraction(low) * scale, Fraction(high) * scale
+        sides.append((a - abs(a) * margin, b + abs(b) * margin))
+    corners = [[x, y, z] for x in sides[0] for y in sides[1] for z in sides[2]]
+    if minimum.frame == "world" and model.coordinate_transform is not None:
+        # the stored matrix, inverted exactly: Gauss-Jordan on [matrix | corners]
+        rows = [[Fraction(float(value)) for value in row] + [corner[index] if index < 3 else Fraction(1) for corner in corners]
+                for index, row in enumerate(model.coordinate_transform)]
+        for column in range(4):
+            pivot = max(range(column, 4), key=lambda index: abs(rows[index][column]))   # noqa: B023
+            if not rows[pivot][column]:                              # singular, although its rounded determinant is not zero
+                return everything
+            rows[column], rows[pivot] = rows[pivot], rows[column]
+            rows[column] = [value / rows[column][column] for value in rows[column]]
+            for index in range(4):
+                if index != column:
+                    factor = rows[index][column]
+                    rows[index] = [value - factor * other for value, other in zip(rows[index], rows[column])]
+        weights = rows[3][4:]
+        if min(weights) <= 0:                                        # the last row is (0, 0, 0, 1) only within 1e-8
+            return everything
+        corners = [[rows[axis][4 + index] / weight for axis in range(3)] for index, weight in enumerate(weights)]
+    return (tuple(max(float_down(min(values)), -largest) for values in zip(*corners)),
+            tuple(min(float_up(max(values)), largest) for values in zip(*corners)))
+
+
 def _quantity(data: object, *, path: str) -> Quantity:
     if isinstance(data, Quantity):
         return data
@@ -163,6 +203,14 @@ def _entity_ref(handle: EntityHandle) -> EntityRef:
 def _bounds(model: GeometryModel, handle: EntityHandle) -> tuple[float, ...] | None:
     if handle.kind in ("vertex", "edge", "face"):
         return model.entity_bounds_many((handle.key,))[0]
+    keys = _bounded_by(model, handle)
+    return model.bounds(keys) if keys else None
+
+
+def _bounded_by(model: GeometryModel, handle: EntityHandle) -> list[tuple[str, int]]:
+    """The vertices, edges and faces whose boxes make the box of an entity."""
+    if handle.kind in ("vertex", "edge", "face"):
+        return [handle.key]
     keys: list[tuple[str, int]] = []
     if handle.kind == "coedge":
         keys.append(("edge", model.coedges[handle.id].edge_id))
@@ -190,7 +238,7 @@ def _bounds(model: GeometryModel, handle: EntityHandle) -> tuple[float, ...] | N
         for use in item.member_uses:
             member = model.members[use.member_id]
             keys.extend(("edge", model.member_edge_uses[value].edge_id) for value in member.edge_use_ids)
-    return model.bounds(keys) if keys else None
+    return keys
 
 
 def _groups(model: GeometryModel, handle: EntityHandle) -> tuple[str, ...]:
@@ -507,6 +555,8 @@ def _handle_predicate(model: GeometryModel, handle: EntityHandle, node: Mapping[
         if not isinstance(value, Mapping) or set(value) != {"min", "max"}:
             raise _error("MALFORMED_SELECTOR", "aabb requires min and max quantities")
         low, high = _to_local_aabb(model, value["min"], value["max"])
+        if any(kind == "face" and is_curve_trimmed_face(model, model.faces[item]) for kind, item in _bounded_by(model, handle)):
+            low, high = _enclosing_aabb(model, *(_quantity(value[key], path=f"$.where.aabb.{key}") for key in ("min", "max")))
         bounds = _bounds(model, handle)
         return bounds is not None and bool(np.all(np.asarray(bounds[:3]) <= high) and np.all(np.asarray(bounds[3:]) >= low))
     if op == "centroid_axis":
@@ -543,13 +593,19 @@ def _nearest(model: GeometryModel, value: object) -> list[tuple[EntityHandle, fl
         raise _error("MALFORMED_SELECTOR", "nearest requires point, max_distance, and limit")
     if isinstance(value["limit"], bool) or not isinstance(value["limit"], int) or not 1 <= value["limit"] <= 1_000:
         raise _error("MALFORMED_SELECTOR", "nearest limit must be 1..1000")
-    point = _to_local_point(model, _quantity(value["point"], path="$.where.nearest.point"))
+    asked = _quantity(value["point"], path="$.where.nearest.point")
+    point = _to_local_point(model, asked)
     maximum = _to_model_scalar(model, _quantity(value["max_distance"], path="$.where.nearest.max_distance"), "length")
     keys = model.spatial_candidates(
         point - maximum,
         point + maximum,
         kinds=("vertex", "edge", "face"),
     )
+    if maximum >= 0:
+        ends = _enclosing_aabb(model, asked, asked)
+        outer = (tuple(max(float_down(Fraction(item) - Fraction(maximum)), -sys.float_info.max) for item in ends[0]),
+                 tuple(min(float_up(Fraction(item) + Fraction(maximum)), sys.float_info.max) for item in ends[1]))
+        keys = _with_unmeasured(model, keys, point - maximum, point + maximum, *outer)
     candidates: list[tuple[EntityHandle, float]] = []
     for handle in (model.handle(*key) for key in keys):
         ref, _witness, distance = closest_point(model, point, (_entity_ref(handle),))
@@ -600,6 +656,16 @@ def _active_selector_handle(model: GeometryModel, raw: object, *, operator: str)
     if resolution.status is not ResolutionStatus.ACTIVE:
         raise _error("INACTIVE_ENTITY", f"{operator} selector target is {resolution.status.value}")
     return handle
+
+
+def _with_unmeasured(model: GeometryModel, keys: Sequence[tuple[str, int]], low: Sequence[float], high: Sequence[float],
+                     outer_low: Sequence[float], outer_high: Sequence[float]) -> tuple[tuple[str, int], ...]:
+    """The candidates of a rounded box, and the faces trimmed by surface intersection curves in the enclosing box."""
+    if all(a <= b for a, b in zip(low, outer_low)) and all(a >= b for a, b in zip(high, outer_high)):
+        return tuple(keys)
+    more = [key for key in model.spatial_candidates(outer_low, outer_high, kinds=("face",))
+            if key not in keys and is_curve_trimmed_face(model, model.faces[key[1]])]
+    return tuple(sorted((*keys, *more))) if more else tuple(keys)
 
 
 def _connected_handles(model: GeometryModel, target: EntityHandle) -> tuple[EntityHandle, ...]:
@@ -671,7 +737,11 @@ def _candidate_handles(model: GeometryModel, where: Mapping[str, object]) -> tup
         kinds = tuple(_kind(item) for item in raw_kinds)
         if set(kinds) <= {"vertex", "edge", "face"}:
             low, high = _to_local_aabb(model, aabb["min"], aabb["max"])
-            return tuple(model.handle(*key) for key in model.spatial_candidates(low, high, kinds=kinds))
+            keys = model.spatial_candidates(low, high, kinds=kinds)
+            if "face" in kinds:
+                ends = (_quantity(aabb[key], path=f"$.where.aabb.{key}") for key in ("min", "max"))
+                keys = _with_unmeasured(model, keys, low, high, *_enclosing_aabb(model, *ends))
+            return tuple(model.handle(*key) for key in keys)
     return _all_handles(model)
 
 

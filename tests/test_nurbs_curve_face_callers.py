@@ -123,15 +123,24 @@ PUBLIC.update({f'GeometryModel.{name}': function for name, function in inspect.g
 SOURCE = Path(anygeometry.__file__).parent
 
 
-def readers_of_a_model():
+def carried(value):
+    """The names a value may be, without a copy: ``a``, ``a or b``, ``a if c else b``, ``(b := a)``."""
+    if isinstance(value, ast.Name):
+        return {value.id}
+    parts = {ast.BoolOp: lambda: value.values, ast.IfExp: lambda: (value.body, value.orelse), ast.NamedExpr: lambda: (value.value,)}
+    return {name for part in parts.get(type(value), tuple)() for name in carried(part)}
+
+
+def readers_of_a_model(sources):
     """(module, function, parameter) for each parameter whose faces or edges are read, also by what it is passed on to.
 
-    So the list does not depend on how a model is called. Calls are followed by name, through the imports of a module.
+    ``sources`` gives the text of each module. The list does not depend on how a model is called: a parameter is followed
+    through other names and through calls by name or as ``module.function``. A function that only calls methods of a model is not
+    in it: they refuse by themselves (``PUBLIC``).
     """
     given, passed, found = {}, {}, set()
-    for path in sorted(SOURCE.rglob('*.py')):
-        parts = ('anygeometry', *path.relative_to(SOURCE).with_suffix('').parts)
-        module, tree, home = '.'.join(parts), ast.parse(path.read_text(encoding='utf-8')), {}
+    for module, text in sources.items():
+        tree, home, parts = ast.parse(text), {}, module.split('.')
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level:
                 origin = '.'.join((*parts[:-node.level], *filter(None, [node.module])))
@@ -140,17 +149,35 @@ def readers_of_a_model():
             if not isinstance(function, ast.FunctionDef):
                 continue
             places = [item.arg for item in (*function.args.posonlyargs, *function.args.args)]
-            own = {*places, *(item.arg for item in function.args.kwonlyargs)}
+            means = {name: {name} for name in (*places, *(item.arg for item in function.args.kwonlyargs))}
             given[module, function.name] = places
-            for node in ast.walk(function):
-                if isinstance(node, ast.Attribute) and node.attr in ('faces', 'edges', 'face_uses', '_require_face'):
-                    if isinstance(node.value, ast.Name) and node.value.id in own:
-                        found.add((module, function.name, node.value.id))
-                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                    called = home.get(node.func.id, (module, node.func.id))
+            nodes, size = list(ast.walk(function)), -1
+            while size != sum(map(len, means.values())):
+                size = sum(map(len, means.values()))
+                for node in nodes:
+                    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                        behind = set().union(*(means.get(name, ()) for name in carried(node.value)))
+                        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                            if behind and isinstance(target, ast.Name):
+                                means.setdefault(target.id, set()).update(behind)
+
+            def behind(value):
+                return set().union(*(means.get(name, ()) for name in carried(value)))        # noqa: B023
+            for node in nodes:
+                if isinstance(node, ast.Attribute) and node.attr in FACE_RECORDS:
+                    found.update((module, function.name, name) for name in behind(node.value))
+                elif isinstance(node, ast.Call):
+                    called = None
+                    if isinstance(node.func, ast.Name):
+                        called = home.get(node.func.id, (module, node.func.id))
+                        if node.func.id == 'getattr' and getattr(node.args[1], 'value', None) in FACE_RECORDS:
+                            found.update((module, function.name, name) for name in behind(node.args[0]))
+                    elif isinstance(node.func, ast.Attribute) and getattr(node.func.value, 'id', None) in home:
+                        called = '.'.join(home[node.func.value.id]), node.func.attr
                     for place, value in (*enumerate(node.args), *((item.arg, item.value) for item in node.keywords)):
-                        if isinstance(value, ast.Name) and value.id in own:
-                            passed.setdefault((called, place), set()).add((module, function.name, value.id))
+                        if called:
+                            passed.setdefault((called, place), set()).update(
+                                (module, function.name, name) for name in behind(value))
     todo = list(found)
     while todo:
         module, name, parameter = todo.pop()
@@ -162,7 +189,10 @@ def readers_of_a_model():
     return found
 
 
-READS = readers_of_a_model()
+FACE_RECORDS = ('faces', 'edges', 'face_uses', '_require_face')
+SOURCES = {'.'.join(('anygeometry', *path.relative_to(SOURCE).with_suffix('').parts)): path.read_text(encoding='utf-8')
+           for path in sorted(SOURCE.rglob('*.py'))}
+READS = readers_of_a_model(SOURCES)
 MODELS = {'model', 'geometry', 'source', 'prepared', 'destination', 'self'}
 
 
@@ -474,6 +504,15 @@ def test_a_volume_far_from_the_origin_of_its_frame():
     assert volume.lower[0] < (x+y)/(2*Q(turn)) < volume.upper[0] and model.face_contains_uv(face, (Q(19, 20), Q(1, 4)))
     with pytest.raises(GeometryError, match='a volume cut is not available'):
         plan_volume_cut(model, volume)
+    # a point of the face within the tolerance of each side of a corner, further from the corner itself; and a box whose
+    # rotation is a rotation only to 4e-13, so far away that the two directions of its transform differ by 0.4 mm
+    skewed = ((1+4e-13, 0., 0., 1e9), (0., 1., 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
+    for volume, point in ((BoxVolume((0., 0., -.1), (1., 1., .1), ((turn, -turn, 0., 1+turn+1.2e-9), (turn, turn, 0., .1-turn),
+                                                                   (0., 0., 1., 0.), (0., 0., 0., 1.))), (1., .1, 0.)),
+                          (BoxVolume((-1e9-1, -1., -.1), (-1e9, 1., .1), skewed), (1e-5, .1, 0.))):
+        assert volume.classify(point, 1e-9) != 'outside'              # both points lie on the straight edge or inside
+        with pytest.raises(GeometryError, match='a volume cut is not available'):
+            plan_volume_cut(model, volume)
     # further away than the tolerance along a direction that is no axis of the model
     turned = ((turn, -turn, 0., 0.), (turn, turn, 0., 0.), (0., 0., 1., 0.), (0., 0., 0., 1.))
     for lower, reached in ((1.2, True), (1.5, False)):            # the box of the face ends at (1 + 3/8) / sqrt 2 = 0.972
@@ -591,6 +630,40 @@ def test_a_command_does_not_act_on_an_undecided_selection():
     with pytest.raises(AutomationError, match='faces 1 are left out'):
         take({'area': {'min': quantity(1., 'm^2')}})
     assert take({'handle': {'model_id': str(model.model_id), 'kind': 'face', 'id': plate}}) == (model.handle('face', plate),)
+
+
+def test_a_selection_by_a_box_or_a_distance_far_from_the_origin():
+    """Between the frames of the world and of the model, a box rounded to nearest lies beside a point that is in it."""
+    far = 2.**53
+    for curved in (False, True):
+        model = GeometryModel()
+        face = add_face(model, curved)
+        model.set_document_settings(coordinate_transform=(
+            (12., 64., 0., far), (0., 8., 0., -far), (0., 0., 1., 0.), (0., 0., 0., 1.)))
+        sheet = model.add_sheet([face], part_id=model.add_part())
+
+        def select(where, order='handle'):
+            return select_entities(model, {
+                'protocol_version': 1, 'request_id': 'r', 'model_id': str(model.model_id),     # noqa: B023
+                'expected_revision': model.revision, 'where': where, 'order_by': order})       # noqa: B023
+
+        def world(*position):
+            return {'value': list(position), 'unit': 'm', 'frame': 'world'}
+        # the point (3/8, 17/128) of the face: x = far + 13, y = -far + 1 + 1/16, both inside the box
+        box = {'aabb': {'min': world(far+12, -far+1, -1.), 'max': world(far+14, -far+2, 1.)}}
+        u, v = Q(3, 8), Q(17, 128)
+        assert far+12 < Q(far)+12*u+64*v < far+14 and -Q(far)+1 < -Q(far)+8*v < -Q(far)+2 and model.face_contains_uv(face, (u, v))
+        for where, key in (({'all': [{'kind': 'face'}, box]}, ('face', face)),
+                           ({'all': [{'kind': 'sheet'}, box]}, ('sheet', sheet)),
+                           ({'all': [box, {'any': [{'kind': 'face'}]}]}, ('face', face))):
+            assert [found.handle.key for found in select(where).entities] == ([key] if curved else [])     # the twin as before
+        area = {'all': [{'kind': 'face'}, box, {'area': {'min': quantity(.1, 'm^2')}}]}
+        assert bool(select(area).diagnostics) is curved
+        nearest = {'nearest': {'point': world(far+12, -far+1, 0.), 'max_distance': quantity(1e-3), 'limit': 5}}
+        if curved:
+            refuses(lambda: select(nearest))          # noqa: B023
+        else:
+            assert face not in [item.handle.id for item in select(nearest).entities if item.handle.kind == 'face']
 
 
 # ------------------------------------------------------------------ the public functions of the single modules
@@ -718,9 +791,78 @@ MODULE_OTHERS = names("""
     """)
 
 
+def test_the_search_for_readers_follows_every_way_to_pass_a_model():
+    sources = {'p.a': 'def reads(m, f): return m.faces[f]', 'p.b': """
+from . import a
+from .a import reads as r
+def by_name(x, f): return r(f=f, m=x)
+def by_module(x, f): return a.reads(x, f)
+def renamed(x, f):
+    work = other = x or None
+    return other.faces[f]
+def walrus(x, f): return reads_later(y) if (y := x) else 0
+def reads_later(z): return getattr(z, 'edges')
+def innocent(x, f): return len(x) + f
+"""}
+    assert readers_of_a_model(sources) == {('p.a', 'reads', 'm'), ('p.b', 'reads_later', 'z'), *(
+        ('p.b', name, 'x') for name in ('by_name', 'by_module', 'renamed', 'walrus'))}
+
+
 def test_a_new_function_of_a_module_must_be_placed():
     assert set(MODULE) == MODULE_KNOWN | MODULE_REFUSES | MODULE_OTHERS
     assert len(MODULE) == len(MODULE_KNOWN)+len(MODULE_REFUSES)+len(MODULE_OTHERS)
+
+
+# What a routine takes for a face, by the name of the argument, and those that do not say first that such a face is not available.
+SLOTS = names('face face_id authored_face_id old_face parent plane_face plate plate_face plate_id prepared_face')
+OTHER_SLOTS = {name: words for words, group in {
+    # a record of the face, or whether it is of a kind that it is not
+    'a kind or a record': """curves.has_certified_boundary curves.has_in_plane_curves extruded_supports.extruded_support
+        attachment_stations.has_qualified_vertex_attachment attachment_remapping.capture_face_attachments
+        attachment_remapping.remap_face_attachments face_moments.has_hole_directions face_moments.winding_with_outer
+        in_plane_curves.chart_box interchange.face_support_for_interchange nurbs_curve_faces.is_curve_trimmed_face
+        nurbs_intersection_faces.has_intersection_edges nurbs_section_faces.has_section_edges section_faces.has_section_edges
+        nurbs_sweep_chart.source_sweep_chart_model nurbs_sweep_chart.authored_query_uv""",
+    # the checks of a face, and what says "not decided"
+    'a check or undecided': """curved_intersections.edge_clear_of_face curved_intersections.qualified_curve_face
+        nurbs_curve_faces.validate_curve_trimmed_face nurbs_curve_faces.curve_trimmed_face_contains
+        nurbs_intersection_faces.validate_intersection_face nurbs_section_faces.validate_nurbs_section_face
+        plane_section_plate.validate_complete_path_face section_audit.edge_face section_audit.vertex_face
+        section_faces.validate_plane_section_face""",
+    # only planes, cylinders, facets, declared sweeps or a receipt of this package: refused with their own error
+    'its own error': """attachment_stations.certified_angular_attachment_station
+        attachment_stations.certified_tangent_attachment_station attachment_stations.require_route_station
+        cylinder_angular_lifts.query_cylinder_straight_ruling_lift
+        cylinder_boundary_correspondence.query_prepared_cylinder_boundary_correspondence display_tessellation.face_display_mesh
+        floating_envelope.planar_boundary_vertex_ids local_approximation_field.query_local_approximation_limit
+        local_contact_transport.query_local_contact_exclusion local_sweep_plane_contact.certify_sweep_plane_window
+        local_sweep_plane_contact.query_sweep_plane_section_law nurbs_sweep_chart.chart_model
+        nurbs_sweep_chart.install_sweep_chart shell_detail.derive_shell_detail_box
+        translational_imprint.imprint_translational_ring_plane""",
+}.items() for name in group.split()}
+
+
+def test_a_routine_refuses_the_face_in_every_place_before_it_reads_anything_else():
+    """Such a face where a face goes, and nothing at all for the rest: only a refusal at the entry can tell."""
+    source, seen = GeometryModel(), set()
+    face = add_face(source, True)
+    for name, function in MODULE.items():
+        arguments = inspect.signature(function).parameters
+        for slot in SLOTS & set(arguments):
+            seen.add(name)
+            if name in OTHER_SLOTS:
+                continue
+            model = source.clone()
+            values = {other: model if other in {*MODELS, 'candidate'} else None for other, item in arguments.items()
+                      if item.default is inspect.Parameter.empty}
+            record = function.__module__.rpartition('.')[2] == 'in_plane_curves' and slot == 'face' or name in (
+                'plane_section_plate.plate_loops', 'nurbs_curve_faces.require_not_curve_trimmed')
+            if name == 'bounded_cut_graph.stage_bounded' and slot == 'plate':
+                values['parent'] = model.add_plate(points(model, *((x, y, 0) for x, y in ((5, 0), (6, 0), (6, 1), (5, 1)))))
+            with pytest.raises(CurveTrimmedFaceUnavailable, match='not available yet for a face trimmed by surface'):
+                function(**{**values, slot: model.faces[face] if record else face})
+                pytest.fail(f'{name}({slot}) went on')
+    assert set(OTHER_SLOTS) <= seen
 
 
 def call_module(name, case):
