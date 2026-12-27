@@ -1142,20 +1142,19 @@ class _Lengths:
                               np.linalg.norm(np.ptp(self.surface.evaluate_many(np.clip(np.concatenate(outline), 0., 1.)), axis=0))))
         for axis, (degree, knots, (first, last)) in enumerate((
                 (surface.degree_u, surface.knots_u, surface.u_range), (surface.degree_v, surface.knots_v, surface.v_range))):
-            net, weight, knots, places = np.moveaxis(points, axis, 0), np.moveaxis(weights, axis, 0), np.array(knots), [0.]
+            net, weight, knots, longest = np.moveaxis(points, axis, 0), np.moveaxis(weights, axis, 0), np.array(knots), []
             moves, turns = np.linalg.norm(np.diff(net, axis=0), axis=2) * weight[1:], np.abs(np.diff(weight, axis=0))
             spans = [k for k in range(degree, len(net)) if knots[k] < knots[k + 1]]
             for k in spans:                      # the derivative is a mean of these steps, over one of the weights
                 steps, rows = slice(k - degree, k), slice(k - degree, k + 1)
                 part = (knots[k + 1] - knots[k]) / (knots[k + 1:k + degree + 1] - knots[k - degree + 1:k + 1])
                 step = (moves[steps] + turns[steps] * np.linalg.norm(np.ptp(net[rows], axis=(0, 1)))) * part[:, None]
-                places.append(places[-1] + 2 ** .5 * degree * np.max(np.max(step, axis=0) / np.min(weight[rows], axis=0))
-                              + MARGIN * self.size)
+                longest.append(2 ** .5 * degree * np.max(np.max(step, axis=0) / np.min(weight[rows], axis=0))
+                               + MARGIN * self.size)
             breaks = (knots[[*spans, spans[-1] + 1]] - first) / (last - first)
-            steps = np.diff(places)
             start = np.min(np.concatenate(outline)[:, axis]) if first < last else np.max(np.concatenate(outline)[:, axis])
             start = max(int(np.sum(breaks <= start if first < last else breaks >= start)) - 1, 0)
-            places = [*-np.cumsum(steps[:start][::-1])[::-1], 0., *np.cumsum(steps[start:])]
+            places = [*-np.cumsum(longest[:start][::-1])[::-1], 0., *np.cumsum(longest[start:])]            # a difference of sums has fewer digits
             self.scales.append((breaks, places) if first < last else (breaks[::-1], places[::-1]))
 
     def __call__(self, chart):

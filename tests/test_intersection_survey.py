@@ -2962,3 +2962,24 @@ def test_a_huge_part_of_a_patch_outside_its_face_hides_nothing(far, turned, last
     curves = loose_curves(survey, first, across)
     assert all(curve.evaluate(np.linspace(0, 1, 9))[:, 0].min() > .25 - 1.3e-4 for curve in curves)
     assert curves or (("face", first), ("face", across)) in [item.operands for item in survey.refused]
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_span_beside_a_huge_one_keeps_its_length(turned, backwards):
+    """The face is in the last two of three spans; the middle one had no length left beside the first (from a review)."""
+    from anygeometry.nurbs import NurbsSurface
+    model, knots, line = GeometryModel(), (0., 0., .25, .75, 1., 1.), (0., 0., 1., 1.)
+    net = tuple(((x, 0., 0.), (x, 0., .01)) for x in (-1e5, 0., 1e-5, 5e-5))
+    weights = ((2e-6, 2e-6), (1., 1.), (1., 1.), (1., 1.))
+    chart = ((.65, 0.), (1., 0.), (1., 1.), (.65, 1.))
+    if backwards:
+        net, weights, chart = net[::-1], weights[::-1], tuple((1 - u, v) for u, v in chart[::-1])
+        knots = tuple(1 - at for at in knots[::-1])
+    first = patch_face(model, NurbsSurface(1, 1, line, knots, tuple(zip(*net)), weights=tuple(zip(*weights))) if turned else NurbsSurface(
+        1, 1, knots, line, net, weights=weights), tuple(place[::-1] for place in chart[::-1]) if turned else chart)
+    beside, across = (plate(model, (x, -.01, .0025), (0., .02, 0.), (0., 0., .005)) for x in (1e-6, 2e-5))
+    survey = survey_intersections(model, operands(model), policy=POLICY)
+    assert not survey.refused and not loose_curves(survey, first, beside)
+    curve, = loose_curves(survey, first, across)
+    assert sorted(curve.evaluate(np.array((0., 1.)))[:, 2]) == pytest.approx([.0025, .0075])
