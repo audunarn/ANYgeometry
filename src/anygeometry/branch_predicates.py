@@ -40,6 +40,7 @@ import math
 
 import numpy as np
 
+from .errors import GeometryError
 from .plane_nurbs import PlaneNurbsNotCertified, charge_box, charge_split, depth_limit, sub_patches_of
 from .support_curves import PlaneNurbsCurve, _de_casteljau, _split_at
 
@@ -316,6 +317,36 @@ class _Arc:
         if x_range is None:
             x_range = self.x_box
         return s_range, x_range
+
+    def mean_value_x(self, s_range, x_range):
+        """``x_range`` (an enclosure of the x of ``C*`` over ``s_range``) narrowed by the mean value theorem.
+
+        From one point of ``C*``: the end root whose isolator ``s_range`` touches, else the exact slice at
+        ``s_range[0]``. The graph from there may leave ``x_range`` but not the arc's box, so
+        ``dx/ds = -G1_s / G1_x`` is bounded over the full width of the box. Without a point or a bounded slope
+        ``x_range`` itself. The subdivision enclosures resolve x to a fixed share of the box next to an end root;
+        this one follows the width of ``s_range``."""
+        charge_box()
+        target = (self.x_box[1] - self.x_box[0]) / 2 ** 60
+        for root in (self.arc.first, self.arc.second):
+            isolator = self.curve._ordered_root_rect(self.arc, root)[0]
+            if isolator[0] <= s_range[1] and s_range[0] <= isolator[1]:
+                (s0, s1), (x0, x1) = self.root_bracket(root, target)
+                break
+        else:
+            point = self.bracket(s_range[0], target)
+            if point is None:
+                return x_range
+            (s0, s1), (x0, x1) = (s_range[0], s_range[0]), point
+        reach = min(s0, s_range[0]), max(s1, s_range[1])
+        g_u, g_v = self.derivative_ranges(self.g1, reach, self.x_box)
+        g_s, g_x = (g_u, g_v) if self.slicing == 0 else (g_v, g_u)
+        if g_x[0] <= 0 <= g_x[1]:
+            return x_range
+        slope = _multiply((-g_s[1], -g_s[0]), (Fraction(1) / g_x[1], Fraction(1) / g_x[0]))
+        shift = _multiply(slope, (s_range[0] - s1, s_range[1] - s0))
+        low, high = max(x_range[0], x0 + shift[0]), min(x_range[1], x1 + shift[1])
+        return (low, high) if low <= high else x_range
 
     def column(self, coefficients, s):
         """Coefficients along x of ``coefficients`` on the line s = const (exact)."""
@@ -729,6 +760,170 @@ def section_roots(curve: PlaneNurbsCurve, n, d, *, max_depth: int = MAX_DEPTH,
     return _merged(sorted(found, key=lambda item: (item.t_lo, item.t_hi)))
 
 
+def second_try(error) -> bool:
+    """Whether another try may follow ``error``: a missing certificate, never a cancellation or another type."""
+    return type(error) is GeometryError or isinstance(error, PlaneNurbsNotCertified)
+
+
+def attempt(action, charged=lambda result: True):
+    """``action()``, or ``None`` when it is falsy, not certified or out of budget: an extra attempt at a check that
+    has failed.
+
+    It runs on a Work of its own, with what is left of the budget. Success adds its work to the caller's; after a
+    failure the caller's Work (counters and value caches) is as if there had been no attempt. The work not charged to
+    the caller, of failed attempts and of results that ``charged`` excepts, is bounded by one more budget
+    (``extra_boxes``). Any other work context gets no attempts and answers as
+    without them. ``action`` keeps what it learns to itself: only its result may reach the caller."""
+    from collections import ChainMap
+    from copy import copy
+    from .plane_nurbs import CURRENT_WORK
+    from .section_audit import Work
+    work = CURRENT_WORK.get()
+    if work is None:
+        try:
+            return action() or None
+        except PlaneNurbsNotCertified:
+            return None
+    if type(work) is not Work:
+        return None
+    limit = work.max_boxes
+    inner = getattr(work, "is_attempt", False)                  # an attempt pays for the failed ones inside it
+    spare = limit - work.boxes if inner else min(limit - work.boxes, limit - getattr(work, "extra_boxes", 0))
+    if spare <= 0:
+        return None
+    own = copy(work)
+    own.max_boxes, own.is_attempt = spare, True
+    own.boxes = own.subdivisions = own.denied = 0
+    caches = "tight_x_cache", "chart_point_cache"
+    for name in caches:
+        setattr(own, name, ChainMap({}, getattr(work, name)))
+    token = CURRENT_WORK.set(own)
+    try:
+        result = action() or None
+    except PlaneNurbsNotCertified:
+        result = None
+    finally:
+        CURRENT_WORK.reset(token)
+    failed = result is None or own.denied > 0
+    free = failed or not charged(result)
+    extra = spare - own.max_boxes + (min(own.boxes, own.max_boxes) if free else 0)
+    if inner:
+        work.max_boxes -= extra
+    else:
+        work.extra_boxes = getattr(work, "extra_boxes", 0) + extra
+    if failed:
+        return None
+    if not free:
+        work.boxes += own.boxes
+        work.subdivisions += own.subdivisions
+    for name in caches:
+        getattr(work, name).update(getattr(own, name).maps[0])
+    return result
+
+
+def plain_bounds(curve, lower, upper):
+    return curve.bounds(lower, upper)
+
+
+def fine_bounds(curve: PlaneNurbsCurve, lower, upper):
+    """``curve.bounds(lower, upper)`` with the x range of every arc narrowed by ``_Arc.mean_value_x``."""
+    lows, highs = [], []
+    for arc, s_range, x_range in curve._arc_rects(lower, upper):
+        view = curve._graph_view(arc)
+        # evaluated points are midpoints of brackets of at most 2**-60 of the box (``_arc_rects``)
+        widen = Fraction(1, 2 ** 59) * (view.x_box[1] - view.x_box[0])
+        low, high = view.mean_value_x(s_range, x_range)
+        x_range = max(x_range[0], low - widen), min(x_range[1], high + widen)
+        enclosure = curve._chart_box_enclosure(s_range, x_range, arc.slicing)
+        lows.append(enclosure.lower)
+        highs.append(enclosure.upper)
+    return np.min(np.asarray(lows), axis=0), np.max(np.asarray(highs), axis=0)
+
+
+def _root_piece(curve, n, d, interval):
+    """The arc view, context builder and exact slicing ends of one exact parameter interval of the curve."""
+    n, d = tuple(Fraction(value) for value in n), Fraction(d)
+    m, d1, _mm, _limit, _l = curve._plane_slab()
+    if _proportional(n, d, m, d1):
+        raise PlaneNurbsNotCertified("the second plane is the curve's own plane (coincident)")
+    n, d = _eliminate_generating_plane(n, d, m, d1)             # the same exact elimination as the engine
+    arcs = curve._arcs()
+    count = len(arcs)
+    a, b = (Fraction(value) for value in curve.domain)
+    paths = [(a + Fraction(t) * (b - a)) * count for t in interval]
+    k = min(count - 1, max(0, math.floor(sum(paths) / 2)))
+    if not all(k <= path <= k + 1 for path in paths):
+        raise PlaneNurbsNotCertified("a root interval is not inside one arc of the section path")
+    arc = arcs[k]
+    view = _Arc(curve, arc, _patches(curve.surface, n, d)[arc.box.patch],
+                _patches(curve.surface, (Fraction(0),) * 3, Fraction(-1))[arc.box.patch])
+    ends = [arc.s0 + (path - k) * (arc.s1 - arc.s0) for path in paths]
+
+    def context(s_from, s_to, sign_from, sign_to, depth, parent):
+        s_range, x_range = view.rectangle(min(s_from, s_to), max(s_from, s_to), depth, parent)
+        return _Context(view, k, count, a, b, s_from, s_to, s_range, x_range, sign_from, sign_to, depth)
+    return view, context, ends, abs(arc.s1 - arc.s0)
+
+
+def holds_simple_root(curve: PlaneNurbsCurve, n, d, root: SectionRoot, interval) -> bool:
+    """Whether ``interval`` (exact) is a part of the isolated ``root``'s interval that holds the root itself:
+    the root is the only one there, so a strict sign change of ``h`` over the part decides it."""
+    if not root.isolated or len(root.exact) != 1:
+        return False
+    (low, high), (first, last) = root.exact[0], interval
+    if not low <= first < last <= high:
+        return False
+    view, _context, ends, _span = _root_piece(curve, n, d, interval)
+    return view.sign_at(ends[0]) * view.sign_at(ends[1]) == -1
+
+
+def refine_root(curve: PlaneNurbsCurve, n, d, root: SectionRoot, accept):
+    """The isolated ``root`` halved further, only as far as ``accept(root)`` needs, or ``None``.
+
+    Nothing is decided anew: the interval already holds exactly one simple root, and every halving keeps the
+    half over which ``h`` changes sign strictly (exact signs), so existence and uniqueness are inherited.
+    The active depth limit bounds the halvings of this separate bisection as it bounds ``section_roots`` (never
+    below ``2**-MAX_DEPTH`` of the arc); each halving charges one box and one split. An undecided sign, an
+    exhausted depth or budget, or an interval that is not an isolated root returns ``None`` and charges nothing
+    (``attempt``): the caller keeps its refusal."""
+    return attempt(lambda: _refine_root(curve, n, d, root, accept))
+
+
+def _refine_root(curve, n, d, root, accept):
+    if not root.isolated or len(root.exact) != 1:
+        return None
+    view, context, (s_from, s_to), span = _root_piece(curve, n, d, root.exact[0])
+    sign_from, sign_to = view.sign_at(s_from), view.sign_at(s_to)
+    if sign_from * sign_to != -1:
+        return None
+    depth, parent = 0, None
+    while depth < MAX_DEPTH and abs(s_to - s_from) * 2 ** (depth + 1) <= span:
+        depth += 1
+    for depth in range(depth + 1, min(MAX_DEPTH, depth + depth_limit(MAX_DEPTH)) + 1):
+        _cooperative_tick()
+        charge_box()
+        charge_split()
+        for fraction in (Fraction(1, 2), Fraction(1, 3), Fraction(2, 3), Fraction(1, 4), Fraction(3, 4)):
+            middle = s_from + fraction * (s_to - s_from)
+            sign_middle = view.sign_at(middle)
+            if sign_middle:
+                break
+        else:
+            return None
+        if sign_middle == sign_from:
+            s_from = middle
+        else:
+            s_to = middle
+        piece = context(s_from, s_to, sign_from, sign_to, depth, parent)
+        parent = piece.x_range
+        t_lo, t_hi = piece.t_interval()
+        lower, upper = piece.world()
+        finer = SectionRoot(t_lo, t_hi, lower, upper, True, (piece.t_exact(),))
+        if accept(finer):
+            return finer
+    return None
+
+
 def _merged(items) -> tuple[SectionRoot, ...]:
     """Intervals whose doubles overlap are merged (union of parameters and boxes), never isolated."""
     result: list[SectionRoot] = []
@@ -781,7 +976,7 @@ def _plane_normal(curve: PlaneNurbsCurve):
 JOINT_BALL = 8      # radius of a certified joint's departure stretch, in tolerances (see _prefix_within)
 
 
-def _prefix_within(piece, at_start: bool, p, w, tol) -> bool:
+def _prefix_within(piece, at_start: bool, p, w, tol, bounds=plain_bounds) -> bool:
     """The part of a monotone piece next to its joint end where ``w . (P - p) <= |w| tol`` (where contacts
     with a segment departing along ``-w`` can lie) is within ``JOINT_BALL tol`` of ``p`` (review B1-P5
     round 1: monotone departure alone bounds the contacts to a slab, not to the joint ball).
@@ -794,7 +989,7 @@ def _prefix_within(piece, at_start: bool, p, w, tol) -> bool:
     reach = tol * Fraction(float(np.linalg.norm(w))) * (1 + Fraction(1, 2 ** 20))
 
     def corners(a, b):
-        lower, upper = piece.bounds(min(a, b), max(a, b))
+        lower, upper = bounds(piece, min(a, b), max(a, b))
         return [[Fraction(lower[k] if (i >> k) & 1 == 0 else upper[k]) for k in range(3)] for i in range(8)]
     # at a joint the prefix is tiny (the curve's end sits on p): candidate prefixes of 2**-k of the piece,
     # each certified (the rest beyond, the prefix inside the joint ball), instead of a full bisection
@@ -823,7 +1018,7 @@ def _exact_point3(point):
 
 
 def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), tolerance: float = 0.0,
-                         *, max_depth: int = MAX_DEPTH, coplanar_tolerance: float | None = None):
+                         *, max_depth: int | None = None, coplanar_tolerance: float | None = None):
     """Whether the segment ``start -> end`` (in the curve's plane) and the curve intersect only within
     ``tolerance`` of the ``shared`` points: ``True``; a point of ``C*`` certified within ``tolerance``
     of the segment and farther than ``tolerance`` from every shared point (a contact the segment's
@@ -838,8 +1033,10 @@ def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), toleranc
     within the tolerance of the segment (exact corner distances; the distance to a segment is convex)
     and farther than the tolerance from every shared point is a contact (review B1-P4a round 2: a
     projected crossing of a segment parallel to the curve's plane is not one). A piece smaller
-    than ``tolerance / 16`` that is still undecided refuses (touching at the tolerance scale).
+    than ``tolerance / 16`` that is still undecided refuses (touching at the tolerance scale). A caller's own
+    ``max_depth`` (default ``MAX_DEPTH``) is the last word: no extra attempts beyond it.
     """
+    extra, max_depth = max_depth is None, MAX_DEPTH if max_depth is None else max_depth
     a = _exact_point3(start)
     b = _exact_point3(end)
     e = [y - x for x, y in zip(a, b)]
@@ -859,6 +1056,7 @@ def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), toleranc
     a_shared, b_shared = a in points, b in points
     ee = sum(value * value for value in e)
     crossing = [False]
+    limit = depth_limit(max_depth)                              # the depth at which the engine refuses
 
     def corners(lower, upper):
         return [[Fraction(lower[k] if (index >> k) & 1 == 0 else upper[k]) for k in range(3)] for index in range(8)]
@@ -889,7 +1087,7 @@ def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), toleranc
 
     curve_ends = [_exact_point3(curve.evaluate(value)) for value in (0.0, 1.0)]
 
-    def departs(context) -> bool:
+    def departs(context, bounds=plain_bounds) -> bool:
         """A piece at a curve end lying within the tolerance of a shared segment end ``p``, separating from
         the segment along ``w = unit(away_curve) - unit(away_segment)``: certified monotone in ``w``, moving
         to ``+w`` while the segment moves to ``-w`` (``w . away_segment < 0``). Intersections then only lie in
@@ -915,7 +1113,7 @@ def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), toleranc
                 sign = projection_monotone(piece, w)
                 if sign is not None and (sign if end_value == t_lo else -sign) == 1 \
                         and float(np.dot(w, away_segment)) < 0 \
-                        and _prefix_within(piece, end_value == t_lo, p, w, tol):
+                        and _prefix_within(piece, end_value == t_lo, p, w, tol, bounds):
                     return True
         return False
 
@@ -949,6 +1147,16 @@ def certify_line_section(curve: PlaneNurbsCurve, start, end, shared=(), toleranc
         diameter = sum((Fraction(hi) - Fraction(lo)) ** 2 for lo, hi in zip(lower, upper))
         if tol > 0 and diameter * 256 <= tol * tol:
             raise PlaneNurbsNotCertified("line x section contact undecided at the tolerance scale")
+        if extra and context.depth >= limit:
+            # the engine would refuse: on a large support the piece can still be wider than the joint
+            if signs[0] * signs[1] == -1 and context.view.monotone(context.s_range, context.x_range):
+                # its one simple root, halved further until the root's own box is in the ball of a shared point
+                t_lo, t_hi = context.t_interval()
+                root = SectionRoot(t_lo, t_hi, lower, upper, True, (context.t_exact(),))
+                if refine_root(curve, n, d, root, lambda finer: near_shared(corners(finer.lower, finer.upper))):
+                    return "done"
+            if attempt(lambda: departs(context, fine_bounds)):
+                return "done"
         return "split"
 
     try:

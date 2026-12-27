@@ -30,6 +30,7 @@ from fractions import Fraction as Q
 from itertools import product
 import weakref
 
+from .branch_predicates import attempt, fine_bounds, plain_bounds, second_try
 from .errors import GeometryError
 from .plane_nurbs import charge_split, depth_limit
 from .plane_section_plate import PlateBoundaryCrossingRequired, _box, _line_box_clear
@@ -123,21 +124,28 @@ def _gap_inside(ledger, curve, frame, loops, lo, hi, check):
         raise PlateContactRefused('requested interval is not inside one certified contact-free plate gap')
     segments = [(a, b) for loop in loops for a, b in zip(loop, loop[1:]+loop[:1])]
     width = hi-lo
-    for fraction in (Q(1, 2), Q(1, 3), Q(2, 3), Q(1, 4), Q(3, 4)):
-        centre, half = lo+fraction*width, width/8
-        for _ in range(depth_limit(20)):
-            check()
-            low, high = _float_down(centre-half), _float_up(centre+half)
-            if lo < Q(low) < Q(high) < hi:
-                charge_box()
-                box = _box(frame, curve.bounds(low, high))
-                if all(_line_box_clear(a, b, box) for a, b in segments):
-                    outcome = point_in_region(tuple((a+b)/2 for a, b in box), loops)
-                    if outcome is not Outcome.EQUAL:
-                        _ledger_gaps(ledger, curve, frame, loops)
-                        return outcome is Outcome.ABOVE
-            half /= 2
-            charge_split()
+
+    def witness(bounds):
+        for fraction in (Q(1, 2), Q(1, 3), Q(2, 3), Q(1, 4), Q(3, 4)):
+            centre, half = lo+fraction*width, width/8
+            for _ in range(depth_limit(20)):
+                check()
+                low, high = _float_down(centre-half), _float_up(centre+half)
+                if lo < Q(low) < Q(high) < hi:
+                    charge_box()
+                    box = _box(frame, bounds(curve, low, high))
+                    if all(_line_box_clear(a, b, box) for a, b in segments):
+                        outcome = point_in_region(tuple((a+b)/2 for a, b in box), loops)
+                        if outcome is not Outcome.EQUAL:
+                            _ledger_gaps(ledger, curve, frame, loops)
+                            return (outcome is Outcome.ABOVE,)
+                half /= 2
+                charge_split()
+        return None
+
+    found = witness(plain_bounds) or attempt(lambda: witness(fine_bounds))
+    if found:
+        return found[0]
     raise PlateContactRefused('no strictly clear charged witness certifies the contact-free plate gap')
 
 
@@ -173,11 +181,32 @@ def _projected(frame, position):
     return tuple(Q(x) for x in frame.world(*frame.uv(position)))
 
 
+def _station(model, edge, frame, plate_normal, plate_offset, lower, upper, tolerance):
+    """The canonical station ``(position, lam)`` of a root on the plate edge's own straight carrier: exactly on
+    the line where a float point is, else on the retained carrier (``choose_station``); or refuses."""
+    from ._canonical_plate_joint import choose_station, JointRefused
+    from .line_ranges import LineRange
+    carrier = edge.curve if type(edge.curve) is LineRange else LineRange(
+        model.vertex_position(edge.start), model.vertex_position(edge.end))
+    carrier.certify_plane(frame, min(1.e-8, model.tolerance.effective_curve_fit_residual(1.)))
+    ends = carrier.exact_point(0), carrier.exact_point(1)
+    try:
+        return choose_station(*ends, plate_normal, plate_offset, lower, upper, tolerance)
+    except JointRefused:
+        return choose_station(*ends, plate_normal, plate_offset, lower, upper, tolerance, retained=True)
+
+
 def plate_roots(model, plate_face, plane, frame, curve, path_index, check, *, issue_ledger=False):
-    """Every root of the section path against every plate edge's exact line, classified against its segment."""
-    from .branch_predicates import section_roots
+    """Every root of the section path against every plate edge's exact line, classified against its segment.
+
+    A root whose enclosure does not decide the segment, or is too wide for a station of the length tolerance, is
+    halved further (``refine_root``: the engine's isolators have a share of the path's length); what stays
+    undecided is refused as before."""
+    from ._canonical_plate_joint import JointRefused, exact, fine_root
+    from .branch_predicates import refine_root, section_roots
     face = model.faces[plate_face]
-    plate_normal, _offset = plane_equation(plane)
+    plate_normal, plate_offset = plane_equation(plane)
+    tolerance = model.tolerance.effective_length(1.)
     result = []
     for loop_index, loop in enumerate((face.loop, *face.holes)):
         for use in loop:
@@ -197,13 +226,36 @@ def plate_roots(model, plate_face, plane, frame, curve, path_index, check, *, is
                 raise PlateContactRefused('degenerate plate edge or edge parallel to the plate normal')
             offset = _dot(normal, a)
             length = _dot(e, e)
-            for index, root in enumerate(section_roots(curve, normal, offset)):
-                lower = tuple(Q(float(x)) for x in root.lower)
-                upper = tuple(Q(float(x)) for x in root.upper)
-                corners = list(product(*zip(lower, upper)))
+
+            def along(root):
+                corners = product(*zip(exact(root.lower), exact(root.upper)))
                 lam = [_dot(tuple(p[k] - a[k] for k in range(3)), e)/length for p in corners]
-                lo, hi = min(lam), max(lam)
+                return min(lam), max(lam)
+
+            def placed(root):
+                lo, hi = along(root)
+                return hi < 0 or lo > 1 or 0 < lo <= hi < 1
+
+            def fits(root):
+                try:
+                    _station(model, edge, frame, plate_normal, plate_offset, exact(root.lower),
+                             exact(root.upper), tolerance)
+                except JointRefused:
+                    return False
+                except GeometryError as error:              # not a matter of the enclosure: the staging refuses it
+                    if not second_try(error):
+                        raise
+                return True
+
+            for index, root in enumerate(section_roots(curve, normal, offset)):
+                if not placed(root):
+                    root = refine_root(curve, normal, offset, root, placed) or root
+                lo, hi = along(root)
                 off = hi < 0 or lo > 1
+                if not off and root.isolated and 0 < lo <= hi < 1:
+                    root = fine_root(curve, normal, offset, root, tolerance, fits)
+                    lo, hi = along(root)
+                lower, upper = exact(root.lower), exact(root.upper)
                 if not off and (not root.isolated or len(root.exact) != 1):
                     raise PlateContactRefused('section/plate-edge contact is not an isolated simple root')
                 if not off and (lo <= 0 or hi >= 1):
@@ -280,19 +332,19 @@ def clip_path(curve, frame, loops, roots, closed, check, *, ledger=None):
     return decided
 
 
-def _curve_clear(curve, lower, upper, check, depth=0, lo=Q(0), hi=Q(1)):
+def _curve_clear(curve, lower, upper, check, bounds=plain_bounds, depth=0, lo=Q(0), hi=Q(1)):
     """Whether the curve over ``[lo, hi]`` stays out of the box ``[lower, upper]`` (exact; refuses at depth)."""
     from .nurbs import _float_down, _float_up
     check()
-    low, high = curve.bounds(max(0., _float_down(lo)), min(1., _float_up(hi)))
+    low, high = bounds(curve, max(0., _float_down(lo)), min(1., _float_up(hi)))
     if any(Q(float(h)) < lw or Q(float(l)) > up for l, h, lw, up in zip(low, high, lower, upper)):
         return True
     if depth >= depth_limit(24):
         return False
     charge_split()
     middle = (lo + hi)/2
-    return (_curve_clear(curve, lower, upper, check, depth + 1, lo, middle)
-            and _curve_clear(curve, lower, upper, check, depth + 1, middle, hi))
+    return (_curve_clear(curve, lower, upper, check, bounds, depth + 1, lo, middle)
+            and _curve_clear(curve, lower, upper, check, bounds, depth + 1, middle, hi))
 
 
 def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, closed=None, parent=None):
@@ -303,7 +355,7 @@ def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, clos
     plate-line event over its whole local envelope, every other piece strictly outside) and the PARENT's own
     source trims (outer, holes, prior section trims) must be strictly clear of it (existing conservative world
     enclosures, bounded subdivision). Failure refuses (typed)."""
-    from ._canonical_plate_joint import local_certificate
+    from ._canonical_plate_joint import _fine_world_bounds, local_certificate
     from .plane_section_plate import _box, _line_box_clear, _line_endpoints
     tol = Q(float(tolerance))
     face = model.faces[plate]
@@ -327,7 +379,8 @@ def clearance_gate(model, plate, frame, curves, on_roots, tolerance, check, clos
                                              (x + tol for x in other.upper))):
                 raise PlateContactRefused('two joint neighbourhoods are not separated')
         for j, curve in enumerate(curves):
-            if j != i and not _curve_clear(curve, lower, upper, check):
+            if j != i and not _curve_clear(curve, lower, upper, check) and not attempt(
+                    lambda curve=curve: _curve_clear(curve, lower, upper, check, _fine_world_bounds)):
                 raise PlateContactRefused('a joint neighbourhood is not clear of another section path')
         local_certificate(curves[i], root.isolator, root.lower, root.upper, root.line[0], root.line[1], tol,
                           bool(closed[i]) if closed else False,
@@ -384,7 +437,6 @@ def stage_bounded(candidate, plate, parent, qualification, check, edge_draft, so
         if on_roots[i]:
             clip_path(curve, frame, loops, on_roots[i], section.paths[i].closed, check,
                       ledger=ledgers[i])   # complete-ledger transversality gates
-    from ._canonical_plate_joint import choose_station, exact, JointRefused
     tolerance = candidate.tolerance.effective_length(1.)
     clearance_gate(candidate, plate, frame, curves, on_roots, tolerance, check,
                    closed=[path.closed for path in section.paths], parent=parent)
@@ -394,17 +446,8 @@ def stage_bounded(candidate, plate, parent, qualification, check, edge_draft, so
         events[i] = []
         for root in sorted(rows, key=lambda r: r.isolator):
             key = ('plate', i, root.plate_edge, root.index)
-            item = candidate.edges[root.plate_edge]
-            from .line_ranges import LineRange
-            carrier = item.curve if type(item.curve) is LineRange else LineRange(
-                candidate.vertex_position(item.start), candidate.vertex_position(item.end))
-            carrier.certify_plane(frame, min(1.e-8, candidate.tolerance.effective_curve_fit_residual(1.)))
-            try:
-                position, _lam = choose_station(carrier.exact_point(0), carrier.exact_point(1),
-                    plate_normal, plate_offset, root.lower, root.upper, tolerance)
-            except JointRefused:
-                position, _lam = choose_station(carrier.exact_point(0), carrier.exact_point(1),
-                    plate_normal, plate_offset, root.lower, root.upper, tolerance, retained=True)
+            position, _lam = _station(candidate, candidate.edges[root.plate_edge], frame, plate_normal,
+                                      plate_offset, root.lower, root.upper, tolerance)
             carrier_parameters[key] = _lam
             events[i].append((key, PlateEvent(root.isolator, root.segment_interval, root.plate_edge, position)))
             root_of[key] = root
