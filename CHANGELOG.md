@@ -49,6 +49,14 @@ All notable user-visible changes to ANYgeometry are documented here.
   longer certifies two plane faces as clear when they cross through a joint. Known limit, as
   before: a line that touches a section curve exactly at a knot of the shell is not reported as a contact. All other
   results are unchanged.
+- **Added:** `survey_intersections` now shows, for display only, where a warped four-point plate crosses a flat plate or
+  a straight beam, and where a NURBS face crosses a flat plate. The lines are in `loose` under the warped or NURBS face,
+  with both faces as owners; a side of a warped plate that lies on a flat one is in the arrangement of that one. They are
+  approximate and not claimed to be complete: the new field `IntersectionSurvey.approximate` names every such pair that was
+  calculated, with or without a line, unless the two are certainly apart. A pair whose calculation or check fails stays in
+  `refused`. **An empty `refused` therefore no longer means that every crossing was found:** ask `IntersectionSurvey.undecided`,
+  which holds both. Plans and their refusals are unchanged. See
+  [General intersection contract](docs/general_intersections.md#looking-at-a-model-that-is-refused).
 - **Fixed:** a path or a tolerance of integers or single floats, given directly (models hold floats), could leave its answer for the equal
   path of floats. `QuadricSupport` and the supports of a `CylinderIntersectionCurve` keep all their numbers as floats, and the
   kind as a plain string. Only a curve whose support was rebuilt with numbers of another type is affected: its plan has another
